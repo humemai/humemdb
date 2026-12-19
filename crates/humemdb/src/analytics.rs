@@ -489,7 +489,7 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
     ) -> Result<Gated> {
-        self.analytical_gated_at(sql, params, gate, false)
+        self.analytical_gated_at(sql, params, gate, None)
     }
 
     /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
@@ -499,7 +499,7 @@ impl Database {
         sql: &str,
         params: &[Value],
         gate: Option<Gate<'_>>,
-        join: bool,
+        join: Option<u64>,
     ) -> Result<Gated> {
         let word: String = sql
             .trim_start()
@@ -537,13 +537,25 @@ impl Database {
             ));
         }
         let path = sidecar_path(file);
-        let mut slot = if gate.is_some() && !join {
+        let mut slot = if gate.is_some() {
             match self.shared.analytics.0.try_lock() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::WouldBlock) => {
-                    return Ok(Gated::Refused(
-                        "SQLite: copy building or catching up on another thread".into(),
-                    ));
+                    // a read that priced the catch-up that holds the lock waits for it; if another build holds it by
+                    // now, the read was not priced for that one and runs on SQLite
+                    let same = join.is_some_and(|g| {
+                        g == self
+                            .shared
+                            .judged
+                            .build_gen
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    });
+                    if !same {
+                        return Ok(Gated::Refused(
+                            "SQLite: copy building or catching up on another thread".into(),
+                        ));
+                    }
+                    lock(&self.shared.analytics.0)
                 }
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             }
@@ -702,6 +714,10 @@ impl Database {
             _ => {}
         }
         *build = Build::Running;
+        self.shared
+            .judged
+            .build_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.shared
             .analytics
             .3

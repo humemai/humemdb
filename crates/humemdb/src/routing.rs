@@ -72,6 +72,8 @@ pub(crate) struct Memo {
     /// The predicted wait of the background catch-up that runs now, ns; zero when none runs (#748). A read that
     /// arrives meanwhile and saves more than this waits for it on the lock.
     pub(crate) catch_up_price_ns: std::sync::atomic::AtomicU64,
+    /// How many background builds and catch-ups were started: a read that waits for the one it priced waits for no other.
+    pub(crate) build_gen: std::sync::atomic::AtomicU64,
     /// Whether the times that the reads really took are kept (always, but in the tests that need the prediction alone).
     pub(crate) observing: std::sync::atomic::AtomicBool,
 }
@@ -135,6 +137,7 @@ impl Default for Memo {
             long_paths: Default::default(),
             decision_ns: Default::default(),
             catch_up_price_ns: Default::default(),
+            build_gen: Default::default(),
             observing: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -214,7 +217,8 @@ impl Database {
                     self.shared.missed.add(rent - duck);
                 }
             }
-            Some(Note::Seen) => memo.observe(sql, false, ns),
+            // a read shorter than DuckDB's fixed cost can never win there: nothing is kept for it
+            Some(Note::Seen) if ns > worth::cost::DUCK_FIXED_NS => memo.observe(sql, false, ns),
             _ => {}
         }
     }
@@ -303,6 +307,14 @@ impl Memo {
                     &mut j.seen.lite_ns
                 };
                 *slot = Some(worth::smooth(*slot, ns));
+                // a remembered "stays" that what was seen contradicts is judged again at the next read
+                if !duck
+                    && j.stays
+                    && let Some(e) = &j.est
+                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
+                {
+                    j.stays = false;
+                }
             }
         });
     }
@@ -559,8 +571,11 @@ impl Database {
         // (the key is the text as given; `pgvector` below returns it unchanged for a text it keeps, and a
         // text it rewrites is never recorded under its given form)
         if automatic && !shadow_mode() && self.shared.judged.stays(sql) {
+            let started = std::time::Instant::now();
+            let rows = self.query_sqlite(sql, params)?;
+            self.observe_sqlite(sql, Some(Note::Seen), started.elapsed().as_nanos() as f64);
             return Ok(Routed {
-                rows: self.query_sqlite(sql, params)?,
+                rows,
                 engine: Engine::Sqlite,
                 reason: Cow::Borrowed(REMEMBERED),
             });
@@ -678,7 +693,7 @@ impl Database {
             // the break-even rule is checked once here, from the state the router read, and again
             // inside the snapshot that the catch-up uses (the gate), where the pending count is
             // the one the catch-up will pay
-            let mut join = false;
+            let mut join = None;
             let (first, est) = if automatic {
                 let worth_at = timer.map(|_| std::time::Instant::now());
                 let judged = self.worth(sql, params, &facts);
@@ -736,7 +751,11 @@ impl Database {
                 join,
             );
             // a read of DuckDB that had nothing to catch up: its own time is what DuckDB takes for this shape (#748)
-            if matches!(gated, Ok(Gated::Rows(..))) && peek_note() == Some(Note::DuckClean) {
+            // (a read that joined a catch-up waited for it: its time says nothing of DuckDB's)
+            if join.is_none()
+                && matches!(gated, Ok(Gated::Rows(..)))
+                && peek_note() == Some(Note::DuckClean)
+            {
                 self.shared
                     .judged
                     .observe(sql, true, ran.elapsed().as_nanos() as f64);
@@ -793,7 +812,7 @@ impl Database {
         sql: &str,
         params: &[Value],
         facts: &Facts,
-    ) -> std::result::Result<(String, Estimate, bool), String> {
+    ) -> std::result::Result<(String, Estimate, Option<u64>), String> {
         let building = self.copy_building();
         // what the reads of this shape really took joins the estimate (#748)
         let seen = self.shared.judged.seen(sql);
@@ -812,19 +831,24 @@ impl Database {
                     true,
                 ),
             };
-            let est = est.map(|e| e.with_observed(seen));
+            // the cache holds the plan's own estimate; what was seen is applied to a copy at each read
+            let raw = est;
+            let est = raw.clone().map(|e| e.with_observed(seen));
             let stays = est
                 .as_ref()
                 .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
             if made {
-                judged.record(sql, est.clone(), stays);
+                judged.record(sql, raw, stays);
             }
             if stays {
                 if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
                     // DuckDB took no less than SQLite: the prediction is tried again later, not the old time
                     judged.forget_duck(sql);
                 }
+                // SQLite's time is kept when it is more than DuckDB's fixed cost, so that a shape that the plan sized too
+                // small can be judged again (`observe_sqlite`)
+                note(Some(Note::Seen));
                 let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0);
                 return Err(format!(
                     "SQLite is enough even with no changes waiting: {}",
@@ -836,6 +860,7 @@ impl Database {
         if building {
             // a read that saves more than the whole catch-up that runs waits for it on the lock: it never waits longer
             // than that price, and then the copy is fresh (#748)
+            let generation = judged.build_gen.load(std::sync::atomic::Ordering::Relaxed);
             let price = judged
                 .catch_up_price_ns
                 .load(std::sync::atomic::Ordering::Relaxed) as f64;
@@ -854,7 +879,7 @@ impl Database {
                         v.saving / 1e6
                     ),
                     est,
-                    true,
+                    Some(generation),
                 ));
             }
             return Err(
@@ -960,7 +985,7 @@ impl Database {
                 if pending == 0 {
                     note(Some(Note::DuckClean));
                 }
-                Ok((verdict.reason, est, false))
+                Ok((verdict.reason, est, None))
             }
             Some(version) => Err(match self.start_build(version) {
                 Started::Building => format!(

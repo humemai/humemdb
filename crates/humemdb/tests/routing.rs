@@ -1635,6 +1635,8 @@ fn a_shape_that_cost_more_on_sqlite_than_predicted_waits_inline_from_its_second_
 fn a_shape_that_is_slower_on_duckdb_than_on_sqlite_comes_back_to_sqlite_and_is_tried_again_later() {
     let (db, dir) = behind("obs-guard", BATCH);
     db.set_route_observing(false);
+    // a debug build reads 600,000 rows for longer than the default window of a judgement
+    db.set_route_window(std::time::Duration::from_secs(3600));
     db.query_routed(AGG, &[]).unwrap();
     // SQLite took 2 s and DuckDB took 5 s: the choice is SQLite, and the figure of DuckDB is forgotten
     db.set_route_observed(AGG, Some(2e9), Some(5e9));

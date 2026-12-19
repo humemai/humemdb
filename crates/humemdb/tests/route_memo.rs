@@ -10,6 +10,8 @@ fn open(name: &str, rows: i64) -> (Database, std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Database::open(dir.join("m.db")).unwrap();
+    // these tests count decisions on the long path: a debug build's slow reads must not change what is remembered
+    db.set_route_observing(false);
     db.execute_batch(
         "CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER, x REAL); CREATE INDEX t_y ON t (y)",
     )

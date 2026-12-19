@@ -188,3 +188,59 @@ fn a_merge_of_a_label_that_the_open_graph_holds_is_guarded_on_both_paths() {
     // the MERGEs are refused by the guard, so only the MATCH ... SET statements may run direct
     assert!(seen[0].1 <= 2, "{} direct runs", seen[0].1);
 }
+
+/// A `DELETE` by key in an open graph takes the steps, declared label or open: the open graph's
+/// edge table may name any node, so the direct path leaves it to them (#575).
+#[test]
+fn a_delete_in_an_open_graph_takes_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let build = |direct: bool| {
+        failpoints::set_direct(direct);
+        let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+        db.cypher(
+            "CREATE NODE TABLE Plain(id INT64, a INT64, PRIMARY KEY (id))",
+            &[],
+        )
+        .unwrap();
+        for q in [
+            "CREATE (:Plain {id: 1, a: 1})",
+            "CREATE (:Plain {id: 2, a: 2})",
+            "CREATE (:City {name: 'Seoul'})",
+            "MATCH (a:Plain {id: 1}), (c:City {name: 'Seoul'}) CREATE (a)-[:IN]->(c)",
+        ] {
+            db.cypher(q, &[]).unwrap();
+        }
+        db
+    };
+    let (direct, steps) = (build(true), build(false));
+    for (q, expected) in [
+        // the refusals and the removals are the steps'
+        ("MATCH (n:Plain {id: 1}) DELETE n", 0),
+        ("MATCH (n:Plain {id: 2}) DELETE n", 0),
+        ("MATCH (n:Plain {id: 2}) DETACH DELETE n", 0),
+        ("MATCH (n:City {name: 'Seoul'}) DETACH DELETE n", 0),
+        ("MATCH (n:Plain {id: 1}) DETACH DELETE n", 0),
+    ] {
+        failpoints::set_direct(true);
+        let before = failpoints::direct_runs();
+        let a = direct
+            .cypher(q, &[])
+            .map(|r| format!("{:?}", r.counters))
+            .map_err(|e| e.to_string());
+        let ran = failpoints::direct_runs() - before;
+        failpoints::set_direct(false);
+        let b = steps
+            .cypher(q, &[])
+            .map(|r| format!("{:?}", r.counters))
+            .map_err(|e| e.to_string());
+        assert_eq!(a, b, "{q}");
+        assert_eq!(ran, expected, "{q}: direct runs, {a:?}");
+    }
+    let left = |db: &Database| {
+        db.cypher("MATCH (n:Plain) RETURN count(n)", &[])
+            .unwrap()
+            .to_values()
+    };
+    assert_eq!(left(&direct), left(&steps));
+    failpoints::set_direct(false);
+}

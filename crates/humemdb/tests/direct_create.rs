@@ -329,6 +329,133 @@ const WORLDS: &[World] = &[
         merging: true,
         sorted: true,
     },
+    World {
+        name: "delete by key",
+        schema: "CREATE TABLE m(id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)",
+        single: &[
+            "MATCH (n:M {id: $id}) DELETE n",
+            "MATCH (n:M {id: $id}) DETACH DELETE n",
+            "MATCH (n:M {id: 3}) DELETE n",
+            "MATCH (n:M {id: $s}) DELETE n",
+            "MATCH (n:M {id: $id}) DELETE n RETURN 1 AS one",
+            "CREATE (:M {id: $id, a: $a})",
+            "MERGE (n:M {id: $id}) SET n.a = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (n:M {id: r.id}) DELETE n",
+            "UNWIND $rows AS r MATCH (n:M {id: r.id}) DETACH DELETE n",
+            "UNWIND $rows AS r MERGE (n:M {id: r.id}) SET n.a = r.a",
+        ],
+        tables: &[("m", &["id", "a", "b", "s"])],
+        keys: &["id", "a", "b", "s"],
+        changes: &[
+            "CREATE TRIGGER md AFTER DELETE ON m BEGIN INSERT INTO m VALUES (old.id + 100, 1, 1.0, 'r'); END",
+            "DROP TRIGGER IF EXISTS md",
+            "CREATE TRIGGER mi BEFORE DELETE ON m BEGIN SELECT RAISE(IGNORE); END",
+            "DROP TRIGGER IF EXISTS mi",
+            "CREATE TEMP TRIGGER mtt AFTER DELETE ON main.m BEGIN UPDATE m SET s = 't'; END",
+            "DROP TRIGGER IF EXISTS temp.mtt",
+            "CREATE TEMP TABLE m(id)",
+            "DROP TABLE IF EXISTS temp.m",
+        ],
+        seed: "INSERT INTO m VALUES (0, 0, 0.5, 'x'), (1, 1, 1.5, 'y'), (2, 2, 2.5, NULL), (3, NULL, NULL, NULL), \
+               (4, 4, 4.5, '5'), (5, 5, 5.5, ''), (6, 6, 6.5, 'z'), (7, 7, 7.5, 'w')",
+        merging: true,
+        sorted: false,
+    },
+    World {
+        name: "delete a node that others refer to",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); \
+                 CREATE TABLE ch(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
+                 CREATE INDEX ch_pid ON ch(pid); \
+                 CREATE TABLE q(id INTEGER PRIMARY KEY, v INTEGER); \
+                 CREATE TABLE link(id INTEGER PRIMARY KEY, a INTEGER REFERENCES q(id), b INTEGER REFERENCES q(id)); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, ch LABEL CH, q LABEL Q) \
+                 EDGE TABLES (link SOURCE KEY (a) REFERENCES q (id) DESTINATION KEY (b) REFERENCES q (id) LABEL LINK)",
+        single: &[
+            "MATCH (n:P {id: $id}) DELETE n",
+            "MATCH (n:P {id: $id}) DETACH DELETE n",
+            "MATCH (n:CH {id: $id}) DELETE n",
+            "MATCH (n:CH {id: $id}) DETACH DELETE n",
+            "MATCH (n:Q {id: $id}) DELETE n",
+            "MATCH (n:Q {id: $id}) DETACH DELETE n",
+            "CREATE (:P {id: $id, v: $a})",
+            "CREATE (:Q {id: $id, v: $a})",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (n:P {id: r.id}) DELETE n",
+            "UNWIND $rows AS r MATCH (n:P {id: r.id}) DETACH DELETE n",
+            "UNWIND $rows AS r MATCH (n:Q {id: r.id}) DELETE n",
+            "UNWIND $rows AS r MATCH (n:CH {id: r.id}) DELETE n",
+            "UNWIND $rows AS r CREATE (:P {id: r.id, v: r.a})",
+            "UNWIND $rows AS r CREATE (:Q {id: r.id, v: r.a})",
+        ],
+        tables: &[
+            ("p", &["id", "v"]),
+            ("ch", &["id", "pid"]),
+            ("q", &["id", "v"]),
+            ("link", &["id", "a", "b"]),
+        ],
+        keys: &["id", "a"],
+        changes: &[
+            "PRAGMA foreign_keys = OFF",
+            "INSERT INTO ch(id, pid) VALUES (100, 5)",
+            "INSERT INTO ch(id, pid) VALUES (101, 1002)",
+            "DELETE FROM ch WHERE id > 99",
+            "INSERT INTO link(id, a, b) VALUES (100, 5, 6)",
+            "INSERT INTO link(id, a, b) VALUES (101, 1003, 1)",
+            "DELETE FROM link WHERE id > 99",
+            "PRAGMA foreign_keys = ON",
+        ],
+        seed: "INSERT INTO p VALUES (1, 1), (2, 2), (3, 3), (4, 4); \
+               INSERT INTO ch VALUES (10, 1), (11, 2), (12, NULL); \
+               INSERT INTO q VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5); \
+               INSERT INTO link VALUES (10, 1, 2), (11, 2, 3)",
+        merging: true,
+        sorted: false,
+    },
+    World {
+        name: "delete with ON DELETE actions and a nocase text key",
+        schema: "CREATE TABLE a(k TEXT PRIMARY KEY COLLATE NOCASE, v INTEGER); \
+                 CREATE TABLE b(k TEXT PRIMARY KEY, v INTEGER) STRICT; \
+                 CREATE TABLE c(id INTEGER PRIMARY KEY, bk TEXT REFERENCES b(k) ON DELETE CASCADE); \
+                 CREATE TABLE u(id INTEGER PRIMARY KEY, w INTEGER) WITHOUT ROWID; \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL A, b LABEL B, c LABEL C, u LABEL U)",
+        single: &[
+            "MATCH (n:A {k: $s}) DELETE n",
+            "MATCH (n:B {k: $s}) DELETE n",
+            "MATCH (n:B {k: $s}) DETACH DELETE n",
+            "MATCH (n:U {id: $id}) DELETE n",
+            "CREATE (:A {k: $s, v: $a})",
+            "CREATE (:B {k: $s, v: $a})",
+            "CREATE (:U {id: $id, w: $a})",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (n:A {k: r.s}) DELETE n",
+            "UNWIND $rows AS r MATCH (n:B {k: r.s}) DELETE n",
+            "UNWIND $rows AS r MATCH (n:U {id: r.id}) DELETE n",
+            "UNWIND $rows AS r CREATE (:A {k: r.s, v: r.a})",
+            "UNWIND $rows AS r CREATE (:U {id: r.id, w: r.a})",
+        ],
+        tables: &[
+            ("a", &["k", "v"]),
+            ("b", &["k", "v"]),
+            ("c", &["id", "bk"]),
+            ("u", &["id", "w"]),
+        ],
+        keys: &["id", "a", "s"],
+        changes: &[
+            "INSERT INTO a VALUES (NULL, 9)",
+            "DELETE FROM a WHERE k IS NULL",
+        ],
+        seed: "INSERT INTO a VALUES ('abc', 1), ('K', 2), ('x', 3), ('', 4); \
+               INSERT INTO b VALUES ('abc', 1), ('K', 2), ('5', 5); \
+               INSERT INTO c VALUES (1, 'abc'), (2, 'K'); \
+               INSERT INTO u VALUES (1, 1), (2, 2), (3, 3), (4, 4)",
+        merging: true,
+        sorted: true,
+    },
 ];
 
 /// Twenty tables refer to the node's table: more than the sixteen that the first direct insert
@@ -356,6 +483,7 @@ fn many_referring() -> World {
             "CREATE (:P {id: $id, v: $a})",
             "MERGE (n:P {id: $id}) SET n.v = $a",
             "MATCH (n:P {id: $id}) SET n.v = $a",
+            "MATCH (n:P {id: $id}) DELETE n",
         ],
         unwind: &["UNWIND $rows AS r CREATE (:P {id: r.id, v: r.a})"],
         tables: &[("p", &["id", "v"]), ("c3", &["id", "pid"])],
@@ -1167,6 +1295,101 @@ fn a_batch_of_text_keys_that_json_escapes_finds_the_rows_that_name_them() {
                 seen.push((r, stored));
             }
             assert_eq!(seen[0], seen[1], "{q} with the key {key:?}");
+        }
+    }
+}
+
+#[test]
+fn a_delete_by_key_is_direct_only_where_no_relationship_is_attached() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let seed = "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); \
+                CREATE TABLE ch(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
+                CREATE TABLE u(id INTEGER PRIMARY KEY, t TEXT UNIQUE); \
+                CREATE TABLE r(id INTEGER PRIMARY KEY, ut TEXT REFERENCES u(t)); \
+                CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, ch LABEL CH, u LABEL U, r LABEL R); \
+                INSERT INTO p VALUES (1, 1), (2, 2), (3, 3), (4, 4); \
+                INSERT INTO ch VALUES (10, 1); \
+                INSERT INTO u VALUES (1, 'x'), (2, 'y'); \
+                INSERT INTO r VALUES (10, 'x')";
+    let open = |tag: &str| {
+        let p = std::env::temp_dir().join(format!(
+            "humemdb-direct-{}-delete-{tag}.db",
+            std::process::id()
+        ));
+        for s in ["", "-wal", "-shm"] {
+            let mut q = p.clone().into_os_string();
+            q.push(s);
+            let _ = std::fs::remove_file(q);
+        }
+        let db = Database::open(&p).unwrap();
+        db.execute_batch(seed).unwrap();
+        (db, p)
+    };
+    let (direct, p1) = open("d");
+    let (steps, p2) = open("s");
+    let list = |ids: &[i64]| {
+        Value::List(
+            ids.iter()
+                .map(|i| Value::Map(BTreeMap::from([("id".to_owned(), Value::Integer(*i))])))
+                .collect(),
+        )
+    };
+    let one = |id: Value| vec![("id", id)];
+    type Case<'a> = (&'a str, Vec<(&'a str, Value)>, bool);
+    let cases: Vec<Case<'_>> = vec![
+        // found and alone: direct
+        ("MATCH (n:P {id: $id}) DELETE n", one(2.into()), true),
+        ("MATCH (n:P {id: $id}) DETACH DELETE n", one(3.into()), true),
+        // no row has the key: direct, and nothing is counted
+        ("MATCH (n:P {id: $id}) DELETE n", one(99.into()), true),
+        // a relationship is attached: the refusal, and DETACH DELETE, are the steps'
+        ("MATCH (n:P {id: $id}) DELETE n", one(1.into()), false),
+        (
+            "MATCH (n:P {id: $id}) DETACH DELETE n",
+            one(1.into()),
+            false,
+        ),
+        // a row refers to a unique column that is not the key
+        ("MATCH (n:U {id: $id}) DELETE n", one(1.into()), false),
+        ("MATCH (n:U {id: $id}) DELETE n", one(2.into()), true),
+        // the row holds a foreign key relationship of its own
+        ("MATCH (n:CH {id: $id}) DELETE n", one(10.into()), false),
+        // null, another type, and a key that the list holds twice
+        ("MATCH (n:P {id: $id}) DELETE n", one(Value::Null), false),
+        ("MATCH (n:P {id: $id}) DELETE n", one("x".into()), false),
+        (
+            "UNWIND $rows AS r MATCH (n:P {id: r.id}) DELETE n",
+            vec![("rows", list(&[4, 4]))],
+            false,
+        ),
+        (
+            "UNWIND $rows AS r MATCH (n:P {id: r.id}) DELETE n",
+            vec![("rows", list(&[4, 5]))],
+            true,
+        ),
+    ];
+    for (q, params, expect_direct) in cases {
+        failpoints::set_direct(true);
+        let before = failpoints::direct_runs();
+        let a = run(&direct, q, &params);
+        let ran = failpoints::direct_runs() - before;
+        failpoints::set_direct(false);
+        let b = run(&steps, q, &params);
+        assert_eq!(a, b, "{q} {params:?}");
+        assert_eq!(ran, u64::from(expect_direct), "{q} {params:?}: {a:?}");
+    }
+    let dump = |db: &Database| {
+        db.query("SELECT id, v FROM p ORDER BY id", &[])
+            .unwrap()
+            .to_values()
+    };
+    assert_eq!(dump(&direct), dump(&steps));
+    drop((direct, steps));
+    for p in [p1, p2] {
+        for s in ["", "-wal", "-shm"] {
+            let mut q = p.clone().into_os_string();
+            q.push(s);
+            let _ = std::fs::remove_file(q);
         }
     }
 }

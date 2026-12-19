@@ -205,6 +205,12 @@ fn a_kill_or_an_error_at_each_point_of_the_copy_leaves_sqlites_answer() {
                 }
             }
         }
+        // a kill between creating the staging file and writing its mark leaves nothing that the next build refuses (#787)
+        if point == "rebuild.after_create" && refused > 0 {
+            failures.push(format!(
+                "{point}: {refused} kills left a file that the next build refused"
+            ));
+        }
         table.push(format!(
             "POINT {point} hits={total} tried={tried} refused_first_read={refused}"
         ));

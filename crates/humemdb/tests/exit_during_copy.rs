@@ -105,7 +105,7 @@ fn run_cases(case: &str, runs: usize) {
         let text = String::from_utf8_lossy(&out.stdout);
         let ns: u128 = text
             .lines()
-            .find_map(|l| l.strip_prefix("ENDING "))
+            .find_map(|l| l.split_once("ENDING ").map(|(_, v)| v))
             .and_then(|v| v.trim().parse().ok())
             .expect("the helper printed no ENDING mark");
         let now = std::time::SystemTime::now()

@@ -341,6 +341,11 @@ struct Shared {
     holder: Mutex<Option<Hold>>,
     /// The number of the next transaction block.
     blocks: AtomicU64,
+    /// The first thread that ran a statement on this handle (a number from [`thread_token`]),
+    /// 0 before any (#713).
+    first_thread: AtomicU64,
+    /// A second thread ran a statement: set for good, and reads leave the writer.
+    shared_by_threads: AtomicBool,
     /// The writer's `foreign_keys` setting, which every connection takes before it runs (#176).
     foreign_keys: AtomicBool,
     /// The analytical copy this process has open (#22).
@@ -371,6 +376,15 @@ impl std::fmt::Debug for Database {
 struct TraversalNotice {
     pending: Option<String>,
     told: Option<String>,
+}
+
+/// A number for the calling thread, from 1, the same for the life of the thread.
+fn thread_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TOKEN: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    TOKEN.with(|t| *t)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -453,7 +467,7 @@ impl Database {
         refuse_uri(&target)?;
         let db = Database::new(target, Some(path), None, options);
         // open the writer: it sets the file up (WAL is kept in the file)
-        drop(db.writer()?);
+        drop(db.writer_lease()?);
         Ok(db)
     }
 
@@ -518,7 +532,7 @@ impl Database {
         );
         let keep = open_sqlite(&target, false, false, Durability::default())?;
         let db = Database::new(target, None, Some(keep), options);
-        drop(db.writer()?);
+        drop(db.writer_lease()?);
         Ok(db)
     }
 
@@ -556,6 +570,8 @@ impl Database {
                 ),
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
+                first_thread: AtomicU64::new(0),
+                shared_by_threads: AtomicBool::new(false),
                 foreign_keys: AtomicBool::new(true),
                 #[cfg(feature = "analytics")]
                 analytics: analytics::State::default(),
@@ -628,21 +644,51 @@ impl Database {
         let kind = sql_kind(sql);
         // a statement that may be a vector search is answered from an index by the writer, which
         // reads what the index is
-        if kind == Kind::Read
-            && !vector_sql::mentions(sql)
-            && !self.writer_has_local()
-            && let Some(reader) = self.reader()?
+        let plain_read =
+            kind == Kind::Read && !vector_sql::mentions(sql) && !self.writer_has_local();
+        // While one thread uses the handle, its idle writer answers a plain read (#713). Every
+        // commit empties the page cache of a reader (SQLite drops what it cached when another
+        // connection committed), so a reader reads its pages again from the log and the file and
+        // checks each page's checksum, while the writer's cache holds what it wrote and read.
+        // The read is checked as on a reader: a statement that is not read only, or that reads
+        // the connection's own state, is run as a statement of the writer, as it always was.
+        if plain_read
+            && self.solo()
+            && let Some(conn) = self.shared.writer.try_get()
         {
-            reader.seen.state.store(false, Ordering::Relaxed);
-            let mut st = reader.prepare_as(sql, kind)?;
-            // the authorizer saw a function that reads the connection's own state
-            if st.readonly() && !reader.seen.state.load(Ordering::Relaxed) {
-                return rows(&mut st, params);
+            conn.take_settings(&self.shared)?;
+            // a read only statement leaves nothing for the writer's after-statement steps
+            if let Some(found) = self.read_checked(&conn, sql, kind, params)? {
+                return Ok(found);
             }
-            // not a read after all: the writer runs it, and this statement is not kept
-            st.discard();
+            return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
+        }
+        if plain_read
+            && let Some(reader) = self.reader()?
+            && let Some(found) = self.read_checked(&reader, sql, kind, params)?
+        {
+            return Ok(found);
         }
         self.on_writer(|c| c.query_with(&self.shared, sql, kind, params))
+    }
+
+    /// A read on `c`, a reader or the idle writer, when the statement is read only and does not
+    /// read the connection's own state; `None` when it is not, and the writer has to run it.
+    fn read_checked(
+        &self,
+        c: &Connection,
+        sql: &str,
+        kind: Kind,
+        params: &[Value],
+    ) -> Result<Option<Rows>> {
+        c.seen.state.store(false, Ordering::Relaxed);
+        let mut st = c.prepare_as(sql, kind)?;
+        if st.readonly() && !c.seen.state.load(Ordering::Relaxed) {
+            return rows(&mut st, params).map(Some);
+        }
+        // not a read after all: this statement is not kept
+        st.discard();
+        Ok(None)
     }
 
     /// The declared type of each column of a SQL statement in its table (SQLite's
@@ -783,7 +829,39 @@ impl Database {
         lock(&self.shared.programs).stats()
     }
 
+    /// Note that the calling thread runs a statement. True while it is the only thread that has
+    /// run one on this handle: then the writer is idle whenever a statement starts, and a read
+    /// can take its warm page cache (#713). The first statement of a second thread, a read or a
+    /// write, ends that for good, so a read never waits for another thread's write, apart from
+    /// one read that was running when the second thread first appeared. Opening the handle is
+    /// not a statement.
+    fn solo(&self) -> bool {
+        let sh = &*self.shared;
+        if sh.shared_by_threads.load(Ordering::Relaxed) {
+            return false;
+        }
+        let me = thread_token();
+        let first = sh.first_thread.load(Ordering::Relaxed);
+        if first == me
+            || (first == 0
+                && sh
+                    .first_thread
+                    .compare_exchange(0, me, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok())
+        {
+            return true;
+        }
+        sh.shared_by_threads.store(true, Ordering::Relaxed);
+        false
+    }
+
     fn writer(&self) -> Result<Lease<'_>> {
+        self.solo();
+        self.writer_lease()
+    }
+
+    /// [`Database::writer`] for a call that is not a statement of the caller's.
+    fn writer_lease(&self) -> Result<Lease<'_>> {
         let sh = &*self.shared;
         // the thread is asked for only when a block holds the writer: `thread::current` clones
         // and drops an `Arc` on every call otherwise (#347)
@@ -802,6 +880,7 @@ impl Database {
     }
 
     fn reader(&self) -> Result<Option<Lease<'_>>> {
+        self.solo();
         let sh = &*self.shared;
         if sh.readers.max == 0 {
             return Ok(None);
@@ -825,6 +904,15 @@ impl Database {
     /// left open is rolled back.
     fn on_writer<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
+        self.finish_on_writer(conn, run)
+    }
+
+    /// [`Database::on_writer`] on a writer already taken.
+    fn finish_on_writer<T>(
+        &self,
+        conn: Lease<'_>,
+        run: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let out = run(&conn);
         conn.after_write(&self.shared);
         if conn.in_transaction() {
@@ -1302,6 +1390,23 @@ impl Pool {
                 .0;
             idle.waiting -= 1;
         }
+    }
+
+    /// The connection when it is idle, without waiting and without opening one: the writer, when
+    /// no call and no transaction block holds it and no one waits for it. A caller that waits
+    /// has the next turn, so a loop of reads cannot keep a write waiting.
+    fn try_get(&self) -> Option<Lease<'_>> {
+        let mut idle = lock(&self.idle);
+        if idle.waiting > 0 {
+            return None;
+        }
+        let conn = idle.conns.pop()?;
+        drop(idle);
+        clear_checksum_fault();
+        Some(Lease {
+            pool: self,
+            slot: Some(conn),
+        })
     }
 
     /// Take back a lent connection: it rolls back a transaction left open (an error or a
@@ -4172,7 +4277,7 @@ fn notice(n: &Notice) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Database, Value, controls_transactions, first_word, statements_of};
+    use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
 
     #[test]
     fn a_text_is_cut_into_its_statements_where_sqlite_says_they_end() {
@@ -4194,6 +4299,135 @@ mod tests {
         assert!(!controls_transactions(
             "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
         ));
+    }
+
+    /// The router of the `analytics` feature reads the schema on a reader of its own, so the
+    /// counts of readers are asserted in the build without it.
+    const NOT_ANALYTICS: bool = cfg!(not(feature = "analytics"));
+
+    /// Readers opened so far by a handle on a file.
+    fn readers_opened(db: &Database) -> usize {
+        lock(&db.shared.readers.idle).open
+    }
+
+    #[test]
+    fn an_idle_writer_answers_a_read_and_a_held_one_sends_it_to_a_reader() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)")
+            .unwrap();
+        let count = |db: &Database| match db
+            .query("SELECT count(*) FROM t", &[])
+            .unwrap()
+            .to_values()[0][0]
+        {
+            Value::Integer(n) => n,
+            ref other => panic!("{other:?}"),
+        };
+        // reads after commits are the writer's: no reader is opened for them (with the router,
+        // its first look at the schema opens one: count from after the first read)
+        count(&db);
+        let base = readers_opened(&db);
+        for i in 0..5 {
+            db.execute("INSERT INTO t VALUES (?, 1)", &[Value::Integer(i)])
+                .unwrap();
+            assert_eq!(count(&db), i + 1);
+        }
+        assert!(!NOT_ANALYTICS || readers_opened(&db) == base);
+        // a block holds the writer: another thread's read gets the committed state, from a
+        // reader, and does not wait for the block
+        let block = db.begin().unwrap();
+        block.execute("INSERT INTO t VALUES (100, 1)", &[]).unwrap();
+        let other = db.clone();
+        let seen = std::thread::spawn(move || count(&other)).join().unwrap();
+        assert_eq!(seen, 5);
+        assert!(!NOT_ANALYTICS || readers_opened(&db) == base + 1);
+        block.commit().unwrap();
+        // the writer is free again and sees the commit
+        assert_eq!(count(&db), 6);
+        assert!(!NOT_ANALYTICS || readers_opened(&db) == base + 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_writer_answers_reads_only_while_one_thread_uses_the_handle() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // made in this thread and used only in another: that is one thread running statements
+        let db = Database::open(dir.join("b.db")).unwrap();
+        let used = db.clone();
+        let base = std::thread::spawn(move || {
+            used.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+                .unwrap();
+            used.query("SELECT count(*) FROM t", &[]).unwrap();
+            // with the router, its first look at the schema opens a reader: count from here
+            let base = readers_opened(&used);
+            for i in 0..3 {
+                used.execute("INSERT INTO t VALUES (?)", &[Value::Integer(i)])
+                    .unwrap();
+                used.query("SELECT count(*) FROM t", &[]).unwrap();
+            }
+            assert!(!NOT_ANALYTICS || readers_opened(&used) == base);
+            base
+        })
+        .join()
+        .unwrap();
+        // the first statement of a second thread, a write as well as a read, ends it for good:
+        // reads go to the readers from then on, also those of the first thread
+        db.execute("INSERT INTO t VALUES (10)", &[]).unwrap();
+        for _ in 0..3 {
+            db.query("SELECT count(*) FROM t", &[]).unwrap();
+        }
+        assert!(!NOT_ANALYTICS || readers_opened(&db) > base);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_that_a_reader_would_refuse_is_refused_on_the_writer_too() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str, shared: bool| {
+            let db = Database::open(dir.join(name)).unwrap();
+            db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+                .unwrap();
+            if shared {
+                // a second thread's statement: reads go to the readers from here on
+                let other = db.clone();
+                std::thread::spawn(move || other.query("SELECT 1", &[]).unwrap())
+                    .join()
+                    .unwrap();
+            }
+            db
+        };
+        let solo = open("solo.db", false);
+        let shared = open("shared.db", true);
+        let statements = [
+            "WITH x AS (SELECT 5) INSERT INTO t SELECT * FROM x",
+            "WITH x AS (SELECT 6) DELETE FROM t WHERE id = 1",
+            "SELECT * FROM pragma_user_version(7)",
+            "SELECT * FROM pragma_journal_mode('delete')",
+            "SELECT * FROM pragma_locking_mode('exclusive')",
+            "SELECT * FROM pragma_query_only(1)",
+            "SELECT * FROM pragma_foreign_keys(0)",
+            "SELECT last_insert_rowid(), changes()",
+            "SELECT count(*) FROM t",
+        ];
+        for sql in statements {
+            let a = format!("{:?}", solo.query(sql, &[]).map(|r| r.to_values()));
+            let b = format!("{:?}", shared.query(sql, &[]).map(|r| r.to_values()));
+            assert_eq!(a, b, "{sql}");
+        }
+        // and the writer still writes, in WAL, with foreign keys on and no query_only
+        for db in [&solo, &shared] {
+            db.execute("INSERT INTO t VALUES (99)", &[]).unwrap();
+            let mode = db.query("PRAGMA journal_mode", &[]).unwrap().to_values();
+            assert_eq!(mode[0][0], Value::Text("wal".into()));
+        }
+        drop((solo, shared));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

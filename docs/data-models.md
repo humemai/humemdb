@@ -2,7 +2,7 @@
 
 HumemDB has one file and one engine, SQLite. Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the `vec1` functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
-Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.4.0` added to `0.3.0`.
+Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.4.1` has that `0.3.0` lacked.
 
 | Model | What to create | Language | The one rule |
 |---|---|---|---|
@@ -450,7 +450,7 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 ## What the released version does
 
-| | `0.4.0` (on PyPI) | added since `0.3.0` |
+| | `0.4.1` (on PyPI) | added since `0.3.0` |
 |---|---|---|
 | Table, document, key-value, time series | everything above | |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher | the Cypher index defaults to `porter unicode61` (`unicode61` before) |

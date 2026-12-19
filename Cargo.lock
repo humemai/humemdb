@@ -577,7 +577,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "humemdb"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cc",
  "duckdb",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-conformance"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "humemdb-cypher",
  "libsqlite3-sys",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-crash"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "humemdb",
  "libsqlite3-sys",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "decypher",
  "serde_json",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-fuzz"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "humemdb-conformance",
  "serde_json",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-overhead"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "humemdb",
  "humemdb-conformance",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-python"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

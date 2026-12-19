@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cc",
  "humemdb-cypher",
@@ -102,14 +102,14 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "decypher",
 ]
 
 [[package]]
 name = "humemdb-graph-scale"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "humemdb",
  "rusqlite",

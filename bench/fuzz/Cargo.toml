@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-fuzz"
-version = "0.4.0"
+version = "0.4.1"
 description = "Mutation fuzzing of the Cypher path (issue #107): mutated conformance statements through compile and run on the fixture databases, looking for panics, hangs, and aborts; test harness, not published"
 edition.workspace = true
 license.workspace = true

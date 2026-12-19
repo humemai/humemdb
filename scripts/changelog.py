@@ -1,6 +1,6 @@
 """Write CHANGELOG.md from the merged pull requests of `git log` (first parent of a ref).
 
-    uv run --no-project python scripts/changelog.py --since 2026-12-15T06:02:56+09:00 --until HEAD --version 0.4.0 > CHANGELOG.md
+    uv run --no-project python scripts/changelog.py --since 2026-12-18T16:24:33+02:00 --until HEAD --version 0.4.1 > CHANGELOG.md
 
 Each pull request is a line of its subject, with its number linked, put in one group by the
 first rule that matches its subject (RULES below). Nothing is typed by hand: a subject that
@@ -32,7 +32,7 @@ GROUPS = [
 RULES = [
     (
         "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
-        r"^(DuckDB copy|Routing|Database::query|Take the rebuild lock|analytics:)",
+        r"^(DuckDB copy|Routing|routing:|Database::query|Take the rebuild lock|analytics:|Cypher reads that could be heavy|Analytical copy|Exact sum|fix\(routing\)|Route sum)",
     ),
     ("Evidence (agent tasks)", r"^Agent tasks"),
     (
@@ -44,11 +44,12 @@ RULES = [
     (
         "Research and benchmark kits",
         r"^(graph-scale|filtered-vector-timing|bench/|bench\(|Study:|SQL forms kit|Fence test|Research|Graph-schema study|Edge search timing|Vector values note|"
-        r"Mixed edge|Add the harness|Add the cold-rebuild|Kit for|Pre-register|test: recall|Filtered-vector tests)",
+        r"Mixed edge|Add the harness|Add the cold-rebuild|Kit for|Pre-register|test: recall|Filtered-vector tests|"
+        r"diff-soak|route-cost|route-scenario|Differential soak|Bench:|Study kit|SQL extras: agents|test\(differential\))",
     ),
     (
         "CI and dependencies",
-        r"^(Bump|CI:|ci:|Vendor|CodeRabbit:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt)",
+        r"^(Bump|CI:|ci:|Vendor|CodeRabbit:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt|Workflows:|Tests:)",
     ),
     (
         "Speed",
@@ -63,7 +64,7 @@ RULES = [
         "Language (Cypher and SQL)",
         r"^(Cypher|Parser|SEARCH|SQL vector|vector_distance|pgvector|vec1:|CREATE FULLTEXT|CREATE batch|Schema tokenizer|Vector follow-ups|Digit-first|decypher|EXPLAIN of|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
         r"Traversal indexes|Resolve each|A key constraint|Mapping|Filtered vector search|Vector indexes|"
-        r"Relationship|repair2|Store vectors|Refuse legacy|Check a legacy|Send a list|Write the JSON|Keep the held|"
+        r"A read returns|Relationship|repair2|Store vectors|Refuse legacy|Check a legacy|Send a list|Write the JSON|Keep the held|"
         r"Test the stored type|type_of)",
     ),
     ("Docs and notes", r"^(Docs|docs|README|STRICT migration)"),

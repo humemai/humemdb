@@ -172,7 +172,10 @@ def large_table(rows):
         md = st.median(d50.values()) if d50 else None
         mu = st.median(u50.values()) if u50 else None
         worse = max(md, mu) if md is not None and mu is not None else None
-        part = lambda f: f"{st.median(per_rep(c['decision'], f).values()) / 1e3:.1f}" if c["decision"] else "-"
+
+        def part(f):
+            return f"{st.median(per_rep(c['decision'], f).values()) / 1e3:.1f}" if c["decision"] else "-"
+
         p99 = f"{st.median(per_rep(c['decision'], 'p99_ns').values()) / 1e3:.1f}" if c["decision"] else "-"
         dd = per_rep(c["routed"], "diff_p50_ns")
         sync = f"{st.median(per_rep(c['sync'], 'p50_ns').values()) / 1e6:.2f}" if c["sync"] else "0 waiting"

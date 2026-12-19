@@ -1423,14 +1423,16 @@ impl Connection {
         })
     }
 
-    /// Outside a block there is nothing to commit: each statement committed when it ran. Inside
-    /// a block it is an error, since the block commits when it ends.
+    /// Commit the transaction that `execute("BEGIN")` opened. With none open there is nothing to
+    /// commit: each statement committed when it ran. Inside a `with` block it is an error, since
+    /// the block commits when it ends.
     fn commit(&self, py: Python<'_>) -> PyResult<()> {
         self.end_manual(py, true)
     }
 
-    /// Outside a block there is nothing to roll back. Inside a block it is an error: raise an
-    /// exception in the block to roll it back.
+    /// Undo the transaction that `execute("BEGIN")` opened. With none open it raises
+    /// `ProgrammingError`. Inside a `with` block it is an error too: raise an exception in the
+    /// block to roll it back.
     fn rollback(&self, py: Python<'_>) -> PyResult<()> {
         self.end_manual(py, false)
     }

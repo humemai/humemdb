@@ -96,9 +96,11 @@ class Connection:
         the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text back
         to pin it; `DROP PROPERTY GRAPH name` returns to inference."""
     def commit(self) -> None:
-        """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
+        """Commits the transaction that `execute("BEGIN")` opened. With none open there is nothing
+        to do (autocommit); ProgrammingError inside a `with` block."""
     def rollback(self) -> None:
-        """Nothing to do outside a block (autocommit); ProgrammingError inside one."""
+        """Undoes the transaction that `execute("BEGIN")` opened. ProgrammingError with none open,
+        and inside a `with` block, where an exception rolls it back."""
     def close(self) -> None: ...
     def transaction(self) -> Transaction:
         """`with conn.transaction():` commits when the block ends and rolls back when it raises."""

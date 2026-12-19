@@ -371,6 +371,10 @@ pub enum SqlFn {
     JsonBool,
     /// The value at a JSON path.
     JsonGet,
+    /// The registry row of the row of a table of the user's: `(table, key)`, the `nid`.
+    ProxyNid,
+    /// The key that the registry row `nid` stands for.
+    ProxyKey,
     /// `json_quote(a)`: a value as JSON text.
     JsonQuote,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
@@ -2494,14 +2498,51 @@ impl Planner<'_> {
             }
         }
         // each reference holds as the database's foreign key does: by the referenced column
-        let join = |end: &End, c: &str, r: &str, node: &str| {
-            key_eq(
-                col(&holder, c),
-                m.collation(holder_table, c),
-                col(node, r),
-                m.collation(&end.table, r),
-            )
-        };
+        let mixed = m.open_kind(c.source).is_some();
+        let join =
+            |end: &End, c: &str, r: &str, node: &str| {
+                if mixed && m.is_proxy_end(end) {
+                    // a table with no registry rows yet (no trigger of the registry on it) is not
+                    // read through the registry, which may not exist: no edge can name its rows
+                    if !m.open.as_ref().is_some_and(|o| {
+                        o.proxied.iter().any(|t| t.eq_ignore_ascii_case(&end.table))
+                    }) {
+                        return SExpr::Bool(false);
+                    }
+                    // the edge names the row through its registry row: the key of the node is the
+                    // registry's, read both ways so that either end can be found first
+                    let nid = col(&holder, c);
+                    return and(vec![
+                        eq(
+                            col(node, r),
+                            SExpr::Call(SqlFn::ProxyKey, vec![nid.clone()]),
+                        ),
+                        eq(
+                            nid,
+                            SExpr::Call(
+                                SqlFn::ProxyNid,
+                                vec![SExpr::Str(end.table.clone()), col(node, r)],
+                            ),
+                        ),
+                    ]);
+                }
+                let same = key_eq(
+                    col(&holder, c),
+                    m.collation(holder_table, c),
+                    col(node, r),
+                    m.collation(&end.table, r),
+                );
+                // an end in the open graph is a node, not the registry row that stands for a row of
+                // a table of the user's (it has no label); there are none before the first
+                if mixed
+                    && m.open.as_ref().is_some_and(|o| !o.proxied.is_empty())
+                    && let Some(kind) = m.dynamic.get(&end.table).and_then(|d| d.label.as_ref())
+                    && m.is_open_table(&end.table)
+                {
+                    return and(vec![same, SExpr::IsNull(true, Box::new(col(node, kind)))]);
+                }
+                same
+            };
         for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
             if !(holder == *fa && c == r) {
                 preds.push(join(&s.from, c, r, fa));

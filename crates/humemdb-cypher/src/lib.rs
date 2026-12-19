@@ -475,6 +475,7 @@ pub fn compile_with_types(
         mapping,
         &open_graph::named_types(&tree),
         open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
+        &open_graph::written_types(&tree),
     );
     let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;

@@ -225,6 +225,22 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
     let foreign_key = edge.holder.is_some();
     let start = if foreign_key { "w" } else { "a" };
     let on = |end: &End, alias: &str| -> Vec<String> {
+        // an end of the open graph's edge table that is a row of a table of the user's: named by
+        // its registry row, which the key of the row is read from and found by
+        if edge.table == crate::open_graph::EDGE_TABLE && end.table != crate::open_graph::NODE_TABLE
+        {
+            let (c, r) = (quote(&end.columns[0]), quote(&end.referenced[0]));
+            return vec![
+                format!(
+                    "{alias}.{r} = (SELECT key FROM {} WHERE nid = w.{c})",
+                    crate::open_graph::PROXY_TABLE
+                ),
+                format!(
+                    "w.{c} = {}",
+                    crate::open_graph::proxy_of(&end.table, &format!("{alias}.{r}"))
+                ),
+            ];
+        }
         end.columns
             .iter()
             .zip(&end.referenced)
@@ -660,9 +676,20 @@ impl<'a> Writer<'a> {
         // the relationships of the nodes of `DETACH DELETE`
         for (edge, _) in doomed.values() {
             let (from, ends) = joined(edge);
+            // the source of the open graph with no type reaches every row that touches a node
+            // of the open graph, a relationship to a row of a declared table included, so the
+            // sources that join such a row are not asked for it again
+            let touches_proxy = m.open.is_some()
+                && edge.table == crate::open_graph::EDGE_TABLE
+                && [&edge.source.from, &edge.source.to]
+                    .iter()
+                    .any(|e| e.table != crate::open_graph::NODE_TABLE);
             for (end, alias) in [&edge.source.from, &edge.source.to].into_iter().zip(ends) {
                 for (&n, (node, _)) in &doomed_nodes {
                     if !nodes[&n].0 || !end.table.eq_ignore_ascii_case(&node.table) {
+                        continue;
+                    }
+                    if touches_proxy && end.table == crate::open_graph::NODE_TABLE {
                         continue;
                     }
                     out.steps.push(insert(
@@ -762,8 +789,44 @@ impl<'a> Writer<'a> {
         };
         let mut relationships = Vec::new();
         // edge tables first, then the columns of foreign keys
+        // the sources of the open graph's edge table share its rows (one row may be found by
+        // several, as the relationship between two declared rows is by each of their ends), so
+        // they are removed together and a row is counted once
+        let open_codes: Vec<i64> = doomed
+            .values()
+            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
+            .map(|(e, _)| e.code())
+            .collect();
+        let mut open_done = false;
         for (edge, at) in doomed.values().filter(|(e, _)| e.holder.is_none()) {
-            let in_set = rows(edge.code(), &edge.key);
+            let (in_set, left) = if open_codes.len() > 1
+                && edge.table == crate::open_graph::EDGE_TABLE
+            {
+                if std::mem::replace(&mut open_done, true) {
+                    continue;
+                }
+                let list = open_codes
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!(
+                        "SELECT DISTINCT {} FROM {GONE_SQL} WHERE \"s\" IN ({list})",
+                        slots(edge.key.len())
+                    ),
+                    format!(
+                        "SELECT 1 FROM {GONE_SQL} AS g JOIN main.{} AS w ON {} WHERE g.\"s\" IN ({list}) LIMIT 1",
+                        quote(edge.table),
+                        is_entry("g", "w", &edge.key)
+                    ),
+                )
+            } else {
+                (
+                    rows(edge.code(), &edge.key),
+                    still(edge.code(), edge.table, &edge.key, ""),
+                )
+            };
             relationships.push(removal(
                 at,
                 edge.table,
@@ -773,7 +836,7 @@ impl<'a> Writer<'a> {
                     quote(edge.table),
                     columns_bare(&edge.key)
                 ),
-                still(edge.code(), edge.table, &edge.key, ""),
+                left,
             ));
         }
         for (edge, at) in doomed.values() {
@@ -835,9 +898,22 @@ impl<'a> Writer<'a> {
             )));
         }
         out.steps.push(Step::Delete(Delete {
-            counted: Some(format!(
-                "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
-            )),
+            counted: Some(if open_codes.len() > 1 {
+                // a row of the open graph's edge table that several sources found is one
+                // relationship (its key is one column)
+                let list = open_codes
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0 AND \"s\" NOT IN ({list})) + count(DISTINCT \"k0\") FILTER (WHERE \"s\" IN ({list})) FROM {GONE_SQL}"
+                )
+            } else {
+                format!(
+                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
+                )
+            }),
             removals: relationships,
         }));
         // no row refers to a node that goes: the database's actions would change it, or it

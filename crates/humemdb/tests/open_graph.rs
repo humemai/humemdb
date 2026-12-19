@@ -1608,3 +1608,107 @@ fn a_write_that_reads_before_any_registry_exists_runs() {
         .unwrap();
     assert_eq!(int(&db, "MATCH (z:Z) RETURN count(z)"), 0);
 }
+
+#[test]
+fn a_statement_that_reads_and_writes_a_type_before_any_registry_exists_runs() {
+    for q in [
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) WHERE NOT (o)-[:OWNS]->(p) CREATE (o)-[:OWNS]->(p)",
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) WITH o, p, r WHERE r IS NULL CREATE (o)-[:OWNS]->(p)",
+        "MATCH (o:Person {id: 10})-[:OWNS]->(p:Pet) MATCH (q:Pet {id: 2}) CREATE (o)-[:OWNS]->(q)",
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) OPTIONAL MATCH (o)-[r:OWNS]->(p) MERGE (o)-[:OWNS]->(p)",
+    ] {
+        let db = mixed();
+        db.cypher(q, &[]).unwrap_or_else(|e| panic!("{q}: {e}"));
+        // create-if-missing: the second run finds it
+        let again = db.cypher(q, &[]);
+        assert!(again.is_ok(), "{q}");
+        let n = int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)");
+        assert!(n <= 1, "{q}: {n}");
+    }
+    // a first mixed relationship that is rolled back leaves no registry and no trigger
+    let db = mixed();
+    let r: Result<(), humemdb::Error> = db.transaction(|tx| {
+        tx.cypher(
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+            &[],
+        )?;
+        Err(humemdb::Error::Misuse("stop".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(
+        int_sql(
+            &db,
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'humemdb_open_proxy' OR name LIKE 'humemdb_open_del_%'"
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_table_that_is_dropped_and_made_again_does_not_give_its_old_relationships_to_the_new_rows() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    // a rolled back drop leaves everything
+    let r: Result<(), humemdb::Error> = db.transaction(|tx| {
+        tx.execute_batch("DROP TABLE Pet")?;
+        Err(humemdb::Error::Misuse("stop".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        1
+    );
+    db.execute_batch(
+        "DROP TABLE Pet; CREATE TABLE Pet(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO Pet VALUES (1, 'New')",
+    )
+    .unwrap();
+    // the old relationship is not the new row's, before and after another is made
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        0
+    );
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 11}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (o:Person)-[:OWNS]->(p:Pet) RETURN o.id, p.name",
+            &[]
+        ),
+        vec![vec![Value::Integer(11), t("New")]]
+    );
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"), 1);
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_proxy"), 1);
+}
+
+#[test]
+fn a_key_that_compares_without_case_still_follows_and_deletes_its_relationships() {
+    let db = open();
+    db.execute_batch(
+        "CREATE TABLE Tag(name TEXT COLLATE NOCASE PRIMARY KEY, w INTEGER); INSERT INTO Tag VALUES ('Red', 1)",
+    )
+    .unwrap();
+    db.cypher("CREATE (:Person {id: 1})", &[]).unwrap();
+    db.cypher(
+        "MATCH (g:Tag {name: 'Red'}), (o:Person {id: 1}) CREATE (o)-[:HAS]->(g)",
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("UPDATE Tag SET name = 'RED'").unwrap();
+    assert_eq!(
+        rows(&db, "MATCH (:Person)-[:HAS]->(g:Tag) RETURN g.name", &[]),
+        vec![vec![t("RED")]]
+    );
+    // a delete by a key of another case removes the relationships
+    db.execute_batch("DELETE FROM Tag WHERE name = 'red'")
+        .unwrap();
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"), 0);
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_proxy"), 0);
+}

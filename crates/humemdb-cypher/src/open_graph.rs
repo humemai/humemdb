@@ -237,10 +237,20 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
         ident(&format!("humemdb_open_key_{table}")),
     );
     let tl = literal(table);
+    let dl = literal(&format!("humemdb_open_del_{table}"));
     let reg = format!("SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl} AND key = OLD.{k}");
     vec![
         format!(
             "CREATE TABLE IF NOT EXISTS {PROXY_TABLE} (nid INTEGER PRIMARY KEY REFERENCES {NODE_TABLE} (nid) ON DELETE CASCADE, tbl TEXT NOT NULL, key, UNIQUE (tbl, key))"
+        ),
+        // the table may have been dropped and made again, which removes its triggers and not
+        // the registry rows or the relationships that named its old rows: with no trigger, what
+        // the registry holds for the table is stale
+        format!(
+            "DELETE FROM {EDGE_TABLE} WHERE (src IN (SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl}) OR dst IN (SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl})) AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND name = {dl})"
+        ),
+        format!(
+            "DELETE FROM {NODE_TABLE} WHERE nid IN (SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl}) AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND name = {dl})"
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS main.{del} AFTER DELETE ON {t} BEGIN \
@@ -248,7 +258,7 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
              DELETE FROM {NODE_TABLE} WHERE nid IN ({reg}); END"
         ),
         format!(
-            "CREATE TRIGGER IF NOT EXISTS main.{upd} AFTER UPDATE OF {k} ON {t} WHEN OLD.{k} IS NOT NEW.{k} BEGIN \
+            "CREATE TRIGGER IF NOT EXISTS main.{upd} AFTER UPDATE OF {k} ON {t} BEGIN \
              UPDATE {PROXY_TABLE} SET key = NEW.{k} WHERE tbl = {tl} AND key = OLD.{k}; END"
         ),
     ]

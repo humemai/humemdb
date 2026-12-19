@@ -402,6 +402,10 @@ pub struct Program {
     /// For a `CREATE` of nodes of one table that has a simple shape: the plan of the direct
     /// insert, which a runner may take instead of the steps (see [`write::Direct`]).
     pub direct: Option<write::Direct>,
+    /// For a `MERGE` of a node on its key, or a `MATCH` by key with `SET`, that has a simple shape:
+    /// the plan of the direct path, which a runner may take instead of the steps (see
+    /// [`write::Upsert`]).
+    pub upsert: Option<write::Upsert>,
 }
 
 /// A read written for the analytical copy: `sql` numbers its placeholders as `?1`, and `binds`
@@ -433,6 +437,7 @@ impl Program {
             scan: false,
             copy: None,
             direct: None,
+            upsert: None,
         }
     }
 }
@@ -505,6 +510,9 @@ pub fn compile_with_types(
             if !ensure.is_empty() {
                 ensure.append(&mut program.steps);
                 program.steps = ensure;
+                // a step that is put before the program is not run by a direct plan
+                program.direct = None;
+                program.upsert = None;
             }
         }
         // MERGE of a label that a table of the user's carries, and that the open graph holds
@@ -521,6 +529,9 @@ pub fn compile_with_types(
             if !guards.is_empty() {
                 guards.append(&mut program.steps);
                 program.steps = guards;
+                // the guard refuses a statement that a direct plan would run
+                program.direct = None;
+                program.upsert = None;
             }
         }
         return Ok(program);

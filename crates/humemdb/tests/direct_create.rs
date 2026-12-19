@@ -44,6 +44,14 @@ struct World {
     keys: &'static [&'static str],
     /// Statements that change the schema between two calls, run on another connection.
     changes: &'static [&'static str],
+    /// Rows that both copies hold before the first statement, so that a key finds one.
+    seed: &'static str,
+    /// A `MERGE` or `SET` world: keys often name a row that is there, and half of the lists hold
+    /// no key twice.
+    merging: bool,
+    /// The tables are compared sorted by their columns, not by rowid: a key that the table
+    /// generates is random.
+    sorted: bool,
 }
 
 const WORLDS: &[World] = &[
@@ -71,6 +79,9 @@ const WORLDS: &[World] = &[
             "CREATE TEMP TABLE m(id)",
             "DROP TABLE IF EXISTS temp.m",
         ],
+        seed: "",
+        merging: false,
+        sorted: false,
     },
     World {
         name: "defaults",
@@ -85,6 +96,9 @@ const WORLDS: &[World] = &[
         tables: &[("d", &["id", "a", "prev", "lit", "n", "g"])],
         keys: &["id", "a"],
         changes: &[],
+        seed: "",
+        merging: false,
+        sorted: false,
     },
     World {
         name: "strict",
@@ -98,6 +112,9 @@ const WORLDS: &[World] = &[
             "CREATE TRIGGER stt AFTER INSERT ON st BEGIN SELECT 1; END",
             "DROP TRIGGER IF EXISTS stt",
         ],
+        seed: "",
+        merging: false,
+        sorted: false,
     },
     World {
         name: "text key nocase",
@@ -108,6 +125,9 @@ const WORLDS: &[World] = &[
         tables: &[("t", &["k", "v"])],
         keys: &["a", "s"],
         changes: &[],
+        seed: "",
+        merging: false,
+        sorted: false,
     },
     World {
         name: "composite key and affinity",
@@ -118,6 +138,9 @@ const WORLDS: &[World] = &[
         tables: &[("c", &["a", "b", "v", "n", "u"])],
         keys: &["a", "s", "b", "n", "x"],
         changes: &[],
+        seed: "",
+        merging: false,
+        sorted: false,
     },
     World {
         name: "referring rows",
@@ -134,10 +157,180 @@ const WORLDS: &[World] = &[
             "INSERT INTO ch(id, pid) VALUES (101, 6)",
             "DELETE FROM ch",
         ],
+        seed: "",
+        merging: false,
+        sorted: false,
+    },
+    World {
+        name: "merge and set by key",
+        schema: "CREATE TABLE m(id INTEGER PRIMARY KEY, a INTEGER, b REAL, s TEXT); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (m LABEL M)",
+        single: &[
+            "MERGE (n:M {id: $id}) SET n.a = $a",
+            "MERGE (n:M {id: $id}) SET n.a = $a, n.s = $s",
+            "MERGE (n:M {id: $id}) ON CREATE SET n.a = $a ON MATCH SET n.b = $b",
+            "MERGE (n:M {id: $id}) ON CREATE SET n.a = 1, n.s = 'new' SET n.b = $b",
+            "MERGE (n:M {id: $id}) ON MATCH SET n.a = $a SET n.s = $s",
+            "MERGE (n:M {id: $id})",
+            "MERGE (n:M {id: 3}) SET n.a = $a",
+            "MATCH (n:M {id: $id}) SET n.a = $a",
+            "MATCH (n:M {id: $id}) SET n.a = $a, n.b = $b, n.s = $s",
+            "MATCH (n:M {id: 2}) SET n.s = $s",
+            "MATCH (n:M {id: $id}) SET n.id = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MERGE (n:M {id: r.id}) SET n.a = r.a",
+            "UNWIND $rows AS r MERGE (n:M {id: r.id}) SET n.a = r.a, n.b = r.b, n.s = r.s",
+            "UNWIND $rows AS r MERGE (n:M {id: r.id}) ON CREATE SET n.a = r.a ON MATCH SET n.b = r.b",
+            "UNWIND $rows AS r MERGE (n:M {id: r.id})",
+            "UNWIND $rows AS r MATCH (n:M {id: r.id}) SET n.a = r.a, n.s = r.s",
+        ],
+        tables: &[("m", &["id", "a", "b", "s"])],
+        keys: &["id", "a", "b", "s"],
+        changes: &[
+            "CREATE TRIGGER mt AFTER UPDATE ON m BEGIN UPDATE m SET s = 'u' WHERE id = new.id AND s IS NOT 'u'; END",
+            "DROP TRIGGER IF EXISTS mt",
+            "CREATE TRIGGER mi AFTER INSERT ON m BEGIN UPDATE m SET a = 9 WHERE id = new.id; END",
+            "DROP TRIGGER IF EXISTS mi",
+            "CREATE TEMP TRIGGER mtt AFTER UPDATE ON main.m BEGIN UPDATE m SET s = 't' WHERE id = new.id AND s IS NOT 't'; END",
+            "DROP TRIGGER IF EXISTS temp.mtt",
+            "DROP TRIGGER IF EXISTS mt",
+            "DROP TRIGGER IF EXISTS mi",
+            "CREATE TEMP TABLE m(id)",
+            "DROP TABLE IF EXISTS temp.m",
+            "DROP TABLE IF EXISTS temp.m",
+            "DROP TRIGGER IF EXISTS temp.mtt",
+            "ALTER TABLE m ADD COLUMN extra TEXT DEFAULT 'd'",
+        ],
+        seed: "INSERT INTO m VALUES (0, 0, 0.5, 'x'), (1, 1, 1.5, 'y'), (2, 2, 2.5, NULL), (3, NULL, NULL, NULL), \
+               (4, 4, 4.5, '5'), (5, 5, 5.5, ''), (6, 6, 6.5, 'z'), (7, 7, 7.5, 'w')",
+        merging: true,
+        sorted: false,
+    },
+    World {
+        name: "merge on a text key under nocase, a strict table",
+        schema: "CREATE TABLE t(k TEXT PRIMARY KEY COLLATE NOCASE, v INTEGER, w REAL, x BLOB) STRICT; \
+                 CREATE TABLE u(k TEXT PRIMARY KEY, v NUMERIC, w); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (t LABEL T, u LABEL U)",
+        single: &[
+            "MERGE (n:T {k: $s}) SET n.v = $a",
+            "MERGE (n:T {k: $s}) ON CREATE SET n.v = $a, n.w = $b ON MATCH SET n.x = $x",
+            "MATCH (n:T {k: $s}) SET n.v = $a, n.w = $b",
+            "MERGE (n:U {k: $s}) SET n.v = $a, n.w = $b",
+            "MERGE (n:U {k: $s}) ON CREATE SET n.v = $s ON MATCH SET n.w = $x",
+            "MATCH (n:U {k: $s}) SET n.v = $s, n.w = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MERGE (n:T {k: r.s}) SET n.v = r.a, n.w = r.b",
+            "UNWIND $rows AS r MATCH (n:T {k: r.s}) SET n.v = r.a",
+            "UNWIND $rows AS r MERGE (n:U {k: r.s}) SET n.v = r.a, n.w = r.x",
+            "UNWIND $rows AS r MATCH (n:U {k: r.s}) SET n.v = r.s",
+        ],
+        tables: &[("t", &["k", "v", "w", "x"]), ("u", &["k", "v", "w"])],
+        keys: &["a", "s", "b", "x"],
+        changes: &[],
+        seed: "INSERT INTO t VALUES ('abc', 1, 0.5, x'00'), ('K', 2, 1.5, NULL), ('x', 3, 2.5, NULL); \
+               INSERT INTO u VALUES ('abc', 1, 'p'), ('5', 5, 5), ('', 2, NULL)",
+        merging: true,
+        sorted: false,
+    },
+    World {
+        name: "merge on a unique column, defaults, required columns",
+        schema: "CREATE TABLE e(id INTEGER PRIMARY KEY, email TEXT UNIQUE, a INTEGER DEFAULT 5, n INTEGER NOT NULL DEFAULT 0, r TEXT NOT NULL DEFAULT 'q'); \
+                 CREATE TABLE f(k TEXT PRIMARY KEY, req INTEGER NOT NULL, a INTEGER); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (e LABEL E, f LABEL F)",
+        single: &[
+            "MERGE (n:E {email: $s}) SET n.a = $a",
+            "MERGE (n:E {id: $id}) ON CREATE SET n.email = $s SET n.a = $a",
+            "MERGE (n:E {id: $id}) ON CREATE SET n.a = $a, n.n = $a",
+            "MERGE (n:F {k: $s}) ON CREATE SET n.req = $a SET n.a = $a",
+            "MERGE (n:F {k: $s}) SET n.a = $a",
+            "MATCH (n:F {k: $s}) SET n.req = $a",
+            "MATCH (n:E {id: $id}) SET n.a = $a, n.n = $a, n.r = $s",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MERGE (n:E {email: r.s}) SET n.a = r.a",
+            "UNWIND $rows AS r MERGE (n:E {id: r.id}) ON CREATE SET n.email = r.s SET n.a = r.a",
+            "UNWIND $rows AS r MERGE (n:F {k: r.s}) ON CREATE SET n.req = r.a SET n.a = r.a",
+        ],
+        tables: &[("e", &["email", "a", "n", "r"]), ("f", &["k", "req", "a"])],
+        keys: &["id", "a", "s"],
+        changes: &[],
+        seed: "INSERT INTO e VALUES (1, 'x', 1, 1, 'r'), (2, '', 2, 2, 'r'), (3, 'K', 3, 3, 'r'), (4, NULL, 4, 4, 'r'); \
+               INSERT INTO f VALUES ('x', 1, 1), ('', 2, 2)",
+        merging: true,
+        sorted: true,
+    },
+    World {
+        name: "merge into a table that others refer to",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); \
+                 CREATE TABLE ch(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, ch LABEL CH)",
+        single: &[
+            "MERGE (n:P {id: $id}) SET n.v = $a",
+            "MATCH (n:P {id: $id}) SET n.v = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MERGE (n:P {id: r.id}) SET n.v = r.a",
+            "UNWIND $rows AS r MATCH (n:P {id: r.id}) SET n.v = r.a",
+        ],
+        tables: &[("p", &["id", "v"]), ("ch", &["id", "pid"])],
+        keys: &["id", "a"],
+        changes: &[
+            "PRAGMA foreign_keys = OFF",
+            "INSERT INTO ch(id, pid) VALUES (100, 5)",
+            "INSERT INTO ch(id, pid) VALUES (101, 1002)",
+            "DELETE FROM ch",
+        ],
+        seed: "INSERT INTO p VALUES (1, 1), (2, 2), (3, 3)",
+        merging: true,
+        sorted: false,
     },
 ];
 
-fn scalar(rng: &mut Rng, kind: usize) -> Value {
+/// Twenty tables refer to the node's table: more than the sixteen that the first direct insert
+/// looked up, and the case of #575 where one statement over all of them was the cost.
+fn many_referring() -> World {
+    let mut schema = String::from("CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); ");
+    let mut graph = String::from("p LABEL P");
+    let mut changes = vec!["PRAGMA foreign_keys = OFF".to_owned()];
+    for k in 0..20 {
+        schema +=
+            &format!("CREATE TABLE c{k}(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); ");
+        graph += &format!(", c{k} LABEL C{k}");
+        changes.push(format!(
+            "INSERT INTO c{k}(id, pid) VALUES (1, {})",
+            1001 + k
+        ));
+        changes.push(format!("DELETE FROM c{k}"));
+    }
+    schema += &format!("CREATE PROPERTY GRAPH g VERTEX TABLES ({graph})");
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    World {
+        name: "many tables refer to the node",
+        schema: leak(schema),
+        single: &[
+            "CREATE (:P {id: $id, v: $a})",
+            "MERGE (n:P {id: $id}) SET n.v = $a",
+            "MATCH (n:P {id: $id}) SET n.v = $a",
+        ],
+        unwind: &["UNWIND $rows AS r CREATE (:P {id: r.id, v: r.a})"],
+        tables: &[("p", &["id", "v"]), ("c3", &["id", "pid"])],
+        keys: &["id", "a"],
+        changes: Box::leak(
+            changes
+                .into_iter()
+                .map(leak)
+                .collect::<Vec<&'static str>>()
+                .into_boxed_slice(),
+        ),
+        seed: "INSERT INTO p VALUES (1, 1), (2, 2)",
+        merging: true,
+        sorted: false,
+    }
+}
+
+fn scalar(rng: &mut Rng, kind: usize, odd: usize) -> Value {
     // kind: 0 integer-ish, 1 real-ish, 2 text-ish, 3 blob-ish; most draws are of the kind
     let ints = [
         0i64,
@@ -161,25 +354,27 @@ fn scalar(rng: &mut Rng, kind: usize) -> Value {
         2.0,
         -1.5,
         1e22,
+        0.1,
         f64::NAN,
         f64::INFINITY,
-        0.1,
     ];
+    // a merging world leaves out the two that the parameter check refuses before anything runs
+    let reals = if odd > 14 { &reals[..9] } else { &reals[..] };
     let texts = [
         "", "x", "5", "5.0", "é", "a\u{0}b", "K", "k", "Abc", "abc", " 7",
     ];
-    if rng.below(14) == 0 {
+    if rng.below(odd) == 0 {
         return match rng.below(5) {
             0 => Value::Null,
             1 => Value::Boolean(rng.below(2) == 0),
             2 => Value::Integer(*rng.pick(&ints)),
-            3 => Value::Real(*rng.pick(&reals)),
+            3 => Value::Real(*rng.pick(reals)),
             _ => Value::Text((*rng.pick(&texts)).to_owned()),
         };
     }
     match kind {
         0 => Value::Integer(*rng.pick(&ints)),
-        1 => Value::Real(*rng.pick(&reals)),
+        1 => Value::Real(*rng.pick(reals)),
         2 => Value::Text((*rng.pick(&texts)).to_owned()),
         _ => Value::Blob(vec![rng.below(256) as u8; rng.below(4)]),
     }
@@ -195,12 +390,14 @@ fn kind_of(key: &str) -> usize {
     }
 }
 
-fn key_value(rng: &mut Rng, key: &str, next: &mut i64, world: &str) -> Value {
+fn key_value(rng: &mut Rng, key: &str, next: &mut i64, world: &World) -> Value {
+    let merging = world.merging;
+    let world = world.name;
     let key_like = matches!(key, "id") || (world == "composite key and affinity" && key == "a");
     if key_like {
-        return match rng.below(10) {
+        return match rng.below(if merging { 3 } else { 10 }) {
             0 => Value::Integer(rng.below(8) as i64),
-            1 => match scalar(rng, 0) {
+            1 => match scalar(rng, 0, 14) {
                 Value::Null => Value::Text("n".into()),
                 v => v,
             },
@@ -210,7 +407,7 @@ fn key_value(rng: &mut Rng, key: &str, next: &mut i64, world: &str) -> Value {
             }
         };
     }
-    scalar(rng, kind_of(key))
+    scalar(rng, kind_of(key), if merging { 80 } else { 14 })
 }
 
 struct Pair {
@@ -243,6 +440,9 @@ fn pair(world: &World, seed: u64) -> Pair {
         paths.push(p.clone());
         let a = Database::open(&p).unwrap();
         a.execute_batch(world.schema).unwrap();
+        if !world.seed.is_empty() {
+            a.execute_batch(world.seed).unwrap();
+        }
         let b = Database::open(&p).unwrap();
         (a, b)
     };
@@ -267,8 +467,13 @@ fn dump(db: &Database, world: &World) -> Vec<Vec<Value>> {
         let rows = db
             .query(
                 &format!(
-                    "SELECT {} FROM main.{table} ORDER BY rowid",
-                    list.join(", ")
+                    "SELECT {} FROM main.{table} ORDER BY {}",
+                    list.join(", "),
+                    if world.sorted {
+                        columns.join(", ")
+                    } else {
+                        "rowid".to_owned()
+                    }
                 ),
                 &[],
             )
@@ -296,7 +501,7 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
     let mut next = 1000i64;
     let (mut ok, mut failed) = (0, 0);
     for case in 0..cases {
-        if !world.changes.is_empty() && rng.below(12) == 0 {
+        if !world.changes.is_empty() && rng.below(if world.merging { 25 } else { 12 }) == 0 {
             let change = *rng.pick(world.changes);
             // on the other connection, between two calls; a change that does not fit the state is
             // refused the same way on both
@@ -315,6 +520,7 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
             assert_eq!(a, b, "{} change {change}", world.name);
         }
         let in_block = rng.below(4) == 0;
+        let rollback = rng.below(3) == 0;
         let batch = rng.below(3) != 0;
         let mut statements: Vec<(String, Vec<(&str, Value)>)> = Vec::new();
         for _ in 0..if in_block { 1 + rng.below(3) } else { 1 } {
@@ -330,10 +536,7 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
                         let mut m = BTreeMap::new();
                         for k in world.keys {
                             if *k == "id" || rng.below(25) != 0 {
-                                m.insert(
-                                    (*k).to_owned(),
-                                    key_value(&mut rng, k, &mut next, world.name),
-                                );
+                                m.insert((*k).to_owned(), key_value(&mut rng, k, &mut next, world));
                             }
                         }
                         if rng.below(30) == 0 {
@@ -343,9 +546,36 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
                         }
                     })
                     .collect();
+                // half of the lists of a merging world hold no key twice, so that they can run
+                let rows = if world.merging && rng.below(2) == 0 {
+                    let mut seen = std::collections::BTreeSet::new();
+                    rows.into_iter()
+                        .map(|row| match row {
+                            Value::Map(mut m) => {
+                                for k in ["id", "s"] {
+                                    let Some(v) = m.get(k).cloned() else { continue };
+                                    let tag = format!("{v:?}").to_lowercase();
+                                    if !seen.insert((k, tag)) {
+                                        next += 1;
+                                        let fresh = if k == "id" {
+                                            Value::Integer(next)
+                                        } else {
+                                            Value::Text(format!("fresh{next}"))
+                                        };
+                                        m.insert(k.to_owned(), fresh);
+                                    }
+                                }
+                                Value::Map(m)
+                            }
+                            other => other,
+                        })
+                        .collect()
+                } else {
+                    rows
+                };
                 statements.push((
                     q.to_owned(),
-                    vec![("rows", Value::List(rows)), ("s", scalar(&mut rng, 2))],
+                    vec![("rows", Value::List(rows)), ("s", scalar(&mut rng, 2, 14))],
                 ));
             } else {
                 let q = *rng.pick(world.single);
@@ -357,7 +587,7 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
                         } else {
                             key
                         };
-                        p.push((name, key_value(&mut rng, k, &mut next, world.name)));
+                        p.push((name, key_value(&mut rng, k, &mut next, world)));
                     }
                 }
                 statements.push((q.to_owned(), p));
@@ -382,7 +612,7 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
                     out.push(r);
                 }
                 // a block that a statement failed in is rolled back whole by the caller
-                let end = if out.iter().any(Result::is_err) {
+                let end = if out.iter().any(Result::is_err) || rollback {
                     t.rollback()
                 } else {
                     t.commit()
@@ -420,7 +650,18 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
             );
         }
         for r in &results[0] {
-            if r.is_ok() { ok += 1 } else { failed += 1 }
+            if r.is_ok() {
+                ok += 1
+            } else {
+                failed += 1
+            }
+            if let (Err(e), true) = (r, std::env::var("HIST").is_ok()) {
+                eprintln!(
+                    "HIST {} :: {}",
+                    world.name,
+                    e.chars().take(110).collect::<String>()
+                );
+            }
         }
     }
     (ok, failed)
@@ -430,11 +671,22 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
 fn direct_and_steps_agree_on_random_statements() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (mut ok, mut failed) = (0, 0);
-    for (i, world) in WORLDS.iter().enumerate() {
+    let many = many_referring();
+    for (i, world) in WORLDS.iter().chain(std::iter::once(&many)).enumerate() {
+        let before = failpoints::direct_runs();
+        let (mut o_w, mut f_w) = (0, 0);
         for seed in 0..4 {
             let (o, f) = one_world(world, 1 + seed + 100 * i as u64, 400);
             ok += o;
             failed += f;
+            o_w += o;
+            f_w += f;
+        }
+        let ran = failpoints::direct_runs() - before;
+        eprintln!("{}: {o_w} ran, {f_w} failed, {ran} direct", world.name);
+        // a merging world must run direct often enough for the comparison to mean something
+        if world.merging {
+            assert!(ran > 150, "{}: only {ran} direct runs", world.name);
         }
     }
     eprintln!("direct vs steps: {ok} statements ran, {failed} failed the same way on both");
@@ -564,7 +816,7 @@ fn a_trigger_or_a_schema_change_of_another_connection_is_seen_by_the_next_call()
     // a temporary trigger of the connection that writes: the steps, and the same rows
     failpoints::set_direct(true);
     db.execute_batch(
-        "CREATE TEMP TRIGGER tt AFTER INSERT ON main.m BEGIN UPDATE main.m SET s = 't' WHERE id = new.id; END",
+        "CREATE TEMP TRIGGER tt AFTER INSERT ON main.m BEGIN UPDATE m SET s = 't' WHERE id = new.id AND s IS NOT 't'; END",
     )
     .unwrap();
     let ran = failpoints::direct_runs();
@@ -592,4 +844,233 @@ fn a_trigger_or_a_schema_change_of_another_connection_is_seen_by_the_next_call()
         .to_values();
     assert_eq!(t, vec![vec![Value::Text("d".into())]]);
     failpoints::set_direct(false);
+}
+
+#[test]
+fn a_set_keeps_its_item_boundaries_and_leaves_what_a_foreign_key_references_to_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, code TEXT UNIQUE, CHECK (a = b)); \
+         CREATE TABLE kid(id INTEGER PRIMARY KEY, c TEXT REFERENCES k(code) ON UPDATE CASCADE); \
+         INSERT INTO k VALUES (1, 1, 1, 'x'); INSERT INTO kid VALUES (1, 'x'); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (k LABEL K)",
+    )
+    .unwrap();
+    for q in [
+        "MATCH (n:K {id: 1}) SET n.a = 2, n.b = 2",
+        "MERGE (n:K {id: 1}) SET n.a = 3, n.b = 3",
+        "MATCH (n:K {id: 1}) SET n.code = 'y'",
+    ] {
+        let mut out = Vec::new();
+        for direct in [true, false] {
+            failpoints::set_direct(direct);
+            out.push(
+                db.cypher(q, &[])
+                    .map(|r| format!("{:?}", r.counters))
+                    .map_err(|e| e.to_string()),
+            );
+        }
+        failpoints::set_direct(false);
+        assert_eq!(out[0], out[1], "{q}");
+        // the steps refuse each of them, so the direct path must not run them
+        assert!(out[0].is_err(), "{q}: {out:?}");
+    }
+    let rows = db
+        .query(
+            "SELECT a, b, code FROM k UNION ALL SELECT id, 0, c FROM kid",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][2], Value::Text("x".into()));
+}
+
+fn quoted_row(entries: &[(&str, Option<Value>)]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .filter_map(|(k, v)| v.clone().map(|v| ((*k).to_owned(), v)))
+            .collect(),
+    )
+}
+
+#[test]
+fn keys_of_list_rows_that_need_quoting_read_the_same_on_both_paths() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (steps, _o1, _p1) = small("quoting-steps");
+    let (direct, _o2, _p2) = small("quoting-direct");
+    let seed = "INSERT INTO m VALUES (1, 10, 0.5, 'x'), (2, 20, 0.5, 'y'), (7, 70, 0.5, 'z')";
+    steps.execute_batch(seed).unwrap();
+    direct.execute_batch(seed).unwrap();
+    let int = |i: i64| Some(Value::Integer(i));
+    let lists = [
+        // every row has the keys
+        vec![
+            quoted_row(&[("a\"b", int(7)), ("a b", int(1)), ("", int(2))]),
+            quoted_row(&[("a\"b", int(8)), ("a b", int(2)), ("", int(3))]),
+        ],
+        // a key that is missing in the second row, a null in the third
+        vec![
+            quoted_row(&[("a\"b", int(1)), ("a b", int(5)), ("", int(5))]),
+            quoted_row(&[("a\"b", int(2)), ("", int(6))]),
+            quoted_row(&[("a\"b", Some(Value::Null)), ("a b", int(6)), ("", int(7))]),
+        ],
+        // a key that no row has
+        vec![quoted_row(&[("a b", int(1))])],
+        // a key with a quote written two ways, and one with a dot
+        vec![quoted_row(&[
+            ("a\"b", int(7)),
+            ("a.b", int(3)),
+            ("a b", int(9)),
+        ])],
+    ];
+    let statements = [
+        "UNWIND $rows AS r MERGE (n:M {id: r['a\"b']}) SET n.a = r.`a b`",
+        "UNWIND $rows AS r MERGE (n:M {id: r['']}) SET n.a = r['a b']",
+        "UNWIND $rows AS r MATCH (n:M {id: r['a\"b']}) SET n.a = r.`a b`, n.s = 'q'",
+        "UNWIND $rows AS r MATCH (n:M {id: r.`a b`}) SET n.a = r['']",
+        "UNWIND $rows AS r CREATE (:M {id: r['a.b'], a: r.`a b`})",
+        "UNWIND $rows AS r MERGE (n:M {id: r['a\"b']}) ON CREATE SET n.s = 'new' ON MATCH SET n.s = 'old'",
+    ];
+    let mut direct_ran = 0;
+    for q in statements {
+        for list in &lists {
+            let mut out = Vec::new();
+            for (on, db) in [(true, &direct), (false, &steps)] {
+                failpoints::set_direct(on);
+                let before = failpoints::direct_runs();
+                let r = db
+                    .cypher(q, &[("rows", Value::List(list.clone()))])
+                    .map(|r| format!("{:?} {:?}", r.counters, r.notices))
+                    .map_err(|e| e.to_string());
+                if on {
+                    direct_ran += failpoints::direct_runs() - before;
+                }
+                let rows = db
+                    .query(
+                        "SELECT typeof(id), id, typeof(a), a, s FROM m ORDER BY id",
+                        &[],
+                    )
+                    .unwrap()
+                    .to_values();
+                out.push(format!("{r:?} {rows:?}"));
+            }
+            failpoints::set_direct(false);
+            assert_eq!(out[0], out[1], "{q} over {list:?}");
+        }
+    }
+    assert!(direct_ran > 0, "none of the statements ran direct");
+}
+
+#[test]
+fn a_set_after_a_merge_of_a_list_waits_for_the_whole_merge_where_a_unique_column_is_set() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = Vec::new();
+    for direct in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER UNIQUE DEFAULT 10); \
+             INSERT INTO u VALUES (1, 10); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (u LABEL U)",
+        )
+        .unwrap();
+        failpoints::set_direct(direct);
+        let before = failpoints::direct_runs();
+        let r = db
+            .cypher(
+                "UNWIND $rows AS r MERGE (n:U {id: r.id}) SET n.a = r.a",
+                &[(
+                    "rows",
+                    rows(&[(1, Value::Integer(20)), (2, Value::Integer(30))]),
+                )],
+            )
+            .map(|r| format!("{:?}", r.counters))
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            failpoints::direct_runs(),
+            before,
+            "a list that sets a unique column"
+        );
+        failpoints::set_direct(false);
+        let stored = db
+            .query("SELECT id, a FROM u ORDER BY id", &[])
+            .unwrap()
+            .to_values();
+        seen.push((r, stored));
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert!(
+        seen[0].0.is_err(),
+        "the steps refuse the insert of the default: {seen:?}"
+    );
+}
+
+/// The steps SET (and ON MATCH SET) one held row after the other, items in order, held rows in
+/// the order of the list: the direct path does the same, so a unique constraint sees the same
+/// states. This compares them for lists that swap or free values, in list and reverse key order.
+#[test]
+fn a_set_or_on_match_set_of_a_list_meets_a_unique_constraint_in_the_order_of_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let row = |id: i64, a: i64, b: i64| {
+        Value::Map(BTreeMap::from([
+            ("id".to_owned(), Value::Integer(id)),
+            ("a".to_owned(), Value::Integer(a)),
+            ("b".to_owned(), Value::Integer(b)),
+        ]))
+    };
+    let lists = [
+        vec![row(1, 2, 2), row(2, 1, 1)],
+        vec![row(2, 1, 1), row(1, 2, 2)],
+        vec![row(1, 2, 1), row(2, 1, 2), row(3, 3, 3)],
+        vec![row(3, 4, 4), row(2, 3, 3), row(1, 2, 2)],
+        vec![row(1, 4, 4), row(2, 1, 1), row(3, 2, 2)],
+        vec![row(3, 2, 2), row(2, 1, 1), row(1, 4, 4)],
+        vec![row(1, 2, 1), row(2, 2, 2)],
+    ];
+    let queries = [
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.a = r.a, n.b = r.b",
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.b = r.b, n.a = r.a",
+        "UNWIND $rows AS r MERGE (n:V {id: r.id}) ON MATCH SET n.a = r.a, n.b = r.b",
+        "UNWIND $rows AS r MERGE (n:V {id: r.id}) ON MATCH SET n.a = r.a ON CREATE SET n.a = 0",
+        "UNWIND $rows AS r MATCH (n:V {id: r.id}) SET n.a = r.a",
+    ];
+    let mut direct_total = 0;
+    for unique in ["UNIQUE (a, b)", "UNIQUE (a)", "UNIQUE (b)"] {
+        for q in queries {
+            for list in &lists {
+                let mut seen = Vec::new();
+                for direct in [true, false] {
+                    let db = Database::open_in_memory().unwrap();
+                    db.execute_batch(&format!(
+                        "CREATE TABLE v(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, {unique}); \
+                         INSERT INTO v VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3); \
+                         CREATE PROPERTY GRAPH g VERTEX TABLES (v LABEL V)"
+                    ))
+                    .unwrap();
+                    failpoints::set_direct(direct);
+                    let before = failpoints::direct_runs();
+                    let r = db
+                        .cypher(q, &[("rows", Value::List(list.clone()))])
+                        .map(|r| format!("{:?}", r.counters))
+                        .map_err(|e| e.to_string());
+                    if direct {
+                        direct_total += failpoints::direct_runs() - before;
+                    }
+                    failpoints::set_direct(false);
+                    let stored = db
+                        .query("SELECT id, a, b FROM v ORDER BY id", &[])
+                        .unwrap()
+                        .to_values();
+                    seen.push((r, stored));
+                }
+                assert_eq!(seen[0], seen[1], "{unique} {q} {list:?}");
+            }
+        }
+    }
+    assert!(
+        direct_total > 20,
+        "the direct path ran {direct_total} times"
+    );
 }

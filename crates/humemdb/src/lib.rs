@@ -3907,6 +3907,11 @@ impl Connection {
         {
             return Ok(done);
         }
+        if let Some(u) = &program.upsert
+            && let Some(done) = self.run_upsert(program, u, &given)?
+        {
+            return Ok(done);
+        }
         for step in &program.steps {
             if program.access == Access::Write {
                 failpoints::hit("program.step")?;

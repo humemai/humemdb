@@ -601,6 +601,65 @@ def op_cypher2(rec, sc):
     )
     for a in arms:
         a.close()
+    # the usual way to load or update a graph: a list of rows merged on the key, or matched by it
+    ten = fresh_pair("um", 10000)
+    ten[0].conn.execute(GRAPH)
+    # every sample writes values that differ from the ones stored: the arms count the samples
+    # and add the count to each value
+    upd = [(i, i + 1) for i in range(10_000)]
+    sample = {"hdb": 0, "sqlite3": 0}
+
+    def shifted(k):
+        sample[k] += 1
+        return [(i, v + sample[k]) for i, v in upd]
+
+    def merge_rows(k, a):
+        upd = shifted(k)
+        if k == "hdb":
+            with a.txn():
+                a.conn.cypher(
+                    "UNWIND $rows AS r MERGE (n:M {id: r.id}) SET n.a = r.a",
+                    {"rows": [{"id": i, "a": v} for i, v in upd]},
+                )
+        else:
+            with a.txn():
+                a.conn.executemany("insert into m(id,a) values (?,?) on conflict(id) do update set a=excluded.a", upd)
+
+    h, b = bulk(lambda k: next(x for x in ten if x.kind == k), merge_rows, 5, close_state=False)
+    rec.add(
+        result(
+            "cypher_unwind_merge_10k",
+            10000,
+            h,
+            b,
+            "UNWIND $rows MERGE on the key + SET (10k existing nodes, one statement) vs executemany of an upsert; list-of-dicts build included",
+        )
+    )
+
+    def match_rows(k, a):
+        upd = shifted(k)
+        if k == "hdb":
+            with a.txn():
+                a.conn.cypher(
+                    "UNWIND $rows AS r MATCH (n:M {id: r.id}) SET n.a = r.a",
+                    {"rows": [{"id": i, "a": v} for i, v in upd]},
+                )
+        else:
+            with a.txn():
+                a.conn.executemany("update m set a=? where id=?", [(v, i) for i, v in upd])
+
+    h, b = bulk(lambda k: next(x for x in ten if x.kind == k), match_rows, 5, close_state=False)
+    rec.add(
+        result(
+            "cypher_unwind_match_set_10k",
+            10000,
+            h,
+            b,
+            "UNWIND $rows MATCH by key + SET (10k nodes, one statement) vs executemany of an UPDATE; list-of-dicts build included",
+        )
+    )
+    for a in ten:
+        a.close()
     # text key: does a MERGE look at the whole table?
     for size in sc["textkey"]:
         pair = []

@@ -488,6 +488,7 @@ fn a_kill_between_the_two_commits_gives_the_right_answer_without_a_rebuild() {
     ] {
         let dir = root(&format!("between-{point}"));
         let ran = run(&dir, &format!("{point}:abort:1"));
+        assert!(!ran.status.success(), "{point}: the worker was not killed");
         let k = acked(&ran.lines);
         assert!(k > 0, "{point}: {:?}", ran.lines);
         let ino = copy_inode(&dir);
@@ -506,6 +507,7 @@ fn a_kill_between_the_two_commits_gives_the_right_answer_without_a_rebuild() {
 fn a_backup_taken_between_the_two_commits_is_not_trusted_later() {
     let dir = root("backup-in-window");
     let ran = run(&dir, "consumer.before_commit:abort:1");
+    assert!(!ran.status.success(), "the worker was not killed");
     let k = acked(&ran.lines);
     assert!((1..3).contains(&k), "{:?}", ran.lines);
     // opened and closed once, so that SQLite's log of the killed worker is in the file

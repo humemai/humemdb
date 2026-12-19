@@ -754,7 +754,8 @@ impl Database {
         gate: Option<Gate<'_>>,
     ) -> Result<Option<String>> {
         for _ in 0..4 {
-            let mark = |prev: &str| self.mark_token(prev);
+            // a gated read never waits for SQLite's write lock; the others wait as any write does
+            let mark = |prev: &str| self.mark_token(prev, gate.is_none());
             match self.snapshot(|c| {
                 step(
                     c,
@@ -789,10 +790,14 @@ impl Database {
     /// still a state of its own file and is caught up. A backup of the SQLite file carries the
     /// tokens of its time; a copy that has moved on since holds a token that the backup does not
     /// have, and is rebuilt. It runs on a connection of its own (the caller holds a read
-    /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does.
-    fn mark_token(&self, prev: &str) -> Result<String> {
+    /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
+    /// which gives the copy up for this call instead.
+    fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
         let sh = &*self.shared;
         let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        if !wait {
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+        }
         let token: String =
             conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         conn.execute_batch("BEGIN IMMEDIATE")?;

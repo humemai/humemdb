@@ -920,6 +920,18 @@ fn driver(work: &Path, out: &Path, profile: &str, reps: usize) -> R<()> {
         f,
         "{{\"kind\":\"start\",\"profile\":\"{profile}\",\"reps\":{reps}}}"
     )?;
+    for c in &cells {
+        let q = if c.arms.contains(&"rows") { "q1" } else { "q2" };
+        let arms: Vec<String> = c.arms.iter().map(|a| format!("\"{a}\"")).collect();
+        writeln!(
+            f,
+            "{{\"kind\":\"plan\",\"q\":\"{q}\",\"model\":\"{}\",\"n\":{},\"base\":{},\"arms\":[{}]}}",
+            c.model.name(),
+            c.n,
+            c.base,
+            arms.join(",")
+        )?;
+    }
     let mut bases: Vec<(Model, usize)> = cells
         .iter()
         .filter(|c| c.base > 0)

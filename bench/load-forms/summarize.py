@@ -53,22 +53,36 @@ def cells(rows):
 
 
 def check(rows):
+    """Every file: a start line, a plan line, a done line, and every planned cell and arm with exactly `reps` scored runs."""
     bad = []
-    if not any(r["kind"] == "done" for r in rows):
-        bad.append("no done line")
-    reps = max((r["reps"] for r in rows if r["kind"] == "start"), default=0)
-    for key, arms in sorted(cells(rows).items()):
-        for arm, rs in arms.items():
-            if len({r["rep"] for r in rs}) < reps or any(
-                r["ms"] <= 0 or r["peak_kib"] <= 0 or r["bytes_final"] <= 0 for r in rs
-            ):
-                bad.append(f"{key} {arm}: not scored in every repetition")
+    starts = [r for r in rows if r["kind"] == "start"]
+    plans = [r for r in rows if r["kind"] == "plan"]
+    dones = [r for r in rows if r["kind"] == "done"]
+    if not starts or len(plans) != len(starts) or len(dones) != len(starts):
+        bad.append(f"{len(starts)} start, {len(plans)} plan and {len(dones)} done lines: a file is incomplete")
+    reps = starts[0]["reps"] if starts else 0
+    g = cells(rows)
+    expect = {}
+    for p_ in plans:
+        for arm in p_["arms"]:
+            key = (p_["q"], p_["model"], p_["n"], p_["base"], arm)
+            expect[key] = expect.get(key, 0) + reps
+    for key, want in sorted(expect.items()):
+        rs = g.get(key[:4], {}).get(key[4], [])
+        if len(rs) != want:
+            bad.append(f"{key}: {len(rs)} runs, {want} planned")
+        elif any(r["ms"] <= 0 or r["peak_kib"] <= 0 or r["bytes_final"] <= 0 for r in rs):
+            bad.append(f"{key}: a run is not scored")
+    for key, arms in g.items():
+        for arm in arms:
+            if key + (arm,) not in expect:
+                bad.append(f"{key} {arm}: a run that is not in the plan")
         if len({(r["rows"], r["hash"], r["check"]) for rs in arms.values() for r in rs}) != 1:
             bad.append(f"{key}: the arms did not do the same work (rows, hash, or index answers differ)")
         a = "rows" if key[0] == "q1" else ("during" if key[3] == 0 else "keep")
         if a not in arms or BASE[a] not in arms:
             bad.append(f"{key}: no A/A control")
-    if not cells(rows):
+    if not g:
         bad.append("no runs")
     for b in bad:
         print("CHECK FAILED:", b, file=sys.stderr)

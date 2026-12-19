@@ -9,7 +9,7 @@
 #            INVALID (exit 3, results kept, never summarised)
 #   summary  untimed: summarize.py over r1..r3 -> results/summary/summary.md
 # Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 run failed, 5 not confined to the cpus.
-# KIT_DRYRUN=1 skips the Worker-only checks (cpus, run samples) for a smoke on another host; a dry run is never a result.
+# KIT_DRYRUN=1 is for build and smoke on another host (it is refused for r1..r3); a dry run is never a result.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
@@ -17,6 +17,7 @@ export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 OUT="${OUT:-}"
 DRY="${KIT_DRYRUN:-0}"
 case "$OUT" in build | smoke | r1 | r2 | r3 | summary) ;; *) echo "OUT must be build, smoke, r1, r2, r3 or summary (got '$OUT')" >&2; exit 2 ;; esac
+case "$OUT" in r1 | r2 | r3) [ "$DRY" != 1 ] || { echo "KIT_DRYRUN is for build and smoke only: a timed label never runs dry" >&2; exit 2; } ;; esac
 [ -s COMMIT ] || { echo "no COMMIT file: this folder was not made by make-kit.sh" >&2; exit 2; }
 sha256sum --quiet -c SHA256SUMS || { echo "the files differ from SHA256SUMS: rebuild the folder, never edit it" >&2; exit 2; }
 . ./config.env
@@ -27,12 +28,19 @@ BIN="$LF_ROOT/target/release/load-forms"
 SUMMARIZE="$HERE/src/bench/load-forms/summarize.py"
 summarize() { uv run --no-project python -I -B "$SUMMARIZE" "$@"; }
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
-throttle() { # one line per cpu: the throttle counters of the cpus the run is pinned to
-    local c d
+throttle() { # one line: the throttle counters of the cpus the run is pinned to, or the Worker's throttle_ms, or "unavailable"
+    local c d v line="" all=1 ms
     for c in $(expand "$LF_CPUS"); do
         d=/sys/devices/system/cpu/cpu$c/thermal_throttle
-        printf 'throttle %s cpu%s core %s package %s\n' "$1" "$c" "$(cat "$d/core_throttle_count" 2>/dev/null || echo unknown)" "$(cat "$d/package_throttle_count" 2>/dev/null || echo unknown)"
+        for v in core_throttle_count package_throttle_count; do
+            x="$(cat "$d/$v" 2>/dev/null || true)"
+            case "$x" in '' | *[!0-9]*) all=0 ;; esac
+            line="$line cpu$c.$v=$x"
+        done
     done
+    if [ "$all" = 1 ]; then printf 'throttle %s sysfs%s\n' "$1" "$line"; return; fi
+    ms=$(tail -n 1 "${HUMEMOPS_RUN_SAMPLES:-/nonexistent}" 2>/dev/null | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true)
+    if [ -n "$ms" ]; then printf 'throttle %s worker throttle_ms=%s\n' "$1" "$ms"; else printf 'throttle %s unavailable\n' "$1"; fi
 }
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommit %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$(cat COMMIT)"
@@ -93,6 +101,7 @@ r1 | r2 | r3)
     if [ "$DRY" != 1 ]; then
         a="$(grep '^throttle start' "$O/env.txt" | sed 's/^throttle start //' | tr '\n' ' ')"
         b="$(grep '^throttle end' "$O/env.txt" | sed 's/^throttle end //' | tr '\n' ' ')"
+        case "$a$b" in *unavailable*) printf 'INVALID: no numeric throttle counter for cpus %s (sysfs or the Worker samples)\n' "$LF_CPUS" | tee "$O/INVALID.txt" >&2; exit 3 ;; esac
         if [ "$a" != "$b" ]; then
             printf 'INVALID: the throttle counters of cpus %s grew during the run\nstart: %s\nend: %s\n' "$LF_CPUS" "$a" "$b" | tee "$O/INVALID.txt" >&2; exit 3
         fi
@@ -102,7 +111,9 @@ r1 | r2 | r3)
     ;;
 summary)
     for r in r1 r2 r3; do
-        [ -s "$HERE/results/$r/$r.jsonl" ] && [ ! -e "$HERE/results/$r/INVALID.txt" ] || { echo "no valid $r run: summary needs r1, r2 and r3" >&2; exit 2; }
+        [ -s "$HERE/results/$r/$r.jsonl" ] && [ ! -e "$HERE/results/$r/INVALID.txt" ] && [ -s "$HERE/results/$r/summary.md" ] || { echo "no valid $r run: summary needs r1, r2 and r3" >&2; exit 2; }
+        grep -q '"profile":"full","reps":5' "$HERE/results/$r/$r.jsonl" || { echo "$r is not a full run of 5 repetitions" >&2; exit 2; }
+        summarize --check "$HERE/results/$r/$r.jsonl" || { echo "$r is incomplete: not pooled" >&2; exit 2; }
     done
     summarize "$HERE/results/r1/r1.jsonl" "$HERE/results/r2/r2.jsonl" "$HERE/results/r3/r3.jsonl" > "$O/summary.md"
     ;;

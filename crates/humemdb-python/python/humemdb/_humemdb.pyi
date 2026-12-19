@@ -105,8 +105,8 @@ class Connection:
         key: str | None = None,
         source: str | None = None,
         target: str | None = None,
-        source_key: str = "src",
-        target_key: str = "dst",
+        source_key: str | None = None,
+        target_key: str | None = None,
         format: Literal["csv", "jsonl", "json"] | None = None,
         on_conflict: Literal["fail", "ignore", "replace"] = "fail",
     ) -> ImportResult:
@@ -114,7 +114,7 @@ class Connection:
         not grow with the file. Name what it holds with exactly one of `table=`, `documents=` (one
         JSON object per row, into the column `doc`), `node=` (a label, with `key=`), or
         `relationship=` (a type, with `source=` and `target=` labels, and `source_key=` and
-        `target_key=` for the file columns that hold the two ends). A missing table or label is made
+        `target_key=` for the file columns that hold the two ends, `"src"` and `"dst"` when left out). A missing table or label is made
         from the file: names from the header, and a column is a number only if every value in the
         file is one. An existing one keeps its declared types, and a column it lacks is an error
         that names the fix. `on_conflict` is what a duplicate key does. A bad row raises DataError

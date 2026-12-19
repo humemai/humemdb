@@ -584,3 +584,64 @@ fn a_table_of_the_temp_schema_with_the_same_name_does_not_take_the_rows() {
         vec![vec![int(2)]]
     );
 }
+
+#[test]
+fn keys_must_be_the_tables_keys_and_present_when_the_file_has_them() {
+    let d = dir("keys");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT, n INTEGER)")
+        .unwrap();
+    let mut replace = table("items", None);
+    replace.on_conflict = OnConflict::Replace;
+    let e = db
+        .import_file(put(&d, "a.csv", "name\nx\n"), &replace)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("needs the column id"), "{e}");
+    let e = db
+        .import_file(
+            put(&d, "b.csv", "id,name\n1,x\n"),
+            &table("items", Some("name")),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not the key of items"), "{e}");
+    let e = db
+        .import_file(
+            put(&d, "c.csv", "id,name\n1,Ada\n,Grace\n"),
+            &table("items", None),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("line 3") && e.contains("key cannot be empty"),
+        "{e}"
+    );
+    let e = db
+        .import_file(
+            put(&d, "d.jsonl", "{\"id\": 1, \"n\": [1]}\n"),
+            &table("items", None),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 1") && e.contains("column n"), "{e}");
+    assert_eq!(q(&db, "SELECT count(*) FROM items"), vec![vec![int(0)]]);
+}
+
+#[test]
+fn a_table_without_foreign_keys_on_src_and_dst_is_not_a_relationship_table() {
+    let d = dir("nofk");
+    let db = Database::open_in_memory().unwrap();
+    db.import_file(put(&d, "p.csv", "id\n1\n"), &node("P", Some("id")))
+        .unwrap();
+    db.execute_batch("CREATE TABLE knows(src INTEGER, dst INTEGER)")
+        .unwrap();
+    let e = db
+        .import_file(
+            put(&d, "k.csv", "src,dst\n1,1\n"),
+            &rel("knows", "P", "P", "src", "dst"),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no foreign keys on src and dst"), "{e}");
+}

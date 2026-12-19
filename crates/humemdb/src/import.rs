@@ -323,6 +323,9 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
 }
 
 fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
+    if matches!(cell, Cell::Json(_)) && matches!(want, Want::Int | Want::Real | Want::Bool) {
+        return Err("a JSON array or object does not fit a number or boolean column".to_owned());
+    }
     let text = |c: &Cell| match c {
         Cell::Text(s) | Cell::Csv(s) | Cell::Json(s) => Some(s.clone()),
         _ => None,
@@ -563,6 +566,12 @@ impl<R: BufRead> CsvReader<R> {
                         field.push(c);
                     }
                     i += 1;
+                }
+                if field.len() > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {start}: a record longer than {} MiB, the most one may hold",
+                        MAX_RECORD >> 20
+                    )));
                 }
                 if !in_q {
                     break;
@@ -995,6 +1004,20 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         )));
     }
 
+    if exists && let Kind::Table { key: Some(k), .. } | Kind::Node { key: Some(k), .. } = &o.kind {
+        let pk: Vec<&str> = table_cols
+            .iter()
+            .filter(|c| c.pk > 0)
+            .map(|c| c.name.as_str())
+            .collect();
+        if !pk.is_empty() && !pk.contains(&k.as_str()) {
+            return Err(Error::Misuse(format!(
+                "key={k} is not the key of {name}, which is {}: leave key= out, or name it",
+                pk.join(", ")
+            )));
+        }
+    }
+
     // which table column each file column goes to
     let (src_col, dst_col) = match &o.kind {
         Kind::Relationship {
@@ -1019,7 +1042,17 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                     "SELECT \"table\", \"from\" FROM pragma_foreign_key_list(?1, 'main')",
                     &[Value::Text(name.to_owned())],
                 )?;
-                for fk in fks.to_values() {
+                let found = fks.to_values();
+                let ends = found
+                    .iter()
+                    .filter(|r| matches!(&r[1], Value::Text(f) if f == "src" || f == "dst"))
+                    .count();
+                if ends < 2 {
+                    return Err(Error::Misuse(format!(
+                        "{name} has no foreign keys on src and dst to node tables, so a graph would not see its rows: declare it with CREATE REL TABLE"
+                    )));
+                }
+                for fk in found {
                     let (Value::Text(to), Value::Text(from)) = (&fk[0], &fk[1]) else {
                         continue;
                     };
@@ -1059,6 +1092,13 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         }
         dest.push(d.to_owned());
     }
+    // the columns of the file that are the key of the table
+    let key_at: Vec<usize> = dest
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| table_cols.iter().any(|t| &t.name == *d && t.pk > 0))
+        .map(|(i, _)| i)
+        .collect();
     let wants: Vec<Want> = dest
         .iter()
         .map(|d| {
@@ -1102,6 +1142,12 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                 "on_conflict='replace' needs a key to find the row: the table {name} has no primary key"
             )));
         }
+        if let Some(k) = keys.iter().find(|k| !dest.contains(&k.name)) {
+            return Err(Error::Misuse(format!(
+                "on_conflict='replace' finds the row by its key: the file needs the column {} of {name}",
+                k.name
+            )));
+        }
         let key_names: Vec<String> = keys.iter().map(|c| quote(&c.name)).collect();
         let sets: Vec<String> = dest
             .iter()
@@ -1140,8 +1186,11 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                 }
                 Err(first) => {
                     h.end_call(false)?;
-                    // the rows one by one, to find the line
-                    h.begin_call()?;
+                    // the rows one by one, to find the line (when SQLite ended the transaction
+                    // itself, a trigger's RAISE(ROLLBACK), the first error is the one to give)
+                    if h.begin_call().is_err() {
+                        return Err(first);
+                    }
                     for (row, pos) in chunk.iter().zip(at.iter()) {
                         if let Err(e) = h.many(&sql, std::slice::from_ref(row)) {
                             h.end_call(false)?;
@@ -1194,6 +1243,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             }
         }
         let mut row = Vec::with_capacity(cells.len());
+        let key_cells: Vec<usize> = key_at.clone();
         for ((cell, want), column) in cells.into_iter().zip(&wants).zip(&shape.columns) {
             let v =
                 coerce(cell, *want).map_err(|m| data(format!("{pos}: column {column}: {m}")))?;
@@ -1203,6 +1253,12 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                     _ => 0,
                 };
             row.push(v);
+        }
+        if let Some(i) = key_cells.iter().find(|i| row[**i] == Value::Null) {
+            return Err(data(format!(
+                "{pos}: column {}: a key cannot be empty",
+                shape.columns[*i]
+            )));
         }
         chunk.push(row);
         at.push(pos);

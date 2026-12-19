@@ -1427,7 +1427,7 @@ impl Connection {
 
     /// Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
     /// relationships: all rows or none (#751). The file is read by this call, never by a statement.
-    #[pyo3(signature = (path, *, table=None, documents=None, node=None, relationship=None, key=None, source=None, target=None, source_key="src", target_key="dst", format=None, on_conflict="fail"))]
+    #[pyo3(signature = (path, *, table=None, documents=None, node=None, relationship=None, key=None, source=None, target=None, source_key=None, target_key=None, format=None, on_conflict="fail"))]
     #[allow(clippy::too_many_arguments)]
     fn import_file(
         &self,
@@ -1440,8 +1440,8 @@ impl Connection {
         key: Option<String>,
         source: Option<String>,
         target: Option<String>,
-        source_key: &str,
-        target_key: &str,
+        source_key: Option<&str>,
+        target_key: Option<&str>,
         format: Option<&str>,
         on_conflict: &str,
     ) -> PyResult<ImportResult> {
@@ -1458,8 +1458,12 @@ impl Connection {
         if key.is_some() && table.is_none() && node.is_none() {
             return Err(wrong("key= is for table= and node="));
         }
-        if (source.is_some() || target.is_some()) && relationship.is_none() {
-            return Err(wrong("source= and target= are for relationship="));
+        if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
+            && relationship.is_none()
+        {
+            return Err(wrong(
+                "source=, target=, source_key=, and target_key= are for relationship=",
+            ));
         }
         let kind = if let Some(name) = table {
             humemdb::ImportKind::Table { name, key }
@@ -1472,8 +1476,8 @@ impl Connection {
                 name: relationship.unwrap_or_default(),
                 source,
                 target,
-                source_key: source_key.to_owned(),
-                target_key: target_key.to_owned(),
+                source_key: source_key.unwrap_or("src").to_owned(),
+                target_key: target_key.unwrap_or("dst").to_owned(),
             }
         };
         let format = match format {

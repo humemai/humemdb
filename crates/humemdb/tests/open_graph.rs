@@ -1587,11 +1587,17 @@ fn declared_rows_joined_by_an_open_type_are_found_untyped_and_detach_deleted_tog
     )
     .unwrap();
     assert_eq!(int(&db, "MATCH (:Pet)-[r]->(:Pet) RETURN count(r)"), 1);
-    db.cypher(
-        "MATCH (a:Pet {id: 1}), (b:Pet {id: 2}) DETACH DELETE a, b",
-        &[],
-    )
-    .unwrap();
+    let done = db
+        .cypher(
+            "MATCH (a:Pet {id: 1}), (b:Pet {id: 2}) DETACH DELETE a, b",
+            &[],
+        )
+        .unwrap();
+    let counters = done.counters.unwrap();
+    assert_eq!(
+        (counters.nodes_deleted, counters.relationships_deleted),
+        (2, 1)
+    );
     assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"), 0);
 }
 

@@ -898,9 +898,22 @@ impl<'a> Writer<'a> {
             )));
         }
         out.steps.push(Step::Delete(Delete {
-            counted: Some(format!(
-                "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
-            )),
+            counted: Some(if open_codes.len() > 1 {
+                // a row of the open graph's edge table that several sources found is one
+                // relationship (its key is one column)
+                let list = open_codes
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0 AND \"s\" NOT IN ({list})) + count(DISTINCT \"k0\") FILTER (WHERE \"s\" IN ({list})) FROM {GONE_SQL}"
+                )
+            } else {
+                format!(
+                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
+                )
+            }),
             removals: relationships,
         }));
         // no row refers to a node that goes: the database's actions would change it, or it

@@ -30,6 +30,10 @@ const CHUNK_BYTES: usize = 4 << 20;
 /// limit): the memory of an import is bounded by these and the chunk, not by the file.
 const MAX_RECORD: usize = 64 << 20;
 const MAX_COLUMNS: usize = 2000;
+/// The bytes before an element of a JSON array (the comma and white space after the one before)
+/// are counted with it, so the cap on an element leaves this much for them: a legal element is
+/// never refused, and a longer one is stopped at most this much late.
+const SEPARATOR_SLACK: usize = 1 << 20;
 
 /// The format of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,11 +416,83 @@ impl std::fmt::Display for Pos {
 
 enum Rec {
     Csv(Vec<Option<String>>),
-    /// A JSON object as `(key, value)` in the order of the file (a repeated key appears twice,
-    /// and the later one wins where cells are set in order).
+    /// A JSON object as `(key, value)` in the order of the file (a repeated key once, at its
+    /// first place, with its last value).
     Obj(Vec<(String, Cell)>),
     /// A JSON object for a documents table: kept whole, as a document.
     Doc(serde_json::Map<String, serde_json::Value>),
+}
+
+/// A JSON value read as it is written. With the `raw_value` feature on, `serde_json::Value`
+/// takes an object whose first key is its private marker for a raw value, and turns it into
+/// that value (a document `{"a": {"$serde_json::private::RawValue": "0"}}` would change), so the
+/// import builds its `Value`s through this type, which treats every key as a key.
+struct Plain(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for Plain {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        use serde_json::Value as J;
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Plain;
+            fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                out.write_str("a JSON value")
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::Bool(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::from(v)))
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::from(v)))
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::from(v)))
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::String(v.to_owned())))
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Plain, E> {
+                Ok(Plain(J::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Plain, A::Error> {
+                let mut out = Vec::new();
+                while let Some(Plain(v)) = seq.next_element()? {
+                    out.push(v);
+                }
+                Ok(Plain(J::Array(out)))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Plain, A::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some((k, Plain(v))) = map.next_entry::<String, Plain>()? {
+                    out.insert(k, v);
+                }
+                Ok(Plain(J::Object(out)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// What a JSON error says. The reader of a table row captures each value's text with `RawValue`,
+/// which refuses an object whose first key is serde_json's private marker: said plainly here
+/// instead of as "unsupported nesting" (a document keeps such a key; see [`Plain`]).
+fn json_message(e: &serde_json::Error) -> String {
+    if e.to_string().contains("nesting of RawValue") {
+        format!(
+            "{e}: a value has the key `$serde_json::private::RawValue`, which a table row cannot hold; import the file as documents"
+        )
+    } else {
+        e.to_string()
+    }
 }
 
 /// One JSON object read in file order. A number is read from its text, so an integer beyond 64
@@ -441,8 +517,9 @@ fn raw_cell(raw: &str) -> std::result::Result<Cell, String> {
             }
         }
         _ => Cell::Json(
-            serde_json::from_str::<serde_json::Value>(raw)
+            serde_json::from_str::<Plain>(raw)
                 .map_err(|e| e.to_string())?
+                .0
                 .to_string(),
         ),
     })
@@ -462,9 +539,33 @@ impl<'de> serde::Deserialize<'de> for Ordered {
                 self,
                 mut map: A,
             ) -> std::result::Result<Ordered, A::Error> {
-                let mut out = Vec::new();
+                let mut out: Vec<(String, Cell)> = Vec::new();
+                // a repeated key keeps its first place and takes the last value, as in a map;
+                // found by a scan while the object is small, by an index once it is wide
+                let mut index: Option<HashMap<String, usize>> = None;
                 while let Some((k, v)) = map.next_entry::<String, Box<RawValue>>()? {
-                    out.push((k, raw_cell(v.get()).map_err(serde::de::Error::custom)?));
+                    let cell = raw_cell(v.get()).map_err(serde::de::Error::custom)?;
+                    if out.len() == 16 && index.is_none() {
+                        index = Some(
+                            out.iter()
+                                .enumerate()
+                                .map(|(i, e)| (e.0.clone(), i))
+                                .collect(),
+                        );
+                    }
+                    let at = match &index {
+                        Some(m) => m.get(&k).copied(),
+                        None => out.iter().position(|e| e.0 == k),
+                    };
+                    match at {
+                        Some(i) => out[i].1 = cell,
+                        None => {
+                            if let Some(m) = &mut index {
+                                m.insert(k.clone(), out.len());
+                            }
+                            out.push((k, cell));
+                        }
+                    }
                 }
                 Ok(Ordered(Some(out)))
             }
@@ -526,7 +627,7 @@ impl<R: Read> Read for Capped<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
         self.read.set(self.read.get() + n as u64);
-        if self.read.get() - self.mark.get() > MAX_RECORD as u64 {
+        if self.read.get() - self.mark.get() > (MAX_RECORD + SEPARATOR_SLACK) as u64 {
             self.tripped.set(true);
             return Err(std::io::Error::other("a record is too long"));
         }
@@ -808,7 +909,7 @@ fn scan(
                 }
                 let pos = Pos { n, element: false };
                 let rec = if documents {
-                    match serde_json::from_str::<serde_json::Value>(text) {
+                    match serde_json::from_str::<Plain>(text).map(|p| p.0) {
                         Ok(serde_json::Value::Object(o)) => Ok(Some(Rec::Doc(o))),
                         Ok(_) => Ok(None),
                         Err(e) => Err(e),
@@ -819,7 +920,9 @@ fn scan(
                 match rec {
                     Ok(Some(rec)) => f(Event::Row(pos, rec))?,
                     Ok(None) => return Err(data(format!("{pos}: a row is one JSON object"))),
-                    Err(e) => return Err(data(format!("{pos}: not valid JSON: {e}"))),
+                    Err(e) => {
+                        return Err(data(format!("{pos}: not valid JSON: {}", json_message(&e))));
+                    }
                 }
             }
         }
@@ -847,8 +950,8 @@ fn scan(
                         // each element may hold a record's worth of bytes, counted as it is read
                         self.mark.set(self.read.get());
                         let next = if self.documents {
-                            seq.next_element::<serde_json::Value>().map(|v| {
-                                v.map(|v| match v {
+                            seq.next_element::<Plain>().map(|v| {
+                                v.map(|Plain(v)| match v {
                                     serde_json::Value::Object(o) => Some(Rec::Doc(o)),
                                     _ => None,
                                 })
@@ -910,9 +1013,10 @@ fn scan(
             }
             out.and_then(|()| de.end()).map_err(|e| {
                 data(format!(
-                    "not a JSON array of objects (line {}, column {}): {e}",
+                    "not a JSON array of objects (line {}, column {}): {}",
                     e.line(),
-                    e.column()
+                    e.column(),
+                    json_message(&e)
                 ))
             })?;
         }

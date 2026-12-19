@@ -729,3 +729,83 @@ fn a_node_label_with_a_space_is_imported_and_found_in_cypher() {
             .contains("FROM `my label` TO `my label`")
     );
 }
+
+#[test]
+fn a_key_that_looks_like_serde_jsons_raw_value_marker_is_kept() {
+    let d = dir("marker");
+    let f = put(
+        &d,
+        "m.jsonl",
+        "{\"payload\":{\"$serde_json::private::RawValue\":\"0\"}}\n",
+    );
+    let db = Database::open_in_memory().unwrap();
+    db.import_file(
+        &f,
+        &ImportOptions {
+            kind: ImportKind::Documents { name: "m".into() },
+            format: None,
+            on_conflict: OnConflict::Fail,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        q(&db, "SELECT doc FROM m"),
+        vec![vec![text(
+            "{\"payload\":{\"$serde_json::private::RawValue\":\"0\"}}"
+        )]]
+    );
+    let a = put(
+        &d,
+        "m.json",
+        "[{\"id\":1,\"p\":{\"$serde_json::private::RawValue\":\"0\"}}]",
+    );
+    // a table row captures values with RawValue, which cannot hold that key: a clear error
+    let err = db
+        .import_file(&a, &table("t", Some("id")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("import the file as documents"), "{err}");
+}
+
+#[test]
+fn a_repeated_key_takes_its_type_from_the_last_value_at_the_first_place() {
+    let d = dir("dupkey");
+    let f = put(&d, "d.jsonl", "{\"id\":\"discarded\",\"x\":1,\"id\":1}\n");
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &table("d", Some("id"))).unwrap();
+    assert_eq!(
+        got.columns,
+        vec![
+            ("id".to_owned(), "INTEGER".to_owned()),
+            ("x".to_owned(), "INTEGER".to_owned())
+        ]
+    );
+    assert_eq!(q(&db, "SELECT id, x FROM d"), vec![vec![int(1), int(1)]]);
+}
+
+#[test]
+fn a_json_array_element_of_exactly_the_record_limit_after_a_comma_is_accepted() {
+    let d = dir("exact");
+    let (head, tail) = ("{\"id\":2,\"s\":\"", "\"}");
+    let fill = "x".repeat((64 << 20) - head.len() - tail.len());
+    let body = format!("[{{\"id\":1,\"s\":\"a\"}},\n  {head}{fill}{tail}]");
+    let f = put(&d, "e.json", &body);
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(db.import_file(&f, &table("e", Some("id"))).unwrap().rows, 2);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_label_with_a_backtick_is_imported_joined_and_found() {
+    let d = dir("tick");
+    let f = put(&d, "c.csv", "id,name\n1,Ada\n");
+    let db = Database::open_in_memory().unwrap();
+    db.import_file(&f, &node("a`b", Some("id"))).unwrap();
+    let t = put(&d, "t.csv", "a,b\n1,1\n");
+    db.import_file(&t, &rel("knows", "a`b", "a`b", "a", "b"))
+        .unwrap();
+    let r = db
+        .cypher("MATCH (n:`a``b`)-[:knows]->(m) RETURN m.name", &[])
+        .unwrap();
+    assert_eq!(r.to_values(), vec![vec![text("Ada")]]);
+}

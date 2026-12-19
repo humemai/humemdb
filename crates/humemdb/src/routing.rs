@@ -21,7 +21,11 @@
 //! * the copy cannot be brought up to date, or DuckDB fails on the statement;
 //! * (automatic choice only) the copy is missing or due for a rebuild, which a read never waits for: it
 //!   runs on SQLite, and when DuckDB would pay if the copy were ready, one background build starts,
-//!   or the predicted saving does not exceed the predicted catch-up wait.
+//!   or the predicted saving does not exceed the predicted catch-up wait;
+//! * (automatic choice only) the copy is behind and a catch-up would wait longer than this read saves (#748):
+//!   the read never waits for it. It runs on SQLite and adds its saving to the sum of missed savings; when
+//!   that sum passes the wait, the catch-up starts on the thread of the background build, the sum starts again,
+//!   and the reads after it find the copy fresh.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -424,7 +428,7 @@ impl Database {
 
     /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
     /// the copy when the answer is certain to be SQLite's (the closed list), the copy is there and
-    /// needs no rebuild, and the predicted time saved, with the savings missed before it, is larger than the predicted wait to catch up
+    /// needs no rebuild, and the predicted time saved by this read is larger than the predicted wait to catch up
     /// (`worth.rs`, W2); otherwise from SQLite.
     pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
         self.route(sql, params, true)
@@ -645,7 +649,8 @@ impl Database {
     ) -> std::result::Result<(String, Estimate), String> {
         if self.copy_building() {
             return Err(
-                "SQLite: copy building (a build of the copy runs in the background)".into(),
+                "SQLite: copy building (a build or a catch-up of the copy runs in the background)"
+                    .into(),
             );
         }
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
@@ -723,6 +728,18 @@ impl Database {
         };
         let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
+        if verdict.catch_up && rebuild.is_none() {
+            // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
+            // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
+            self.shared.missed.reset();
+            return Err(match self.start_build(facts.version) {
+                Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
+                Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
+                Started::Failed(why) => format!(
+                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+                ),
+            });
+        }
         if !verdict.duckdb {
             // a read that a fresh copy would have won adds its saving to the sum
             if verdict.saving > 0.0 {
@@ -739,7 +756,7 @@ impl Database {
                 ),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".to_string(),
                 Started::Failed(why) => format!(
-                    "SQLite: the last build of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
                 ),
             }),
         }

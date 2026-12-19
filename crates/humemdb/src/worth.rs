@@ -10,15 +10,18 @@
 //!   indexes, so a point lookup in a big table costs a full scan there);
 //! * the copy must first catch up with the changes pending since its watermark.
 //!
-//! DuckDB runs the statement only when the savings add up to more than the catch-up (#688): its own
-//! saving plus the savings of the statements before it that DuckDB would have won with a fresh copy
-//! (`Missed`). Then the copy catches up and the sum starts again from zero. There is no learning: the
-//! constants below are the whole model.
+//! A read runs on DuckDB while the copy has changes to catch up only when its own saving is larger than the
+//! wait (#748): no read waits for a catch-up that it does not repay. Otherwise it runs on SQLite and adds its
+//! saving to the savings of the statements before it that DuckDB would have won with a fresh copy
+//! (`Missed`). When that sum passes the wait, the catch-up starts on the thread of the background build, the
+//! read is still answered by SQLite, and the sum starts again from zero; the reads after the catch-up find a
+//! fresh copy (#688). There is no learning: the constants below are the whole model.
 //!
 //! This is the ski-rental rule. Renting is running on SQLite, and each rented read costs its saving;
-//! buying is the catch-up. Buying once the rent paid has reached the price costs at most the price twice
-//! (the rent paid, which is below the price, plus the price) where the best choice in hindsight costs
-//! the smaller of the two: never to catch up, or to catch up first.
+//! buying is the catch-up, paid in the background. Buying once the rent paid has reached the price costs at
+//! most the price twice plus one read (the rent paid, which is below the price plus the read that starts
+//! the catch-up, plus the price) where the best choice in hindsight costs the smaller of the two: never to
+//! catch up, or to catch up first.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,7 +107,11 @@ pub(crate) struct Estimate {
 /// The two sides of the rule.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Verdict {
+    /// DuckDB answers this read now: the copy is fresh, or this read saves more than the catch-up costs.
     pub duckdb: bool,
+    /// SQLite answers this read, and the catch-up starts in the background: the savings missed before, with
+    /// this one, are more than its price, and this read alone does not repay it.
+    pub catch_up: bool,
     pub reason: String,
     /// What DuckDB would save on this statement with a fresh copy, ns: positive means that the
     /// statement is worth adding to `Missed` when it ran on SQLite.
@@ -140,24 +147,31 @@ impl Missed {
     }
 }
 
-/// W2: DuckDB when the predicted saving, with the savings missed before it (`missed`), is larger than
-/// the predicted catch-up wait. A statement that DuckDB would not win with a fresh copy never goes
-/// there, whatever was missed. The caller adds a positive `saving` to `Missed` when this says SQLite,
-/// and resets it when the catch-up has been tried.
+/// W2. DuckDB answers when this read alone saves more than the wait to catch up (no read waits for a catch-up that
+/// it does not repay itself, #748). Otherwise SQLite answers; when the savings missed before it, with this one, pass
+/// the wait, the catch-up starts in the background (`catch_up`) and the reads after it find a fresh copy. A
+/// statement that DuckDB would not win with a fresh copy never goes there or starts a catch-up, whatever was missed.
+/// The caller adds a positive `saving` to `Missed` when this says SQLite, and resets it when a catch-up starts.
 pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
     let duck_ns = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
     let wait = cost::catchup_ns(e.duck_rows, pending);
-    let duckdb = saving > 0.0 && saving + missed > wait;
+    let duckdb = saving > 0.0 && saving > wait;
+    let catch_up = !duckdb && pending > 0 && saving > 0.0 && saving + missed > wait;
     let ms = |ns: f64| ns / 1e6;
+    let (head, tail) = if duckdb {
+        ("DuckDB pays", "exceeds")
+    } else if catch_up {
+        (
+            "SQLite answers while the copy catches up in the background",
+            "exceeds",
+        )
+    } else {
+        ("SQLite is enough", "does not exceed")
+    };
     let reason = format!(
-        "{}: SQLite's plan touches about {:.0} rows (predicted {:.2} ms plus its fixed cost), DuckDB scans {:.0} rows (predicted {:.2} ms), \
-         the copy has {pending} changes to catch up (predicted wait {:.2} ms); predicted saving {:.2} ms plus {:.2} ms missed before {} the wait",
-        if duckdb {
-            "DuckDB pays"
-        } else {
-            "SQLite is enough"
-        },
+        "{head}: SQLite's plan touches about {:.0} rows (predicted {:.2} ms plus its fixed cost), DuckDB scans {:.0} rows (predicted {:.2} ms), \
+         the copy has {pending} changes to catch up (predicted wait {:.2} ms); predicted saving {:.2} ms plus {:.2} ms missed before {tail} the wait",
         e.touched,
         ms(e.sqlite_ns),
         e.duck_rows,
@@ -165,10 +179,10 @@ pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
         ms(wait),
         ms(saving),
         ms(missed),
-        if duckdb { "exceeds" } else { "does not exceed" },
     );
     Verdict {
         duckdb,
+        catch_up,
         reason,
         saving,
     }
@@ -482,8 +496,15 @@ mod tests {
         assert!(decide(&heavy(), 0, 0.0).duckdb);
         // 440 ms saved, 200 000 changes pending: 1 s of catch-up, so one read does not pay it
         assert!(!decide(&heavy(), 200_000, 0.0).duckdb);
-        // but with 600 ms missed before it, the sum does
-        assert!(decide(&heavy(), 200_000, 600e6).duckdb);
+        // but with 600 ms missed before it, the sum does: the catch-up starts in the background, and this read
+        // stays on SQLite (it never waits for a catch-up that it does not repay itself)
+        let v = decide(&heavy(), 200_000, 600e6);
+        assert!(!v.duckdb && v.catch_up);
+        // a catch-up that this read repays alone is waited for: 440 ms saved, 10 000 changes pending (50 ms)
+        assert!(decide(&heavy(), 10_000, 0.0).duckdb);
+        // nothing pending: no catch-up to start
+        assert!(!decide(&heavy(), 0, 0.0).catch_up);
+        assert!(!decide(&lookup(), 200_000, 1e12).catch_up);
         // a read that DuckDB would not win never goes there, whatever was missed
         assert!(!decide(&lookup(), 0, 1e12).duckdb);
         assert!(decide(&lookup(), 0, 0.0).saving < 0.0);
@@ -497,7 +518,13 @@ mod tests {
         for e in reads {
             let v = decide(e, pending, missed.get());
             let duck = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
-            if v.duckdb {
+            if v.catch_up {
+                // in the background: its price is paid, and this read runs on SQLite
+                total +=
+                    cost::catchup_ns(e.duck_rows, pending) + cost::SQLITE_FIXED_NS + e.sqlite_ns;
+                pending = 0;
+                missed.reset();
+            } else if v.duckdb {
                 if pending > 0 {
                     total += cost::catchup_ns(e.duck_rows, pending);
                     pending = 0;
@@ -533,6 +560,15 @@ mod tests {
         sqlite.min(first)
     }
 
+    /// The read that starts the catch-up runs on SQLite too (it never waits for the catch-up, #748): the rent paid
+    /// is below the price plus that one read, so the bound is twice the best choice plus the longest read.
+    fn slack(reads: &[Estimate]) -> f64 {
+        reads
+            .iter()
+            .map(|e| cost::SQLITE_FIXED_NS + e.sqlite_ns)
+            .fold(1.0, f64::max)
+    }
+
     #[test]
     fn the_rule_never_costs_more_than_twice_the_best_choice() {
         // a backlog of 20 000 changes (0.1 s) and reads that each save 157 ms: the fourth pays it
@@ -548,7 +584,7 @@ mod tests {
                 ];
                 let (rule, best) = (run(&reads, pending), best(&reads, pending));
                 assert!(
-                    rule <= 2.0 * best + 1.0,
+                    rule <= 2.0 * best + slack(&reads),
                     "{n} reads, {pending} pending: {rule} against {best}"
                 );
             }
@@ -559,7 +595,7 @@ mod tests {
             mixed.push(if k % 10 == 0 { heavy() } else { lookup() });
         }
         for pending in [10, 20_000, 1_000_006] {
-            assert!(run(&mixed, pending) <= 2.0 * best(&mixed, pending) + 1.0);
+            assert!(run(&mixed, pending) <= 2.0 * best(&mixed, pending) + slack(&mixed));
         }
     }
 
@@ -572,9 +608,10 @@ mod tests {
             reads += 1;
             assert!(reads < 1000, "the copy is never caught up");
             let v = decide(&heavy(), 1_000_006, missed.get());
-            if v.duckdb {
+            if v.catch_up {
                 break;
             }
+            assert!(!v.duckdb);
             missed.add(v.saving);
         }
         // 5 s / 0.44 s: after about 12 reads, and not before the sum passes the wait

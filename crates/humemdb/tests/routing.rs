@@ -839,12 +839,15 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
     let mut why = String::new();
     for _ in 0..600 {
         why = db.query_routed(AGG, &[]).unwrap().reason.to_string();
-        if why.contains("last build of the copy failed") {
+        if why.contains("last build or catch-up of the copy failed") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(why.contains("last build of the copy failed"), "{why}");
+    assert!(
+        why.contains("last build or catch-up of the copy failed"),
+        "{why}"
+    );
     // the old copy file is still there, and reads are right on SQLite
     assert!(dir.join("a.db-duckdb").exists());
     let got = db.query_routed(AGG, &[]).unwrap();
@@ -888,7 +891,9 @@ fn a_build_that_met_a_long_write_is_started_again_by_a_later_read() {
         let got = db.query_routed(AGG, &[]).unwrap();
         assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
         why = got.reason.to_string();
-        if db.copy_builds_started() >= 2 || why.contains("last build of the copy failed") {
+        if db.copy_builds_started() >= 2
+            || why.contains("last build or catch-up of the copy failed")
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1397,5 +1402,179 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
     let sql = "SELECT avg(score) FROM (SELECT avg(score) AS score FROM t) s";
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// A read never waits for a catch-up that it does not repay itself (#748): the catch-up runs on the thread of the
+// background build, the read is answered by SQLite, and the reads after it find a fresh copy. A scan of 600,000
+// rows saves about 265 ms; a catch-up of 55,000 changes waits about 277 ms (below the share of about 82,000 at
+// which a rebuild is cheaper instead).
+const BATCH: i64 = 55_000;
+
+#[test]
+fn a_read_never_waits_for_a_catch_up_it_does_not_repay_and_the_catch_up_runs_in_the_background() {
+    let (db, dir) = behind("bg-catch-up", BATCH);
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
+    // the first read adds its saving to the sum and does not start anything
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    assert!(
+        first.reason.contains("SQLite is enough"),
+        "{}",
+        first.reason
+    );
+    assert_eq!(db.copy_builds_started(), 0);
+    // the second does: SQLite answers, and the catch-up starts on a thread of its own
+    let second = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(second.engine, Engine::Sqlite, "{}", second.reason);
+    assert!(second.reason.contains("catching up"), "{}", second.reason);
+    assert_eq!(db.copy_builds_started(), 1);
+    same(AGG, &sqlite_rows(&db), &second.rows);
+    // parked before it takes the log: reads run on SQLite, none waits, none starts another
+    probe.wait_parked();
+    for _ in 0..3 {
+        let during = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(during.engine, Engine::Sqlite);
+        assert!(during.reason.contains("copy building"), "{}", during.reason);
+        same(AGG, &sqlite_rows(&db), &during.rows);
+    }
+    // a write that commits while it is parked is in the next answer of DuckDB
+    db.execute("INSERT INTO big (grp, amount) VALUES (1, 1000000.5)", &[])
+        .unwrap();
+    db.execute("UPDATE big SET amount = -5 WHERE id = 500000", &[])
+        .unwrap();
+    db.execute("DELETE FROM big WHERE id = 500001", &[])
+        .unwrap();
+    probe.release();
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    assert_eq!(db.copy_builds_started(), 1);
+    // it was a catch-up: no page of a rebuild was copied (the one check is its start)
+    assert_eq!(probe.page_starts(), 1);
+    // and a commit after it is taken as before
+    db.execute("DELETE FROM big WHERE id = 500002", &[])
+        .unwrap();
+    let last = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &last.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn closing_during_a_background_catch_up_neither_hangs_nor_leaks() {
+    let (db, dir) = behind("bg-catch-up-close", BATCH);
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
+    db.query_routed(AGG, &[]).unwrap();
+    let second = db.query_routed(AGG, &[]).unwrap();
+    assert!(second.reason.contains("catching up"), "{}", second.reason);
+    probe.wait_parked();
+    drop(db);
+    // the close returned while the catch-up was parked; released, it sees that the last handle is gone and stops
+    probe.release();
+    probe.wait_abandoned();
+    assert_eq!(probe.abandoned(), 1);
+    // the file opens again, and a forced read catches the copy up
+    let db = Database::open(dir.join("a.db")).unwrap();
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    same(AGG, &sqlite_rows(&db), &forced.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_catch_up_that_fails_is_not_tried_again_and_a_forced_read_can() {
+    let (db, dir) = sized("bg-catch-up-fails", 600_000);
+    db.execute_batch("CREATE TABLE tx (id INTEGER PRIMARY KEY, s TEXT)")
+        .unwrap();
+    // the new table is a schema change: a forced read builds the copy again
+    db.query_on("SELECT count(*) FROM tx", &[], Engine::DuckDb)
+        .unwrap();
+    let fresh = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    // behind by less than the share, and a blob in a TEXT column, which the copy cannot keep: the catch-up fails
+    db.execute(
+        &format!("UPDATE big SET amount = amount + 1 WHERE id <= {BATCH}"),
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO tx (s) VALUES (x'6162')", &[])
+        .unwrap();
+    let mut why = String::new();
+    for _ in 0..600 {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+        why = got.reason.to_string();
+        if why.contains("last build or catch-up of the copy failed") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        why.contains("last build or catch-up of the copy failed"),
+        "{why}"
+    );
+    assert_eq!(db.copy_builds_started(), 1, "it was tried again");
+    for _ in 0..5 {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite);
+        same(AGG, &sqlite_rows(&db), &got.rows);
+    }
+    assert_eq!(db.copy_builds_started(), 1, "it was tried again");
+    // the cause gone, a forced read catches up and answers as SQLite does
+    db.execute("DELETE FROM tx", &[]).unwrap();
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    same(AGG, &sqlite_rows(&db), &forced.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_read_after_each_large_batch_never_waits_and_many_reads_reach_duckdb() {
+    // one read per batch: the saving never repays the catch-up, so no read goes to DuckDB with a large catch-up
+    // pending, and the background work that the sum starts keeps the copy usable
+    let (db, dir) = behind("bg-trace-sparse", BATCH);
+    let mut waited = 0;
+    for round in 0..6 {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        same(AGG, &sqlite_rows(&db), &got.rows);
+        if got.engine == Engine::DuckDb {
+            // allowed only when nothing large was pending (a catch-up the background had already made)
+            if !got.reason.contains("has 0 changes") {
+                waited += 1;
+            }
+        }
+        db.execute(
+            &format!(
+                "UPDATE big SET amount = amount + 1 WHERE id > {} AND id <= {}",
+                round * 1000,
+                round * 1000 + BATCH
+            ),
+            &[],
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    assert_eq!(waited, 0, "a read waited for a large catch-up");
+    let _ = std::fs::remove_dir_all(dir);
+    // many reads between batches: DuckDB takes over once the background catch-up has run
+    let (db, dir) = behind("bg-trace-dense", BATCH);
+    let mut sqlite_before_start = 0;
+    loop {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        if got.reason.contains("catching up") {
+            break;
+        }
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+        sqlite_before_start += 1;
+        assert!(sqlite_before_start < 5, "{}", got.reason);
+    }
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    assert!(
+        after.reason.contains("0 changes to catch up"),
+        "{}",
+        after.reason
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

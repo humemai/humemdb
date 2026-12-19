@@ -2970,3 +2970,65 @@ fn a_plain_real_read_with_arithmetic_still_reaches_the_copy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+/// Automatic reads (`query_routed`) interleaved with large writes, so that the copy is caught up in the background while
+/// reads run (#748): every answer is SQLite's, whichever engine gave it, and the copy is reached.
+#[test]
+fn automatic_reads_between_large_writes_answer_as_sqlite_does() {
+    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 20);
+    let mut routed = 0;
+    for seed in seeds() {
+        let dir = scratch(&format!("auto{seed}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(FUZZ_SCHEMA).unwrap();
+        db.execute(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) \
+             INSERT INTO e (i, j, r, s, t, d) SELECT x % 20 - 5, x % 7, (x % 64) / 8.0, (x % 4096) / 8.0 - 100.0, \
+             'a' || (x % 5), '2026-01-1' || (x % 9) FROM c",
+            &[],
+        )
+        .unwrap();
+        db.query_on("SELECT count(*) FROM e", &[], Engine::DuckDb)
+            .unwrap();
+        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for n in 0..statements {
+            // a large write every 10 reads: about 14,000 changes (70 ms to catch up), more than one read of 100,000 rows saves
+            if n % 10 == 9 {
+                db.execute(
+                    "UPDATE e SET i = ?1 WHERE id % 7 = ?2",
+                    &[int(*g.pick(&INT_EDGES)), int(g.next(7) as i64)],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO e (i, j, r, s, t, d) VALUES (?1, 1, 1.5, 2.5, 'z', '2026-02-02')",
+                    &[int(n as i64)],
+                )
+                .unwrap();
+            }
+            let (sql, params) = statement(&mut g);
+            let want = db.query_on(&sql, &params, Engine::Sqlite);
+            let got = db.query_routed(&sql, &params);
+            match (want, got) {
+                (Err(_), Err(_)) => {}
+                (Ok(w), Ok(r)) => {
+                    if let Some(why) = disagreement(&sql, &w.rows, &r.rows) {
+                        panic!(
+                            "DIFFERENT ANSWER on {:?}: {sql} {params:?}: {why}",
+                            r.engine
+                        );
+                    }
+                    if r.engine == Engine::DuckDb {
+                        routed += 1;
+                    }
+                }
+                (w, r) => panic!(
+                    "{sql} {params:?}: SQLite {:?}, routed {:?}",
+                    w.is_ok(),
+                    r.is_ok()
+                ),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(routed > 0, "no automatic read reached the copy");
+}

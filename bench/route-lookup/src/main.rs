@@ -215,15 +215,20 @@ fn main() -> R<()> {
                         Duration::from_secs(1)
                     });
                     let call = |id: i64| -> R<humemdb::Routed> {
-                        let (sql, params) = if inline {
-                            (format!("{INLINE}{id}"), vec![])
+                        // only the inline arms build a text: an allocation in the others would make both
+                        // engines look slower, and the share between them smaller than it is
+                        let (text, bound);
+                        let (sql, params): (&str, &[Value]) = if inline {
+                            text = format!("{INLINE}{id}");
+                            (text.as_str(), &[])
                         } else {
-                            (LOOKUP.to_string(), vec![Value::Integer(id)])
+                            bound = [Value::Integer(id)];
+                            (LOOKUP, &bound[..])
                         };
                         Ok(if e == Engine::Sqlite {
-                            db.query_on(&sql, &params, Engine::Sqlite)?
+                            db.query_on(sql, params, Engine::Sqlite)?
                         } else {
-                            db.query_routed(&sql, &params)?
+                            db.query_routed(sql, params)?
                         })
                     };
                     let v = run(t, rows, &call, &verify)?;

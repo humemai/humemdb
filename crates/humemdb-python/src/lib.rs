@@ -239,6 +239,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         E::Statement { .. } => ProgrammingError::new_err(message),
         // a result of more than 4 GiB of text (#331): the fix is in the message
         E::ResultTooLarge(_) => DataError::new_err(message),
+        // a file or a row of it that an import cannot take (#751)
+        E::Data(_) => DataError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
         // and a wait for the writer that a block held for too long
         E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {
@@ -1423,6 +1425,90 @@ impl Connection {
         Ok(Cursor::new(slf))
     }
 
+    /// Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
+    /// relationships: all rows or none (#751). The file is read by this call, never by a statement.
+    #[pyo3(signature = (path, *, table=None, documents=None, node=None, relationship=None, key=None, source=None, target=None, source_key="src", target_key="dst", format=None, on_conflict="fail"))]
+    #[allow(clippy::too_many_arguments)]
+    fn import_file(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        table: Option<String>,
+        documents: Option<String>,
+        node: Option<String>,
+        relationship: Option<String>,
+        key: Option<String>,
+        source: Option<String>,
+        target: Option<String>,
+        source_key: &str,
+        target_key: &str,
+        format: Option<&str>,
+        on_conflict: &str,
+    ) -> PyResult<ImportResult> {
+        let wrong = |m: &str| ProgrammingError::new_err(m.to_owned());
+        let named = [&table, &documents, &node, &relationship]
+            .iter()
+            .filter(|n| n.is_some())
+            .count();
+        if named != 1 {
+            return Err(wrong(
+                "name what the file holds with exactly one of table=, documents=, node=, or relationship=",
+            ));
+        }
+        if key.is_some() && table.is_none() && node.is_none() {
+            return Err(wrong("key= is for table= and node="));
+        }
+        if (source.is_some() || target.is_some()) && relationship.is_none() {
+            return Err(wrong("source= and target= are for relationship="));
+        }
+        let kind = if let Some(name) = table {
+            humemdb::ImportKind::Table { name, key }
+        } else if let Some(name) = documents {
+            humemdb::ImportKind::Documents { name }
+        } else if let Some(label) = node {
+            humemdb::ImportKind::Node { label, key }
+        } else {
+            humemdb::ImportKind::Relationship {
+                name: relationship.unwrap_or_default(),
+                source,
+                target,
+                source_key: source_key.to_owned(),
+                target_key: target_key.to_owned(),
+            }
+        };
+        let format = match format {
+            None => None,
+            Some("csv") => Some(humemdb::Format::Csv),
+            Some("jsonl") => Some(humemdb::Format::JsonLines),
+            Some("json") => Some(humemdb::Format::JsonArray),
+            Some(other) => {
+                return Err(wrong(&format!(
+                    "format= is 'csv', 'jsonl', or 'json', not '{other}'"
+                )));
+            }
+        };
+        let on_conflict = match on_conflict {
+            "fail" => humemdb::OnConflict::Fail,
+            "ignore" => humemdb::OnConflict::Ignore,
+            "replace" => humemdb::OnConflict::Replace,
+            other => {
+                return Err(wrong(&format!(
+                    "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
+                )));
+            }
+        };
+        let options = humemdb::ImportOptions {
+            kind,
+            format,
+            on_conflict,
+        };
+        let done = self.run(py, |t| match t {
+            Target::Tx(tx) => tx.import_file(&path, &options),
+            Target::Db(db) => db.import_file(&path, &options),
+        })?;
+        Ok(ImportResult(done))
+    }
+
     /// The graph mapping now in force, as one `CREATE PROPERTY GRAPH` statement: what inference
     /// made of the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text
     /// back to pin it.
@@ -2010,6 +2096,56 @@ fn borrowed_parameters<'a>(
         .collect()
 }
 
+/// What `Connection.import_file` did: the rows the file held, the table that took them, and the
+/// columns it declares for the file's columns.
+#[pyclass(frozen, module = "humemdb", name = "ImportResult")]
+struct ImportResult(humemdb::Imported);
+
+#[pymethods]
+impl ImportResult {
+    /// Rows the file held.
+    #[getter]
+    fn rows(&self) -> u64 {
+        self.0.rows
+    }
+    /// The table that holds the rows (the label or type for a graph import).
+    #[getter]
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+    /// Whether the import made the table.
+    #[getter]
+    fn created(&self) -> bool {
+        self.0.created
+    }
+    /// Rows that `on_conflict="ignore"` skipped.
+    #[getter]
+    fn skipped(&self) -> u64 {
+        self.0.skipped
+    }
+    /// The columns of the file: name and declared SQL type.
+    #[getter]
+    fn columns(&self) -> Vec<(String, String)> {
+        self.0.columns.clone()
+    }
+    /// The statement that made the table, or `None` when it existed.
+    #[getter]
+    fn statement(&self) -> Option<&str> {
+        self.0.statement.as_deref()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ImportResult(name={:?}, rows={}, created={}, skipped={}, columns={:?})",
+            self.0.name,
+            self.0.rows,
+            if self.0.created { "True" } else { "False" },
+            self.0.skipped,
+            self.0.columns
+        )
+    }
+}
+
 /// What a Cypher write changed, as Neo4j counts it: the nodes and relationships created and
 /// deleted, and the properties set. `Result.counters` holds one for a write, and `None` for a
 /// read.
@@ -2305,6 +2441,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Record>()?;
     m.add_class::<CypherResult>()?;
     m.add_class::<PyCounters>()?;
+    m.add_class::<ImportResult>()?;
     for (name, ty) in [
         ("Warning", py.get_type::<Warning>()),
         ("Error", py.get_type::<Error>()),

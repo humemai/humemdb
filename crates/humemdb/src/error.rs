@@ -46,6 +46,9 @@ pub enum Error {
     /// A result holds more text or bytes than a [`crate::Rows`] can address (4 GiB); the text
     /// names the fix.
     ResultTooLarge(String),
+    /// A file that an import reads, or a row of it, cannot be imported; the text names the
+    /// line and the fix (#751).
+    Data(String),
 }
 
 /// What a checksum fault says to do (#343).
@@ -96,6 +99,7 @@ impl fmt::Display for Error {
             Error::Corrupt(e) => write!(f, "damaged file: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
             Error::ResultTooLarge(e) => write!(f, "result too large: {e}"),
+            Error::Data(e) => write!(f, "bad data: {e}"),
         }
     }
 }

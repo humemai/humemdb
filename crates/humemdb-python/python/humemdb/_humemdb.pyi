@@ -94,6 +94,31 @@ class Connection:
         of the statements before it, unless it controls transactions itself (BEGIN, COMMIT,
         SAVEPOINT) or has a VACUUM, PRAGMA, or ATTACH, which end the transaction first. Inside a
         block, a script with a transaction statement raises ProgrammingError."""
+    def import_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        table: str | None = None,
+        documents: str | None = None,
+        node: str | None = None,
+        relationship: str | None = None,
+        key: str | None = None,
+        source: str | None = None,
+        target: str | None = None,
+        source_key: str = "src",
+        target_key: str = "dst",
+        format: Literal["csv", "jsonl", "json"] | None = None,
+        on_conflict: Literal["fail", "ignore", "replace"] = "fail",
+    ) -> ImportResult:
+        """Import a CSV, JSON Lines, or JSON array file: all rows or none, in chunks, so memory does
+        not grow with the file. Name what it holds with exactly one of `table=`, `documents=` (one
+        JSON object per row, into the column `doc`), `node=` (a label, with `key=`), or
+        `relationship=` (a type, with `source=` and `target=` labels, and `source_key=` and
+        `target_key=` for the file columns that hold the two ends). A missing table or label is made
+        from the file: names from the header, and a column is a number only if every value in the
+        file is one. An existing one keeps its declared types, and a column it lacks is an error
+        that names the fix. `on_conflict` is what a duplicate key does. A bad row raises DataError
+        with its line. Inside `with conn.transaction():` it runs under a savepoint."""
     def property_graph(self) -> str:
         """The graph mapping now in force as one `CREATE PROPERTY GRAPH` statement: inferred from
         the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text back
@@ -189,6 +214,28 @@ class Record:
     def data(self) -> dict[str, CypherValue]: ...
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[CypherValue]: ...
+
+class ImportResult:
+    """What `Connection.import_file` did."""
+
+    @property
+    def rows(self) -> int:
+        """Rows the file held."""
+    @property
+    def name(self) -> str:
+        """The table that holds the rows."""
+    @property
+    def created(self) -> bool:
+        """Whether the import made the table."""
+    @property
+    def skipped(self) -> int:
+        """Rows that `on_conflict="ignore"` skipped."""
+    @property
+    def columns(self) -> list[tuple[str, str]]:
+        """The columns of the file: name and declared SQL type."""
+    @property
+    def statement(self) -> str | None:
+        """The statement that made the table, or None when it existed."""
 
 class Counters:
     """What a Cypher write changed, as Neo4j counts it."""

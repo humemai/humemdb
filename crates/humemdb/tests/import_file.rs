@@ -1,0 +1,481 @@
+//! `import_file` (#751): a CSV, JSON Lines, or JSON array file into a table, documents, graph
+//! nodes, or graph relationships. Every call is all rows or none.
+
+use humemdb::{Database, Format, ImportKind, ImportOptions, OnConflict, Options, Value};
+use std::path::PathBuf;
+
+fn dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("humemdb-import-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn put(d: &std::path::Path, name: &str, text: &str) -> PathBuf {
+    let p = d.join(name);
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
+fn table(name: &str, key: Option<&str>) -> ImportOptions {
+    ImportOptions {
+        kind: ImportKind::Table {
+            name: name.into(),
+            key: key.map(Into::into),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    }
+}
+
+fn node(label: &str, key: Option<&str>) -> ImportOptions {
+    ImportOptions {
+        kind: ImportKind::Node {
+            label: label.into(),
+            key: key.map(Into::into),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    }
+}
+
+fn rel(name: &str, source: &str, target: &str, sk: &str, tk: &str) -> ImportOptions {
+    ImportOptions {
+        kind: ImportKind::Relationship {
+            name: name.into(),
+            source: Some(source.into()),
+            target: Some(target.into()),
+            source_key: sk.into(),
+            target_key: tk.into(),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    }
+}
+
+fn q(db: &Database, sql: &str) -> Vec<Vec<Value>> {
+    db.query(sql, &[]).unwrap().to_values()
+}
+
+fn int(i: i64) -> Value {
+    Value::Integer(i)
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+#[test]
+fn a_new_table_takes_names_from_the_header_and_types_from_every_value() {
+    let d = dir("types");
+    // a BOM, CRLF, a quoted field with a line break, a quoted empty field, an empty field
+    let f = put(
+        &d,
+        "t.csv",
+        "\u{feff}id,zip,score,name,note\r\n1,007,1,Ada,\r\n2,12,2.5,\"Grace\nHopper\",\"\"\r\n3,3,1e5,Linus,x\r\n",
+    );
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &table("people", None)).unwrap();
+    assert_eq!(
+        (got.rows, got.created, got.name.as_str()),
+        (3, true, "people")
+    );
+    let cols: Vec<_> = got
+        .columns
+        .iter()
+        .map(|(n, t)| format!("{n} {t}"))
+        .collect();
+    assert_eq!(
+        cols,
+        [
+            "id INTEGER",
+            "zip TEXT",
+            "score REAL",
+            "name TEXT",
+            "note TEXT"
+        ]
+    );
+    assert!(
+        got.statement
+            .unwrap()
+            .starts_with("CREATE TABLE \"people\"")
+    );
+    assert_eq!(
+        q(&db, "SELECT zip, score, name, note FROM people ORDER BY id"),
+        vec![
+            vec![text("007"), Value::Real(1.0), text("Ada"), Value::Null],
+            vec![
+                text("12"),
+                Value::Real(2.5),
+                text("Grace\nHopper"),
+                text("")
+            ],
+            vec![text("3"), Value::Real(1e5), text("Linus"), text("x")],
+        ]
+    );
+}
+
+#[test]
+fn nan_inf_and_numbers_too_long_for_64_bits_stay_text() {
+    let d = dir("text");
+    let f = put(
+        &d,
+        "t.csv",
+        "a,b,c,id\nnan,99999999999999999999,1,1e5\ninf,5,2,2\n",
+    );
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &table("t", Some("id"))).unwrap();
+    let cols: Vec<_> = got.columns.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(cols, ["TEXT", "TEXT", "INTEGER", "REAL"]);
+    assert_eq!(
+        q(&db, "SELECT b FROM t ORDER BY a"),
+        vec![vec![text("5")], vec![text("99999999999999999999")]]
+    );
+}
+
+#[test]
+fn an_existing_table_keeps_its_types_and_an_unknown_column_names_the_fix() {
+    let d = dir("existing");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER, s TEXT)")
+        .unwrap();
+    let f = put(&d, "t.csv", "id,n,s\n1,5,007\n2,6,x\n");
+    let got = db.import_file(&f, &table("t", None)).unwrap();
+    assert_eq!((got.rows, got.created, got.statement), (2, false, None));
+    assert_eq!(
+        q(&db, "SELECT typeof(n), s FROM t WHERE id = 1"),
+        vec![vec![text("integer"), text("007")]]
+    );
+    let bad = put(&d, "bad.csv", "id,n,extra\n3,1,2\n");
+    let e = db
+        .import_file(&bad, &table("t", None))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("has no column extra") && e.contains("ALTER TABLE \"t\" ADD COLUMN"),
+        "{e}"
+    );
+    let wrong = put(&d, "wrong.csv", "id,n\n3,abc\n");
+    let e = db
+        .import_file(&wrong, &table("t", None))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("line 2") && e.contains("column n") && e.contains("abc"),
+        "{e}"
+    );
+    assert_eq!(q(&db, "SELECT count(*) FROM t"), vec![vec![int(2)]]);
+}
+
+#[test]
+fn a_bad_row_names_the_line_of_the_file_and_nothing_is_kept() {
+    let d = dir("line");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, s TEXT)")
+        .unwrap();
+    // line 1 header, 2 row, 3 to 4 one record with a line break, 5 a duplicate key
+    let f = put(&d, "t.csv", "id,s\n1,a\n2,\"b\nc\"\n1,dup\n");
+    let e = db
+        .import_file(&f, &table("t", None))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 5") && e.contains("UNIQUE"), "{e}");
+    assert_eq!(q(&db, "SELECT count(*) FROM t"), vec![vec![int(0)]]);
+    // a late row in a file of several chunks
+    let mut big = String::from("id,s\n");
+    for i in 0..25_000 {
+        big.push_str(&format!("{i},x\n"));
+    }
+    big.push_str("7,again\n");
+    let f = put(&d, "big.csv", &big);
+    let e = db
+        .import_file(&f, &table("t", None))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 25002"), "{e}");
+    assert_eq!(q(&db, "SELECT count(*) FROM t"), vec![vec![int(0)]]);
+}
+
+#[test]
+fn on_conflict_fail_ignore_and_replace() {
+    let d = dir("conflict");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b TEXT); \
+         INSERT INTO t VALUES (1, 'old', 'keep'), (2, 'two', 'two')",
+    )
+    .unwrap();
+    let f = put(&d, "t.csv", "id,a\n1,new\n3,three\n");
+    assert!(db.import_file(&f, &table("t", None)).is_err());
+    let mut o = table("t", None);
+    o.on_conflict = OnConflict::Ignore;
+    let got = db.import_file(&f, &o).unwrap();
+    assert_eq!((got.rows, got.skipped), (2, 1));
+    assert_eq!(
+        q(&db, "SELECT a FROM t WHERE id = 1"),
+        vec![vec![text("old")]]
+    );
+    o.on_conflict = OnConflict::Replace;
+    db.import_file(&f, &o).unwrap();
+    // an upsert: the column the file lacks keeps its value
+    assert_eq!(
+        q(&db, "SELECT a, b FROM t WHERE id = 1"),
+        vec![vec![text("new"), text("keep")]]
+    );
+    assert_eq!(q(&db, "SELECT count(*) FROM t"), vec![vec![int(3)]]);
+    db.execute_batch("CREATE TABLE nokey(a TEXT)").unwrap();
+    o.kind = ImportKind::Table {
+        name: "nokey".into(),
+        key: None,
+    };
+    let e = db
+        .import_file(put(&d, "n.csv", "a\nx\n"), &o)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("needs a key"), "{e}");
+}
+
+#[test]
+fn nodes_then_relationships_and_a_replaced_node_keeps_its_relationships_and_columns() {
+    let d = dir("graph");
+    let db = Database::open_in_memory().unwrap();
+    let people = put(&d, "people.csv", "id,name\n1,Ada\n2,Grace\n3,Linus\n");
+    let got = db
+        .import_file(&people, &node("Person", Some("id")))
+        .unwrap();
+    assert!(
+        got.statement
+            .unwrap()
+            .starts_with("CREATE NODE TABLE Person")
+    );
+    let knows = put(&d, "knows.csv", "from_id,to_id,since\n1,2,2020\n2,3,2021\n");
+    let got = db
+        .import_file(
+            &knows,
+            &rel("KNOWS", "Person", "Person", "from_id", "to_id"),
+        )
+        .unwrap();
+    assert_eq!((got.rows, got.created), (2, true));
+    let cypher = |s: &str| db.cypher(s, &[]).unwrap().to_values();
+    assert_eq!(
+        cypher(
+            "MATCH (a:Person)-[k:KNOWS]->(b:Person) RETURN a.name, k.since, b.name ORDER BY k.since"
+        ),
+        vec![
+            vec![text("Ada"), int(2020), text("Grace")],
+            vec![text("Grace"), int(2021), text("Linus")]
+        ]
+    );
+    // replace: the node keeps its relationships and the column that the file does not have
+    db.cypher("ALTER TABLE Person ADD age INT64", &[]).unwrap();
+    db.execute("UPDATE \"Person\" SET age = 36 WHERE id = 1", &[])
+        .unwrap();
+    let again = put(&d, "again.csv", "id,name\n1,Ada Lovelace\n");
+    let mut o = node("Person", None);
+    o.on_conflict = OnConflict::Replace;
+    db.import_file(&again, &o).unwrap();
+    assert_eq!(
+        q(&db, "SELECT name, age FROM \"Person\" WHERE id = 1"),
+        vec![vec![text("Ada Lovelace"), int(36)]]
+    );
+    assert_eq!(
+        cypher("MATCH (a:Person {id: 1})-[:KNOWS]->(b) RETURN b.name"),
+        vec![vec![text("Grace")]]
+    );
+}
+
+#[test]
+fn a_missing_end_names_the_line_and_the_key_and_a_missing_column_shows_the_call() {
+    let d = dir("ends");
+    let db = Database::open_in_memory().unwrap();
+    db.import_file(put(&d, "p.csv", "id\n1\n2\n"), &node("P", Some("id")))
+        .unwrap();
+    let f = put(&d, "r.csv", "a,b\n1,2\n2,99\n");
+    let e = db
+        .import_file(&f, &rel("R", "P", "P", "a", "b"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("line 3")
+            && e.contains("99")
+            && e.contains("target")
+            && e.contains("import the nodes first"),
+        "{e}"
+    );
+    let e = db
+        .import_file(&f, &rel("R", "P", "P", "src", "dst"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("columns are a, b") && e.contains("source_key='a', target_key='b'"),
+        "{e}"
+    );
+    let e = db
+        .import_file(&f, &rel("R", "Nope", "P", "a", "b"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("import its nodes first"), "{e}");
+}
+
+#[test]
+fn json_lines_and_a_json_array_into_documents_and_tables() {
+    let d = dir("json");
+    let db = Database::open_in_memory().unwrap();
+    let lines = put(
+        &d,
+        "e.jsonl",
+        "{\"user\": \"u1\", \"n\": 1}\n\n{\"user\": \"u2\", \"tags\": [\"a\"]}\n",
+    );
+    let o = ImportOptions {
+        kind: ImportKind::Documents {
+            name: "event".into(),
+        },
+        format: None,
+        on_conflict: OnConflict::Fail,
+    };
+    assert_eq!(db.import_file(&lines, &o).unwrap().rows, 2);
+    assert_eq!(
+        q(
+            &db,
+            "SELECT json_extract(doc, '$.user') FROM event ORDER BY id"
+        ),
+        vec![vec![text("u1")], vec![text("u2")]]
+    );
+    let array = put(
+        &d,
+        "e.json",
+        "[{\"a\": 1, \"ok\": true, \"big\": 18446744073709551615}, {\"a\": 2, \"ok\": false, \"nested\": {\"x\": 1}}]",
+    );
+    let got = db.import_file(&array, &table("rows", None)).unwrap();
+    let cols: Vec<_> = got
+        .columns
+        .iter()
+        .map(|(n, t)| format!("{n} {t}"))
+        .collect();
+    assert_eq!(cols, ["a INTEGER", "big TEXT", "ok BOOLEAN", "nested TEXT"]);
+    assert_eq!(
+        q(&db, "SELECT ok, big, nested FROM rows ORDER BY a"),
+        vec![
+            vec![int(1), text("18446744073709551615"), Value::Null],
+            vec![int(0), Value::Null, text("{\"x\":1}")]
+        ]
+    );
+    let e = db
+        .import_file(
+            put(&d, "bad.jsonl", "{\"a\": 1}\n{oops\n"),
+            &table("x", None),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 2"), "{e}");
+    let e = db
+        .import_file(put(&d, "c.csv", "a\n1\n"), &o)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("JSON"), "{e}");
+}
+
+#[test]
+fn a_json_array_of_numbers_goes_into_an_existing_vector_column() {
+    let d = dir("vec");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE m(id INTEGER PRIMARY KEY, embedding BLOB)")
+        .unwrap();
+    let f = put(
+        &d,
+        "m.jsonl",
+        "{\"id\": 1, \"embedding\": [1, 0, 0]}\n{\"id\": 2, \"embedding\": [0, 1, 0]}\n",
+    );
+    db.import_file(&f, &table("m", None)).unwrap();
+    assert_eq!(
+        q(
+            &db,
+            "SELECT id FROM m ORDER BY vec1_cos_distance(embedding, vec1_from_json('[0, 1, 0]')) LIMIT 1"
+        ),
+        vec![vec![int(2)]]
+    );
+    let c = put(&d, "m.csv", "id,embedding\n3,\"[0, 0, 1]\"\n");
+    db.import_file(&c, &table("m", None)).unwrap();
+    let e = db
+        .import_file(
+            put(&d, "x.csv", "id,embedding\n4,oops\n"),
+            &table("m", None),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 2") && e.contains("vectors"), "{e}");
+}
+
+#[test]
+fn a_file_that_is_not_regular_is_refused_and_a_failed_import_in_a_transaction_undoes_only_itself() {
+    let d = dir("tx");
+    let db = Database::open_in_memory().unwrap();
+    let mut o = table("t", None);
+    o.format = Some(Format::Csv);
+    let e = db.import_file("/dev/null", &o).unwrap_err().to_string();
+    assert!(e.contains("not a regular file"), "{e}");
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let good = put(&d, "good.csv", "id\n1\n2\n");
+    let bad = put(&d, "bad.csv", "id\n3\n1\n");
+    db.transaction(|tx| {
+        tx.import_file(&good, &table("t", None))?;
+        assert!(tx.import_file(&bad, &table("t", None)).is_err());
+        tx.execute("INSERT INTO t VALUES (10)", &[])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        q(&db, "SELECT id FROM t ORDER BY id"),
+        vec![vec![int(1)], vec![int(2)], vec![int(10)]]
+    );
+}
+
+#[test]
+fn an_undeclared_label_of_an_open_graph_becomes_a_table_unless_open_nodes_hold_it() {
+    let d = dir("open");
+    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+    db.cypher("CREATE (:Old {id: 1})", &[]).unwrap();
+    let f = put(&d, "c.csv", "id,name\n1,Seoul\n");
+    let e = db
+        .import_file(&f, &node("Old", Some("id")))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("open graph") && e.contains("Old"), "{e}");
+    let got = db.import_file(&f, &node("City", Some("id"))).unwrap();
+    assert!(got.created);
+    assert_eq!(
+        q(
+            &db,
+            "SELECT count(*) FROM humemdb_open_node WHERE kind = 'City'"
+        ),
+        vec![vec![int(0)]]
+    );
+    assert_eq!(
+        db.cypher("MATCH (c:City) RETURN c.name", &[])
+            .unwrap()
+            .to_values(),
+        vec![vec![text("Seoul")]]
+    );
+}
+
+#[test]
+fn load_csv_stays_refused_and_names_the_function() {
+    let db = Database::open_in_memory().unwrap();
+    let e = db
+        .cypher("LOAD CSV FROM 'x.csv' AS row RETURN row", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("import_file"), "{e}");
+}
+
+#[test]
+fn the_format_comes_from_the_extension() {
+    let d = dir("ext");
+    let db = Database::open_in_memory().unwrap();
+    let e = db
+        .import_file(put(&d, "x.txt", "a\n1\n"), &table("t", None))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("format="), "{e}");
+}

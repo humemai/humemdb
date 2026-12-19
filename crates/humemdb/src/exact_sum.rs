@@ -88,6 +88,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use duckdb::ffi;
 
+/// The words that every refusal to prove SQLite's bits starts with (`verdict`): a read that fails with them
+/// is one that SQLite answers, and the router remembers that (`routing.rs`, #719). Any other DuckDB error is not.
+pub(crate) const GAVE_UP: &str = "gave up: ";
+
+/// Whether `e` is the exact aggregate giving up, and not another failure of DuckDB.
+pub(crate) fn gave_up(e: &crate::Error) -> bool {
+    matches!(e, crate::Error::Statement { code, message } if &**code == "DuckDB" && message.contains(GAVE_UP))
+}
+
 /// `a + b` as a double and its exact rounding error.
 #[inline]
 fn two_sum(a: f64, b: f64) -> (f64, f64) {
@@ -208,11 +217,11 @@ impl RealState {
             return Ok(None);
         }
         if self.n > 1 << 40 || self.m > 1 << 40 {
-            return Err(c"too many values for the exact sum to be proven");
+            return Err(c"gave up: too many values for the exact sum to be proven");
         }
         let parts = [self.hi, self.mid, self.lo, self.ah, self.al];
         if !parts.iter().all(|p| p.is_finite()) {
-            return Err(c"a value or a sum is not finite");
+            return Err(c"gave up: a value or a sum is not finite");
         }
         // only zeros (of either sign): SQLite's sum starts at +0.0 and stays +0.0 (module comment, 9)
         if self.ah == 0.0 && self.al == 0.0 {
@@ -220,7 +229,9 @@ impl RealState {
         }
         let (a_up, w) = self.window();
         if a_up.is_nan() || a_up > pow2(1022) || !w.is_finite() {
-            return Err(c"the sum of absolute values is too large for SQLite's sum to be proven");
+            return Err(
+                c"gave up: the sum of absolute values is too large for SQLite's sum to be proven",
+            );
         }
         // collapse hi + mid + lo to vh + vl (module comment, 5)
         let (s1, e1) = two_sum(self.hi, self.mid);
@@ -228,7 +239,7 @@ impl RealState {
         let (vh, e3) = two_sum(s1, s2);
         let vl = e3 + e2;
         if !vh.is_finite() {
-            return Err(c"a value or a sum is not finite");
+            return Err(c"gave up: a value or a sum is not finite");
         }
         let (up, down) = gaps(vh);
         let v = if vh.is_sign_negative() && vh != 0.0 {
@@ -243,7 +254,7 @@ impl RealState {
                 if self.nothing_lost(a_up) {
                     return Ok(Some((vh + vl + 0.0, self.n)));
                 }
-                return Err(c"SQLite's sum may differ in the last digit (the sum is too close to the middle of two doubles)");
+                return Err(c"gave up: SQLite's sum may differ in the last digit (the sum is too close to the middle of two doubles)");
             }
         }
         Ok(Some((vh + 0.0, self.n)))
@@ -301,7 +312,7 @@ impl IntState {
         }
         if self.abs > i128::from(i64::MAX) {
             return Err(
-                c"a partial sum of the integers may pass 64 bits, which SQLite adds in another way",
+                c"gave up: a partial sum of the integers may pass 64 bits, which SQLite adds in another way",
             );
         }
         // |sum| <= abs <= i64::MAX

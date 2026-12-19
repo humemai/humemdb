@@ -44,6 +44,12 @@ use crate::{Connection, Database, Result, Rows, Value, lock};
 /// (at most the window's length of SQLite time per thread). The map has at most [`MEMO_MAX`] texts and
 /// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly)
 /// and allocates nothing.
+///
+/// The same map also remembers a read that the exact aggregate gave up on (#719), under the text AND the
+/// bound values (a raise depends on the values read, so the masking of integers below does not apply to
+/// it) and the position of the change log that the copy had read. It is used only while the schema
+/// version and the log position are still those (a change by any connection or process moves them, a write
+/// to any table counts, an unrelated table too), and it only sends the read to SQLite, never to DuckDB.
 #[derive(Debug)]
 pub(crate) struct Memo {
     map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
@@ -59,6 +65,9 @@ struct Judged {
     /// The estimate at zero changes waiting; `None`: the plan cannot be sized.
     est: Option<Estimate>,
     stays: bool,
+    /// A read that the exact aggregate gave up on: the schema version and the log position of the data it
+    /// was about (#719).
+    gave_up: Option<(i64, i64)>,
 }
 
 /// The most texts the map keeps.
@@ -131,6 +140,16 @@ impl Memo {
 
     fn record(&self, sql: &str, est: Option<Estimate>, stays: bool) {
         let key: Box<str> = with_key(sql, |key| key.into());
+        self.insert(key, est, stays, None);
+    }
+
+    fn insert(
+        &self,
+        key: Box<str>,
+        est: Option<Estimate>,
+        stays: bool,
+        gave_up: Option<(i64, i64)>,
+    ) {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MEMO_MAX && !map.contains_key(&key) {
             map.clear();
@@ -141,8 +160,26 @@ impl Memo {
                 at: std::time::Instant::now(),
                 est,
                 stays,
+                gave_up,
             },
         );
+    }
+
+    /// The key of a read that gave up: the exact text and the values, never masked. `None` when it is
+    /// longer than [`KEY_MAX`] (not remembered, so the map stays small). It starts with a byte that no
+    /// statement starts with, so it never meets the key of a judged text.
+    fn gave_up_key(sql: &str, params: &[Value]) -> Option<Box<str>> {
+        if sql.len() > KEY_MAX {
+            return None;
+        }
+        let key = format!("\u{1}{sql}\u{1}{params:?}");
+        (key.len() <= 2 * KEY_MAX).then(|| key.into())
+    }
+
+    /// The data that `sql` with `params` gave up on, if it did.
+    fn gave_up_on(&self, key: &str) -> Option<(i64, i64)> {
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        map.get(key).and_then(|j| j.gave_up)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -224,6 +261,9 @@ fn mask_equalities(sql: &str, out: &mut String) {
 }
 
 /// The reason of a read that a remembered verdict sent to SQLite.
+const GAVE_UP_REMEMBERED: &str =
+    "SQLite: remembered, the exact aggregate gave up on this read and the data has not changed";
+
 const REMEMBERED: &str =
     "SQLite: remembered, a copy with no changes waiting could not pay for this statement either";
 
@@ -362,6 +402,16 @@ impl Database {
         if automatic && crate::sql_kind(sql) != crate::Kind::Read {
             return Err("not a read".into());
         }
+        // a read that the exact aggregate gave up on goes to SQLite until the data has changed (#719): one
+        // lookup, and a read of the change log only for such a read
+        let gave_up_key = Memo::gave_up_key(sql, params);
+        if let Some(mark) = gave_up_key
+            .as_deref()
+            .and_then(|k| self.shared.judged.gave_up_on(k))
+            && self.data_mark().is_ok_and(|now| now == mark)
+        {
+            return Err(GAVE_UP_REMEMBERED.into());
+        }
         self.shared
             .judged
             .long_paths
@@ -443,6 +493,27 @@ impl Database {
                 match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
                     Gated::Rows(rows, v) => (rows, v),
                     Gated::Refused(why) => return Err(why.into()),
+                    Gated::GaveUp(e, watermark, answered) => {
+                        // the aggregate of exact_sum.rs could not prove SQLite's bits; SQLite answers, and
+                        // the repeat of this read does not try the copy while the data is the same. A
+                        // schema change since the facts (the first call sets up the triggers) is tried
+                        // once more, as for rows
+                        if answered == version {
+                            if let Some(key) = gave_up_key.clone() {
+                                self.shared.judged.insert(
+                                    key,
+                                    None,
+                                    false,
+                                    Some((answered, watermark)),
+                                );
+                            }
+                            return Err(format!("the copy could not answer: {e}").into());
+                        }
+                        if attempt == 2 {
+                            return Err("the schema changed while the statement was checked".into());
+                        }
+                        continue;
+                    }
                 };
             let reason = verdict.into_inner().map_or(first, Cow::Owned);
             // the schema facts, the column names and the copy must come from one schema (the version

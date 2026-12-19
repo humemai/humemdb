@@ -370,7 +370,29 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
         ));
     }
     let (carriers, tables) = targets(s, mapping);
+    if carriers == 0
+        && matches!(s.target, SchemaTarget::Label(_))
+        && mapping.open.as_ref().is_some_and(|o| o.writable)
+    {
+        return open_range(query, s, target, row);
+    }
     if carriers == 0 {
+        if mapping.open.is_none() && matches!(s.target, SchemaTarget::Label(_)) {
+            return Err(
+                match syntax::refuse_with(
+                    query,
+                    row,
+                    target.span,
+                    format!(
+                        "no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: {}",
+                        crate::open_graph::SWITCH_ON
+                    ),
+                ) {
+                    syntax::Error::Unsupported(u) => Error::Unsupported(u),
+                    syntax::Error::Syntax(s) => Error::Syntax(s),
+                },
+            );
+        }
         return Err(refuse(
             query,
             row,
@@ -437,6 +459,44 @@ fn range(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error>
         steps.push(exec(sql));
     }
     Ok(steps)
+}
+
+/// An index on properties of a label that only the open graph holds (#752): one index on the label
+/// column and the properties' JSON keys, for every label, named by its keys.
+fn open_range(
+    query: &str,
+    s: &Schema,
+    target: &Name,
+    row: &'static str,
+) -> Result<Vec<Step>, Error> {
+    if s.kind == SchemaKind::Unique {
+        return Err(refuse(
+            query,
+            row,
+            target.span,
+            "uniqueness of a property of the open graph is not built; declare the label, as in CREATE NODE TABLE, to keep a key unique",
+        ));
+    }
+    use crate::open_graph::{NODE_TABLE, index_ddl, index_name};
+    let keys: Vec<&str> = s.properties.iter().map(|p| p.text.as_str()).collect();
+    let name = index_name(&keys);
+    let sql = index_ddl(&keys);
+    let columns: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+    let entry = Entry {
+        name: s.name.as_ref().map_or(&name, |n| &n.text),
+        kind: "RANGE",
+        entity: &target.text,
+        table: NODE_TABLE,
+        columns: &columns,
+        similarity: None,
+        dimensions: None,
+        tokenizer: None,
+    };
+    Ok(vec![
+        exec(RECORD_DDL.to_owned()),
+        entry.insert("index", &name, &sql, true),
+        exec(sql),
+    ])
 }
 
 const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` ('cjk' becomes \

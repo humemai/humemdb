@@ -481,6 +481,23 @@ pub fn compile_with_types(
     }) {
         let mut program = write::compile(query, &bound, mapping, dialect)?;
         program.searches = searches(&bound, mapping);
+        // a lookup of open nodes by a key is served by an index, made in the transaction of the
+        // statement (it rolls back with it), once: a key that has one adds nothing
+        if let Some(open) = mapping.open.as_ref().filter(|o| o.writable) {
+            let mut ensure: Vec<Step> = Vec::new();
+            for key in open_graph::lookup_keys(&tree, mapping) {
+                if !open.indexed.contains(&open_graph::index_name(&[&key])) {
+                    ensure.push(Step::Execute {
+                        sql: open_graph::index_ddl(&[&key]),
+                        binds: Vec::new(),
+                    });
+                }
+            }
+            if !ensure.is_empty() {
+                ensure.append(&mut program.steps);
+                program.steps = ensure;
+            }
+        }
         return Ok(program);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
@@ -532,6 +549,22 @@ pub fn compile_with_types(
             sql,
             binds: planned.binds,
         }),
+    }
+    // a lookup by a key that has no index yet scans: say how to make one
+    if let Some(open) = &mapping.open {
+        for key in open_graph::lookup_keys(&tree, mapping) {
+            if !open.indexed.contains(&open_graph::index_name(&[&key])) {
+                steps.push(Step::Notice {
+                    sql: format!(
+                        "SELECT {} WHERE EXISTS (SELECT 1 FROM {} LIMIT 1)",
+                        open_graph::literal(&format!(
+                            "no index serves a lookup by the property {key} of the open graph: a write that looks it up makes one, or run CREATE INDEX IF NOT EXISTS FOR (n:Label) ON (n.`{key}`)"
+                        )),
+                        open_graph::NODE_TABLE
+                    ),
+                });
+            }
+        }
     }
     // a label that only the open graph holds, and that no node has yet
     for label in &bound.open_labels {

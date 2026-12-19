@@ -2793,7 +2793,11 @@ impl Planner<'_> {
                 };
                 // the keys of a column of JSON properties are not known when the plan is made, so
                 // such a node comes as JSON, whatever the form asked for
-                let open = self.layout(it.var)?.props.iter().any(|(n, _)| n == OPEN_PROPS);
+                let open = self
+                    .layout(it.var)?
+                    .props
+                    .iter()
+                    .any(|(n, _)| n == OPEN_PROPS);
                 if let (true, Some(rel)) = (self.node_columns && !open, rel) {
                     let lay = self.layout(it.var)?.clone();
                     self.no_point(it.var, None)?;
@@ -2912,7 +2916,11 @@ impl Planner<'_> {
             args.push(if tag { tagged(e, &t) } else { as_json(e, &t) });
         }
         // the keys of a JSON column of properties, after the listed ones
-        let open = lay.props.iter().find(|(n, _)| n == OPEN_PROPS).map(|(_, e)| e.clone());
+        let open = lay
+            .props
+            .iter()
+            .find(|(n, _)| n == OPEN_PROPS)
+            .map(|(_, e)| e.clone());
         if let Some(open) = open {
             let mut body = SExpr::Call(SqlFn::JsonObject, args);
             body = SExpr::Call(
@@ -2925,7 +2933,10 @@ impl Planner<'_> {
             if let Some((key, value)) = last {
                 body = SExpr::Call(
                     SqlFn::JsonPatch,
-                    vec![body, SExpr::Call(SqlFn::JsonObject, vec![SExpr::Str(key.into()), value])],
+                    vec![
+                        body,
+                        SExpr::Call(SqlFn::JsonObject, vec![SExpr::Str(key.into()), value]),
+                    ],
                 );
             }
             return SExpr::Call(SqlFn::JsonDropNulls, vec![body]);
@@ -3159,6 +3170,25 @@ impl Planner<'_> {
         Ok(guarded)
     }
 
+    /// `json_type` of a property that is read from a JSON column of properties (it is not a
+    /// listed property of any table of its variable), else `None`.
+    fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
+        let Expr::Prop(v, name) = e else {
+            return Ok(None);
+        };
+        let lay = self.layout(*v)?;
+        if lay.props.iter().any(|(n, _)| n == name) {
+            return Ok(None);
+        }
+        Ok(lay
+            .props
+            .iter()
+            .find(|(n, _)| n == OPEN_PROPS)
+            .map(|(_, e)| {
+                SExpr::Call(SqlFn::JsonType, vec![e.clone(), SExpr::Str(key_path(name))])
+            }))
+    }
+
     fn binary_plain(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
@@ -3241,6 +3271,57 @@ impl Planner<'_> {
             _ => (x, y),
         };
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
+        // a key of a JSON column holds true as a JSON true, which SQLite reads as 1: a number
+        // never equals it, and a boolean equals only it
+        if matches!(op, B::Eq | B::Ne) {
+            for prop_first in [true, false] {
+                let (prop, other_type) = if prop_first { (a, &tb) } else { (b, &ta) };
+                let Some(kind) = self.json_kind(prop)? else {
+                    continue;
+                };
+                let (px, ox) = if prop_first { (&x, &y) } else { (&y, &x) };
+                let numbers = SExpr::InValues(
+                    Box::new(kind.clone()),
+                    vec![SExpr::Str("integer".into()), SExpr::Str("real".into())],
+                );
+                let booleans = SExpr::InValues(
+                    Box::new(kind.clone()),
+                    vec![SExpr::Str("true".into()), SExpr::Str("false".into())],
+                );
+                match other_type {
+                    Type::Boolean => {
+                        let word = SExpr::Case {
+                            subject: None,
+                            branches: vec![
+                                (SExpr::IsNull(false, Box::new(ox.clone())), SExpr::Null),
+                                (ox.clone(), SExpr::Str("true".into())),
+                            ],
+                            otherwise: Some(Box::new(SExpr::Str("false".into()))),
+                        };
+                        return Ok(bin(
+                            if op == B::Eq { SqlOp::Eq } else { SqlOp::Ne },
+                            kind,
+                            word,
+                        ));
+                    }
+                    Type::Integer | Type::Float if op == B::Eq => {
+                        return Ok(bin(
+                            SqlOp::And,
+                            bin(SqlOp::Eq, px.clone(), ox.clone()),
+                            numbers,
+                        ));
+                    }
+                    Type::Integer | Type::Float => {
+                        return Ok(bin(
+                            SqlOp::Or,
+                            bin(SqlOp::Ne, px.clone(), ox.clone()),
+                            booleans,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
         Ok(match op {
             B::And => bin(SqlOp::And, x, y),
             B::Or => bin(SqlOp::Or, x, y),
@@ -3374,11 +3455,10 @@ impl Planner<'_> {
                 // a table with a label column is tested by it; any other table matched the label
                 // by being chosen
                 let (v, _) = var(self)?;
-                let mixed = self.labels(v).iter().any(|&i| {
-                    self.m
-                        .dynamic_of(i)
-                        .is_none_or(|d| d.label.is_none())
-                });
+                let mixed = self
+                    .labels(v)
+                    .iter()
+                    .any(|&i| self.m.dynamic_of(i).is_none_or(|d| d.label.is_none()));
                 match lay.props.iter().find(|(n, _)| n == OPEN_KIND) {
                     Some((_, k)) if !mixed => eq(k.clone(), SExpr::Str(label.clone())),
                     Some((_, k)) => SExpr::Binary(

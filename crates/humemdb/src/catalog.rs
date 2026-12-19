@@ -439,6 +439,15 @@ pub(crate) fn mapping(
     let catalog = read_catalog(db)?;
     let mut mapping = base_mapping(&catalog, declared)?;
     mapping.add_open_graph(&catalog, open_graph);
+    if let Some(open) = &mut mapping.open {
+        let mut st = db.prepare(&format!(
+            "SELECT name FROM pragma_index_list('{}', 'main')",
+            humemdb_cypher::open_graph::NODE_TABLE
+        ))?;
+        open.indexed = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
         let fit = |why: String| {

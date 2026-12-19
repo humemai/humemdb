@@ -62,4 +62,6 @@ awk -v distinct="$DISTINCT" '/^FINAL /{ for (i = 2; i <= NF; i++) { split($i, a,
   "$OUT"/shard*.log | tee "$OUT/FINAL" | tee -a "$OUT/run.log"
 [ "$fail" = 0 ] || { echo "a shard failed (see $OUT/shard*.log)" >&2; exit 1; }
 grep -q 'cases=[1-9]' "$OUT/FINAL" || { echo "no cases ran: not a result" >&2; exit 1; }
+# a wrong answer fails the claim, after every seed ran and every finding was written, so that it is told and not only counted
+grep -q ' mismatches=0 ' "$OUT/FINAL" || { echo "wrong answers were found (see $OUT/findings.txt)" >&2; exit 1; }
 if [ "$CLAIM" = smoke ]; then grep -q '^BATCH seed=' "$OUT/run.log" || { echo "smoke shows no batch" >&2; exit 1; }; fi

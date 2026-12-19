@@ -55,16 +55,31 @@ fn helper_process_ends_during_background_work() {
     let started = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(started.engine, Engine::Sqlite, "{}", started.reason);
     assert_eq!(db.copy_builds_started(), 1, "{}", started.reason);
+    let ending = |db: Option<Database>| {
+        // the time at which the process starts to end, read by the parent
+        let ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        println!("ENDING {ns}");
+        drop(db);
+    };
     if case.ends_with("-forget") {
+        ending(None);
         std::mem::forget(db);
     } else if case.ends_with("-exit") {
+        ending(None);
         std::process::exit(0);
+    } else {
+        // the close of the last handle is inside the time that is measured
+        ending(Some(db));
     }
 }
 
 fn run_cases(case: &str, runs: usize) {
     let exe = std::env::current_exe().unwrap();
     let dir = scratch(case);
+    let mut slowest = std::time::Duration::ZERO;
     for n in 0..runs {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -86,7 +101,24 @@ fn run_cases(case: &str, runs: usize) {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        // how long ending took: from the helper's mark to the end of the process, which waits for the copy thread
+        let text = String::from_utf8_lossy(&out.stdout);
+        let ns: u128 = text
+            .lines()
+            .find_map(|l| l.strip_prefix("ENDING "))
+            .and_then(|v| v.trim().parse().ok())
+            .expect("the helper printed no ENDING mark");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        slowest = slowest.max(std::time::Duration::from_nanos((now - ns) as u64));
     }
+    println!("{case}: the slowest end of {runs} runs took {slowest:?}");
+    assert!(
+        slowest < std::time::Duration::from_secs(3),
+        "{case}: ending waited {slowest:?}"
+    );
     // the file the last helper left is a database that opens, and its copy is usable or rebuilt
     let db = Database::open(dir.join("h.db")).unwrap();
     let mut got = db.query_routed(AGG, &[]).unwrap();

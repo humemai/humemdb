@@ -2723,3 +2723,160 @@ fn a_subquery_after_in_answers_as_sqlite_does() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+
+/// `diff`, but a mismatch is collected, so that one run shows every statement that differs.
+fn tally(db: &Database, sql: &str, params: &[Value], t: &mut Tally, bad: &mut Vec<String>) {
+    match check(db, sql, params) {
+        Outcome::Routed => t.routed += 1,
+        Outcome::Kept => t.kept += 1,
+        Outcome::Refused => t.refused += 1,
+        Outcome::Mismatch(m) => bad.push(m),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #737 (a REAL operation that has no value is NULL in SQLite and NaN in DuckDB)
+// ---------------------------------------------------------------------------------------------
+
+const NAN_SETUP: &str =
+    "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, 3, 1, 1.7976931348623157e308, 0.0, NULL, '2026-03-11'),
+  (2, 4, 2, 9e999, 0.0, 'a', '2026-03-12'),
+  (3, 5, 3, -9e999, 2.5, 'b', '2026-03-13'),
+  (4, 6, 4, 9e999, 9e999, 'a', '2026-03-14'),
+  (5, 7, 5, 1.5, -9e999, NULL, '2026-03-15'),
+  (6, 8, 6, 2.5, 0.5, 'b', '2026-03-16'),
+  (7, 9, 7, NULL, 1.0, 'c', '2026-03-17'),
+  (8, 0, 8, 1.7976931348623157e308, 3.0, 'c', '2026-03-18');";
+
+/// Expressions that have no value on some row (`0 * inf`, `inf - inf`, one operation on stored
+/// infinities, and the overflow of a single operation), NULL in SQLite.
+const NAN_EXPRS: [&str; 9] = [
+    "s * (id * r)",
+    "(i * r) * s",
+    "r - r",
+    "r + (s - s)",
+    "r * s",
+    "s - r",
+    "(r * 2) - (r * 2)",
+    "-(s * r)",
+    "(r + s) * 0",
+];
+
+#[test]
+fn a_real_that_has_no_value_is_null_as_in_sqlite_in_every_place_of_737() {
+    let dir = scratch("nan737");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(NAN_SETUP).unwrap();
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for x in NAN_EXPRS {
+        for sql in [
+            format!("SELECT {x}, t FROM e ORDER BY 1, 2"),
+            format!("SELECT id, {x} FROM e ORDER BY 2 DESC, 1"),
+            format!("SELECT id FROM e WHERE {x} IS NULL ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IS NOT NULL ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = {x} ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} >= 0 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} < 1 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} BETWEEN -1 AND 1 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IN (0.0, 1.0) ORDER BY 1"),
+            format!("SELECT count({x}), count(*), min({x}), max({x}) FROM e"),
+            format!("SELECT count(DISTINCT {x}) FROM e"),
+            format!("SELECT {x}, count(*) FROM e GROUP BY {x} ORDER BY 1, 2"),
+            format!("SELECT t, count({x}), max({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT DISTINCT {x} FROM e ORDER BY 1"),
+            format!("SELECT id FROM e ORDER BY {x}, id"),
+            format!("SELECT id FROM e ORDER BY {x} DESC, id"),
+            format!("SELECT t, sum({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT t, min({x}) FROM e GROUP BY t HAVING min({x}) IS NOT NULL ORDER BY 1"),
+            format!("SELECT ({x}) + i, ({x}) * 2, -({x}) FROM e ORDER BY 1, 2, 3"),
+            format!("SELECT id FROM e WHERE {x} > ? ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IN (SELECT {x} FROM e) ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = (SELECT max({x}) FROM e) ORDER BY 1"),
+            format!(
+                "SELECT a.id, b.id FROM e a JOIN e b ON a.id < b.id WHERE {x} IS NULL ORDER BY 1, 2"
+            ),
+        ] {
+            tally(&db, &sql, &[], &mut t, &mut bad);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} statements differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    eprintln!("routed {} kept {} refused {}", t.routed, t.kept, t.refused);
+    assert!(
+        t.routed > 0,
+        "no statement reached the copy: the test proves nothing"
+    );
+    // a plain aggregate of a REAL expression with no NaN in sight still goes to DuckDB
+    assert!(matches!(
+        check(
+            &db,
+            "SELECT t, sum(s * 2.0), avg(r) FROM e GROUP BY t ORDER BY 1",
+            &[]
+        ),
+        Outcome::Routed | Outcome::Kept
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_findings_of_737_answer_as_sqlite_does() {
+    let schema = "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);";
+    let cases: [(&str, &str, &[Value]); 2] = [
+        (
+            "INSERT INTO e (id, i, j, r, s, t, d) VALUES (109, 9223372036854775807, 6, 1.7976931348623157e308, 0.0, NULL, '2026-03-11');",
+            "SELECT (s * (id * r)), t FROM e WHERE s IS NOT NULL ORDER BY 1, 2",
+            &[],
+        ),
+        (
+            "INSERT INTO e (id, i, j, r, s, t, d) VALUES (85, 0, -9007199254740993, 1.7976931348623157e308, 383.25, '1e3', '2026-06-12');",
+            "SELECT ((j * r) * i), ? FROM e WHERE i <= 2.5e-3 ORDER BY 1, 2",
+            &[Value::Integer(2)],
+        ),
+    ];
+    for (n, (rows, sql, params)) in cases.iter().enumerate() {
+        let dir = scratch(&format!("f737-{n}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute_batch(rows).unwrap();
+        let mut t = Tally::default();
+        diff(&db, sql, params, &mut t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_plain_real_read_with_arithmetic_still_reaches_the_copy() {
+    let dir = scratch("reach737");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER, price REAL, qty INTEGER, w REAL);
+         INSERT INTO p VALUES (1, 1, 2.5, 3, 0.5), (2, 1, 4.25, 2, 1.5), (3, 2, 1e300, 4, 2.0), (4, 2, 9.75, 5, NULL);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT g, sum(price), avg(w), max(price * qty), min(price - w), count(price + w) FROM p GROUP BY g ORDER BY 1",
+        "SELECT id, price * qty + w FROM p WHERE price * 2 > 5 ORDER BY 2, 1",
+        "SELECT g, sum(w), avg(price) FROM p GROUP BY g HAVING count(*) > 1 ORDER BY 1",
+        "SELECT id FROM p WHERE qty * 2 + g > 6 ORDER BY 1",
+    ] {
+        match check(&db, sql, &[]) {
+            Outcome::Routed => {}
+            Outcome::Kept => panic!(
+                "stayed on SQLite: {sql}: {}",
+                db.query_on(sql, &[], Engine::DuckDb).unwrap().reason
+            ),
+            Outcome::Refused => panic!("both engines refuse it: {sql}"),
+            Outcome::Mismatch(m) => panic!("{m}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1171,13 +1171,135 @@ pub(crate) fn meaning_kept(
             );
         }
     }
+    let aliases = defined_names(&toks, &traced);
+    let toks = traced_tokens(toks, &traced);
+    for (i, t) in toks.iter().enumerate() {
+        if *t == Tok::Punct("/") {
+            division_ok(&toks, i, params, facts, &aliases)?;
+        }
+    }
     // a REAL written as text: the two engines format the number differently (`1.0e+300`, `1e+300`). Each
     // operand of `||` is read whole (a name, a call, a bracketed expression), not by its neighbouring token
-    // the names the statement defines; one defined inside brackets (a derived table's column) is also kept as
-    // `.name`, because `q.name` reaches it from outside
+    for (i, t) in toks.iter().enumerate() {
+        if *t == Tok::Punct("||")
+            && (may_be_real(&toks, operand_range(&toks, i, false), maybe_real, &aliases)
+                || may_be_real(&toks, operand_range(&toks, i, true), maybe_real, &aliases))
+        {
+            return Err("a REAL written as text has another form in DuckDB".into());
+        }
+    }
+    real_chains(&toks, facts, &aliases)?;
+    compare_ok(
+        &toks,
+        params,
+        numeric,
+        &facts.text,
+        real,
+        maybe_real,
+        &aliases,
+    )
+}
+
+/// Whether the `+`, `-` or `*` at `j` has an operand before it (it is not a sign, nor the `*` of `count(*)` or
+/// `SELECT *`).
+fn binary_arith(toks: &[Tok], j: usize) -> bool {
+    matches!(&toks[j], Tok::Punct("+" | "-" | "*"))
+        && j > 0
+        && match &toks[j - 1] {
+            Tok::Num(_) | Tok::Param | Tok::Text | Tok::Quoted(_) | Tok::Punct(")") => true,
+            Tok::Word(w) => !SYNTAX.contains(&w.as_str()) && !NOT_ALIAS.contains(&w.as_str()),
+            _ => false,
+        }
+}
+
+/// The whole expression of `+ - *` that the operator at `j` is in: the operands (names, literals, calls,
+/// brackets, each with its sign) on both sides, joined by `+ - *`, up to anything else (a comparison, a
+/// comma, a keyword, `||`, a bracket that opened outside).
+fn arith_chain(toks: &[Tok], j: usize) -> std::ops::Range<usize> {
+    let mut k = j;
+    let mut start = loop {
+        let from = operand_range(toks, k, false).start;
+        match from.checked_sub(1) {
+            Some(o) if binary_arith(toks, o) => k = o,
+            _ => break from,
+        }
+    };
+    while start > 0
+        && matches!(&toks[start - 1], Tok::Punct("-" | "+"))
+        && !binary_arith(toks, start - 1)
+    {
+        start -= 1;
+    }
+    let mut k = j;
+    let end = loop {
+        let to = operand_range(toks, k, true).end;
+        if to < toks.len() && binary_arith(toks, to) {
+            k = to;
+        } else {
+            break to;
+        }
+    };
+    start..end.min(toks.len())
+}
+
+/// The expressions of `+ - *` that may be a REAL and that DuckDB gets as `humemdb_nan_null(expr)` (#737): `0 * inf`
+/// and `inf - inf` are NULL in SQLite and NaN in DuckDB, where NaN is a value (it sorts after everything,
+/// `NaN = NaN` is true, `count` counts it, `GROUP BY` and `DISTINCT` keep it). A NaN in an operand of `+ - *`
+/// stays NaN in the result, as a NULL stays NULL in SQLite, so one wrap around the whole chain is enough; a
+/// chain that is a bracketed operand of a larger one is not wrapped itself. An expression that is no REAL
+/// is not wrapped (integer arithmetic costs nothing more). A chain beside `||`, which binds tighter than
+/// `+ - *` in SQLite, is an `Err`: the wrap would change what the `||` gets.
+fn real_chains(
+    toks: &[Tok],
+    facts: &Facts,
+    aliases: &HashSet<String>,
+) -> std::result::Result<Vec<std::ops::Range<usize>>, String> {
+    let mut all: Vec<std::ops::Range<usize>> = (0..toks.len())
+        .filter(|&j| binary_arith(toks, j))
+        .map(|j| arith_chain(toks, j))
+        .collect();
+    all.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    all.dedup();
+    let operator =
+        |j: usize| matches!(&toks[j], Tok::Punct("+" | "-" | "*")) && binary_arith(toks, j);
+    // a chain that is all of a bracket, which is itself an operand of a chain (not a call, not a subquery)
+    let absorbed = |r: &std::ops::Range<usize>| {
+        let (Some(open), Some(close)) = (r.start.checked_sub(1), Some(r.end)) else {
+            return false;
+        };
+        toks[open] == Tok::Punct("(")
+            && toks.get(close) == Some(&Tok::Punct(")"))
+            && !matches!(open.checked_sub(1).map(|b| &toks[b]), Some(Tok::Word(w)) if !SYNTAX.contains(&w.as_str()))
+            && (open.checked_sub(1).is_some_and(operator)
+                || toks.get(close + 1).is_some() && operator(close + 1))
+    };
+    let mut out = Vec::new();
+    for r in all {
+        // literals alone are finite (the lexer refuses a literal that is not), so no NaN
+        let names = toks[r.clone()]
+            .iter()
+            .any(|t| matches!(t, Tok::Word(_) | Tok::Quoted(_)));
+        if !names || absorbed(&r) || !may_be_real(toks, r.clone(), &facts.maybe_real, aliases) {
+            continue;
+        }
+        if r.start
+            .checked_sub(1)
+            .is_some_and(|b| toks[b] == Tok::Punct("||"))
+            || toks.get(r.end) == Some(&Tok::Punct("||"))
+        {
+            return Err("`||` beside arithmetic on a REAL".into());
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+/// The names the statement defines (`alias_names`): a name that is defined inside brackets (a derived
+/// table's column) is also kept as `.name`, because `q.name` reaches it from outside. A traced name is its
+/// column, so the operands are read by what the column is.
+fn defined_names(toks: &[Tok], traced: &std::collections::HashMap<String, Tok>) -> HashSet<String> {
     let mut aliases: HashSet<String> = HashSet::new();
-    let alias_defs: HashSet<usize> = alias_names(&toks).into_iter().map(|(at, _)| at).collect();
-    for (at, name) in alias_names(&toks) {
+    for (at, name) in alias_names(toks) {
         let depth = toks[..at].iter().fold(0i32, |d, t| match t {
             Tok::Punct("(") => d + 1,
             Tok::Punct(")") => d - 1,
@@ -1188,47 +1310,29 @@ pub(crate) fn meaning_kept(
         }
         aliases.insert(name);
     }
-    // from here a traced name is its column: the operands are read by what the column is
     for name in traced.keys() {
         aliases.remove(name);
         aliases.remove(&format!(".{name}"));
     }
-    let toks: Vec<Tok> = if traced.is_empty() {
-        toks
-    } else {
-        toks.iter()
-            .enumerate()
-            .map(|(i, t)| match t {
-                Tok::Word(n) | Tok::Quoted(n) if !alias_defs.contains(&i) => traced
-                    .get(&n.to_lowercase())
-                    .cloned()
-                    .unwrap_or_else(|| t.clone()),
-                _ => t.clone(),
-            })
-            .collect()
-    };
-    for (i, t) in toks.iter().enumerate() {
-        if *t == Tok::Punct("/") {
-            division_ok(&toks, i, params, facts, &aliases)?;
-        }
+    aliases
+}
+
+/// The tokens with each reference to a traced name read as its column (the same positions as `toks`).
+fn traced_tokens(toks: Vec<Tok>, traced: &std::collections::HashMap<String, Tok>) -> Vec<Tok> {
+    if traced.is_empty() {
+        return toks;
     }
-    for (i, t) in toks.iter().enumerate() {
-        if *t == Tok::Punct("||")
-            && (may_be_real(&toks, operand_range(&toks, i, false), maybe_real, &aliases)
-                || may_be_real(&toks, operand_range(&toks, i, true), maybe_real, &aliases))
-        {
-            return Err("a REAL written as text has another form in DuckDB".into());
-        }
-    }
-    compare_ok(
-        &toks,
-        params,
-        numeric,
-        &facts.text,
-        real,
-        maybe_real,
-        &aliases,
-    )
+    let alias_defs: HashSet<usize> = alias_names(&toks).into_iter().map(|(at, _)| at).collect();
+    toks.iter()
+        .enumerate()
+        .map(|(i, t)| match t {
+            Tok::Word(n) | Tok::Quoted(n) if !alias_defs.contains(&i) => traced
+                .get(&n.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| t.clone()),
+            _ => t.clone(),
+        })
+        .collect()
 }
 
 /// A name the statement defines, spelled like a numeric column, may stand for the alias or for the
@@ -2219,7 +2323,11 @@ fn limit_comma(toks: &[Tok], at: usize) -> bool {
 ///   or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
 /// * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 ///   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
-/// * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627).
+/// * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
+/// * an expression of `+ - *` that may be a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have
+///   no value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and is
+///   counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is the NULL that SQLite
+///   passes along (`real_chains`).
 ///
 /// The names of the result columns are SQLite's, not DuckDB's (`same_shape`). Only the forms that
 /// `meaning_kept` lets through are looked for.
@@ -2236,6 +2344,26 @@ pub(crate) fn exact_form(sql: &str, facts: &Facts) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let at = |j: usize| starts.get(j).copied().unwrap_or(chars.len());
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // a REAL expression that has no value is NULL in SQLite and NaN in DuckDB (#737). `meaning_kept` has
+    // let the statement through, so each chain is one that `real_chains` can name. Chains that start or end
+    // at one place nest: the outer one opens first and closes last, and the edits keep their order
+    let aliases = defined_names(&toks, &traced);
+    let ttoks = traced_tokens(toks.clone(), &traced);
+    if let Ok(mut chains) = real_chains(&ttoks, facts, &aliases) {
+        chains.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+        for r in &chains {
+            edits.push((at(r.start), at(r.start), "humemdb_nan_null(".into()));
+        }
+        chains.sort_by_key(|r| (r.end, std::cmp::Reverse(r.start)));
+        for r in &chains {
+            // right after the last token, not after the blank that follows it
+            let mut end = at(r.end);
+            while end > 0 && chars[end - 1].is_whitespace() {
+                end -= 1;
+            }
+            edits.push((end, end, ")".into()));
+        }
+    }
     for i in 0..toks.len() {
         match &toks[i] {
             Tok::Num(true) => {
@@ -2739,7 +2867,7 @@ mod tests {
             "SELECT humemdb_sum_int(i), humemdb_sum_int( i ) FROM t"
         );
         for same in [
-            "SELECT avg(r + 1) FROM t",
+            "SELECT avg(DISTINCT r) FROM t",
             "SELECT avg(DISTINCT i) FROM t",
             "SELECT sum(DISTINCT r) FROM t",
             "SELECT avg(t.i) FROM t",
@@ -2749,6 +2877,54 @@ mod tests {
         ] {
             assert_eq!(form(same), same);
         }
+    }
+
+    #[test]
+    fn a_real_expression_of_plus_minus_times_is_wrapped_once_for_nan() {
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
+        let mut f = facts(&[], &["i", "j", "r", "s", "m"]);
+        f.real = set(&["r", "s"]);
+        f.maybe_real = set(&["r", "s", "m"]);
+        let form = |sql: &str| exact_form(sql, &f);
+        let w = |e: &str| format!("humemdb_nan_null({e})");
+        // one wrap around the chain, not around each operation, and a bracketed operand is not wrapped again
+        assert_eq!(
+            form("SELECT s * (i * r), -r FROM t WHERE r - s > 1 ORDER BY r + 1, i * 2"),
+            format!(
+                "SELECT {}, -r FROM t WHERE {} > 1 ORDER BY {}, i * 2",
+                w("s * (i * r)"),
+                w("r - s"),
+                w("r + 1")
+            ),
+        );
+        // a chain inside a call or a subquery is its own, and so is one inside brackets that no chain holds
+        assert_eq!(
+            form("SELECT max(r * s), (SELECT min(r - s) FROM t) FROM t WHERE -(r * s) < 0"),
+            format!(
+                "SELECT max({}), (SELECT min({}) FROM t) FROM t WHERE -({}) < 0",
+                w("r * s"),
+                w("r - s"),
+                w("r * s")
+            ),
+        );
+        // integers, constants, a sign and `count(*)` have no NaN
+        for same in [
+            "SELECT i * j + 2, -i, count(*), 2 * 3 FROM t WHERE i - j > 1",
+            "SELECT * FROM t",
+            "SELECT r, -s FROM t ORDER BY r",
+        ] {
+            assert_eq!(form(same), same);
+        }
+        // a chain beside `||` is refused (the wrap would change the operand of `||`)
+        assert!(
+            real_chains(
+                &tokens("SELECT r * 2 || 'a' FROM t").unwrap(),
+                &f,
+                &HashSet::new()
+            )
+            .is_err()
+        );
     }
 
     fn kept(sql: &str) -> bool {

@@ -126,15 +126,15 @@ def test_one_placeholder_per_item_and_json_each_answer_an_in_list(mem):
     assert got == [("a",), ("b",)]
 
 
-def test_executemany_inside_a_block_keeps_the_rows_before_the_failing_one(mem):
+def test_executemany_inside_a_block_undoes_only_the_failing_call(mem):
     mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)")
     with mem.transaction():
         mem.execute("INSERT INTO t VALUES (0, 'first')")
         with pytest.raises(humemdb.IntegrityError, match="UNIQUE"):
             mem.executemany("INSERT INTO t VALUES (?, ?)", [(1, "a"), (2, "b"), (1, "c"), (3, "d")])
-        # the statement failed, not the block: rows 0 to 2 of the batch stay, row 3 never ran
-        assert mem.execute("SELECT id FROM t ORDER BY id").fetchall() == [(0,), (1,), (2,)]
-    assert mem.execute("SELECT count(*) FROM t").fetchone() == (3,)
+        # the call failed, not the block: none of the call's rows stay (#750), the block's own do
+        assert mem.execute("SELECT id FROM t ORDER BY id").fetchall() == [(0,)]
+    assert mem.execute("SELECT count(*) FROM t").fetchone() == (1,)
 
 
 def test_executemany_counts_and_edges(mem):

@@ -455,11 +455,10 @@ HumemDB has no import command yet ([#751](https://github.com/humemai/humemdb/iss
 1. Create the tables first. For a graph, load the nodes before the relationships.
 2. Put the whole load in one `with conn.transaction():` block, so a bad row leaves nothing behind.
 3. Turn the text of a CSV into numbers yourself: a column declared `INTEGER` stores `"12"` as `12`, but keeps `"n/a"` as text.
-4. Insert a large file in pieces. `executemany` holds all its rows in memory, also when they come from a generator ([#750](https://github.com/humemai/humemdb/issues/750)).
+4. Give `executemany` a generator over the file. It inserts in chunks, so memory does not depend on the size of the file.
 
 ```python
 import csv
-from itertools import islice
 from pathlib import Path
 
 Path("cities.csv").write_text("id,name,people\n1,Seoul,9600000\n2,Busan,3300000\n3,Daegu,2400000\n")
@@ -470,28 +469,22 @@ conn.cypher("CREATE NODE TABLE city(id INT64 PRIMARY KEY, name STRING, people IN
 conn.cypher("CREATE REL TABLE train(FROM city TO city, minutes INT64)")
 
 
-def load(sql, rows, size=10_000):
-    rows = iter(rows)
-    while piece := list(islice(rows, size)):
-        conn.executemany(sql, piece)
-
-
 with (
     open("cities.csv", newline="", encoding="utf-8") as cities,
     open("trains.csv", newline="", encoding="utf-8") as trains,
     open("visits.jsonl", encoding="utf-8") as visits,
     conn.transaction(),
 ):
-    load(
+    conn.executemany(
         "INSERT INTO city(id, name, people) VALUES (?, ?, ?)",
         ((int(c["id"]), c["name"], int(c["people"])) for c in csv.DictReader(cities)),
     )
-    load(
+    conn.executemany(
         "INSERT INTO train(src, dst, minutes) VALUES (?, ?, ?)",
         ((int(t["src"]), int(t["dst"]), int(t["minutes"])) for t in csv.DictReader(trains)),
     )
     # one JSON document per line, into the table of the document section
-    load("INSERT INTO event(doc) VALUES (?)", ((line.strip(),) for line in visits if line.strip()))
+    conn.executemany("INSERT INTO event(doc) VALUES (?)", ((line.strip(),) for line in visits if line.strip()))
 
 print([tuple(row) for row in conn.cypher("MATCH (a:city)-[t:train]->(b:city) RETURN a.name, t.minutes, b.name ORDER BY t.minutes")])
 print(conn.execute("SELECT count(*) FROM event WHERE json_extract(doc, '$.city') IS NOT NULL").fetchone())

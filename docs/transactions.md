@@ -51,7 +51,11 @@ refused inside a block
 - When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception. Nothing of the block is committed.
 - A Cypher statement that fails inside a block rolls back only itself. The block and its earlier writes stay.
 - A Cypher write (`CREATE` of [nodes](cypher.md#creating-nodes) and [relationships](cypher.md#creating-relationships), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete)) outside a block takes the write lock before it reads (`BEGIN IMMEDIATE`) and commits when it succeeds. A deferred foreign key that is still broken at that commit rolls the statement back.
-- `executemany` runs in one transaction.
+- `executemany` is all or nothing: an error in a late row, or an exception raised by the generator, undoes the whole call. Outside a block it runs in one transaction. Inside a block only the call is undone, and the block keeps its earlier writes.
+- `executemany` inserts in chunks of at most 10,000 rows or about 4 MB, so its memory does not grow with the number of rows. A call with more than one chunk holds the writer until it ends, also while a generator produces the next rows.
+- A generator given to `executemany` may use the same connection. After the first chunk:
+    - Outside a block, a read sees the last commit, and a write raises `ProgrammingError`, because the call holds the writer. In a `:memory:` database a read raises `ProgrammingError` too.
+    - Inside a block, a read sees the rows inserted so far, and a write is part of the call. The block cannot end, and no second `executemany` with more than one chunk can start in it, until the call ends.
 
 ## Threads and several handles
 

@@ -181,6 +181,35 @@ const INDEXED: &str = "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1, 'main'
     AND (SELECT count(*) FROM pragma_table_info(?1, 'main') WHERE pk > 0) = 1)";
 
 impl Connection {
+    /// Whether a table that refers to the nodes of a batch has rows, and then whether an index
+    /// answers for its column: `None` when there is nothing to ask.
+    fn batch_index(&self, b: &DirectBatch) -> rusqlite::Result<Option<bool>> {
+        let empty = self
+            .statements
+            .take(&self.conn, &b.any)?
+            .query([])?
+            .next()?
+            .is_none();
+        if empty {
+            return Ok(None);
+        }
+        self.statements
+            .take(&self.conn, INDEXED)?
+            .query_row([&b.holder, &b.column], |r| r.get(0))
+            .map(Some)
+    }
+
+    /// Whether `batch_clear` can answer for these tables: asked before the first row is written, so
+    /// that a batch that has to take the steps is not written and rolled back first.
+    fn batch_askable(&self, batch: &[DirectBatch]) -> rusqlite::Result<bool> {
+        for b in batch {
+            if self.batch_index(b)? == Some(false) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether no row of a table that refers to the nodes of a batch names any of their `keys`,
     /// one statement for each table that has rows. A table that has rows and no index on the
     /// column is not asked (the statement would read all of it), and nor is a key that JSON does
@@ -205,21 +234,11 @@ impl Connection {
         }
         list.push(']');
         for b in batch {
-            let empty = self
-                .statements
-                .take(&self.conn, &b.any)?
-                .query([])?
-                .next()?
-                .is_none();
-            if empty {
-                continue;
-            }
-            let indexed: bool = self
-                .statements
-                .take(&self.conn, INDEXED)?
-                .query_row([&b.holder, &b.column], |r| r.get(0))?;
-            if !indexed {
-                return Ok(false);
+            match self.batch_index(b)? {
+                None => continue,
+                // a table that refers to itself can have its first rows from this batch
+                Some(false) => return Ok(false),
+                Some(true) => {}
             }
             let mut st = self.statements.take(&self.conn, &b.sql)?;
             if st.query([&list])?.next()?.is_some() {
@@ -308,6 +327,11 @@ impl Connection {
             return Ok(None);
         }
         let done = (|| -> rusqlite::Result<bool> {
+            if let (true, Some(batch)) = (count > 1, &d.batch)
+                && !self.batch_askable(batch)?
+            {
+                return Ok(false);
+            }
             let mut plain = self.statements.take(&self.conn, &d.insert)?;
             let mut checked = None;
             for row in cells.chunks(width) {
@@ -501,6 +525,11 @@ impl Connection {
                 let (update, slots) = match (hits, &u.create) {
                     (0, None) => continue,
                     (0, Some(create)) => {
+                        if let (true, 0, Some(batch)) = (count > 1, made, &u.batch)
+                            && !self.batch_askable(batch)?
+                        {
+                            return Ok(None);
+                        }
                         bind.clear();
                         bind.extend(create.values.iter().map(|&v| row[v]));
                         let n = self.write_row(

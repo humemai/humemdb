@@ -1089,6 +1089,9 @@ fn json_strings(items: &[String]) -> String {
 /// property, and no property of a statement has these names.
 const OPEN_PROPS: &str = "\0props";
 const OPEN_KIND: &str = "\0kind";
+/// The hidden column of a value that a `WITH` made from a key of a JSON column: its `json_type`,
+/// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
+const OPEN_JSON_TYPE: &str = "\0jtype";
 /// What the label member of a row of a table with a fixed label holds when another table of the
 /// same variable takes its label from a column (#752): such a row matches the label by being
 /// chosen. A label name cannot hold this control character in practice.
@@ -2533,9 +2536,9 @@ impl Planner<'_> {
                     m.collation(&end.table, r),
                 );
                 // an end in the open graph is a node, not the registry row that stands for a row of
-                // a table of the user's (it has no label); there are none before the first
+                // a table of the user's (it has no label); there are none before the registry
                 if mixed
-                    && m.open.as_ref().is_some_and(|o| !o.proxied.is_empty())
+                    && m.open.as_ref().is_some_and(|o| o.registry)
                     && let Some(kind) = m.dynamic.get(&end.table).and_then(|d| d.label.as_ref())
                     && m.is_open_table(&end.table)
                 {
@@ -2811,12 +2814,14 @@ impl Planner<'_> {
                 }
                 _ => {
                     let last = matches!(self.b.clauses.last(), Some(Clause::Project(q)) if std::ptr::eq(q, p));
-                    let kind = if last && !it.aggregate {
+                    // a key of a JSON column, or a value that an earlier `WITH` made from one
+                    let kind = if !it.aggregate {
                         self.json_kind(&it.expr)?
                             .filter(|_| self.b.is_open_key(self.m, &it.expr))
                     } else {
                         None
                     };
+                    let mut carried = None;
                     let e = self.value(&it.expr)?;
                     if p.aggregating && !it.aggregate {
                         group_by.push(e.clone());
@@ -2824,7 +2829,16 @@ impl Planner<'_> {
                     let name = self.name("c");
                     // what the plain value cannot tell, beside it: true and 1 read the same,
                     // and a list or a map is text there. The rows are told apart by it too.
-                    if let Some(kind) = kind {
+                    // a `WITH` carries the raw type, the last clause turns it into its class
+                    let (carry, kind) = if last { (None, kind) } else { (kind, None) };
+                    if let Some(kind) = carry {
+                        let n = self.name("j");
+                        if p.aggregating {
+                            group_by.push(kind.clone());
+                        }
+                        items.push((kind, n.clone()));
+                        carried = Some((OPEN_JSON_TYPE.to_owned(), SExpr::Out(n)));
+                    } else if let Some(kind) = kind {
                         let class = SExpr::Case {
                             subject: None,
                             branches: vec![(
@@ -2856,7 +2870,9 @@ impl Planner<'_> {
                     {
                         self.sure_numbers.insert(it.var);
                     }
-                    outs.push((it.var, Layout::value(SExpr::Out(name))));
+                    let mut lay = Layout::value(SExpr::Out(name));
+                    lay.props.extend(carried);
+                    outs.push((it.var, lay));
                 }
             }
         }
@@ -3120,6 +3136,11 @@ impl Planner<'_> {
     /// A property of the JSON column of properties, as JSON text that nests as it is: a stored
     /// true stays true inside a list or a map, and as a result column.
     fn open_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
+        if let Expr::Var(_) = e
+            && self.b.is_open_key(self.m, e)
+        {
+            return self.carried_json(e);
+        }
         let Expr::Prop(v, name) = e else {
             return Ok(None);
         };
@@ -3133,6 +3154,28 @@ impl Planner<'_> {
             .iter()
             .find(|(n, _)| n == OPEN_PROPS)
             .map(|(_, p)| SExpr::Call(SqlFn::JsonSub, vec![p.clone(), SExpr::Str(key_path(name))])))
+    }
+
+    /// A value that a `WITH` made from a key of a JSON column, as JSON text: its carried
+    /// `json_type` says which it was. Out of line, like [`Planner::json_equality`].
+    #[inline(never)]
+    fn carried_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
+        let (Some(kind), plain) = (self.json_kind(e)?, self.value(e)?) else {
+            return Ok(None);
+        };
+        let call = |f: SqlFn, x: SExpr| SExpr::Call(f, vec![x]);
+        let word = |w: &str| SExpr::Str(w.into());
+        Ok(Some(SExpr::Case {
+            subject: Some(Box::new(kind)),
+            branches: vec![
+                (word("true"), call(SqlFn::Json, word("true"))),
+                (word("false"), call(SqlFn::Json, word("false"))),
+                (word("array"), call(SqlFn::Json, plain.clone())),
+                (word("object"), call(SqlFn::Json, plain.clone())),
+                (word("text"), call(SqlFn::JsonQuote, plain.clone())),
+            ],
+            otherwise: Some(Box::new(plain)),
+        }))
     }
 
     fn json(&mut self, e: &Expr) -> Result<SExpr, Error> {
@@ -3453,6 +3496,14 @@ impl Planner<'_> {
     /// `json_type` of a property that is read from a JSON column of properties (it is not a
     /// listed property of any table of its variable), else `None`.
     fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
+        if let Expr::Var(v) = e {
+            return Ok(self
+                .layout(*v)?
+                .props
+                .iter()
+                .find(|(n, _)| n == OPEN_JSON_TYPE)
+                .map(|(_, e)| e.clone()));
+        }
         let Expr::Prop(v, name) = e else {
             return Ok(None);
         };

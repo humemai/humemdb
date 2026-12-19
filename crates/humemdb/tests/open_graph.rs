@@ -1724,3 +1724,161 @@ fn a_key_that_compares_without_case_still_follows_and_deletes_its_relationships(
     assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"), 0);
     assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_proxy"), 0);
 }
+
+#[test]
+fn a_boolean_key_stays_a_boolean_through_with() {
+    let db = open();
+    db.cypher(
+        "CREATE (:T {id: 1, flag: true, n: 1, s: 'x'}), (:T {id: 2, flag: false, n: 0, s: 'y'})",
+        &[],
+    )
+    .unwrap();
+    let t = Value::Boolean(true);
+    let f = Value::Boolean(false);
+    let one = |q: &str| rows(&db, q, &[]);
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) WITH n.flag AS f RETURN f"),
+        vec![vec![t.clone()]]
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 2}) WITH n.flag AS f WITH f AS g WITH g AS h RETURN h"),
+        vec![vec![f.clone()]]
+    );
+    assert_eq!(
+        one("MATCH (n:T) WITH n.flag AS f, n.id AS i ORDER BY i RETURN f"),
+        vec![vec![t.clone()], vec![f.clone()]]
+    );
+    assert_eq!(
+        one("MATCH (n:T) WITH DISTINCT n.flag AS f RETURN f ORDER BY f"),
+        vec![vec![f.clone()], vec![t.clone()]]
+    );
+    assert_eq!(
+        one("MATCH (n:T) WITH n.flag AS f, count(*) AS c RETURN f, c ORDER BY f"),
+        vec![
+            vec![f.clone(), Value::Integer(1)],
+            vec![t.clone(), Value::Integer(1)]
+        ]
+    );
+    // a test after the WITH: true equals only true, and a number never equals a boolean
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T) WITH n.flag AS f WHERE f = true RETURN count(*)"
+        ),
+        1
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T) WITH n.flag AS f WHERE f = false RETURN count(*)"
+        ),
+        1
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T) WITH n.flag AS f WHERE f <> true RETURN count(*)"
+        ),
+        1
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T) WITH n.n AS m WHERE m = true RETURN count(*)"
+        ),
+        0
+    );
+    assert_eq!(
+        int(&db, "MATCH (n:T) WITH n.n AS m WHERE m = 1 RETURN count(*)"),
+        1
+    );
+    // the other kinds of value come back as they were
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) WITH n.n AS m, n.s AS s RETURN m, s"),
+        one("MATCH (n:T {id: 1}) RETURN n.n, n.s")
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) WITH n.nope AS z RETURN z"),
+        vec![vec![Value::Null]]
+    );
+    // inside a list built after the WITH
+    assert_eq!(
+        one("MATCH (n:T) WITH n.flag AS f ORDER BY f DESC WITH collect(f) AS l RETURN l"),
+        vec![vec![Value::List(vec![t.clone(), f.clone()])]]
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) WITH n.flag AS f RETURN [f, 1]"),
+        vec![vec![Value::List(vec![t, Value::Integer(1)])]]
+    );
+}
+
+#[test]
+fn after_the_only_joined_table_is_dropped_its_relationships_and_registry_rows_are_not_read() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH (o:Person)-[r]->(p) RETURN count(r)"), 1);
+    db.execute_batch("DROP TABLE Pet").unwrap();
+    // the drop took the triggers; the registry row and the edge remain, and name nothing
+    for q in [
+        "MATCH (o:Person)-[r]->(p) RETURN count(r)",
+        "MATCH (o)<-[r]-(p:Person) RETURN count(r)",
+        "MATCH (o:Person)-[r:OWNS]->(p) RETURN count(r)",
+    ] {
+        assert_eq!(int(&db, q), 0, "{q}");
+    }
+    assert_eq!(int(&db, "MATCH (p:Person) RETURN count(p)"), 2);
+}
+
+#[test]
+fn rows_written_in_sql_under_a_declared_label_are_read_by_the_next_statement() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("hdb752-held-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("g.db");
+    let opts = || Options::default().with_open_graph(true);
+    let db = Database::open_with(&path, opts()).unwrap();
+    db.execute_batch("CREATE TABLE Pet(id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    db.cypher("CREATE (:Pet {id: 1, name: 'Rex'})", &[])
+        .unwrap();
+    let count = "MATCH (p:Pet) RETURN count(p)";
+    assert_eq!(int(&db, count), 1);
+    // written on this connection, in SQL, with no schema change after it
+    db.execute_batch(
+        "INSERT INTO humemdb_open_node (kind, props) VALUES ('Pet', '{\"name\": \"Tom\"}')",
+    )
+    .unwrap();
+    assert_eq!(int(&db, count), 2);
+    // written by another connection to the same file
+    let other = Database::open_with(&path, opts()).unwrap();
+    other
+        .execute_batch(
+            "INSERT INTO humemdb_open_node (kind, props) VALUES ('Pet', '{\"name\": \"Bo\"}')",
+        )
+        .unwrap();
+    assert_eq!(int(&db, count), 3);
+    // and an edge of a type that a declared table carries
+    db.execute_batch(
+        "CREATE TABLE Owner(id INTEGER PRIMARY KEY); INSERT INTO Owner VALUES (1); \
+         CREATE TABLE Owns(owner INTEGER REFERENCES Owner(id), pet INTEGER REFERENCES Pet(id))",
+    )
+    .unwrap();
+    let edges = "MATCH ()-[r:Owns]->() RETURN count(r)";
+    assert_eq!(int(&db, edges), 0);
+    other
+        .execute_batch(
+            "INSERT INTO humemdb_open_edge (src, dst, kind) \
+             SELECT min(nid), max(nid), 'Owns' FROM humemdb_open_node",
+        )
+        .unwrap();
+    assert_eq!(int(&db, edges), 1);
+    drop((db, other));
+    let _ = std::fs::remove_dir_all(&dir);
+}

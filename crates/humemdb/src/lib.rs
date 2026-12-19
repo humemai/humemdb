@@ -2074,6 +2074,12 @@ struct Connection {
     /// measures them again only after something changed, including inserts that reuse free pages
     /// (#578).
     fitted: Cell<(i64, i64, i64, i64)>,
+    /// The names that the mapping last read for this connection could find rows of in the open
+    /// graph under (see [`catalog::watched`]); empty for a file with no open graph.
+    watched: RefCell<Vec<(bool, String)>>,
+    /// What [`Connection::held_hash`] last measured: the schema version, `data_version`, and this
+    /// connection's `total_changes` it was measured at, and the hash.
+    held_seen: Cell<(i64, i64, i64, u64)>,
 }
 
 /// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
@@ -2269,6 +2275,8 @@ impl Connection {
             route_off: Cell::new(false),
             last_query: Cell::new(None),
             fitted: Cell::new((-1, -1, -1, -1)),
+            watched: RefCell::new(Vec::new()),
+            held_seen: Cell::new((-1, -1, -1, 0)),
         })
     }
 
@@ -2447,6 +2455,7 @@ impl Connection {
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m);
+        self.watch(&m);
         *lock(&sh.mapping) = Some((version, m.clone()));
         Ok(m)
     }
@@ -3176,7 +3185,53 @@ impl Connection {
         Ok(MappingVersion {
             schema,
             foreign_keys,
+            held: self.held_hash(schema)?,
         })
+    }
+
+    /// A hash of the names that a declared table and the open graph both hold rows of, which a
+    /// compiled program depends on ([`catalog::mapping`]): SQL on this or another connection may
+    /// write such a row with no schema change. A file with nothing to watch pays for a borrow. Else
+    /// `data_version` (another connection's commits) and `total_changes` (this one's) tell when to
+    /// look again, as [`Connection::fit_vector_cache`] does; the lookups are one seek each in the
+    /// index on `kind`. What was seen is recorded only outside a transaction, which may be rolled
+    /// back.
+    fn held_hash(&self, schema: i64) -> Result<u64> {
+        let watched = self.watched.borrow();
+        if watched.is_empty() {
+            return Ok(0);
+        }
+        let data: i64 = self
+            .statements
+            .take(&self.conn, "PRAGMA data_version")?
+            .query_row([], |r| r.get(0))?;
+        let sig = (schema, data, self.conn.total_changes() as i64);
+        let (a, b, c, hash) = self.held_seen.get();
+        if (a, b, c) == sig {
+            return Ok(hash);
+        }
+        use std::hash::{Hash, Hasher};
+        let held = catalog::held_of(&self.conn, &watched)?;
+        let hash = if held.is_empty() {
+            0
+        } else {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            held.hash(&mut h);
+            h.finish()
+        };
+        if self.conn.is_autocommit() {
+            self.held_seen.set((sig.0, sig.1, sig.2, hash));
+        }
+        Ok(hash)
+    }
+
+    /// Remember what a mapping just read says to watch ([`Connection::held_hash`]).
+    fn watch(&self, mapping: &Mapping) {
+        let names = catalog::watched(mapping);
+        if *self.watched.borrow() != names {
+            *self.watched.borrow_mut() = names;
+            self.held_seen.set((-1, -1, -1, 0));
+        }
     }
 
     /// Run one Cypher statement on this connection, inside the open transaction if there is
@@ -3658,6 +3713,7 @@ impl Connection {
                     sh.open_graph,
                 )?);
                 self.note_traversal(sh, &m);
+                self.watch(&m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)
             } else {

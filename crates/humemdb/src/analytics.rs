@@ -50,6 +50,99 @@ use rusqlite::types::ValueRef;
 use crate::exact_sum::Duck;
 use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
+/// Bench only (#695): where the fixed cost of a read on the copy goes. With the feature `bench-parts` each stamp adds the
+/// nanoseconds since `start()` to one slot of a thread-local array that the harness takes after the call; without it
+/// `start` and `stop` are empty inline functions, so the released build has no timer and no cost.
+mod parts {
+    /// The slots, in the order of the call; `TOTAL` is the whole of `analytical_gated`, the others are leaves that
+    /// never nest, so total minus their sum is the time no stamp covers.
+    #[cfg(feature = "bench-parts")]
+    pub(super) const NAMES: [&str; 25] = [
+        "entry",
+        "snapshot_lease",
+        "snapshot_begin",
+        "read_state",
+        "path_exists",
+        "tables",
+        "cu_log",
+        "cu_token",
+        "cu_begin",
+        "cu_delete",
+        "cu_copy",
+        "cu_meta",
+        "cu_commit",
+        "cu_rows",
+        "counts",
+        "rebuild",
+        "snapshot_end",
+        "trim",
+        "duck_set",
+        "duck_begin",
+        "duck_prepare",
+        "duck_exec",
+        "duck_fetch",
+        "duck_end",
+        "total",
+    ];
+    pub(super) const ENTRY: usize = 0;
+    pub(super) const SNAPSHOT_LEASE: usize = 1;
+    pub(super) const SNAPSHOT_BEGIN: usize = 2;
+    pub(super) const READ_STATE: usize = 3;
+    pub(super) const PATH_EXISTS: usize = 4;
+    pub(super) const TABLES: usize = 5;
+    pub(super) const CU_LOG: usize = 6;
+    pub(super) const CU_TOKEN: usize = 7;
+    pub(super) const CU_BEGIN: usize = 8;
+    pub(super) const CU_DELETE: usize = 9;
+    pub(super) const CU_COPY: usize = 10;
+    pub(super) const CU_META: usize = 11;
+    pub(super) const CU_COMMIT: usize = 12;
+    pub(super) const CU_ROWS: usize = 13;
+    pub(super) const COUNTS: usize = 14;
+    pub(super) const REBUILD: usize = 15;
+    pub(super) const SNAPSHOT_END: usize = 16;
+    pub(super) const TRIM: usize = 17;
+    pub(super) const DUCK_SET: usize = 18;
+    pub(super) const DUCK_BEGIN: usize = 19;
+    pub(super) const DUCK_PREPARE: usize = 20;
+    pub(super) const DUCK_EXEC: usize = 21;
+    pub(super) const DUCK_FETCH: usize = 22;
+    pub(super) const DUCK_END: usize = 23;
+    pub(super) const TOTAL: usize = 24;
+
+    #[cfg(feature = "bench-parts")]
+    thread_local! {
+        pub(super) static NS: std::cell::Cell<[u64; 25]> = const { std::cell::Cell::new([0; 25]) };
+    }
+    #[cfg(feature = "bench-parts")]
+    pub(super) type Stamp = std::time::Instant;
+    #[cfg(feature = "bench-parts")]
+    #[inline]
+    pub(super) fn start() -> Stamp {
+        std::time::Instant::now()
+    }
+    #[cfg(feature = "bench-parts")]
+    #[inline]
+    pub(super) fn stop(slot: usize, t: Stamp) {
+        let ns = t.elapsed().as_nanos() as u64;
+        NS.with(|c| {
+            let mut a = c.get();
+            a[slot] += ns;
+            c.set(a);
+        });
+    }
+    #[cfg(not(feature = "bench-parts"))]
+    pub(super) struct Stamp;
+    #[cfg(not(feature = "bench-parts"))]
+    #[inline(always)]
+    pub(super) fn start() -> Stamp {
+        Stamp
+    }
+    #[cfg(not(feature = "bench-parts"))]
+    #[inline(always)]
+    pub(super) fn stop(_slot: usize, _t: Stamp) {}
+}
+
 const LOG: &str = "humemdb_analytics_log";
 const STATE: &str = "humemdb_analytics_state";
 const FORMAT: &str = "4";
@@ -476,6 +569,19 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
     ) -> Result<Gated> {
+        let whole = parts::start();
+        let out = self.analytical_gated_parts(sql, params, gate);
+        parts::stop(parts::TOTAL, whole);
+        out
+    }
+
+    fn analytical_gated_parts(
+        &self,
+        sql: &str,
+        params: &[Value],
+        gate: Option<Gate<'_>>,
+    ) -> Result<Gated> {
+        let entry = parts::start();
         let word: String = sql
             .trim_start()
             .chars()
@@ -529,6 +635,7 @@ impl Database {
         if gate.is_none() && matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
             *lock(&self.shared.analytics.2) = Build::Idle;
         }
+        parts::stop(parts::ENTRY, entry);
         if let Some(why) = self.sync(&path, &mut slot, &|| false, gate)? {
             return Ok(Gated::Refused(why));
         }
@@ -572,6 +679,21 @@ impl Database {
             .analytics
             .3
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Bench only (#695, feature `bench-parts`): the names of the slots of [`Database::bench_parts_take`].
+    #[cfg(feature = "bench-parts")]
+    #[doc(hidden)]
+    pub fn bench_parts_names() -> &'static [&'static str] {
+        &parts::NAMES
+    }
+
+    /// Bench only (#695, feature `bench-parts`): the nanoseconds of each part of the analytical calls this thread made
+    /// since the last take, in the order of [`Database::bench_parts_names`]; the last is the whole call. Resets them.
+    #[cfg(feature = "bench-parts")]
+    #[doc(hidden)]
+    pub fn bench_parts_take() -> Vec<u64> {
+        parts::NS.with(|c| c.replace([0; 25])).to_vec()
     }
 
     /// How many times the open copy took the row counts of its guarded tables (for the tests): a
@@ -776,7 +898,9 @@ impl Database {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
+                        let t = parts::start();
                         let _ = self.trim_log(watermark);
+                        parts::stop(parts::TRIM, t);
                     }
                     return Ok(None);
                 }
@@ -843,15 +967,22 @@ impl Database {
     pub(crate) fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let run = |c: &Connection| -> Result<T> {
             // the two statements stay prepared: a choice opens a few snapshots (#616)
+            let t = parts::start();
             c.conn.prepare_cached("BEGIN")?.execute([])?;
+            parts::stop(parts::SNAPSHOT_BEGIN, t);
             let out = f(c);
+            let t = parts::start();
             let _ = c
                 .conn
                 .prepare_cached("ROLLBACK")
                 .and_then(|mut st| st.execute([]));
+            parts::stop(parts::SNAPSHOT_END, t);
             out
         };
-        match self.reader()? {
+        let t = parts::start();
+        let lease = self.reader()?;
+        parts::stop(parts::SNAPSHOT_LEASE, t);
+        match lease {
             Some(lease) => run(&lease),
             None => self.on_writer(run),
         }
@@ -1093,7 +1224,9 @@ fn step(
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
+    let t = parts::start();
     let read = read_copy(c)?;
+    parts::stop(parts::READ_STATE, t);
     let schema_version = read.version;
     if !read.present || read.triggers.as_deref() != Some(&schema_version.to_string()) {
         return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
@@ -1104,7 +1237,10 @@ fn step(
     let (token, prev) = (read.token, read.prev);
     let (high, low) = (read.high, read.low);
 
-    if !path.exists() {
+    let t = parts::start();
+    let exists = path.exists();
+    parts::stop(parts::PATH_EXISTS, t);
+    if !exists {
         // deleted while open: what is open is a file nobody can see
         *slot = None;
     }
@@ -1140,7 +1276,9 @@ fn step(
             return Ok(Step::Refused(why));
         }
     }
+    let t = parts::start();
     let tables = tables(c)?;
+    parts::stop(parts::TABLES, t);
     if usable {
         let side = slot.as_mut().expect("usable");
         let applied = match catch_up(c, side, &tables, high, mark)? {
@@ -1162,7 +1300,13 @@ fn step(
         // copy is at `high` after the catch-up, so equal positions mean no commit changed a row
         // between the two snapshots. The first call on a copy has `counted == None` and counts.
         let skip = side.counted == Some(high);
-        if skip || counts_agree(c, side, &tables, counts)? {
+        let agree = skip || {
+            let t = parts::start();
+            let agree = counts_agree(c, side, &tables, counts)?;
+            parts::stop(parts::COUNTS, t);
+            agree
+        };
+        if agree {
             side.counted = Some(high);
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written
@@ -1179,6 +1323,7 @@ fn step(
         }
         return Ok(Step::Refused(NEEDS_WORK.into()));
     }
+    let t = parts::start();
     rebuild(
         c,
         path,
@@ -1190,6 +1335,7 @@ fn step(
         abandon,
         mark,
     )?;
+    parts::stop(parts::REBUILD, t);
     Ok(Step::Done { trim: Some(high) })
 }
 
@@ -1312,6 +1458,7 @@ fn catch_up(
     // the window of the log, read once: the changed rowids of each table, each once
     let mut changed: std::collections::BTreeMap<String, Vec<i64>> =
         std::collections::BTreeMap::new();
+    let t = parts::start();
     {
         let mut st = c.conn.prepare(&format!(
             "SELECT tbl, rid FROM main.{LOG} WHERE seq > ?1 AND seq <= ?2"
@@ -1325,18 +1472,24 @@ fn catch_up(
         rids.sort_unstable();
         rids.dedup();
     }
+    parts::stop(parts::CU_LOG, t);
     // SQLite first: its new token is there before the copy holds it
+    let t = parts::start();
     let token = match mark(&side.token) {
         Ok(t) => t,
         Err(e) => return Ok(Caught::NoLock(e)),
     };
+    parts::stop(parts::CU_TOKEN, t);
+    let t = parts::start();
     side.duck.execute_batch("BEGIN").map_err(duck_error)?;
+    parts::stop(parts::CU_BEGIN, t);
     let out = (|| -> Result<()> {
         for (name, rids) in &changed {
             // a table that is gone: the schema version would have changed
             let Some(t) = tables.iter().find(|t| &t.name == name) else {
                 continue;
             };
+            let stamp = parts::start();
             side.duck
                 .execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {RIDS} (rid BIGINT)"))
                 .map_err(duck_error)?;
@@ -1353,14 +1506,18 @@ fn catch_up(
                     quote(&t.rid)
                 ))
                 .map_err(duck_error)?;
+            parts::stop(parts::CU_DELETE, stamp);
             // the rows again from SQLite, the rowids the window named and no more
+            let stamp = parts::start();
             for chunk in rids.chunks(CHUNK) {
                 let list: Vec<String> = chunk.iter().map(i64::to_string).collect();
                 let filter = format!("AND {} IN ({})", t.key, list.join(", "));
                 copy_rows(c, &side.duck, t, &filter, &|| false)?;
             }
+            parts::stop(parts::CU_COPY, stamp);
         }
         crate::failpoints::hit("consumer.mid_apply")?;
+        let stamp = parts::start();
         side.duck
             .execute(
                 &format!("UPDATE {META} SET v = ? WHERE k = 'watermark'"),
@@ -1373,15 +1530,20 @@ fn catch_up(
                 [&token],
             )
             .map_err(duck_error)?;
+        parts::stop(parts::CU_META, stamp);
         crate::failpoints::hit("consumer.before_commit")?;
         Ok(())
     })();
     match out {
         Ok(()) => {
+            let t = parts::start();
             side.duck.execute_batch("COMMIT").map_err(duck_error)?;
+            parts::stop(parts::CU_COMMIT, t);
             side.watermark = high;
             side.token = token;
+            let t = parts::start();
             side.rows = copy_rows_total(&side.duck);
+            parts::stop(parts::CU_ROWS, t);
             crate::failpoints::hit("consumer.after_apply")?;
             Ok(Caught::Applied)
         }
@@ -1648,14 +1810,23 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
         })
         .collect::<Result<Vec<_>>>()?;
     // SQLite sorts NULL as the smallest value (first in ASC, last in DESC); DuckDB puts it last by default
+    let t = parts::start();
     duck.execute_batch("SET default_null_order = 'nulls_first_on_asc_last_on_desc'")
         .map_err(duck_error)?;
+    parts::stop(parts::DUCK_SET, t);
     // a read only transaction: the one statement cannot write the copy, whatever it says
+    let t = parts::start();
     duck.execute_batch("BEGIN TRANSACTION READ ONLY")
         .map_err(duck_error)?;
+    parts::stop(parts::DUCK_BEGIN, t);
     let out = (|| {
+        let t = parts::start();
         let mut st = duck.prepare(sql).map_err(duck_error)?;
+        parts::stop(parts::DUCK_PREPARE, t);
+        let t = parts::start();
         let mut rs = st.query(params_from_iter(bound)).map_err(duck_error)?;
+        parts::stop(parts::DUCK_EXEC, t);
+        let t = parts::start();
         let columns = rs.as_ref().map(|s| s.column_names()).unwrap_or_default();
         let width = columns.len();
         let mut out = Rows::with_columns(columns.into());
@@ -1666,9 +1837,12 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
             }
             out.end_row()?;
         }
+        parts::stop(parts::DUCK_FETCH, t);
         Ok(out)
     })();
+    let t = parts::start();
     let _ = duck.execute_batch("ROLLBACK");
+    parts::stop(parts::DUCK_END, t);
     out
 }
 

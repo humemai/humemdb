@@ -1,0 +1,26 @@
+[package]
+name = "humemdb-sync-parts"
+version = "0.4.1"
+description = "Where the fixed cost of a read on the DuckDB copy goes, part by part (issue #695); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: the bundled DuckDB takes minutes to compile and must not slow every
+# check of the workspace (the same as bench/route-cost).
+[workspace]
+
+[dependencies]
+# `bench-parts` switches on the timers inside the crate; the released crate has none.
+humemdb = { path = "../../crates/humemdb", features = ["bench-parts"] }
+
+# The release profile of the workspace.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "sync-parts"
+path = "src/main.rs"

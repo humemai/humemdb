@@ -36,6 +36,9 @@ libsqlite3-sys = "=0.40.0"
 # keep, and `Database::analytical`. Off by default: `bundled` compiles DuckDB, which adds minutes to a
 # build and about 52 MiB to the binary (docs/research/duckdb-integration.md, #22).
 analytics = ["dep:duckdb"]
+# Bench only (#695): times the parts of a read on the analytical copy (`Database::bench_parts_take`). Off by default; without
+# it the timers are empty inline functions and the released build has none.
+bench-parts = ["analytics"]
 # Named points inside the crate where a test makes the process abort or a call fail (#158,
 # src/failpoints.rs). Off by default: the library that is published has none of it.
 failpoints = []

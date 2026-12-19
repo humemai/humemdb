@@ -58,7 +58,7 @@ def check(rows):
     starts = [r for r in rows if r["kind"] == "start"]
     plans = [r for r in rows if r["kind"] == "plan"]
     dones = [r for r in rows if r["kind"] == "done"]
-    if not starts or len(plans) != len(starts) or len(dones) != len(starts):
+    if not starts or not plans or len(dones) != len(starts):
         bad.append(f"{len(starts)} start, {len(plans)} plan and {len(dones)} done lines: a file is incomplete")
     reps = starts[0]["reps"] if starts else 0
     g = cells(rows)

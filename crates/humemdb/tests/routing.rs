@@ -848,6 +848,44 @@ fn a_rebuild_that_no_read_used_is_not_started_again_at_the_next_read() {
 }
 
 #[test]
+fn a_catch_up_that_no_read_used_is_not_started_again_at_the_next_read() {
+    let (db, dir) = behind("backoff-catch-up", BATCH);
+    db.set_route_observing(false);
+    // the first read adds its saving to the sum, the second starts the catch-up (as before)
+    db.query_routed(AGG, &[]).unwrap();
+    let second = db.query_routed(AGG, &[]).unwrap();
+    assert!(second.reason.contains("catching up"), "{}", second.reason);
+    assert_eq!(db.copy_builds_started(), 1);
+    // a forced read waits for it and uses the copy: no automatic read has answered from it
+    db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    db.execute(
+        &format!("UPDATE big SET amount = amount + 1 WHERE id <= {BATCH}"),
+        &[],
+    )
+    .unwrap();
+    // the sum of two reads passed the price once, and does not pass it twice
+    db.query_routed(AGG, &[]).unwrap();
+    let held = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(held.engine, Engine::Sqlite);
+    assert!(held.reason.contains("held back"), "{}", held.reason);
+    assert_eq!(
+        db.copy_builds_started(),
+        1,
+        "a second catch-up started at once"
+    );
+    same(AGG, &sqlite_rows(&db), &held.rows);
+    let mut reads = 2;
+    while db.copy_builds_started() == 1 {
+        assert!(reads < 8, "no catch-up started after {reads} reads");
+        let r = db.query_routed(AGG, &[]).unwrap();
+        same(AGG, &sqlite_rows(&db), &r.rows);
+        reads += 1;
+    }
+    until_duckdb(&db, AGG);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_rebuild_that_a_read_used_is_started_again_at_once() {
     let (db, dir) = behind("backoff-repaid", 100_000);
     db.set_route_observing(false);

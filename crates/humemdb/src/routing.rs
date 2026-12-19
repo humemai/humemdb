@@ -229,7 +229,9 @@ impl Database {
     }
 }
 
-/// Rows of a table that one page of the file certainly holds at the least, to size a rebuild by the pages of the file.
+/// A rough count of rows per page of the file, to size a rebuild (which copies every table) when the pages are all that is
+/// known. It can be too high for wide rows (a 1,536-dimension vector needs more than one page) and the index and free
+/// pages count too; the only effect of a size that is too high is that a rebuild which no read used starts later.
 const ROWS_PER_PAGE: i64 = 4;
 
 /// The most times the price of unrepaid background work doubles.
@@ -1034,8 +1036,8 @@ impl Database {
                 Ok((verdict.reason, est, None))
             }
             Some(version) => {
-                // a rebuild copies every table, not the ones of this statement: the pages of the file give a count of rows
-                // that is never above the real one (a page holds at least a few rows), so the price is not overstated
+                // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
+                // rows (`ROWS_PER_PAGE`), which only sets how late a rebuild that no read used starts
                 let price =
                     worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
                 if debt > 0.0 && verdict.saving + missed <= price * debt {

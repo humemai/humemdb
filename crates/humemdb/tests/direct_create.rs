@@ -845,3 +845,44 @@ fn a_trigger_or_a_schema_change_of_another_connection_is_seen_by_the_next_call()
     assert_eq!(t, vec![vec![Value::Text("d".into())]]);
     failpoints::set_direct(false);
 }
+
+#[test]
+fn a_set_keeps_its_item_boundaries_and_leaves_what_a_foreign_key_references_to_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, code TEXT UNIQUE, CHECK (a = b)); \
+         CREATE TABLE kid(id INTEGER PRIMARY KEY, c TEXT REFERENCES k(code) ON UPDATE CASCADE); \
+         INSERT INTO k VALUES (1, 1, 1, 'x'); INSERT INTO kid VALUES (1, 'x'); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (k LABEL K)",
+    )
+    .unwrap();
+    for q in [
+        "MATCH (n:K {id: 1}) SET n.a = 2, n.b = 2",
+        "MERGE (n:K {id: 1}) SET n.a = 3, n.b = 3",
+        "MATCH (n:K {id: 1}) SET n.code = 'y'",
+    ] {
+        let mut out = Vec::new();
+        for direct in [true, false] {
+            failpoints::set_direct(direct);
+            out.push(
+                db.cypher(q, &[])
+                    .map(|r| format!("{:?}", r.counters))
+                    .map_err(|e| e.to_string()),
+            );
+        }
+        failpoints::set_direct(false);
+        assert_eq!(out[0], out[1], "{q}");
+        // the steps refuse each of them, so the direct path must not run them
+        assert!(out[0].is_err(), "{q}: {out:?}");
+    }
+    let rows = db
+        .query(
+            "SELECT a, b, code FROM k UNION ALL SELECT id, 0, c FROM kid",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][2], Value::Text("x".into()));
+}

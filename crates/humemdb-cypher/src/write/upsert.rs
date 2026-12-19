@@ -55,10 +55,12 @@ pub struct Upsert {
     pub find: String,
     /// What a `MERGE` makes where the key finds no row; `None` for a `MATCH`, which makes none.
     pub create: Option<Creation>,
-    /// After a row was made: `SET` after the `MERGE`.
-    pub on_created: Option<Update>,
-    /// Where the key found a row: `ON MATCH SET` and `SET`, in one statement.
-    pub on_found: Option<Update>,
+    /// After a row was made: the items of the `SET` after the `MERGE`, one update each, in order
+    /// (the steps run one update for each item, so a constraint over two columns sees the
+    /// same states).
+    pub on_created: Vec<Update>,
+    /// Where the key found a row: the items of `ON MATCH SET`, then those of `SET`, one update each.
+    pub on_found: Vec<Update>,
     /// A query that returns a row when a temporary table has the name of a mapped table, or a
     /// temporary trigger is on the table.
     pub shadow: String,
@@ -164,34 +166,29 @@ fn typeofs(columns: &[String]) -> String {
         .join(", ")
 }
 
-/// The update of the properties `set` (indexes into the plan's values, each with its column) of
-/// the row of `table` that `address` names, or `None` where nothing is set.
-fn update_of(table: &str, set: &[(usize, &str)], address: &[String]) -> Option<Update> {
-    if set.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = set.iter().map(|(_, c)| quote(c)).collect();
-    let assigned: Vec<String> = names
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect();
-    let at: Vec<String> = address
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{} = ?{}", quote(c), set.len() + i + 1))
-        .collect();
-    let sql = format!(
-        "UPDATE OR ABORT main.{} SET {} WHERE {}",
-        quote(table),
-        assigned.join(", "),
-        at.join(" AND ")
-    );
-    Some(Update {
-        checked: format!("{sql} RETURNING {}", typeofs(&names)),
-        sql,
-        values: set.iter().map(|(i, _)| *i).collect(),
-    })
+/// The updates of the properties `set` (each an index into the plan's values, with its column) of
+/// the row of `table` that `address` names, one for each property.
+fn updates_of(table: &str, set: &[(usize, &str)], address: &[String]) -> Vec<Update> {
+    set.iter()
+        .map(|(value, column)| {
+            let name = quote(column);
+            let at: Vec<String> = address
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{} = ?{}", quote(c), i + 2))
+                .collect();
+            let sql = format!(
+                "UPDATE OR ABORT main.{} SET {name} = ?1 WHERE {}",
+                quote(table),
+                at.join(" AND ")
+            );
+            Update {
+                checked: format!("{sql} RETURNING {}", typeofs(&[name])),
+                sql,
+                values: vec![*value],
+            }
+        })
+        .collect()
 }
 
 fn find_of(table: &str, address: &[String]) -> String {
@@ -365,6 +362,12 @@ fn merge<'a>(
         .chain(insert.key.iter().map(|(k, _)| k.as_str()))
         .collect();
     let clash = |a: &(&Property, &Expr)| taken.iter().any(|c| c.eq_ignore_ascii_case(&a.0.column));
+    // a column that a foreign key references: the steps refuse the SET, and no `ON UPDATE`
+    // action may run from here
+    let referenced = |a: &(&Property, &Expr)| mapping.may_be_referenced(&source.table, &a.0.column);
+    if after.iter().any(referenced) || matching.iter().any(referenced) {
+        return None;
+    }
     if after.iter().any(clash)
         || matching.iter().any(clash)
         || after.iter().any(|a| {
@@ -412,8 +415,8 @@ fn merge<'a>(
             insert: insert_sql,
             values: insert_values,
         }),
-        on_created: update_of(&source.table, &after_set, &address),
-        on_found: update_of(&source.table, &found_set, &address),
+        on_created: updates_of(&source.table, &after_set, &address),
+        on_found: updates_of(&source.table, &found_set, &address),
         shadow,
         null_key,
         referring,
@@ -479,6 +482,12 @@ fn matched<'a>(
         columns: Vec::new(),
         lists: false,
     };
+    if set
+        .iter()
+        .any(|(p, _)| mapping.may_be_referenced(&source.table, &p.column))
+    {
+        return None;
+    }
     let key = values.add(found, value, true)?;
     let mut found_set = Vec::new();
     for (p, v) in &set {
@@ -495,8 +504,8 @@ fn matched<'a>(
         find: find_of(&source.table, &address),
         key: vec![key],
         create: None,
-        on_created: None,
-        on_found: update_of(&source.table, &found_set, &address),
+        on_created: Vec::new(),
+        on_found: updates_of(&source.table, &found_set, &address),
         shadow,
         null_key,
         referring: Vec::new(),

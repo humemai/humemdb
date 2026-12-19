@@ -384,20 +384,20 @@ impl Connection {
         // `Some((rows made, properties set))` when every row ran
         let done = (|| -> rusqlite::Result<Option<(u64, u64)>> {
             let mut find = self.statements.take(&self.conn, &u.find)?;
-            let (mut inserting, mut created_set, mut found_set) = (
-                Writing {
-                    plain: None,
-                    checked: None,
-                },
-                Writing {
-                    plain: None,
-                    checked: None,
-                },
-                Writing {
-                    plain: None,
-                    checked: None,
-                },
-            );
+            let fresh = |n: usize| -> Vec<Writing<'_>> {
+                (0..n)
+                    .map(|_| Writing {
+                        plain: None,
+                        checked: None,
+                    })
+                    .collect()
+            };
+            let mut inserting = Writing {
+                plain: None,
+                checked: None,
+            };
+            let mut created_set = fresh(u.on_created.len());
+            let mut found_set = fresh(u.on_found.len());
             let (mut made, mut properties) = (0u64, 0u64);
             let mut bind: Vec<ValueRef<'_>> = Vec::new();
             for row in cells.chunks(width) {
@@ -422,7 +422,7 @@ impl Connection {
                         .iter()
                         .any(|&v| !u.columns[v].affinity.keeps(class(&row[v])))
                 };
-                let (update, slot) = match (hits, &u.create) {
+                let (update, slots) = match (hits, &u.create) {
                     (0, None) => continue,
                     (0, Some(create)) => {
                         bind.clear();
@@ -454,21 +454,22 @@ impl Connection {
                     (1, _) => (&u.on_found, &mut found_set),
                     _ => return Ok(None),
                 };
-                let Some(update) = update else { continue };
-                bind.clear();
-                bind.extend(update.values.iter().map(|&v| row[v]));
-                bind.extend(u.key.iter().map(|&k| row[k]));
-                let n = self.write_row(
-                    slot,
-                    (&update.sql, &update.checked),
-                    &bind,
-                    update.values.len(),
-                    careful(&update.values),
-                )?;
-                if n != Some(1) {
-                    return Ok(None);
+                for (update, slot) in update.iter().zip(slots.iter_mut()) {
+                    bind.clear();
+                    bind.extend(update.values.iter().map(|&v| row[v]));
+                    bind.extend(u.key.iter().map(|&k| row[k]));
+                    let n = self.write_row(
+                        slot,
+                        (&update.sql, &update.checked),
+                        &bind,
+                        update.values.len(),
+                        careful(&update.values),
+                    )?;
+                    if n != Some(1) {
+                        return Ok(None);
+                    }
+                    properties += update.values.len() as u64;
                 }
-                properties += update.values.len() as u64;
             }
             Ok(Some((made, properties)))
         })();

@@ -143,3 +143,18 @@ def test_peak_memory_does_not_grow_with_the_file(tmp_path):
     # four times the file, and the peak stays the engine's own: far below the size of the file
     assert large_peak < 60 and large_peak < small_peak + 25, (sizes, Path(tmp_path).name)
     assert large_peak < large_mib / 3
+
+
+def test_json_columns_follow_the_file_and_a_negative_huge_integer_stays_text(conn, tmp_path):
+    f = tmp_path / "o.jsonl"
+    f.write_text('{"zeta": 1, "alpha": -9223372036854775809, "id": 1}\n')
+    done = conn.import_file(f, table="o", key="id")
+    assert done.columns == [("zeta", "INTEGER"), ("alpha", "TEXT"), ("id", "INTEGER")]
+    assert conn.execute("SELECT alpha FROM o").fetchone() == ("-9223372036854775809",)
+
+
+def test_a_node_label_with_a_space_is_imported(conn, tmp_path):
+    f = tmp_path / "t.csv"
+    f.write_text("id,name\n1,Ada\n")
+    assert conn.import_file(f, node="old town", key="id").name == "old town"
+    assert conn.cypher("MATCH (n:`old town`) RETURN n.name AS name").data() == [{"name": "Ada"}]

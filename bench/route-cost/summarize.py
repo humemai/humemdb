@@ -8,7 +8,7 @@ Marks (read as the kit README states before any number exists):
           and on the median over repetitions; p99 is shown, not judged.
   first   Cypher text seen for the first time: p50 under 10 times the p50 of a new SQL text.
   large   the engine choice on a large read: the paired difference on the large file (routed minus the engine it picked, run
-          directly: the worth step) PLUS the paired difference of the whole decision on a 100-row file (`choice`: routed minus
+          directly: the worth step) PLUS the paired difference of the whole decision on a 5-row file (`choice`: routed minus
           plain SQLite on unseen texts) under 1% of the read's own time (`read`, with nothing to catch up). Both exist because
           each leaves out something the other has; their sum counts the estimate at most twice, so it is an upper bound.
           The catch-up (sync) is shown apart and is not in this share.
@@ -133,7 +133,7 @@ def large_table(rows):
     print(
         "`worth step` is routed minus forced on the large file (`forced` already pays the facts, the closed list and the column names, "
         "so the difference is the estimate and the break-even rule with the pending count and the gate). `whole decision` is routed "
-        "minus plain SQLite on a 100-row file, on texts never seen: the facts, the closed list, the column names and the estimate, "
+        "minus plain SQLite on a 5-row file, on texts never seen: the facts, the closed list, the column names and the estimate, "
         "but not the pending count, the second break-even check or the gate. Each leaves out something the other has. The mark is "
         "judged on their SUM, which counts the estimate at most twice, so it is an upper bound.\n"
     )

@@ -23,7 +23,7 @@
 //!           twice; `read` is the statement again on that engine right after, with nothing left to catch up (the
 //!           read's own time, the denominator of the share). Before every timed call the copy is brought up to
 //!           date untimed and then exactly `pending` changes are written. `diff_*` is the paired difference routed minus forced over the pairs.
-//!   choice  `{stmt, arm: sqlite|routed, n, p50_ns, p99_ns, diff_p50_ns}` on a 100-row file with the same schema: `query_routed`
+//!   choice  `{stmt, arm: sqlite|routed, n, p50_ns, p99_ns, diff_p50_ns}` on a 5-row file with the same schema: `query_routed`
 //!           against `query_on(Sqlite)` on texts never seen: the whole decision up to the estimate (`forced` in `large` skips
 //!           the estimate and has the pending count and the gate); the run fails unless every call ends at the cost rule.
 //! Every answer is checked against the other arm's (rows, outside the timed interval) before and while it is timed.
@@ -44,6 +44,10 @@ const BUILD: &str = "plain";
 const CALLS: i64 = 20_000;
 /// Distinct texts per shape and arm in the first-time arms.
 const FIRSTS: i64 = 3_000;
+/// Rows of the small file of the `choice` arm: few enough that the cost rule keeps the three statements on SQLite (the joins
+/// are estimated at 20 to 120 rows touched per row of the file, and DuckDB's fixed cost is about 0.5 ms).
+#[cfg(feature = "analytics")]
+const TINY_ROWS: i64 = 5;
 /// Texts per statement in the `choice` arm.
 #[cfg(feature = "analytics")]
 const CHOICE_TEXTS: usize = 400;
@@ -66,6 +70,8 @@ const SHAPES: [(&str, &str, &str); 3] = [
     ),
 ];
 
+/// The aggregates are written as the router sends them to the copy: `sum` and `avg` take one unqualified column (a qualified
+/// name or an expression stays on SQLite), so a join has one `person` and the columns are unambiguous.
 /// The three tiers of the large read (about 10 ms, 100 ms and 1 s on the copy; the file says what each took).
 /// (name, statement, whether SQLite itself is the reference of the answers: the heaviest tier would take SQLite minutes, so
 /// there the reference is the copy, forced once, and the answers of the two lighter tiers are checked against SQLite).
@@ -78,12 +84,12 @@ const LARGE: [(&str, &str, bool); 3] = [
     ),
     (
         "g100",
-        "SELECT a.grp, count(*), sum(b.amount), avg(a.age), max(b.amount) FROM knows k JOIN person a ON a.id = k.src JOIN person b ON b.id = k.dst GROUP BY a.grp ORDER BY a.grp",
+        "SELECT grp, count(*), sum(amount), avg(age), max(amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person p ON p.id = k2.dst GROUP BY grp ORDER BY grp",
         true,
     ),
     (
         "g1000",
-        "SELECT c.name, count(*), count(DISTINCT a.name), sum(c.amount), max(c.amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN person a ON a.id = k1.src JOIN person c ON c.id = k2.dst GROUP BY c.name ORDER BY c.name",
+        "SELECT name, count(*), count(DISTINCT k1.src), sum(amount), avg(age), max(amount) FROM knows k1 JOIN knows k2 ON k2.src = k1.dst JOIN knows k3 ON k3.src = k2.dst JOIN person p ON p.id = k3.dst GROUP BY name ORDER BY name",
         false,
     ),
 ];
@@ -188,7 +194,6 @@ fn fixture(base: &Path, rows: i64) -> R<()> {
         ),
         &[],
     )?;
-    db.execute_batch("ANALYZE")?;
     #[cfg(feature = "analytics")]
     {
         // the first read with the copy forced builds it, with the log triggers
@@ -572,10 +577,10 @@ fn main() -> R<()> {
     std::fs::create_dir_all(&work)?;
     let (base, cell) = (work.join("base.db"), work.join("cell.db"));
     fixture(&base, rows)?;
-    // the small file of the `choice` arm: the same schema, 100 rows, the copy built
+    // the small file of the `choice` arm: the same schema, TINY_ROWS rows, the copy built
     let (tiny, tiny_cell) = (work.join("tiny.db"), work.join("tiny-cell.db"));
     if sections.contains(&"choice") {
-        fixture(&tiny, 100)?;
+        fixture(&tiny, TINY_ROWS)?;
     }
     for rep in 1..=reps {
         for section in &sections {
@@ -592,7 +597,7 @@ fn main() -> R<()> {
                 #[cfg(feature = "analytics")]
                 "large" => large(&db, rows, rep, &pending, &pairs, &mut out)?,
                 #[cfg(feature = "analytics")]
-                "choice" => choice(&db, 100, rep, CHOICE_TEXTS, &mut out)?,
+                "choice" => choice(&db, TINY_ROWS, rep, CHOICE_TEXTS, &mut out)?,
                 s => return Err(format!("unknown section {s}").into()),
             }
             drop(db);

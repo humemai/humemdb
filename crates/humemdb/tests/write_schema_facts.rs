@@ -93,10 +93,10 @@ fn an_on_delete_action_added_between_two_deletes_is_named_by_the_second() {
 #[test]
 fn a_delete_leaves_no_temporary_table_of_its_own_beside_the_kept_ones() {
     let db = db();
-    for id in 1..=2 {
-        db.cypher(&format!("MATCH (m:m {{id: {id}}}) DELETE m"), &[])
-            .unwrap();
-    }
+    // the first is a direct delete, which makes no temporary table; a null key takes the steps
+    db.cypher("MATCH (m:m {id: 1}) DELETE m", &[]).unwrap();
+    db.cypher("MATCH (m:m {id: $k}) DELETE m", &[("k", Value::Null)])
+        .unwrap();
     let names: Vec<Value> = db
         .query("SELECT name FROM temp.sqlite_schema ORDER BY name", &[])
         .unwrap()

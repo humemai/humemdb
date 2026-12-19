@@ -74,6 +74,10 @@ pub(crate) struct Memo {
     pub(crate) catch_up_price_ns: std::sync::atomic::AtomicU64,
     /// How many background builds and catch-ups were started: a read that waits for the one it priced waits for no other.
     pub(crate) build_gen: std::sync::atomic::AtomicU64,
+    /// How many background builds and catch-ups were started since the last read that the copy answered (#748). A
+    /// copy that is rebuilt or caught up and then never answers a read was work that nobody repaid, and the next
+    /// start must be paid for by what was missed, over and over as much again (`Memo::backoff`).
+    pub(crate) unrepaid: std::sync::atomic::AtomicU32,
     /// Whether the times that the reads really took are kept (always, but in the tests that need the prediction alone).
     pub(crate) observing: std::sync::atomic::AtomicBool,
 }
@@ -138,6 +142,7 @@ impl Default for Memo {
             decision_ns: Default::default(),
             catch_up_price_ns: Default::default(),
             build_gen: Default::default(),
+            unrepaid: Default::default(),
             observing: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -224,7 +229,22 @@ impl Database {
     }
 }
 
+/// The most times the price of unrepaid background work doubles.
+const BACKOFF_MAX: u32 = 8;
+
 impl Memo {
+    /// How many extra prices of a background build or catch-up the missed savings must pass before another one starts:
+    /// none while the copy answered a read since the last one, then one, three, seven, and so on (#748). A trace that
+    /// only appends, with one read between the batches, finds the copy stale at each read and would start a build at
+    /// each; the sum of what was missed pays for one in a few reads, then in many.
+    pub(crate) fn backoff(&self) -> f64 {
+        let d = self
+            .unrepaid
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .min(BACKOFF_MAX);
+        ((1u32 << d) - 1) as f64
+    }
+
     fn window(&self) -> std::time::Duration {
         std::time::Duration::from_nanos(self.window_ns.load(std::sync::atomic::Ordering::Relaxed))
     }
@@ -767,7 +787,16 @@ impl Database {
             }
             let (rows, answered_at) =
                 match gated.map_err(|e| format!("the copy could not answer: {e}"))? {
-                    Gated::Rows(rows, v) => (rows, v),
+                    Gated::Rows(rows, v) => {
+                        // the copy answered: the work done for it was repaid
+                        if automatic {
+                            self.shared
+                                .judged
+                                .unrepaid
+                                .store(0, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        (rows, v)
+                    }
                     Gated::Refused(why) => return Err(why.into()),
                     Gated::GaveUp(e, watermark, answered) => {
                         // the aggregate of exact_sum.rs could not prove SQLite's bits; SQLite answers, and
@@ -949,7 +978,12 @@ impl Database {
                 "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
             ));
         }
-        if verdict.catch_up && rebuild.is_none() {
+        // background work that was not used since it was last started is paid for again by what was missed (#748)
+        let debt = self.shared.judged.backoff();
+        let missed = self.shared.missed.get();
+        let wait = worth::cost::catchup_ns(est.duck_rows, pending);
+        let held_back = verdict.catch_up && verdict.saving + missed <= wait * (1.0 + debt);
+        if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
             self.shared.missed.reset();
@@ -959,7 +993,7 @@ impl Database {
                 worth::cost::catchup_ns(est.duck_rows, pending) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            let started = self.start_build(facts.version);
+            let started = self.start_counted(facts.version);
             if !matches!(started, Started::Building) {
                 price.store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -980,6 +1014,12 @@ impl Database {
                     lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
                 }));
             }
+            if held_back {
+                return Err(format!(
+                    "SQLite: the catch-up is held back, the last background work of the copy has not answered a read yet. {}",
+                    verdict.reason
+                ));
+            }
             return Err(verdict.reason);
         }
         match rebuild {
@@ -989,7 +1029,23 @@ impl Database {
                 }
                 Ok((verdict.reason, est, None))
             }
-            Some(version) => Err(match self.start_build(version) {
+            Some(version) => {
+                let price = worth::cost::rebuild_ns(est.duck_rows);
+                if debt > 0.0 && verdict.saving + missed <= price * debt {
+                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum
+                    if verdict.saving > 0.0 {
+                        note(Some(Note::Miss {
+                            duck: est.duck_ns(),
+                            lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                        }));
+                    }
+                    return Err(format!(
+                        "SQLite: the rebuild of the copy is held back, the last background work of the copy has not answered a read yet. If it were ready: {}",
+                        verdict.reason
+                    ));
+                }
+                self.shared.missed.reset();
+                Err(match self.start_counted(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                     verdict.reason
@@ -998,8 +1054,22 @@ impl Database {
                 Started::Failed(why) => format!(
                     "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
                 ),
-            }),
+                })
+            }
         }
+    }
+
+    /// Start the background build or catch-up, and count it as work that is not repaid yet when it really started
+    /// (`Memo::backoff`): a start that finds one running is no start.
+    fn start_counted(&self, schema_version: i64) -> Started {
+        let memo = &self.shared.judged;
+        let before = memo.build_gen.load(std::sync::atomic::Ordering::Relaxed);
+        let started = self.start_build(schema_version);
+        if memo.build_gen.load(std::sync::atomic::Ordering::Relaxed) != before {
+            memo.unrepaid
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        started
     }
 
     /// The names SQLite gives the columns of a read, `None` when the statement is not read only.

@@ -82,6 +82,11 @@ pub(crate) mod cost {
         }
     }
 
+    /// The price of rebuilding the copy of `rows` rows, ns.
+    pub fn rebuild_ns(rows: f64) -> f64 {
+        REBUILD_BASE_NS + REBUILD_NS_PER_ROW * rows.max(0.0)
+    }
+
     /// Whether building a new copy costs less than catching `pending` changes up on a copy of `rows` rows
     /// in all (#710): the catch-up price above against the rebuild line. The same two numbers decide
     /// in the state step and in the state the router reads, so the build that starts is the build that runs.

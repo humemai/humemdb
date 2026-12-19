@@ -1809,3 +1809,72 @@ fn a_read_that_saves_more_than_the_running_catch_up_waits_for_it_and_gets_duckdb
     assert_eq!(db.copy_builds_started(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn capture_objects(db: &Database) -> i64 {
+    match db
+        .query(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb\\_analytics\\_%' ESCAPE '\\'",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
+    {
+        Value::Integer(n) => n,
+        ref v => panic!("{v:?}"),
+    }
+}
+
+// The capture is given up after three starts that no read repaid (#783): the next start drops the triggers and the log
+// instead of refreshing the copy, so that a write runs no trigger. A handle that held the copy open as ready never
+// answers from it again, and a workload with many reads sets the copy up again.
+#[test]
+fn the_capture_is_given_up_after_unused_refreshes_and_set_up_again_by_many_reads() {
+    let (db, dir) = sized("give-up", 600_000);
+    let other = Database::open(dir.join("a.db")).unwrap();
+    for d in [&db, &other] {
+        d.set_route_observing(false);
+    }
+    // the other handle holds the copy open and has answered from it
+    assert_eq!(other.query_routed(AGG, &[]).unwrap().engine, Engine::DuckDb);
+    assert!(capture_objects(&db) > 0);
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100000", &[])
+        .unwrap();
+    // three starts have gone unused: the next one gives up
+    db.set_route_unrepaid(3);
+    let mut reads = 0;
+    while db.copy_builds_started() == 0 {
+        assert!(reads < 12, "no start after {reads} reads");
+        let r = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite, "{}", r.reason);
+        same(AGG, &sqlite_rows(&db), &r.rows);
+        reads += 1;
+    }
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(capture_objects(&db), 0, "the triggers and the log are gone");
+    assert!(!dir.join("a.db-duckdb").exists(), "so is the copy's file");
+    // writes run no trigger, from either handle, and neither answers from the old copy
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100000", &[])
+        .unwrap();
+    other
+        .execute("DELETE FROM big WHERE id > 599000", &[])
+        .unwrap();
+    assert_eq!(capture_objects(&other), 0);
+    for d in [&db, &other] {
+        let r = d.query_routed(AGG, &[]).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite, "{}", r.reason);
+        same(AGG, &sqlite_rows(d), &r.rows);
+    }
+    // many reads missed the savings: the copy is built and the capture set up again, and answers as SQLite does
+    let got = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    assert!(capture_objects(&db) > 0);
+    // a forced read from the other handle, after more writes, is right too
+    db.execute("DELETE FROM big WHERE id BETWEEN 1 AND 50", &[])
+        .unwrap();
+    let forced = other.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    same(AGG, &sqlite_rows(&other), &forced.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}

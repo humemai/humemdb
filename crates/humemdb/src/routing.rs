@@ -55,6 +55,9 @@ pub(crate) struct Memo {
     map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
     /// How long a judgement stays, ns.
     pub(crate) window_ns: std::sync::atomic::AtomicU64,
+    /// Whether the map holds a read that gave up (#719): only then is the key of such a read built, so
+    /// every other read pays one load and allocates nothing for it.
+    any_gave_up: std::sync::atomic::AtomicBool,
     /// How many times the long path of the choice ran (the tests read it).
     pub(crate) long_paths: std::sync::atomic::AtomicUsize,
     /// The time the last automatic choice spent deciding, ns, in three parts (#616): the facts, the closed list and the
@@ -117,6 +120,7 @@ impl Default for Memo {
         Memo {
             map: Default::default(),
             window_ns: std::sync::atomic::AtomicU64::new(1_000_000_000),
+            any_gave_up: Default::default(),
             long_paths: Default::default(),
             decision_ns: Default::default(),
         }
@@ -189,6 +193,12 @@ impl Memo {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MEMO_MAX && !map.contains_key(&key) {
             map.clear();
+            self.any_gave_up
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        if gave_up.is_some() {
+            self.any_gave_up
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         map.insert(
             key,
@@ -226,9 +236,13 @@ impl Memo {
     }
 
     /// The data that `sql` with `params` gave up on, if it did.
-    fn gave_up_on(&self, key: &str) -> Option<(i64, i64)> {
+    fn gave_up_on(&self, sql: &str, params: &[Value]) -> Option<(i64, i64)> {
+        if !self.any_gave_up.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let key = Self::gave_up_key(sql, params)?;
         let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-        map.get(key).and_then(|j| j.gave_up)
+        map.get(&key).and_then(|j| j.gave_up)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -454,10 +468,7 @@ impl Database {
         }
         // a read that the exact aggregate gave up on goes to SQLite until the data has changed (#719): one
         // lookup, and a read of the change log only for such a read
-        let gave_up_key = Memo::gave_up_key(sql, params);
-        if let Some(mark) = gave_up_key
-            .as_deref()
-            .and_then(|k| self.shared.judged.gave_up_on(k))
+        if let Some(mark) = self.shared.judged.gave_up_on(sql, params)
             && self.data_mark().is_ok_and(|now| now == mark)
         {
             return Err(GAVE_UP_REMEMBERED.into());
@@ -579,7 +590,7 @@ impl Database {
                         // schema change since the facts (the first call sets up the triggers) is tried
                         // once more, as for rows
                         if answered == version {
-                            if let Some(key) = gave_up_key.clone() {
+                            if let Some(key) = Memo::gave_up_key(sql, params) {
                                 self.shared.judged.insert(
                                     key,
                                     None,

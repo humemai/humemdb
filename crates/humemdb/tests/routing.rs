@@ -1283,30 +1283,58 @@ fn select_all_star_a_real_against_an_integer_column_and_a_whole_operand_stay_on_
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// A text whose judgement came out the same again is kept for twice as long (#748): a read every 600 ms, with a window of
-// 500 ms, is judged again at the second read and remembered at the third. A change of the schema takes the window back.
+// A text whose judgement came out the same again is kept for twice as long (#748). A change of the schema takes the window
+// back. The window is read at each lookup, so the test sets it from the time that really passed: a sleep that takes longer
+// than asked for changes nothing.
 #[test]
 fn a_judgement_that_comes_out_the_same_again_is_kept_for_longer_and_a_schema_change_takes_it_back()
 {
+    use std::time::{Duration, Instant};
     let (db, dir) = unbuilt("window-span", 100);
-    db.set_route_window(std::time::Duration::from_millis(500));
-    let gap = std::time::Duration::from_millis(600);
+    // only the estimate decides: a read that took longer than DuckDB's fixed cost (a busy machine, a debug build) keeps its
+    // time (#748), and a text judged again with that time can go to the copy, which is not what this test is about
+    db.set_route_observing(false);
     let read = |db: &Database| db.query_routed(AGG, &[]).unwrap().reason.to_string();
-    assert!(read(&db).contains("SQLite is enough"));
-    // expired at 600 ms: judged again, the same, so the window is 1 s from here
-    std::thread::sleep(gap);
-    assert!(read(&db).contains("SQLite is enough"));
-    std::thread::sleep(gap);
-    let third = read(&db);
-    assert!(third.contains("remembered"), "{third}");
-    // a change of the schema: after the window the text is judged again, and the window is back to 500 ms
+    let judged = |db: &Database, what: &str| {
+        db.set_route_window(Duration::ZERO); // nothing is fresh: the text is judged now
+        let reason = read(db);
+        assert!(reason.contains("SQLite is enough"), "{what}: {reason}");
+        assert!(!reason.contains("remembered"), "{what}: {reason}");
+        Instant::now()
+    };
+    // one judgement: older than the window, so it is judged again
+    let at = judged(&db, "first judgement");
+    std::thread::sleep(Duration::from_millis(50));
+    db.set_route_window(at.elapsed());
+    let once = read(&db);
+    assert!(
+        !once.contains("remembered"),
+        "older than the window: {once}"
+    );
+    // judged the same again: as old as the window, and kept, because its own window is at least twice as long
+    let at = judged(&db, "judged the same again");
+    std::thread::sleep(Duration::from_secs(1));
+    db.set_route_window(at.elapsed());
+    let twice = read(&db);
+    assert!(
+        twice.contains("remembered"),
+        "inside the longer window: {twice}"
+    );
+    // a change of the schema: the window is the short one again
     db.execute_batch("CREATE INDEX big_amount ON big (amount)")
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    assert!(read(&db).contains("SQLite is enough"));
-    std::thread::sleep(gap);
+    let at = judged(&db, "after the schema change");
+    std::thread::sleep(Duration::from_millis(50));
+    db.set_route_window(at.elapsed());
     let again = read(&db);
-    assert!(!again.contains("remembered"), "{again}");
+    assert!(
+        !again.contains("remembered"),
+        "the window went back: {again}"
+    );
+    // and a judgement inside its window is kept
+    db.set_route_window(Duration::from_secs(3600));
+    let kept = read(&db);
+    assert!(kept.contains("remembered"), "inside the window: {kept}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

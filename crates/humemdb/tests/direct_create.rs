@@ -1304,9 +1304,13 @@ fn a_delete_by_key_is_direct_only_where_no_relationship_is_attached() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let seed = "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); \
                 CREATE TABLE ch(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
-                CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, ch LABEL CH); \
+                CREATE TABLE u(id INTEGER PRIMARY KEY, t TEXT UNIQUE); \
+                CREATE TABLE r(id INTEGER PRIMARY KEY, ut TEXT REFERENCES u(t)); \
+                CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, ch LABEL CH, u LABEL U, r LABEL R); \
                 INSERT INTO p VALUES (1, 1), (2, 2), (3, 3), (4, 4); \
-                INSERT INTO ch VALUES (10, 1)";
+                INSERT INTO ch VALUES (10, 1); \
+                INSERT INTO u VALUES (1, 'x'), (2, 'y'); \
+                INSERT INTO r VALUES (10, 'x')";
     let open = |tag: &str| {
         let p = std::env::temp_dir().join(format!(
             "humemdb-direct-{}-delete-{tag}.db",
@@ -1345,6 +1349,9 @@ fn a_delete_by_key_is_direct_only_where_no_relationship_is_attached() {
             one(1.into()),
             false,
         ),
+        // a row refers to a unique column that is not the key
+        ("MATCH (n:U {id: $id}) DELETE n", one(1.into()), false),
+        ("MATCH (n:U {id: $id}) DELETE n", one(2.into()), true),
         // the row holds a foreign key relationship of its own
         ("MATCH (n:CH {id: $id}) DELETE n", one(10.into()), false),
         // null, another type, and a key that the list holds twice

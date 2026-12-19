@@ -383,7 +383,20 @@ pub(crate) struct Facts {
     /// the plan can depend on the bindings, the bindings. The plan and statistics are read once, not
     /// on every call. Facts live for one schema version, so a new plan or `ANALYZE` empties it.
     plans: std::sync::Mutex<std::collections::HashMap<(String, i64, String), Option<Estimate>>>,
+    /// The column names SQLite gives a read, by its text (`None`: SQLite does not take it as a read). They follow from
+    /// the text and the schema alone, so they live as long as the facts do, and are asked of SQLite once, not on every
+    /// choice. Cleared at `NAMES_MAX` texts, as `plans` is.
+    names: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<String>>>>,
+    /// Lowercase names of the tables (not SQLite's own), for the estimate.
+    pub(crate) tables: HashSet<String>,
+    /// For a table, the name of SQLite's hidden key that no column takes, by the table's lowercase name: it follows from the
+    /// schema, so the estimate asks for it once per schema version and table.
+    pub(crate) rowid_alias:
+        std::sync::Mutex<std::collections::HashMap<String, Option<&'static str>>>,
 }
+
+/// The most texts whose column names a schema version's facts keep (and the most estimates, as `plans` clears at the same size).
+const NAMES_MAX: usize = 1024;
 
 impl Database {
     /// Run one read on the engine named, for tests and benchmarks: the caller of the library uses
@@ -522,7 +535,7 @@ impl Database {
             meaning_kept(sql, params, &facts)?;
             // SQLite names the columns and says whether it takes the statement as one read
             let names = self
-                .sqlite_columns(sql)
+                .sqlite_columns(sql, &facts)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
             if let (Some(t), Some(at)) = (timer, facts_at) {
@@ -643,7 +656,7 @@ impl Database {
             let (est, made) = match judged.fresh(sql) {
                 Some(e) => (e, false),
                 None => (
-                    self.snapshot(|c| worth::estimate(c, sql, params))
+                    self.snapshot(|c| worth::estimate(c, sql, params, facts))
                         .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
                     true,
                 ),
@@ -695,7 +708,7 @@ impl Database {
                 let e = match pre {
                     Some(e) => e,
                     None => self
-                        .snapshot(|c| worth::estimate(c, sql, params))
+                        .snapshot(|c| worth::estimate(c, sql, params, facts))
                         .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
                 };
                 let mut plans = crate::lock(&facts.plans);
@@ -731,22 +744,31 @@ impl Database {
     }
 
     /// The names SQLite gives the columns of a read, `None` when the statement is not read only.
-    fn sqlite_columns(&self, sql: &str) -> Result<Option<Vec<String>>> {
+    fn sqlite_columns(&self, sql: &str, facts: &Facts) -> Result<Option<Vec<String>>> {
+        if let Some(known) = lock(&facts.names).get(sql) {
+            return Ok(known.clone());
+        }
         let names = |c: &Connection| -> Result<Option<Vec<String>>> {
             let st = c.conn.prepare(sql)?;
             Ok(st
                 .readonly()
                 .then(|| st.column_names().map(String::from).collect()))
         };
-        match self.reader()? {
+        let found = match self.reader()? {
             Some(lease) => names(&lease),
             None => self.on_writer(names),
+        }?;
+        let mut known = lock(&facts.names);
+        if known.len() >= NAMES_MAX {
+            known.clear();
         }
+        known.insert(sql.to_string(), found.clone());
+        Ok(found)
     }
 
     fn facts(&self) -> Result<(i64, Arc<Facts>)> {
         self.snapshot(|c| {
-            let version: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let version: i64 = crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
             let mut slot = lock(&self.shared.analytics.1);
             if let Some((v, facts)) = slot.as_ref()
                 && *v == version
@@ -773,6 +795,16 @@ impl Database {
                 )
                 .optional()?
                 .is_some();
+            let mut tables = HashSet::new();
+            {
+                let mut st = c.conn.prepare(
+                    "SELECT lower(name) FROM main.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+                )?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    tables.insert(r.get::<_, String>(0)?);
+                }
+            }
             let mut unfaithful = HashSet::new();
             let (mut numeric, mut other) = (HashSet::new(), HashSet::new());
             let (mut text, mut not_text) = (HashSet::new(), HashSet::new());
@@ -821,6 +853,9 @@ impl Database {
                 maybe_real,
                 columns,
                 plans: Default::default(),
+                names: Default::default(),
+                tables,
+                rowid_alias: Default::default(),
             });
             *slot = Some((version, facts.clone()));
             Ok((version, facts))
@@ -2638,6 +2673,29 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_column_names_kept_for_a_schema_version_are_bounded_and_right() {
+        let dir = std::env::temp_dir().join(format!("humemdb-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Database::open(dir.join("n.db")).unwrap();
+        db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER)")
+            .unwrap();
+        let (_, facts) = db.facts().unwrap();
+        for i in 0..(super::NAMES_MAX * 2 + 7) {
+            let got = db
+                .sqlite_columns(&format!("SELECT y AS c{i} FROM t"), &facts)
+                .unwrap();
+            assert_eq!(got, Some(vec![format!("c{i}")]));
+            assert!(crate::lock(&facts.names).len() <= super::NAMES_MAX);
+        }
+        // a write is not a read, and a text SQLite refuses is an error that is not kept
+        assert_eq!(db.sqlite_columns("DELETE FROM t", &facts).unwrap(), None);
+        assert!(db.sqlite_columns("SELECT nope FROM t", &facts).is_err());
+        assert!(!crate::lock(&facts.names).contains_key("SELECT nope FROM t"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn masking_replaces_an_integer_after_an_equality_and_nothing_else() {
         let m = |s: &str| {
             let mut o = String::new();
@@ -2717,6 +2775,9 @@ mod tests {
             maybe_real: Default::default(),
             columns: Default::default(),
             plans: Default::default(),
+            names: Default::default(),
+            tables: Default::default(),
+            rowid_alias: Default::default(),
         }
     }
 

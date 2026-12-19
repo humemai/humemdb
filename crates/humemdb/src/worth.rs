@@ -258,46 +258,52 @@ fn resolve(name: &str, tables: &HashSet<String>, words: &[String]) -> Option<Str
 
 /// A name of SQLite's hidden key that no column of `table` takes (`rowid`, `_rowid_` and `oid` all
 /// name the column when there is one), or `None` when every one is taken.
-fn rowid_alias(c: &Connection, table: &str) -> Result<Option<&'static str>> {
+fn rowid_alias(
+    c: &Connection,
+    table: &str,
+    facts: &crate::routing::Facts,
+) -> Result<Option<&'static str>> {
+    if let Some(known) = crate::lock(&facts.rowid_alias).get(table) {
+        return Ok(*known);
+    }
     let mut st = c
         .conn
-        .prepare("SELECT lower(name) FROM pragma_table_xinfo(?1, 'main')")?;
+        .prepare_cached("SELECT lower(name) FROM pragma_table_xinfo(?1, 'main')")?;
     let mut names = HashSet::new();
     let mut rows = st.query([table])?;
     while let Some(r) = rows.next()? {
         names.insert(r.get::<_, String>(0)?);
     }
-    Ok(["rowid", "_rowid_", "oid"]
+    let alias = ["rowid", "_rowid_", "oid"]
         .into_iter()
-        .find(|a| !names.contains(*a)))
+        .find(|a| !names.contains(*a));
+    crate::lock(&facts.rowid_alias).insert(table.to_string(), alias);
+    Ok(alias)
 }
 
 /// The plan of `sql` read as a cost estimate, or why it cannot be (the statement then stays on
 /// SQLite).
-pub(crate) fn estimate(c: &Connection, sql: &str, params: &[Value]) -> Result<Option<Estimate>> {
-    let mut tables = HashSet::new();
-    let mut st = c.conn.prepare(
-        "SELECT lower(name) FROM main.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
-    )?;
-    let mut rows = st.query([])?;
-    while let Some(r) = rows.next()? {
-        tables.insert(r.get::<_, String>(0)?);
-    }
-    drop(rows);
-    drop(st);
+pub(crate) fn estimate(
+    c: &Connection,
+    sql: &str,
+    params: &[Value],
+    facts: &crate::routing::Facts,
+) -> Result<Option<Estimate>> {
+    let tables = &facts.tables;
 
     // statistics: table rows, and rows per prefix of each index
     let mut stats: HashMap<(String, String), Vec<f64>> = HashMap::new();
     let mut table_rows: HashMap<String, f64> = HashMap::new();
-    let has_stat1: bool = c.conn.query_row(
+    let has_stat1: bool = crate::analytics::row_cached(
+        c,
         "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat1')",
         [],
         |r| r.get(0),
     )?;
     if has_stat1 {
-        let mut st = c
-            .conn
-            .prepare("SELECT lower(tbl), lower(coalesce(idx, '')), stat FROM main.sqlite_stat1")?;
+        let mut st = c.conn.prepare_cached(
+            "SELECT lower(tbl), lower(coalesce(idx, '')), stat FROM main.sqlite_stat1",
+        )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let (t, i, s): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
@@ -313,7 +319,9 @@ pub(crate) fn estimate(c: &Connection, sql: &str, params: &[Value]) -> Result<Op
         }
     }
 
-    let mut plan = c.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+    let mut plan = c
+        .conn
+        .prepare_cached(&format!("EXPLAIN QUERY PLAN {sql}"))?;
     let mut rows = plan.query(params_from_iter(params.iter()))?;
     // the steps by parent: the steps of one parent are one nested loop
     let mut groups: BTreeMap<i64, Vec<Step>> = BTreeMap::new();
@@ -335,15 +343,16 @@ pub(crate) fn estimate(c: &Connection, sql: &str, params: &[Value]) -> Result<Op
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
-            let Some(table) = resolve(&s.name, &tables, &words) else {
+            let Some(table) = resolve(&s.name, tables, &words) else {
                 return Ok(None);
             };
             let n = match table_rows.get(&table) {
                 Some(n) => *n,
-                None => match rowid_alias(c, &table)? {
+                None => match rowid_alias(c, &table, facts)? {
                     // every alias shadowed by a column: no cheap count
                     None => return Ok(None),
-                    Some(alias) => match c.conn.query_row(
+                    Some(alias) => match crate::analytics::row_cached(
+                        c,
                         &format!(
                             "SELECT coalesce(max({alias}), 0) FROM main.\"{}\"",
                             table.replace('"', "\"\"")

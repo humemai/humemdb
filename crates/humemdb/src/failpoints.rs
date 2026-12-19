@@ -20,9 +20,11 @@ pub(crate) fn hit(_name: &'static str) -> Result<()> {
 }
 
 #[cfg(feature = "failpoints")]
+pub(crate) use on::direct_ran;
+#[cfg(feature = "failpoints")]
 pub(crate) use on::hit;
 #[cfg(feature = "failpoints")]
-pub use on::{Action, COPY_POINTS, POINTS, arm, disarm, hits};
+pub use on::{Action, COPY_POINTS, POINTS, arm, direct_on, direct_runs, disarm, hits, set_direct};
 
 #[cfg(feature = "failpoints")]
 mod on {
@@ -73,6 +75,30 @@ mod on {
         action: Action,
         nth: u64,
         hits: u64,
+    }
+
+    static DIRECT: AtomicBool = AtomicBool::new(false);
+    static RAN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How many statements the direct insert has run (counted by [`direct_ran`]).
+    pub fn direct_runs() -> u64 {
+        RAN.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn direct_ran() {
+        RAN.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether a `CREATE` of nodes may take its direct insert (#575). Off by default under this
+    /// feature, so that the points of a program's steps are the ones the tests count; the
+    /// differential test of the two paths turns it on and off.
+    pub fn direct_on() -> bool {
+        DIRECT.load(Ordering::Relaxed)
+    }
+
+    /// Turn the direct insert of [`direct_on`] on or off, for the whole process.
+    pub fn set_direct(on: bool) {
+        DIRECT.store(on, Ordering::Relaxed);
     }
 
     static ARMED: AtomicBool = AtomicBool::new(false);

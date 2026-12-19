@@ -56,6 +56,7 @@ mod cache;
 mod catalog;
 #[cfg(feature = "analytics")]
 mod cypher_route;
+mod direct;
 mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
@@ -3724,6 +3725,11 @@ impl Connection {
         let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
         let _writing =
             (program.access == Access::Write).then(|| CallerSql::mark(&self.seen.writing));
+        if let Some(d) = &program.direct
+            && let Some(done) = self.run_direct(program, d, &given)?
+        {
+            return Ok(done);
+        }
         for step in &program.steps {
             if program.access == Access::Write {
                 failpoints::hit("program.step")?;

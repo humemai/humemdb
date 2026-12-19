@@ -2,7 +2,8 @@
 # The scenario study of the DuckDB path (humemai/humemdb#651), one claim per run. The Worker starts it as `bash ./run_ab.sh` with OUT=<claim>:
 #   build                          cargo build --release --locked of src/bench/route-scenario twice: with DuckDB, and without it for the sqlite arm (untimed)
 #   smoke                          20,000 rows, every trace and arm, one thread count; every model must print scored reads, no answer may differ (untimed, not a result)
-#   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
+#   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series, series400; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
+#   smoke-states                   the smoke, then series400 at 1,000,000 rows: every state of the copy (none, present, given up) must hold writes (untimed)
 #   summary-r<k>                   the tables and verdicts of run k from the counted result files (untimed)
 # Heat rule (the amended rule of the calibration study, 2026-12-17): an attempt counts when the host's throttled time is at most 1% of its own wall time, read from
 # $HUMEMOPS_RUN_SAMPLES (`throttle_ms`, cumulative); the first attempt that passes counts, at most three attempts, exit 3 when none passes. A timed claim without that file stops at once (exit 2).
@@ -33,13 +34,18 @@ case "$OUT" in
     ROUTE_SCENARIO_BIN="$BIN" ROUTE_SCENARIO_PLAIN_BIN="$PLAIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-work" 20000 | tee "$OUT/smoke.txt"
     cp "$SCEN_ROOT/smoke-work/smoke/summary.md" "$OUT/summary.md"
     exit 0 ;;
+  smoke-states)
+    # untimed, about 6 minutes: series400 at 1,000,000 rows, sqlite and router arms; fails unless the states none, present and given_up each hold steady writes (humemdb#783)
+    need_bin
+    SMOKE_STATES=1 ROUTE_SCENARIO_BIN="$BIN" ROUTE_SCENARIO_PLAIN_BIN="$PLAIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-work" 20000 | tee "$OUT/smoke.txt"
+    exit 0 ;;
   summary-r[1-3])
     RUN="${OUT#summary-r}"
     [ -d "$SCEN_ROOT/results/r$RUN" ] || { echo "no counted result files of run $RUN" >&2; exit 2; }
     uv run --no-project python -I -B src/bench/route-scenario/summarize.py "$SCEN_ROOT/results/r$RUN" --threads 4 | tee "$OUT/summary.md"
     exit 0 ;;
 esac
-[[ "$OUT" =~ ^(tune|held|series)-(1m|10m)-(sqlite|duckdb|router)(-t(1|2|4))?-r([1-3])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
+[[ "$OUT" =~ ^(tune|held|series|series400)-(1m|10m)-(sqlite|duckdb|router)(-t(1|2|4))?-r([1-3])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 TRACE="${BASH_REMATCH[1]}"; SIZE="${BASH_REMATCH[2]}"; ARM="${BASH_REMATCH[3]}"; THREADS="${BASH_REMATCH[5]:-}"; RUN="${BASH_REMATCH[6]}"
 if [ "$ARM" = sqlite ]; then
   [ -z "$THREADS" ] || { echo "the sqlite arm has no thread count" >&2; exit 2; }
@@ -47,7 +53,7 @@ if [ "$ARM" = sqlite ]; then
 else
   [ -n "$THREADS" ] || { echo "the $ARM arm needs -t1, -t2 or -t4" >&2; exit 2; }
 fi
-{ [ "$TRACE" != series ] || [ "$THREADS" = 4 ] || [ "$ARM" = sqlite ]; } || { echo "the series trace runs at 4 threads only" >&2; exit 2; }
+{ [[ "$TRACE" != series* ]] || [ "$THREADS" = 4 ] || [ "$ARM" = sqlite ]; } || { echo "the series trace runs at 4 threads only" >&2; exit 2; }
 { [ "$TRACE" = tune ] || [ "$ARM" = sqlite ] || [ "$THREADS" = 4 ]; } || { echo "thread counts other than 4 are claims of the tune trace only" >&2; exit 2; }
 ROWS=1000000; [ "$SIZE" = 10m ] && ROWS=10000000
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] || { echo "the Worker did not give HUMEMOPS_RUN_SAMPLES (a timed claim never starts without a heat check)" >&2; exit 2; }

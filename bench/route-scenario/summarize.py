@@ -56,7 +56,7 @@ def main():
     threads = int(sys.argv[sys.argv.index("--threads") + 1]) if "--threads" in sys.argv else 4
     runs = load(folder)
     all_groups = sorted({(t, r) for (t, r, _, _) in runs})
-    groups = [g for g in all_groups if g[0] != "series"]
+    groups = [g for g in all_groups if not g[0].startswith("series")]
     series_groups = [g for g in all_groups if g[0] == "series"]
 
     def arms(t, r):
@@ -175,6 +175,29 @@ def main():
     p(
         "\nThe lookup p99 column is the worst class p99 of the arm (the class table is in the result files, `k: lookup`).\n"
     )
+
+    p("\n## Writes by the state of the copy (humemdb#783)\n")
+    p(
+        "Steady writes (one transaction of 1 to 8 rows), by the state of the copy when the write began: `none` (no copy yet, and every write of the `sqlite` arm), `present` (triggers and log on), `given_up` (they were there and were dropped). `vs sqlite` is the state's median over the `sqlite` arm's median of all steady writes of the same trace and size; the issue asks for at most 1.10 or 1 us more once the copy is given up. Bursts are in the result files (`k: write_state`, `burst: true`).\n"
+    )
+    p("| trace | rows | arm | state | writes | p50 (us) | p99 (us) | p50 vs sqlite | extra p50 (us) |")
+    p("|---|---|---|---|---|---|---|---|---|")
+    for t, r in all_groups:
+        A = arms(t, r)
+        base = None
+        if A["sqlite"]:
+            b0 = [x for x in A["sqlite"]["write_state"] if not x["burst"]]
+            base = b0[0]["p50"] if b0 else None
+        for a, v in A.items():
+            if not v:
+                continue
+            for x in sorted(v["write_state"], key=lambda x: x["state"]):
+                if x["burst"]:
+                    continue
+                rel = f"{x['p50'] / base:.2f}" if base else ""
+                extra = f"{(x['p50'] - base) / 1e3:.2f}" if base else ""
+                p(f"| {t} | {r:,} | {a} | {x['state']} | {x['n']:,} | {x['p50'] / 1e3:.2f} | {x['p99'] / 1e3:.2f} | {rel} | {extra} |")
+    p("")
 
     p("## Cost of keeping the copy\n")
     p(

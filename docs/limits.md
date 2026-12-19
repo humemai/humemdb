@@ -27,6 +27,13 @@
 - A node pattern that stands alone in a `MATCH`, with no name, no property, and no relationship, as `(:Genre)` in `MATCH (g:Genre), (:Genre) RETURN g.name`, only repeats every row once for each row of its table. Under `RETURN DISTINCT` or `WITH DISTINCT` with no aggregate, it is a test that its table has a row, and no product is built. Otherwise the rows are counted before the statement runs, over all the `MATCH` clauses of the statement together (`MATCH (:Genre) MATCH (:Genre) ...` counts as `MATCH (:Genre), (:Genre), ...`), and a statement whose such patterns would repeat each row more than 1,000,000 times (`MAX_UNREAD_PRODUCT`) is refused as `read.match.unread_product`: 19 of them over a table of 3 rows were 1.2 billion repeats and over a minute of work. The error asks you to delete the patterns, to write `DISTINCT`, or to name a pattern and connect it. A pattern that is named, has a property, or is read keeps its product, as in Neo4j.
 - Point values are not supported.
 
+- A label, relationship type, or property must be declared before a write uses it ([declare a graph](mapping.md)). An option that accepts new names is planned ([#752](https://github.com/humemai/humemdb/issues/752)).
+
+## Loading files
+
+- There is no import command for CSV, JSON, or other files, and `LOAD CSV` is refused. Read the file in Python and insert its rows ([example](data-models.md#load-a-csv-or-json-file)). An import function is planned ([#751](https://github.com/humemai/humemdb/issues/751)).
+- `executemany` holds all its rows in memory until the call ends, so insert a large load in pieces ([#750](https://github.com/humemai/humemdb/issues/750)).
+
 ## Mapping
 
 - A table without a primary key or a unique constraint is not mapped.

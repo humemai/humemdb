@@ -511,10 +511,8 @@ impl Connection {
                             return Ok(None);
                         }
                         made += 1;
-                        if count > 1 {
-                            if let [key] = u.node_key.as_slice() {
-                                made_keys.push(row[*key]);
-                            }
+                        if let (true, [key]) = (count > 1, u.node_key.as_slice()) {
+                            made_keys.push(row[*key]);
                         }
                         for sql in u.referring.iter().filter(|_| count == 1) {
                             let key = u

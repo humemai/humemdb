@@ -839,7 +839,7 @@ impl Database {
                 .is_some_and(|e| !worth::decide(e, 0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
             if made {
-                judged.record(sql, raw, stays);
+                judged.record(sql, raw.clone(), stays);
             }
             if stays {
                 if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
@@ -855,23 +855,25 @@ impl Database {
                     v.reason
                 ));
             }
-            Some(est)
+            // the plan's own estimate goes on: it is cached under the plan's key, and what was seen is applied to a copy
+            Some(raw)
         };
         if building {
-            // a read that saves more than the whole catch-up that runs waits for it on the lock: it never waits longer
-            // than that price, and then the copy is fresh (#748)
+            // a read that saves more than the predicted price of the whole catch-up that runs waits for it on the lock, and
+            // then the copy is fresh (#748). The price is a prediction: the lock has no deadline, so a catch-up that runs
+            // longer than predicted holds the read for as long
             let generation = judged.build_gen.load(std::sync::atomic::Ordering::Relaxed);
             let price = judged
                 .catch_up_price_ns
                 .load(std::sync::atomic::Ordering::Relaxed) as f64;
             let v = pre
                 .as_ref()
-                .and_then(|e| e.as_ref())
-                .map(|e| worth::decide(e, 0, 0.0));
+                .and_then(|e| e.clone())
+                .map(|e| worth::decide(&e.with_observed(seen), 0, 0.0));
             if let (Some(v), true) = (v, price > 0.0)
                 && v.saving > price
             {
-                let est = pre.expect("pre").expect("sized");
+                let est = pre.expect("pre").expect("sized").with_observed(seen);
                 return Ok((
                     format!(
                         "DuckDB pays after the background catch-up that runs (predicted wait at most {:.2} ms, predicted saving {:.2} ms)",

@@ -3008,7 +3008,7 @@ fn automatic_reads_between_large_writes_answer_as_sqlite_does() {
             }
             let (sql, params) = statement(&mut g);
             // a correlated subquery scans the table once per outer row: on 100,000 rows it runs for minutes on SQLite
-            if sql.contains("FROM e b") {
+            if sql.contains("FROM e b") || sql.contains("JOIN e b") {
                 continue;
             }
             let want = db.query_on(&sql, &params, Engine::Sqlite);

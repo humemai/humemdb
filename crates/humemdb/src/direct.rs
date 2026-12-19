@@ -12,7 +12,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use humemdb_cypher::Program;
-use humemdb_cypher::write::{Counters, Direct, DirectColumn, DirectSource, Upsert, Want};
+use humemdb_cypher::write::{
+    Counters, Direct, DirectBatch, DirectColumn, DirectSource, Upsert, Want,
+};
 use rusqlite::types::ValueRef;
 
 use crate::statements::Held;
@@ -171,6 +173,82 @@ struct Writing<'c> {
     checked: Option<Held<'c>>,
 }
 
+/// Whether a table can be asked for a column's values by an index, or has no rows to ask.
+const INDEXED: &str = "SELECT EXISTS (SELECT 1 FROM pragma_index_list(?1, 'main') AS il, \
+    pragma_index_info(il.name, 'main') AS ii WHERE NOT il.partial AND ii.seqno = 0 \
+    AND ii.name = ?2 COLLATE NOCASE) OR EXISTS (SELECT 1 FROM pragma_table_info(?1, 'main') \
+    WHERE pk = 1 AND name = ?2 COLLATE NOCASE AND upper(type) = 'INTEGER' \
+    AND (SELECT count(*) FROM pragma_table_info(?1, 'main') WHERE pk > 0) = 1)";
+
+impl Connection {
+    /// Whether a table that refers to the nodes of a batch has rows, and then whether an index
+    /// answers for its column: `None` when there is nothing to ask.
+    fn batch_index(&self, b: &DirectBatch) -> rusqlite::Result<Option<bool>> {
+        let empty = self
+            .statements
+            .take(&self.conn, &b.any)?
+            .query([])?
+            .next()?
+            .is_none();
+        if empty {
+            return Ok(None);
+        }
+        self.statements
+            .take(&self.conn, INDEXED)?
+            .query_row([&b.holder, &b.column], |r| r.get(0))
+            .map(Some)
+    }
+
+    /// Whether `batch_clear` can answer for these tables: asked before the first row is written, so
+    /// that a batch that has to take the steps is not written and rolled back first.
+    fn batch_askable(&self, batch: &[DirectBatch]) -> rusqlite::Result<bool> {
+        for b in batch {
+            if self.batch_index(b)? == Some(false) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether no row of a table that refers to the nodes of a batch names any of their `keys`,
+    /// one statement for each table that has rows. A table that has rows and no index on the
+    /// column is not asked (the statement would read all of it), and nor is a key that JSON does
+    /// not carry as it is: `false`, a doubt, and the caller falls back.
+    fn batch_clear(&self, batch: &[DirectBatch], keys: &[ValueRef<'_>]) -> rusqlite::Result<bool> {
+        if batch.is_empty() {
+            return Ok(true);
+        }
+        let mut list = String::from("[");
+        for (i, k) in keys.iter().enumerate() {
+            if i > 0 {
+                list.push(',');
+            }
+            match k {
+                ValueRef::Integer(n) => list.push_str(&n.to_string()),
+                ValueRef::Text(t) => match std::str::from_utf8(t) {
+                    Ok(s) => list.push_str(&serde_json::to_string(s).unwrap_or_default()),
+                    Err(_) => return Ok(false),
+                },
+                _ => return Ok(false),
+            }
+        }
+        list.push(']');
+        for b in batch {
+            match self.batch_index(b)? {
+                None => continue,
+                // a table that refers to itself can have its first rows from this batch
+                Some(false) => return Ok(false),
+                Some(true) => {}
+            }
+            let mut st = self.statements.take(&self.conn, &b.sql)?;
+            if st.query([&list])?.next()?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 impl Connection {
     /// Write one row with `plain`, or, where a column could change a value, with `checked`, whose
     /// types are compared with those given. `Ok(None)` is a doubt: the caller rolls back.
@@ -236,7 +314,7 @@ impl Connection {
         let Some(cells) = gathered.cells(&d.columns) else {
             return Ok(None);
         };
-        if !d.referring.is_empty() && count > 1 {
+        if !d.referring.is_empty() && count > 1 && d.batch.is_none() {
             return Ok(None);
         }
         let shadowed = self
@@ -249,6 +327,11 @@ impl Connection {
             return Ok(None);
         }
         let done = (|| -> rusqlite::Result<bool> {
+            if let (true, Some(batch)) = (count > 1, &d.batch)
+                && !self.batch_askable(batch)?
+            {
+                return Ok(false);
+            }
             let mut plain = self.statements.take(&self.conn, &d.insert)?;
             let mut checked = None;
             for row in cells.chunks(width) {
@@ -299,6 +382,11 @@ impl Connection {
                     if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
                         return Ok(false);
                     }
+                }
+            } else if let (Some(batch), [key]) = (&d.batch, d.key.as_slice()) {
+                let keys: Vec<ValueRef<'_>> = cells.chunks(width).map(|row| row[*key]).collect();
+                if !self.batch_clear(batch, &keys)? {
+                    return Ok(false);
                 }
             }
             Ok(true)
@@ -371,7 +459,7 @@ impl Connection {
                 }
             }
             // a batch of new nodes into a table that others refer to is checked by the steps
-            if u.create.is_some() && !u.referring.is_empty() {
+            if u.create.is_some() && !u.referring.is_empty() && u.batch.is_none() {
                 return Ok(None);
             }
         }
@@ -410,6 +498,7 @@ impl Connection {
             let mut created_set = fresh(u.on_created.len());
             let mut found_set = fresh(u.on_found.len());
             let (mut made, mut properties) = (0u64, 0u64);
+            let mut made_keys: Vec<ValueRef<'_>> = Vec::new();
             let mut bind: Vec<ValueRef<'_>> = Vec::new();
             for row in cells.chunks(width) {
                 let mut hits = 0;
@@ -436,6 +525,11 @@ impl Connection {
                 let (update, slots) = match (hits, &u.create) {
                     (0, None) => continue,
                     (0, Some(create)) => {
+                        if let (true, 0, Some(batch)) = (count > 1, made, &u.batch)
+                            && !self.batch_askable(batch)?
+                        {
+                            return Ok(None);
+                        }
                         bind.clear();
                         bind.extend(create.values.iter().map(|&v| row[v]));
                         let n = self.write_row(
@@ -449,7 +543,10 @@ impl Connection {
                             return Ok(None);
                         }
                         made += 1;
-                        for sql in &u.referring {
+                        if let (true, [key]) = (count > 1, u.node_key.as_slice()) {
+                            made_keys.push(row[*key]);
+                        }
+                        for sql in u.referring.iter().filter(|_| count == 1) {
                             let key = u
                                 .node_key
                                 .iter()
@@ -481,6 +578,12 @@ impl Connection {
                     }
                     properties += update.values.len() as u64;
                 }
+            }
+            // a batch of new nodes: the tables that refer to them are asked once for all the keys
+            if let (true, Some(batch)) = (!made_keys.is_empty(), &u.batch)
+                && !self.batch_clear(batch, &made_keys)?
+            {
+                return Ok(None);
             }
             Ok(Some((made, properties)))
         })();

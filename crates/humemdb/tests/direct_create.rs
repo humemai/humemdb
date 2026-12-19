@@ -286,6 +286,49 @@ const WORLDS: &[World] = &[
         merging: true,
         sorted: false,
     },
+    World {
+        name: "batches into a node table that two tables refer to",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER, t TEXT UNIQUE); \
+                 CREATE TABLE r1(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id), w TEXT); \
+                 CREATE INDEX r1_pid ON r1(pid); \
+                 CREATE TABLE r2(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id)); \
+                 CREATE TABLE r3(pid INTEGER PRIMARY KEY REFERENCES p(id)); \
+                 CREATE TABLE r4(id INTEGER PRIMARY KEY, pt TEXT REFERENCES p(t)); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, r1 LABEL R1, r2 LABEL R2, \
+                 r3 LABEL R3, r4 LABEL R4)",
+        single: &[
+            "CREATE (:P {id: $id, v: $a})",
+            "MERGE (n:P {id: $id}) SET n.v = $a",
+            "MERGE (n:P {t: $s}) ON CREATE SET n.v = $a",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r CREATE (:P {id: r.id, v: r.a})",
+            "UNWIND $rows AS r MERGE (n:P {id: r.id}) ON CREATE SET n.v = r.a",
+            "UNWIND $rows AS r MERGE (n:P {id: r.id}) SET n.v = r.a",
+            "UNWIND $rows AS r MERGE (n:P {t: r.s}) ON CREATE SET n.v = r.a",
+        ],
+        tables: &[("p", &["v", "t"])],
+        keys: &["id", "a", "s"],
+        changes: &[
+            "PRAGMA foreign_keys = OFF",
+            "INSERT INTO r1(id, pid) VALUES (1, 5)",
+            "INSERT INTO r2(id, pid) VALUES (1, 6)",
+            "INSERT INTO r3(pid) VALUES (7)",
+            "INSERT INTO r4(id, pt) VALUES (1, 's1')",
+            "DELETE FROM r1",
+            "DELETE FROM r2",
+            "DELETE FROM r3",
+            "DELETE FROM r4",
+            "INSERT INTO r1(id, pid) VALUES (2, 8)",
+            "INSERT INTO r2(id, pid) VALUES (2, 1)",
+            "DELETE FROM r1",
+            "DELETE FROM r2",
+        ],
+        seed: "INSERT INTO p VALUES (1, 1, 'x'), (2, 2, 'y'); \
+               INSERT INTO r1(id, pid) VALUES (10, 1); INSERT INTO r2(id, pid) VALUES (10, 2)",
+        merging: true,
+        sorted: true,
+    },
 ];
 
 /// Twenty tables refer to the node's table: more than the sixteen that the first direct insert
@@ -1073,4 +1116,57 @@ fn a_set_or_on_match_set_of_a_list_meets_a_unique_constraint_in_the_order_of_the
         direct_total > 20,
         "the direct path ran {direct_total} times"
     );
+}
+
+/// The keys of a batch are handed to the check of the referring tables as JSON: a text key with a
+/// zero byte, a quote, or a character outside of ASCII that a dangling row already names must be
+/// refused as the steps refuse it.
+#[test]
+fn a_batch_of_text_keys_that_json_escapes_finds_the_rows_that_name_them() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for key in ["a\0b", "\0", "a\"b", "a\\b", "\u{1}", "é\u{1F600}", ""] {
+        for q in [
+            "UNWIND $rows AS r CREATE (:P {t: r.t})",
+            "UNWIND $rows AS r MERGE (n:P {t: r.t})",
+        ] {
+            let mut seen = Vec::new();
+            for direct in [true, false] {
+                let db = Database::open_in_memory().unwrap();
+                db.execute_batch(
+                    "CREATE TABLE p(t TEXT PRIMARY KEY NOT NULL); \
+                     CREATE TABLE c(id INTEGER PRIMARY KEY, pt TEXT REFERENCES p(t)); \
+                     CREATE INDEX c_pt ON c(pt); \
+                     CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, c LABEL C)",
+                )
+                .unwrap();
+                db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+                db.execute(
+                    "INSERT INTO c(id, pt) VALUES (1, ?1)",
+                    &[Value::Text(key.to_owned())],
+                )
+                .unwrap();
+                db.execute("PRAGMA foreign_keys = ON", &[]).unwrap();
+                let rows = ["other", key]
+                    .map(|t| {
+                        Value::Map(BTreeMap::from([(
+                            "t".to_owned(),
+                            Value::Text(t.to_owned()),
+                        )]))
+                    })
+                    .to_vec();
+                failpoints::set_direct(direct);
+                let r = db
+                    .cypher(q, &[("rows", Value::List(rows))])
+                    .map(|r| format!("{:?}", r.counters))
+                    .map_err(|e| e.to_string());
+                failpoints::set_direct(false);
+                let stored = db
+                    .query("SELECT hex(t) FROM p ORDER BY t", &[])
+                    .unwrap()
+                    .to_values();
+                seen.push((r, stored));
+            }
+            assert_eq!(seen[0], seen[1], "{q} with the key {key:?}");
+        }
+    }
 }

@@ -24,6 +24,7 @@
 //!   stays gone), and the new watermark is written in the same DuckDB transaction. Applying a log
 //!   entry twice gives the same copy, so a crash anywhere leaves a copy that the next call catches
 //!   up, and none that is wrong.
+//!   The rows are deleted by range when the log names a few runs of consecutive rowids, else through a table of rowids (#759).
 //! * Counts: the rows of a table with a unique index are counted in SQLite and in the copy after a catch-up,
 //!   but only when the log has moved since the counts last agreed (a replace by a program without
 //!   recursive triggers logs its insert in the same commit, so it always moves the log; #695).
@@ -63,8 +64,10 @@ const RIDS: &str = "humemdb_analytics_rids";
 /// Rows read from SQLite and appended to DuckDB at a time.
 const PAGE: i64 = 50_000;
 
-/// Rowids in one `INSERT` into the temporary table of rowids to delete.
+/// Rowids in one read of rows from SQLite (an `IN` list).
 const CHUNK: usize = 2_000;
+/// A delete in the copy names at most this many runs of consecutive rowids in its own WHERE; more go through a table (#759).
+const RANGE_RUNS: usize = 4;
 const FIRST_WORDS: [&str; 12] = [
     "set",
     "select",
@@ -1429,22 +1432,7 @@ fn catch_up(
             let Some(t) = tables.iter().find(|t| &t.name == name) else {
                 continue;
             };
-            side.duck
-                .execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {RIDS} (rid BIGINT)"))
-                .map_err(duck_error)?;
-            for chunk in rids.chunks(CHUNK) {
-                let values: Vec<String> = chunk.iter().map(|r| format!("({r})")).collect();
-                side.duck
-                    .execute_batch(&format!("INSERT INTO {RIDS} VALUES {}", values.join(", ")))
-                    .map_err(duck_error)?;
-            }
-            side.duck
-                .execute_batch(&format!(
-                    "DELETE FROM hdb.{} WHERE {} IN (SELECT rid FROM {RIDS})",
-                    quote(name),
-                    quote(&t.rid)
-                ))
-                .map_err(duck_error)?;
+            delete_rids(&side.duck, t, rids)?;
             // the rows again from SQLite, the rowids the window named and no more
             for chunk in rids.chunks(CHUNK) {
                 let list: Vec<String> = chunk.iter().map(i64::to_string).collect();
@@ -1482,6 +1470,64 @@ fn catch_up(
             Err(e)
         }
     }
+}
+
+/// Delete from the copy the rows of `t` whose rowid is in `rids` (sorted, each once): the old versions of the rows that
+/// the log names, which are then read again from SQLite (#759).
+///
+/// A rowid that was changed is mostly one of a few runs of consecutive rowids (rows appended, a block updated), and
+/// a few runs are a few ranges, which DuckDB prunes by the zone maps of the column instead of joining (at 1,000,000 rows 10,000
+/// rows in one run took 2.6 ms and in 8 runs 17 ms; the `OR` of ranges is slower than the table from about 8 runs). More runs go
+/// through a temporary table filled by the appender (a text of 10,000 `VALUES` tuples cost more to parse than the
+/// delete cost to run) and a semi join. Both delete exactly the rows whose rowid is listed.
+fn delete_rids(duck: &duckdb::Connection, t: &Table, rids: &[i64]) -> Result<()> {
+    let (table, col) = (quote(&t.name), quote(&t.rid));
+    let runs = runs(rids);
+    if runs.len() <= RANGE_RUNS {
+        let any: Vec<String> = runs
+            .iter()
+            .map(|&(a, b)| {
+                if a == b {
+                    format!("{col} = {a}")
+                } else {
+                    format!("{col} BETWEEN {a} AND {b}")
+                }
+            })
+            .collect();
+        return duck
+            .execute_batch(&format!(
+                "DELETE FROM hdb.{table} WHERE {}",
+                any.join(" OR ")
+            ))
+            .map_err(duck_error);
+    }
+    duck.execute_batch(&format!("CREATE OR REPLACE TEMP TABLE {RIDS} (rid BIGINT)"))
+        .map_err(duck_error)?;
+    {
+        let mut app = duck
+            .appender_to_catalog_and_db(RIDS, "temp", "main")
+            .map_err(duck_error)?;
+        for r in rids {
+            app.append_row([*r]).map_err(duck_error)?;
+        }
+        app.flush().map_err(duck_error)?;
+    }
+    duck.execute_batch(&format!(
+        "DELETE FROM hdb.{table} WHERE {col} IN (SELECT rid FROM {RIDS})"
+    ))
+    .map_err(duck_error)
+}
+
+/// The runs of consecutive values of a sorted list, each once, as `(first, last)`.
+fn runs(sorted: &[i64]) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &r in sorted {
+        match out.last_mut() {
+            Some(last) if last.1.checked_add(1) == Some(r) => last.1 = r,
+            _ => out.push((r, r)),
+        }
+    }
+    out
 }
 
 /// The rows of all the tables of the copy by DuckDB's own estimate (metadata, no scan); 0 when it cannot say.
@@ -2197,6 +2243,127 @@ mod tests {
         let db = Database::open(&file).unwrap();
         agrees(&db);
         assert!(db.copy_count_checks() >= 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Cases that the count of rows must keep finding, and the delete of the changed rows in the copy (#759).
+
+    const ALL: &str = "SELECT id, u, x FROM t ORDER BY id";
+
+    /// Every row of the table, from the copy and from SQLite, which must be the same.
+    fn same_rows(db: &Database) {
+        let copy = db.analytical_internal(ALL, &[]).unwrap().to_values();
+        let sqlite = db
+            .query_on(ALL, &[], crate::routing::Engine::Sqlite)
+            .unwrap()
+            .rows
+            .to_values();
+        assert_eq!(copy.len(), sqlite.len(), "the number of rows");
+        assert_eq!(copy, sqlite);
+    }
+
+    #[test]
+    fn runs_of_consecutive_rowids() {
+        use super::runs;
+        assert!(runs(&[]).is_empty());
+        assert_eq!(runs(&[5]), [(5, 5)]);
+        assert_eq!(
+            runs(&[1, 2, 3, 7, 9, 10, 12]),
+            [(1, 3), (7, 7), (9, 10), (12, 12)]
+        );
+        // the ends of the range of a rowid do not overflow
+        assert_eq!(
+            runs(&[i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX]),
+            [(i64::MIN, i64::MIN + 1), (-1, 0), (i64::MAX - 1, i64::MAX)]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_catch_up_replaces_exactly_the_rows_the_log_names() {
+        let (db, dir, file) = sized("delete-by-range");
+        let copy = copy_file_id(&file);
+        // one run, a few runs (a range delete), then many separate rows (a delete through a table)
+        let steps = [
+            "UPDATE t SET x = x + 1 WHERE id BETWEEN 500 AND 1500",
+            "UPDATE t SET x = x + 2 WHERE id IN (101, 103, 105, 9000, 9001, 9002, 15000)",
+            "UPDATE t SET x = x + 3 WHERE id % 25 = 0",
+            "DELETE FROM t WHERE id BETWEEN 2000 AND 2400 OR id % 50 = 1",
+            // a mix: a block updated, a block inserted, single rows deleted, the ends of the rowid range
+            "UPDATE t SET x = -x WHERE id BETWEEN 7000 AND 7600; INSERT INTO t VALUES (30000, 30000, 1), (30001, 30001, 2), \
+             (-5, -5, 3), (-9223372036854775807, 7, 4), (9223372036854775807, 8, 5); DELETE FROM t WHERE id IN (8000, 8002, 8004)",
+            "DELETE FROM t WHERE id IN (-5, 9223372036854775807)",
+        ];
+        for sql in steps {
+            db.execute_batch(sql).unwrap();
+            same_rows(&db);
+            agrees(&db);
+            assert_eq!(
+                copy_file_id(&file),
+                copy,
+                "{sql} rebuilt the copy: it was meant to be caught up"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_by_our_own_connection_is_found() {
+        let (db, dir, _) = guarded("replace-own");
+        agrees(&db);
+        // recursive triggers are on for the connections of the database: the delete of the replaced row is logged
+        db.execute(REPLACE, &[]).unwrap();
+        agrees(&db);
+        // a program that turns them off on the writer loses that, and the count finds the removed row
+        db.execute("PRAGMA recursive_triggers = OFF", &[]).unwrap();
+        db.execute("INSERT OR REPLACE INTO t VALUES (11, 30, 7)", &[])
+            .unwrap();
+        agrees(&db);
+        db.execute("PRAGMA recursive_triggers = ON", &[]).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_through_a_savepoint_or_a_rollback_is_found_or_leaves_nothing() {
+        let (db, dir, file) = guarded("replace-savepoint");
+        agrees(&db);
+        let other = foreign(&file);
+        // rolled back: nothing changed, in the table or the log
+        other
+            .execute_batch(&format!("BEGIN; {REPLACE}; ROLLBACK"))
+            .unwrap();
+        agrees(&db);
+        other
+            .execute_batch(&format!(
+                "BEGIN; SAVEPOINT a; {REPLACE}; ROLLBACK TO a; RELEASE a; COMMIT"
+            ))
+            .unwrap();
+        agrees(&db);
+        // released and committed
+        other
+            .execute_batch(&format!("BEGIN; SAVEPOINT a; {REPLACE}; RELEASE a; COMMIT"))
+            .unwrap();
+        agrees(&db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replace_is_found_after_a_checkpoint_of_the_log_of_sqlite() {
+        let (db, dir, file) = guarded("replace-checkpoint");
+        agrees(&db);
+        let other = foreign(&file);
+        other.execute_batch(REPLACE).unwrap();
+        other
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        agrees(&db);
+        other
+            .execute_batch("INSERT OR REPLACE INTO t VALUES (13, 10, 3)")
+            .unwrap();
+        other
+            .query_row("PRAGMA wal_checkpoint(RESTART)", [], |_| Ok(()))
+            .unwrap();
+        agrees(&db);
         let _ = std::fs::remove_dir_all(dir);
     }
 

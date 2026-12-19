@@ -660,6 +660,49 @@ def op_cypher2(rec, sc):
     )
     for a in ten:
         a.close()
+    # new nodes into a table that two relationship tables refer to, both with rows
+    refd = []
+    for k in ("hdb", "sqlite3"):
+        a = Arm(k, "refd")
+        a.conn.execute("create table n(id integer primary key, v integer)")
+        a.conn.execute("create table r1(id integer primary key, nid integer references n(id))")
+        a.conn.execute("create index r1_nid on r1(nid)")
+        a.conn.execute("create table r2(id integer primary key, nid integer references n(id))")
+        a.conn.execute("create index r2_nid on r2(nid)")
+        with a.txn():
+            a.conn.executemany("insert into n values (?,?)", [(i, i) for i in range(1000)])
+            a.conn.executemany("insert into r1 values (?,?)", [(i, i) for i in range(1000)])
+            a.conn.executemany("insert into r2 values (?,?)", [(i, i) for i in range(1000)])
+        if k == "hdb":
+            a.conn.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (n LABEL N, r1 LABEL R1, r2 LABEL R2)")
+        refd.append(a)
+    fresh = {"hdb": 0, "sqlite3": 0}
+
+    def merge_new(k, a):
+        fresh[k] += 1
+        base = 1_000_000 * fresh[k]
+        rows_ = [(base + i, i) for i in range(10_000)]
+        with a.txn():
+            if k == "hdb":
+                a.conn.cypher(
+                    "UNWIND $rows AS r MERGE (n:N {id: r.id}) ON CREATE SET n.v = r.v",
+                    {"rows": [{"id": i, "v": v} for i, v in rows_]},
+                )
+            else:
+                a.conn.executemany("insert into n(id,v) values (?,?) on conflict(id) do nothing", rows_)
+
+    h, b = bulk(lambda k: next(x for x in refd if x.kind == k), merge_new, 5, close_state=False)
+    rec.add(
+        result(
+            "cypher_unwind_merge_new_referred_10k",
+            10000,
+            h,
+            b,
+            "UNWIND $rows MERGE of 10k new nodes into a table that two relationship tables (1000 rows each, indexed) refer to vs executemany of an upsert",
+        )
+    )
+    for a in refd:
+        a.close()
     # text key: does a MERGE look at the whole table?
     for size in sc["textkey"]:
         pair = []

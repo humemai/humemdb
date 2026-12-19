@@ -1617,9 +1617,7 @@ fn create_node(
     m.key = key;
     m.open = false;
     m.exists = false;
-    let mut steps = finish(q, w, m)?;
-    // the open graph's nodes of this label would be read beside the table, and a MERGE would
-    // not look in both: refuse until they are moved (#752)
+    let steps = finish(q, w, m)?;
     Ok(program(steps))
 }
 

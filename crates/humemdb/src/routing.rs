@@ -1324,8 +1324,17 @@ fn int_sum_always_evaluated(
     // `HAVING` that DuckDB can decide without the groups (`HAVING 1 = 0`, `HAVING g > 5 AND g < 3`) drops the sum
     // with them: only one comparison that calls an aggregate and has no `AND`, `OR` or `*` is routed
     for h in (0..toks.len()).filter(|&k| word(k, "having")) {
+        // the clause ends at the first `ORDER`, `LIMIT` or `OFFSET` outside brackets (one inside a subquery does not)
+        let mut depth = 0usize;
         let end = (h + 1..toks.len())
-            .find(|&i| word(i, "order") || word(i, "limit") || word(i, "offset"))
+            .find(|&i| {
+                match &toks[i] {
+                    Tok::Punct("(") => depth += 1,
+                    Tok::Punct(")") => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                depth == 0 && (word(i, "order") || word(i, "limit") || word(i, "offset"))
+            })
             .unwrap_or(toks.len());
         let calls = (h + 1..end).any(|i| {
             matches!(&toks[i], Tok::Word(f) if FUNCTIONS.contains(&f.as_str()))
@@ -1406,8 +1415,16 @@ fn int_sum_always_evaluated(
                     })
             })
             .unwrap_or(toks.len());
-        if (c + 1..end).any(|i| word(i, "and") || word(i, "or")) {
-            return Err("a sum of integers beside AND or OR in the select list: DuckDB may decide the expression without the sum".into());
+        // `AND`, `OR` and a NULL that is not `IS [NOT] NULL` (`NULL + sum(i)`, `sum(i) IN (NULL)`) fold the
+        // expression to a constant. Probed (#768) and not decided without the sum: the other arithmetic and
+        // comparisons, `HAVING` on `count`, `min`, `max` of a column with some thousand rows
+        let null_folds = |i: usize| {
+            word(i, "null")
+                && !(i > 0
+                    && (word(i - 1, "is") || word(i - 1, "not") && i > 1 && word(i - 2, "is")))
+        };
+        if (c + 1..end).any(|i| word(i, "and") || word(i, "or") || null_folds(i)) {
+            return Err("a sum of integers beside AND, OR or a NULL operand: DuckDB may decide the expression without the sum".into());
         }
     }
     Ok(())
@@ -3250,6 +3267,8 @@ mod tests {
             "SELECT g, sum(i) FROM t GROUP BY g HAVING g < 3",
             "SELECT 1 = 0 AND sum(j) > 0 FROM t",
             "SELECT sum(j) FROM t ORDER BY 1 = 1 OR sum(j) > 0",
+            "SELECT NULL + sum(j) FROM t",
+            "SELECT sum(j) IN (NULL) FROM t",
         ] {
             assert!(!ok(no), "{no}");
         }
@@ -3258,6 +3277,8 @@ mod tests {
             "SELECT g, sum(i), count(*) FROM t WHERE i > 1 AND j < 4 GROUP BY g ORDER BY sum(i) DESC, 1",
             "SELECT g, sum(i) + 1 FROM t GROUP BY g ORDER BY 1 LIMIT 5",
             "SELECT g FROM t GROUP BY g HAVING sum(i) > 5 ORDER BY 1",
+            "SELECT g, sum(i) IS NULL, sum(i) IS NOT NULL FROM t GROUP BY g",
+            "SELECT g, sum(i) FROM t GROUP BY g HAVING count(*) > 5",
         ] {
             assert!(
                 meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),

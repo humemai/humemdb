@@ -225,6 +225,22 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
     let foreign_key = edge.holder.is_some();
     let start = if foreign_key { "w" } else { "a" };
     let on = |end: &End, alias: &str| -> Vec<String> {
+        // an end of the open graph's edge table that is a row of a table of the user's: named by
+        // its registry row, which the key of the row is read from and found by
+        if edge.table == crate::open_graph::EDGE_TABLE && end.table != crate::open_graph::NODE_TABLE
+        {
+            let (c, r) = (quote(&end.columns[0]), quote(&end.referenced[0]));
+            return vec![
+                format!(
+                    "{alias}.{r} = (SELECT key FROM {} WHERE nid = w.{c})",
+                    crate::open_graph::PROXY_TABLE
+                ),
+                format!(
+                    "w.{c} = {}",
+                    crate::open_graph::proxy_of(&end.table, &format!("{alias}.{r}"))
+                ),
+            ];
+        }
         end.columns
             .iter()
             .zip(&end.referenced)
@@ -660,9 +676,20 @@ impl<'a> Writer<'a> {
         // the relationships of the nodes of `DETACH DELETE`
         for (edge, _) in doomed.values() {
             let (from, ends) = joined(edge);
+            // the source of the open graph with no type reaches every row that touches a node
+            // of the open graph, a relationship to a row of a declared table included, so the
+            // sources that join such a row are not asked for it again
+            let touches_proxy = m.open.is_some()
+                && edge.table == crate::open_graph::EDGE_TABLE
+                && [&edge.source.from, &edge.source.to]
+                    .iter()
+                    .any(|e| e.table != crate::open_graph::NODE_TABLE);
             for (end, alias) in [&edge.source.from, &edge.source.to].into_iter().zip(ends) {
                 for (&n, (node, _)) in &doomed_nodes {
                     if !nodes[&n].0 || !end.table.eq_ignore_ascii_case(&node.table) {
+                        continue;
+                    }
+                    if touches_proxy && end.table == crate::open_graph::NODE_TABLE {
                         continue;
                     }
                     out.steps.push(insert(

@@ -36,6 +36,9 @@ pub struct OpenGraph {
     /// of too, because the table was declared after the rows were written: a read reads both,
     /// and a MERGE refuses while the open rows are there.
     pub held: std::collections::BTreeSet<String>,
+    /// The tables of the user's that an open relationship joins, which have the registry rows
+    /// and the triggers of [`proxy_ddl`] (made by the first relationship that joins one).
+    pub proxied: std::collections::BTreeSet<String>,
     /// The source of the relationships, with no type: a statement names the types it uses, and
     /// [`expand`] makes one source for each (a type is a value of the `kind` column, which the
     /// compiler cannot list).
@@ -120,6 +123,7 @@ impl Mapping {
             writable,
             indexed: Default::default(),
             held: Default::default(),
+            proxied: Default::default(),
             edge,
         });
     }
@@ -210,6 +214,53 @@ pub fn lookup_keys(tree: &crate::syntax::ast::Query, mapping: &Mapping) -> Vec<S
         }
     }
     out
+}
+
+/// The registry of the rows of the user's tables that an open relationship joins: one row of
+/// [`NODE_TABLE`] with no label for each, so that the edge's `src` and `dst` stay references to
+/// it, and this table, which says which row of which table it stands for.
+pub const PROXY_TABLE: &str = "humemdb_open_proxy";
+
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The statements that make the registry (once for the file) and then, for one table of the
+/// user's, its two triggers: a key that changes follows in the registry, and a row that is
+/// deleted takes its relationships and its registry row with it. A table that no open
+/// relationship joins has none of this, and a registry row is made when the relationship that
+/// needs it is, so an insert into the table costs nothing.
+pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
+    let (t, k) = (ident(table), ident(key));
+    let (del, upd) = (
+        ident(&format!("humemdb_open_del_{table}")),
+        ident(&format!("humemdb_open_key_{table}")),
+    );
+    let tl = literal(table);
+    let reg = format!("SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl} AND key = OLD.{k}");
+    vec![
+        format!(
+            "CREATE TABLE IF NOT EXISTS {PROXY_TABLE} (nid INTEGER PRIMARY KEY REFERENCES {NODE_TABLE} (nid) ON DELETE CASCADE, tbl TEXT NOT NULL, key, UNIQUE (tbl, key))"
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS main.{del} AFTER DELETE ON {t} BEGIN \
+             DELETE FROM {EDGE_TABLE} WHERE src IN ({reg}) OR dst IN ({reg}); \
+             DELETE FROM {NODE_TABLE} WHERE nid IN ({reg}); END"
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS main.{upd} AFTER UPDATE OF {k} ON {t} WHEN OLD.{k} IS NOT NEW.{k} BEGIN \
+             UPDATE {PROXY_TABLE} SET key = NEW.{k} WHERE tbl = {tl} AND key = OLD.{k}; END"
+        ),
+    ]
+}
+
+/// The registry row of the row of `table` whose key is the expression `key` (null when there is
+/// none).
+pub fn proxy_of(table: &str, key: &str) -> String {
+    format!(
+        "(SELECT nid FROM {PROXY_TABLE} WHERE tbl = {} AND key = {key})",
+        literal(table)
+    )
 }
 
 /// The labels of the nodes that `tree` MERGEs.
@@ -355,7 +406,12 @@ pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
 /// The mapping a statement is compiled against: with the open graph's relationships, a source for
 /// each type that the statement names. A source of the open graph is a row of the edge table
 /// whose `kind` is its type ([`Mapping::open_kind`]).
-pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow<'a, Mapping> {
+pub fn expand<'a>(
+    mapping: &'a Mapping,
+    types: &[String],
+    any_type: bool,
+    writes: bool,
+) -> Cow<'a, Mapping> {
     let Some(edge) = mapping.open.as_ref().and_then(|o| o.edge.as_ref()) else {
         return Cow::Borrowed(mapping);
     };
@@ -372,8 +428,68 @@ pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow
             .any(|r| r.rel_type == t && !matches!(&r.origin, RelationshipOrigin::Table { table, .. } if table == EDGE_TABLE))
             && !held.is_some_and(|h| h.contains(t))
     };
+    // the tables of the user's whose rows an open relationship may join: those that one does
+    // already, and for a write any with a key of one column (the first such relationship
+    // makes the registry for its table)
+    let joined: Vec<(String, String)> = mapping
+        .nodes
+        .iter()
+        .filter(|n| {
+            !mapping.is_open_table(&n.table)
+                && !n.labels.is_empty()
+                && n.key.len() == 1
+                && (writes
+                    || mapping
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| o.proxied.contains(&n.table)))
+        })
+        .map(|n| (n.table.clone(), n.key[0].clone()))
+        .collect();
+    let mixed = |rel_type: &str| -> Vec<RelationshipSource> {
+        let open = |column: &str| End {
+            table: NODE_TABLE.to_owned(),
+            columns: vec![column.to_owned()],
+            referenced: vec![NODE_KEY.to_owned()],
+        };
+        let declared_end = |column: &str, (table, key): &(String, String)| End {
+            table: table.clone(),
+            columns: vec![column.to_owned()],
+            referenced: vec![key.clone()],
+        };
+        let mut out = Vec::new();
+        let mut push = |from: End, to: End| {
+            let mut source = edge.clone();
+            source.rel_type = rel_type.to_owned();
+            source.from = from;
+            source.to = to;
+            source.enforced = false;
+            out.push(source);
+        };
+        for a in &joined {
+            push(declared_end("src", a), open("dst"));
+            push(open("src"), declared_end("dst", a));
+            // between two tables of the user's, unless a declared table already carries the type
+            // between them (the statement would not know which to write) or no type is named
+            for b in &joined {
+                let taken = rel_type.is_empty()
+                    || mapping.relationships.iter().any(|r| {
+                        r.rel_type == rel_type
+                            && r.from.table == a.0
+                            && r.to.table == b.0
+                            && !matches!(&r.origin, RelationshipOrigin::Table { table, .. } if table == EDGE_TABLE)
+                    });
+                if !taken {
+                    push(declared_end("src", a), declared_end("dst", b));
+                }
+            }
+        }
+        out
+    };
     let mut m = mapping.clone();
     if any_type {
+        m.relationships.extend(mixed(""));
+
         // a DETACH DELETE of a node removes its relationships whatever their types, and a
         // pattern with no type reads them all: the source with no type stands for them (its
         // type is the empty text, which no row holds, and each row says its own)
@@ -383,11 +499,18 @@ pub fn expand<'a>(mapping: &'a Mapping, types: &[String], any_type: bool) -> Cow
         let mut source = edge.clone();
         source.rel_type = t.clone();
         m.relationships.push(source);
+        m.relationships.extend(mixed(t));
     }
     Cow::Owned(m)
 }
 
 impl Mapping {
+    /// Whether an end of this relationship source of the open graph is a table of the user's,
+    /// which the edge names through a registry row ([`proxy_ddl`]).
+    pub fn is_proxy_end(&self, end: &End) -> bool {
+        self.open.is_some() && end.table != NODE_TABLE
+    }
+
     /// The column that holds the type of the rows of this relationship source, when the source
     /// is one of the open graph's (its type is a value of that column).
     pub fn open_kind(&self, source: usize) -> Option<&str> {

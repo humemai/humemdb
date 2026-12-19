@@ -492,8 +492,17 @@ pub(crate) fn mapping(
                 }
             }
         }
+        // the tables that an open relationship joins have a trigger of the registry
+        let proxied: std::collections::BTreeSet<String> = db
+            .prepare(
+                "SELECT substr(name, 18) FROM main.sqlite_schema \
+                 WHERE type = 'trigger' AND name LIKE 'humemdb\\_open\\_del\\_%' ESCAPE '\\'",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
         if let Some(open) = &mut mapping.open {
             open.held = held;
+            open.proxied = proxied;
         }
     }
     mapping.record(read_record(db)?);

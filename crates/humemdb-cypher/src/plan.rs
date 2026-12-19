@@ -371,6 +371,10 @@ pub enum SqlFn {
     JsonBool,
     /// The value at a JSON path.
     JsonGet,
+    /// The registry row of the row of a table of the user's: `(table, key)`, the `nid`.
+    ProxyNid,
+    /// The key that the registry row `nid` stands for.
+    ProxyKey,
     /// `json_quote(a)`: a value as JSON text.
     JsonQuote,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
@@ -2494,7 +2498,26 @@ impl Planner<'_> {
             }
         }
         // each reference holds as the database's foreign key does: by the referenced column
+        let mixed = m.open_kind(c.source).is_some();
         let join = |end: &End, c: &str, r: &str, node: &str| {
+            if mixed && m.is_proxy_end(end) {
+                // the edge names the row through its registry row: the key of the node is the
+                // registry's, read both ways so that either end can be found first
+                let nid = col(&holder, c);
+                return and(vec![
+                    eq(
+                        col(node, r),
+                        SExpr::Call(SqlFn::ProxyKey, vec![nid.clone()]),
+                    ),
+                    eq(
+                        nid,
+                        SExpr::Call(
+                            SqlFn::ProxyNid,
+                            vec![SExpr::Str(end.table.clone()), col(node, r)],
+                        ),
+                    ),
+                ]);
+            }
             key_eq(
                 col(&holder, c),
                 m.collation(holder_table, c),

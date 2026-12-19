@@ -639,27 +639,6 @@ fn a_type_never_written_matches_nothing_and_the_refusal_names_the_option_when_of
 }
 
 #[test]
-fn a_relationship_between_a_declared_row_and_an_open_node_is_refused_with_the_fix() {
-    let db = open();
-    db.execute_batch("CREATE TABLE Pet(id INTEGER PRIMARY KEY, name TEXT)")
-        .unwrap();
-    db.cypher("CREATE (:Pet {id: 1, name: 'Rex'})", &[])
-        .unwrap();
-    db.cypher("CREATE (:Person {id: 1})", &[]).unwrap();
-    let e = db
-        .cypher(
-            "MATCH (a:Pet {id: 1}), (b:Person {id: 1}) CREATE (a)-[:OWNED_BY]->(b)",
-            &[],
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains("CREATE REL TABLE") && e.contains("declared table"),
-        "{e}"
-    );
-}
-
-#[test]
 fn paths_predicates_filters_and_undirected_reads_over_open_relationships() {
     let db = open();
     people(&db, 4);
@@ -1179,4 +1158,388 @@ fn set_replace_on_an_open_entity_is_refused_and_untyped_predicates_read_open_edg
         ),
         1
     );
+}
+
+fn mixed() -> Database {
+    let db = open();
+    db.cypher(
+        "CREATE NODE TABLE Pet(id INT64, name STRING, PRIMARY KEY (id))",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:Pet {id: 1, name: 'Rex'}), (:Pet {id: 2, name: 'Tom'})",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:Person {id: 10, name: 'Ada'}), (:Person {id: 11, name: 'Bo'})",
+        &[],
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn a_relationship_between_a_declared_row_and_an_open_node_is_written_and_read_both_ways() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS {since: 2020}]->(p)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (p:Pet {id: 2}), (o:Person {id: 10}) CREATE (p)-[:OWNED_BY]->(o)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (o:Person)-[r:OWNS]->(p:Pet) RETURN o.name, p.name, r.since",
+            &[]
+        ),
+        vec![vec![
+            Value::Text("Ada".into()),
+            Value::Text("Rex".into()),
+            Value::Integer(2020)
+        ]]
+    );
+    assert_eq!(
+        rows(&db, "MATCH (p:Pet)<-[:OWNS]-(o:Person) RETURN p.name", &[]),
+        vec![vec![Value::Text("Rex".into())]]
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:Pet {id: 2})-[:OWNED_BY]->(o) RETURN o.name",
+            &[]
+        ),
+        vec![vec![Value::Text("Ada".into())]]
+    );
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        1
+    );
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+#[test]
+fn a_mixed_relationship_is_merged_once_and_deleted_by_cypher() {
+    let db = mixed();
+    for _ in 0..2 {
+        db.cypher(
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) MERGE (o)-[:OWNS]->(p)",
+            &[],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        1
+    );
+    // an untyped pattern reads the mixed relationship too
+    assert_eq!(int(&db, "MATCH (:Person)-[r]->(:Pet) RETURN count(r)"), 1);
+    db.cypher("MATCH (:Person {id: 10})-[r:OWNS]->(:Pet) DELETE r", &[])
+        .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        0
+    );
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("MATCH (o:Person {id: 10}) DETACH DELETE o", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH (:Pet {id: 1}) RETURN count(*)"), 1);
+    assert_eq!(int(&db, "MATCH ()-[r:OWNS]->() RETURN count(r)"), 0);
+}
+
+#[test]
+fn deleting_or_replacing_the_declared_row_removes_its_mixed_relationships() {
+    let db = mixed();
+    for id in [1, 2] {
+        db.cypher(
+            &format!("MATCH (p:Pet {{id: {id}}}), (o:Person {{id: 10}}) CREATE (o)-[:OWNS]->(p)"),
+            &[],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        2
+    );
+    db.execute_batch("DELETE FROM Pet WHERE id = 1").unwrap();
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        1
+    );
+    db.execute_batch("INSERT OR REPLACE INTO Pet(id, name) VALUES (2, 'Tom2')")
+        .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (:Person)-[r:OWNS]->(:Pet) RETURN count(r)"),
+        0
+    );
+    db.execute_batch("INSERT INTO Pet(id, name) VALUES (1, 'Back')")
+        .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:OWNS]->() RETURN count(r)"), 0);
+}
+
+#[test]
+fn a_key_change_of_the_declared_row_keeps_its_mixed_relationships() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("UPDATE Pet SET id = 99 WHERE id = 1")
+        .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (:Person)-[:OWNS]->(p:Pet) RETURN p.id, p.name",
+            &[]
+        ),
+        vec![vec![Value::Integer(99), t("Rex")]]
+    );
+}
+
+#[test]
+fn a_file_with_no_mixed_relationship_has_no_registry_and_no_triggers() {
+    let db = mixed();
+    db.execute_batch("INSERT INTO Pet(id, name) VALUES (3, 'Zed')")
+        .unwrap();
+    let n = |sql: &str| int_sql(&db, sql);
+    assert_eq!(
+        n(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb_open_%' AND type = 'trigger'"
+        ),
+        0
+    );
+    assert_eq!(
+        n("SELECT count(*) FROM sqlite_schema WHERE name = 'humemdb_open_proxy'"),
+        0
+    );
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        n("SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb_open_del_%'"),
+        1
+    );
+    assert_eq!(n("SELECT count(*) FROM humemdb_open_proxy"), 1);
+}
+
+fn int_sql(db: &Database, sql: &str) -> i64 {
+    match &db.query(sql, &[]).unwrap().to_values()[0][0] {
+        Value::Integer(i) => *i,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_registry_rows_of_a_mixed_relationship_are_not_nodes() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (n:Person)-[r]->(m:Person) RETURN count(r)"),
+        0
+    );
+    assert_eq!(int(&db, "MATCH (n:Person)-[r]-(m:Pet) RETURN count(r)"), 1);
+}
+
+#[test]
+fn a_declared_node_with_mixed_relationships_is_detach_deleted_or_refused() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher("MATCH (p:Pet {id: 1}) DELETE p", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DETACH DELETE"), "{e}");
+    assert_eq!(int(&db, "MATCH (:Pet) RETURN count(*)"), 2);
+    db.cypher("MATCH (p:Pet {id: 1}) DETACH DELETE p", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH (:Pet) RETURN count(*)"), 1);
+    assert_eq!(int(&db, "MATCH ()-[r:OWNS]->() RETURN count(r)"), 0);
+    assert_eq!(int(&db, "MATCH (:Person) RETURN count(*)"), 2);
+}
+
+#[test]
+fn many_mixed_relationships_by_unwind_and_a_rollback() {
+    let db = mixed();
+    db.cypher(
+        "UNWIND [1, 2] AS i MATCH (p:Pet {id: i}), (o:Person {id: 11}) CREATE (p)-[:OWNED_BY {n: i}]->(o)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:Pet)-[r:OWNED_BY]->(o:Person) RETURN p.name, r.n ORDER BY r.n",
+            &[]
+        ),
+        vec![
+            vec![t("Rex"), Value::Integer(1)],
+            vec![t("Tom"), Value::Integer(2)]
+        ]
+    );
+    let r: Result<(), humemdb::Error> = db.transaction(|tx| {
+        tx.cypher(
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)",
+            &[],
+        )?;
+        Err(humemdb::Error::Misuse("stop".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(int(&db, "MATCH ()-[r:OWNS]->() RETURN count(r)"), 0);
+    assert_eq!(int_sql(&db, "SELECT count(*) FROM humemdb_open_proxy"), 2);
+}
+
+#[test]
+fn a_table_with_a_key_of_two_columns_cannot_join_an_open_node() {
+    let db = open();
+    db.cypher(
+        "CREATE NODE TABLE Cell(a INT64, b INT64, PRIMARY KEY (a, b))",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (:Cell {a: 1, b: 2}), (:Person {id: 1})", &[])
+        .unwrap();
+    let e = db
+        .cypher(
+            "MATCH (c:Cell {a: 1, b: 2}), (o:Person {id: 1}) CREATE (o)-[:IN]->(c)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("Cell") && e.contains("key is one column") && e.contains("CREATE REL TABLE"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_trigger_that_rewrites_a_mixed_relationship_is_found_on_create_and_merge() {
+    for (what, sql) in [
+        (
+            "props",
+            "UPDATE humemdb_open_edge SET props = '{}' WHERE eid = NEW.eid;",
+        ),
+        (
+            "kind",
+            "UPDATE humemdb_open_edge SET kind = 'OTHER' WHERE eid = NEW.eid;",
+        ),
+        (
+            "end",
+            "UPDATE humemdb_open_edge SET dst = src WHERE eid = NEW.eid;",
+        ),
+    ] {
+        let db = mixed();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER rewrite AFTER INSERT ON humemdb_open_edge BEGIN {sql} END"
+        ))
+        .unwrap();
+        for q in [
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS {w: 5}]->(p)",
+            "MATCH (p:Pet {id: 1}), (o:Person {id: 10}) MERGE (o)-[r:OWNS]->(p) ON CREATE SET r.w = 5",
+        ] {
+            let e = db.cypher(q, &[]).unwrap_err().to_string();
+            assert!(e.contains("does not hold the relationship"), "{what}: {e}");
+        }
+        assert_eq!(
+            int_sql(&db, "SELECT count(*) FROM humemdb_open_edge"),
+            0,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_insert_and_lookup_cost_the_same_with_the_option_on_when_no_mixed_relationship_exists()
+{
+    let ddl = "CREATE NODE TABLE Pet(id INT64, name STRING, PRIMARY KEY (id))";
+    let on = open();
+    let off = Database::open_in_memory().unwrap();
+    for db in [&on, &off] {
+        db.cypher(ddl, &[]).unwrap();
+    }
+    on.cypher("CREATE (:Person {id: 1})", &[]).unwrap();
+    for q in [
+        "CREATE (:Pet {id: 7, name: 'Rex'})",
+        "MATCH (p:Pet {id: 7}) RETURN p.name",
+    ] {
+        let steps = |db: &Database| -> Vec<Option<String>> {
+            db.explain(q, &[])
+                .unwrap()
+                .steps
+                .into_iter()
+                // the one difference: the check for a temporary table of the same name also
+                // lists the open graph's node table
+                .map(|s| s.sql.map(|s| s.replace(", 'humemdb_open_node'", "")))
+                .collect()
+        };
+        assert_eq!(steps(&on), steps(&off), "{q}");
+    }
+    // a plain SQL insert into the table runs no trigger
+    on.execute_batch("INSERT INTO Pet(id, name) VALUES (8, 'Tom')")
+        .unwrap();
+    assert_eq!(
+        int_sql(
+            &on,
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'"
+        ),
+        0
+    );
+}
+
+#[test]
+fn a_relationship_between_two_declared_rows_with_a_type_no_table_declares_and_set_on_a_mixed_one() {
+    let db = mixed();
+    db.cypher(
+        "MATCH (a:Pet {id: 1}), (b:Pet {id: 2}) CREATE (a)-[:FRIEND {since: 3}]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (a:Pet)-[r:FRIEND]->(b:Pet) RETURN a.name, b.name, r.since",
+            &[]
+        ),
+        vec![vec![t("Rex"), t("Tom"), Value::Integer(3)]]
+    );
+    db.cypher(
+        "MATCH (a:Pet {id: 1}), (o:Person {id: 10}) CREATE (a)-[:OWNED_BY {w: 1}]->(o)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (:Pet {id: 1})-[r:OWNED_BY]->(:Person) SET r.w = 2",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        int(&db, "MATCH (:Pet)-[r:OWNED_BY]->(:Person) RETURN r.w"),
+        2
+    );
+    db.cypher("MATCH (:Pet {id: 1})-[r:FRIEND]->(:Pet) DELETE r", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH ()-[r:FRIEND]->() RETURN count(r)"), 0);
 }

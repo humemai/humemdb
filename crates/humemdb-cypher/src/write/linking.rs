@@ -571,11 +571,55 @@ impl<'a> Writer<'a> {
         // the columns of the ends, each with the value of the node's row that it takes
         let mut ends: Vec<(String, String)> = Vec::new();
         let mut missing = Vec::new();
+        // an end that is a row of a table of the user's is named by its registry row
+        let mut registry: Vec<Before> = Vec::new();
+        let mut registry_ddl: Vec<Step> = Vec::new();
+        let open_edge = self.m.open_kind(rel.source).is_some();
         for (side, alias) in [(&source.from, "x"), (&source.to, "y")] {
             for (c, referenced) in side.columns.iter().zip(&side.referenced) {
                 let value = format!("{alias}.{}", quote(referenced));
                 missing.push(format!("{value} IS NULL"));
-                ends.push((c.clone(), value));
+                if open_edge && self.m.is_proxy_end(side) {
+                    let (from, on) = (
+                        format!(
+                            "{HELD_SQL} AS h, main.{} AS x, main.{} AS y",
+                            quote(&source.from.table),
+                            quote(&source.to.table)
+                        ),
+                        format!("{} AND {}", same_key("x", &start), same_key("y", &end)),
+                    );
+                    let lookup = crate::open_graph::proxy_of(&side.table, &value);
+                    // the registry row, made when the first relationship needs it
+                    registry.push(Before::Run(format!(
+                        "INSERT INTO main.{node} (kind, props) SELECT NULL, NULL FROM {from} \
+                         WHERE h.rowid = ?1 AND {on} AND {value} IS NOT NULL AND {lookup} IS NULL",
+                        node = crate::open_graph::NODE_TABLE
+                    )));
+                    registry.push(Before::Run(format!(
+                        "INSERT INTO main.{reg} (nid, tbl, key) SELECT last_insert_rowid(), {tl}, {value} FROM {from} \
+                         WHERE h.rowid = ?1 AND {on} AND {value} IS NOT NULL AND {lookup} IS NULL AND changes() = 1",
+                        reg = crate::open_graph::PROXY_TABLE,
+                        tl = crate::open_graph::literal(&side.table)
+                    )));
+                    if !self
+                        .m
+                        .open
+                        .as_ref()
+                        .is_some_and(|o| o.proxied.contains(&side.table))
+                    {
+                        registry_ddl.extend(
+                            crate::open_graph::proxy_ddl(&side.table, referenced)
+                                .into_iter()
+                                .map(|sql| Step::Execute {
+                                    sql,
+                                    binds: Vec::new(),
+                                }),
+                        );
+                    }
+                    ends.push((c.clone(), lookup));
+                } else {
+                    ends.push((c.clone(), value));
+                }
             }
         }
         let tables = format!(
@@ -587,6 +631,7 @@ impl<'a> Writer<'a> {
         let mut before = Vec::new();
         before.extend(Self::end_there(rel.from, &start, created, &at));
         before.extend(Self::end_there(rel.to, &end, created, &at));
+        before.extend(registry);
         before.push(Before::Check(RowCheck {
             sql: format!(
                 "SELECT 1 FROM {HELD_SQL} AS h{tables} WHERE h.rowid = ?1 AND {on} AND ({})",
@@ -728,7 +773,7 @@ impl<'a> Writer<'a> {
                 table: table.to_owned(),
                 key,
                 held,
-                schema: Vec::new(),
+                schema: registry_ddl,
                 values,
                 read_back,
                 fix,

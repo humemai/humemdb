@@ -1643,7 +1643,7 @@ impl Resolver<'_> {
                         || (!m.is_open_table(start) && !m.is_open_table(end)));
                 let why = if found.is_empty() && mixed {
                     format!(
-                        "the mapping has no relationship of the type {} from {} to {}, and the open graph cannot join a row of a declared table: create the type with CREATE REL TABLE {}(FROM {} TO {}), or create the node of the open graph as a declared table first",
+                        "the mapping has no relationship of the type {} from {} to {}, and the open graph joins a row of a declared table only when its key is one column: create the type with CREATE REL TABLE {}(FROM {} TO {}), or create the node of the open graph as a declared table first",
                         rel_type.text,
                         pattern(a),
                         pattern(b),

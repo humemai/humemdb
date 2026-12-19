@@ -89,7 +89,7 @@ impl Traversal {
 
 /// A name as the Cypher parser reads it: a plain identifier as it is, any other in backticks with
 /// embedded backticks doubled.
-pub(crate) fn ident(s: &str) -> String {
+pub fn ident(s: &str) -> String {
     let plain = s
         .chars()
         .next()

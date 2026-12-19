@@ -16,7 +16,9 @@ humemdb-cypher = { path = "../humemdb-cypher" }
 # to the writer (#176).
 rusqlite = { version = "=0.43.0", features = ["bundled", "column_decltype", "column_metadata", "functions", "hooks"] }
 serde = "1.0.229"
-serde_json = "1.0.157"
+# raw_value only adds `RawValue` (the import reads a JSON number from its text); unlike preserve_order and
+# arbitrary_precision it changes no other output of serde_json, so unification is harmless.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 # Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes
 # measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the
 # default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does

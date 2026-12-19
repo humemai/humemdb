@@ -352,7 +352,7 @@ fn json_lines_and_a_json_array_into_documents_and_tables() {
         .iter()
         .map(|(n, t)| format!("{n} {t}"))
         .collect();
-    assert_eq!(cols, ["a INTEGER", "big TEXT", "ok BOOLEAN", "nested TEXT"]);
+    assert_eq!(cols, ["a INTEGER", "ok BOOLEAN", "big TEXT", "nested TEXT"]);
     assert_eq!(
         q(&db, "SELECT ok, big, nested FROM rows ORDER BY a"),
         vec![
@@ -644,4 +644,88 @@ fn a_table_without_foreign_keys_on_src_and_dst_is_not_a_relationship_table() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("no foreign keys on src and dst"), "{e}");
+}
+
+#[test]
+fn json_columns_follow_the_order_of_the_file() {
+    let d = dir("order");
+    let f = put(
+        &d,
+        "o.jsonl",
+        "{\"zeta\":1,\"alpha\":2,\"id\":1}\n{\"mid\":3,\"id\":2}\n",
+    );
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &table("o", Some("id"))).unwrap();
+    let names: Vec<_> = got.columns.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["zeta", "alpha", "id", "mid"]);
+    let a = put(&d, "o.json", "[{\"b\":1,\"a\":2,\"id\":1}]");
+    let got = db.import_file(&a, &table("oa", Some("id"))).unwrap();
+    let names: Vec<_> = got.columns.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["b", "a", "id"]);
+}
+
+#[test]
+fn a_negative_json_integer_beyond_64_bits_stays_text_like_a_positive_one() {
+    let d = dir("negbig");
+    let f = put(
+        &d,
+        "n.jsonl",
+        "{\"id\":1,\"n\":-9223372036854775809,\"p\":18446744073709551616}\n{\"id\":2,\"n\":5,\"p\":6}\n",
+    );
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &table("n", Some("id"))).unwrap();
+    let cols: Vec<_> = got.columns.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(cols, ["INTEGER", "TEXT", "TEXT"]);
+    assert_eq!(
+        q(&db, "SELECT n, p FROM n ORDER BY id"),
+        vec![
+            vec![text("-9223372036854775809"), text("18446744073709551616")],
+            vec![text("5"), text("6")]
+        ]
+    );
+}
+
+#[test]
+fn one_huge_element_of_a_json_array_is_refused_without_reading_it_whole() {
+    let d = dir("huge");
+    let mut body = String::from("[{\"id\":1,\"s\":\"");
+    body.push_str(&"x".repeat(65 << 20));
+    body.push_str("\"}]");
+    let f = put(&d, "h.json", &body);
+    let db = Database::open_in_memory().unwrap();
+    let err = db
+        .import_file(&f, &table("h", Some("id")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("element 1: longer than 64 MiB"), "{err}");
+    let n = q(&db, "SELECT count(*) FROM sqlite_master WHERE name = 'h'");
+    assert_eq!(n, vec![vec![int(0)]]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_node_label_with_a_space_is_imported_and_found_in_cypher() {
+    let d = dir("spaced");
+    let f = put(&d, "c.csv", "id,name\n1,Ada\n2,Grace\n");
+    let db = Database::open_in_memory().unwrap();
+    let got = db.import_file(&f, &node("my label", Some("id"))).unwrap();
+    assert_eq!(got.name, "my label");
+    assert!(got.created);
+    assert_eq!(
+        q(&db, "SELECT name FROM \"my label\" ORDER BY id"),
+        vec![vec![text("Ada")], vec![text("Grace")]]
+    );
+    let r = db
+        .cypher("MATCH (n:`my label`) RETURN n.name ORDER BY n.name", &[])
+        .unwrap();
+    assert_eq!(r.to_values(), vec![vec![text("Ada")], vec![text("Grace")]]);
+    let t = put(&d, "t.csv", "a,b\n1,2\n");
+    let rel = db
+        .import_file(&t, &rel("knows", "my label", "my label", "a", "b"))
+        .unwrap();
+    assert!(
+        rel.statement
+            .unwrap()
+            .contains("FROM `my label` TO `my label`")
+    );
 }

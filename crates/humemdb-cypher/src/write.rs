@@ -137,6 +137,26 @@ pub struct OpenEntry {
 impl Open {
     /// The JSON object of the held row `h`: a key whose value is null is left out, as Neo4j
     /// sets no property that is null (`json_patch` removes the nulls of its second argument).
+    /// Whether the row `w` holds, under each key, the value of the held row `h` with the type
+    /// it was written with, where there is one: a trigger that rewrites the JSON is found.
+    pub(super) fn kept(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|e| {
+                let c = format!(
+                    "json_extract(w.{}, {})",
+                    quote(&self.column),
+                    text(&format!("$.\"{}\"", e.key))
+                );
+                format!(
+                    "(h.{h} IS NULL OR (typeof({c}) = typeof({r}) AND {c} IS {r} COLLATE BINARY))",
+                    h = quote(&e.held),
+                    r = e.read
+                )
+            })
+            .collect()
+    }
+
     fn object(&self) -> String {
         let pairs: Vec<String> = self
             .entries
@@ -2736,12 +2756,20 @@ impl<'a> Writer<'a> {
                 };
                 let columns = property
                     .map(|name| {
-                        entity
+                        let mut columns = entity
                             .properties
                             .iter()
                             .filter(|p| p.name == name)
                             .map(|p| p.column.to_ascii_lowercase())
-                            .collect::<BTreeSet<_>>()
+                            .collect::<BTreeSet<_>>();
+                        // a key that the mapping does not list is read from the JSON column,
+                        // which a write of any key changes
+                        if columns.is_empty()
+                            && let Some(open) = &entity.open
+                        {
+                            columns.insert(open.to_ascii_lowercase());
+                        }
+                        columns
                     })
                     // a generated column changes with the columns it is computed from
                     .filter(|columns| !columns.iter().any(|c| generated(c)));
@@ -4484,6 +4512,13 @@ pub(crate) fn compile(
                         .filter(|w| !changed.iter().any(|c| c.eq_ignore_ascii_case(&w.column)))
                         .map(Written::kept),
                 );
+                if let Some(o) = insert
+                    .open
+                    .as_ref()
+                    .filter(|o| !changed.iter().any(|c| c.eq_ignore_ascii_case(&o.column)))
+                {
+                    row.extend(o.kept());
+                }
                 let ends = format!("{} AND {}", same_key("a", start), same_key("b", end));
                 let exists = |row: &str, flag: &str| {
                     format!(

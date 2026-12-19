@@ -494,7 +494,9 @@ fn open_range(
     };
     Ok(vec![
         exec(RECORD_DDL.to_owned()),
-        entry.insert("index", &name, &sql, true),
+        // the name is HumemDB's own (a write may have made the index already): the record
+        // takes it under the given name, so that DROP INDEX finds it
+        entry.insert("index", &name, &sql, false),
         exec(sql),
     ])
 }

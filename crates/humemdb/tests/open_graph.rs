@@ -865,3 +865,81 @@ fn a_declared_table_with_dynamic_properties_returns_booleans_too() {
         vec![Value::Boolean(true), Value::Integer(1)]
     );
 }
+
+#[test]
+fn a_trigger_that_rewrites_an_open_relationship_is_found_on_create_and_merge() {
+    for (what, sql) in [
+        (
+            "props",
+            "UPDATE humemdb_open_edge SET props = '{}' WHERE eid = NEW.eid;",
+        ),
+        (
+            "kind",
+            "UPDATE humemdb_open_edge SET kind = 'OTHER' WHERE eid = NEW.eid;",
+        ),
+    ] {
+        let db = open();
+        db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER rewrite AFTER INSERT ON humemdb_open_edge BEGIN {sql} END"
+        ))
+        .unwrap();
+        let e = db
+            .cypher(
+                "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:T {w: 5}]->(b)",
+                &[],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not hold the relationship"), "{what}: {e}");
+        let e = db
+            .cypher(
+                "MATCH (a:P {id: 1}), (b:P {id: 2}) MERGE (a)-[r:T]->(b) ON CREATE SET r.w = 5",
+                &[],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not hold the relationship"), "{what}: {e}");
+        // nothing was left behind
+        let n = db
+            .query("SELECT count(*) FROM humemdb_open_edge", &[])
+            .unwrap()
+            .to_values();
+        assert_eq!(n[0][0], Value::Integer(0), "{what}");
+    }
+}
+
+#[test]
+fn a_set_that_reads_an_open_property_another_row_writes_is_refused() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:T {x: 1}]->(b), (b)-[:T {x: 2}]->(a)",
+        &[],
+    )
+    .unwrap();
+    let e = db
+        .cypher(
+            "MATCH (a:P)-[r:T]->(b:P)-[s:T]->(a) SET r.x = CASE WHEN s.x > 0 THEN 1 ELSE 2 END",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("fixes no order of the rows"), "{e}");
+}
+
+#[test]
+fn a_named_index_that_an_automatic_one_already_serves_can_be_dropped_by_its_name() {
+    let db = open();
+    db.cypher("CREATE (:Person {id: 1})", &[]).unwrap();
+    // a lookup in a write made the index
+    db.cypher("MERGE (:Person {id: 1})", &[]).unwrap();
+    assert_eq!(open_indexes(&db), vec!["humemdb_open_k_id"]);
+    db.cypher(
+        "CREATE INDEX person_id IF NOT EXISTS FOR (p:Person) ON (p.id)",
+        &[],
+    )
+    .unwrap();
+    db.cypher("DROP INDEX person_id", &[]).unwrap();
+    assert!(open_indexes(&db).is_empty());
+}

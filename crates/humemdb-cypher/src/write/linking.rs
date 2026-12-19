@@ -686,6 +686,7 @@ impl<'a> Writer<'a> {
         // two nodes
         let mut holds = vec![same_key("w", &key)];
         holds.extend(columns.iter().map(Written::kept));
+        holds.extend(open.iter().flat_map(|o| o.kept()));
         let (from, _) = joined(edge);
         let row = holds.join(" AND ");
         let fix = format!(

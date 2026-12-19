@@ -722,10 +722,16 @@ impl Database {
             .analytics
             .3
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // listed before it starts, and stopped and waited for when the database closes or the process ends (#777)
+        let guard = crate::copy_life::Guard::enter(std::sync::Arc::as_ptr(&self.shared) as usize);
         let db = self.clone();
         let spawned = std::thread::Builder::new()
             .name("humemdb-copy-build".into())
             .spawn(move || {
+                // dropped after `db`, whatever way the thread ends
+                let guard = guard;
+                guard.attach();
+                let db = db;
                 let outcome = db.build_copy();
                 db.shared
                     .judged
@@ -763,7 +769,8 @@ impl Database {
                 let starts = probe.checks.fetch_add(1, Relaxed) + 1;
                 probe.park_if_held(starts);
                 // the thread's own handle is one; any other means the database is still in use
-                let gone = std::sync::Arc::strong_count(&self.shared) == 1;
+                let gone =
+                    std::sync::Arc::strong_count(&self.shared) == 1 || crate::copy_life::stopping();
                 if gone {
                     probe.abandoned.fetch_add(1, Relaxed);
                     let _h = lock(&probe.hold);
@@ -925,6 +932,7 @@ impl Database {
         let run = |c: &Connection| -> Result<T> {
             // the two statements stay prepared: a choice opens a few snapshots (#616)
             c.conn.prepare_cached("BEGIN")?.execute([])?;
+            crate::copy_life::lite_used(c.conn.get_interrupt_handle());
             let out = f(c);
             let _ = c
                 .conn

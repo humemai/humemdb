@@ -12,10 +12,17 @@ publish = false
 # The named points inside the crate (#158): the test `points` aborts the worker or fails a call
 # at each, and needs this feature (cargo test -p humemdb-crash --features failpoints).
 failpoints = ["humemdb/failpoints"]
+# The analytical copy (#158): the test `copy` kills a process at the points of the copy and damages its
+# files (cargo test -p humemdb-crash --features analytics --test copy).
+analytics = ["humemdb/analytics", "failpoints"]
 
 [[test]]
 name = "points"
 required-features = ["failpoints"]
+
+[[test]]
+name = "copy"
+required-features = ["analytics"]
 
 [dependencies]
 humemdb = { path = "../../crates/humemdb" }

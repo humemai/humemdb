@@ -774,11 +774,13 @@ impl Database {
     fn trim_log(&self, watermark: i64) -> Result<()> {
         let sh = &*self.shared;
         let _lease = self.writer()?;
+        crate::failpoints::hit("log.mid_truncate")?;
         let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
         conn.execute(
             &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
             [watermark],
         )?;
+        crate::failpoints::hit("log.after_truncate")?;
         Ok(())
     }
 
@@ -1213,12 +1215,14 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
                 copy_rows(c, &side.duck, t, &filter, &|| false)?;
             }
         }
+        crate::failpoints::hit("consumer.mid_apply")?;
         side.duck
             .execute(
                 &format!("UPDATE {META} SET v = ? WHERE k = 'watermark'"),
                 [high.to_string()],
             )
             .map_err(duck_error)?;
+        crate::failpoints::hit("consumer.before_commit")?;
         Ok(())
     })();
     match out {
@@ -1226,6 +1230,7 @@ fn catch_up(c: &Connection, side: &mut Sidecar, tables: &[Table], high: i64) -> 
             side.duck.execute_batch("COMMIT").map_err(duck_error)?;
             side.watermark = high;
             side.rows = copy_rows_total(&side.duck);
+            crate::failpoints::hit("consumer.after_apply")?;
             Ok(true)
         }
         Err(e) => {
@@ -1429,6 +1434,7 @@ fn rebuild(
             ))
             .map_err(duck_error)?;
             copy_rows(c, &duck, t, "", abandon)?;
+            crate::failpoints::hit("rebuild.mid")?;
         }
         // the format row last: before it, the file is a build that did not finish
         duck.execute_batch(&format!(
@@ -1439,12 +1445,17 @@ fn rebuild(
         .map_err(duck_error)?;
         duck.execute_batch("CHECKPOINT").map_err(duck_error)?;
     }
+    crate::failpoints::hit("rebuild.before_publish")?;
     // an old copy of this code goes; a file that is not ours stops the call
     if let Some(old) = open_existing(path, true)? {
         drop(old);
         remove_copy(path);
     }
+    // a log of the copy that was deleted (a kill inside a catch-up leaves one) would be replayed onto the new file
+    let _ = std::fs::remove_file(with_suffix(path, ".wal"));
+    crate::failpoints::hit("rebuild.swap")?;
     std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
+    crate::failpoints::hit("rebuild.after_swap")?;
     let _ = std::fs::remove_file(with_suffix(&new, ".wal"));
     let duck = open_duck(path).map_err(duck_error)?;
     *slot = Some(Sidecar {

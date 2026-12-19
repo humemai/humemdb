@@ -115,11 +115,22 @@ fn outside_main(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+/// The analytical-copy worker (#158): rounds of one commit each, a read through the copy after each.
+#[cfg(feature = "analytics")]
+fn copy_main(args: &[String]) -> Result<ExitCode, String> {
+    let dir = PathBuf::from(flag(args, "--dir").ok_or("--dir is required")?);
+    let rounds = number(args, "--rounds")?.unwrap_or(humemdb_crash::copy::ROUNDS.len());
+    humemdb_crash::copy::worker(&dir, rounds)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = match args.first().map(String::as_str) {
         Some("worker") => worker_main(&args[1..]),
         Some("outside") => outside_main(&args[1..]),
+        #[cfg(feature = "analytics")]
+        Some("copy") => copy_main(&args[1..]),
         Some("run") => run_main(&args[1..]),
         _ => {
             eprintln!("{USAGE}");

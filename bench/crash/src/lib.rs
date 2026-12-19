@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use humemdb::{Database, Durability, Options, Value};
 
+#[cfg(feature = "analytics")]
+pub mod copy;
 pub mod cut;
 
 /// The database file in the run's directory.

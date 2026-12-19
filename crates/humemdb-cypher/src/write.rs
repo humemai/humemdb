@@ -24,7 +24,9 @@ mod merging;
 mod removal;
 mod upsert;
 
-pub use direct::{Affinity, Column as DirectColumn, Direct, Source as DirectSource, Want};
+pub use direct::{
+    Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, Source as DirectSource, Want,
+};
 pub use linking::{Fill, Link};
 use merging::Last;
 pub use merging::{Made, Merge, merge};

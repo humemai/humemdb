@@ -13,7 +13,7 @@
 //! the rows or the error.
 
 use super::direct::{
-    Affinity, Column, MOST_REFERRING, Source, Want, key_columns, leftovers, plain,
+    Affinity, Batch, Column, MOST_REFERRING, Source, Want, batches, key_columns, leftovers, plain,
 };
 use super::merging::Made;
 use super::{Mapping, Part, Typer, ValueType, dangling_tables, quote};
@@ -69,6 +69,8 @@ pub struct Upsert {
     pub null_key: Option<String>,
     /// For each table that refers to the new node, a query by the node's key (`?1`, ...).
     pub referring: Vec<String>,
+    /// The check for a batch of new nodes (see [`super::direct::Batch`]).
+    pub batch: Option<Vec<Batch>>,
     /// The values of the node's key, for `referring` (indexes into `columns`).
     pub node_key: Vec<usize>,
     /// The notices of a row that is made.
@@ -433,6 +435,7 @@ fn merge<'a>(
         shadow,
         null_key,
         referring,
+        batch: batches(mapping, source, &key_columns(&insert.key)),
         node_key,
         notices: merging.step.notices.clone(),
     })
@@ -523,6 +526,7 @@ fn matched<'a>(
         shadow,
         null_key,
         referring: Vec::new(),
+        batch: None,
         node_key: Vec::new(),
         notices: Vec::new(),
     })

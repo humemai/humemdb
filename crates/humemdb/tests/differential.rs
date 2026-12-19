@@ -2723,3 +2723,250 @@ fn a_subquery_after_in_answers_as_sqlite_does() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+
+/// `diff`, but a mismatch is collected, so that one run shows every statement that differs.
+fn tally(db: &Database, sql: &str, params: &[Value], t: &mut Tally, bad: &mut Vec<String>) {
+    match check(db, sql, params) {
+        Outcome::Routed => t.routed += 1,
+        Outcome::Kept => t.kept += 1,
+        Outcome::Refused => t.refused += 1,
+        Outcome::Mismatch(m) => bad.push(m),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// #737 (a REAL operation that has no value is NULL in SQLite and NaN in DuckDB) and #738 (a sum of
+// integers that overflows inside an expression)
+// ---------------------------------------------------------------------------------------------
+
+const NAN_SETUP: &str =
+    "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (1, 3, 1, 1.7976931348623157e308, 0.0, NULL, '2026-03-11'),
+  (2, 4, 2, 9e999, 0.0, 'a', '2026-03-12'),
+  (3, 5, 3, -9e999, 2.5, 'b', '2026-03-13'),
+  (4, 6, 4, 9e999, 9e999, 'a', '2026-03-14'),
+  (5, 7, 5, 1.5, -9e999, NULL, '2026-03-15'),
+  (6, 8, 6, 2.5, 0.5, 'b', '2026-03-16'),
+  (7, 9, 7, NULL, 1.0, 'c', '2026-03-17'),
+  (8, 0, 8, 1.7976931348623157e308, 3.0, 'c', '2026-03-18');";
+
+/// Expressions that have no value on some row (`0 * inf`, `inf - inf`, one operation on stored
+/// infinities, and the overflow of a single operation), NULL in SQLite.
+const NAN_EXPRS: [&str; 12] = [
+    "s * (id * r)",
+    "(i * r) * s",
+    "r - r",
+    "r + (s - s)",
+    "r * s",
+    "s - r",
+    "(r * 2) - (r * 2)",
+    "-(s * r)",
+    "(r + s) * 0",
+    "r * -s + 1",
+    "s - -r",
+    "0.5 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 0",
+];
+
+#[test]
+fn a_real_that_has_no_value_is_null_as_in_sqlite_in_every_place_of_737() {
+    let dir = scratch("nan737");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(NAN_SETUP).unwrap();
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for x in NAN_EXPRS {
+        for sql in [
+            format!("SELECT {x}, t FROM e ORDER BY 1, 2"),
+            format!("SELECT id, {x} FROM e ORDER BY 2 DESC, 1"),
+            format!("SELECT id FROM e WHERE {x} IS NULL ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IS NOT NULL ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = {x} ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} >= 0 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} < 1 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} BETWEEN -1 AND 1 ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IN (0.0, 1.0) ORDER BY 1"),
+            format!("SELECT count({x}), count(*), min({x}), max({x}) FROM e"),
+            format!("SELECT count(DISTINCT {x}) FROM e"),
+            format!("SELECT {x}, count(*) FROM e GROUP BY {x} ORDER BY 1, 2"),
+            format!("SELECT t, count({x}), max({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT DISTINCT {x} FROM e ORDER BY 1"),
+            format!("SELECT id FROM e ORDER BY {x}, id"),
+            format!("SELECT id FROM e ORDER BY {x} DESC, id"),
+            format!("SELECT t, sum({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT t, min({x}) FROM e GROUP BY t HAVING min({x}) IS NOT NULL ORDER BY 1"),
+            format!("SELECT ({x}) + i, ({x}) * 2, -({x}) FROM e ORDER BY 1, 2, 3"),
+            format!("SELECT id FROM e WHERE {x} > ? ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} IN (SELECT {x} FROM e) ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = (SELECT max({x}) FROM e) ORDER BY 1"),
+            format!(
+                "SELECT a.id, b.id FROM e a JOIN e b ON a.id < b.id WHERE {x} IS NULL ORDER BY 1, 2"
+            ),
+        ] {
+            tally(&db, &sql, &[], &mut t, &mut bad);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} statements differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    eprintln!("routed {} kept {} refused {}", t.routed, t.kept, t.refused);
+    assert!(
+        t.routed > 0,
+        "no statement reached the copy: the test proves nothing"
+    );
+    // a plain aggregate of a REAL expression with no NaN in sight still goes to DuckDB
+    assert!(matches!(
+        check(
+            &db,
+            "SELECT t, sum(s * 2.0), avg(r) FROM e GROUP BY t ORDER BY 1",
+            &[]
+        ),
+        Outcome::Routed | Outcome::Kept
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_findings_of_737_and_738_answer_as_sqlite_does() {
+    let schema = "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);";
+    let cases: [(&str, &str, &[Value]); 3] = [
+        (
+            "INSERT INTO e (id, i, j, r, s, t, d) VALUES (109, 9223372036854775807, 6, 1.7976931348623157e308, 0.0, NULL, '2026-03-11');",
+            "SELECT (s * (id * r)), t FROM e WHERE s IS NOT NULL ORDER BY 1, 2",
+            &[],
+        ),
+        (
+            "INSERT INTO e (id, i, j, r, s, t, d) VALUES (85, 0, -9007199254740993, 1.7976931348623157e308, 383.25, '1e3', '2026-06-12');",
+            "SELECT ((j * r) * i), ? FROM e WHERE i <= 2.5e-3 ORDER BY 1, 2",
+            &[Value::Integer(2)],
+        ),
+        (
+            "INSERT INTO e (id, i, j, r, s, t, d) VALUES (77, 10, 0, NULL, NULL, '1e3', '2026-02-11'), (78, 9223372036854775807, 9, 0.1, 26.0, '05', '2026-05-14');",
+            "SELECT a.id, b.id FROM e a JOIN e b ON a.j <> b.id WHERE (4 * (SELECT sum(i) FROM e)) = ? ORDER BY 1, 2 LIMIT 40",
+            &[Value::Integer(3)],
+        ),
+    ];
+    for (n, (rows, sql, params)) in cases.iter().enumerate() {
+        let dir = scratch(&format!("f737-{n}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute_batch(rows).unwrap();
+        let mut t = Tally::default();
+        diff(&db, sql, params, &mut t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+const SUM_SETUP: &str =
+    "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+INSERT INTO e (id, i, j, r, s, t, d) VALUES
+  (77, 10, 0, NULL, NULL, '1e3', '2026-02-11'),
+  (78, 9223372036854775807, 9, 0.1, 26.0, '05', '2026-05-14'),
+  (79, 3, 1, 2.5, 1.0, 'a', '2026-05-15');
+CREATE TABLE small (id INTEGER PRIMARY KEY, i INTEGER);
+INSERT INTO small VALUES (1, 5), (2, 6), (3, 4611686018427387904);";
+
+#[test]
+fn a_sum_of_integers_that_overflows_inside_an_expression_raises_as_sqlite_does() {
+    let dir = scratch("sum738");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(SUM_SETUP).unwrap();
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for sql in [
+        "SELECT a.id, b.id FROM e a JOIN e b ON a.j <> b.id WHERE (4 * (SELECT sum(i) FROM e)) = 3 ORDER BY 1, 2 LIMIT 40",
+        "SELECT id FROM e WHERE (SELECT sum(i) FROM e) > 0 ORDER BY 1",
+        "SELECT id FROM e WHERE 0 * id * (SELECT sum(i) FROM e) = 0 ORDER BY 1",
+        "SELECT id FROM e WHERE id * 0 * (SELECT sum(i) FROM e) = 0 ORDER BY 1",
+        "SELECT id FROM e WHERE (SELECT sum(i) FROM e) * id * 0 = 0 ORDER BY 1",
+        "SELECT id FROM e WHERE 4 * id * (SELECT sum(i) FROM e) = 3 ORDER BY 1",
+        "SELECT id FROM e WHERE 0 * (id + 1) * ((SELECT sum(i) FROM e) + 1) = 0 ORDER BY 1",
+        "SELECT s FROM (SELECT sum(i) AS s FROM e) q WHERE 4 * s = 3",
+        "SELECT s FROM (SELECT sum(i) AS s FROM e) q WHERE 0 * s = 1",
+        "WITH w AS (SELECT sum(i) AS s FROM e) SELECT s FROM w WHERE 4 * s = 3",
+        "WITH w AS (SELECT sum(i) AS s FROM e) SELECT e.id FROM e, w WHERE 4 * w.s = 3 ORDER BY 1",
+        "SELECT id, (SELECT sum(i) FROM e) FROM e ORDER BY 1",
+        "SELECT id FROM e ORDER BY (SELECT sum(i) FROM e) + id",
+        "SELECT t, sum(i) FROM e GROUP BY t HAVING sum(i) > 5 ORDER BY 1",
+        "SELECT sum(i) + 1 FROM e",
+        "SELECT 4 * sum(i) FROM e",
+        "SELECT sum(i) * 2 > 5 FROM e",
+        "SELECT sum(i) FROM e",
+        "SELECT sum(i) - sum(i) FROM e",
+        "SELECT count(*) FROM e WHERE i < (SELECT sum(i) FROM e)",
+        "SELECT avg(i), total(i) FROM e",
+        "SELECT sum(i) / 2 FROM e",
+        // only the product is too large, the sum fits (SQLite turns the overflowing `*` into a REAL)
+        "SELECT 4 * sum(i) FROM small",
+        "SELECT sum(i) * sum(i) FROM small",
+        "SELECT id FROM small WHERE 4 * (SELECT sum(i) FROM small) > 0 ORDER BY 1",
+        "SELECT sum(i) + 9223372036854775807 FROM small",
+        "SELECT sum(i) * 2 FROM small",
+        "SELECT (SELECT sum(i) FROM small) * id FROM small ORDER BY 1",
+        "SELECT -sum(i) - 9223372036854775807 FROM small",
+        "SELECT abs(sum(i)) FROM small",
+        "SELECT sum(i) FROM small",
+        "SELECT sum(i * 2) FROM small",
+        "SELECT sum(i + i) FROM small",
+        "SELECT sum(i) OVER () FROM small",
+        // DuckDB decides `c * x = d` and `0 * x` without the value of `x`
+        "SELECT id FROM e WHERE 0 * (SELECT sum(i) FROM e) = 0 ORDER BY 1",
+        "SELECT id FROM e WHERE (SELECT sum(i) FROM e) * 3 <> 5 ORDER BY 1",
+        "SELECT id FROM e WHERE 2 * 2 * (SELECT sum(i) FROM e) = 5 ORDER BY 1",
+        "SELECT id FROM e WHERE (1 + 3) * (SELECT sum(i) FROM e) = 5 ORDER BY 1",
+        "SELECT id FROM e WHERE 4 * (SELECT sum(i) FROM e) IN (3, 5) ORDER BY 1",
+        "SELECT t FROM e GROUP BY t HAVING 4 * sum(i) = 3 ORDER BY 1",
+        "SELECT t FROM e GROUP BY t HAVING sum(i) * 2 = 3 ORDER BY 1",
+        "SELECT count(*) FROM e WHERE 4 * (SELECT sum(j) FROM e) = 3",
+        "SELECT 4 * sum(i) = 3 FROM e",
+        "SELECT id FROM small WHERE 4 * (SELECT sum(i) FROM small) = 3 ORDER BY 1",
+        "SELECT id FROM small WHERE 2 * (SELECT sum(i) FROM small WHERE id < 3) = 3 ORDER BY 1",
+        "SELECT id FROM e WHERE 4 * (SELECT sum(i) FROM e WHERE id = 79) = 3 ORDER BY 1",
+        "SELECT id FROM e WHERE 4 * (SELECT sum(i) FROM e WHERE id = 79) = 12 ORDER BY 1",
+        "SELECT id FROM e WHERE (SELECT sum(i) FROM e) * 4.0 = 3 ORDER BY 1",
+        "SELECT id FROM e WHERE (SELECT sum(j) FROM e) * id = 3 ORDER BY 1",
+    ] {
+        tally(&db, sql, &[], &mut t, &mut bad);
+    }
+    eprintln!("routed {} kept {} refused {}", t.routed, t.kept, t.refused);
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        bad.is_empty(),
+        "{} statements differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn a_plain_real_read_with_arithmetic_still_reaches_the_copy() {
+    let dir = scratch("reach737");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER, price REAL, qty INTEGER, w REAL);
+         INSERT INTO p VALUES (1, 1, 2.5, 3, 0.5), (2, 1, 4.25, 2, 1.5), (3, 2, 1e300, 4, 2.0), (4, 2, 9.75, 5, NULL);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT g, sum(price), avg(w), max(price * qty), min(price - w), count(price + w) FROM p GROUP BY g ORDER BY 1",
+        "SELECT id, price * qty + w FROM p WHERE price * 2 > 5 ORDER BY 2, 1",
+        "SELECT g, sum(w), avg(price) FROM p GROUP BY g HAVING count(*) > 1 ORDER BY 1",
+        "SELECT id FROM p WHERE qty * 2 + g > 6 ORDER BY 1",
+    ] {
+        match check(&db, sql, &[]) {
+            Outcome::Routed => {}
+            Outcome::Kept => panic!(
+                "stayed on SQLite: {sql}: {}",
+                db.query_on(sql, &[], Engine::DuckDb).unwrap().reason
+            ),
+            Outcome::Refused => panic!("both engines refuse it: {sql}"),
+            Outcome::Mismatch(m) => panic!("{m}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

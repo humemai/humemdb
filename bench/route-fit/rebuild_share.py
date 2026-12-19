@@ -29,7 +29,9 @@ per_row = (r2["median_s"] - r1["median_s"]) * 1e9 / (r2["rows"] - r1["rows"])
 base = r1["median_s"] * 1e9 - per_row * r1["rows"]
 c_base, c_row, c_change = const("CATCHUP_BASE_NS"), const("CATCHUP_NS_PER_ROW"), const("CATCHUP_NS_PER_CHANGE")
 w_base, w_row = const("REBUILD_BASE_NS"), const("REBUILD_NS_PER_ROW")
-print(f"fit: rebuild = {base / 1e6:.1f} ms + {per_row:.1f} ns per row; worth.rs: {w_base / 1e6:.1f} ms + {w_row} ns per row")
+print(
+    f"fit: rebuild = {base / 1e6:.1f} ms + {per_row:.1f} ns per row; worth.rs: {w_base / 1e6:.1f} ms + {w_row} ns per row"
+)
 print(f"catch-up = {c_base / 1e6:.2f} ms + {c_row} ns per row + {c_change / 1e3:.1f} us per change\n")
 print("| rows | share of the table | pending changes above which a rebuild is cheaper |\n|---:|---:|---:|")
 for rows in (100_000, 1_000_000, 10_000_000, 100_000_000):

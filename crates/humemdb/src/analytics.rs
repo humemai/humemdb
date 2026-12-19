@@ -193,8 +193,17 @@ impl BuildProbe {
     }
 }
 
+/// Whether a call ended because the write lock of SQLite was held by another for too long.
+fn busy(e: &Error) -> bool {
+    match e {
+        Error::Busy(_) => true,
+        Error::Sqlite(e) => e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy),
+        _ => false,
+    }
+}
+
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
-/// failure none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
+/// failure (other than a busy write lock) none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
 #[derive(Default)]
 enum Build {
     #[default]
@@ -631,6 +640,10 @@ impl Database {
                 let outcome = db.build_copy();
                 *lock(&db.shared.analytics.2) = match outcome {
                     Ok(()) => Build::Idle,
+                    // another connection held SQLite's write lock for longer than the busy timeout
+                    // when the build wanted to record its token (or set up the log): nothing is
+                    // wrong with the copy, so a later read starts a build again
+                    Err(e) if busy(&e) => Build::Idle,
                     Err(e) => Build::Failed(schema_version, e.to_string()),
                 };
             });

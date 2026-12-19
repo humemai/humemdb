@@ -3048,13 +3048,14 @@ CREATE TABLE ok (id INTEGER PRIMARY KEY, g INTEGER, i INTEGER);
 INSERT INTO ok VALUES (1, 1, 5), (2, 1, 6), (3, 2, 7);";
 
 /// Every place an integer sum can sit where DuckDB may not evaluate it. `e.j` and `e.i` overflow when added.
-const SKIPPED_SUMS: [&str; 38] = [
+const SKIPPED_SUMS: [&str; 39] = [
     "SELECT 1 = 0 AND sum(j) > 0 FROM e",
     "SELECT sum(j) > 0 OR 1 = 1 FROM e",
     "SELECT sum(j) FROM e ORDER BY 1 = 1 OR sum(j) > 0",
     "SELECT sum(j) FROM e GROUP BY id HAVING id > 5 AND id < 3",
     "SELECT sum(j) FROM e GROUP BY id HAVING id > 5 AND id < 3 ORDER BY 1",
     "SELECT sum(j) FROM e HAVING (SELECT count(*) FROM z ORDER BY 1) > 0 AND 1 = 0",
+    "SELECT sum(j) FROM e HAVING (count(*) + NULL) IS NOT NULL",
     "SELECT sum(j) FROM e WHERE id > 5 AND id < 3 HAVING 1 = 0",
     "SELECT id FROM e WHERE id IN (SELECT 1 FROM e WHERE 1 = 0 AND (SELECT sum(j) FROM e) > 0)",
     "SELECT DISTINCT r FROM e WHERE ((SELECT sum(j) FROM e) IS NULL AND r BETWEEN 5.0 AND 2) ORDER BY 1",
@@ -3204,6 +3205,12 @@ fn an_integer_sum_that_duckdb_may_skip_raises_as_sqlite_does_in_every_place_of_7
         bad.len(),
         bad.join("\n")
     );
+    // a `?` bound to NULL is the NULL of `NULL + sum(j)`
+    for p in [Value::Null, Value::Integer(1)] {
+        let mut b = Vec::new();
+        tally(&db, "SELECT ? + sum(j) FROM e", &[p], &mut t, &mut b);
+        assert!(b.is_empty(), "{b:?}");
+    }
     let mut routed = 0;
     for sql in ROUTED_SUMS.iter().filter(|s| s.contains("sum(")) {
         match check(&db, sql, &[]) {

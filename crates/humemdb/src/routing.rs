@@ -1202,7 +1202,7 @@ pub(crate) fn meaning_kept(
     sum_times_constant(&toks, |c| {
         numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
     })?;
-    int_sum_always_evaluated(&toks, |c| {
+    int_sum_always_evaluated(&toks, params, |c| {
         numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
     })?;
     concat_ok(&toks, params)?;
@@ -1306,6 +1306,7 @@ fn sum_times_constant(
 /// (`SELECT 0 AND sum(i) > 0` is decided without the sum). `int_col` says whether a name is an INTEGER column.
 fn int_sum_always_evaluated(
     toks: &[Tok],
+    params: &[Value],
     int_col: impl Fn(&str) -> bool,
 ) -> std::result::Result<(), String> {
     let sums: Vec<usize> = (0..toks.len())
@@ -1321,6 +1322,19 @@ fn int_sum_always_evaluated(
         return Ok(());
     }
     let word = |k: usize, w: &str| matches!(&toks[k], Tok::Word(x) if x == w);
+    // `AND`, `OR` and a NULL that is not `IS [NOT] NULL` (`NULL + sum(i)`, `sum(i) IN (NULL)`, a `?` bound to NULL)
+    // fold the expression to a constant. Probed (#768) and not decided without the sum: the other arithmetic and
+    // comparisons, `HAVING` on `count`, `min`, `max` of a column with some thousand rows
+    let null_folds = |i: usize| match &toks[i] {
+        Tok::Word(w) if w == "null" => {
+            !(i > 0 && (word(i - 1, "is") || word(i - 1, "not") && i > 1 && word(i - 2, "is")))
+        }
+        Tok::Param => {
+            let n = toks[..i].iter().filter(|t| **t == Tok::Param).count();
+            !matches!(params.get(n), Some(v) if *v != Value::Null)
+        }
+        _ => false,
+    };
     // `HAVING` that DuckDB can decide without the groups (`HAVING 1 = 0`, `HAVING g > 5 AND g < 3`) drops the sum
     // with them: only one comparison that calls an aggregate and has no `AND`, `OR` or `*` is routed
     for h in (0..toks.len()).filter(|&k| word(k, "having")) {
@@ -1341,7 +1355,10 @@ fn int_sum_always_evaluated(
                 && toks.get(i + 1) == Some(&Tok::Punct("("))
         });
         let decided = (h + 1..end).any(|i| {
-            word(i, "and") || word(i, "or") || toks[i] == Tok::Punct("*") && binary_arith(toks, i)
+            word(i, "and")
+                || word(i, "or")
+                || null_folds(i)
+                || toks[i] == Tok::Punct("*") && binary_arith(toks, i)
         });
         if !calls || decided {
             return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
@@ -1415,14 +1432,6 @@ fn int_sum_always_evaluated(
                     })
             })
             .unwrap_or(toks.len());
-        // `AND`, `OR` and a NULL that is not `IS [NOT] NULL` (`NULL + sum(i)`, `sum(i) IN (NULL)`) fold the
-        // expression to a constant. Probed (#768) and not decided without the sum: the other arithmetic and
-        // comparisons, `HAVING` on `count`, `min`, `max` of a column with some thousand rows
-        let null_folds = |i: usize| {
-            word(i, "null")
-                && !(i > 0
-                    && (word(i - 1, "is") || word(i - 1, "not") && i > 1 && word(i - 2, "is")))
-        };
         if (c + 1..end).any(|i| word(i, "and") || word(i, "or") || null_folds(i)) {
             return Err("a sum of integers beside AND, OR or a NULL operand: DuckDB may decide the expression without the sum".into());
         }
@@ -3268,6 +3277,7 @@ mod tests {
             "SELECT 1 = 0 AND sum(j) > 0 FROM t",
             "SELECT sum(j) FROM t ORDER BY 1 = 1 OR sum(j) > 0",
             "SELECT NULL + sum(j) FROM t",
+            "SELECT sum(j) FROM t HAVING (count(*) + NULL) IS NOT NULL",
             "SELECT sum(j) IN (NULL) FROM t",
         ] {
             assert!(!ok(no), "{no}");
@@ -3286,6 +3296,15 @@ mod tests {
                 meaning_kept(yes, &[], &facts(&[], &numeric))
             );
         }
+    }
+
+    #[test]
+    fn a_bound_null_beside_an_integer_sum_stays_on_sqlite() {
+        let numeric = ["i", "j", "id"];
+        let f = facts(&[], &numeric);
+        let sql = "SELECT ? + sum(j) FROM t";
+        assert!(meaning_kept(sql, &[Value::Null], &f).is_err());
+        assert!(meaning_kept(sql, &[Value::Integer(1)], &f).is_ok());
     }
 
     fn kept(sql: &str) -> bool {

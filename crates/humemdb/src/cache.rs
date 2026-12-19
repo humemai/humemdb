@@ -17,6 +17,9 @@ use crate::statements::Fx;
 pub(crate) struct MappingVersion {
     pub schema: i64,
     pub foreign_keys: bool,
+    /// A hash of the labels and types that a declared table and the open graph both hold rows of
+    /// ([`Connection::held_hash`]); 0 when there are none, and for a file with no open graph.
+    pub held: u64,
 }
 
 /// The counts of the program cache, since the database was opened.

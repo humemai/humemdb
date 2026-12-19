@@ -164,6 +164,9 @@ pub struct Var {
     /// A vector column projected unchanged (`WITH d.embedding AS e`): it reads as floats, as
     /// the property does.
     pub vector: bool,
+    /// A key of a JSON column projected unchanged (`WITH n.flag AS f`), or such a value passed on:
+    /// the planner carries its `json_type` beside it, so that true stays true.
+    pub open_key: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
     /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
     pub path: bool,
@@ -525,29 +528,7 @@ impl Bound {
     /// Whether `e` reads a property that no source of its variable lists and a JSON column of
     /// properties holds: its value is read as JSON text, so that a boolean stays one.
     pub fn is_open_key(&self, m: &Mapping, e: &Expr) -> bool {
-        let Expr::Prop(v, name) = e else {
-            return false;
-        };
-        match &self.vars[*v].kind {
-            VarKind::Node { labels } => {
-                labels
-                    .iter()
-                    .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
-                    && !labels
-                        .iter()
-                        .any(|&i| m.nodes[i].properties.iter().any(|p| &p.name == name))
-            }
-            VarKind::Relationship { sources, .. } => {
-                sources.iter().any(|&i| opens_properties(m, i))
-                    && !sources.iter().any(|&i| {
-                        m.relationships[i]
-                            .properties
-                            .iter()
-                            .any(|p| &p.name == name)
-                    })
-            }
-            VarKind::Value(_) => false,
-        }
+        open_key(&self.vars, m, e)
     }
 
     /// Whether the property `name` of `v` is a vector column in every table the variable may
@@ -556,6 +537,35 @@ impl Bound {
         every_column(&self.vars, m, v, name, |table, column| {
             m.is_vector(table, column)
         })
+    }
+}
+
+/// Whether `e` reads a key of a JSON column of properties, or a value made from one.
+fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
+    let (v, name) = match e {
+        Expr::Var(v) => return vars[*v].open_key,
+        Expr::Prop(v, name) => (v, name),
+        _ => return false,
+    };
+    match &vars[*v].kind {
+        VarKind::Node { labels } => {
+            labels
+                .iter()
+                .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
+                && !labels
+                    .iter()
+                    .any(|&i| m.nodes[i].properties.iter().any(|p| &p.name == name))
+        }
+        VarKind::Relationship { sources, .. } => {
+            sources.iter().any(|&i| opens_properties(m, i))
+                && !sources.iter().any(|&i| {
+                    m.relationships[i]
+                        .properties
+                        .iter()
+                        .any(|p| &p.name == name)
+                })
+        }
+        VarKind::Value(_) => false,
     }
 }
 
@@ -2037,6 +2047,7 @@ impl Resolver<'_> {
             kind,
             hidden,
             vector: false,
+            open_key: false,
             path: false,
         });
         self.vars.len() - 1
@@ -2960,6 +2971,7 @@ impl Resolver<'_> {
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
+            self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }

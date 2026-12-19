@@ -39,6 +39,10 @@ pub struct OpenGraph {
     /// The tables of the user's that an open relationship joins, which have the registry rows
     /// and the triggers of [`proxy_ddl`] (made by the first relationship that joins one).
     pub proxied: std::collections::BTreeSet<String>,
+    /// Whether the registry table ([`PROXY_TABLE`]) is there. A table dropped takes its triggers
+    /// and not its registry rows, so `proxied` may be empty while rows with no label remain:
+    /// the reads leave those out whenever the registry is there.
+    pub registry: bool,
     /// The source of the relationships, with no type: a statement names the types it uses, and
     /// [`expand`] makes one source for each (a type is a value of the `kind` column, which the
     /// compiler cannot list).
@@ -124,6 +128,7 @@ impl Mapping {
             indexed: Default::default(),
             held: Default::default(),
             proxied: Default::default(),
+            registry: catalog.tables.iter().any(|t| t.name == PROXY_TABLE),
             edge,
         });
     }

@@ -2755,7 +2755,7 @@ INSERT INTO e (id, i, j, r, s, t, d) VALUES
 
 /// Expressions that have no value on some row (`0 * inf`, `inf - inf`, one operation on stored
 /// infinities, and the overflow of a single operation), NULL in SQLite.
-const NAN_EXPRS: [&str; 9] = [
+const NAN_EXPRS: [&str; 12] = [
     "s * (id * r)",
     "(i * r) * s",
     "r - r",
@@ -2765,6 +2765,9 @@ const NAN_EXPRS: [&str; 9] = [
     "(r * 2) - (r * 2)",
     "-(s * r)",
     "(r + s) * 0",
+    "r * -s + 1",
+    "s - -r",
+    "0.5 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 0",
 ];
 
 #[test]

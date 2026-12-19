@@ -1259,19 +1259,20 @@ fn binary_arith(toks: &[Tok], j: usize) -> bool {
 /// comma, a keyword, `||`, a bracket that opened outside).
 fn arith_chain(toks: &[Tok], j: usize) -> std::ops::Range<usize> {
     let mut k = j;
-    let mut start = loop {
-        let from = operand_range(toks, k, false).start;
+    let start = loop {
+        let mut from = operand_range(toks, k, false).start;
+        // the signs of the operand, then the operator before them
+        while from > 0
+            && matches!(&toks[from - 1], Tok::Punct("-" | "+"))
+            && !binary_arith(toks, from - 1)
+        {
+            from -= 1;
+        }
         match from.checked_sub(1) {
             Some(o) if binary_arith(toks, o) => k = o,
             _ => break from,
         }
     };
-    while start > 0
-        && matches!(&toks[start - 1], Tok::Punct("-" | "+"))
-        && !binary_arith(toks, start - 1)
-    {
-        start -= 1;
-    }
     let mut k = j;
     let end = loop {
         let to = operand_range(toks, k, true).end;
@@ -1317,11 +1318,7 @@ fn real_chains(
     };
     let mut out = Vec::new();
     for r in all {
-        // literals alone are finite (the lexer refuses a literal that is not), so no NaN
-        let names = toks[r.clone()]
-            .iter()
-            .any(|t| matches!(t, Tok::Word(_) | Tok::Quoted(_)));
-        if !names || absorbed(&r) || !may_be_real(toks, r.clone(), &facts.maybe_real, aliases) {
+        if absorbed(&r) || !may_be_real(toks, r.clone(), &facts.maybe_real, aliases) {
             continue;
         }
         if r.start
@@ -2950,7 +2947,17 @@ mod tests {
                 w("r * s")
             ),
         );
-        // integers, constants, a sign and `count(*)` have no NaN
+        // a sign belongs to its operand, also in the middle of a chain
+        assert_eq!(
+            form("SELECT r * -s + 1, s - -r FROM t"),
+            format!("SELECT {}, {} FROM t", w("r * -s + 1"), w("s - -r"))
+        );
+        // a literal chain may overflow too (1e14 * 1e14 ... * 0): it is wrapped, and DuckDB folds it
+        assert_eq!(
+            form("SELECT 0.5 * 2"),
+            format!("SELECT {}", w("CAST('0.5' AS DOUBLE) * 2"))
+        );
+        // integers, a sign and `count(*)` have no NaN
         for same in [
             "SELECT i * j + 2, -i, count(*), 2 * 3 FROM t WHERE i - j > 1",
             "SELECT * FROM t",

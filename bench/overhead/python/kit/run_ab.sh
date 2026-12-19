@@ -46,11 +46,11 @@ throttle() { # throttle <tag>: throttled milliseconds of the pinned cpus (core a
             "$(cat "$d/package_throttle_total_time_ms" 2>/dev/null || echo unknown)" "$(date +%s%3N)"
     done
 }
-throttled_pct() { # throttled_pct <env file>: the largest share of the wall time that one counter of one cpu grew by, in percent; unknown without counters
-    awk '$1 == "throttle" { if ($5 == "unknown" || $7 == "unknown") bad = 1
-            if ($2 == "start") { c[$3] = $5; p[$3] = $7; t[$3] = $9 }
-            if ($2 == "end" && $9 > t[$3]) { n++; a = ($5 - c[$3]) * 100 / ($9 - t[$3]); b = ($7 - p[$3]) * 100 / ($9 - t[$3]); if (a > m) m = a; if (b > m) m = b } }
-        END { if (bad || !n) print "unknown"; else printf "%.3f\n", m }' "$1"
+throttled_pct() { # throttled_pct <env file>: the largest share of the wall time that one counter of one cpu grew by, in percent; a counter that cannot be read is left out, unknown when none can
+    awk '$1 == "throttle" && $2 == "start" { c[$3] = $5; p[$3] = $7; t[$3] = $9 }
+        $1 == "throttle" && $2 == "end" && ($3 in t) && $9 > t[$3] { see($5, c[$3], $9 - t[$3]); see($7, p[$3], $9 - t[$3]) }
+        function see(now, then, wall, x) { if (now == "unknown" || then == "unknown") return; n++; x = (now - then) * 100 / wall; if (x > m) m = x }
+        END { if (n) printf "%.3f\n", m; else print "unknown" }' "$1"
 }
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommits A %s B %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$K_COMMIT_A" "$K_COMMIT_B"
@@ -154,6 +154,8 @@ audit-r*)
     throttle start >>"$O/env.txt"
     rc=0
     abba "$O" "$K_SCALE" || rc=4
+    # the kernel adds the time of a throttle when it ends: without the load one that is still active ends within seconds
+    sleep 5
     throttle end >>"$O/env.txt"
     printf 'finished %s rc %s pkg_temp_milli_c %s\n' "$(date -Is)" "$rc" "$(pkg_temp)" >>"$O/env.txt"
     if [ "$DRY" != 1 ] && [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] && [ -e "$HUMEMOPS_RUN_SAMPLES" ]; then cp "$HUMEMOPS_RUN_SAMPLES" "$O/run-samples-at-end.jsonl"; fi

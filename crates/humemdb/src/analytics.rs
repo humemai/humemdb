@@ -957,7 +957,9 @@ impl Database {
     fn setup(&self) -> Result<()> {
         self.on_writer(|c| {
             c.conn.execute_batch("BEGIN IMMEDIATE")?;
-            let out = (|| -> Result<()> {
+            // under the write lock, so no other connection changes the schema until the commit
+            let was: i64 = c.conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            let out = (|| -> Result<i64> {
                 c.conn.execute_batch(&format!(
                     "CREATE TABLE IF NOT EXISTS main.{LOG} (seq INTEGER PRIMARY KEY AUTOINCREMENT, \
                      tbl TEXT NOT NULL, rid INTEGER NOT NULL);\
@@ -1005,11 +1007,26 @@ impl Database {
                     &format!("INSERT OR REPLACE INTO main.{STATE} VALUES ('triggers', ?1)"),
                     [sv.to_string()],
                 )?;
-                Ok(())
+                Ok(sv)
             })();
             match out {
-                Ok(()) => {
-                    c.conn.execute_batch("COMMIT")?;
+                Ok(sv) => {
+                    // The log and the triggers are no part of any mapping (`humemdb_` tables and
+                    // this prefix are left out of it), so the programs compiled for the schema
+                    // before are the programs of the schema after (#780). They are kept for it
+                    // before the commit, so that no call sees the new version without them.
+                    if sv != was {
+                        crate::lock(&self.shared.programs).alias(was, sv);
+                    }
+                    if let Err(e) = c.conn.execute_batch("COMMIT") {
+                        if sv != was {
+                            crate::lock(&self.shared.programs).forget(sv);
+                        }
+                        return Err(e.into());
+                    }
+                    if sv != was {
+                        crate::lock(&self.shared.programs).moved(was);
+                    }
                     Ok(())
                 }
                 Err(e) => {

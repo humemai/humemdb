@@ -159,6 +159,55 @@ impl Cache {
             });
     }
 
+    /// The schema version is about to move from `from` to `to` by DDL that no program depends on
+    /// (the copy's log and triggers, [`crate::analytics`]): every program compiled for `from` is
+    /// also kept for `to`, so that no call finds the new version without them. Call it before
+    /// the commit that moves the version, then [`Cache::moved`] after it, or [`Cache::forget`] when
+    /// the commit failed.
+    #[cfg(feature = "analytics")]
+    pub fn alias(&mut self, from: i64, to: i64) {
+        let mut added = Vec::new();
+        for (text, list) in &self.entries {
+            for e in list.iter().filter(|e| e.version.schema == from) {
+                let version = MappingVersion {
+                    schema: to,
+                    ..e.version
+                };
+                if !list.iter().any(|o| o.version == version) {
+                    added.push((text.clone(), version, e.program.clone(), e.used));
+                }
+            }
+        }
+        for (text, version, program, used) in added {
+            if self.count >= self.stats.capacity {
+                break;
+            }
+            self.count += 1;
+            self.entries.entry(text).or_default().push(Entry {
+                version,
+                program,
+                used,
+            });
+        }
+    }
+
+    /// The version moved: the programs of the old one go (the ones of the new one stay).
+    #[cfg(feature = "analytics")]
+    pub fn moved(&mut self, from: i64) {
+        self.forget(from);
+    }
+
+    /// Drop the entries of one schema version.
+    #[cfg(feature = "analytics")]
+    pub fn forget(&mut self, schema: i64) {
+        for list in self.entries.values_mut() {
+            let before = list.len();
+            list.retain(|e| e.version.schema != schema);
+            self.count -= before - list.len();
+        }
+        self.entries.retain(|_, list| !list.is_empty());
+    }
+
     pub fn bypass(&mut self) {
         self.stats.bypasses += 1;
     }

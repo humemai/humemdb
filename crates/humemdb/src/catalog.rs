@@ -468,7 +468,7 @@ pub(crate) fn mapping(
         let has = |table: &str, name: &str| -> Result<bool> {
             Ok(db
                 .prepare(&format!(
-                    "SELECT 1 FROM {table} WHERE {} = ?1 LIMIT 1",
+                    "SELECT 1 FROM main.{table} WHERE {} = ?1 LIMIT 1",
                     humemdb_cypher::open_graph::KIND
                 ))?
                 .exists([name])?)

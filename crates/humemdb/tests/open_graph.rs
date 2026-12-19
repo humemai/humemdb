@@ -1121,3 +1121,62 @@ fn distinct_and_grouping_tell_true_from_one_and_return_each_as_it_was_stored() {
         .expect("true is a group");
     assert_eq!(t[1], Value::Integer(2));
 }
+
+#[test]
+fn shortest_paths_over_open_relationships_are_refused_not_answered_with_another_type() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1}), (:P {id: 2})", &[]).unwrap();
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:S]->(b)",
+        &[],
+    )
+    .unwrap();
+    // the search does not test the type column of the open graph's table: refused with the fix
+    let e = db
+        .cypher(
+            "MATCH p = shortestPath((a:P {id: 1})-[:R*..4]->(b:P {id: 2})) RETURN length(p)",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("CREATE REL TABLE"), "{e}");
+    // a listed path with a bound is exact
+    assert_eq!(
+        int(
+            &db,
+            "MATCH p = (a:P {id: 1})-[:S*1..4]->(b:P {id: 2}) RETURN length(p)"
+        ),
+        1
+    );
+    let none = rows(
+        &db,
+        "MATCH p = (a:P {id: 1})-[:R*1..4]->(b:P {id: 2}) RETURN length(p)",
+        &[],
+    );
+    assert!(none.is_empty(), "{none:?}");
+}
+
+#[test]
+fn set_replace_on_an_open_entity_is_refused_and_untyped_predicates_read_open_edges() {
+    let db = open();
+    db.cypher("CREATE (:P {id: 1, p: 1}), (:P {id: 2})", &[])
+        .unwrap();
+    let e = db
+        .cypher("MATCH (a:P {id: 1}) SET a = {id: 1}", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("SET n += {...}"), "{e}");
+    db.cypher(
+        "MATCH (a:P {id: 1}), (b:P {id: 2}) CREATE (a)-[:KNOWS]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(int(&db, "MATCH (a:P) WHERE (a)-->() RETURN count(a)"), 1);
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (a:P) WHERE a.id = 1 AND a.p = 1 RETURN count(a)"
+        ),
+        1
+    );
+}

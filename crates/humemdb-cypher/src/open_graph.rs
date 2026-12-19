@@ -249,19 +249,12 @@ pub fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// The relationship types that `tree` names in the patterns of its clauses.
-pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
+/// Each path pattern of `tree`: those of its clauses, and those used as predicates.
+fn each_pattern(
+    tree: &crate::syntax::ast::Query,
+    take: &mut dyn FnMut(&crate::syntax::ast::PathPattern),
+) {
     use crate::syntax::ast::{Clause, Expr, ExprKind, PathPattern};
-    let mut out: Vec<String> = Vec::new();
-    let mut take = |p: &PathPattern| {
-        for (rp, _) in &p.steps {
-            for t in &rp.types {
-                if !out.contains(&t.text) {
-                    out.push(t.text.clone());
-                }
-            }
-        }
-    };
     // a pattern used as a predicate, as in WHERE (a)-[:KNOWS]->()
     fn predicates<'t>(e: &'t Expr, out: &mut Vec<&'t PathPattern>) {
         match &e.kind {
@@ -309,12 +302,12 @@ pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
     for c in &tree.clauses {
         match c {
             Clause::Match(m) => {
-                m.patterns.iter().for_each(&mut take);
+                m.patterns.iter().for_each(&mut *take);
                 m.where_clause
                     .iter()
                     .for_each(|e| predicates(e, &mut inner));
             }
-            Clause::Create(c) => c.patterns.iter().for_each(&mut take),
+            Clause::Create(c) => c.patterns.iter().for_each(&mut *take),
             Clause::Merge(m) => take(&m.pattern),
             Clause::With(p) | Clause::Return(p) => {
                 p.items
@@ -331,21 +324,32 @@ pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
             _ => {}
         }
     }
-    inner.into_iter().for_each(&mut take);
+    inner.into_iter().for_each(take);
+}
+
+/// The relationship types that `tree` names in the patterns of its clauses.
+pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    each_pattern(tree, &mut |p| {
+        for (rp, _) in &p.steps {
+            for t in &rp.types {
+                if !out.contains(&t.text) {
+                    out.push(t.text.clone());
+                }
+            }
+        }
+    });
     out
 }
 
 /// Whether `tree` has a relationship pattern with no type, which the source of the open graph
 /// with no type answers.
 pub fn names_no_type(tree: &crate::syntax::ast::Query) -> bool {
-    use crate::syntax::ast::Clause;
-    tree.clauses.iter().any(|c| match c {
-        Clause::Match(m) => m
-            .patterns
-            .iter()
-            .any(|p| p.steps.iter().any(|(rp, _)| rp.types.is_empty())),
-        _ => false,
-    })
+    let mut any = false;
+    each_pattern(tree, &mut |p| {
+        any |= p.steps.iter().any(|(rp, _)| rp.types.is_empty());
+    });
+    any
 }
 
 /// The mapping a statement is compiled against: with the open graph's relationships, a source for

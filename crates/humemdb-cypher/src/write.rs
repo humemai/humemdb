@@ -2812,6 +2812,12 @@ impl<'a> Writer<'a> {
         };
         let entity = self.entity(target, op.span)?;
         let table = entity.table.clone();
+        if matches!(op.change, Change::Map { replace: true, .. }) && entity.open.is_some() {
+            return Err(self.refuse(
+                op.span,
+                format!("SET n = {{...}} would leave the keys that {table} keeps in its JSON column as they are: write SET n += {{...}} to change keys, and REMOVE n.key to take one away"),
+            ));
+        }
         self.keys.insert(target);
         let key = (entity.key.clone(), held_key(target, 0));
         let facts = self.facts(&table, std::slice::from_ref(&entity.key), op.span)?;

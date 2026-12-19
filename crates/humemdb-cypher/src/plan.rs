@@ -3461,11 +3461,16 @@ impl Planner<'_> {
                     }
                     // the test is a conjunct beside the comparison, so that an index on the key
                     // still serves it
-                    Type::Integer | Type::Float | Type::String => {
-                        let own: &[&str] = if matches!(other_type, Type::String) {
-                            &["text"]
-                        } else {
-                            &["integer", "real"]
+                    Type::Integer
+                    | Type::Float
+                    | Type::String
+                    | Type::List(_)
+                    | Type::Map
+                    | Type::Json => {
+                        let own: &[&str] = match other_type {
+                            Type::String => &["text"],
+                            Type::List(_) | Type::Map | Type::Json => &["array", "object"],
+                            _ => &["integer", "real"],
                         };
                         let own = words(&kind, own);
                         return Ok(if op == B::Eq {
@@ -4130,7 +4135,9 @@ impl Planner<'_> {
         let mut width = 1;
         for c in choices {
             let s = &self.m.relationships[c.source];
-            if !s.enforced {
+            // the rows of one type of the open graph's edge table are told by their kind, which
+            // the search does not test: the paths are listed instead
+            if !s.enforced || self.m.open_kind(c.source).is_some() {
                 return None;
             }
             let (fl, tl) = self.end_labels(c);

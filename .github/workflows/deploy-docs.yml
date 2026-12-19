@@ -1,9 +1,9 @@
 # Publishes the documentation of a release to https://docs.humem.ai/humemdb/ with mike, into the shared
-# humemai/humemai-docs repository under the prefix `humemdb`. Only released versions are published; the
-# docs of main are read on GitHub. Started by hand from a version tag (#25), it deploys the docs of that
-# tag as `<tag>` with the alias `latest`, and makes `latest` the default of the site. It never runs on a
-# push or a tag, and it needs the environment `docs-release`, which the owner protects. The folder also
-# holds the docs of the earlier Python HumemDB (up to 0.1.0.dev4), which stay as they are.
+# humemai/humemai-docs repository under the prefix `humemdb`. Only released versions are published, never
+# a dev version; the docs of main are read on GitHub. Started by hand from a version tag (#25), it
+# deploys the docs of that tag as `<tag>` with the alias `latest`, and makes `latest` the default of the
+# site. It never runs on a push or a tag, and it needs the environment `docs-release`, which the owner
+# protects.
 #
 # It never runs on a pull request. It needs the organization secret HUMEMAI_DOCS_TOKEN, which
 # humemai/humemai-docs accepts a push with.
@@ -28,7 +28,7 @@ defaults:
 jobs:
   release:
     name: deploy docs (release, by hand, from a tag)
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && !contains(github.ref_name, 'dev')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: docs-release
@@ -42,7 +42,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The tag is a bare version (0.2.0, 0.2.0.dev0, 0.2.0.post1)
+      - name: The tag is a bare version (0.2.0, 0.2.0.post1)
         run: scripts/check-release-tag.sh "$TAG"
 
       - name: The tag is the version of the package

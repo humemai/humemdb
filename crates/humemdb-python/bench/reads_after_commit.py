@@ -19,8 +19,6 @@ a commit emptied shows in the time. HumemDB and `sqlite3` run in the same proces
 """
 
 import os
-import sqlite3
-import statistics
 import sys
 import tempfile
 import time
@@ -51,12 +49,21 @@ MIXED_GROUPS = {
         ("SELECT * FROM docs WHERE id IN (7, 777, 7777, 77777, 177777)", ()),
     ],
     "aggregate": [
-        ("SELECT flag, count(*), avg(score), max(parent) FROM docs WHERE score BETWEEN ? AND ? GROUP BY flag", (100.0, 106.0)),
+        (
+            "SELECT flag, count(*), avg(score), max(parent) FROM docs WHERE score BETWEEN ? AND ? GROUP BY flag",
+            (100.0, 106.0),
+        ),
         ("SELECT count(*), sum(flag) FROM docs WHERE parent BETWEEN ? AND ?", (100, 105)),
     ],
     "join": [
-        ("SELECT d.id, d.title, u.name, u.email FROM docs d JOIN users u ON u.id = d.owner WHERE d.id BETWEEN ? AND ?", (90_000, 90_599)),
-        ("SELECT u.name, count(*), sum(d.score) FROM docs d JOIN users u ON u.id = d.owner WHERE d.parent = ? GROUP BY u.name", (42,)),
+        (
+            "SELECT d.id, d.title, u.name, u.email FROM docs d JOIN users u ON u.id = d.owner WHERE d.id BETWEEN ? AND ?",
+            (90_000, 90_599),
+        ),
+        (
+            "SELECT u.name, count(*), sum(d.score) FROM docs d JOIN users u ON u.id = d.owner WHERE d.parent = ? GROUP BY u.name",
+            (42,),
+        ),
     ],
 }
 # a read of hundreds of milliseconds (`--large`): most of a table back, and a scan with a filter
@@ -175,7 +182,11 @@ def open_arm(kind, path, sqlite_mod):
 
 def main(rounds, opts):
     mixed = "--mixed" in opts
-    write = None if "--no-write" in opts else ("UPDATE docs SET flag = flag + 1 WHERE id = ?" if mixed else "UPDATE items SET n = n + 1 WHERE id = ?")
+    write = (
+        None
+        if "--no-write" in opts
+        else ("UPDATE docs SET flag = flag + 1 WHERE id = ?" if mixed else "UPDATE items SET n = n + 1 WHERE id = ?")
+    )
     groups = LARGE_GROUPS if "--large" in opts else MIXED_GROUPS if mixed else GROUPS
     modname = opts.get("--sqlite-module", "sqlite3")
     sqlite_mod = __import__(modname)
@@ -185,7 +196,11 @@ def main(rounds, opts):
         names = [opts["--peak"]]
     arms = {}
     for n in names:
-        path = os.path.join(opts["--file"] if "--file" in opts else d, n + ".db") if "--file" in opts else os.path.join(d, n + ".db")
+        path = (
+            os.path.join(opts["--file"] if "--file" in opts else d, n + ".db")
+            if "--file" in opts
+            else os.path.join(d, n + ".db")
+        )
         have = os.path.exists(path)
         arms[n] = open_arm("humemdb" if n == "humemdb" else "sqlite3", path, sqlite_mod)
         if not have:
@@ -219,7 +234,9 @@ def main(rounds, opts):
             for g in groups:
                 counter[name] += 1  # the same rows are updated in both arms
                 out[name][g].append(timed(arms[name], g, counter[name], groups, write))
-    print(f"humemdb {humemdb.__version__}, {modname} {sqlite_mod.sqlite_version}, {rounds * 2} groups per arm, write={bool(write)}")
+    print(
+        f"humemdb {humemdb.__version__}, {modname} {sqlite_mod.sqlite_version}, {rounds * 2} groups per arm, write={bool(write)}"
+    )
     print(f"| group | {a} p50 (ms) | {b} p50 (ms) | ratio p50 | {a} p99 | {b} p99 | ratio p99 |")
     print("|---|---|---|---|---|---|---|")
 
@@ -230,7 +247,7 @@ def main(rounds, opts):
     for g in groups:
         x, y = out[a][g], out[b][g]
         print(
-            f"| {g} | {p(x, .5):.3f} | {p(y, .5):.3f} | {p(x, .5) / p(y, .5):.3f} | {p(x, .99):.3f} | {p(y, .99):.3f} | {p(x, .99) / p(y, .99):.3f} |"
+            f"| {g} | {p(x, 0.5):.3f} | {p(y, 0.5):.3f} | {p(x, 0.5) / p(y, 0.5):.3f} | {p(x, 0.99):.3f} | {p(y, 0.99):.3f} | {p(x, 0.99) / p(y, 0.99):.3f} |"
         )
 
 

@@ -86,7 +86,7 @@ def test_graph_documents_and_the_calls_that_are_wrong(conn, tmp_path):
     with pytest.raises(humemdb.ProgrammingError, match="columns are a, b.*source_key='a', target_key='b'"):
         conn.import_file(tmp_path / "k.csv", relationship="KNOWS", source="Person", target="Person")
     with pytest.raises(humemdb.DataError, match="not a regular file"):
-        conn.import_file("/dev/null", table="x", format="csv")
+        conn.import_file(tmp_path, table="x", format="csv")  # a folder; a pipe or a device is the same
     with pytest.raises(humemdb.DataError, match="cannot open"):
         conn.import_file(tmp_path / "missing.csv", table="x")
 

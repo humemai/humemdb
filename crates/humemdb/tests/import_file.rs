@@ -412,7 +412,12 @@ fn a_file_that_is_not_regular_is_refused_and_a_failed_import_in_a_transaction_un
     let db = Database::open_in_memory().unwrap();
     let mut o = table("t", None);
     o.format = Some(Format::Csv);
-    let e = db.import_file("/dev/null", &o).unwrap_err().to_string();
+    #[cfg(unix)]
+    {
+        let e = db.import_file("/dev/null", &o).unwrap_err().to_string();
+        assert!(e.contains("not a regular file"), "{e}");
+    }
+    let e = db.import_file(&d, &o).unwrap_err().to_string();
     assert!(e.contains("not a regular file"), "{e}");
     db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
         .unwrap();
@@ -478,4 +483,104 @@ fn the_format_comes_from_the_extension() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("format="), "{e}");
+}
+
+#[test]
+fn ignore_skips_a_duplicate_key_but_not_a_row_that_breaks_another_rule() {
+    let d = dir("ignore");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO t VALUES (1, 'a')",
+    )
+    .unwrap();
+    let mut o = table("t", None);
+    o.on_conflict = OnConflict::Ignore;
+    let got = db
+        .import_file(put(&d, "ok.csv", "id,name\n1,dup\n2,b\n"), &o)
+        .unwrap();
+    assert_eq!((got.rows, got.skipped), (2, 1));
+    let e = db
+        .import_file(put(&d, "bad.csv", "id,name\n3,c\n4,\n"), &o)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 3") && e.contains("NOT NULL"), "{e}");
+    assert_eq!(q(&db, "SELECT count(*) FROM t"), vec![vec![int(2)]]);
+}
+
+#[test]
+fn a_table_that_rolls_back_on_conflict_cannot_end_the_callers_transaction() {
+    let d = dir("rollback");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK)")
+        .unwrap();
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO t VALUES (1)", &[])?;
+        assert!(
+            tx.import_file(put(&d, "t.csv", "id\n2\n1\n"), &table("t", None))
+                .is_err()
+        );
+        tx.execute("INSERT INTO t VALUES (3)", &[])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        q(&db, "SELECT id FROM t ORDER BY id"),
+        vec![vec![int(1)], vec![int(3)]]
+    );
+}
+
+#[test]
+fn the_two_ends_of_a_relationship_are_two_columns_that_match_the_table() {
+    let d = dir("labels");
+    let db = Database::open_in_memory().unwrap();
+    db.import_file(put(&d, "p.csv", "id\n1\n"), &node("Person", Some("id")))
+        .unwrap();
+    db.import_file(put(&d, "c.csv", "id\n1\n"), &node("Company", Some("id")))
+        .unwrap();
+    let f = put(&d, "r.csv", "a,b\n1,1\n");
+    db.import_file(&f, &rel("KNOWS", "Person", "Person", "a", "b"))
+        .unwrap();
+    let e = db
+        .import_file(&f, &rel("KNOWS", "Company", "Person", "a", "b"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("source of KNOWS is Person, not Company"), "{e}");
+    let same = put(&d, "s.csv", "a\n1\n");
+    let e = db
+        .import_file(&same, &rel("KNOWS", "Person", "Person", "a", "a"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("both a"), "{e}");
+}
+
+#[test]
+fn an_integer_a_real_cannot_hold_keeps_the_column_text_when_mixed_with_decimals() {
+    let d = dir("big");
+    let db = Database::open_in_memory().unwrap();
+    let f = put(&d, "t.csv", "a,b\n9007199254740993,1\n0.5,2\n");
+    let got = db.import_file(&f, &table("t", None)).unwrap();
+    assert_eq!(got.columns[0].1, "TEXT");
+    let f = put(&d, "u.csv", "a\n9007199254740993\n5\n");
+    assert_eq!(
+        db.import_file(&f, &table("u", None)).unwrap().columns[0].1,
+        "INTEGER"
+    );
+    assert_eq!(
+        q(&db, "SELECT a FROM t ORDER BY b"),
+        vec![vec![text("9007199254740993")], vec![text("0.5")]]
+    );
+}
+
+#[test]
+fn a_table_of_the_temp_schema_with_the_same_name_does_not_take_the_rows() {
+    let d = dir("temp");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE orders(id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.import_file(put(&d, "o.csv", "id\n1\n2\n"), &table("orders", None))
+        .unwrap();
+    assert_eq!(
+        q(&db, "SELECT count(*) FROM main.orders"),
+        vec![vec![int(2)]]
+    );
 }

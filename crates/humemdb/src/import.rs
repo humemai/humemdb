@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use crate::{Error, OwnedTransaction, Result, Transaction, Value};
@@ -21,6 +21,10 @@ use crate::{Error, OwnedTransaction, Result, Transaction, Value};
 /// Rows per chunk, and bytes per chunk, as in the `executemany` of the Python package.
 const CHUNK_ROWS: usize = 10_000;
 const CHUNK_BYTES: usize = 4 << 20;
+/// What one record of a file may hold, and how many columns a table is made with (SQLite's own
+/// limit): the memory of an import is bounded by these and the chunk, not by the file.
+const MAX_RECORD: usize = 64 << 20;
+const MAX_COLUMNS: usize = 2000;
 
 /// The format of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,8 +201,18 @@ enum Cell {
 enum Ty {
     Bool,
     Int,
+    /// An integer that a REAL cannot hold exactly (more than 2^53).
+    BigInt,
     Float,
     Text,
+}
+
+fn int_ty(i: i64) -> Ty {
+    if i.unsigned_abs() > 1 << 53 {
+        Ty::BigInt
+    } else {
+        Ty::Int
+    }
 }
 
 impl Ty {
@@ -207,6 +221,9 @@ impl Ty {
             (None, x) | (x, None) => x,
             (Some(x), Some(y)) if x == y => Some(x),
             (Some(Ty::Int), Some(Ty::Float)) | (Some(Ty::Float), Some(Ty::Int)) => Some(Ty::Float),
+            (Some(Ty::Int), Some(Ty::BigInt)) | (Some(Ty::BigInt), Some(Ty::Int)) => {
+                Some(Ty::BigInt)
+            }
             _ => Some(Ty::Text),
         }
     }
@@ -251,11 +268,11 @@ fn kind_of(c: &Cell) -> Option<Ty> {
     match c {
         Cell::Null => None,
         Cell::Bool(_) => Some(Ty::Bool),
-        Cell::Int(_) => Some(Ty::Int),
+        Cell::Int(i) => Some(int_ty(*i)),
         Cell::Float(_) => Some(Ty::Float),
         Cell::Text(_) | Cell::Json(_) => Some(Ty::Text),
-        Cell::Csv(s) => Some(if csv_int(s).is_some() {
-            Ty::Int
+        Cell::Csv(s) => Some(if let Some(i) = csv_int(s) {
+            int_ty(i)
         } else if csv_float(s).is_some() {
             Ty::Float
         } else {
@@ -314,7 +331,9 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Null, _) => Value::Null,
         (Cell::Int(i), Want::Int | Want::Any) => Value::Integer(*i),
         (Cell::Float(f), Want::Int) => {
-            if f.fract() == 0.0 && f.abs() < 9.0e18 {
+            if f.fract() == 0.0
+                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(f)
+            {
                 Value::Integer(*f as i64)
             } else {
                 return Err(format!("{f} is not an integer"));
@@ -406,32 +425,43 @@ struct Stamp {
     inode: (u64, u64),
 }
 
+fn not_regular(path: &Path) -> Error {
+    data(format!(
+        "{} is not a regular file: the file is read twice, so a pipe or a device cannot be imported; write it to a file first",
+        path.display()
+    ))
+}
+
+fn stamp_of(meta: &std::fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        inode,
+    }
+}
+
 fn open(path: &Path) -> Result<(File, Stamp)> {
+    // looked at before it is opened: opening a named pipe waits for a writer
+    let before = std::fs::metadata(path)
+        .map_err(|e| data(format!("cannot open {}: {e}", path.display())))?;
+    if !before.is_file() {
+        return Err(not_regular(path));
+    }
     let file =
         File::open(path).map_err(|e| data(format!("cannot open {}: {e}", path.display())))?;
     let meta = file
         .metadata()
         .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
     if !meta.is_file() {
-        return Err(data(format!(
-            "{} is not a regular file: the file is read twice, so a pipe or a device cannot be imported; write it to a file first",
-            path.display()
-        )));
+        return Err(not_regular(path));
     }
-    #[cfg(unix)]
-    let inode = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
-    };
-    Ok((
-        file,
-        Stamp {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            inode,
-        },
-    ))
+    Ok((file, stamp_of(&meta)))
 }
 
 fn changed(path: &Path) -> Error {
@@ -463,6 +493,8 @@ impl<R: BufRead> CsvReader<R> {
                 self.buf.clear();
                 let n = self
                     .r
+                    .by_ref()
+                    .take(MAX_RECORD as u64 + 1)
                     .read_until(b'\n', &mut self.buf)
                     .map_err(|e| data(format!("line {}: cannot read: {e}", self.line + 1)))?;
                 if n == 0 {
@@ -475,6 +507,13 @@ impl<R: BufRead> CsvReader<R> {
                         return Ok(None);
                     }
                     break;
+                }
+                if n > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {}: longer than {} MiB, the most a record may hold",
+                        self.line + 1,
+                        MAX_RECORD >> 20
+                    )));
                 }
                 let first = self.line == 0;
                 self.line += 1;
@@ -556,6 +595,9 @@ fn scan(
     f: &mut dyn FnMut(Event<'_>) -> Result<()>,
 ) -> Result<Stamp> {
     let (file, stamp) = open(path)?;
+    let probe = file
+        .try_clone()
+        .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
     let reader = BufReader::with_capacity(1 << 16, file);
     match format {
         Format::Csv => {
@@ -596,8 +638,17 @@ fn scan(
             loop {
                 line.clear();
                 let read = reader
+                    .by_ref()
+                    .take(MAX_RECORD as u64 + 1)
                     .read_line(&mut line)
                     .map_err(|e| data(format!("line {}: cannot read: {e}", n + 1)))?;
+                if read > MAX_RECORD {
+                    return Err(data(format!(
+                        "line {}: longer than {} MiB, the most a record may hold",
+                        n + 1,
+                        MAX_RECORD >> 20
+                    )));
+                }
                 if read == 0 {
                     break;
                 }
@@ -667,6 +718,13 @@ fn scan(
             })?;
         }
     }
+    // the same handle again: a file edited in place while it was read
+    let end = probe
+        .metadata()
+        .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
+    if stamp_of(&end) != stamp {
+        return Err(changed(path));
+    }
     Ok(stamp)
 }
 
@@ -721,7 +779,7 @@ struct Col {
 
 fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
     let rows = h.query(
-        "SELECT name, type, pk FROM pragma_table_info(?1)",
+        "SELECT name, type, pk FROM pragma_table_info(?1, 'main')",
         &[Value::Text(table.to_owned())],
     )?;
     Ok(rows
@@ -761,6 +819,12 @@ fn find_table<H: Host>(h: &H, name: &str) -> Result<Option<()>> {
     }
 }
 
+fn too_wide() -> Error {
+    data(format!(
+        "the file has more than {MAX_COLUMNS} different columns (keys), the most a table can have"
+    ))
+}
+
 /// What pass one learned about the file.
 struct Shape {
     columns: Vec<String>,
@@ -793,6 +857,9 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
                     shape.columns.push(name.clone());
                     shape.types.push(None);
                 }
+                if shape.columns.len() > MAX_COLUMNS {
+                    return Err(too_wide());
+                }
             }
             Event::Row(_, Rec::Csv(fields)) => {
                 shape.rows += 1;
@@ -811,6 +878,9 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
                     });
                     shape.types[i] = Ty::merge(shape.types[i], kind_of(&json_cell(v)));
                 }
+                if shape.columns.len() > MAX_COLUMNS {
+                    return Err(too_wide());
+                }
             }
         }
         Ok(())
@@ -820,7 +890,7 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
 
 fn sql_type(t: Option<Ty>) -> &'static str {
     match t {
-        Some(Ty::Int) => "INTEGER",
+        Some(Ty::Int | Ty::BigInt) => "INTEGER",
         Some(Ty::Float) => "REAL",
         Some(Ty::Bool) => "BOOLEAN",
         _ => "TEXT",
@@ -829,7 +899,7 @@ fn sql_type(t: Option<Ty>) -> &'static str {
 
 fn cypher_type(t: Option<Ty>) -> &'static str {
     match t {
-        Some(Ty::Int) => "INT64",
+        Some(Ty::Int | Ty::BigInt) => "INT64",
         Some(Ty::Float) => "DOUBLE",
         Some(Ty::Bool) => "BOOL",
         _ => "STRING",
@@ -939,6 +1009,33 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                     )));
                 }
             }
+            if source_key == target_key {
+                return Err(Error::Misuse(format!(
+                    "source_key and target_key are both {source_key}: name the two columns that hold the ends of {name}"
+                )));
+            }
+            if exists {
+                let fks = h.query(
+                    "SELECT \"table\", \"from\" FROM pragma_foreign_key_list(?1, 'main')",
+                    &[Value::Text(name.to_owned())],
+                )?;
+                for fk in fks.to_values() {
+                    let (Value::Text(to), Value::Text(from)) = (&fk[0], &fk[1]) else {
+                        continue;
+                    };
+                    let (what, given) = match (from.as_str(), &o.kind) {
+                        ("src", Kind::Relationship { source, .. }) => ("source", source),
+                        ("dst", Kind::Relationship { target, .. }) => ("target", target),
+                        _ => continue,
+                    };
+                    if given.as_ref().is_some_and(|g| g != to) {
+                        return Err(Error::Misuse(format!(
+                            "the {what} of {name} is {to}, not {}: leave out {what}= or name {to}",
+                            given.as_deref().unwrap_or_default()
+                        )));
+                    }
+                }
+            }
             (Some(source_key.as_str()), Some(target_key.as_str()))
         }
         _ => (None, None),
@@ -985,17 +1082,18 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         })
         .collect();
     let cols: Vec<String> = dest.iter().map(|d| quote(d)).collect();
+    // OR ABORT: a conflict clause of the table (ON CONFLICT ROLLBACK) cannot end the caller's
+    // transaction. main: a temp table of the same name is not the table that was looked at.
     let mut sql = format!(
-        "INSERT {}INTO {}({}) VALUES ({})",
-        if o.on_conflict == OnConflict::Ignore {
-            "OR IGNORE "
-        } else {
-            ""
-        },
+        "INSERT OR ABORT INTO main.{}({}) VALUES ({})",
         quote(name),
         cols.join(", "),
         marks.join(", ")
     );
+    if o.on_conflict == OnConflict::Ignore {
+        // only a duplicate key is skipped: a row that breaks another rule still fails
+        sql.push_str(" ON CONFLICT DO NOTHING");
+    }
     if o.on_conflict == OnConflict::Replace {
         let mut keys: Vec<&Col> = table_cols.iter().filter(|c| c.pk > 0).collect();
         keys.sort_by_key(|c| c.pk);
@@ -1065,8 +1163,11 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         return Err(changed_error(path));
     }
     let stamp_after = scan(path, format, false, &mut |ev| {
-        let Event::Row(pos, rec) = ev else {
-            return Ok(());
+        let (pos, rec) = match ev {
+            // the file was replaced between the passes
+            Event::Header(h) if h != shape.columns.as_slice() => return Err(changed_error(path)),
+            Event::Header(_) => return Ok(()),
+            Event::Row(pos, rec) => (pos, rec),
         };
         let mut cells: Vec<Cell> = vec![Cell::Null; shape.columns.len()];
         if documents {
@@ -1077,6 +1178,9 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         } else {
             match rec {
                 Rec::Csv(fields) => {
+                    if fields.len() != cells.len() {
+                        return Err(changed_error(path));
+                    }
                     for (i, f) in fields.into_iter().enumerate() {
                         cells[i] = f.map_or(Cell::Null, Cell::Csv);
                     }
@@ -1156,7 +1260,7 @@ fn row_error<H: Host>(
     if let Kind::Relationship { .. } = o.kind
         && text.contains("FOREIGN KEY")
         && let Ok(fks) = h.query(
-            "SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1)",
+            "SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list(?1, 'main')",
             &[Value::Text(table.to_owned())],
         )
     {
@@ -1176,7 +1280,7 @@ fn row_error<H: Host>(
             let Some(to) = to else { continue };
             let found = h.query(
                 &format!(
-                    "SELECT 1 FROM {} WHERE {} = ?1 LIMIT 1",
+                    "SELECT 1 FROM main.{} WHERE {} = ?1 LIMIT 1",
                     quote(to_table),
                     quote(&to)
                 ),

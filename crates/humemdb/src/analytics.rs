@@ -34,6 +34,10 @@
 //!   replaces rows without recursive triggers, which would not log the removed row). The new file is
 //!   built beside the old one (`<file>-duckdb.building`, under the lock file `<file>-duckdb.lock`,
 //!   so that two processes never build or publish at once) and renamed over it.
+//! * Catch up in the background (#748): the automatic choice never waits for a catch-up that costs more
+//!   than the read saves. When the savings it missed pass the price, the thread of the background build
+//!   (`start_build`, one at a time, the same failure rule, abandoned at its start when the database is closed)
+//!   runs the same catch-up, and the reads meanwhile run on SQLite.
 //! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
 //!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
 //!   names the path.
@@ -123,6 +127,8 @@ pub struct BuildProbe {
 struct Hold {
     armed: bool,
     parked: bool,
+    /// Park at the first check (the start of a background catch-up) and not at the second (a page of a rebuild).
+    at_first: bool,
 }
 
 impl BuildProbe {
@@ -137,6 +143,13 @@ impl BuildProbe {
     /// build is known to be running.
     pub fn hold_at_second_page(&self) {
         lock(&self.hold).armed = true;
+    }
+    /// Test only: a background catch-up parks at its start (its one check, before it takes the log) and stays there until
+    /// [`BuildProbe::release`]; [`BuildProbe::wait_parked`] waits for it.
+    pub fn hold_at_catch_up(&self) {
+        let mut h = lock(&self.hold);
+        h.armed = true;
+        h.at_first = true;
     }
     /// Test only: block until the build is parked by [`BuildProbe::hold_at_second_page`]. Fails
     /// after 60 s: a build that fails or ends before its second page never parks.
@@ -182,7 +195,7 @@ impl BuildProbe {
     /// The page start of the build: parks when a test holds it there.
     fn park_if_held(&self, starts: usize) {
         let mut h = lock(&self.hold);
-        if starts < 2 || !h.armed {
+        if (starts < 2 && !h.at_first) || !h.armed {
             return;
         }
         h.parked = true;
@@ -476,6 +489,18 @@ impl Database {
         params: &[Value],
         gate: Option<Gate<'_>>,
     ) -> Result<Gated> {
+        self.analytical_gated_at(sql, params, gate, None)
+    }
+
+    /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
+    /// holds it (the router has seen that the read saves more than that catch-up costs, #748).
+    pub(crate) fn analytical_gated_at(
+        &self,
+        sql: &str,
+        params: &[Value],
+        gate: Option<Gate<'_>>,
+        join: Option<u64>,
+    ) -> Result<Gated> {
         let word: String = sql
             .trim_start()
             .chars()
@@ -516,9 +541,21 @@ impl Database {
             match self.shared.analytics.0.try_lock() {
                 Ok(g) => g,
                 Err(std::sync::TryLockError::WouldBlock) => {
-                    return Ok(Gated::Refused(
-                        "SQLite: copy building or catching up on another thread".into(),
-                    ));
+                    // a read that priced the catch-up that holds the lock waits for it; if another build holds it by
+                    // now, the read was not priced for that one and runs on SQLite
+                    let same = join.is_some_and(|g| {
+                        g == self
+                            .shared
+                            .judged
+                            .build_gen
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    });
+                    if !same {
+                        return Ok(Gated::Refused(
+                            "SQLite: copy building or catching up on another thread".into(),
+                        ));
+                    }
+                    lock(&self.shared.analytics.0)
                 }
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             }
@@ -565,6 +602,14 @@ impl Database {
         matches!(*lock(&self.shared.analytics.2), Build::Running)
     }
 
+    /// Why the last background build or catch-up failed at this schema version, if it did.
+    pub(crate) fn build_failure(&self, schema_version: i64) -> Option<String> {
+        match &*lock(&self.shared.analytics.2) {
+            Build::Failed(v, why) if *v == schema_version => Some(why.clone()),
+            _ => None,
+        }
+    }
+
     /// How many background builds `Database::query` has started (for the tests).
     #[doc(hidden)]
     pub fn copy_builds_started(&self) -> usize {
@@ -609,6 +654,34 @@ impl Database {
         self.shared.judged.len()
     }
 
+    /// Test only: with `false` the choice keeps no time that a read really took, and the estimate alone decides, as
+    /// before #748 (for a test whose scenario rests on the prediction, since a debug build runs SQLite far slower).
+    #[doc(hidden)]
+    pub fn set_route_observing(&self, on: bool) {
+        let memo = &self.shared.judged;
+        memo.observing
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        if !on {
+            memo.clear_seen();
+        }
+    }
+
+    /// Test only: what the reads of a text that the choice has judged took on each engine, ns (#748), in place of the
+    /// clock. Nothing is set for a text that is not remembered.
+    #[doc(hidden)]
+    pub fn set_route_observed(&self, sql: &str, lite_ns: Option<f64>, duck_ns: Option<f64>) {
+        self.shared
+            .judged
+            .set_seen(sql, crate::worth::Observed { lite_ns, duck_ns });
+    }
+
+    /// Test only: what the reads of a text took on each engine, ns, as the choice has seen them.
+    #[doc(hidden)]
+    pub fn route_observed(&self, sql: &str) -> (Option<f64>, Option<f64>) {
+        let s = self.shared.judged.seen(sql);
+        (s.lite_ns, s.duck_ns)
+    }
+
     /// Test only: how long a judgement of a text stays, in place of 1 s.
     #[doc(hidden)]
     pub fn set_route_window(&self, window: std::time::Duration) {
@@ -642,6 +715,10 @@ impl Database {
         }
         *build = Build::Running;
         self.shared
+            .judged
+            .build_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.shared
             .analytics
             .3
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -650,6 +727,10 @@ impl Database {
             .name("humemdb-copy-build".into())
             .spawn(move || {
                 let outcome = db.build_copy();
+                db.shared
+                    .judged
+                    .catch_up_price_ns
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
                 *lock(&db.shared.analytics.2) = match outcome {
                     Ok(()) => Build::Idle,
                     // another connection held SQLite's write lock for longer than the busy timeout
@@ -1143,6 +1224,12 @@ fn step(
     let tables = tables(c)?;
     if usable {
         let side = slot.as_mut().expect("usable");
+        // a catch-up on the thread of the background build (no gate) asks first whether the database is still in use (#748)
+        if gate.is_none() && abandon() {
+            return Err(analytics_error(
+                "the catch-up of the copy was abandoned: the database was closed",
+            ));
+        }
         let applied = match catch_up(c, side, &tables, high, mark)? {
             Caught::Nothing => false,
             Caught::Applied => true,

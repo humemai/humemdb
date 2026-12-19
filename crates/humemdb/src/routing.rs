@@ -64,6 +64,10 @@ struct Judged {
 /// The most texts the map keeps.
 const MEMO_MAX: usize = 1024;
 
+/// A text longer than this many bytes is its own key in the memory: it is not masked, so the buffer of a
+/// thread never grows past it.
+const KEY_MAX: usize = 4096;
+
 impl Default for Memo {
     fn default() -> Self {
         Memo {
@@ -151,13 +155,18 @@ impl Memo {
 /// (no allocation on a hit).
 ///
 /// Why this is safe: the estimate reads SQLite's plan, which names a value as `?` and, with no partial
-/// index and no `sqlite_stat4` (the cases that are never remembered), does not depend on it, so an
-/// equality gives the same estimate for every integer. Only an integer directly after `=` is masked:
+/// index and no `sqlite_stat4` (the cases that are never remembered), is the same for every integer.
+/// Two rare cases differ, a comparison of two constants (`1 = 0` and `1 = 1`) and an index on an
+/// expression that holds a literal (`t(a = 1)`), and there a shared verdict costs only time within the
+/// window. Only an integer directly after `=` is masked:
 /// `<=`, `>=`, `!=`, ranges, `LIMIT`, `ORDER BY 2`, `IN` lists, `LIKE` patterns, strings and every other
 /// literal keep their text and are judged for their exact text, as before. A verdict is a right answer
 /// only for staying on SQLite, which is always correct, so a wrong one costs time within the window.
 /// Quoted strings and names (`'`, `"`, backtick, `[ ]`, blob literals) and comments are copied unchanged.
 fn with_key<R>(sql: &str, f: impl FnOnce(&str) -> R) -> R {
+    if sql.len() > KEY_MAX {
+        return f(sql);
+    }
     thread_local! {
         static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     }

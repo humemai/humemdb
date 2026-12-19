@@ -169,3 +169,22 @@ fn a_value_written_into_the_text_shares_the_verdict_of_its_shape() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_very_long_text_is_remembered_under_its_exact_text() {
+    let (db, dir) = open("long", 5000);
+    db.set_route_window(Duration::from_secs(3600));
+    let pad = " ".repeat(5000);
+    let long = |i: i64| format!("SELECT x{pad}FROM t WHERE id = {i}");
+    for i in [1, 2] {
+        db.query_routed(&long(i), &[]).unwrap();
+    }
+    assert_eq!(db.route_long_paths(), 2, "two long texts shared a verdict");
+    for i in [1, 2] {
+        let r = db.query_routed(&long(i), &[]).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite);
+        same_rows(&db, &long(i), &[]);
+    }
+    assert_eq!(db.route_long_paths(), 2, "a long text was not remembered");
+    let _ = std::fs::remove_dir_all(dir);
+}

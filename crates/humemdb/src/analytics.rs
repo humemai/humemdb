@@ -699,61 +699,33 @@ impl Database {
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         };
         self.snapshot(|c| {
-            let state = |k: &str| -> Option<String> {
-                c.conn
-                    .query_row(
-                        &format!("SELECT v FROM main.{STATE} WHERE k = ?1"),
-                        [k],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .ok()
+            let read = read_copy(c)?;
+            let rebuild = || -> Result<CopyState> {
+                let pages: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+                Ok(CopyState::Rebuild {
+                    version: read.version,
+                    pages,
+                })
             };
-            let present: i64 = c.conn.query_row(
-                "SELECT count(*) FROM main.sqlite_schema WHERE name IN (?1, ?2)",
-                [STATE, LOG],
-                |r| r.get(0),
-            )?;
-            let schema_version: i64 = c
-                .conn
-                .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-            let pages: i64 = c.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-            let rebuild = CopyState::Rebuild {
-                version: schema_version,
-                pages,
-            };
-            if present != 2 {
-                return Ok(rebuild);
+            if !read.present || read.triggers.as_deref() != Some(&read.version.to_string()) {
+                return rebuild();
             }
-            if state("triggers").as_deref() != Some(&schema_version.to_string()) {
-                return Ok(rebuild);
-            }
-            let Some(epoch) = state("epoch") else {
-                return Ok(rebuild);
+            let Some(epoch) = read.epoch.as_deref() else {
+                return rebuild();
             };
-            let (token, prev) = (state("token"), state("prev_token"));
-            let high: i64 = c.conn.query_row(
-                "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
-                [LOG],
-                |r| r.get(0),
-            )?;
-            let low: Option<i64> =
-                c.conn
-                    .query_row(&format!("SELECT min(seq) FROM main.{LOG}"), [], |r| {
-                        r.get(0)
-                    })?;
+            let (high, low) = (read.high, read.low);
             if !path.exists() {
                 *slot = None;
-                return Ok(rebuild);
+                return rebuild();
             }
             if slot.is_none() {
                 *slot = open_existing(&path, false)?;
             }
-            Ok(slot
-                .as_ref()
+            slot.as_ref()
                 .and_then(|s| {
                     (s.epoch == epoch
-                        && token_ok(&s.token, token.as_deref(), prev.as_deref())
-                        && s.schema_version == schema_version
+                        && token_ok(&s.token, read.token.as_deref(), read.prev.as_deref())
+                        && s.schema_version == read.version
                         && s.watermark <= high
                         && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
                     // so far behind that a rebuild costs less: the router starts the background build
@@ -763,7 +735,7 @@ impl Database {
                         high,
                     })
                 })
-                .unwrap_or(rebuild))
+                .map_or_else(rebuild, Ok)
         })
     }
 
@@ -858,9 +830,13 @@ impl Database {
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.
     pub(crate) fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let run = |c: &Connection| -> Result<T> {
-            c.conn.execute_batch("BEGIN")?;
+            // the two statements stay prepared: a choice opens a few snapshots (#616)
+            c.conn.prepare_cached("BEGIN")?.execute([])?;
             let out = f(c);
-            let _ = c.conn.execute_batch("ROLLBACK");
+            let _ = c
+                .conn
+                .prepare_cached("ROLLBACK")
+                .and_then(|mut st| st.execute([]));
             out
         };
         match self.reader()? {
@@ -1021,6 +997,78 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
     Ok(out)
 }
 
+/// What the copy's log and state say, read in the caller's snapshot with statements that stay prepared (#616): the
+/// router reads it on every automatic choice, so one statement for the state rows, the last log position and the
+/// first one, and one for the schema version, instead of eight prepared again each time. A copy with no log or state
+/// table (`present` false) has the other fields empty.
+struct CopyRead {
+    version: i64,
+    present: bool,
+    triggers: Option<String>,
+    epoch: Option<String>,
+    token: Option<String>,
+    prev: Option<String>,
+    high: i64,
+    low: Option<i64>,
+}
+
+/// One row of `sql` on a statement that `rusqlite` keeps prepared on the connection (its cache holds
+/// `STATEMENTS`, and a repeated text finds its statement there).
+pub(crate) fn row_cached<T>(
+    c: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    f: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    c.conn.prepare_cached(sql)?.query_row(params, f)
+}
+
+fn read_copy(c: &Connection) -> Result<CopyRead> {
+    static STATE_ROW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let key = |k: &str| format!("(SELECT v FROM main.{STATE} WHERE k = '{k}')");
+        format!(
+            "SELECT {}, {}, {}, {}, coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = '{LOG}'), 0), \
+             (SELECT min(seq) FROM main.{LOG})",
+            key("triggers"),
+            key("epoch"),
+            key("token"),
+            key("prev_token")
+        )
+    });
+    let version: i64 = row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
+    let present: i64 = row_cached(
+        c,
+        "SELECT count(*) FROM main.sqlite_schema WHERE name IN (?1, ?2)",
+        [STATE, LOG],
+        |r| r.get(0),
+    )?;
+    if present != 2 {
+        return Ok(CopyRead {
+            version,
+            present: false,
+            triggers: None,
+            epoch: None,
+            token: None,
+            prev: None,
+            high: 0,
+            low: None,
+        });
+    }
+    row_cached(c, STATE_ROW.as_str(), [], |r| {
+        Ok(CopyRead {
+            version,
+            present: true,
+            triggers: r.get(0)?,
+            epoch: r.get(1)?,
+            token: r.get(2)?,
+            prev: r.get(3)?,
+            high: r.get(4)?,
+            low: r.get(5)?,
+        })
+    })
+    .map_err(Into::into)
+}
+
 /// One call's work inside its read transaction: check, then catch up or rebuild.
 fn step(
     c: &Connection,
@@ -1033,46 +1081,16 @@ fn step(
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
-    let has = |name: &str| -> Result<bool> {
-        Ok(c.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = ?1)",
-            [name],
-            |r| r.get(0),
-        )?)
-    };
-    let schema_version: i64 = c
-        .conn
-        .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-    if !has(STATE)? || !has(LOG)? {
+    let read = read_copy(c)?;
+    let schema_version = read.version;
+    if !read.present || read.triggers.as_deref() != Some(&schema_version.to_string()) {
         return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
     }
-    let state = |k: &str| -> Result<Option<String>> {
-        match c.conn.query_row(
-            &format!("SELECT v FROM main.{STATE} WHERE k = ?1"),
-            [k],
-            |r| r.get::<_, String>(0),
-        ) {
-            Ok(v) => Ok(Some(v)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    };
-    if state("triggers")?.as_deref() != Some(&schema_version.to_string()) {
-        return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
-    }
-    let epoch =
-        state("epoch")?.ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
-    let (token, prev) = (state("token")?, state("prev_token")?);
-    let high: i64 = c.conn.query_row(
-        "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
-        [LOG],
-        |r| r.get(0),
-    )?;
-    let low: Option<i64> =
-        c.conn
-            .query_row(&format!("SELECT min(seq) FROM main.{LOG}"), [], |r| {
-                r.get(0)
-            })?;
+    let epoch = read
+        .epoch
+        .ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
+    let (token, prev) = (read.token, read.prev);
+    let (high, low) = (read.high, read.low);
 
     if !path.exists() {
         // deleted while open: what is open is a file nobody can see

@@ -91,6 +91,47 @@ fn a_new_file_has_a_checksum_on_each_page_and_a_memory_database_has_none() {
     assert_eq!(header(&plain.file())[20], 0);
 }
 
+/// The checksum of SQLite's `cksumvfs.c`, written out: two running sums over 32-bit words in the
+/// machine's order, one step per 8 bytes (the build compiles a faster function with the same
+/// result, #713; this is the check that it is the same).
+fn reference_checksum(page: &[u8]) -> [u8; 8] {
+    let (mut s1, mut s2) = (0u32, 0u32);
+    for at in (0..page.len()).step_by(8) {
+        let word = |i: usize| u32::from_le_bytes(page[i..i + 4].try_into().unwrap());
+        s1 = s1.wrapping_add(word(at).wrapping_add(s2));
+        s2 = s2.wrapping_add(word(at + 4).wrapping_add(s1));
+    }
+    let mut out = [0u8; 8];
+    out[..4].copy_from_slice(&s1.to_le_bytes());
+    out[4..].copy_from_slice(&s2.to_le_bytes());
+    out
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+fn the_checksum_on_each_page_is_the_one_that_sqlite_s_cksumvfs_defines() {
+    let d = Dir::new("reference");
+    let db = Database::open(d.file()).unwrap();
+    fill(&db);
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    drop(db);
+    let bytes = std::fs::read(d.file()).unwrap();
+    let page_size = 4096;
+    assert_eq!(
+        u16::from_be_bytes([bytes[16], bytes[17]]) as usize,
+        page_size
+    );
+    assert_eq!(bytes.len() % page_size, 0);
+    assert!(
+        bytes.len() / page_size >= 3,
+        "too few pages to mean anything"
+    );
+    for (i, page) in bytes.chunks_exact(page_size).enumerate() {
+        let (body, tail) = page.split_at(page_size - 8);
+        assert_eq!(&reference_checksum(body)[..], tail, "page {}", i + 1);
+    }
+}
+
 #[test]
 fn a_flipped_byte_in_any_page_is_an_error_that_names_the_fix() {
     let d = Dir::new("flip");

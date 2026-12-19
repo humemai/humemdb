@@ -276,6 +276,9 @@ pub struct TableFacts {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColumnFacts {
     pub name: String,
+    /// The type as the table declares it (`INTEGER`, `VARCHAR(20)`), empty for none: it gives the
+    /// column's affinity.
+    pub declared: String,
     pub not_null: bool,
     /// The default as the schema writes it, `None` for none and for `DEFAULT NULL`.
     pub default: Option<String>,
@@ -294,6 +297,7 @@ OR (t.type = 'table' AND NOT t.wr AND x.pk = 1 AND upper(x.type) = 'INTEGER' \
 AND (SELECT count(*) FROM pragma_table_xinfo(?1, 'main') WHERE pk > 0) = 1)) \
 UNION ALL SELECT 'column', name, \"notnull\", hidden, pk, dflt_value \
 FROM pragma_table_xinfo(?1, 'main') \
+UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM pragma_table_xinfo(?1, 'main') \
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key \
@@ -661,6 +665,7 @@ impl Mapping {
         // the collation of each column of each unique index, by its place
         let mut collated: BTreeMap<String, BTreeMap<i64, String>> = BTreeMap::new();
         let mut key_index = false;
+        let mut declared: BTreeMap<String, String> = BTreeMap::new();
         for r in rows {
             match r.what.as_str() {
                 "table" => {
@@ -677,6 +682,7 @@ impl Mapping {
                         not_null: r.first != 0,
                         default: r.text.filter(|d| !d.eq_ignore_ascii_case("null")),
                         generated: r.second != 0,
+                        declared: String::new(),
                     });
                 }
                 "index" => {
@@ -690,6 +696,9 @@ impl Mapping {
                 "number" => {
                     facts.numbers_only.insert(r.name);
                 }
+                "decl" => {
+                    declared.insert(r.name, r.text.unwrap_or_default());
+                }
                 "collation" => {
                     if let Some(collation) = r.text {
                         collated
@@ -700,6 +709,9 @@ impl Mapping {
                 }
                 _ => {}
             }
+        }
+        for c in &mut facts.columns {
+            c.declared = declared.remove(&c.name).unwrap_or_default();
         }
         if !found {
             self.tables.remove(table);

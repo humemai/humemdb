@@ -398,6 +398,9 @@ pub struct Program {
     /// as the copy holds it, made only when `scan` is set, once, with the program (#49). `None` when
     /// the plan needs something that the copy does not have.
     pub copy: Option<CopyRead>,
+    /// For a `CREATE` of nodes of one table that has a simple shape: the plan of the direct
+    /// insert, which a runner may take instead of the steps (see [`write::Direct`]).
+    pub direct: Option<write::Direct>,
 }
 
 /// A read written for the analytical copy: `sql` numbers its placeholders as `?1`, and `binds`
@@ -428,6 +431,7 @@ impl Program {
             searches: Vec::new(),
             scan: false,
             copy: None,
+            direct: None,
         }
     }
 }

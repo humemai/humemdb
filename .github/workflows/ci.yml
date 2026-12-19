@@ -40,6 +40,8 @@ jobs:
         run: |
           cargo clippy -p humemdb -p humemdb-crash --features humemdb-crash/failpoints --all-targets --locked -- -D warnings
           cargo test -p humemdb-crash --features failpoints --test points --locked -- --nocapture
+          # the direct insert of a CREATE against the steps of the program, on random statements (#575)
+          cargo test -p humemdb --features failpoints --test direct_create --locked
       # Litestream beside the library (#158): the official release binary, pinned to a version and
       # its SHA-256 (the line of checksums.txt of that release), replicates the file of the crash
       # workload to a directory, and a restore from it is checked. A new release is a hand edit of

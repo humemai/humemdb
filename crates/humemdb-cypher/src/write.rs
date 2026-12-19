@@ -18,10 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod direct;
 mod linking;
 mod merging;
 mod removal;
 
+pub use direct::{Affinity, Column as DirectColumn, Direct, Source as DirectSource, Want};
 pub use linking::{Fill, Link};
 use merging::Last;
 pub use merging::{Made, Merge, merge};
@@ -1215,6 +1217,50 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
         && e.columns.len() == node.key.len()
         && e.columns.iter().all(|c| has(&node.key, c))
         && e.referenced.iter().all(|c| has(&node.key, c))
+}
+
+/// For each table that refers to the node table `node` by a foreign key or a relationship table,
+/// a query that returns a row when a row of it already names the node whose key is `?1`, `?2`,
+/// and so on (the same rows as [`dangling`], for one new node and not for the held rows).
+fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String> {
+    let at: Vec<String> = key
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let c = quote(c);
+            format!("n.{c} = ?{} AND n.{c} = ?{} COLLATE BINARY", i + 1, i + 1)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for r in &m.relationships {
+        let (holder, foreign_key) = match &r.origin {
+            RelationshipOrigin::Table { table, .. } => (table, false),
+            RelationshipOrigin::ForeignKey { table } => (table, true),
+        };
+        for e in [&r.from, &r.to] {
+            if !e.table.eq_ignore_ascii_case(&node.table)
+                || (foreign_key && holder.eq_ignore_ascii_case(&node.table) && own_end(e, node))
+            {
+                continue;
+            }
+            let on: Vec<String> = e
+                .referenced
+                .iter()
+                .zip(&e.columns)
+                .map(|(referenced, column)| {
+                    format!("n.{} = r.{}", quote(referenced), quote(column))
+                })
+                .collect();
+            out.push(format!(
+                "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {} WHERE {} LIMIT 1",
+                quote(&node.table),
+                quote(holder),
+                on.join(" AND "),
+                at.join(" AND ")
+            ));
+        }
+    }
+    out
 }
 
 /// The checks that no row already names a node that the statement created, which would give the
@@ -4570,7 +4616,15 @@ pub(crate) fn compile(
             notes.push(n);
         }
     }
-    Ok(Program::new(
+    let direct = direct::plan(
+        &w.typer,
+        &bound.clauses,
+        mapping,
+        &parts,
+        &names,
+        returning.is_some(),
+    );
+    let mut program = Program::new(
         fold_checks(steps),
         parameters,
         bound
@@ -4584,5 +4638,7 @@ pub(crate) fn compile(
             .collect(),
         Access::Write,
         notes,
-    ))
+    );
+    program.direct = direct;
+    Ok(program)
 }

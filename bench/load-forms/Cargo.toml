@@ -1,0 +1,25 @@
+[package]
+name = "humemdb-load-forms"
+version = "0.4.1"
+description = "How rows get into HumemDB: one prepared statement against json_each, and indexes during or after the load (issue #751); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace (the same as bench/route-cost): the harness has its own lock file and its own target.
+[workspace]
+
+[dependencies]
+humemdb = { path = "../../crates/humemdb" }
+serde_json = "1.0.157"
+
+# The release profile of the workspace.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+[[bin]]
+name = "load-forms"
+path = "src/main.rs"

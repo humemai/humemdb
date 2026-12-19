@@ -296,6 +296,16 @@ fn want_of(decl: &str) -> Want {
 }
 
 fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
+    // the common cases move the text and do not copy it
+    match (cell, want) {
+        (Cell::Csv(s) | Cell::Text(s) | Cell::Json(s), Want::Text) => Ok(Value::Text(s)),
+        (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
+        (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
+        (cell, want) => coerce_other(cell, want),
+    }
+}
+
+fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
     let text = |c: &Cell| match c {
         Cell::Text(s) | Cell::Csv(s) | Cell::Json(s) => Some(s.clone()),
         _ => None,
@@ -539,7 +549,12 @@ fn finish(line: u64, field: &mut Vec<u8>, quoted: bool) -> Result<Option<String>
 }
 
 /// Read the file once, calling `f` with the header (CSV only) and then every row.
-fn scan(path: &Path, format: Format, f: &mut dyn FnMut(Event<'_>) -> Result<()>) -> Result<Stamp> {
+fn scan(
+    path: &Path,
+    format: Format,
+    header_only: bool,
+    f: &mut dyn FnMut(Event<'_>) -> Result<()>,
+) -> Result<Stamp> {
     let (file, stamp) = open(path)?;
     let reader = BufReader::with_capacity(1 << 16, file);
     match format {
@@ -554,6 +569,9 @@ fn scan(path: &Path, format: Format, f: &mut dyn FnMut(Event<'_>) -> Result<()>)
             })?;
             let header: Vec<String> = head.into_iter().map(Option::unwrap_or_default).collect();
             f(Event::Header(&header))?;
+            if header_only {
+                return Ok(stamp);
+            }
             while let Some((line, fields)) = csv.next()? {
                 if fields.len() != header.len() {
                     return Err(data(format!(
@@ -750,14 +768,14 @@ struct Shape {
     rows: u64,
 }
 
-fn pass_one(path: &Path, format: Format) -> Result<(Shape, Stamp)> {
+fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, Stamp)> {
     let mut shape = Shape {
         columns: Vec::new(),
         types: Vec::new(),
         rows: 0,
     };
     let mut index: HashMap<String, usize> = HashMap::new();
-    let stamp = scan(path, format, &mut |ev| {
+    let stamp = scan(path, format, header_only, &mut |ev| {
         match ev {
             Event::Header(h) => {
                 for name in h {
@@ -852,7 +870,9 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             "documents are JSON objects: use a JSON Lines or a JSON array file, or import the CSV as a table".to_owned(),
         ));
     }
-    // pass one: the names and types of the columns
+    let exists = find_table(h, name)?.is_some();
+    // pass one: the names and types of the columns (a CSV file into a table that exists needs
+    // only its header: the table says the types)
     let (shape, stamp) = if documents {
         let (_, stamp) = open(path)?;
         (
@@ -864,7 +884,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             stamp,
         )
     } else {
-        pass_one(path, format)?
+        pass_one(path, format, exists && format == Format::Csv)?
     };
     if !documents && shape.columns.is_empty() {
         return Err(data(format!(
@@ -894,7 +914,6 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             }
         }
     }
-    let exists = find_table(h, name)?.is_some();
     let mut statement = None;
     if !exists {
         statement = Some(create(h, o, name, &shape)?);
@@ -1045,7 +1064,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
     if stamp_before != stamp {
         return Err(changed_error(path));
     }
-    let stamp_after = scan(path, format, &mut |ev| {
+    let stamp_after = scan(path, format, false, &mut |ev| {
         let Event::Row(pos, rec) = ev else {
             return Ok(());
         };

@@ -2980,9 +2980,11 @@ fn automatic_reads_between_large_writes_answer_as_sqlite_does() {
         let dir = scratch(&format!("auto{seed}"));
         let db = Database::open(dir.join("f.db")).unwrap();
         db.execute_batch(FUZZ_SCHEMA).unwrap();
+        // `j` takes 5,000 values, so that a correlated subquery of the generator (one scan of its group per outer row) stays
+        // small
         db.execute(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) \
-             INSERT INTO e (i, j, r, s, t, d) SELECT x % 20 - 5, x % 7, (x % 64) / 8.0, (x % 4096) / 8.0 - 100.0, \
+             INSERT INTO e (i, j, r, s, t, d) SELECT x % 20 - 5, x % 5000, (x % 64) / 8.0, (x % 4096) / 8.0 - 100.0, \
              'a' || (x % 5), '2026-01-1' || (x % 9) FROM c",
             &[],
         )

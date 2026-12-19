@@ -1474,11 +1474,24 @@ fn closing_during_a_background_catch_up_neither_hangs_nor_leaks() {
     probe.release();
     probe.wait_abandoned();
     assert_eq!(probe.abandoned(), 1);
-    // the file opens again, and a forced read catches the copy up
-    let db = Database::open(dir.join("a.db")).unwrap();
-    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
-    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
-    same(AGG, &sqlite_rows(&db), &forced.rows);
+    // the thread frees the file when it drops its handle, a moment after it counted: the file opens again, and a forced
+    // read catches the copy up
+    let mut forced = None;
+    for _ in 0..300 {
+        if let Ok(db) = Database::open(dir.join("a.db"))
+            && let Ok(got) = db.query_on(AGG, &[], Engine::DuckDb)
+            && got.engine == Engine::DuckDb
+        {
+            same(AGG, &sqlite_rows(&db), &got.rows);
+            forced = Some(got);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        forced.is_some(),
+        "the file could not be used again after the close"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

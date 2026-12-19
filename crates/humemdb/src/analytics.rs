@@ -578,6 +578,14 @@ impl Database {
         matches!(*lock(&self.shared.analytics.2), Build::Running)
     }
 
+    /// Why the last background build or catch-up failed at this schema version, if it did.
+    pub(crate) fn build_failure(&self, schema_version: i64) -> Option<String> {
+        match &*lock(&self.shared.analytics.2) {
+            Build::Failed(v, why) if *v == schema_version => Some(why.clone()),
+            _ => None,
+        }
+    }
+
     /// How many background builds `Database::query` has started (for the tests).
     #[doc(hidden)]
     pub fn copy_builds_started(&self) -> usize {

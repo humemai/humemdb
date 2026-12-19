@@ -728,6 +728,16 @@ impl Database {
         };
         let est = est.ok_or("SQLite: the plan names something the estimate cannot size")?;
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
+        // a catch-up that failed in the background fails again here: no read waits for it again until the schema
+        // changes or a forced read runs
+        if verdict.duckdb
+            && pending > 0
+            && let Some(why) = self.build_failure(facts.version)
+        {
+            return Err(format!(
+                "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+            ));
+        }
         if verdict.catch_up && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)

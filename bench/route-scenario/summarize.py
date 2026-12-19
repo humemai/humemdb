@@ -115,6 +115,11 @@ def main():
             f"| {t} | {r:,} | {', '.join(have)} | {'yes' if same else 'NO'} | {'yes' if samerows else 'NO'} | {heavy} | {len(wrong)} {sorted(set(wrong))[:4] if wrong else ''} | {unavail} |"
         )
 
+    if problems:
+        p("\nProblems (nothing below is decided while a run is missing or incomplete):\n")
+        for x in problems:
+            p(f"* {x}")
+
     p("\n## Heavy reads by model (seconds over the whole trace)\n")
     p(
         "Oracle: the faster of the `sqlite` and `duckdb` arm for each read, after the fact. A read the copy cannot hold counts as SQLite's time in the `duckdb` arm.\n"
@@ -223,7 +228,7 @@ def main():
         else:
             verdict = "yes" if pays else "NO"
         p(
-            f"| {m} | {verdict} | {wrong} | {'yes' if reach and all(reach) else ('no' if reach else 'n/a')} | duckdb/sqlite: {'; '.join(notes)} |"
+            f"| {m} | {verdict} | {wrong} | {'NOT DECIDED' if incomplete else 'yes' if reach and all(reach) else 'no' if reach else 'n/a'} | duckdb/sqlite: {'; '.join(notes)} |"
         )
 
     if series_groups:
@@ -291,7 +296,9 @@ def main():
     for t, r in all_groups:
         a, b = look.get((t, r, "router")), look.get((t, r, "sqlite"))
         if a and b and b[0]:
-            p(f"| {t} | {r:,} | {a[0] / b[0]:.2f} | {'yes' if a[0] / b[0] <= ROUTER_P99 else 'NO'} |")
+            p(
+                f"| {t} | {r:,} | {a[0] / b[0]:.2f} | {'NOT DECIDED' if incomplete else 'yes' if a[0] / b[0] <= ROUTER_P99 else 'NO'} |"
+            )
     print("\n".join(out))
     if "--strict" in sys.argv and problems:
         print("\n".join(problems), file=sys.stderr)

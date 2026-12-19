@@ -9,7 +9,8 @@ ROWS="${2:-20000}"
 mkdir -p "$WORK/smoke"
 BIN="${ROUTE_SCENARIO_BIN:-}"
 PLAIN="${ROUTE_SCENARIO_PLAIN_BIN:-}"
-T="${CARGO_TARGET_DIR:-$HERE/target}"
+# absolute, because the builds run in another folder
+T="$(realpath -m "${CARGO_TARGET_DIR:-$HERE/target}")"
 if [ -z "$BIN" ]; then
   (cd "$HERE" && cargo build --release --locked --target-dir "$T/analytics")
   BIN="$T/analytics/release/route-scenario"

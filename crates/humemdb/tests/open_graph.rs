@@ -767,3 +767,101 @@ fn a_type_named_only_in_a_map_projection_is_read() {
     );
     assert_eq!(r[0][0], Value::Boolean(true), "{r:?}");
 }
+
+#[test]
+fn booleans_come_back_as_booleans_and_compare_as_booleans() {
+    let db = open();
+    db.cypher(
+        "CREATE (:T {id: 1, flag: true, n: 1, f: 1.0, s: 'x'}), \
+         (:T {id: 2, flag: false, n: 10, f: 2.5, s: 'y'}), (:T {id: 3, n: 2})",
+        &[],
+    )
+    .unwrap();
+    let one = |q: &str| rows(&db, q, &[]).remove(0).remove(0);
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) RETURN n.flag"),
+        Value::Boolean(true)
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 2}) RETURN n.flag"),
+        Value::Boolean(false)
+    );
+    assert_eq!(one("MATCH (n:T {id: 1}) RETURN n.n"), Value::Integer(1));
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) RETURN n.s"),
+        Value::Text("x".into())
+    );
+    assert_eq!(one("MATCH (n:T {id: 3}) RETURN n.flag"), Value::Null);
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) RETURN [n.flag, n.n, n.s]"),
+        Value::List(vec![
+            Value::Boolean(true),
+            Value::Integer(1),
+            Value::Text("x".into())
+        ])
+    );
+    let m = one("MATCH (n:T {id: 1}) RETURN {a: n.flag, b: n.n}");
+    assert!(format!("{m:?}").contains("Boolean(true)"), "{m:?}");
+    let p = one("MATCH (n:T {id: 1}) RETURN properties(n)");
+    let text = format!("{p:?}");
+    assert!(
+        text.contains("Boolean(true)") && !text.contains("flag\", Integer"),
+        "{text}"
+    );
+    // numbers keep their order, not the order of their JSON text
+    let r = rows(&db, "MATCH (n:T) RETURN n.n AS k ORDER BY k", &[]);
+    assert_eq!(
+        r,
+        vec![
+            vec![Value::Integer(1)],
+            vec![Value::Integer(2)],
+            vec![Value::Integer(10)]
+        ]
+    );
+    // a boolean is no number, between two open properties and against null
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T {id: 1}) WHERE n.flag = n.n RETURN count(n)"
+        ),
+        0
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (n:T {id: 1}) WHERE n.flag <> n.n RETURN count(n)"
+        ),
+        1
+    );
+    assert_eq!(
+        int(&db, "MATCH (n:T {id: 1}) WHERE n.n = n.f RETURN count(n)"),
+        1
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) RETURN n.flag = toInteger(null)"),
+        Value::Null
+    );
+    assert_eq!(
+        one("MATCH (n:T {id: 1}) RETURN n.flag <> toInteger(null)"),
+        Value::Null
+    );
+}
+
+#[test]
+fn a_declared_table_with_dynamic_properties_returns_booleans_too() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT, props TEXT);
+         INSERT INTO thing VALUES (1, 'Thing', '{\"flag\": true, \"n\": 1}');",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (thing LABEL Thing PROPERTIES (id) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&db, "MATCH (n:Thing) RETURN n.flag, n.n", &[])[0],
+        vec![Value::Boolean(true), Value::Integer(1)]
+    );
+}

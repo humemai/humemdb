@@ -481,6 +481,13 @@ impl Bound {
                     };
                     let ty = if vector {
                         Type::Vector
+                    } else if self.is_open_key(m, &i.expr)
+                        && !p.distinct
+                        && !p.aggregating
+                        && !i.aggregate
+                    {
+                        // read as JSON text, so that a stored true comes back as one
+                        Type::Json
                     } else {
                         self.type_of(m, &i.expr)
                     };
@@ -517,6 +524,34 @@ impl Bound {
                 .iter()
                 .any(|n| n.table == table && n.key.len() == 1 && n.key[0] == column)
         })
+    }
+
+    /// Whether `e` reads a property that no source of its variable lists and a JSON column of
+    /// properties holds: its value is read as JSON text, so that a boolean stays one.
+    pub fn is_open_key(&self, m: &Mapping, e: &Expr) -> bool {
+        let Expr::Prop(v, name) = e else {
+            return false;
+        };
+        match &self.vars[*v].kind {
+            VarKind::Node { labels } => {
+                labels
+                    .iter()
+                    .any(|&i| m.dynamic_of(i).is_some_and(|d| d.properties.is_some()))
+                    && !labels
+                        .iter()
+                        .any(|&i| m.nodes[i].properties.iter().any(|p| &p.name == name))
+            }
+            VarKind::Relationship { sources, .. } => {
+                sources.iter().any(|&i| opens_properties(m, i))
+                    && !sources.iter().any(|&i| {
+                        m.relationships[i]
+                            .properties
+                            .iter()
+                            .any(|p| &p.name == name)
+                    })
+            }
+            VarKind::Value(_) => false,
+        }
     }
 
     /// Whether the property `name` of `v` is a vector column in every table the variable may

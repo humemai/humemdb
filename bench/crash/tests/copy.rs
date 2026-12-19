@@ -507,7 +507,7 @@ fn a_backup_taken_between_the_two_commits_is_not_trusted_later() {
     let dir = root("backup-in-window");
     let ran = run(&dir, "consumer.before_commit:abort:1");
     let k = acked(&ran.lines);
-    assert!(k > 0, "{:?}", ran.lines);
+    assert!((1..3).contains(&k), "{:?}", ran.lines);
     // opened and closed once, so that SQLite's log of the killed worker is in the file
     drop(Database::open(dir.join(FILE)).unwrap());
     let backup = dir.join(format!("{FILE}.backup"));
@@ -515,7 +515,8 @@ fn a_backup_taken_between_the_two_commits_is_not_trusted_later() {
     let (low, high) = {
         let db = Database::open(dir.join(FILE)).unwrap();
         let low = log_position(&db);
-        for r in k + 1..=ROUNDS.len() {
+        // up to round 3: round 4 changes the schema, which a copy of another schema is rebuilt for
+        for r in k + 1..=3 {
             round(&db, r).unwrap();
             assert_eq!(read(&db, r).unwrap(), Read::Same);
         }

@@ -485,6 +485,7 @@ fn matched<'a>(
     if !found.column.eq_ignore_ascii_case(pk) {
         return None;
     }
+    // no unique-constraint rule here: the steps SET one held row at a time in list order, as this does
     let set = assignments(source, *var, ops)?;
     if set.iter().any(|(p, _)| p.column.eq_ignore_ascii_case(pk)) {
         return None;

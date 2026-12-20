@@ -320,11 +320,7 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
         Options::default().with_durability(a.durability),
     )
     .map_err(|e| format!("open: {e}"))?;
-    let mut acks = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(a.dir.join(ACKS))
-        .map_err(|e| format!("side log: {e}"))?;
+    let mut acks = open_acks(&a.dir)?;
     let q = |sql: &str| db.query(sql, &[]).map_err(|e| format!("{sql}: {e}"));
     let load = || -> Result<(i64, BTreeSet<i64>), String> {
         let last = int(&q("SELECT coalesce(max(seq), 0) FROM ledger")?.to_values()[0][0])?;
@@ -467,7 +463,8 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
         if at("write.after_commit", seq) {
             park("write.after_commit", seq);
         }
-        // one write(2) of the whole line: a kill leaves it whole or absent
+        // one write(2) of the whole line; a kill can still cut it at a page boundary of the file,
+        // and `open_acks` then drops the part
         acks.write_all(format!("{seq}\n").as_bytes())
             .map_err(|e| format!("side log: {e}"))?;
         mark(&format!("A {seq}"));
@@ -916,6 +913,34 @@ impl Report {
             "failures": self.failures,
         })
     }
+}
+
+/// The side log, open for appending. A kill can leave the first part of a line at its end (a write
+/// that crosses a page boundary of the file stops there), and the next line would be glued to it:
+/// `8` and `8581` read as commit 88581. So a last line without its newline is cut off first; its
+/// commit stays not acknowledged.
+pub fn open_acks(dir: &Path) -> Result<File, String> {
+    let path = dir.join(ACKS);
+    let err = |e: std::io::Error| format!("side log: {e}");
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(err(e)),
+    };
+    let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    if whole < bytes.len() {
+        // a handle of its own: Windows cannot shorten a file through one that only appends
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_len(whole as u64))
+            .map_err(err)?;
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(err)
 }
 
 /// The last acknowledged commit in the side log; a line without its newline does not count.

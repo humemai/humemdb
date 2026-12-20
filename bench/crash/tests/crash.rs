@@ -5,8 +5,10 @@
 
 use humemdb::{Database, Durability, Value};
 use humemdb_crash::{
-    CLASSES, Config, FILE, FTS, Model, VEC, WorkerArgs, check, run, setup, worker,
+    ACKS, CLASSES, Config, FILE, FTS, Model, VEC, WorkerArgs, check, last_ack, open_acks, run,
+    setup, worker,
 };
+use std::io::Write;
 
 fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -56,6 +58,31 @@ fn kills_in(durability: Durability) {
     // every worker died by the driver's SIGKILL, in every class
     assert_eq!((report.kills, report.exited), (kills, 0));
     assert_eq!(report.landed.len(), CLASSES.len().min(kills));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A kill can cut a line of the side log (seed 53098172002003: `8` of `8580`, at a page boundary of
+/// the file). The next line is not glued to the part, which would read as a commit that never was.
+#[test]
+fn a_line_of_the_side_log_cut_by_a_kill_is_dropped() {
+    let dir = std::env::temp_dir().join(format!("humemdb-crash-acks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(ACKS);
+    for (left, then) in [
+        ("8578\n8579\n8", "8578\n8579\n8581\n"),
+        ("8578\n8579\n8580", "8578\n8579\n8581\n"),
+        ("8578\n8579\n", "8578\n8579\n8581\n"),
+        ("8", "8581\n"),
+        ("", "8581\n"),
+    ] {
+        std::fs::write(&path, left).unwrap();
+        open_acks(&dir).unwrap().write_all(b"8581\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), then, "{left:?}");
+        assert_eq!(last_ack(&dir).unwrap(), 8581);
+    }
+    std::fs::remove_file(&path).unwrap();
+    open_acks(&dir).unwrap().write_all(b"1\n").unwrap();
+    assert_eq!(last_ack(&dir).unwrap(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

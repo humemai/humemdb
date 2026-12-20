@@ -525,17 +525,6 @@ impl Bound {
         })
     }
 
-    /// Whether the property `name` of `v` is a mapped column that is no part of any key, in every
-    /// table the variable may stand for: a read of it keeps the node's table in a join, where a
-    /// read of a key column may be served by the relationship row that references it.
-    pub fn holds_off_key(&self, m: &Mapping, v: VarId, name: &str) -> bool {
-        every_column(&self.vars, m, v, name, |table, column| {
-            !m.nodes
-                .iter()
-                .any(|n| n.table == table && n.key.iter().any(|k| k == column))
-        })
-    }
-
     /// Whether `e` reads a property that no source of its variable lists and a JSON column of
     /// properties holds: its value is read as JSON text, so that a boolean stays one.
     pub fn is_open_key(&self, m: &Mapping, e: &Expr) -> bool {

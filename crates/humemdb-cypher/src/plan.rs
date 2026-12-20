@@ -695,20 +695,13 @@ impl<'a> Planner<'a> {
         if !last.last || whole.as_slice() != paths {
             return false;
         }
-        let read: Vec<VarId> = last
+        let read: BTreeSet<(VarId, &str)> = last
             .items
             .iter()
             .filter_map(|it| match &it.expr {
-                Expr::Prop(v, name)
-                    if matches!(self.b.vars[*v].kind, VarKind::Node { .. })
-                        && self.b.holds_off_key(self.m, *v, name) =>
-                {
-                    Some(*v)
-                }
+                Expr::Prop(v, name) => Some((*v, name.as_str())),
                 _ => None,
             })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
         alts.iter().any(|alt| {
             let links = alt
@@ -722,9 +715,36 @@ impl<'a> Planner<'a> {
                     )
                 })
                 .count();
-            let nodes = read.iter().filter(|v| alt.labels.contains_key(v)).count();
-            links + nodes > MAX_JOINED_TABLES
+            let nodes: BTreeSet<VarId> = read
+                .iter()
+                .filter(|(v, name)| {
+                    alt.labels
+                        .get(v)
+                        .is_some_and(|&label| self.holds_off_key(label, name))
+                })
+                .map(|&(v, _)| v)
+                .collect();
+            links + nodes.len() > MAX_JOINED_TABLES
         })
+    }
+
+    /// Whether the property `name` of the node table `label` is a mapped column that is no part of
+    /// any key: a read of it keeps the table in a join, where a read of a key column may be
+    /// served by the relationship row that references it. A property that the table does not map
+    /// is null and reads no table, so one variable may keep its table in one way to match the
+    /// pattern and not in another.
+    fn holds_off_key(&self, label: usize, name: &str) -> bool {
+        let node = &self.m.nodes[label];
+        node.properties
+            .iter()
+            .find(|p| p.name == name)
+            .is_some_and(|p| {
+                !self
+                    .m
+                    .nodes
+                    .iter()
+                    .any(|n| n.table == node.table && n.key.contains(&p.column))
+            })
     }
 
     /// The held rows of a write, with each of `vars` as it is now: a node or a relationship

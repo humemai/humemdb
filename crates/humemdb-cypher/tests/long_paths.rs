@@ -139,3 +139,58 @@ fn the_early_refusal_builds_no_select() {
     assert!(built(&m, late) > 0);
     assert!(built(&m, &names(63)) > 0);
 }
+
+/// Three tables of nodes with the label `Item`, of which only `a` has a name, and two tables of
+/// links: `bb` goes from `b` to `b`, `ca` from `c` to `a`.
+fn items() -> Mapping {
+    let table = |name: &str, columns: Vec<Column>, fks: Vec<ForeignKey>| Table {
+        name: name.into(),
+        columns,
+        primary_key: vec!["id".into()],
+        unique: vec![],
+        foreign_keys: fks,
+    };
+    let r = |c: &str, t: &str| ForeignKey {
+        columns: vec![c.into()],
+        table: t.into(),
+        referenced: vec!["id".into()],
+        enforced: true,
+    };
+    let ends = || {
+        vec![
+            column("id", "INTEGER"),
+            column("x", "INTEGER"),
+            column("y", "INTEGER"),
+        ]
+    };
+    let catalog = Catalog {
+        tables: vec![
+            table(
+                "a",
+                vec![column("id", "INTEGER"), column("name", "TEXT")],
+                vec![],
+            ),
+            table("b", vec![column("id", "INTEGER")], vec![]),
+            table("c", vec![column("id", "INTEGER")], vec![]),
+            table("bb", ends(), vec![r("x", "b"), r("y", "b")]),
+            table("ca", ends(), vec![r("x", "c"), r("y", "a")]),
+        ],
+    };
+    let inferred = Mapping::infer(&catalog).unwrap().mapping;
+    let ddl = "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL Item, b LABEL Item, c LABEL Item) \
+        EDGE TABLES (bb SOURCE KEY (x) REFERENCES b (id) DESTINATION KEY (y) REFERENCES b (id) LABEL LINK, \
+        ca SOURCE KEY (x) REFERENCES c (id) DESTINATION KEY (y) REFERENCES a (id) LABEL LINK)";
+    let Statement::Create { graph, .. } = graph_ddl::parse(ddl).unwrap() else {
+        panic!("not a CREATE PROPERTY GRAPH")
+    };
+    graph_ddl::resolve(&graph, &catalog, &inferred).unwrap()
+}
+
+/// `b.name` keeps the table of `b` only where `b` is a row of `a`: the 64 links that end in a row
+/// of `b`, whose name is null, join 64 tables and fit.
+#[test]
+fn a_property_counts_only_for_the_table_that_maps_it() {
+    let m = items();
+    let query = "MATCH (s:Item)-[:LINK*1..63]->(b:Item), (s)-[:LINK]->(t:Item) RETURN b.name";
+    run(&m, query).unwrap_or_else(|e| panic!("{query}: {e}"));
+}

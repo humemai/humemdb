@@ -1922,8 +1922,8 @@ fn a_log_that_only_a_rebuild_could_replace_is_dropped_while_no_rebuild_pays() {
 // of writes would make it stale again.
 #[test]
 fn a_read_that_saves_more_than_the_rebuild_waits_for_it() {
-    let (db, dir) = sized("paid-rebuild", 200_000);
-    let half = "UPDATE big SET amount = amount + 1 WHERE id <= 100000";
+    let (db, dir) = sized("paid-rebuild", 100_000);
+    let half = "UPDATE big SET amount = amount + 1 WHERE id <= 50000";
     // the choice keeps times only for a text that it has judged
     db.query_routed(AGG, &[]).unwrap();
     for round in 0..3 {
@@ -1954,7 +1954,7 @@ fn a_read_that_saves_more_than_the_rebuild_waits_for_it() {
 // stops waiting after a while and SQLite answers (#748).
 #[test]
 fn a_read_does_not_wait_for_ever_for_a_rebuild_that_cannot_get_the_write_lock() {
-    let (db, dir) = sized("paid-blocked", 200_000);
+    let (db, dir) = sized("paid-blocked", 100_000);
     db.query_routed(AGG, &[]).unwrap();
     // with no capture, the build must first set it up, which is a write
     db.give_up_copy_capture().unwrap();

@@ -246,6 +246,10 @@ impl Database {
 /// pages count too; the only effect of a size that is too high is that a rebuild which no read used starts later.
 const ROWS_PER_PAGE: i64 = 4;
 
+/// How long a read may wait for a rebuild that it pays for, ns, when ten times the predicted price is less and the read
+/// saves at least as much (#748). The limit is there for a build that cannot get SQLite's write lock, not for a slow one.
+const PAID_WAIT_NS: f64 = 5e9;
+
 /// The most times the price of unrepaid background work doubles.
 const BACKOFF_MAX: u32 = 8;
 
@@ -1106,10 +1110,11 @@ impl Database {
                     self.shared.missed.reset();
                     let store = &self.shared.judged.catch_up_price_ns;
                     store.store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                    // no longer than the read saves; the price is a prediction, and a busy or slow machine takes a few
+                    // no longer than the read saves; the price is a prediction, and a busy or slow machine takes many
                     // times as long
-                    let limit =
-                        std::time::Duration::from_nanos(verdict.saving.min(10.0 * price) as u64);
+                    let limit = std::time::Duration::from_nanos(
+                        verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
+                    );
                     return match self.build_and_wait(version, limit) {
                         Ok(generation) => Ok((
                             format!(

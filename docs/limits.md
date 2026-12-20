@@ -6,6 +6,19 @@
 - The Python package is on PyPI as `humemdb` `0.4.1` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
 - Everything runs on SQLite. The DuckDB copy and the routing of reads to it exist only behind the `analytics` build feature, off by default and not in the published wheel, until the routing answers equal SQLite's ([#627](https://github.com/humemai/humemdb/issues/627), [#648](https://github.com/humemai/humemdb/issues/648)) and the agent-memory scenario shows the routing pays for itself ([#651](https://github.com/humemai/humemdb/issues/651)). tiervec is not built in.
 
+## What a write costs while the DuckDB copy exists
+
+This applies only to a build with the `analytics` feature. Without it there is no copy and a write costs what it costs in SQLite.
+
+While a DuckDB copy exists, every write transaction also records which rows it changed: three triggers per table (insert, update, delete) write the changed row's id to a log in the same transaction, so that the copy can catch up. This costs every write a few microseconds, whether or not any read uses the copy. A write that changes many rows pays for each row. When the copy is not used, HumemDB gives it up: after three background refreshes in a row that no read repaid, the next one drops the triggers and the log in one transaction and then deletes the copy's file, and writes cost what they cost on SQLite alone again. The copy is made again when the reads it would have answered are worth more than building it.
+
+| Median time of one write transaction | SQLite alone | Copy present | Copy given up |
+|---|---:|---:|---:|
+| Reads use the copy | 22.2 µs | 32.0 µs | not reached |
+| No read uses the copy | 44.2 µs | 54.8 µs | 47.8 µs |
+
+Measured with `bench/route-scenario` at `fbd6ca72`, 1,000,000 rows, medians of 3 runs. The copy was given up at about 577,000 rows, and writes into a larger table cost a little more on SQLite too: over the same last part of the run, the median is 47.5 µs on SQLite alone and 47.7 µs after the give-up.
+
 ## SQL
 
 - HumemDB's SQL is SQLite's SQL, plus a few extras that SQLite does not have: [`vector_distance` and pgvector's operators and index statement](cypher.md#pgvector-operators). An extra never changes what an SQLite statement means.

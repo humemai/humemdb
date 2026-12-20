@@ -842,8 +842,15 @@ impl Database {
         let Some(file) = self.path() else {
             return Ok(());
         };
-        let path = sidecar_path(file);
-        let mut slot = lock(&self.shared.analytics.0);
+        if self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0))? {
+            return Ok(());
+        }
+        self.build_copy()
+    }
+
+    /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there
+    /// was no capture.
+    fn drop_capture(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<bool> {
         let dropped = self.on_writer(|c| {
             self.in_schema_change(c, |c| {
                 let held: i64 = c.conn.query_row(
@@ -862,29 +869,33 @@ impl Database {
             })
         })?;
         if !dropped {
-            drop(slot);
-            return self.build_copy();
+            return Ok(false);
         }
         *slot = None;
         // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
         // and only a file that shows itself to be a copy of this code: any other is left where it is
-        if let Ok(_lock) = lock_file(&path)
-            && let Ok(Some(old)) = open_existing(&path, true)
+        if let Ok(_lock) = lock_file(path)
+            && let Ok(Some(old)) = open_existing(path, true)
         {
             drop(old);
-            remove_copy(&path);
+            remove_copy(path);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Give the capture up if a look at the copy's file of now still says that only a rebuild helps: the handle that asked
     /// may have held an older file open, which another handle or process has replaced since.
     fn drop_useless_log(&self) -> Result<()> {
-        *lock(&self.shared.analytics.0) = None;
-        match self.copy_pending()? {
-            CopyState::Rebuild { logged: true, .. } => self.give_up_capture(),
-            _ => Ok(()),
+        let Some(file) = self.path() else {
+            return Ok(());
+        };
+        let path = sidecar_path(file);
+        let mut slot = lock(&self.shared.analytics.0);
+        *slot = None;
+        if let CopyState::Rebuild { logged: true, .. } = self.copy_pending_in(&path, &mut slot)? {
+            self.drop_capture(&path, &mut slot)?;
         }
+        Ok(())
     }
 
     fn build_copy(&self) -> Result<()> {
@@ -936,6 +947,10 @@ impl Database {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(CopyState::Busy),
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         };
+        self.copy_pending_in(&path, &mut slot)
+    }
+
+    fn copy_pending_in(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<CopyState> {
         self.snapshot(|c| {
             let read = read_copy(c)?;
             let rebuild = || -> Result<CopyState> {
@@ -958,7 +973,7 @@ impl Database {
                 return rebuild();
             }
             if slot.is_none() {
-                *slot = open_existing(&path, false)?;
+                *slot = open_existing(path, false)?;
             }
             slot.as_ref()
                 .and_then(|s| {

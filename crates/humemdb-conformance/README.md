@@ -23,7 +23,7 @@ The test side of milestone M1: Cypher cases over small SQLite fixtures, with the
 | `tests/compiler-outcomes.tsv` | the outcome each case must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test compiler` writes it again) |
 | `tests/tck-outcomes.tsv` | the outcome each TCK scenario must keep on the compiler (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test tck` writes it again) |
 | `tests/golden-sql/<suite>.sql` | the SQL compiled for every case, so that a change of the planner or the renderer shows as a diff to review (`HUMEMDB_BLESS=1 cargo test -p humemdb-conformance --test golden_sql` writes them again) |
-| `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check them (`--check`) |
+| `tools/record.sh`, `tools/record_neo4j.py` | record the fixtures and answers once from a throwaway Neo4j, or check both (`--check`). Change a fixture in the recorder, never by hand: the next recording undoes a hand edit, and `--check` reports it |
 | `tools/vec1.sh` | build SQLite's `vec1` extension from the pinned 3.54.1 release, checked by hash, into `target/vec1/vec1.so` (CI runs it; `HUMEMDB_VEC1` names another path) |
 | `tools/record_paths.sh`, `tools/record_paths.py` | write the paths fixtures and record their answers once from a throwaway Neo4j (no `--check`) |
 | `tests/paths_work.rs` | counts the rows and the SQLite VM steps of a path length on a graph with a hub (not timed), and asserts that the search stays within the bound times the nodes (#668) |

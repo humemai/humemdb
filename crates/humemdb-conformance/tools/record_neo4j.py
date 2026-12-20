@@ -168,6 +168,9 @@ def value_type(v):
 
 
 SQL_TYPE = {"boolean": "INTEGER", "integer": "INTEGER", "float": "REAL", "string": "TEXT"}
+# The list properties that a fixture of the agent corpus stores as vec1 blobs (#484), as (table, property):
+# Neo4j has no type that tells a vector from another list of floats.
+VECTORS = {"agent": {("memory", "embedding")}}
 
 
 def q(name):
@@ -252,15 +255,29 @@ def expected(answer, ids, ordered, statement="", int_ids=None, label_sets=frozen
 
 
 def export(driver):
+    """Nodes and relationships in an order that depends on what they hold and not on Neo4j's internal
+    ids: Neo4j gives the ids of deleted nodes to new ones, so the ids of a fixture that is loaded
+    again can come in another order, and with them the `_key` of each row and every `$id`."""
     with driver.session() as s:
-        nodes = s.run(
-            "MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p ORDER BY id(n)"
-        ).data()
+        nodes = s.run("MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p").data()
         rels = s.run(
             "MATCH (a)-[r]->(b) RETURN elementId(r) AS e, type(r) AS t, elementId(a) AS a, "
-            "elementId(b) AS b, properties(r) AS p ORDER BY id(r)"
+            "elementId(b) AS b, properties(r) AS p"
         ).data()
+    text = {n["e"]: content([sorted(n["l"]), n["p"]]) for n in nodes}
+    links = {e: [] for e in text}
+    for r in rels:
+        links[r["a"]].append(content(["out", r["t"], r["p"], text[r["b"]]]))
+        links[r["b"]].append(content(["in", r["t"], r["p"], text[r["a"]]]))
+    # the internal id only decides between nodes that hold the same and are linked the same
+    nodes.sort(key=lambda n: (text[n["e"]], sorted(links[n["e"]]), n["i"]))
+    place = {n["e"]: i for i, n in enumerate(nodes)}
+    rels.sort(key=lambda r: (r["t"], content(r["p"]), place[r["a"]], place[r["b"]]))
     return nodes, rels
+
+
+def content(v):
+    return json.dumps(enc(v, {}), sort_keys=True, ensure_ascii=False)
 
 
 # -- tables from a graph (agent corpus) ------------------------------------------------------------
@@ -280,8 +297,9 @@ def columns_of(items):
     return out
 
 
-def tables_from_graph(nodes, rels):
-    """Schema, rows and mapping that hold exactly this graph, plus element id -> reference."""
+def tables_from_graph(nodes, rels, vectors=frozenset()):
+    """Schema, rows and mapping that hold exactly this graph, plus element id -> reference. `vectors`
+    names the node properties, as (table, property), that are stored as vec1 blobs."""
     ddl, data, ids = [], [], {}
     mapping = {"nodes": [], "relationships": [], "needs": []}
     by_labels = {}
@@ -294,14 +312,23 @@ def tables_from_graph(nodes, rels):
             name += "_"
         used.add(name)
         props = columns_of(items)
-        cols = ["_key INTEGER PRIMARY KEY"] + [f"{q(p['column'])} {SQL_TYPE.get(p['type'], 'TEXT')}" for p in props]
+        packed = {p["name"] for p in props if (name, p["name"]) in vectors}
+        for p in props:
+            if p["name"] in packed:
+                p["type"] = "vector"
+        cols = ["_key INTEGER PRIMARY KEY"] + [
+            f"{q(p['column'])} {'BLOB' if p['name'] in packed else SQL_TYPE.get(p['type'], 'TEXT')}" for p in props
+        ]
         ddl.append(f"CREATE TABLE {q(name)} ({', '.join(cols)});")
         for key, n in enumerate(items, start=1):
             table_of[n["e"]] = (name, key)
             ids[n["e"]] = f"{name}:{key}"
             ids[n["i"]] = f"{name}:{key}"
             names = ["_key"] + [p["column"] for p in props]
-            values = [str(key)] + [sql_literal(n["p"].get(p["name"])) for p in props]
+            values = [str(key)]
+            for p in props:
+                value = sql_literal(n["p"].get(p["name"]))
+                values.append(f"vec1_from_json({value})" if p["name"] in packed and value != "NULL" else value)
             data.append(f"INSERT INTO {q(name)} ({', '.join(q(c) for c in names)}) VALUES ({', '.join(values)});")
         mapping["nodes"].append({"table": name, "labels": list(labels), "key": ["_key"], "properties": props})
     by_type = {}
@@ -364,6 +391,8 @@ def needs_of(mapping):
         for p in item["properties"]:
             if p["type"] == "mixed":
                 needs.add("a property with several types")
+            elif p["type"] == "vector":
+                needs.add("vec1")
             elif p["type"] not in SQL_TYPE:
                 needs.add(f"a {p['type']} property")
     return sorted(needs)
@@ -564,7 +593,7 @@ def agent_corpus(driver, out):
     for name in sorted(v0):
         rn.load(driver, fx[name])
         nodes, rels = export(driver)
-        ddl, data, mapping, ids = tables_from_graph(nodes, rels)
+        ddl, data, mapping, ids = tables_from_graph(nodes, rels, VECTORS.get(name, frozenset()))
         write_fixture(out / "agent-corpus" / name, ddl, data, mapping)
         cfg_params = cfg.get(first_repo[name], {}).get("params", {})
         for row in v0[name]:
@@ -855,14 +884,23 @@ def main():
         if check:
             committed = {
                 c["id"]: c
-                for c in map(json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().splitlines())
+                # not splitlines(), which also cuts at a U+0085 inside a string
+                for c in map(
+                    json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().rstrip("\n").split("\n")
+                )
             }
             for c in cases:
                 if committed.get(c["id"], {}).get("expected") != c["expected"]:
                     differ += 1
                     print(f"differs: {suite} {c['id']}")
                     print("recorded: " + json.dumps(c["expected"], ensure_ascii=False, sort_keys=True))
-    if not check:
+    if check:  # a fixture edited by hand, which the next recording would undo
+        for f in sorted(x for x in out.rglob("*") if x.is_file() and x.name != "cases.jsonl"):
+            committed_file = CRATE / "fixtures" / f.relative_to(out)
+            if not committed_file.exists() or committed_file.read_bytes() != f.read_bytes():
+                differ += 1
+                print(f"differs: the fixture file {f.relative_to(out)}")
+    else:
         meta = {
             "image": image,
             "server": comps,

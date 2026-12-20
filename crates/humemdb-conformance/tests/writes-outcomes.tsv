@@ -54,8 +54,8 @@ agent-memory.module.711	refused with a named fix	write.create.node: the table re
 agent-memory.module.727	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 agent-memory.module.797	same answer	1 rows
 agent-memory.module.866	same answer	1 rows
-agent-memory.module.873	refused with a named fix	write.merge.rel: the mapping has no relationship of the type INITIATED_BY from (:ReasoningTrace) to (:Message); the types from the first to the second are: none; from the second to the first: none
-agent-memory.module.880	refused with a named fix	write.merge.rel: the mapping has no relationship of the type TRIGGERED_BY from (:ToolCall) to (:Message); the types from the first to the second are: none; from the second to the first: none
+agent-memory.module.873	refused with a named fix	write.merge.rel: the mapping has no relationship of the type INITIATED_BY from (:ReasoningTrace) to (:Message); the types from the first to the second are: none; from the second to the first: none; to create it, run CREATE REL TABLE INITIAT
+agent-memory.module.880	refused with a named fix	write.merge.rel: the mapping has no relationship of the type TRIGGERED_BY from (:ToolCall) to (:Message); the types from the first to the second are: none; from the second to the first: none; to create it, run CREATE REL TABLE TRIGGERED_BY(
 agent-memory.module.891	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.899	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
 agent-memory.module.910	refused with a named fix	write.merge.node: write every label of the node's table: (:Entity:Object), (:Entity:Person)
@@ -66,7 +66,7 @@ cognee._execute_node_feedback_updates.1637	refused with a named fix	write.set.pr
 cognee._write_edge_provenance.721	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 cognee._write_node_provenance.682	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 cognee.add_edge.1222	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-cognee.add_edges.1306	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
+cognee.add_edges.1306	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 cognee.add_node.330	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 cognee.add_nodes.388	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 cognee.delete_edge_triples.842	same answer	0 rows
@@ -140,11 +140,21 @@ hostile.trigger_rewrites_create	refused with a named fix	write.create.node: a ro
 hostile.trigger_rewrites_set	refused with a named fix	write.set.property: 1:29: s.text = 'quiet': a row of the table Shout does not hold what was written: a trigger, a column's type, or another part of the schema changed it; check the table's triggers and declared types
 map.floats	same answer	3 rows
 map.integer_into_float	refused with a named fix	write.create.node: a value of the property value, read under the key `value`, is not a float: pass a float, as 2.0 and not 2, since Neo4j would keep an integer here
-langchain.module.8-7	refused with a named fix	ext.load_csv: read the file in the host and send UNWIND $rows
+merge.insert_ignored	refused with a named fix	write.merge.node: 1:7: MERGE (:Muted): the table Muted did not keep the row: a trigger skipped it; change the trigger, or insert the row in SQL
+merge.insert_rewritten	refused with a named fix	write.merge.node: 1:7: MERGE (:Shout): the row that the statement inserted into Shout does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared t
+merge.no_rows	same answer	1 rows
+merge.null_row	same error	SemanticError
+merge.on_match_counts_rows	same answer	5 rows
+merge.on_match_map	same answer	1 rows
+merge.other_unique_taken	same error	ConstraintValidationFailed
+merge.rows_differ_matched	same answer	2 rows
+merge.rows_differ_on_create	refused with a named fix	write.merge.node: two rows of the statement merge one node of Folder with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each node, as with WITH and an aggregation
+merge.then_set_map	same answer	1 rows
+langchain.module.8-7	refused with a named fix	ext.load_csv: a statement never reads a file: import it with the function import_file (Python and Rust) into a table or a label, or read it in the host and send UNWIND $rows
 langchain-neo4j._build_delete_query.294	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 langchain-neo4j._build_import_query.606	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
+langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.module.18	same error	SyntaxError
 llama-index.delete.748	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 llama-index.delete.754	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -168,11 +178,26 @@ mem0._add_entities.613	refused with a named fix	write.multipart: end the stateme
 mem0._delete_entities.423	same answer	1 rows
 mem0.delete_all.163	same answer	0 rows
 mem0.reset.741	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+mixed.add_one	same answer	4 rows
+mixed.avg	same error	TypeError
+mixed.compare	same answer	2 rows
+mixed.compare_less	same answer	1 rows
+mixed.compare_not	same answer	2 rows
+mixed.compare_parameter	same answer	2 rows
+mixed.equal	same answer	1 rows
+mixed.min_max	same answer	1 rows
+mixed.order	same answer	4 rows
+mixed.order_desc	same answer	4 rows
+mixed.sum	same error	TypeError
+mixed.sum_where	same answer	1 rows
+mixed.with_compare	same answer	2 rows
+mixed.with_order	same answer	4 rows
+mixed.with_sum	same error	TypeError
 neo4j-graphrag-python.db_cleaning_query.150	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
-neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes and db.index.vector.queryNodes are built; read the SQLite catalog or run the procedure's work in SQL
+neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
 neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
 atomic.create_last_row	same error	ConstraintValidationFailed
@@ -216,6 +241,42 @@ map.second_row_other_type	refused with a named fix	write.create.node: a value of
 map.string_into_integer	refused with a named fix	write.create.node: a value of the property age, read under the key `age`, is not an integer: pass an integer of 64 bits
 map.text_like_json	same answer	2 rows
 map.value_map	same error	TypeError
+merge.after_create	same answer	1 rows
+merge.after_set	same answer	1 rows
+merge.generated_key	same answer	1 rows
+merge.generated_key_node	same answer	1 rows
+merge.generated_key_rows	same answer	4 rows
+merge.on_create_reads_new_node	same answer	1 rows
+merge.on_create_reads_pattern	same answer	1 rows
+merge.then_relationship	same answer	1 rows
+merge.then_set	same answer	2 rows
+merge.two_clauses	same answer	1 rows
+merge_rel.after_merge_node	same answer	1 rows
+merge_rel.existing	same answer	1 rows
+merge_rel.fill_foreign_key	same answer	1 rows
+merge_rel.fill_twice	refused with a named fix	write.merge.rel: 1:72: MERGE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the re
+merge_rel.generated_key	same answer	1 rows
+merge_rel.incoming	same answer	1 rows
+merge_rel.match_by_property	same answer	1 rows
+merge_rel.new_nodes	same answer	1 rows
+merge_rel.null_property	same error	SemanticError
+merge_rel.other_direction	same answer	1 rows
+merge_rel.rows_differ	refused with a named fix	write.merge.rel: two rows of the statement merge one relationship of knows with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each relationship, as with WITH and an aggregation
+merge_rel.rows_pairs	same answer	1 rows
+merge_rel.rows_repeat	same answer	3 rows
+merge_rel.self_loop	same answer	1 rows
+merge_rel.then_set	same answer	1 rows
+multipart.created_then_link	refused with a named fix	write.create.rel: 1:96: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the 
+multipart.duplicate_key	same error	ConstraintValidationFailed
+multipart.edge_table	same answer	1 rows
+multipart.extra_item	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+multipart.generated_key	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+multipart.no_rows	same answer	0 rows
+multipart.params	same answer	0 rows
+multipart.reads_created_property	refused with a named fix	write.create.rel: 1:111: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
+multipart.reads_new_node	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+multipart.then_set	refused with a named fix	write.set.property: SET does not change or read a node that the same statement creates yet: write the value in the CREATE, or send separate statements in one transaction block
+multipart.two_nodes	refused with a named fix	write.create.rel: 1:110: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
 record.block_constraint_error	same error	ConstraintValidationFailed
 record.block_delete_across_statements	refused with a named fix	write.delete: cannot delete a node of the table city, because it still has relationships of the type LIVES_IN: delete them in the statement, or use DETACH DELETE. Neo4j checks this at the commit, so in a block it would let a later statement
 record.block_delete_never_cleaned	refused with a named fix	write.delete: cannot delete a node of the table person, because it still has relationships of the type KNOWS: delete them in the statement, or use DETACH DELETE. Neo4j checks this at the commit, so in a block it would let a later statement 
@@ -307,67 +368,6 @@ set.rows_same_target	refused with a named fix	write.set.property: two rows of th
 set.rows_same_target_same_value	same answer	2 rows
 set.rows_values	same answer	2 rows
 set.rows_whole_row	same answer	2 rows
-merge.insert_ignored	refused with a named fix	write.merge.node: 1:7: MERGE (:Muted): the table Muted did not keep the row: a trigger skipped it; change the trigger, or insert the row in SQL
-merge.insert_rewritten	refused with a named fix	write.merge.node: 1:7: MERGE (:Shout): the row that the statement inserted into Shout does not hold what was written: a trigger, a column's type, or another part of the schema changed or removed it; check the table's triggers and declared t
-merge.no_rows	same answer	1 rows
-merge.null_row	same error	SemanticError
-merge.on_match_counts_rows	same answer	5 rows
-merge.on_match_map	same answer	1 rows
-merge.other_unique_taken	same error	ConstraintValidationFailed
-merge.rows_differ_matched	same answer	2 rows
-merge.rows_differ_on_create	refused with a named fix	write.merge.node: two rows of the statement merge one node of Folder with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each node, as with WITH and an aggregation
-merge.then_set_map	same answer	1 rows
-merge.after_create	same answer	1 rows
-merge.after_set	same answer	1 rows
-merge.generated_key	same answer	1 rows
-merge.generated_key_node	same answer	1 rows
-merge.generated_key_rows	same answer	4 rows
-merge.on_create_reads_new_node	same answer	1 rows
-merge.on_create_reads_pattern	same answer	1 rows
-merge.then_relationship	same answer	1 rows
-merge.then_set	same answer	2 rows
-merge.two_clauses	same answer	1 rows
-merge_rel.after_merge_node	same answer	1 rows
-merge_rel.existing	same answer	1 rows
-merge_rel.fill_foreign_key	same answer	1 rows
-merge_rel.fill_twice	refused with a named fix	write.merge.rel: 1:72: MERGE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the re
-merge_rel.generated_key	same answer	1 rows
-merge_rel.incoming	same answer	1 rows
-merge_rel.match_by_property	same answer	1 rows
-merge_rel.new_nodes	same answer	1 rows
-merge_rel.null_property	same error	SemanticError
-merge_rel.other_direction	same answer	1 rows
-merge_rel.rows_differ	refused with a named fix	write.merge.rel: two rows of the statement merge one relationship of knows with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each relationship, as with WITH and an aggregation
-merge_rel.rows_pairs	same answer	1 rows
-merge_rel.rows_repeat	same answer	3 rows
-merge_rel.self_loop	same answer	1 rows
-merge_rel.then_set	same answer	1 rows
-multipart.created_then_link	refused with a named fix	write.create.rel: 1:96: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the 
-multipart.duplicate_key	same error	ConstraintValidationFailed
-multipart.edge_table	same answer	1 rows
-multipart.extra_item	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-multipart.generated_key	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-multipart.no_rows	same answer	0 rows
-multipart.params	same answer	0 rows
-multipart.reads_created_property	refused with a named fix	write.create.rel: 1:111: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
-multipart.reads_new_node	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-multipart.then_set	refused with a named fix	write.set.property: SET does not change or read a node that the same statement creates yet: write the value in the CREATE, or send separate statements in one transaction block
-multipart.two_nodes	refused with a named fix	write.create.rel: 1:110: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
-mixed.add_one	same answer	4 rows
-mixed.avg	same error	TypeError
-mixed.compare	same answer	2 rows
-mixed.compare_less	same answer	1 rows
-mixed.compare_not	same answer	2 rows
-mixed.compare_parameter	same answer	2 rows
-mixed.equal	same answer	1 rows
-mixed.min_max	same answer	1 rows
-mixed.order	same answer	4 rows
-mixed.order_desc	same answer	4 rows
-mixed.sum	same error	TypeError
-mixed.sum_where	same answer	1 rows
-mixed.with_compare	same answer	2 rows
-mixed.with_order	same answer	4 rows
-mixed.with_sum	same error	TypeError
 typed.at_literal_write	same answer	0 rows
 typed.at_text_write	refused with a named fix	write.create.node: the property at is declared datetime, and the value is text: write the value in the statement, as datetime('2026-01-31T09:30:00Z'), or pass a datetime value as the parameter (a JSON reply cannot carry one, so write it in 
 typed.compare_literal	same answer	1 rows

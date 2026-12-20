@@ -602,6 +602,17 @@ pub const MAX_UNREAD_PRODUCT: u64 = 1_000_000;
 /// The code of the check that refuses it, a row of the matrix (`docs/research/cypher-support-matrix.csv`).
 const UNREAD_PRODUCT_FEATURE: &str = "read.match.unread_product";
 
+thread_local! {
+    static SELECTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many `SELECT`s of a pattern this thread has built so far. A test reads it to show that a
+/// refusal came before any was built (#796).
+#[doc(hidden)]
+pub fn selects_built() -> usize {
+    SELECTS_BUILT.with(|n| n.get())
+}
+
 /// The most tables SQLite joins in one `SELECT`.
 const MAX_JOINED_TABLES: usize = 64;
 
@@ -654,9 +665,66 @@ impl<'a> Planner<'a> {
         crate::prune::same_row(plan, &keys);
         crate::prune::passed_collations(plan);
         if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
-            return Err(self.refuse("read.match.too_many_tables", TOO_MANY_TABLES_FIX));
+            return Err(self.too_many_tables());
         }
         Ok(())
+    }
+
+    fn too_many_tables(&self) -> Error {
+        self.refuse("read.match.too_many_tables", TOO_MANY_TABLES_FIX)
+    }
+
+    /// Whether a way to match the pattern certainly joins more tables than SQLite does, found
+    /// from the ways alone, before any SELECT is built (#796): each hop over a table of its own
+    /// is one table whatever is dropped later, and so is each node whose non-key property the
+    /// final `RETURN` of the one `MATCH` reads (a join to a node is only dropped when its key is
+    /// all that is read). A pattern that fits after the planner has dropped joins is never
+    /// refused here, because only tables that stay are counted.
+    fn certainly_too_wide(&self, paths: &[Path], alts: &[Alt]) -> bool {
+        let [
+            Clause::Match {
+                optional: false,
+                paths: whole,
+                ..
+            },
+            Clause::Project(last),
+        ] = self.b.clauses.as_slice()
+        else {
+            return false;
+        };
+        if !last.last || whole.as_slice() != paths {
+            return false;
+        }
+        let read: Vec<VarId> = last
+            .items
+            .iter()
+            .filter_map(|it| match &it.expr {
+                Expr::Prop(v, name)
+                    if matches!(self.b.vars[*v].kind, VarKind::Node { .. })
+                        && self.b.holds_off_key(self.m, *v, name) =>
+                {
+                    Some(*v)
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        alts.iter().any(|alt| {
+            let links = alt
+                .picks
+                .iter()
+                .flatten()
+                .filter(|c| {
+                    matches!(
+                        self.m.relationships[c.source].origin,
+                        RelationshipOrigin::Table { .. }
+                    )
+                })
+                .count();
+            let nodes = read.iter().filter(|v| alt.labels.contains_key(v)).count();
+            links + nodes > MAX_JOINED_TABLES
+        })
     }
 
     /// The held rows of a write, with each of `vars` as it is now: a node or a relationship
@@ -1924,6 +1992,9 @@ impl Planner<'_> {
         } else {
             self.alternatives(paths)?
         };
+        if self.certainly_too_wide(paths, &alts) {
+            return Err(self.too_many_tables());
+        }
         let tests: BTreeSet<VarId> = if set_only {
             unread.clone()
         } else {
@@ -2599,6 +2670,7 @@ impl Planner<'_> {
         shapes: &[Shape],
         tests: &BTreeSet<VarId>,
     ) -> Plan {
+        SELECTS_BUILT.with(|n| n.set(n.get() + 1));
         let mut tables: Vec<(String, String)> = Vec::new();
         let mut preds: Vec<SExpr> = Vec::new();
         let mut node_at: BTreeMap<VarId, (String, usize)> = BTreeMap::new();

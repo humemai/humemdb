@@ -21,5 +21,22 @@ fn main() {
             written += 1;
         }
     }
+    // statements that the fuzzer found slow, kept as seeds: a long variable-length path whose
+    // compile took seconds in the instrumented build (#796). They read the composite-key
+    // fixture of the paths suite, `Item` and `LINK`.
+    let slow = [
+        "MATCH path = (a:Item)-[:LINK*..64]->(b:Item) RETURN a.k1 AS a1, a.k2TCH  AS a2, b.k1",
+        "MATCH path = (a:Item)-[:LINK*..64]->(b:Item) RETURN a.k1 AS a1, a.k2TCH  AS a2, b.kci1",
+    ];
+    let index = names
+        .iter()
+        .position(|n| n == "paths/comp")
+        .expect("the fixture paths/comp");
+    for (i, statement) in slow.iter().enumerate() {
+        let mut bytes = vec![index as u8];
+        bytes.extend_from_slice(statement.as_bytes());
+        std::fs::write(format!("{dir}/slow-{i}"), bytes).expect("a seed");
+        written += 1;
+    }
     println!("{written} seeds in {dir}");
 }

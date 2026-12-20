@@ -474,6 +474,16 @@ pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
     // each dropped table, with what stands in for its columns, in terms of the tables kept
     let mut gone: BTreeMap<String, BTreeMap<String, SExpr>> = BTreeMap::new();
     let aliases: Vec<String> = stand_ins.keys().cloned().collect();
+    // the tables that a stand-in reads: a dropped table that none of them reads has nothing to
+    // rewrite in the others, so a long path does not walk every stand-in once per dropped table.
+    // What a stand-in is rewritten to is made of the columns of other stand-ins, so the set
+    // stays whole.
+    let standing_on: BTreeSet<String> = stand_ins
+        .values()
+        .flatten()
+        .flat_map(|(_, e)| read_by(e))
+        .map(|(a, _)| a)
+        .collect();
     for alias in aliases {
         let Some(cands) = stand_ins.remove(&alias) else {
             continue;
@@ -500,12 +510,14 @@ pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
         for (a, n) in now {
             read.entry(a).or_default().insert(n);
         }
-        for e in stand_ins
-            .values_mut()
-            .flat_map(|v| v.iter_mut().map(|(_, e)| e))
-            .chain(gone.values_mut().flat_map(|m| m.values_mut()))
-        {
-            expr_each(e, &mut |x| stand_in(x, &alias, &by));
+        if standing_on.contains(&alias) {
+            for e in stand_ins
+                .values_mut()
+                .flat_map(|v| v.iter_mut().map(|(_, e)| e))
+                .chain(gone.values_mut().flat_map(|m| m.values_mut()))
+            {
+                expr_each(e, &mut |x| stand_in(x, &alias, &by));
+            }
         }
         gone.insert(alias, by);
     }

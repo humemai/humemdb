@@ -778,7 +778,9 @@ impl Database {
                 guard.attach();
                 let db = db;
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
-                let outcome = if unrepaid > GIVE_UP_AFTER {
+                let outcome = if crate::copy_life::stopping() {
+                    Ok(())
+                } else if unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
                 } else {
                     db.build_copy()
@@ -851,6 +853,10 @@ impl Database {
         };
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
+        if let Some(open) = slot.as_ref() {
+            // a connection that an earlier read opened: the stop must reach it too (#777)
+            crate::copy_life::duck_opened(open.duck.interrupt_handle());
+        }
         // the thread's own handle is one; any other means the database is still in use
         self.sync(
             &path,

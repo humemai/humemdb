@@ -29,7 +29,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::{Database, lock};
@@ -55,6 +55,9 @@ pub(crate) struct Live {
 
 static LIVE: Mutex<Vec<Arc<Live>>> = Mutex::new(Vec::new());
 static GONE: Condvar = Condvar::new();
+/// Set when the process starts to end, under the lock of [`LIVE`]: until when all the calls of [`stop_all`] that the
+/// end of the process makes may wait together. A thread that is listed after that is stopped from its start.
+static END: OnceLock<Instant> = OnceLock::new();
 static HOOKS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
@@ -152,15 +155,17 @@ pub(crate) struct Guard(Arc<Live>);
 impl Guard {
     /// List a thread that is about to start for the database whose shared state is at `key`.
     pub(crate) fn enter(key: usize) -> Guard {
+        let mut list = lock(&LIVE);
         let live = Arc::new(Live {
             key,
             pid: std::process::id(),
-            stop: AtomicBool::new(false),
+            stop: AtomicBool::new(END.get().is_some()),
             duck: Mutex::new(Vec::new()),
             lite: Mutex::new(Vec::new()),
             hooked: AtomicBool::new(false),
         });
-        lock(&LIVE).push(live.clone());
+        list.push(live.clone());
+        drop(list);
         watch_end();
         register_hook(MAX_HOOKS / 2);
         Guard(live)
@@ -190,7 +195,7 @@ fn current() -> Option<Arc<Live>> {
     CURRENT.try_with(|c| c.borrow().clone()).ok().flatten()
 }
 
-/// A DuckDB connection opened on this thread: interrupted by [`stop_all`]. A no-op on any other thread.
+/// A DuckDB connection opened or taken over on this thread: interrupted by [`stop_all`]. A no-op on any other thread.
 pub(crate) fn duck_opened(handle: Arc<duckdb::InterruptHandle>) {
     if let Some(live) = current() {
         lock(&live.duck).push(handle);
@@ -222,8 +227,11 @@ pub(crate) fn stop_all(key: Option<usize>) {
     }
     let pid = std::process::id();
     let mine = |l: &Arc<Live>| l.pid == pid && key.is_none_or(|k| l.key == k);
-    let deadline = Instant::now() + MAX_WAIT;
     let mut list = lock(&LIVE);
+    let mut deadline = Instant::now() + MAX_WAIT;
+    if key.is_none() {
+        deadline = *END.get_or_init(|| deadline);
+    }
     loop {
         let todo: Vec<Arc<Live>> = list.iter().filter(|l| mine(l)).cloned().collect();
         if todo.is_empty() {

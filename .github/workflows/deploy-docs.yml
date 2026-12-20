@@ -2,8 +2,8 @@
 # humemai/humemai-docs repository under the prefix `humemdb`. Only released versions are published, never
 # a dev version; the docs of main are read on GitHub. Started by hand from a version tag (#25), it
 # deploys the docs of that tag as `<tag>` with the alias `latest`, and makes `latest` the default of the
-# site. It never runs on a push or a tag, and it needs the environment `docs-release`, which the owner
-# protects.
+# site. It never runs on a push or a tag, and it needs the environment `docs-release`, which takes version
+# tags only and asks for no approval: the PyPI release of the same version has one.
 #
 # It never runs on a pull request. It needs the organization secret HUMEMAI_DOCS_TOKEN, which
 # humemai/humemai-docs accepts a push with.

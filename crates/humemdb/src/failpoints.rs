@@ -48,7 +48,8 @@ mod on {
     /// The points of the analytical copy (feature `analytics`, #158), in the order a build, a
     /// catch-up and a log trim reach them. Kept apart from [`POINTS`]: the worker of the write
     /// test never reaches them.
-    pub const COPY_POINTS: [&str; 9] = [
+    pub const COPY_POINTS: [&str; 10] = [
+        "rebuild.after_create",
         "rebuild.mid",
         "rebuild.before_publish",
         "rebuild.swap",

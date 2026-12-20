@@ -1953,14 +1953,25 @@ fn rebuild(
     remove_copy(&new);
     // a staging file of this build that is left unfinished (an error, or a stop when the database closes or the
     // process ends, #777) goes now: before its format row it is not shown to be ours, and the next build would refuse it
+    let making = with_suffix(path, ".making");
     let staged = (|| -> Result<String> {
+        // The mark is written in a file under a name that only this code uses, and the file takes the staging name after
+        // it: a file under the staging name always shows itself to be ours, and one under the private name, left by a
+        // process that died between creating it and writing the mark, is ours by that name and goes here (#787).
+        remove_copy(&making);
+        {
+            let first = open_duck(&making).map_err(duck_error)?;
+            crate::failpoints::hit("rebuild.after_create")?;
+            first
+                .execute_batch(&format!(
+                    "CREATE SCHEMA humemdb_analytics; CREATE TABLE {META} (k VARCHAR, v VARCHAR); \
+                     INSERT INTO {META} VALUES ('format', 'building'); CREATE SCHEMA hdb; CHECKPOINT"
+                ))
+                .map_err(duck_error)?;
+        }
+        std::fs::rename(&making, &new)
+            .map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
         let duck = open_duck(&new).map_err(duck_error)?;
-        // the format row first, so that a build that dies can be recognised as ours
-        duck.execute_batch(&format!(
-            "CREATE SCHEMA humemdb_analytics; CREATE TABLE {META} (k VARCHAR, v VARCHAR); \
-             INSERT INTO {META} VALUES ('format', 'building'); CREATE SCHEMA hdb; CHECKPOINT"
-        ))
-        .map_err(duck_error)?;
         for t in tables {
             let defs: Vec<String> = t
                 .columns
@@ -1996,6 +2007,7 @@ fn rebuild(
     let token = match staged {
         Ok(token) => token,
         Err(e) => {
+            remove_copy(&making);
             remove_copy(&new);
             return Err(e);
         }

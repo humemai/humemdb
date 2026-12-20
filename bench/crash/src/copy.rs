@@ -148,6 +148,8 @@ pub fn side_files(dir: &Path) -> Vec<std::path::PathBuf> {
         "-duckdb.lock",
         "-duckdb.building",
         "-duckdb.building.wal",
+        "-duckdb.making",
+        "-duckdb.making.wal",
     ]
     .iter()
     .map(|s| dir.join(format!("{FILE}{s}")))

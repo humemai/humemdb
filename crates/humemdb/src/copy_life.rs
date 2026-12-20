@@ -10,11 +10,15 @@
 //!   up after [`MAX_WAIT`]. It abandons the work and does not finish it: a rebuild is made in a staging file that
 //!   replaces the copy at the end, and a catch-up is one DuckDB transaction, so an interrupted copy is the old valid
 //!   one or is rebuilt (the crash tests at the named points of #158 cover the same states).
-//! - It runs when the last handle of the database is dropped (`Drop for Database`), so that a close waits briefly,
-//!   and from an `atexit` hook, which covers a program that ends with the handle open (a Python script that never
-//!   closes) and `std::process::exit`. The hook is registered when a thread starts and again after its first DuckDB
-//!   connection is open: C++ runs the destructors of function-local statics in the reverse order of their
-//!   construction, so a hook registered after DuckDB has built what it uses runs before their destructors.
+//! - It runs when the last handle of the database is dropped (`Drop for Database`), so that a close waits briefly.
+//! - A program that ends with the handle open (a Python script that never closes, `std::process::exit`) is stopped by
+//!   [`AtEnd`], a thread-local value of the main thread: `exit` destroys those of the thread that calls it before it
+//!   runs any `atexit` function and any destructor of a C++ static. The order matters: DuckDB builds some statics
+//!   late (its table of keywords at the first flush of an appender), and those are destroyed before an `atexit`
+//!   function that was registered earlier runs, under the thread that uses them.
+//! - An `atexit` hook stays for what [`AtEnd`] does not see: `exit` called on another thread, and Windows. It is
+//!   registered when a thread starts and again after its first DuckDB connection is open, so it runs before the
+//!   destructors of all that DuckDB built until then, but not of what it builds later.
 //! - The thread never waits for itself: a drop on the worker thread (it holds the last handle when the user's is
 //!   gone) only stops. A thread that panics leaves the list by a guard, so the wait never hangs on it. A forked
 //!   child has no such thread, only its copy of the list: [`stop_all`] gives up there after the same bound.
@@ -66,6 +70,59 @@ extern "C" fn at_exit() {
     stop_all(None);
 }
 
+/// On the main thread, stops the threads when it is destroyed, which is when the process ends. On any other thread
+/// it does nothing: that thread ends while the program goes on.
+struct AtEnd {
+    main: bool,
+}
+
+thread_local! {
+    static AT_END: AtEnd = AtEnd { main: on_main_thread() };
+}
+
+impl Drop for AtEnd {
+    fn drop(&mut self) {
+        if self.main {
+            stop_all(None);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn on_main_thread() -> bool {
+    // "<process>/task/<thread>": the main thread has the number of the process
+    std::fs::read_link("/proc/thread-self").is_ok_and(|p| {
+        let mut parts = p.iter();
+        let process = parts.next();
+        process.is_some() && process == parts.next_back()
+    })
+}
+
+#[cfg(target_vendor = "apple")]
+fn on_main_thread() -> bool {
+    unsafe extern "C" {
+        fn pthread_main_np() -> std::os::raw::c_int;
+    }
+    // SAFETY: takes nothing and only reads which thread calls it
+    unsafe { pthread_main_np() != 0 }
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+fn on_main_thread() -> bool {
+    false
+}
+
+/// Called when a database is opened and when a background thread is about to start: from then on the end of the
+/// process stops the threads, when this is the main thread ([`AtEnd`]).
+pub(crate) fn watch_end() {
+    let _ = AT_END.try_with(|_| ());
+}
+
+/// Test only: how many background threads of this process have not ended.
+pub fn copy_threads() -> usize {
+    lock(&LIVE).len()
+}
+
 /// Register the hook unless `limit` registrations were made: a thread start may use half of them, so that the ones
 /// after a DuckDB connection is open (the ones that matter for the order) are always left.
 fn register_hook(limit: usize) {
@@ -104,6 +161,7 @@ impl Guard {
             hooked: AtomicBool::new(false),
         });
         lock(&LIVE).push(live.clone());
+        watch_end();
         register_hook(MAX_HOOKS / 2);
         Guard(live)
     }
@@ -139,7 +197,7 @@ pub(crate) fn duck_opened(handle: Arc<duckdb::InterruptHandle>) {
         if live.stop.load(Ordering::Relaxed) {
             live.interrupt();
         }
-        // DuckDB has now built what it keeps for the process: a hook registered here runs before their destructors
+        // DuckDB has now built most of what it keeps for the process: a hook registered here runs before its destructors
         if !live.hooked.swap(true, Ordering::Relaxed) {
             register_hook(MAX_HOOKS);
         }

@@ -1,15 +1,22 @@
 //! A process that ends while the background thread builds or catches up the DuckDB copy (#777): it must exit
 //! normally, not with a segmentation fault from DuckDB's global objects being destroyed under that thread.
-//! Each case runs a helper process (this test binary, started again with `HUMEMDB_EXIT_CASE` set), which
-//! starts the background work and ends right away: by returning from the test with the database dropped, with
+//! Each case runs a helper process (this binary, started again with `HUMEMDB_EXIT_CASE` set), which
+//! starts the background work and ends right away: by returning from `main` with the database dropped, with
 //! the handle leaked (a script that never closes), or by `std::process::exit` with the handle open.
-#![cfg(feature = "analytics")]
+//! It has a `main` of its own (`harness = false`): the test harness runs every test on a thread of its own, and a
+//! program ends on its main thread.
 
 use humemdb::{Database, Engine};
 use std::path::PathBuf;
 use std::process::Command;
 
 const AGG: &str = "SELECT grp, count(*), max(amount) FROM big GROUP BY grp ORDER BY grp";
+
+#[cfg(not(windows))]
+unsafe extern "C" {
+    fn atexit(cb: extern "C" fn()) -> std::os::raw::c_int;
+    fn _exit(code: std::os::raw::c_int) -> !;
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("humemdb-exit-{name}-{}", std::process::id()));
@@ -32,12 +39,8 @@ fn table(db: &Database, n: i64) {
 }
 
 /// The helper: start the background work named by `case` ("build" or "catchup", then "-return", "-forget" or
-/// "-exit") and end. Does nothing when the variable is not set (the normal run of this file).
-#[test]
-fn helper_process_ends_during_background_work() {
-    let Ok(case) = std::env::var("HUMEMDB_EXIT_CASE") else {
-        return;
-    };
+/// "-exit") and end.
+fn helper(case: &str) {
     let dir = PathBuf::from(std::env::var("HUMEMDB_EXIT_DIR").unwrap());
     let db = Database::open(dir.join("h.db")).unwrap();
     table(&db, 600_000);
@@ -52,6 +55,9 @@ fn helper_process_ends_during_background_work() {
         db.set_route_observing(false);
         db.query_routed(AGG, &[]).unwrap();
     }
+    if case.contains("-late-") {
+        db.copy_build_probe().hold_at_second_page();
+    }
     let started = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(started.engine, Engine::Sqlite, "{}", started.reason);
     assert_eq!(db.copy_builds_started(), 1, "{}", started.reason);
@@ -64,6 +70,21 @@ fn helper_process_ends_during_background_work() {
         println!("ENDING {ns}");
         drop(db);
     };
+    #[cfg(not(windows))]
+    if case.contains("-late-") {
+        // DuckDB builds some C++ statics late, and they are destroyed before an `atexit` function registered earlier
+        // runs. This function stands for such a destructor: registered last, while the build is known to run, it ends
+        // the process with 42 when the thread is still there.
+        extern "C" fn late_static() {
+            if humemdb::copy_threads() > 0 {
+                unsafe { _exit(42) };
+            }
+        }
+        let probe = db.copy_build_probe();
+        probe.wait_parked();
+        assert_eq!(unsafe { atexit(late_static) }, 0);
+        probe.release();
+    }
     if case.ends_with("-forget") {
         ending(None);
         std::mem::forget(db);
@@ -84,12 +105,6 @@ fn run_cases(case: &str, runs: usize) {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let out = Command::new(&exe)
-            .args([
-                "--exact",
-                "helper_process_ends_during_background_work",
-                "--nocapture",
-                "--test-threads=1",
-            ])
             .env("HUMEMDB_EXIT_CASE", case)
             .env("HUMEMDB_EXIT_DIR", &dir)
             // the shadow mode of the soak (#651) builds the copy inside the read, so no background work would be running
@@ -149,32 +164,29 @@ fn runs() -> usize {
         .unwrap_or(10)
 }
 
-#[test]
-fn a_process_ends_during_a_background_build_with_the_database_dropped() {
-    run_cases("build-return", runs());
-}
+/// Every way to end, during a build and during a catch-up. "build-late" also checks that the thread is gone before
+/// the first destructor of a C++ static runs, whenever DuckDB built that static.
+const CASES: &[&str] = &[
+    "build-return",
+    "build-forget",
+    "build-exit",
+    "catchup-return",
+    "catchup-forget",
+    "catchup-exit",
+    #[cfg(not(windows))]
+    "build-late-forget",
+    #[cfg(not(windows))]
+    "build-late-exit",
+];
 
-#[test]
-fn a_process_ends_during_a_background_build_with_the_handle_never_closed() {
-    run_cases("build-forget", runs());
-}
-
-#[test]
-fn a_process_exits_during_a_background_build_with_the_handle_open() {
-    run_cases("build-exit", runs());
-}
-
-#[test]
-fn a_process_ends_during_a_background_catch_up_with_the_database_dropped() {
-    run_cases("catchup-return", runs());
-}
-
-#[test]
-fn a_process_ends_during_a_background_catch_up_with_the_handle_never_closed() {
-    run_cases("catchup-forget", runs());
-}
-
-#[test]
-fn a_process_exits_during_a_background_catch_up_with_the_handle_open() {
-    run_cases("catchup-exit", runs());
+fn main() {
+    if let Ok(case) = std::env::var("HUMEMDB_EXIT_CASE") {
+        return helper(&case);
+    }
+    // the cases run side by side, as the tests of a harness do; a panic in one fails the program
+    std::thread::scope(|s| {
+        for case in CASES {
+            s.spawn(|| run_cases(case, runs()));
+        }
+    });
 }

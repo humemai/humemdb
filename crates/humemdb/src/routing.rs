@@ -729,6 +729,8 @@ impl Database {
         // the first call sets up the copy's log and triggers, which is a schema change of its own:
         // a change seen between the facts and the answer is tried once more
         let mut attempt = 0;
+        // the build or catch-up that this read waited for, whichever pass it was in
+        let mut waited = None;
         let (rows, names, reason) = loop {
             attempt += 1;
             // the first pass counts the entry checks too
@@ -766,6 +768,7 @@ impl Database {
                 }
                 let (r, e, joined) = judged?;
                 join = joined;
+                waited = joined.or(waited);
                 (Cow::Owned(r), Some(e))
             } else {
                 (
@@ -839,7 +842,7 @@ impl Database {
                                 .judged
                                 .build_gen
                                 .load(std::sync::atomic::Ordering::Relaxed)
-                                == started_builds
+                                == waited.unwrap_or(started_builds)
                         {
                             self.shared
                                 .judged
@@ -1096,6 +1099,36 @@ impl Database {
                 // rows (`ROWS_PER_PAGE`), which only sets how late a rebuild that no read used starts
                 let price =
                     worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
+                if verdict.saving > price {
+                    // this read alone saves more than the rebuild costs, so it waits for it, as a read waits for a
+                    // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,
+                    // and the next batch of writes would make the copy stale again before a read used it
+                    self.shared.missed.reset();
+                    let store = &self.shared.judged.catch_up_price_ns;
+                    store.store(price as u64, std::sync::atomic::Ordering::Relaxed);
+                    // no longer than the read saves; the price is a prediction, and a busy or slow machine takes a few
+                    // times as long
+                    let limit =
+                        std::time::Duration::from_nanos(verdict.saving.min(10.0 * price) as u64);
+                    return match self.build_and_wait(version, limit) {
+                        Ok(generation) => Ok((
+                            format!(
+                                "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
+                                price / 1e6,
+                                verdict.saving / 1e6
+                            ),
+                            est,
+                            Some(generation),
+                        )),
+                        Err(why) => {
+                            note(Some(Note::Miss {
+                                duck: est.duck_ns(),
+                                lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                            }));
+                            Err(why)
+                        }
+                    };
+                }
                 if debt > 0.0 && verdict.saving + missed <= price * debt {
                     // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum, and
                     // the writes until then log nothing
@@ -1114,6 +1147,11 @@ impl Database {
                     ));
                 }
                 self.shared.missed.reset();
+                // a read that comes meanwhile and saves more than this waits for it
+                self.shared
+                    .judged
+                    .catch_up_price_ns
+                    .store(price as u64, std::sync::atomic::Ordering::Relaxed);
                 Err(match self.start_build(version) {
                 Started::Building => format!(
                     "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",

@@ -3342,7 +3342,15 @@ impl Connection {
         let was_auto = self.conn.is_autocommit();
         if was_auto {
             self.txn_start.set(None);
+            // a read that the router left to SQLite is a long one: it runs in a snapshot that the version was read in, and
+            // not on the program of before with a check after it, which would throw a run of seconds away and start it
+            // again when the copy's triggers come or go meanwhile (#748)
+            #[cfg(feature = "analytics")]
+            let long = self.route_off.get();
+            #[cfg(not(feature = "analytics"))]
+            let long = false;
             if prior.is_none()
+                && !long
                 && let Some(ran) = self.cached_read(sh, query, params, reads_only)?
             {
                 return Ok(ran);

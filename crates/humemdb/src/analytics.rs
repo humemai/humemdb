@@ -39,6 +39,9 @@
 //!   than the read saves. When the savings it missed pass the price, the thread of the background build
 //!   (`start_build`, one at a time, the same failure rule, abandoned at its start when the database is closed)
 //!   runs the same catch-up, and the reads meanwhile run on SQLite.
+//! * Wait for a rebuild that this one read repays (#748, `build_and_wait`): as for a catch-up, a read that saves more than
+//!   the rebuild costs waits for it, for no longer than it saves. Done in the background only, the rebuild would end after
+//!   SQLite's answer, and the next large batch of writes would make the copy stale before any read used it.
 //! * Giving the capture up (#783): the triggers cost every write a few microseconds for as long as they stay, used or not.
 //!   When the background work of the copy has gone unused `GIVE_UP_AFTER` times in a row (`Memo::unrepaid`, the count
 //!   that backs the next start off), the next start drops the triggers, the log and the state table in one write
@@ -122,6 +125,8 @@ pub(crate) enum CopyState {
 enum Work {
     /// Build the copy or catch it up, or give it up when the last starts went unused (`GIVE_UP_AFTER`).
     Build,
+    /// Build the copy for a read that waits for it and saves more than it costs: never a give-up.
+    PaidBuild,
     /// Drop the triggers and the log of a copy that only a rebuild can help.
     DropLog,
 }
@@ -754,18 +759,67 @@ impl Database {
     /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
     /// freeing the database; it never blocks a close.
     pub(crate) fn start_build(&self, schema_version: i64) -> Started {
-        self.start_work(schema_version, Work::Build)
+        self.start_work(schema_version, Work::Build, None)
+    }
+
+    /// Build the copy for a read that saves more than the build costs, and wait for it, at most `limit` (#748). The wait
+    /// has a limit because the build takes SQLite's write lock for a moment, which another thread may hold for long, and
+    /// that thread may even wait for this read. The generation of the build that is done, or why the copy cannot answer.
+    pub(crate) fn build_and_wait(
+        &self,
+        schema_version: i64,
+        limit: std::time::Duration,
+    ) -> std::result::Result<u64, String> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (done, wait) = channel::<()>();
+        match self.start_work(schema_version, Work::PaidBuild, Some(done)) {
+            Started::Building => {}
+            Started::NoReader => {
+                return Err("SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".into());
+            }
+            Started::Failed(why) => {
+                return Err(format!(
+                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+                ));
+            }
+        }
+        let generation = self
+            .shared
+            .judged
+            .build_gen
+            .load(std::sync::atomic::Ordering::Relaxed);
+        // nothing is ever sent: the thread's end drops the sender. Another read's build that runs already drops this one at
+        // once, and then the copy's lock is what the read finds taken
+        match wait.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => Err(
+                "SQLite: the rebuild of the copy takes longer than predicted and goes on in the background".into(),
+            ),
+            _ => match self.build_failure(schema_version) {
+                Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),
+                None => Ok(generation),
+            },
+        }
     }
 
     /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
     /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
     /// write would pay for entries that nothing reads.
     pub(crate) fn start_log_drop(&self, schema_version: i64) {
+        // nothing to wait for: a read that comes meanwhile runs on SQLite
+        self.shared
+            .judged
+            .catch_up_price_ns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         // whatever keeps it from starting also keeps a build from starting, which the next read that wants one reports
-        let _ = self.start_work(schema_version, Work::DropLog);
+        let _ = self.start_work(schema_version, Work::DropLog, None);
     }
 
-    fn start_work(&self, schema_version: i64, work: Work) -> Started {
+    fn start_work(
+        &self,
+        schema_version: i64,
+        work: Work,
+        done: Option<std::sync::mpsc::Sender<()>>,
+    ) -> Started {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
@@ -782,7 +836,7 @@ impl Database {
             .build_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut unrepaid = 0;
-        if work == Work::Build {
+        if work != Work::DropLog {
             // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
             unrepaid = self
                 .shared
@@ -801,6 +855,8 @@ impl Database {
         let spawned = std::thread::Builder::new()
             .name("humemdb-copy-build".into())
             .spawn(move || {
+                // dropped last, when the state below is set: it wakes a read that waits for this build
+                let _done = done;
                 // dropped after `db`, whatever way the thread ends
                 let guard = guard;
                 guard.attach();
@@ -810,7 +866,7 @@ impl Database {
                     Ok(())
                 } else if work == Work::DropLog {
                     db.drop_useless_log()
-                } else if unrepaid > GIVE_UP_AFTER {
+                } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
                 } else {
                     db.build_copy()

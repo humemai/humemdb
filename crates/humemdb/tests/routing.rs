@@ -1917,6 +1917,72 @@ fn a_log_that_only_a_rebuild_could_replace_is_dropped_while_no_rebuild_pays() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// A read that saves more than a rebuild costs waits for the rebuild and is answered by it, also when the last work of the
+// copy went unused (#748): in the background the rebuild would be done too late, after SQLite's answer, and the next batch
+// of writes would make it stale again.
+#[test]
+fn a_read_that_saves_more_than_the_rebuild_waits_for_it() {
+    let (db, dir) = sized("paid-rebuild", 200_000);
+    let half = "UPDATE big SET amount = amount + 1 WHERE id <= 100000";
+    // the choice keeps times only for a text that it has judged
+    db.query_routed(AGG, &[]).unwrap();
+    for round in 0..3 {
+        db.execute(half, &[]).unwrap();
+        // SQLite took a minute for this text: far more than any rebuild of this table
+        db.set_route_observed(AGG, Some(60e9), None);
+        assert_eq!(db.route_observed(AGG).0, Some(60e9));
+        // enough unused starts for a give-up, which a read that waits never gets
+        db.set_route_unrepaid(5);
+        let started = db.copy_builds_started();
+        let r = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(r.engine, Engine::DuckDb, "round {round}: {}", r.reason);
+        same(AGG, &sqlite_rows(&db), &r.rows);
+        assert_eq!(db.copy_builds_started(), started + 1, "round {round}");
+        assert!(capture_objects(&db) > 0);
+    }
+    // the rebuild was used, so the next one is not held back: a read that saves a little starts it at once
+    db.execute(half, &[]).unwrap();
+    db.set_route_observing(false);
+    let started = db.copy_builds_started();
+    let r = db.query_routed(AGG, &[]).unwrap();
+    assert!(!r.reason.contains("held back"), "{}", r.reason);
+    assert_eq!(db.copy_builds_started(), started + 1, "{}", r.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// The rebuild takes SQLite's write lock for a moment. A thread that holds it may itself wait for the read, so the read
+// stops waiting after a while and SQLite answers (#748).
+#[test]
+fn a_read_does_not_wait_for_ever_for_a_rebuild_that_cannot_get_the_write_lock() {
+    let (db, dir) = sized("paid-blocked", 200_000);
+    db.query_routed(AGG, &[]).unwrap();
+    // with no capture, the build must first set it up, which is a write
+    db.give_up_copy_capture().unwrap();
+    db.set_route_observed(AGG, Some(60e9), None);
+    assert_eq!(db.route_observed(AGG).0, Some(60e9));
+    let reader = db.clone();
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO scratch (x) VALUES (1)", &[])?;
+        let r = std::thread::spawn(move || reader.query_routed(AGG, &[]).unwrap())
+            .join()
+            .expect("the read ends while the write lock is held");
+        assert_eq!(r.engine, Engine::Sqlite, "{}", r.reason);
+        assert!(
+            r.reason.contains("takes longer than predicted"),
+            "{}",
+            r.reason
+        );
+        Ok(())
+    })
+    .unwrap();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let got = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // The capture is given up after three starts that no read repaid (#783): the next start drops the triggers and the log
 // instead of refreshing the copy, so that a write runs no trigger. A handle that held the copy open as ready never
 // answers from it again, and a workload with many reads sets the copy up again.

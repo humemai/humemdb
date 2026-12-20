@@ -252,15 +252,29 @@ def expected(answer, ids, ordered, statement="", int_ids=None, label_sets=frozen
 
 
 def export(driver):
+    """Nodes and relationships in an order that depends on what they hold and not on Neo4j's internal
+    ids: Neo4j gives the ids of deleted nodes to new ones, so the ids of a fixture that is loaded
+    again can come in another order, and with them the `_key` of each row and every `$id`."""
     with driver.session() as s:
-        nodes = s.run(
-            "MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p ORDER BY id(n)"
-        ).data()
+        nodes = s.run("MATCH (n) RETURN elementId(n) AS e, id(n) AS i, labels(n) AS l, properties(n) AS p").data()
         rels = s.run(
             "MATCH (a)-[r]->(b) RETURN elementId(r) AS e, type(r) AS t, elementId(a) AS a, "
-            "elementId(b) AS b, properties(r) AS p ORDER BY id(r)"
+            "elementId(b) AS b, properties(r) AS p"
         ).data()
+    text = {n["e"]: content([sorted(n["l"]), n["p"]]) for n in nodes}
+    links = {e: [] for e in text}
+    for r in rels:
+        links[r["a"]].append(content(["out", r["t"], r["p"], text[r["b"]]]))
+        links[r["b"]].append(content(["in", r["t"], r["p"], text[r["a"]]]))
+    # the internal id only decides between nodes that hold the same and are linked the same
+    nodes.sort(key=lambda n: (text[n["e"]], sorted(links[n["e"]]), n["i"]))
+    place = {n["e"]: i for i, n in enumerate(nodes)}
+    rels.sort(key=lambda r: (r["t"], content(r["p"]), place[r["a"]], place[r["b"]]))
     return nodes, rels
+
+
+def content(v):
+    return json.dumps(enc(v, {}), sort_keys=True, ensure_ascii=False)
 
 
 # -- tables from a graph (agent corpus) ------------------------------------------------------------
@@ -855,7 +869,10 @@ def main():
         if check:
             committed = {
                 c["id"]: c
-                for c in map(json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().splitlines())
+                # not splitlines(), which also cuts at a U+0085 inside a string
+                for c in map(
+                    json.loads, (CRATE / "fixtures" / suite / "cases.jsonl").read_text().rstrip("\n").split("\n")
+                )
             }
             for c in cases:
                 if committed.get(c["id"], {}).get("expected") != c["expected"]:

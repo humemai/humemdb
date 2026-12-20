@@ -17,7 +17,7 @@
     {
      "name": "embedding",
      "column": "embedding",
-     "type": "vector"
+     "type": "list"
     },
     {
      "name": "id",
@@ -358,7 +358,7 @@
  "needs": [
   "a date property",
   "a datetime property",
-  "a relationship type on several tables",
-  "vec1"
+  "a list property",
+  "a relationship type on several tables"
  ]
 }

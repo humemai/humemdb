@@ -39,6 +39,9 @@
 //!   than the read saves. When the savings it missed pass the price, the thread of the background build
 //!   (`start_build`, one at a time, the same failure rule, abandoned at its start when the database is closed)
 //!   runs the same catch-up, and the reads meanwhile run on SQLite.
+//! * Wait for a rebuild that this one read repays (#748, `build_and_wait`): as for a catch-up, a read that saves more than
+//!   the rebuild costs waits for it, for no longer than it saves. Done in the background only, the rebuild would end after
+//!   SQLite's answer, and the next large batch of writes would make the copy stale before any read used it.
 //! * Giving the capture up (#783): the triggers cost every write a few microseconds for as long as they stay, used or not.
 //!   When the background work of the copy has gone unused `GIVE_UP_AFTER` times in a row (`Memo::unrepaid`, the count
 //!   that backs the next start off), the next start drops the triggers, the log and the state table in one write
@@ -48,6 +51,8 @@
 //!   again with a new epoch when the savings it missed pay for a rebuild, the back-off still counted. The state
 //!   table goes with the log so that the epoch is new: a copy that was caught up to log position 900 must never meet
 //!   a new log that has grown past 900 again.
+//!   The triggers and the log also go when the copy is due for a rebuild and no read pays for one yet (#748): the rebuild
+//!   reads the tables and starts a new log, so nothing would ever read the entries that the writes pay for until then.
 //! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
 //!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
 //!   names the path.
@@ -108,9 +113,22 @@ pub(crate) enum CopyState {
     Rebuild {
         version: i64,
         pages: i64,
+        /// The triggers and the log are still there, though the copy they were for can no longer use them.
+        logged: bool,
     },
     /// Another thread holds it: a build or a catch-up.
     Busy,
+}
+
+/// What the background thread of the copy does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Build the copy or catch it up, or give it up when the last starts went unused (`GIVE_UP_AFTER`).
+    Build,
+    /// Build the copy for a read that waits for it and saves more than it costs: never a give-up.
+    PaidBuild,
+    /// Drop the triggers and the log of a copy that only a rebuild can help.
+    DropLog,
 }
 
 /// The copy that this process has open, if any.
@@ -741,6 +759,67 @@ impl Database {
     /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
     /// freeing the database; it never blocks a close.
     pub(crate) fn start_build(&self, schema_version: i64) -> Started {
+        self.start_work(schema_version, Work::Build, None)
+    }
+
+    /// Build the copy for a read that saves more than the build costs, and wait for it, at most `limit` (#748). The wait
+    /// has a limit because the build takes SQLite's write lock for a moment, which another thread may hold for long, and
+    /// that thread may even wait for this read. The generation of the build that is done, or why the copy cannot answer.
+    pub(crate) fn build_and_wait(
+        &self,
+        schema_version: i64,
+        limit: std::time::Duration,
+    ) -> std::result::Result<u64, String> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (done, wait) = channel::<()>();
+        match self.start_work(schema_version, Work::PaidBuild, Some(done)) {
+            Started::Building => {}
+            Started::NoReader => {
+                return Err("SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".into());
+            }
+            Started::Failed(why) => {
+                return Err(format!(
+                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+                ));
+            }
+        }
+        let generation = self
+            .shared
+            .judged
+            .build_gen
+            .load(std::sync::atomic::Ordering::Relaxed);
+        // nothing is ever sent: the thread's end drops the sender. Another read's build that runs already drops this one at
+        // once, and then the copy's lock is what the read finds taken
+        match wait.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => Err(
+                "SQLite: the rebuild of the copy takes longer than predicted and goes on in the background".into(),
+            ),
+            _ => match self.build_failure(schema_version) {
+                Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),
+                None => Ok(generation),
+            },
+        }
+    }
+
+    /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
+    /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
+    /// write would pay for entries that nothing reads.
+    pub(crate) fn start_log_drop(&self, schema_version: i64) {
+        // nothing to wait for: a read that comes meanwhile runs on SQLite
+        self.shared
+            .judged
+            .catch_up_price_ns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        // whatever keeps it from starting also keeps a build from starting, which the next read that wants one reports
+        let _ = self.start_work(schema_version, Work::DropLog, None);
+    }
+
+    fn start_work(
+        &self,
+        schema_version: i64,
+        work: Work,
+        done: Option<std::sync::mpsc::Sender<()>>,
+    ) -> Started {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
@@ -756,23 +835,28 @@ impl Database {
             .judged
             .build_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
-        let unrepaid = self
-            .shared
-            .judged
-            .unrepaid
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
-        self.shared
-            .analytics
-            .3
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut unrepaid = 0;
+        if work != Work::DropLog {
+            // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
+            unrepaid = self
+                .shared
+                .judged
+                .unrepaid
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            self.shared
+                .analytics
+                .3
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // listed before it starts, and stopped and waited for when the database closes or the process ends (#777)
         let guard = crate::copy_life::Guard::enter(std::sync::Arc::as_ptr(&self.shared) as usize);
         let db = self.clone();
         let spawned = std::thread::Builder::new()
             .name("humemdb-copy-build".into())
             .spawn(move || {
+                // dropped last, when the state below is set: it wakes a read that waits for this build
+                let _done = done;
                 // dropped after `db`, whatever way the thread ends
                 let guard = guard;
                 guard.attach();
@@ -780,7 +864,9 @@ impl Database {
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
-                } else if unrepaid > GIVE_UP_AFTER {
+                } else if work == Work::DropLog {
+                    db.drop_useless_log()
+                } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
                 } else {
                     db.build_copy()
@@ -812,8 +898,15 @@ impl Database {
         let Some(file) = self.path() else {
             return Ok(());
         };
-        let path = sidecar_path(file);
-        let mut slot = lock(&self.shared.analytics.0);
+        if self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0))? {
+            return Ok(());
+        }
+        self.build_copy()
+    }
+
+    /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there
+    /// was no capture.
+    fn drop_capture(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<bool> {
         let dropped = self.on_writer(|c| {
             self.in_schema_change(c, |c| {
                 let held: i64 = c.conn.query_row(
@@ -832,17 +925,35 @@ impl Database {
             })
         })?;
         if !dropped {
-            drop(slot);
-            return self.build_copy();
+            return Ok(false);
         }
         *slot = None;
         // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
         // and only a file that shows itself to be a copy of this code: any other is left where it is
-        if let Ok(_lock) = lock_file(&path)
-            && let Ok(Some(old)) = open_existing(&path, true)
+        if let Ok(_lock) = lock_file(path)
+            && let Ok(Some(old)) = open_existing(path, true)
         {
             drop(old);
-            remove_copy(&path);
+            remove_copy(path);
+        }
+        Ok(true)
+    }
+
+    /// Give the capture up if a look at the copy's file of now still says that only a rebuild helps: the handle that asked
+    /// may have held an older file open, which another handle or process has replaced since.
+    fn drop_useless_log(&self) -> Result<()> {
+        let Some(file) = self.path() else {
+            return Ok(());
+        };
+        let path = sidecar_path(file);
+        let mut slot = lock(&self.shared.analytics.0);
+        // a copy whose row counts differ from SQLite's is marked only in memory (-1, `step`): it stays open, so that the
+        // mark still says that it needs a rebuild
+        if slot.as_ref().is_some_and(|s| s.schema_version != -1) {
+            *slot = None;
+        }
+        if let CopyState::Rebuild { logged: true, .. } = self.copy_pending_in(&path, &mut slot)? {
+            self.drop_capture(&path, &mut slot)?;
         }
         Ok(())
     }
@@ -896,6 +1007,10 @@ impl Database {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(CopyState::Busy),
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
         };
+        self.copy_pending_in(&path, &mut slot)
+    }
+
+    fn copy_pending_in(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<CopyState> {
         self.snapshot(|c| {
             let read = read_copy(c)?;
             let rebuild = || -> Result<CopyState> {
@@ -903,6 +1018,7 @@ impl Database {
                 Ok(CopyState::Rebuild {
                     version: read.version,
                     pages,
+                    logged: read.present,
                 })
             };
             if !read.present || read.triggers.as_deref() != Some(&read.version.to_string()) {
@@ -917,7 +1033,7 @@ impl Database {
                 return rebuild();
             }
             if slot.is_none() {
-                *slot = open_existing(&path, false)?;
+                *slot = open_existing(path, false)?;
             }
             slot.as_ref()
                 .and_then(|s| {

@@ -48,6 +48,8 @@
 //!   again with a new epoch when the savings it missed pay for a rebuild, the back-off still counted. The state
 //!   table goes with the log so that the epoch is new: a copy that was caught up to log position 900 must never meet
 //!   a new log that has grown past 900 again.
+//!   The triggers and the log also go when the copy is due for a rebuild and no read pays for one yet (#748): the rebuild
+//!   reads the tables and starts a new log, so nothing would ever read the entries that the writes pay for until then.
 //! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
 //!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
 //!   names the path.
@@ -108,9 +110,20 @@ pub(crate) enum CopyState {
     Rebuild {
         version: i64,
         pages: i64,
+        /// The triggers and the log are still there, though the copy they were for can no longer use them.
+        logged: bool,
     },
     /// Another thread holds it: a build or a catch-up.
     Busy,
+}
+
+/// What the background thread of the copy does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Build the copy or catch it up, or give it up when the last starts went unused (`GIVE_UP_AFTER`).
+    Build,
+    /// Drop the triggers and the log of a copy that only a rebuild can help.
+    DropLog,
 }
 
 /// The copy that this process has open, if any.
@@ -741,6 +754,18 @@ impl Database {
     /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
     /// freeing the database; it never blocks a close.
     pub(crate) fn start_build(&self, schema_version: i64) -> Started {
+        self.start_work(schema_version, Work::Build)
+    }
+
+    /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
+    /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
+    /// write would pay for entries that nothing reads.
+    pub(crate) fn start_log_drop(&self, schema_version: i64) {
+        // whatever keeps it from starting also keeps a build from starting, which the next read that wants one reports
+        let _ = self.start_work(schema_version, Work::DropLog);
+    }
+
+    fn start_work(&self, schema_version: i64, work: Work) -> Started {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
@@ -756,17 +781,20 @@ impl Database {
             .judged
             .build_gen
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
-        let unrepaid = self
-            .shared
-            .judged
-            .unrepaid
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
-        self.shared
-            .analytics
-            .3
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut unrepaid = 0;
+        if work == Work::Build {
+            // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
+            unrepaid = self
+                .shared
+                .judged
+                .unrepaid
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            self.shared
+                .analytics
+                .3
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         // listed before it starts, and stopped and waited for when the database closes or the process ends (#777)
         let guard = crate::copy_life::Guard::enter(std::sync::Arc::as_ptr(&self.shared) as usize);
         let db = self.clone();
@@ -780,6 +808,8 @@ impl Database {
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
+                } else if work == Work::DropLog {
+                    db.drop_useless_log()
                 } else if unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
                 } else {
@@ -847,6 +877,16 @@ impl Database {
         Ok(())
     }
 
+    /// Give the capture up if a look at the copy's file of now still says that only a rebuild helps: the handle that asked
+    /// may have held an older file open, which another handle or process has replaced since.
+    fn drop_useless_log(&self) -> Result<()> {
+        *lock(&self.shared.analytics.0) = None;
+        match self.copy_pending()? {
+            CopyState::Rebuild { logged: true, .. } => self.give_up_capture(),
+            _ => Ok(()),
+        }
+    }
+
     fn build_copy(&self) -> Result<()> {
         let Some(file) = self.path() else {
             return Ok(());
@@ -903,6 +943,7 @@ impl Database {
                 Ok(CopyState::Rebuild {
                     version: read.version,
                     pages,
+                    logged: read.present,
                 })
             };
             if !read.present || read.triggers.as_deref() != Some(&read.version.to_string()) {

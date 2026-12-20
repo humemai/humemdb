@@ -974,17 +974,22 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild, copy_pages) = match self
+        let (pending, signal, rebuild, copy_pages, useless_log) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0),
-            CopyState::Rebuild { version, pages } => (
+            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0, false),
+            CopyState::Rebuild {
+                version,
+                pages,
+                logged,
+            } => (
                 0,
                 // negative: never equal to a signal of the ready state
                 -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
                 Some(version),
                 pages.max(0),
+                logged,
             ),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
@@ -1092,7 +1097,11 @@ impl Database {
                 let price =
                     worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
                 if debt > 0.0 && verdict.saving + missed <= price * debt {
-                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum
+                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum, and
+                    // the writes until then log nothing
+                    if useless_log {
+                        self.start_log_drop(version);
+                    }
                     if verdict.saving > 0.0 {
                         note(Some(Note::Miss {
                             duck: est.duck_ns(),

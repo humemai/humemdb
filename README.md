@@ -102,6 +102,8 @@ Every block of code on a page is run in CI, and a `text` block must be exactly w
 
 ## Research notes
 
+Papers, products, and projects close to HumemDB are on one page, [related work](docs/related-work.md).
+
 Start with the [state of the research](docs/README.md): what the notes agree on, where they disagree, and the open decisions. Each note gives a recommendation and the evidence for it. A recommendation is not a decision: the linked issue says where it stands.
 
 HumemDB:

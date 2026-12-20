@@ -3,7 +3,7 @@
 #   build                          cargo build --release --locked of src/bench/route-scenario twice: with DuckDB, and without it for the sqlite arm (untimed)
 #   smoke                          20,000 rows, every trace and arm, one thread count; every model must print scored reads, no answer may differ (untimed, not a result)
 #   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series, series400; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
-#   smoke-states                   the smoke, then series400 at 1,000,000 rows: every state of the copy (none, present, given up) must hold writes (untimed)
+#   smoke-states                   the smoke, then series400 at 1,000,000 rows: the states without a copy and with one must hold writes, the give-up is reported (untimed)
 #   summary-r<k>                   the tables and verdicts of run k from the counted result files (untimed)
 # Heat rule (the amended rule of the calibration study, 2026-12-17): an attempt counts when the host's throttled time is at most 1% of its own wall time, read from
 # $HUMEMOPS_RUN_SAMPLES (`throttle_ms`, cumulative); the first attempt that passes counts, at most three attempts, exit 3 when none passes. A timed claim without that file stops at once (exit 2).
@@ -35,9 +35,9 @@ case "$OUT" in
     cp "$SCEN_ROOT/smoke-work/smoke/summary.md" "$OUT/summary.md"
     exit 0 ;;
   smoke-states)
-    # untimed, about 6 minutes: series400 at 1,000,000 rows, sqlite and router arms; fails unless the states none, present and given_up each hold steady writes (humemdb#783)
+    # untimed, about 6 minutes: series400 at 1,000,000 rows, sqlite and router arms; fails unless the states none and present each hold steady writes, and reports the give-up (humemdb#783)
     need_bin
-    SMOKE_STATES=1 ROUTE_SCENARIO_BIN="$BIN" ROUTE_SCENARIO_PLAIN_BIN="$PLAIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-work" 20000 | tee "$OUT/smoke.txt"
+    SMOKE_STATES=1 ROUTE_SCENARIO_BIN="$BIN" ROUTE_SCENARIO_PLAIN_BIN="$PLAIN" bash src/bench/route-scenario/smoke.sh "$SCEN_ROOT/smoke-states-work" 20000 | tee "$OUT/smoke.txt"
     exit 0 ;;
   summary-r[1-3])
     RUN="${OUT#summary-r}"

@@ -55,12 +55,17 @@ mod analytics;
 mod cache;
 mod catalog;
 #[cfg(feature = "analytics")]
+mod copy_life;
+#[cfg(feature = "analytics")]
 mod cypher_route;
 mod direct;
 mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
 mod import;
+#[cfg(feature = "analytics")]
+#[doc(hidden)]
+pub use copy_life::copy_threads;
 /// A DuckDB database with the exact aggregates registered, for the cost kit `bench/exact-sum-cost` only.
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -489,6 +494,9 @@ impl Database {
         refuse_uri(&target)?;
         let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
+        // usually the main thread, whose end is the end of the process (#777)
+        #[cfg(feature = "analytics")]
+        copy_life::watch_end();
         // open the writer: it sets the file up (WAL is kept in the file)
         drop(db.writer_lease()?);
         if open_graph {

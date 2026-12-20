@@ -73,3 +73,10 @@ required-features = ["failpoints"]
 [[test]]
 name = "open_graph_direct"
 required-features = ["failpoints"]
+
+# A process that ends while the copy is built (#777): it needs a `main` thread of its own, which the test
+# harness does not give a test.
+[[test]]
+name = "exit_during_copy"
+harness = false
+required-features = ["analytics"]

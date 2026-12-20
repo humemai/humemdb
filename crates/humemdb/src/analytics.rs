@@ -947,7 +947,11 @@ impl Database {
         };
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
-        *slot = None;
+        // a copy whose row counts differ from SQLite's is marked only in memory (-1, `step`): it stays open, so that the
+        // mark still says that it needs a rebuild
+        if slot.as_ref().is_some_and(|s| s.schema_version != -1) {
+            *slot = None;
+        }
         if let CopyState::Rebuild { logged: true, .. } = self.copy_pending_in(&path, &mut slot)? {
             self.drop_capture(&path, &mut slot)?;
         }

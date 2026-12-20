@@ -196,7 +196,9 @@ def main():
                     continue
                 rel = f"{x['p50'] / base:.2f}" if base else ""
                 extra = f"{(x['p50'] - base) / 1e3:.2f}" if base else ""
-                p(f"| {t} | {r:,} | {a} | {x['state']} | {x['n']:,} | {x['p50'] / 1e3:.2f} | {x['p99'] / 1e3:.2f} | {rel} | {extra} |")
+                p(
+                    f"| {t} | {r:,} | {a} | {x['state']} | {x['n']:,} | {x['p50'] / 1e3:.2f} | {x['p99'] / 1e3:.2f} | {rel} | {extra} |"
+                )
     p("")
 
     p("## Cost of keeping the copy\n")

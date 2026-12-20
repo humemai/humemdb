@@ -10,7 +10,7 @@
 
 This applies only to a build with the `analytics` feature. Without it there is no copy and a write costs what it costs in SQLite.
 
-While a DuckDB copy exists, every write transaction also records which rows it changed: three triggers per table (insert, update, delete) write the changed row's id to a log in the same transaction, so that the copy can catch up. This costs every write a few microseconds, whether or not any read uses the copy. A write that changes many rows pays for each row. When the copy is not used, HumemDB gives it up: after three background refreshes in a row that no read repaid, the next one drops the triggers, the log, and the copy's file in one transaction, and writes cost what they cost on SQLite alone again. The copy is made again when the reads it would have answered are worth more than building it.
+While a DuckDB copy exists, every write transaction also records which rows it changed: three triggers per table (insert, update, delete) write the changed row's id to a log in the same transaction, so that the copy can catch up. This costs every write a few microseconds, whether or not any read uses the copy. A write that changes many rows pays for each row. When the copy is not used, HumemDB gives it up: after three background refreshes in a row that no read repaid, the next one drops the triggers and the log in one transaction and then deletes the copy's file, and writes cost what they cost on SQLite alone again. The copy is made again when the reads it would have answered are worth more than building it.
 
 | Median time of one write transaction | SQLite alone | Copy present | Copy given up |
 |---|---:|---:|---:|

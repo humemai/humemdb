@@ -55,7 +55,7 @@ if [ "${SMOKE_STATES:-0}" = 1 ]; then
   need() { grep -q "\"k\":\"write_state\".*\"state\":\"$2\",\"burst\":false,\"n\":[1-9]" "$1" || { echo "smoke-states: no steady write in the state $2 in $1" >&2; exit 1; }; }
   need "$WORK/smoke/states-sqlite.jsonl" none
   need "$WORK/smoke/states-router.jsonl" present
-  if (need "$WORK/smoke/states-router.jsonl" given_up) 2>/dev/null; then up="given up"; else up="never given up on this host"; fi
+  if (need "$WORK/smoke/states-router.jsonl" given_up) 2>/dev/null; then up="given up"; else up="never given up on this host (that state is NOT covered by this run)"; fi
   grep -h '"k":"copy_state"' "$WORK/smoke/states-router.jsonl" | cut -c1-400
   echo "SMOKE-STATES ok: none and present hold steady writes; the copy was: $up"
 fi

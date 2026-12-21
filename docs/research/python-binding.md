@@ -322,7 +322,7 @@ What the four misses are (measured, unless marked):
 
 ## Sources and flags
 
-Facts collected by [`sources.py`](experiments/python-binding/sources.py) from GitHub, PyPI, pypistats.org, and crates.io, with the [flag rules](credibility.md#flag-rules) of the credibility note. The grade is mechanical: `duckdb` is `caution` because its repository was split from the engine in 2025 and most commits since are by one person, and `apsw` because one person wrote almost all of it; neither says the code is weak.
+Facts collected by [`sources.py`](experiments/python-binding/sources.py) from GitHub, PyPI, pypistats.org, and crates.io, with the flag rules of the credibility check. The grade is mechanical: `duckdb` is `caution` because its repository was split from the engine in 2025 and most commits since are by one person, and `apsw` because one person wrote almost all of it; neither says the code is weak.
 
 <!-- table:flags -->
 Fetched 2026-11-30 15:34 UTC, flags as of 2026-12-01.

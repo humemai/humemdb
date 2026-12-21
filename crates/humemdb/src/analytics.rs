@@ -803,7 +803,7 @@ impl Database {
                 .load(std::sync::atomic::Ordering::Relaxed)
                 == generation =>
             {
-                Err("SQLite: the rebuild of the copy could not get SQLite's write lock, which another thread holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
+                Err("SQLite: the rebuild of the copy could not get a lock it needs (SQLite's write lock or the copy's file lock) that another thread or process holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
             }
             _ => match self.build_failure(schema_version) {
                 Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),

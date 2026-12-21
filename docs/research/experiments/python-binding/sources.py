@@ -1,5 +1,5 @@
 """Public facts about every project the Python binding note names: wheels on PyPI and the flags of
-the credibility note (docs/research/credibility.md, "Flag rules").
+the credibility check ("Flag rules").
 
     uv run --no-project python -I sources.py           # fetch, write results/sources.json
     uv run --no-project python -I sources.py --cached  # only re-apply the rules to the saved facts
@@ -170,7 +170,7 @@ def days(text):
 
 
 def flags(f):
-    """The project flags of docs/research/credibility.md, applied to one project's facts."""
+    """The project flags of the credibility check, applied to one project's facts."""
     g, p, c = f.get("github") or {}, f.get("pypi") or {}, f.get("crate") or {}
     out = []
     if g.get("archived"):
@@ -183,7 +183,7 @@ def flags(f):
     if not g.get("licence") and not p.get("licence"):
         out.append("no-licence")
     starts = [d for d in (g.get("created"), p.get("first"), c.get("created")) if d]
-    if any(days(d) < 365 for d in starts):  # the repository or the first release, as in credibility/render.py
+    if any(days(d) < 365 for d in starts):  # the repository or the first release, as in the credibility check
         out.append("young")
     rel = max([d for d in (g.get("last_release"), p.get("released"), c.get("updated")) if d], default=None)
     if rel is None or days(rel) > 365:

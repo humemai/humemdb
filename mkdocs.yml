@@ -89,7 +89,6 @@ extra:
 exclude_docs: |
   /README.md
   /components.md
-  /related-work.md
   /research/
   brand/VERSION.md
   brand/verify.sh

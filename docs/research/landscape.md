@@ -246,7 +246,7 @@ The strongest point on the other side: data that stays in ordinary SQLite tables
 
 ## Corrections to earlier notes
 
-- The activity table gave GraphQLite 55 npm downloads a month. The npm package named `graphqlite` belongs to an unrelated GraphQL project, so I removed the figure. See the [credibility check](credibility.md) (changed 2026-11-30, credibility check).
+- The activity table gave GraphQLite 55 npm downloads a month. The npm package named `graphqlite` belongs to an unrelated GraphQL project, so I removed the figure. (changed 2026-11-30, credibility check).
 
 - The product note said an application's relational tables are not the source for LadybugDB. Its SQLite extension reads them and can replicate them. I corrected that row.
 - The product note's argument that an ordinary SQLite file separates HumemDB from the closest feature match still holds against ArcadeDB, but not against Velr or GraphQLite, which also store in a SQLite file, or against Turso, whose files are SQLite-compatible.

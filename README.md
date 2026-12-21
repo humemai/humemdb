@@ -102,8 +102,6 @@ Every block of code on a page is run in CI, and a `text` block must be exactly w
 
 ## Research notes
 
-Papers, products, and projects close to HumemDB are on one page, [related work](docs/related-work.md).
-
 Start with the [state of the research](docs/README.md): what the notes agree on, where they disagree, and the open decisions. Each note gives a recommendation and the evidence for it. A recommendation is not a decision: the linked issue says where it stands.
 
 HumemDB:
@@ -116,7 +114,6 @@ HumemDB:
 | [Landscape](docs/research/landscape.md) | [#8](https://github.com/humemai/humemdb/issues/8) | Competing projects, what users report, and the case against building it |
 | [Multi-model demand](docs/research/multi-model-demand.md) | [#75](https://github.com/humemai/humemdb/issues/75) | What users want from a multi-model database, how often time series and geospatial are used, and what bundled SQLite gives for each |
 | [Storage prior art](docs/research/storage-prior-art.md) | [#430](https://github.com/humemai/humemdb/issues/430) | How others store graph, document, key-value, and time series data on relational and embedded engines, and the designs and measurements ours lack |
-| [Credibility check](docs/research/credibility.md) | [#67](https://github.com/humemai/humemdb/issues/67) | How far the sources of the five notes of 2026-11-30 can be trusted: flags for every project and paper, and the conclusions that rest on a weak one |
 | [FTS5 keyword quality](docs/research/fts-quality.md) | [#615](https://github.com/humemai/humemdb/issues/615) | nDCG@10 and recall@100 of FTS5 with `unicode61`, `porter unicode61` and `porter unicode61 remove_diacritics 2` on five BEIR sets, and the recommendation for the default tokenizer |
 | [State and consistency](docs/research/state-and-consistency.md) | [#9](https://github.com/humemai/humemdb/issues/9), [#12](https://github.com/humemai/humemdb/issues/12) | Source of truth, failure model, and the consistency contract |
 | [Analytics path](docs/research/analytics-path.md) | [#10](https://github.com/humemai/humemdb/issues/10) | DuckDB attached to the SQLite file, or a maintained copy |

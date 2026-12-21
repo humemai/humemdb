@@ -2921,6 +2921,32 @@ fn the_findings_of_737_and_738_answer_as_sqlite_does() {
     }
 }
 
+// #810: an integer product that overflows is a REAL in SQLite (`(-3 * j) * 0` is `-0.0`); DuckDB folds `x * 0` to the
+// integer 0 without computing x
+#[test]
+fn an_overflowing_integer_product_times_a_constant_answers_as_sqlite_does() {
+    let schema = "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);";
+    let rows = "INSERT INTO e (id, i, j, r, s, t, d) VALUES (56, 9007199254740993, 4611686018427387904, 0.0, 87.0, ' 5', NULL);";
+    for (n, sql) in [
+        "SELECT ((-3 * j) * 0), NULL FROM e WHERE (SELECT min(t) FROM e) IS NOT NULL ORDER BY 1, 2",
+        "SELECT ((-3 * j) * 0) FROM e ORDER BY 1",
+        "SELECT -3 * j * 0 FROM e ORDER BY 1",
+        "SELECT 0 * (j + j + j) FROM e ORDER BY 1",
+        "SELECT id FROM e WHERE (j * 4) * 4 = 3 ORDER BY 1",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = scratch(&format!("f810-{n}"));
+        let db = Database::open(dir.join("f.db")).unwrap();
+        db.execute_batch(schema).unwrap();
+        db.execute_batch(rows).unwrap();
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 const SUM_SETUP: &str =
     "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
 INSERT INTO e (id, i, j, r, s, t, d) VALUES

@@ -1629,7 +1629,7 @@ pub(crate) fn meaning_kept(
             _ => {}
         }
     }
-    sum_times_constant(&toks, |c| {
+    int_overflow_times_constant(&toks, |c| {
         numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
     })?;
     int_sum_always_evaluated(&toks, params, |c| {
@@ -1690,8 +1690,11 @@ pub(crate) fn meaning_kept(
 /// where SQLite raises `integer overflow`, but for `c * x = d` with `d` not a multiple of `c`, and for `0 * x`,
 /// DuckDB's optimizer (`MoveConstantsRule`, `ArithmeticSimplificationRule`) decides the comparison without
 /// the value of `x`, so the sum is never added and nothing raises, where SQLite raises when it adds the sum.
+/// The same holds for an integer product or sum that may overflow (#810): SQLite turns the overflow into a
+/// REAL (`(-3 * j) * 0` is `-0.0`), DuckDB folds `x * 0` to the integer `0` without computing `x`. One rule for
+/// both: a constant times a `sum`, or times integer arithmetic that is not itself constant, stays on SQLite.
 /// `int_col` says whether a name is an INTEGER column.
-fn sum_times_constant(
+fn int_overflow_times_constant(
     toks: &[Tok],
     int_col: impl Fn(&str) -> bool,
 ) -> std::result::Result<(), String> {
@@ -1713,13 +1716,30 @@ fn sum_times_constant(
                 )
             })
     };
+    // arithmetic inside the operand that may overflow: a bracket (or a call) holding a binary `+ - *`, or, on the
+    // left, a longer product (`a * b * 0` is `(a * b) * 0`)
+    let arith = |r: std::ops::Range<usize>, left: bool| {
+        !constant(r.clone())
+            && (r
+                .clone()
+                .any(|k| matches!(toks[k], Tok::Punct("+" | "-" | "*")) && binary_arith(toks, k))
+                || (left
+                    && r.start > 0
+                    && toks[r.start - 1] == Tok::Punct("*")
+                    && binary_arith(toks, r.start - 1)))
+    };
     for j in 0..toks.len() {
         if toks[j] != Tok::Punct("*") || !binary_arith(toks, j) {
             continue;
         }
         let (l, r) = (operand_range(toks, j, false), operand_range(toks, j, true));
-        if (has_int_sum(l.clone()) && constant(r.clone())) || (has_int_sum(r) && constant(l)) {
+        if (has_int_sum(l.clone()) && constant(r.clone()))
+            || (has_int_sum(r.clone()) && constant(l.clone()))
+        {
             return Err("a sum of integers times a constant: DuckDB may decide the comparison without adding the sum, where SQLite raises on an overflow".into());
+        }
+        if (arith(l.clone(), true) && constant(r.clone())) || (arith(r, false) && constant(l)) {
+            return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
         }
     }
     Ok(())
@@ -3663,7 +3683,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sum_of_integers_times_a_constant_stays_on_sqlite() {
+    fn an_integer_that_may_overflow_times_a_constant_stays_on_sqlite() {
         let numeric = ["i", "j", "id"];
         let ok = |sql: &str| meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok();
         for no in [
@@ -3673,6 +3693,10 @@ mod tests {
             "SELECT id FROM t WHERE (1 + 3) * (SELECT sum(i) FROM t) = 5",
             "SELECT id FROM t WHERE 2 * 2 * (SELECT sum(i) FROM t) = 5",
             "SELECT j FROM t GROUP BY j HAVING 4 * sum(i) = 3",
+            "SELECT ((-3 * j) * 0), NULL FROM t",
+            "SELECT i * j * 0 FROM t",
+            "SELECT 0 * (i + j) FROM t",
+            "SELECT id FROM t WHERE (i * j) * 4 = 3",
         ] {
             assert!(!ok(no), "{no}");
         }
@@ -3680,6 +3704,7 @@ mod tests {
             "SELECT sum(i) FROM t",
             "SELECT sum(i) * j FROM t GROUP BY j",
             "SELECT 4 * max(i), sum(i) * 2.5 FROM t",
+            "SELECT i * j, 3 * i, (2 + 3) * 0, 0 * i * j, i + j * 0 FROM t",
         ] {
             assert!(
                 meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),

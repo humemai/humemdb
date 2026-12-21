@@ -144,7 +144,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: crash-copy
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # restore only (#806): this cache is 6.7 GB, the largest of the repository, and with the 10 GB limit it
+          # evicted the caches of the pull-request checks; a cold build here is within the 60 minutes
+          save-if: false
       - name: Lint with the feature
         run: cargo clippy -p humemdb-crash --features analytics --all-targets --locked -- -D warnings
       - name: The copy under kills, errors, and damaged files

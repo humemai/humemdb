@@ -2,13 +2,14 @@ name: analytics
 
 # The analytical copy of #22 (`humemdb` with the cargo feature `analytics`): the DuckDB sidecar file, its
 # change log, and `analytical_internal`. The feature compiles DuckDB in (minutes), so it has a workflow of
-# its own and the other jobs of ci.yml build without it. Fast tier (#632): two jobs side by side, each with
-# its own Cargo cache (Swatinem/rust-cache; runs on main save it, pull requests only restore it), so that
-# the C++ of `duckdb-sys` is compiled on a cold cache only:
-#   lint: clippy with the feature (`--all-targets`, `-D warnings`)
+# its own and the other jobs of ci.yml build without it. Fast tier (#632, #806): two jobs that share one
+# Cargo cache (Swatinem/rust-cache; `test` saves it on main, pull requests only restore it), so that the C++
+# of `duckdb-sys` is compiled once, and on a cold cache only. The schedule keeps the cache fresh on main
+# (the repository's cache limit evicts old entries) and its failure opens the slow-tier issue.
 #   test: the correctness tests (random writes against SQLite, rebuild, crash, failed catch-up), and the
 #         smoke that prints how the entry point compares with DuckDB alone. The smoke is a dev build on a
 #         shared runner: it checks the path, it is not a figure.
+#   lint: after `test`, clippy with the feature (`--all-targets`, `-D warnings`)
 
 on:
   push:
@@ -24,6 +25,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/analytics.yml"
+  schedule:
+    - cron: "17 */4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -38,20 +41,6 @@ defaults:
     shell: bash
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Toolchain, the release pinned in rust-toolchain.toml
-        run: rustup toolchain install && rustc --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: analytics-lint
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Lint with the feature
-        run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
-
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -61,7 +50,7 @@ jobs:
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          prefix-key: analytics-test
+          prefix-key: analytics
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
         # every test file that needs the feature, found by its first attribute: a new file runs without a change here;
@@ -79,3 +68,48 @@ jobs:
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt
           { echo '```text'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  lint:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: analytics
+          save-if: false
+      - name: Lint with the feature
+        run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
+
+  # a failed run on main or on the schedule opens one issue "slow CI: analytics failed" (a later failure
+  # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+  report:
+    needs: [test, lint]
+    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') && github.repository == 'humemai/humemdb' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$TEST" = failure ] || [ "$LINT" = failure ]; then
+            printf 'The run failed (test: %s, lint: %s): %s\n\nEvent: %s, commit %s.\n' "$TEST" "$LINT" "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: analytics failed" "$body" bug area:testing
+          elif [ "$TEST" = success ] && [ "$LINT" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: analytics failed" "$body"
+          fi

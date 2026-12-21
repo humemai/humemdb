@@ -794,6 +794,17 @@ impl Database {
             Err(RecvTimeoutError::Timeout) => Err(
                 "SQLite: the rebuild of the copy takes longer than predicted and goes on in the background".into(),
             ),
+            // the build's wait for SQLite's write lock ends at `BUSY_TIMEOUT`, which can come before this read's own limit
+            // (both are 5 s when the rebuild is cheap, #808): the thread then ends with no copy and no failure
+            _ if self
+                .shared
+                .judged
+                .build_busy_gen
+                .load(std::sync::atomic::Ordering::Relaxed)
+                == generation =>
+            {
+                Err("SQLite: the rebuild of the copy could not get a lock it needs (SQLite's write lock or the copy's file lock) that another thread or process holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
+            }
             _ => match self.build_failure(schema_version) {
                 Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),
                 None => Ok(generation),
@@ -831,10 +842,12 @@ impl Database {
             _ => {}
         }
         *build = Build::Running;
-        self.shared
+        let build_gen = self
+            .shared
             .judged
             .build_gen
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
         let mut unrepaid = 0;
         if work != Work::DropLog {
             // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
@@ -880,7 +893,13 @@ impl Database {
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
                     // wrong with the copy, so a later read starts a build again
-                    Err(e) if busy(&e) => Build::Idle,
+                    Err(e) if busy(&e) => {
+                        db.shared
+                            .judged
+                            .build_busy_gen
+                            .store(build_gen, std::sync::atomic::Ordering::Relaxed);
+                        Build::Idle
+                    }
                     Err(e) => Build::Failed(schema_version, e.to_string()),
                 };
             });

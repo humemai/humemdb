@@ -74,6 +74,9 @@ pub(crate) struct Memo {
     pub(crate) catch_up_price_ns: std::sync::atomic::AtomicU64,
     /// How many background builds and catch-ups were started: a read that waits for the one it priced waits for no other.
     pub(crate) build_gen: std::sync::atomic::AtomicU64,
+    /// The `build_gen` of the last build that ended without a copy because SQLite's write lock stayed taken for the whole
+    /// busy timeout (#808): a read that waited for that build must not take its end for a finished copy.
+    pub(crate) build_busy_gen: std::sync::atomic::AtomicU64,
     /// How many background builds and catch-ups were started since the last read that the copy answered (#748). A
     /// copy that is rebuilt or caught up and then never answers a read was work that nobody repaid, and the next
     /// start must be paid for by what was missed, over and over as much again (`Memo::backoff`).
@@ -154,6 +157,7 @@ impl Default for Memo {
             decision_ns: Default::default(),
             catch_up_price_ns: Default::default(),
             build_gen: Default::default(),
+            build_busy_gen: Default::default(),
             unrepaid: Default::default(),
             observing: std::sync::atomic::AtomicBool::new(true),
         }

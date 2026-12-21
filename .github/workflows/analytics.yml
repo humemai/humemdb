@@ -52,6 +52,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: analytics
+          # one key for both jobs: without it the action adds the job id and lint never restores what test saved
+          shared-key: analytics
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
         # every test file that needs the feature, found by its first attribute: a new file runs without a change here;
@@ -80,6 +82,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: analytics
+          shared-key: analytics
           save-if: false
       - name: Lint with the feature
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings

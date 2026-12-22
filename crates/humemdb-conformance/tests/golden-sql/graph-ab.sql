@@ -470,7 +470,7 @@ SELECT (9223372036854775807 + 1.0) AS "c1", humemdb_sub(2, 5) AS "c2", humemdb_n
 
 -- case hunt2.order_mixed_types (fixture toy)
 -- query
-SELECT coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE WHEN ("c8" < CAST('' AS BLOB)) THEN ("c8" < '') END ASC NULLS LAST, "c8" ASC NULLS LAST;
+SELECT CASE "w10"."j9" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w10"."c8") WHEN 'object' THEN json("w10"."c8") ELSE json_quote("w10"."c8") END AS "c11" FROM (SELECT CASE WHEN (CASE WHEN ("m7"."c5" IS NOT NULL) THEN 'integer' WHEN ("m7"."c4" IS NOT NULL) THEN 'text' ELSE 'null' END IN ('true', 'false', 'array', 'object')) THEN CASE WHEN ("m7"."c5" IS NOT NULL) THEN 'integer' WHEN ("m7"."c4" IS NOT NULL) THEN 'text' ELSE 'null' END END AS "j9", coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE WHEN ("c8" < CAST('' AS BLOB)) THEN ("c8" < '') END ASC NULLS LAST, "c8" ASC NULLS LAST) AS "w10";
 
 -- case hunt2.max_mixed_types (fixture toy)
 -- query
@@ -482,7 +482,7 @@ SELECT coalesce(min(coalesce("m7"."c5", "m7"."c4")) FILTER (WHERE (typeof(coales
 
 -- case hunt.order_mixed_types_desc (fixture toy)
 -- query
-SELECT coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE WHEN ("c8" < CAST('' AS BLOB)) THEN ("c8" < '') END DESC NULLS FIRST, "c8" DESC NULLS FIRST;
+SELECT CASE "w10"."j9" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w10"."c8") WHEN 'object' THEN json("w10"."c8") ELSE json_quote("w10"."c8") END AS "c11" FROM (SELECT CASE WHEN (CASE WHEN ("m7"."c5" IS NOT NULL) THEN 'integer' WHEN ("m7"."c4" IS NOT NULL) THEN 'text' ELSE 'null' END IN ('true', 'false', 'array', 'object')) THEN CASE WHEN ("m7"."c5" IS NOT NULL) THEN 'integer' WHEN ("m7"."c4" IS NOT NULL) THEN 'text' ELSE 'null' END END AS "j9", coalesce("m7"."c5", "m7"."c4") AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE WHEN ("c8" < CAST('' AS BLOB)) THEN ("c8" < '') END DESC NULLS FIRST, "c8" DESC NULLS FIRST) AS "w10";
 
 -- case hunt.in_literal_strings (fixture toy)
 -- query
@@ -538,4 +538,175 @@ SELECT ("m7"."c5" || ?1) AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "
 -- case hunt.param_bool_text (fixture toy)
 -- query, binds ?1=$b
 SELECT CASE WHEN ?1 THEN 'true' WHEN NOT ?1 THEN 'false' END AS "c1";
+
+-- case rows.collected_in (fixture toy)
+-- query
+SELECT "m16"."c12" AS "c17", CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m16"."c11")) AND (json_extract("q1"."value", '$."id"') = "m16"."c12")) END)) THEN 1 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m16"."c11")) AND (json_extract("q1"."value", '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL ELSE 0 END AS "c18" FROM (SELECT json_group_array(json(CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5", '_labels', json("m7"."c2"))) END)) FILTER (WHERE ("m7"."c1" IS NOT NULL)) AS "c8" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c3" < 3) AND ("m7"."c3" < ''))) AS "w9" JOIN (SELECT "n15"."id" AS "c10", '["Person"]' AS "c11", "n15"."id" AS "c12" FROM "person" AS "n15") AS "m16";
+
+-- case rows.collected_not_in (fixture toy)
+-- query
+SELECT "m16"."c12" AS "c17" FROM (SELECT json_group_array(json(CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5", '_labels', json("m7"."c2"))) END)) FILTER (WHERE ("m7"."c1" IS NOT NULL)) AS "c8" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c3" < 3) AND ("m7"."c3" < ''))) AS "w9" JOIN (SELECT "n15"."id" AS "c10", '["Person"]' AS "c11", "n15"."id" AS "c12" FROM "person" AS "n15") AS "m16" WHERE (NOT CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m16"."c11")) AND (json_extract("q1"."value", '$."id"') = "m16"."c12")) END)) THEN 1 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m16"."c11")) AND (json_extract("q1"."value", '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL ELSE 0 END);
+
+-- case rows.collected_unwind_eq (fixture toy)
+-- query
+SELECT "m17"."c13" AS "c18" FROM (SELECT json_group_array(json(CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5", '_labels', json("m7"."c2"))) END)) FILTER (WHERE ("m7"."c1" IS NOT NULL)) AS "c8" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c3" < 3) AND ("m7"."c3" < ''))) AS "w9" JOIN json_each("w9"."c8") AS "u10" JOIN (SELECT "n16"."id" AS "c11", '["Person"]' AS "c12", "n16"."id" AS "c13" FROM "person" AS "n16") AS "m17" WHERE CASE WHEN ((json("u10"."value") IS NULL) OR ("m17"."c11" IS NULL)) THEN NULL ELSE (((json("u10"."value") -> '$._labels') = json("m17"."c12")) AND (json_extract(json("u10"."value"), '$."id"') = "m17"."c13")) END;
+
+-- case rows.collected_unwind_ne (fixture toy)
+-- query
+SELECT CASE "w21"."j19" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w21"."c18") WHEN 'object' THEN json("w21"."c18") ELSE json_quote("w21"."c18") END AS "c22", "w21"."c20" AS "c23" FROM (SELECT CASE WHEN (json_type("u10"."value", '$."id"') IN ('true', 'false', 'array', 'object')) THEN json_type("u10"."value", '$."id"') END AS "j19", json_extract("u10"."value", '$."id"') AS "c18", "m17"."c13" AS "c20" FROM (SELECT json_group_array(json(CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5", '_labels', json("m7"."c2"))) END)) FILTER (WHERE ("m7"."c1" IS NOT NULL)) AS "c8" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c3" < 3) AND ("m7"."c3" < ''))) AS "w9" JOIN json_each("w9"."c8") AS "u10" JOIN (SELECT "n16"."id" AS "c11", '["Person"]' AS "c12", "n16"."id" AS "c13" FROM "person" AS "n16") AS "m17" WHERE (NOT CASE WHEN ((json("u10"."value") IS NULL) OR ("m17"."c11" IS NULL)) THEN NULL ELSE (((json("u10"."value") -> '$._labels') = json("m17"."c12")) AND (json_extract(json("u10"."value"), '$."id"') = "m17"."c13")) END)) AS "w21";
+
+-- case rows.collected_any (fixture toy)
+-- query
+SELECT "m16"."c12" AS "c17", CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN ((json("q1"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q1"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q1"."value"), '$."id"') = "m16"."c12")) END)) THEN 1 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q1 WHERE (CASE WHEN ((json("q1"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q1"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q1"."value"), '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL ELSE 0 END AS "c18", CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q2 WHERE NOT (CASE WHEN ((json("q2"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q2"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q2"."value"), '$."id"') = "m16"."c12")) END)) THEN 0 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q2 WHERE (CASE WHEN ((json("q2"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q2"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q2"."value"), '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL ELSE 1 END AS "c19", CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q3 WHERE (CASE WHEN ((json("q3"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q3"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q3"."value"), '$."id"') = "m16"."c12")) END)) THEN 0 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q3 WHERE (CASE WHEN ((json("q3"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q3"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q3"."value"), '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL ELSE 1 END AS "c20", CASE WHEN "w9"."c8" IS NULL THEN NULL WHEN (SELECT count(*) FROM json_each("w9"."c8") AS q4 WHERE (CASE WHEN ((json("q4"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q4"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q4"."value"), '$."id"') = "m16"."c12")) END)) > 1 THEN 0 WHEN EXISTS (SELECT 1 FROM json_each("w9"."c8") AS q4 WHERE (CASE WHEN ((json("q4"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q4"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q4"."value"), '$."id"') = "m16"."c12")) END) IS NULL) THEN NULL WHEN (SELECT count(*) FROM json_each("w9"."c8") AS q4 WHERE (CASE WHEN ((json("q4"."value") IS NULL) OR ("m16"."c10" IS NULL)) THEN NULL ELSE (((json("q4"."value") -> '$._labels') = json("m16"."c11")) AND (json_extract(json("q4"."value"), '$."id"') = "m16"."c12")) END)) = 1 THEN 1 ELSE 0 END AS "c21" FROM (SELECT json_group_array(json(CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5", '_labels', json("m7"."c2"))) END)) FILTER (WHERE ("m7"."c1" IS NOT NULL)) AS "c8" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c3" < 3) AND ("m7"."c3" < ''))) AS "w9" JOIN (SELECT "n15"."id" AS "c10", '["Person"]' AS "c11", "n15"."id" AS "c12" FROM "person" AS "n15") AS "m16";
+
+-- case rows.collected_index (fixture toy)
+-- query
+SELECT "m22"."c18" AS "c23", CASE WHEN ((json(json_extract("w15"."c14", '$[0]')) IS NULL) OR ("m22"."c16" IS NULL)) THEN NULL ELSE (((json(json_extract("w15"."c14", '$[0]')) -> '$._labels') = json("m22"."c17")) AND (json_extract(json(json_extract("w15"."c14", '$[0]')), '$."id"') = "m22"."c18")) END AS "c24", CASE WHEN ((json(json_extract("w15"."c14", '$[1]')) IS NULL) OR ("m22"."c16" IS NULL)) THEN NULL ELSE (((json(json_extract("w15"."c14", '$[1]')) -> '$._labels') = json("m22"."c17")) AND (json_extract(json(json_extract("w15"."c14", '$[1]')), '$."id"') = "m22"."c18")) END AS "c25", CASE WHEN ((json(json_extract("w15"."c14", '$[0]')) IS NULL) OR ("m22"."c16" IS NULL)) THEN NULL ELSE (((json(json_extract("w15"."c14", '$[0]')) -> '$._labels') = json("m22"."c17")) AND (json_extract(json(json_extract("w15"."c14", '$[0]')), '$."id"') = "m22"."c18")) END AS "c26", CASE WHEN ((json(json_extract("w15"."c14", '$[#-1]')) IS NULL) OR ("m22"."c16" IS NULL)) THEN NULL ELSE (((json(json_extract("w15"."c14", '$[#-1]')) -> '$._labels') = json("m22"."c17")) AND (json_extract(json(json_extract("w15"."c14", '$[#-1]')), '$."id"') = "m22"."c18")) END AS "c27" FROM (SELECT json_group_array(json(CASE WHEN ("w13"."c8" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "w13"."c10", 'name', "w13"."c11", 'age', "w13"."c12", '_labels', json("w13"."c9"))) END)) FILTER (WHERE ("w13"."c8" IS NOT NULL)) AS "c14" FROM (SELECT "m7"."c1" AS "c8", "m7"."c2" AS "c9", "m7"."c3" AS "c10", "m7"."c4" AS "c11", "m7"."c5" AS "c12" FROM (SELECT "n6"."id" AS "c1", '["Person"]' AS "c2", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" ORDER BY CASE WHEN ("c10" < CAST('' AS BLOB)) THEN ("c10" < '') END ASC NULLS LAST, "c10" ASC NULLS LAST) AS "w13") AS "w15" JOIN (SELECT "n21"."id" AS "c16", '["Person"]' AS "c17", "n21"."id" AS "c18" FROM "person" AS "n21") AS "m22";
+
+-- case rows.collected_distinct (fixture toy)
+-- query
+SELECT json_array_length("w20"."c19") AS "c21" FROM (SELECT json_group_array(DISTINCT json(CASE WHEN ("m18"."c10" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m18"."c12", 'name', "m18"."c13", 'age', "m18"."c14", '_labels', json("m18"."c11"))) END)) FILTER (WHERE ("m18"."c10" IS NOT NULL)) AS "c19" FROM (SELECT "n16"."id" AS "c10", '["Person"]' AS "c11", "n16"."id" AS "c12", "n16"."name" AS "c13", "n16"."age" AS "c14" FROM "person" AS "n16" JOIN "knows" AS "r17" WHERE (("r17"."a" IS NOT NULL) AND ("r17"."b" = "n16"."id"))) AS "m18") AS "w20";
+
+-- case rows.collected_rel_in (fixture toy)
+-- query
+SELECT "m58"."c38" AS "c59", CASE WHEN "w30"."c29" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w30"."c29") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m58"."c36" IS NULL)) THEN NULL ELSE ((json_extract("q1"."value", '$._type') = "m58"."c37") AND (json_extract("q1"."value", '$."id"') = "m58"."c38")) END)) THEN 1 WHEN EXISTS (SELECT 1 FROM json_each("w30"."c29") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m58"."c36" IS NULL)) THEN NULL ELSE ((json_extract("q1"."value", '$._type') = "m58"."c37") AND (json_extract("q1"."value", '$."id"') = "m58"."c38")) END) IS NULL) THEN NULL ELSE 0 END AS "c60" FROM (SELECT json_group_array(json(CASE WHEN ("m28"."c6" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m28"."c8", 'since', "m28"."c9", '_type', "m28"."c7")) END)) FILTER (WHERE ("m28"."c6" IS NOT NULL)) AS "c29" FROM (SELECT "r27"."id" AS "c6", 'KNOWS' AS "c7", "r27"."id" AS "c8", "r27"."since" AS "c9" FROM "knows" AS "r27" WHERE (("r27"."a" IS NOT NULL) AND ("r27"."b" IS NOT NULL))) AS "m28" WHERE (("m28"."c8" < 12) AND ("m28"."c8" < ''))) AS "w30" JOIN (SELECT "r57"."id" AS "c36", 'KNOWS' AS "c37", "r57"."id" AS "c38" FROM "knows" AS "r57" WHERE (("r57"."a" IS NOT NULL) AND ("r57"."b" IS NOT NULL))) AS "m58";
+
+-- case rows.collected_other_label (fixture toy)
+-- query
+SELECT "m15"."c11" AS "c16", CASE WHEN "w8"."c7" IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM json_each("w8"."c7") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m15"."c9" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m15"."c10")) AND (json_extract("q1"."value", '$."id"') = "m15"."c11")) END)) THEN 1 WHEN EXISTS (SELECT 1 FROM json_each("w8"."c7") AS q1 WHERE (CASE WHEN (("q1"."value" IS NULL) OR ("m15"."c9" IS NULL)) THEN NULL ELSE ((("q1"."value" -> '$._labels') = json("m15"."c10")) AND (json_extract("q1"."value", '$."id"') = "m15"."c11")) END) IS NULL) THEN NULL ELSE 0 END AS "c17" FROM (SELECT json_group_array(json(CASE WHEN ("m6"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m6"."c3", 'name', "m6"."c4", '_labels', json("m6"."c2"))) END)) FILTER (WHERE ("m6"."c1" IS NOT NULL)) AS "c7" FROM (SELECT "n5"."id" AS "c1", '["City"]' AS "c2", "n5"."id" AS "c3", "n5"."name" AS "c4" FROM "city" AS "n5") AS "m6") AS "w8" JOIN (SELECT "n14"."id" AS "c9", '["Person"]' AS "c10", "n14"."id" AS "c11" FROM "person" AS "n14") AS "m15";
+
+-- case rows.case_mixed (fixture toy)
+-- query
+SELECT "w15"."c10" AS "c16", (("w15"."c13" <> 'keep') OR ((NOT ("w15"."j14" IN ('text'))) AND (("w15"."c13" IS NOT NULL) AND ('keep' IS NOT NULL)))) AS "c17", (("w15"."c13" = 'keep') AND (("w15"."j14" IN ('text')) OR (("w15"."c13" IS NULL) OR ('keep' IS NULL)))) AS "c18", (("w15"."c13" = 'keep') AND (("w15"."j14" IN ('text')) OR (("w15"."c13" IS NULL) OR ('keep' IS NULL)))) AS "c19", (("w15"."c13" = 0) AND (("w15"."j14" IN ('integer', 'real')) OR (("w15"."c13" IS NULL) OR (0 IS NULL)))) AS "c20" FROM (SELECT "m7"."c3" AS "c10", CASE CASE WHEN CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 35) END THEN 'integer' ELSE 'text' END WHEN 'integer' THEN 'real' WHEN 'null' THEN NULL ELSE CASE WHEN CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 35) END THEN 'integer' ELSE 'text' END END AS "j14", CASE WHEN CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 35) END THEN 0 ELSE 'keep' END AS "c13" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7") AS "w15";
+
+-- case rows.case_bool_first (fixture toy)
+-- query
+SELECT "w21"."c16" AS "c22", "w21"."c17" AS "c23", "w21"."c18" AS "c24", CASE "w21"."j20" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w21"."c19") WHEN 'object' THEN json("w21"."c19") ELSE json_quote("w21"."c19") END AS "c25" FROM (SELECT "w15"."c10" AS "c16", CASE WHEN (("w15"."c13" IS NULL) OR (1 IS NULL)) THEN NULL ELSE ("w15"."j14" = CASE WHEN (1 IS NULL) THEN NULL WHEN 1 THEN 'true' ELSE 'false' END) END AS "c17", (("w15"."c13" = 1) AND (("w15"."j14" IN ('integer', 'real')) OR (("w15"."c13" IS NULL) OR (1 IS NULL)))) AS "c18", CASE WHEN ("w15"."j14" IN ('true', 'false', 'array', 'object')) THEN "w15"."j14" END AS "j20", "w15"."c13" AS "c19" FROM (SELECT "m7"."c3" AS "c10", CASE CASE WHEN ("m7"."c3" = 1) THEN CASE WHEN (1 IS NULL) THEN 'null' WHEN 1 THEN 'true' ELSE 'false' END ELSE 'integer' END WHEN 'integer' THEN 'real' WHEN 'null' THEN NULL ELSE CASE WHEN ("m7"."c3" = 1) THEN CASE WHEN (1 IS NULL) THEN 'null' WHEN 1 THEN 'true' ELSE 'false' END ELSE 'integer' END END AS "j14", CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE "m7"."c3" END AS "c13" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7") AS "w15") AS "w21";
+
+-- case rows.case_bool_last (fixture toy)
+-- query
+SELECT "w21"."c16" AS "c22", "w21"."c17" AS "c23", "w21"."c18" AS "c24", CASE "w21"."j20" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w21"."c19") WHEN 'object' THEN json("w21"."c19") ELSE json_quote("w21"."c19") END AS "c25" FROM (SELECT "w15"."c10" AS "c16", CASE WHEN (("w15"."c13" IS NULL) OR (0 IS NULL)) THEN NULL ELSE ("w15"."j14" = CASE WHEN (0 IS NULL) THEN NULL WHEN 0 THEN 'true' ELSE 'false' END) END AS "c17", (("w15"."c13" = 1) AND (("w15"."j14" IN ('integer', 'real')) OR (("w15"."c13" IS NULL) OR (1 IS NULL)))) AS "c18", CASE WHEN ("w15"."j14" IN ('true', 'false', 'array', 'object')) THEN "w15"."j14" END AS "j20", "w15"."c13" AS "c19" FROM (SELECT "m7"."c3" AS "c10", CASE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE CASE WHEN (0 IS NULL) THEN 'null' WHEN 0 THEN 'true' ELSE 'false' END END WHEN 'integer' THEN 'real' WHEN 'null' THEN NULL ELSE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE CASE WHEN (0 IS NULL) THEN 'null' WHEN 0 THEN 'true' ELSE 'false' END END END AS "j14", CASE WHEN ("m7"."c3" = 1) THEN "m7"."c3" ELSE 0 END AS "c13" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7") AS "w15") AS "w21";
+
+-- case rows.case_in_list (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'a' END = 'a') AND ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END IN ('text')) OR ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'a' END IS NULL) OR ('a' IS NULL)))) AS "c9", ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'a' END = 'a') AND ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END IN ('text')) OR ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'a' END IS NULL) OR ('a' IS NULL)))) AS "c10" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+
+-- case rows.case_toint (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", CAST(CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE '7' END AS INTEGER) AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+
+-- case rows.case_num_mix (fixture toy)
+-- query
+SELECT "w12"."c8" AS "c13", CASE "w12"."j10" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w12"."c9") WHEN 'object' THEN json("w12"."c9") ELSE json_quote("w12"."c9") END AS "c14", "w12"."c11" AS "c15" FROM (SELECT "m7"."c3" AS "c8", CASE WHEN (CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'real' END IN ('true', 'false', 'array', 'object')) THEN CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'real' END END AS "j10", CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 2.5 END AS "c9", ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 2.5 END = 1) AND ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'real' END IN ('integer', 'real')) OR ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 2.5 END IS NULL) OR (1 IS NULL)))) AS "c11" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7") AS "w12";
+
+-- case rows.map_match_text (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m8"."c4" AS "c9" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE ((json_extract("u1"."value", '$."id"') = "m8"."c4") AND ((json_type("u1"."value", '$."id"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."id"') IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_match_true (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m8"."c4" AS "c9" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE ((json_extract("u1"."value", '$."id"') = "m8"."c4") AND ((json_type("u1"."value", '$."id"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."id"') IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_match_float (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m8"."c4" AS "c9" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE ((json_extract("u1"."value", '$."id"') = "m8"."c4") AND ((json_type("u1"."value", '$."id"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."id"') IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_match_null (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m8"."c4" AS "c9" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE ((json_extract("u1"."value", '$."id"') = "m8"."c4") AND ((json_type("u1"."value", '$."id"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."id"') IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_match_int (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m8"."c4" AS "c9" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE ((json_extract("u1"."value", '$."id"') = "m8"."c4") AND ((json_type("u1"."value", '$."id"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."id"') IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_form_0 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ((json_extract(?1, '$."id"') = "m7"."c3") AND ((json_type(?2, '$."id"') IN ('integer', 'real')) OR ((json_extract(?1, '$."id"') IS NULL) OR ("m7"."c3" IS NULL))));
+
+-- case rows.map_form_1 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ((json_extract(?1, '$."id"') = "m7"."c3") AND ((json_type(?2, '$."id"') IN ('integer', 'real')) OR ((json_extract(?1, '$."id"') IS NULL) OR ("m7"."c3" IS NULL))));
+
+-- case rows.map_form_2 (fixture toy)
+-- query
+SELECT "m8"."c4" AS "c9" FROM json_each(json_array(2, '3')) AS "u1" JOIN (SELECT "n7"."id" AS "c4" FROM "person" AS "n7") AS "m8" WHERE (("u1"."value" = "m8"."c4") AND (("u1"."type" IN ('integer', 'real')) OR (("u1"."value" IS NULL) OR ("m8"."c4" IS NULL))));
+
+-- case rows.map_form_3 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ((json_extract(?1, '$."id"') = "m7"."c3") AND ((json_type(?2, '$."id"') IN ('integer', 'real')) OR ((json_extract(?1, '$."id"') IS NULL) OR ("m7"."c3" IS NULL))));
+
+-- case rows.map_form_4 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json), ?3=$m (json)
+SELECT "m7"."c3" AS "c8", CASE WHEN ((json_extract(?2, '$."x"') = "m7"."c3") AND ((json_type(?3, '$."x"') IN ('integer', 'real')) OR ((json_extract(?2, '$."x"') IS NULL) OR ("m7"."c3" IS NULL)))) THEN 'y' ELSE 'n' END AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+
+-- case rows.map_form_5 (fixture toy)
+-- refused: read.quantifier
+
+-- case rows.map_form_6 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN ("m7"."c5" < '') THEN CASE WHEN (CASE json_type(?2, '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?2, '$."x"') END = 'n') THEN ("m7"."c5" > json_extract(?1, '$."x"')) END END;
+
+-- case rows.map_form_7 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN (CASE json_type(?2, '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?2, '$."x"') END = 'text') THEN ("m7"."c4" > json_extract(?1, '$."x"')) END;
+
+-- case rows.map_form_8 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN ("m7"."c5" < '') THEN CASE WHEN (CASE json_type(?2, '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?2, '$."x"') END = 'n') THEN ("m7"."c5" >= json_extract(?1, '$."x"')) END END;
+
+-- case rows.map_form_9 (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE CASE WHEN ("m7"."c5" < '') THEN CASE WHEN (CASE json_type(?2, '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?2, '$."x"') END = 'n') THEN ("m7"."c5" < json_extract(?1, '$."x"')) END END;
+
+-- case rows.unwind_null_param (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1") AS "w4";
+
+-- case rows.unwind_null_literal (fixture toy)
+-- query
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(NULL) AS "u1") AS "w4";
+
+-- case rows.unwind_null_size (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT json_array_length(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "c1";
+
+-- case rows.unwind_null_rows (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m7"."c3" AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" JOIN json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u8";
+
+-- case rows.unwind_null_key (fixture toy)
+-- query, binds ?1=$m (json)
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(json_extract(?1, '$."l"')) AS "u1") AS "w4";
+
+-- case rows.in_null_literal (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (NULL IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(NULL) WHERE type IN ('integer', 'real', 'null'))) END);
+
+-- case rows.in_null_map_key (fixture toy)
+-- query, binds ?1=$m (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (json_extract(?1, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?1, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END);
+
+-- case rows.in_null_split (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (CASE WHEN NULL IS NULL OR ',' IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, NULL || ',' UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + length(',')) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END IS NULL) THEN NULL ELSE ('x' IN (SELECT value FROM json_each(CASE WHEN NULL IS NULL OR ',' IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, NULL || ',' UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + length(',')) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END))) END);
+
+-- case rows.in_null_labels (fixture toy)
+-- query
+SELECT "m18"."c14" AS "c19" FROM (SELECT "m6"."c1" AS "c7", "m6"."c2" AS "c8" FROM (SELECT 1) AS "unit" LEFT JOIN (SELECT "n5"."id" AS "c1", '["City"]' AS "c2", "n5"."id" AS "c3" FROM "city" AS "n5") AS "m6" ON ("m6"."c3" = 99)) AS "w11" JOIN (SELECT "n17"."id" AS "c14" FROM "person" AS "n17") AS "m18" WHERE (NOT CASE WHEN (CASE WHEN ("w11"."c7" IS NULL) THEN NULL ELSE json("w11"."c8") END IS NULL) THEN NULL ELSE ('City' IN (SELECT value FROM json_each(CASE WHEN ("w11"."c7" IS NULL) THEN NULL ELSE json("w11"."c8") END))) END);
+
+-- case rows.in_null_param (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ("m7"."c3" IN (SELECT value FROM json_each(?1) WHERE type IN ('integer', 'real', 'null'))));
+
+-- case rows.in_null_empty (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ("m7"."c3" IN ()));
+
+-- case rows.in_null_empty_param (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ("m7"."c3" IN (SELECT value FROM json_each(?1) WHERE type IN ('integer', 'real', 'null'))));
+
+-- case rows.in_null_value (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json)
+SELECT "m7"."c3" AS "c8", CASE WHEN (json_extract(?1, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?1, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END AS "c9", (NOT CASE WHEN (json_extract(?2, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?2, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END) AS "c10" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
 

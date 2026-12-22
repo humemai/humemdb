@@ -553,6 +553,27 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     let (v, name) = match e {
         Expr::Var(v) => return vars[*v].open_key,
         Expr::Prop(v, name) => (v, name),
+        // a value out of a map, a list, or a parameter that the query gives no type for: its
+        // JSON type travels with it, as a key of a JSON column's does (#820)
+        Expr::Field(..) | Expr::Index(..) => return type_of(m, vars, e) == Type::Any,
+        // branches of several types: each branch tells its own type
+        Expr::Case(..) | Expr::Call(Func::Coalesce, _) => {
+            if type_of(m, vars, e) != Type::Any {
+                return false;
+            }
+            let branches: Vec<&Expr> = match e {
+                Expr::Case(_, bs, o) => bs.iter().map(|(_, v)| v).chain(o.as_deref()).collect(),
+                Expr::Call(_, args) => args.iter().collect(),
+                _ => Vec::new(),
+            };
+            return branches.iter().all(|b| {
+                open_key(vars, m, b)
+                    || matches!(
+                        type_of(m, vars, b),
+                        Type::Null | Type::Boolean | Type::Integer | Type::Float | Type::String
+                    )
+            });
+        }
         _ => return false,
     };
     match &vars[*v].kind {
@@ -799,12 +820,20 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             (Agg::Collect, Some(x)) => Type::List(Box::new(t(x))),
             (_, Some(x)) => t(x),
         },
-        Expr::Case(_, branches, otherwise) => branches
-            .iter()
-            .map(|(_, v)| t(v))
-            .chain(otherwise.iter().map(|x| t(x)))
-            .find(|x| *x != Type::Null)
-            .unwrap_or(Type::Null),
+        // the common type of every branch, as for `coalesce`: branches of two types give `Any`
+        Expr::Case(_, branches, otherwise) => {
+            let ts: Vec<Type> = branches
+                .iter()
+                .map(|(_, v)| t(v))
+                .chain(otherwise.iter().map(|x| t(x)))
+                .filter(|x| *x != Type::Null)
+                .collect();
+            match ts.first() {
+                None => Type::Null,
+                Some(f) if ts.iter().all(|x| x == f) => f.clone(),
+                Some(_) => Type::Any,
+            }
+        }
     }
 }
 
@@ -866,7 +895,10 @@ pub fn resolve_with(
                         u.variable.span,
                     ));
                 }
+                // the elements of an empty list written out are none: nothing to carry
+                let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let var = r.push(&u.variable.text, VarKind::Value(t), false);
+                r.vars[var].open_key = any;
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -3335,6 +3367,8 @@ impl Resolver<'_> {
                     ));
                 }
                 let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+                self.vars[var].open_key =
+                    lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let outer = self.scope.insert(variable.text.clone(), var);
                 let predicate = self.expr(predicate, false);
                 match outer {

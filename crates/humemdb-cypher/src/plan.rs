@@ -1735,9 +1735,15 @@ impl Planner<'_> {
                     self.origin(list, &mut from);
                     self.origins.insert(*var, from);
                     self.kinds.insert(*var, self.kinds(list));
-                    let list = self.list(list)?;
+                    let list = self.unwound(list)?;
                     let alias = self.name("u");
-                    self.cols.insert(*var, Layout::value(col(&alias, "value")));
+                    let mut lay = Layout::value(col(&alias, "value"));
+                    if self.b.vars[*var].open_key {
+                        // what json_each says each element is, so that true stays apart from 1
+                        lay.props
+                            .push((OPEN_JSON_TYPE.to_owned(), col(&alias, "type")));
+                    }
+                    self.cols.insert(*var, lay);
                     Plan::Unwind {
                         input: Box::new(rel),
                         list,
@@ -3248,6 +3254,20 @@ impl Planner<'_> {
         )
     }
 
+    /// The list of an `UNWIND`, or of `size()`: as [`Planner::list`], but a parameter that is null
+    /// is no list (the host sends the JSON text `null`, which `json_each` reads as one row).
+    fn unwound(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let list = self.list(e)?;
+        Ok(match e {
+            Expr::Param(..) => SExpr::Case {
+                subject: None,
+                branches: vec![(eq(list.clone(), SExpr::Str("null".into())), SExpr::Null)],
+                otherwise: Some(Box::new(list)),
+            },
+            _ => list,
+        })
+    }
+
     /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
     fn list(&mut self, e: &Expr) -> Result<SExpr, Error> {
         match e {
@@ -3271,6 +3291,13 @@ impl Planner<'_> {
     fn open_json(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
         if let Expr::Var(_) = e
             && self.b.is_open_key(self.m, e)
+        {
+            return self.carried_json(e);
+        }
+        if matches!(
+            e,
+            Expr::Field(..) | Expr::Index(..) | Expr::Case(..) | Expr::Call(Func::Coalesce, _)
+        ) && self.b.is_open_key(self.m, e)
         {
             return self.carried_json(e);
         }
@@ -3422,29 +3449,7 @@ impl Planner<'_> {
             Expr::Call(f, args) => self.call(*f, args)?,
             Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
             Expr::Case(subject, branches, otherwise) => {
-                if let Some(s) = subject {
-                    self.compare(s)?;
-                    for (w, _) in branches {
-                        self.compare(w)?;
-                    }
-                }
-                let subject = subject
-                    .as_ref()
-                    .map(|s| self.value(s).map(Box::new))
-                    .transpose()?;
-                let mut bs = Vec::new();
-                for (w, t) in branches {
-                    bs.push((self.value(w)?, self.value(t)?));
-                }
-                let otherwise = otherwise
-                    .as_ref()
-                    .map(|o| self.value(o).map(Box::new))
-                    .transpose()?;
-                SExpr::Case {
-                    subject,
-                    branches: bs,
-                    otherwise,
-                }
+                self.case_expr(subject.as_deref(), branches, otherwise.as_deref())?
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
@@ -3455,7 +3460,17 @@ impl Planner<'_> {
                     alias: alias.clone(),
                     name: "value".into(),
                 };
-                let outer = self.cols.insert(*v, Layout::value(col));
+                let mut lay = Layout::value(col);
+                if self.b.vars[*v].open_key {
+                    lay.props.push((
+                        OPEN_JSON_TYPE.to_owned(),
+                        SExpr::Column {
+                            alias: alias.clone(),
+                            name: "type".into(),
+                        },
+                    ));
+                }
+                let outer = self.cols.insert(*v, lay);
                 let pred = self.value(predicate);
                 match outer {
                     Some(o) => self.cols.insert(*v, o),
@@ -3503,6 +3518,7 @@ impl Planner<'_> {
         ) {
             return Ok(plain);
         }
+        let plain = self.kinded_ordering(a, b, plain)?;
         let mut props = Vec::new();
         self.numeric_properties(a, &mut props);
         self.numeric_properties(b, &mut props);
@@ -3513,6 +3529,285 @@ impl Planner<'_> {
             guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
+    }
+
+    /// `x IN b` for a list that is not written out. A list that is null (a missing key,
+    /// `split(null)`, `labels()` of null) gives null, where the empty set of `json_each` would
+    /// give false; a whole parameter that is null reads as one null element, which gives null
+    /// already. Out of line, like [`Planner::json_equality`].
+    #[inline(never)]
+    fn member_of(
+        &mut self,
+        x: SExpr,
+        b: &Expr,
+        keep: Option<&'static str>,
+    ) -> Result<SExpr, Error> {
+        let list = self.list(b)?;
+        let member = SExpr::InList(Box::new(x), Box::new(list.clone()), keep);
+        Ok(if matches!(b, Expr::Param(..)) {
+            member
+        } else {
+            SExpr::Case {
+                subject: None,
+                branches: vec![(SExpr::IsNull(false, Box::new(list)), SExpr::Null)],
+                otherwise: Some(Box::new(member)),
+            }
+        })
+    }
+
+    /// The variable of `e` when it is a node or relationship that a pattern matched: its value
+    /// is its key.
+    fn matched(&self, e: &Expr) -> Option<VarId> {
+        match e {
+            Expr::Var(v)
+                if matches!(
+                    self.b.vars[*v].kind,
+                    VarKind::Node { .. } | VarKind::Relationship { .. }
+                ) =>
+            {
+                Some(*v)
+            }
+            _ => None,
+        }
+    }
+
+    /// `a = b`, `a <> b`, and `a IN b` where one side is a node or relationship that a pattern
+    /// matched and the other is one that a list, a `collect()`, or a `CASE` holds as a map of its
+    /// properties. Two entities are the same when their label (or type) and key are, so the
+    /// map is read for its label and key properties. `None` when neither side is a matched
+    /// entity held beside such a map. An expression of unknown type beside a matched entity is
+    /// refused: its key would be compared as the number or text it is.
+    #[inline(never)]
+    fn identity(&mut self, op: BinaryOp, a: &Expr, b: &Expr) -> Result<Option<SExpr>, Error> {
+        let is_entity = |t: &Type| matches!(t, Type::Node | Type::Relationship);
+        let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
+        let fix = "compare ids or keys, as in id(q) IN collect(id(p)) or x.id = q.id";
+        if op == BinaryOp::In {
+            let Some(q) = self.matched(a) else {
+                return Ok(None);
+            };
+            if let Expr::List(items) = b {
+                // a list written out holds the variables themselves, compared by key
+                if items
+                    .iter()
+                    .all(|i| self.matched(i).is_some() || !is_entity(&self.b.type_of(self.m, i)))
+                {
+                    return Ok(None);
+                }
+                let mut out: Option<SExpr> = None;
+                for i in items {
+                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    out = Some(match out {
+                        None => one,
+                        Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
+                    });
+                }
+                return Ok(Some(out.unwrap_or(SExpr::Bool(false))));
+            }
+            match tb.element() {
+                t if is_entity(&t) => {}
+                Type::Any | Type::Json => return Err(self.refuse("read.where", fix)),
+                _ => return Ok(None),
+            }
+            let list = self.list(b)?;
+            self.quantifiers += 1;
+            let alias = format!("q{}", self.quantifiers);
+            let pred = self.same_entity(q, &col(&alias, "value"))?;
+            return Ok(Some(SExpr::Quant {
+                kind: crate::syntax::ast::QuantKind::Any,
+                list: Box::new(list),
+                alias,
+                pred: Box::new(pred),
+            }));
+        }
+        let (q, other, held) = match (self.matched(a), self.matched(b)) {
+            (Some(q), None) => (q, b, &tb),
+            (None, Some(q)) => (q, a, &ta),
+            _ => return Ok(None),
+        };
+        match held {
+            t if is_entity(t) => {}
+            Type::Any | Type::Json => return Err(self.refuse("read.where", fix)),
+            _ => return Ok(None),
+        }
+        let held = self.json(other)?;
+        let same = self.same_entity(q, &held)?;
+        Ok(Some(if op == BinaryOp::Eq {
+            same
+        } else {
+            SExpr::Not(Box::new(same))
+        }))
+    }
+
+    /// Whether the entity `held`, as the JSON map of its properties, is the one that the
+    /// variable `q` matched: the same label or type, and the same key, read from the key
+    /// properties. Null when either is null.
+    fn same_entity(&mut self, q: VarId, held: &SExpr) -> Result<SExpr, Error> {
+        let lay = self.layout(q)?.clone();
+        let (tag, tag_path, keys) = match &self.b.vars[q].kind {
+            VarKind::Node { labels } if labels.len() == 1 => {
+                let n = &self.m.nodes[labels[0]];
+                (
+                    SExpr::Call(SqlFn::Json, vec![lay.label.clone()]),
+                    "$._labels",
+                    n.key
+                        .iter()
+                        .map(|k| {
+                            n.properties
+                                .iter()
+                                .find(|p| &p.column == k)
+                                .map(|p| p.name.clone())
+                        })
+                        .collect::<Option<Vec<String>>>(),
+                )
+            }
+            VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                let s = &self.m.relationships[sources[0]];
+                let keys = match &s.origin {
+                    RelationshipOrigin::Table { key, .. } => key
+                        .iter()
+                        .map(|k| {
+                            s.properties
+                                .iter()
+                                .find(|p| &p.column == k)
+                                .map(|p| p.name.clone())
+                        })
+                        .collect::<Option<Vec<String>>>(),
+                    RelationshipOrigin::ForeignKey { .. } => None,
+                };
+                (lay.label.clone(), "$._type", keys)
+            }
+            _ => {
+                return Err(self.refuse(
+                    "read.where",
+                    "a node or relationship over several tables is compared by id(), as in id(q) IN collect(id(x))",
+                ));
+            }
+        };
+        let Some(keys) = keys.filter(|k| !k.is_empty()) else {
+            return Err(self.refuse(
+                "read.where",
+                "this node or relationship is held without its key: compare id(), as in id(q) IN collect(id(x))",
+            ));
+        };
+        let held_tag = SExpr::Call(
+            if tag_path == "$._labels" {
+                SqlFn::JsonSub
+            } else {
+                SqlFn::JsonGet
+            },
+            vec![held.clone(), SExpr::Str(tag_path.into())],
+        );
+        let mut same = eq(held_tag, tag);
+        for k in keys {
+            let own = lay
+                .props
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map_or(SExpr::Null, |(_, e)| e.clone());
+            let theirs = SExpr::Call(SqlFn::JsonGet, vec![held.clone(), SExpr::Str(key_path(&k))]);
+            same = SExpr::Binary(SqlOp::And, Box::new(same), Box::new(eq(theirs, own)));
+        }
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![(
+                SExpr::Binary(
+                    SqlOp::Or,
+                    Box::new(SExpr::IsNull(false, Box::new(held.clone()))),
+                    Box::new(SExpr::IsNull(false, Box::new(lay.id))),
+                ),
+                SExpr::Null,
+            )],
+            otherwise: Some(Box::new(same)),
+        })
+    }
+
+    /// `a IN b` where a value carries its JSON type: `a` does, or an element of the list `b`
+    /// does. Each pair is compared as `=` compares it, and a list that is not written out is
+    /// read by `any()`, which keeps each element's type from `json_each`.
+    #[inline(never)]
+    fn kinded_in(&mut self, a: &Expr, b: &Expr, x: &SExpr) -> Result<Option<SExpr>, Error> {
+        let ka = self.json_kind(a)?;
+        match b {
+            Expr::List(items) => {
+                let kinded_item = items.iter().any(|i| self.b.is_open_key(self.m, i));
+                if ka.is_none() && !kinded_item {
+                    return Ok(None);
+                }
+                let mut out: Option<SExpr> = None;
+                for i in items {
+                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    out = Some(match out {
+                        None => one,
+                        Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
+                    });
+                }
+                Ok(Some(out.unwrap_or(SExpr::Bool(false))))
+            }
+            _ => {
+                let Some(ka) = ka else {
+                    return Ok(None);
+                };
+                let list = self.list(b)?;
+                self.quantifiers += 1;
+                let alias = format!("q{}", self.quantifiers);
+                let element = col(&alias, "value");
+                let kind = col(&alias, "type");
+                let null = SExpr::Binary(
+                    SqlOp::Or,
+                    Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
+                    Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
+                );
+                let pred = SExpr::Case {
+                    subject: None,
+                    branches: vec![
+                        (null, SExpr::Null),
+                        (
+                            SExpr::Binary(
+                                SqlOp::Ne,
+                                Box::new(json_class(&ka)),
+                                Box::new(json_class(&kind)),
+                            ),
+                            SExpr::Bool(false),
+                        ),
+                    ],
+                    otherwise: Some(Box::new(eq(x.clone(), element))),
+                };
+                Ok(Some(SExpr::Quant {
+                    kind: crate::syntax::ast::QuantKind::Any,
+                    list: Box::new(list),
+                    alias,
+                    pred: Box::new(pred),
+                }))
+            }
+        }
+    }
+
+    /// An ordering of a value that carries its JSON type ([`Planner::json_kind`]): a value of
+    /// another class than the other side (number, text, boolean) is not ordered against it, so
+    /// the answer is null, where SQLite would put the text after every number.
+    #[inline(never)]
+    fn kinded_ordering(&mut self, a: &Expr, b: &Expr, plain: SExpr) -> Result<SExpr, Error> {
+        let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
+        let fixed = |t: Type| match t {
+            Type::Integer | Type::Float => Some("n"),
+            Type::String => Some("text"),
+            Type::Boolean => Some("b"),
+            _ => None,
+        };
+        let guard = match (ka, kb) {
+            (None, None) => return Ok(plain),
+            (Some(ka), Some(kb)) => eq(json_class(&ka), json_class(&kb)),
+            (Some(k), None) => match fixed(self.b.type_of(self.m, b)) {
+                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
+                None => return Ok(plain),
+            },
+            (None, Some(k)) => match fixed(self.b.type_of(self.m, a)) {
+                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
+                None => return Ok(plain),
+            },
+        };
+        Ok(SExpr::NumberGuard(Box::new(guard), Box::new(plain)))
     }
 
     /// The comparison of a key of a JSON column ([`Planner::json_kind`]) with a value, or `None`
@@ -3626,6 +3921,95 @@ impl Planner<'_> {
         }
     }
 
+    /// A `CASE`. Out of line, like [`Planner::json_equality`]: `value` recurses once for each level
+    /// of an expression, and this much code in its frame overflows the stack at the depth of
+    /// #390.
+    #[inline(never)]
+    fn case_expr(
+        &mut self,
+        subject: Option<&Expr>,
+        branches: &[(Expr, Expr)],
+        otherwise: Option<&Expr>,
+    ) -> Result<SExpr, Error> {
+        if let Some(s) = subject {
+            self.compare(s)?;
+            for (w, _) in branches {
+                self.compare(w)?;
+            }
+        }
+        // a subject or a `WHEN` that carries its JSON type is compared as `=` compares it:
+        // SQLite would compare '3' with a column of integers as the number
+        let kinded = match subject {
+            Some(s) => self.kinded_case(s, branches)?,
+            None => false,
+        };
+        let mut bs = Vec::new();
+        let subject = if kinded {
+            let s = subject.expect("a simple CASE has a subject");
+            for (w, t) in branches {
+                bs.push((self.binary_plain(BinaryOp::Eq, s, w)?, self.value(t)?));
+            }
+            None
+        } else {
+            let subject = match subject {
+                Some(s) => Some(Box::new(self.value(s)?)),
+                None => None,
+            };
+            for (w, t) in branches {
+                bs.push((self.value(w)?, self.value(t)?));
+            }
+            subject
+        };
+        let otherwise = match otherwise {
+            Some(o) => Some(Box::new(self.value(o)?)),
+            None => None,
+        };
+        Ok(SExpr::Case {
+            subject,
+            branches: bs,
+            otherwise,
+        })
+    }
+
+    /// Whether the subject of a simple `CASE`, or one of its `WHEN`s, carries its JSON type.
+    fn kinded_case(&mut self, subject: &Expr, branches: &[(Expr, Expr)]) -> Result<bool, Error> {
+        if self.json_kind(subject)?.is_some() {
+            return Ok(true);
+        }
+        for (w, _) in branches {
+            if self.json_kind(w)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What one branch of a `CASE` or one argument of `coalesce` is, as a JSON type: its own
+    /// type when the query gives one, else the type it carries.
+    fn branch_kind(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let word = |w: &str| SExpr::Str(w.into());
+        if self.b.is_open_key(self.m, e) {
+            return Ok(self.json_kind(e)?.unwrap_or_else(|| word("null")));
+        }
+        Ok(match self.b.type_of(self.m, e) {
+            Type::Integer => word("integer"),
+            Type::Float => word("real"),
+            Type::String => word("text"),
+            Type::Boolean => {
+                let v = self.value(e)?;
+                SExpr::Case {
+                    subject: None,
+                    branches: vec![
+                        (SExpr::IsNull(false, Box::new(v.clone())), word("null")),
+                        (v, word("true")),
+                    ],
+                    otherwise: Some(Box::new(word("false"))),
+                }
+            }
+            _ => word("null"),
+        })
+    }
+
     /// `json_type` of a property that is read from a JSON column of properties (it is not a
     /// listed property of any table of its variable), else `None`.
     fn json_kind(&mut self, e: &Expr) -> Result<Option<SExpr>, Error> {
@@ -3636,6 +4020,76 @@ impl Planner<'_> {
                 .iter()
                 .find(|(n, _)| n == OPEN_JSON_TYPE)
                 .map(|(_, e)| e.clone()));
+        }
+        match e {
+            // a value out of a map or a list: the JSON type at its path
+            Expr::Field(base, key) => {
+                let b = self.list(base)?;
+                return Ok(Some(SExpr::Call(
+                    SqlFn::JsonType,
+                    vec![b, SExpr::Str(key_path(key))],
+                )));
+            }
+            Expr::Index(base, index) => {
+                let path = match index.as_ref() {
+                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
+                    Expr::Int(i) => format!("$[#{i}]"),
+                    Expr::Str(k) => key_path(k),
+                    _ => return Ok(None),
+                };
+                let b = self.list(base)?;
+                return Ok(Some(SExpr::Call(
+                    SqlFn::JsonType,
+                    vec![b, SExpr::Str(path)],
+                )));
+            }
+            Expr::Case(subject, branches, otherwise) if self.b.is_open_key(self.m, e) => {
+                let kinded = match subject {
+                    Some(s) => self.kinded_case(s, branches)?,
+                    None => false,
+                };
+                let mut bs = Vec::new();
+                let mut simple = None;
+                if kinded {
+                    let s = subject.as_deref().expect("a simple CASE has a subject");
+                    for (w, t) in branches {
+                        let k = self.branch_kind(t)?;
+                        bs.push((self.binary_plain(BinaryOp::Eq, s, w)?, k));
+                    }
+                } else {
+                    simple = match subject {
+                        Some(s) => Some(Box::new(self.value(s)?)),
+                        None => None,
+                    };
+                    for (w, t) in branches {
+                        let k = self.branch_kind(t)?;
+                        bs.push((self.value(w)?, k));
+                    }
+                }
+                let subject = simple;
+                let otherwise = match otherwise {
+                    Some(o) => self.branch_kind(o)?,
+                    None => SExpr::Str("null".into()),
+                };
+                return Ok(Some(SExpr::Case {
+                    subject,
+                    branches: bs,
+                    otherwise: Some(Box::new(otherwise)),
+                }));
+            }
+            Expr::Call(Func::Coalesce, args) if self.b.is_open_key(self.m, e) => {
+                let mut bs = Vec::new();
+                for a in args {
+                    let k = self.branch_kind(a)?;
+                    bs.push((SExpr::IsNull(true, Box::new(self.value(a)?)), k));
+                }
+                return Ok(Some(SExpr::Case {
+                    subject: None,
+                    branches: bs,
+                    otherwise: Some(Box::new(SExpr::Str("null".into()))),
+                }));
+            }
+            _ => {}
         }
         let Expr::Prop(v, name) = e else {
             return Ok(None);
@@ -3663,8 +4117,16 @@ impl Planner<'_> {
             self.compare(a)?;
             self.compare(b)?;
         }
+        if matches!(op, B::Eq | B::Ne | B::In)
+            && let Some(e) = self.identity(op, a, b)?
+        {
+            return Ok(e);
+        }
         if op == B::In {
             let x = self.value(a)?;
+            if let Some(e) = self.kinded_in(a, b, &x)? {
+                return Ok(e);
+            }
             return Ok(match b {
                 Expr::List(items) => {
                     // IN is = on each element: an element of a type that x never equals is
@@ -3709,7 +4171,7 @@ impl Planner<'_> {
                         Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
                         _ => None,
                     };
-                    SExpr::InList(Box::new(x), Box::new(self.list(b)?), keep)
+                    self.member_of(x, b, keep)?
                 }
             });
         }
@@ -3861,7 +4323,7 @@ impl Planner<'_> {
             Func::Size if self.b.type_of(self.m, &args[0]) == Type::String => {
                 one(SqlFn::Length, self)?
             }
-            Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.list(&args[0])?]),
+            Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.unwound(&args[0])?]),
             Func::Head | Func::Last => {
                 let path = if f == Func::Head { "$[0]" } else { "$[#-1]" };
                 SExpr::Call(
@@ -4707,6 +5169,21 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 /// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
 /// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
 /// values, for one operator in place of a call and a list (#432).
+/// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers
+/// (`n`), text, array, and object only equal their own.
+fn json_class(k: &SExpr) -> SExpr {
+    SExpr::Case {
+        subject: Some(Box::new(k.clone())),
+        branches: vec![
+            (SExpr::Str("true".into()), SExpr::Str("b".into())),
+            (SExpr::Str("false".into()), SExpr::Str("b".into())),
+            (SExpr::Str("integer".into()), SExpr::Str("n".into())),
+            (SExpr::Str("real".into()), SExpr::Str("n".into())),
+        ],
+        otherwise: Some(Box::new(k.clone())),
+    }
+}
+
 fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }

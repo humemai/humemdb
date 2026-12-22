@@ -374,3 +374,35 @@ typed.compare_literal	same answer	1 rows
 typed.compare_text	refused with a named fix	read.where: compare a date with a date and a datetime with a datetime: write the date in the statement, as datetime('2026-03-01T00:00:00Z') or date('2026-03-01'), or pass a date or datetime parameter value, not text; a datetime property tak
 typed.vec_list	same answer	0 rows
 typed.vec_text	refused with a named fix	write.create.node: the property vec takes a list of booleans, integers, floats, or strings, all of one type and with no null: pass the list itself (in a JSON reply, "vec": [0.5, 0.5]), not the text of one
+rows.case_delete	same answer	0 rows
+rows.case_set	same answer	0 rows
+rows.collected_delete	same answer	0 rows
+rows.collected_rel_delete	same answer	0 rows
+rows.collected_set	same answer	0 rows
+rows.direct_delete_float	same answer	0 rows
+rows.direct_delete_null	same answer	0 rows
+rows.direct_delete_text	same answer	0 rows
+rows.direct_delete_true	same answer	0 rows
+rows.direct_rows_delete	same answer	0 rows
+rows.direct_rows_set	same answer	0 rows
+rows.direct_set_float	same answer	0 rows
+rows.direct_set_null	same answer	0 rows
+rows.direct_set_text	same answer	0 rows
+rows.direct_set_true	same answer	0 rows
+rows.in_empty_delete	same answer	0 rows
+rows.in_null_delete	same answer	0 rows
+rows.in_null_set_literal	same answer	0 rows
+rows.in_null_set_split	same answer	0 rows
+rows.map_delete_float	same answer	0 rows
+rows.map_delete_int	same answer	0 rows
+rows.map_delete_null	same answer	0 rows
+rows.map_delete_text	same answer	0 rows
+rows.map_delete_true	same answer	0 rows
+rows.map_set_float	same answer	0 rows
+rows.map_set_int	same answer	0 rows
+rows.map_set_null	same answer	0 rows
+rows.map_set_text	same answer	0 rows
+rows.map_set_true	same answer	0 rows
+rows.unwind_null_create	same answer	0 rows
+rows.unwind_null_match_create	same answer	0 rows
+rows.unwind_null_merge	same answer	0 rows

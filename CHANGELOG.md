@@ -1,3 +1,15 @@
+# Unreleased
+
+## Statements that gave wrong answers in 0.4.1 (#820)
+
+Five kinds of Cypher statements ran without an error in 0.4.1 and changed or deleted rows that Neo4j would not touch. They now give Neo4j's answer, or are refused with a message that says how to write them. If one of them ran in your code on 0.4.1, check the rows it changed.
+
+- `MATCH (p:Person) WHERE p.id < 3 WITH collect(p) AS keep MATCH (q:Person) WHERE NOT q IN keep DETACH DELETE q` deleted every person. A node or relationship was never found in a list that `collect()` made, nor equal to an element of `UNWIND keep`, `any(...)`, or `keep[0]`. It is the same node when its label and key are the same.
+- `CASE WHEN p.age > 35 THEN 0 ELSE 'keep' END` took the type of its first branch, so `<> 'keep'` was true for every row and a `DETACH DELETE` behind it removed them all. A `CASE` now has the type of all its branches.
+- `UNWIND $l AS r MATCH (p:Person {id: r.id}) DETACH DELETE p` with `{"id": "3"}` deleted person 3, and `{"id": true}` deleted person 1: a value read from a map was compared as SQLite compares it with the column. A text is not a number in Cypher, and a boolean is not a number. The same held for `$m.id`, `UNWIND [2, '3'] AS x MATCH (p {id: x})`, `CASE p.id WHEN $m.x`, `any(x IN $l WHERE p.id = x)`, `<`, and `>`.
+- `UNWIND $l AS x CREATE (:City {name: 'new'})` with `l = None` made one city, and `size($l)` gave 0. A null list is no row, and its size is null.
+- `NOT p.id IN $m.ids` where `ids` is missing deleted or changed every row. `x IN` a null list (a missing key, `split(null, ',')`, `labels()` of a null node, a literal `null`) is null, and an empty list is false.
+
 # Changes in 0.4.1
 
 The 39 pull requests merged from 2026-12-18T16:24:33+02:00 to `676829e1c968fa11a2fbcea57e5a69d1a5850f43`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).

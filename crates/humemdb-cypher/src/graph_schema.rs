@@ -538,17 +538,26 @@ pub fn parse(sql: &str) -> Parsed<Command> {
                 if rel {
                     return Err(format!(
                         "a relationship table has no primary key: HumemDB identifies an edge by \
-                         its own {MADE_KEY}, and parallel edges are allowed; leave PRIMARY KEY out"
+                         its own {MADE_KEY}, and parallel edges are allowed; leave PRIMARY KEY \
+                         out. A property that is named primary is written in quotes: \"primary\""
                     ));
                 }
                 if !p.kw("key") {
-                    return p.fail("`KEY` after PRIMARY", form);
+                    return Err(format!(
+                        "expected `KEY` after PRIMARY near {}; the form is {form}. A column that is \
+                         named primary is written in quotes: \"primary\" STRING",
+                        p.near()
+                    ));
                 }
                 key = p.names(form)?;
             } else if rel && p.kw("from") {
                 let a = p.name("a node label", form)?;
                 if !p.kw("to") {
-                    return p.fail("`TO`", form);
+                    return Err(format!(
+                        "expected `TO` near {}; the form is {form}. A property that is named from \
+                         is written in quotes: \"from\" STRING",
+                        p.near()
+                    ));
                 }
                 pairs.push((a, p.name("a node label", form)?));
             } else if rel

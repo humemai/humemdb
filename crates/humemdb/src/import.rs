@@ -134,6 +134,8 @@ pub(crate) trait Host {
     fn many(&self, sql: &str, batch: &[Vec<Value>]) -> Result<u64>;
     fn begin_call(&self) -> Result<()>;
     fn end_call(&self, keep: bool) -> Result<()>;
+    /// Where the first pass, which runs no SQL, sees a Ctrl-C (the check of `Options::progress`).
+    fn poll(&self) -> Result<()>;
 }
 
 macro_rules! host {
@@ -156,6 +158,9 @@ macro_rules! host {
             }
             fn end_call(&self, keep: bool) -> Result<()> {
                 <$t>::end_call(self, keep)
+            }
+            fn poll(&self) -> Result<()> {
+                <$t>::poll_progress(self)
             }
         }
     };
@@ -196,7 +201,12 @@ enum Cell {
     Null,
     Bool(bool),
     Int(i64),
-    Float(f64),
+    /// A decimal or exponent number: its value and the text the file wrote (`1.0`, `1e300`), which
+    /// a text column keeps.
+    Float(f64, String),
+    /// A JSON key that this object does not have: not `null`, which writes NULL. A new row takes
+    /// the column's DEFAULT for it, and `on_conflict='replace'` leaves the stored value alone.
+    Missing,
     /// A JSON string.
     Text(String),
     /// The text of a CSV field, which has no type of its own.
@@ -275,10 +285,10 @@ fn csv_float(s: &str) -> Option<f64> {
 
 fn kind_of(c: &Cell) -> Option<Ty> {
     match c {
-        Cell::Null => None,
+        Cell::Null | Cell::Missing => None,
         Cell::Bool(_) => Some(Ty::Bool),
         Cell::Int(i) => Some(int_ty(*i)),
-        Cell::Float(_) => Some(Ty::Float),
+        Cell::Float(..) => Some(Ty::Float),
         Cell::Text(_) | Cell::Json(_) => Some(Ty::Text),
         Cell::Csv(s) => Some(if let Some(i) = csv_int(s) {
             int_ty(i)
@@ -340,9 +350,9 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         _ => None,
     };
     Ok(match (&cell, want) {
-        (Cell::Null, _) => Value::Null,
+        (Cell::Null | Cell::Missing, _) => Value::Null,
         (Cell::Int(i), Want::Int | Want::Any) => Value::Integer(*i),
-        (Cell::Float(f), Want::Int) => {
+        (Cell::Float(f, _), Want::Int) => {
             if f.fract() == 0.0
                 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(f)
             {
@@ -353,11 +363,12 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         }
         (Cell::Bool(b), Want::Int) => Value::Integer(i64::from(*b)),
         (Cell::Int(i), Want::Real) => Value::Real(*i as f64),
-        (Cell::Float(f), Want::Real | Want::Any) => Value::Real(*f),
+        (Cell::Float(f, _), Want::Real | Want::Any) => Value::Real(*f),
         (Cell::Bool(b), Want::Bool | Want::Any) => Value::Boolean(*b),
         (Cell::Int(i), Want::Bool) if *i == 0 || *i == 1 => Value::Boolean(*i == 1),
         (Cell::Int(i), Want::Text) => Value::Text(i.to_string()),
-        (Cell::Float(f), Want::Text) => Value::Text(f.to_string()),
+        // the text of the file: `1.0` stays `1.0`, and `1e300` is not written out in 301 digits
+        (Cell::Float(_, raw), Want::Text) => Value::Text(raw.clone()),
         (Cell::Bool(b), Want::Text) => Value::Text(b.to_string()),
         (Cell::Text(s) | Cell::Json(s), Want::Text | Want::Any) => Value::Text(s.clone()),
         (Cell::Csv(s), Want::Text) => Value::Text(s.clone()),
@@ -419,8 +430,8 @@ enum Rec {
     /// A JSON object as `(key, value)` in the order of the file (a repeated key once, at its
     /// first place, with its last value).
     Obj(Vec<(String, Cell)>),
-    /// A JSON object for a documents table: kept whole, as a document.
-    Doc(serde_json::Map<String, serde_json::Value>),
+    /// A JSON object for a documents table: kept whole, as the text of a document ([`canonical`]).
+    Doc(String),
 }
 
 /// A JSON value read as it is written. With the `raw_value` feature on, `serde_json::Value`
@@ -511,18 +522,151 @@ fn raw_cell(raw: &str) -> std::result::Result<Cell, String> {
                     .map_or_else(|_| Cell::Text(raw.to_owned()), Cell::Int)
             } else {
                 match raw.parse::<f64>() {
-                    Ok(x) if x.is_finite() => Cell::Float(x),
+                    Ok(x) if x.is_finite() => Cell::Float(x, raw.to_owned()),
                     _ => return Err(format!("the number {raw} is out of range")),
                 }
             }
         }
-        _ => Cell::Json(
-            serde_json::from_str::<Plain>(raw)
-                .map_err(|e| e.to_string())?
-                .0
-                .to_string(),
-        ),
+        _ => Cell::Json(canonical(raw)?),
     })
+}
+
+/// A JSON text written compact, with the keys of each object in alphabetical order (a repeated key
+/// keeps its last value) and every number as the file wrote it: an integer beyond 64 bits keeps
+/// its digits, `1.0` stays `1.0`, and `1e300` stays `1e300`. `serde_json::Value` would turn the
+/// first into a float and print the other two as numbers of its own. The text is valid JSON that
+/// serde_json has already read once, so this only walks it.
+pub(crate) fn canonical(raw: &str) -> std::result::Result<String, String> {
+    #[derive(Debug)]
+    enum J {
+        /// `null`, a boolean, a number as written, or a string already quoted.
+        Lit(String),
+        Arr(Vec<J>),
+        Obj(std::collections::BTreeMap<String, J>),
+    }
+    // serde_json refuses a text nested deeper than 128; this is the same guard for a caller that
+    // did not run it first
+    const DEPTH: usize = 128;
+    fn blank(raw: &str, at: &mut usize) {
+        while raw.as_bytes().get(*at).is_some_and(u8::is_ascii_whitespace) {
+            *at += 1;
+        }
+    }
+    fn quoted(raw: &str, at: &mut usize) -> std::result::Result<String, String> {
+        let b = raw.as_bytes();
+        let start = *at;
+        *at += 1;
+        while let Some(&c) = b.get(*at) {
+            match c {
+                b'\\' => *at += 2,
+                b'"' => {
+                    *at += 1;
+                    return serde_json::from_str::<String>(&raw[start..*at])
+                        .map_err(|e| e.to_string());
+                }
+                _ => *at += 1,
+            }
+        }
+        Err("a string is not closed".to_owned())
+    }
+    fn value(raw: &str, at: &mut usize, depth: usize) -> std::result::Result<J, String> {
+        if depth > DEPTH {
+            return Err("a value is nested more than 128 deep".to_owned());
+        }
+        let b = raw.as_bytes();
+        blank(raw, at);
+        match b.get(*at) {
+            Some(b'{') => {
+                *at += 1;
+                let mut out = std::collections::BTreeMap::new();
+                loop {
+                    blank(raw, at);
+                    match b.get(*at) {
+                        Some(b'}') => {
+                            *at += 1;
+                            return Ok(J::Obj(out));
+                        }
+                        Some(b',') => *at += 1,
+                        Some(b'"') => {
+                            let key = quoted(raw, at)?;
+                            blank(raw, at);
+                            if b.get(*at) != Some(&b':') {
+                                return Err("an object key has no value".to_owned());
+                            }
+                            *at += 1;
+                            out.insert(key, value(raw, at, depth + 1)?);
+                        }
+                        _ => return Err("an object is not closed".to_owned()),
+                    }
+                }
+            }
+            Some(b'[') => {
+                *at += 1;
+                let mut out = Vec::new();
+                loop {
+                    blank(raw, at);
+                    match b.get(*at) {
+                        Some(b']') => {
+                            *at += 1;
+                            return Ok(J::Arr(out));
+                        }
+                        Some(b',') => *at += 1,
+                        None => return Err("an array is not closed".to_owned()),
+                        Some(_) => out.push(value(raw, at, depth + 1)?),
+                    }
+                }
+            }
+            Some(b'"') => {
+                let text = quoted(raw, at)?;
+                serde_json::to_string(&text)
+                    .map(J::Lit)
+                    .map_err(|e| e.to_string())
+            }
+            Some(_) => {
+                let start = *at;
+                while b
+                    .get(*at)
+                    .is_some_and(|c| !matches!(c, b',' | b']' | b'}') && !c.is_ascii_whitespace())
+                {
+                    *at += 1;
+                }
+                Ok(J::Lit(raw[start..*at].to_owned()))
+            }
+            None => Err("a value is missing".to_owned()),
+        }
+    }
+    fn write(j: &J, out: &mut String) {
+        match j {
+            J::Lit(s) => out.push_str(s),
+            J::Arr(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            J::Obj(map) => {
+                out.push('{');
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push(':');
+                    write(v, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    let mut at = 0;
+    let parsed = value(raw, &mut at, 0)?;
+    let mut out = String::with_capacity(raw.len());
+    write(&parsed, &mut out);
+    Ok(out)
 }
 
 impl<'de> serde::Deserialize<'de> for Ordered {
@@ -911,8 +1055,12 @@ fn scan(
                 }
                 let pos = Pos { n, element: false };
                 let rec = if documents {
-                    match serde_json::from_str::<Plain>(text).map(|p| p.0) {
-                        Ok(serde_json::Value::Object(o)) => Ok(Some(Rec::Doc(o))),
+                    // read once by serde_json, which says what is wrong with the text, then
+                    // written out with the numbers as they stand
+                    match serde_json::from_str::<serde::de::IgnoredAny>(text) {
+                        Ok(_) if text.trim_start().starts_with('{') => canonical(text)
+                            .map(|d| Some(Rec::Doc(d)))
+                            .map_err(<serde_json::Error as serde::de::Error>::custom),
                         Ok(_) => Ok(None),
                         Err(e) => Err(e),
                     }
@@ -952,12 +1100,16 @@ fn scan(
                         // each element may hold a record's worth of bytes, counted as it is read
                         self.mark.set(self.read.get());
                         let next = if self.documents {
-                            seq.next_element::<Plain>().map(|v| {
-                                v.map(|Plain(v)| match v {
-                                    serde_json::Value::Object(o) => Some(Rec::Doc(o)),
-                                    _ => None,
+                            seq.next_element::<Box<serde_json::value::RawValue>>()
+                                .and_then(|v| match v {
+                                    None => Ok(None),
+                                    Some(raw) if raw.get().trim_start().starts_with('{') => {
+                                        canonical(raw.get())
+                                            .map(|d| Some(Some(Rec::Doc(d))))
+                                            .map_err(A::Error::custom)
+                                    }
+                                    Some(_) => Ok(Some(None)),
                                 })
-                            })
                         } else {
                             seq.next_element::<Ordered>()
                                 .map(|v| v.map(|o| o.0.map(Rec::Obj)))
@@ -989,6 +1141,14 @@ fn scan(
                     }
                     Ok(())
                 }
+            }
+            // a byte order mark is not JSON: skipped, as for the two other formats
+            let mut reader = reader;
+            if reader
+                .fill_buf()
+                .is_ok_and(|b| b.starts_with(&[0xEF, 0xBB, 0xBF]))
+            {
+                reader.consume(3);
             }
             let mut failed = None;
             let (read, mark, tripped) = (
@@ -1065,11 +1225,13 @@ struct Col {
     name: String,
     decl: String,
     pk: i64,
+    /// The DEFAULT of the column as SQL text, `None` for none.
+    dflt: Option<String>,
 }
 
 fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
     let rows = h.query(
-        "SELECT name, type, pk FROM pragma_table_info(?1, 'main')",
+        "SELECT name, type, pk, dflt_value FROM pragma_table_info(?1, 'main')",
         &[Value::Text(table.to_owned())],
     )?;
     Ok(rows
@@ -1087,6 +1249,11 @@ fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
                 name: s(&r[0]),
                 decl: s(&r[1]),
                 pk: if let Value::Integer(i) = r[2] { i } else { 0 },
+                dflt: if let Value::Text(t) = &r[3] {
+                    Some(t.clone())
+                } else {
+                    None
+                },
             }
         })
         .collect())
@@ -1119,21 +1286,36 @@ fn too_wide() -> Error {
 struct Shape {
     columns: Vec<String>,
     types: Vec<Option<Ty>>,
+    /// For a JSON file, whether some object lacks the column's key. Such a column is bound with a
+    /// flag per row that says "no key", since NULL (`null`) is a value of its own.
+    sparse: Vec<bool>,
     rows: u64,
     /// The hash of every byte of the file, to compare with the second read; `None` when the
     /// first read did not go through the whole file.
     digest: Option<u64>,
 }
 
-fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, Stamp)> {
+fn pass_one<H: Host>(
+    h: &H,
+    path: &Path,
+    format: Format,
+    header_only: bool,
+) -> Result<(Shape, Stamp)> {
     let mut shape = Shape {
         columns: Vec::new(),
         types: Vec::new(),
+        sparse: Vec::new(),
         rows: 0,
         digest: None,
     };
     let mut index: HashMap<String, usize> = HashMap::new();
+    // the objects that have each column's key, to tell a column that every object has
+    let mut seen: Vec<u64> = Vec::new();
     let (stamp, digest) = scan(path, format, header_only, false, &mut |ev| {
+        // this pass runs no SQL, so a Ctrl-C is looked for here, every few thousand rows
+        if shape.rows.is_multiple_of(2048) {
+            h.poll()?;
+        }
         match ev {
             Event::Header(h) => {
                 for name in h {
@@ -1150,6 +1332,7 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
                     }
                     shape.columns.push(name.clone());
                     shape.types.push(None);
+                    seen.push(0);
                 }
                 if shape.columns.len() > MAX_COLUMNS {
                     return Err(too_wide());
@@ -1169,8 +1352,10 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
                     let i = *index.entry(k.clone()).or_insert_with(|| {
                         shape.columns.push(k.clone());
                         shape.types.push(None);
+                        seen.push(0);
                         shape.columns.len() - 1
                     });
+                    seen[i] += 1;
                     shape.types[i] = Ty::merge(shape.types[i], kind_of(v));
                 }
                 if shape.columns.len() > MAX_COLUMNS {
@@ -1181,6 +1366,11 @@ fn pass_one(path: &Path, format: Format, header_only: bool) -> Result<(Shape, St
         Ok(())
     })?;
     shape.digest = (!header_only).then_some(digest);
+    // a CSV row has every field (an empty one is NULL); a JSON object may leave a key out
+    shape.sparse = seen
+        .iter()
+        .map(|&n| format != Format::Csv && n < shape.rows)
+        .collect();
     Ok((shape, stamp))
 }
 
@@ -1245,13 +1435,14 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             Shape {
                 columns: vec!["doc".to_owned()],
                 types: vec![Some(Ty::Text)],
+                sparse: vec![false],
                 rows: 0,
                 digest: None,
             },
             stamp,
         )
     } else {
-        pass_one(path, format, exists && format == Format::Csv)?
+        pass_one(h, path, format, exists && format == Format::Csv)?
     };
     if !documents && shape.columns.is_empty() {
         return Err(data(format!(
@@ -1398,14 +1589,38 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         })
         .collect();
 
-    // the statement
+    // The columns that some object of a JSON file lacks (a key column that is lacking is an error
+    // of its row). Each takes a flag after the values, 1 for "this object has no such key":
+    // a new row then gets the column's DEFAULT, which a bound NULL would skip, and `replace`
+    // leaves the stored value as it is.
+    let flagged: Vec<usize> = (0..dest.len())
+        .filter(|i| shape.sparse[*i] && !key_at.contains(i))
+        .collect();
+    let flag = |i: usize| {
+        flagged
+            .iter()
+            .position(|f| *f == i)
+            .map(|p| dest.len() + 1 + p)
+    };
     let marks: Vec<String> = wants
         .iter()
-        .map(|w| {
-            if *w == Want::Vector {
-                "vec1_from_json(?)".to_owned()
+        .enumerate()
+        .map(|(i, w)| {
+            let given = if *w == Want::Vector {
+                format!("vec1_from_json(?{})", i + 1)
             } else {
-                "?".to_owned()
+                format!("?{}", i + 1)
+            };
+            match flag(i) {
+                Some(f) => {
+                    let default = table_cols
+                        .iter()
+                        .find(|t| t.name == dest[i])
+                        .and_then(|t| t.dflt.as_deref())
+                        .map_or_else(|| "NULL".to_owned(), |d| format!("({d})"));
+                    format!("CASE WHEN ?{f} THEN {default} ELSE {given} END")
+                }
+                None => given,
             }
         })
         .collect();
@@ -1439,8 +1654,16 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         let key_names: Vec<String> = keys.iter().map(|c| quote(&c.name)).collect();
         let sets: Vec<String> = dest
             .iter()
-            .filter(|d| !keys.iter().any(|k| &k.name == *d))
-            .map(|d| format!("{} = excluded.{}", quote(d), quote(d)))
+            .enumerate()
+            .filter(|(_, d)| !keys.iter().any(|k| &k.name == *d))
+            .map(|(i, d)| match flag(i) {
+                // an object without the key leaves the stored value alone; `null` writes NULL
+                Some(f) => format!(
+                    "{q} = CASE WHEN ?{f} THEN {q} ELSE excluded.{q} END",
+                    q = quote(d)
+                ),
+                None => format!("{} = excluded.{}", quote(d), quote(d)),
+            })
             .collect();
         sql.push_str(&format!(" ON CONFLICT({}) ", key_names.join(", ")));
         if sets.is_empty() {
@@ -1506,12 +1729,12 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             Event::Header(_) => return Ok(()),
             Event::Row(pos, rec) => (pos, rec),
         };
-        let mut cells: Vec<Cell> = vec![Cell::Null; shape.columns.len()];
+        let mut cells: Vec<Cell> = vec![Cell::Missing; shape.columns.len()];
         if documents {
-            let Rec::Doc(obj) = rec else {
+            let Rec::Doc(doc) = rec else {
                 unreachable!("documents come from JSON")
             };
-            cells[0] = Cell::Text(serde_json::Value::Object(obj).to_string());
+            cells[0] = Cell::Text(doc);
         } else {
             match rec {
                 Rec::Csv(fields) => {
@@ -1531,8 +1754,9 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
                 Rec::Doc(_) => unreachable!("documents are handled above"),
             }
         }
-        let mut row = Vec::with_capacity(cells.len());
+        let mut row = Vec::with_capacity(cells.len() + flagged.len());
         let key_cells: Vec<usize> = key_at.clone();
+        let lacking: Vec<bool> = cells.iter().map(|c| matches!(c, Cell::Missing)).collect();
         for ((cell, want), column) in cells.into_iter().zip(&wants).zip(&shape.columns) {
             let v =
                 coerce(cell, *want).map_err(|m| data(format!("{pos}: column {column}: {m}")))?;
@@ -1545,10 +1769,20 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         }
         if let Some(i) = key_cells.iter().find(|i| row[**i] == Value::Null) {
             return Err(data(format!(
-                "{pos}: column {}: a key cannot be empty",
-                shape.columns[*i]
+                "{pos}: column {}: {}",
+                shape.columns[*i],
+                if lacking[*i] {
+                    "the object has no such key, and a key is needed"
+                } else {
+                    "a key cannot be empty"
+                }
             )));
         }
+        row.extend(
+            flagged
+                .iter()
+                .map(|i| Value::Integer(i64::from(lacking[*i]))),
+        );
         chunk.push(row);
         at.push(pos);
         rows += 1;
@@ -1724,12 +1958,13 @@ fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Resul
             }
             let defs: Vec<String> = columns
                 .iter()
-                .map(|c| format!("{} {}", c, cypher_type(ty_of(c))))
+                .map(|c| format!("{} {}", quote(c), cypher_type(ty_of(c))))
                 .collect();
             let s = format!(
-                "CREATE NODE TABLE {}({}, PRIMARY KEY ({k}))",
+                "CREATE NODE TABLE {}({}, PRIMARY KEY ({}))",
                 cypher_name(name),
-                defs.join(", ")
+                defs.join(", "),
+                quote(k)
             );
             h.cypher(&s)?;
             return Ok(s);
@@ -1757,11 +1992,13 @@ fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Resul
                 .iter()
                 .filter(|c| *c != source_key && *c != target_key)
                 .map(|c| {
-                    need_ident("the column", c).map(|()| format!("{} {}", c, cypher_type(ty_of(c))))
+                    need_ident("the column", c)
+                        .map(|()| format!("{} {}", quote(c), cypher_type(ty_of(c))))
                 })
                 .collect::<Result<_>>()?;
             let mut s = format!(
-                "CREATE REL TABLE {name}(FROM {} TO {}",
+                "CREATE REL TABLE {}(FROM {} TO {}",
+                quote(name),
                 cypher_name(source.as_deref().unwrap_or_default()),
                 cypher_name(target.as_deref().unwrap_or_default())
             );
@@ -1837,6 +2074,93 @@ mod tests {
             .unwrap();
         assert_eq!(n.to_values(), vec![vec![Value::Integer(0)]]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A host whose check stops the import at its second look, and that fails the test when a row
+    /// is written: the stop must come from the first pass, which runs no SQL.
+    struct Stopping<'a> {
+        tx: &'a crate::OwnedTransaction,
+        looks: StdCell<u32>,
+    }
+
+    impl Host for Stopping<'_> {
+        fn query(&self, sql: &str, params: &[Value]) -> Result<crate::Rows> {
+            Host::query(self.tx, sql, params)
+        }
+        fn execute(&self, sql: &str) -> Result<()> {
+            Host::execute(self.tx, sql)
+        }
+        fn cypher(&self, query: &str) -> Result<()> {
+            Host::cypher(self.tx, query)
+        }
+        fn many(&self, _: &str, _: &[Vec<Value>]) -> Result<u64> {
+            panic!("a row was written: the first pass did not see the interrupt")
+        }
+        fn begin_call(&self) -> Result<()> {
+            Host::begin_call(self.tx)
+        }
+        fn end_call(&self, keep: bool) -> Result<()> {
+            Host::end_call(self.tx, keep)
+        }
+        fn poll(&self) -> Result<()> {
+            self.looks.set(self.looks.get() + 1);
+            if self.looks.get() >= 2 {
+                return Err(Error::Misuse("interrupted".to_owned()));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_first_pass_sees_an_interrupt_before_any_row_is_written() {
+        let dir = std::env::temp_dir().join(format!("humemdb-import-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        for (name, text) in [
+            ("t.csv", format!("a,b\n{}", "1,x\n".repeat(10_000))),
+            ("t.jsonl", "{\"a\":1,\"b\":\"x\"}\n".repeat(10_000)),
+            (
+                "t.json",
+                format!("[{}{{\"a\":1}}]", "{\"a\":1,\"b\":\"x\"},".repeat(10_000)),
+            ),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            let tx = db.begin().unwrap();
+            let host = Stopping {
+                tx: &tx,
+                looks: StdCell::new(0),
+            };
+            let err = run(&host, &path, &options("t"), &|| {})
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("interrupted"), "{name}: {err}");
+            // two looks: one at the start, one 2048 rows later
+            assert_eq!(host.looks.get(), 2, "{name}");
+            tx.rollback().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn canonical_json_keeps_numbers_and_sorts_keys() {
+        let text = |raw: &str| canonical(raw).unwrap();
+        assert_eq!(
+            text(" { \"b\" : [ 1.0 , 2E3, -0 ] , \"a\":{\"z\":null,\"y\":true}, \"b\": 3 } "),
+            "{\"a\":{\"y\":true,\"z\":null},\"b\":3}"
+        );
+        assert_eq!(
+            text("[1e300, 123456789012345678901234567890, \"a\\\"b\\u00e9\\n\"]"),
+            "[1e300,123456789012345678901234567890,\"a\\\"bé\\n\"]"
+        );
+        assert_eq!(text("{}"), "{}");
+        assert_eq!(text("[ ]"), "[]");
+        // a text that is not valid JSON is an error, never a panic
+        for bad in ["", "{", "[1,", "{\"a\"", "{\"a\":", "\"x", "{1:2}"] {
+            let _ = canonical(bad);
+        }
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        assert!(canonical(&deep).is_err());
     }
 
     #[test]

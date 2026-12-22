@@ -1064,6 +1064,14 @@ impl Transaction<'_> {
         import::import_file(self, path.as_ref(), options)
     }
 
+    /// Look for what the caller's [`Progress`] check would stop (a Ctrl-C), where no statement
+    /// runs for it to be called: an error that stops the call when it says so. For the import,
+    /// whose first pass reads the file with no SQL.
+    #[doc(hidden)]
+    pub fn poll_progress(&self) -> Result<()> {
+        self.conn.poll_progress()
+    }
+
     /// Start a savepoint for one call that runs [`Transaction::query_many`] in several parts,
     /// so that [`Transaction::end_call`] can undo the call and leave the block's earlier
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
@@ -1250,6 +1258,12 @@ impl OwnedTransaction {
     /// Import a file in the transaction, as [`Transaction::import_file`].
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
         import::import_file(self, path.as_ref(), options)
+    }
+
+    /// Look for an interrupt, as [`Transaction::poll_progress`].
+    #[doc(hidden)]
+    pub fn poll_progress(&self) -> Result<()> {
+        self.held().poll_progress()
     }
 
     /// Start the savepoint of a call, as [`Transaction::begin_call`].
@@ -2093,6 +2107,8 @@ struct Connection {
     seen: Arc<Seen>,
     /// The writer, not a reader.
     writer: bool,
+    /// The check that stops a statement ([`Options::progress`]), for work that runs none.
+    progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
     foreign_keys: Cell<bool>,
     /// A write runs in a transaction of its own, which no later statement can add to.
@@ -2309,6 +2325,7 @@ impl Connection {
             ended: RefCell::new(None),
             seen,
             writer,
+            progress: progress.cloned(),
             foreign_keys: Cell::new(true),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
@@ -3144,6 +3161,17 @@ impl Connection {
     fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         let st = self.prepare(sql)?;
         Ok(declared(&st))
+    }
+
+    /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.
+    fn poll_progress(&self) -> Result<()> {
+        match &self.progress {
+            Some(p) if (p.check)() => Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                Some("interrupted".to_owned()),
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Start a transaction that SQL and Cypher share, taking the write lock at once

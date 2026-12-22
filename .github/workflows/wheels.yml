@@ -8,7 +8,12 @@ name: wheels
 # platform that ci.yml's python job does not (it builds and tests Linux x86-64 on every pull
 # request). Pushes to main that touch the same paths, workflow_dispatch, and a schedule every 12
 # hours run every platform, so that a change of a runner image is seen without a code change; a
-# docs-only push builds no wheel. The organization is on GitHub Team (60 concurrent jobs, 5 on
+# docs-only push builds no wheel.
+#
+# Started by hand with `analytics` on, every platform builds its wheel with the DuckDB feature (with
+# sccache, so a second run shows the time with a cache), runs the same tests on it, builds the normal
+# wheel too, and compares the two (scripts/measure-wheel.py). Those artifacts are named `measure-*`,
+# outside the `wheel-*` pattern that release.yml publishes. The organization is on GitHub Team (60 concurrent jobs, 5 on
 # macOS), so the legs run in parallel (#384).
 
 on:
@@ -28,6 +33,11 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/wheels.yml"
   workflow_dispatch:
+    inputs:
+      analytics:
+        description: "Measure the wheels with DuckDB inside (feature analytics) against the normal ones; nothing is publishable"
+        type: boolean
+        default: false
   schedule:
     - cron: "23 5,17 * * *"
 
@@ -78,7 +88,7 @@ jobs:
     needs: plan
     name: wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.analytics && 180 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +109,8 @@ jobs:
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
-          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
+          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist ${{ inputs.analytics && '--features humemdb/analytics' || '' }}
+          sccache: ${{ inputs.analytics == true }}
       - name: Wait before the second try
         if: steps.build.outcome == 'failure'
         run: sleep 30
@@ -107,6 +118,15 @@ jobs:
         if: steps.build.outcome == 'failure'
         uses: *maturin
         with: *build
+      - name: The wheel without DuckDB, to compare
+        if: inputs.analytics
+        uses: *maturin
+        with:
+          maturin-version: v1.16.0
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'off' }}
+          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist-base --target-dir target-base
+          sccache: true
       - name: Wheel size
         run: |
           wheel=$(ls dist/humemdb-*.whl)
@@ -165,9 +185,39 @@ jobs:
                 python crates/humemdb-python/examples/quickstart.py
             done
             /opt/uv/uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python'
+      - name: The tests with every read on the DuckDB copy too (Linux, macOS, and Windows)
+        if: inputs.analytics && matrix.manylinux != 'musllinux_1_2'
+        continue-on-error: true
+        env:
+          HUMEMDB_SHADOW: "1"
+        run: |
+          wheel=$(ls dist/humemdb-*.whl)
+          uv run --no-project --python 3.12 --with "$wheel" --with pytest==9.2.0 pytest crates/humemdb-python/tests
+      - name: The tests with every read on the DuckDB copy too, in Alpine (musl)
+        if: inputs.analytics && matrix.manylinux == 'musllinux_1_2'
+        continue-on-error: true
+        run: |
+          docker run --rm -e HUMEMDB_SHADOW=1 -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
+            apk add --no-cache curl >/dev/null
+            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            wheel=$(ls dist/humemdb-*.whl)
+            /opt/uv/uv run --no-project --python 3.12 --with "$wheel" --with pytest==9.2.0 \
+              pytest -p no:cacheprovider crates/humemdb-python/tests'
+      - name: With and without DuckDB (Linux, macOS, and Windows)
+        if: inputs.analytics && matrix.manylinux != 'musllinux_1_2'
+        run: uv run --no-project python scripts/measure-wheel.py dist-base/humemdb-*.whl dist/humemdb-*.whl
+      - name: With and without DuckDB, in Alpine (musl)
+        if: inputs.analytics && matrix.manylinux == 'musllinux_1_2'
+        run: |
+          docker run --rm -e GITHUB_STEP_SUMMARY -v "$GITHUB_STEP_SUMMARY:$GITHUB_STEP_SUMMARY" -v "$PWD:/io" -w /io \
+            alpine:3.24.4 sh -euo pipefail -c '
+            apk add --no-cache curl >/dev/null
+            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            export PATH="/opt/uv:$PATH"
+            uv run --no-project python scripts/measure-wheel.py dist-base/humemdb-*.whl dist/humemdb-*.whl'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheel-${{ matrix.name }}
+          name: ${{ inputs.analytics && 'measure-' || '' }}wheel-${{ matrix.name }}
           path: dist/humemdb-*.whl
           if-no-files-found: error
 
@@ -178,7 +228,7 @@ jobs:
   # pull request that touches the crates. Its artifact is `test-wheel-cp314t`, outside the `wheel-*` pattern
   # that release.yml publishes: the wheel is built with manylinux off, which PyPI refuses, and it is a test.
   wheel-freethreaded:
-    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
+    if: ${{ !inputs.analytics && (github.event_name != 'schedule' || github.repository == 'humemai/humemdb') }}
     name: wheel (cp314t, free-threaded)
     runs-on: ubuntu-26.04
     timeout-minutes: 20

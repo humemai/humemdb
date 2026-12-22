@@ -2072,3 +2072,49 @@ fn the_capture_is_given_up_after_unused_refreshes_and_set_up_again_by_many_reads
     same(AGG, &sqlite_rows(&other), &forced.rows);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #823: a catch-up that fails on a value of the data (text in an INTEGER column) wrote a new token to SQLite and
+/// failed again at every read. It is remembered at the position of the log, as a failed build is at the schema
+/// version: no read tries it again until the table changes.
+#[test]
+fn a_catch_up_that_failed_on_a_value_is_not_tried_again_until_the_table_changes() {
+    let (db, dir) = sized("catchup-value", 600_000);
+    let fresh = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(fresh.engine, Engine::DuckDb, "{}", fresh.reason);
+    let token = |db: &Database| {
+        db.query(
+            "SELECT v FROM humemdb_analytics_state WHERE k = 'token'",
+            &[],
+        )
+        .unwrap()
+        .to_values()[0][0]
+            .clone()
+    };
+    let before = token(&db);
+    // the copy cannot hold text in an INTEGER column
+    db.execute("UPDATE big SET grp = 'x' WHERE id = 5", &[])
+        .unwrap();
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    let tried = token(&db);
+    assert_ne!(
+        tried, before,
+        "the first read did not try the catch-up: the case does not test what it says"
+    );
+    for _ in 0..3 {
+        let again = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(again.engine, Engine::Sqlite, "{}", again.reason);
+        same(AGG, &sqlite_rows(&db), &again.rows);
+    }
+    assert_eq!(
+        token(&db),
+        tried,
+        "a read tried the failed catch-up again and wrote a token"
+    );
+    // the value fixed: the table changed, and the copy is tried again
+    db.execute("UPDATE big SET grp = 1 WHERE id = 5", &[])
+        .unwrap();
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}

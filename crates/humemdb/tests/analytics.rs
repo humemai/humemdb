@@ -184,9 +184,9 @@ fn random_changes_across_transactions_answer_as_sqlite_does() {
         }
     }
     agree(&db, 99);
-    // the entries the copy took are gone from the log
+    // the entries the copy took are gone from the log, but the last one, which keeps the position (#823)
     let left = db
-        .query("SELECT count(*) FROM humemdb_analytics_log", &[])
+        .query("SELECT count(*) FROM humemdb_analytics_log WHERE seq < (SELECT max(seq) FROM humemdb_analytics_log)", &[])
         .unwrap()
         .to_values();
     assert_eq!(left[0][0], Value::Integer(0));
@@ -713,16 +713,19 @@ fn log_entries_the_copy_has_taken_are_trimmed_even_without_a_new_change() {
     db.analytical_internal("SELECT count(*) FROM t", &[])
         .unwrap();
     assert_eq!(log(&db), Value::Integer(0));
-    // what a failed trim leaves: an entry at or below the watermark, and no new change
-    db.execute(
-        "INSERT INTO humemdb_analytics_log (seq, tbl, rid) VALUES (1, 't', 1)",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(log(&db), Value::Integer(1));
+    // what a failed trim leaves: entries below the watermark, and no new change
+    for seq in [1, 2, 3] {
+        db.execute(
+            "INSERT INTO humemdb_analytics_log (seq, tbl, rid) VALUES (?1, 't', 1)",
+            &[Value::Integer(seq)],
+        )
+        .unwrap();
+    }
+    assert_eq!(log(&db), Value::Integer(3));
     db.analytical_internal("SELECT count(*) FROM t", &[])
         .unwrap();
-    assert_eq!(log(&db), Value::Integer(0));
+    // only the entry at the watermark stays: it keeps the position from going back (#823)
+    assert_eq!(log(&db), Value::Integer(1));
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -914,5 +917,131 @@ fn a_capture_given_up_is_set_up_again_and_no_handle_answers_from_the_old_copy() 
     agree(&db, 4);
     assert!(capture_objects(&db) > 0);
     drop((db, other));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #823: the position of the log is the counter of `humemdb_analytics_log` in `sqlite_sequence`, which any program may
+/// reset (`DELETE FROM sqlite_sequence` is a common way to restart AUTOINCREMENT). A copy that trusts the counter alone
+/// then skips the changes written after the reset, or applies none of them when the new position equals its watermark.
+#[test]
+fn a_reset_of_sqlite_sequence_never_leaves_the_copy_behind() {
+    let q = "SELECT count(*), sum(n), max(n) FROM t";
+    let mut bad = Vec::new();
+    for (reset_name, reset) in [
+        ("DELETE FROM sqlite_sequence", "DELETE FROM sqlite_sequence"),
+        (
+            "UPDATE sqlite_sequence SET seq = 0",
+            "UPDATE sqlite_sequence SET seq = 0",
+        ),
+    ] {
+        // after the reset: fewer writes than the old watermark, as many as it, more than it
+        for (label, writes) in [("fewer", 1usize), ("equal", 3), ("more", 5)] {
+            let dir = scratch(&format!("reset-{}-{label}", reset_name.len()));
+            let db = Database::open(dir.join("s.db")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER);
+                 INSERT INTO t VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1)",
+            )
+            .unwrap();
+            db.analytical_internal(q, &[]).unwrap();
+            // three changes, caught up: the watermark is the position of the log, 3
+            db.execute_batch("UPDATE t SET n = 10 WHERE id = 1; UPDATE t SET n = 10 WHERE id = 2; UPDATE t SET n = 10 WHERE id = 3")
+                .unwrap();
+            same(
+                &db.query(q, &[]).unwrap().to_values(),
+                &db.analytical_internal(q, &[]).unwrap().to_values(),
+                "before the reset",
+            );
+            db.execute(reset, &[]).unwrap();
+            // "equal" writes as many changes as the old watermark, 3
+            for k in 0..writes {
+                db.execute(
+                    "UPDATE t SET n = ?1 WHERE id = ?2",
+                    &[
+                        Value::Integer(100 + k as i64),
+                        Value::Integer(4 + (k as i64 % 3)),
+                    ],
+                )
+                .unwrap();
+            }
+            let want = db.query(q, &[]).unwrap().to_values();
+            let got = db.analytical_internal(q, &[]).unwrap().to_values();
+            if want != got {
+                bad.push(format!(
+                    "{reset_name}, {label}: SQLite {want:?}, copy {got:?}"
+                ));
+            }
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "the copy kept wrong rows:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn random_changes_with_the_log_position_reset_between_reads_answer_as_sqlite_does() {
+    let dir = scratch("random-reset");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO tags (slug, weight) VALUES ('s0', 1), ('s1', 2), ('s2', 3)")
+        .unwrap();
+    agree(&db, 0);
+    let mut g = Lcg(11);
+    for round in 1..=40 {
+        // (no `tags` ids moved here: two moves can meet on one id, which is not what this test is about)
+        for _ in 0..=g.next(3) {
+            let sql = match g.next(5) {
+                0 | 1 => {
+                    "INSERT INTO memories (agent, kind, importance, hits, created) VALUES ('ada', 'fact', 0.5, 3, '2026-02-03')"
+                }
+                2 => {
+                    "UPDATE memories SET hits = hits + 2, importance = importance / 2 WHERE id % 3 = 0"
+                }
+                3 => "DELETE FROM memories WHERE id % 5 = 0",
+                _ => "INSERT INTO notes VALUES ('bo', 7, 'x')",
+            };
+            db.execute(sql, &[]).unwrap();
+        }
+        if round % 4 == 1 {
+            db.execute("DELETE FROM sqlite_sequence", &[]).unwrap();
+        } else if round % 4 == 3 {
+            db.execute("UPDATE sqlite_sequence SET seq = 0", &[])
+                .unwrap();
+        }
+        agree(&db, round);
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #823 (suspected there, not shown): DuckDB's file lock does not conflict inside one process, so two handles on one file can
+/// both hold the copy read-write. Writes and reads through both handles never answer wrongly; if this ever fails, the second
+/// open has to be refused with a message that says what to do.
+#[test]
+fn two_handles_on_one_file_holding_the_copy_never_answer_wrong() {
+    let dir = scratch("two-handles");
+    let path = dir.join("h.db");
+    let a = Database::open(&path).unwrap();
+    let b = Database::open(&path).unwrap();
+    a.execute_batch(SCHEMA).unwrap();
+    a.execute_batch("INSERT INTO tags (slug, weight) VALUES ('s0', 1), ('s1', 2), ('s2', 3)")
+        .unwrap();
+    let mut g = Lcg(5);
+    for round in 1..=12 {
+        let (writer, reader) = if round % 2 == 0 { (&a, &b) } else { (&b, &a) };
+        change(&mut g, writer);
+        for q in QUERIES {
+            let lite = reader.query(q, &[]).unwrap().to_values();
+            match reader.analytical_internal(q, &[]) {
+                Ok(duck) => same(&lite, &duck.to_values(), &format!("round {round}: {q}")),
+                Err(e) => panic!("round {round}: {q}: the second handle's copy was refused: {e}"),
+            }
+        }
+    }
+    drop((a, b));
     let _ = std::fs::remove_dir_all(dir);
 }

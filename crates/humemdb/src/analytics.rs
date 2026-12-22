@@ -75,6 +75,13 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 /// wanted since it was made.
 const GIVE_UP_AFTER: u32 = 3;
 const LOG: &str = "humemdb_analytics_log";
+/// The position of the log: the last entry ever written (#823). The counter of `sqlite_sequence` alone is not
+/// enough, because any program may reset it (`DELETE FROM sqlite_sequence` restarts AUTOINCREMENT), and the entries
+/// written after the reset would then be numbered at or below the copy's watermark and be skipped. A trim therefore
+/// keeps the entry at the watermark, and SQLite numbers the next entry above the largest one in the table whatever the
+/// counter says, so the larger of the two never goes back: the reset is harmless, and nothing has to be rebuilt.
+const POSITION: &str = "max(coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = 'humemdb_analytics_log'), 0), \
+                        coalesce((SELECT max(seq) FROM main.humemdb_analytics_log), 0))";
 const STATE: &str = "humemdb_analytics_state";
 const FORMAT: &str = "4";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
@@ -257,8 +264,10 @@ enum Build {
     #[default]
     Idle,
     Running,
-    /// The schema version it was tried at, and why it failed.
-    Failed(i64, String),
+    /// The schema version it was tried at, the position of the log it was tried at (`-1`: whatever the position, as for
+    /// a background build, which reads the tables), and why it failed. A catch-up that failed on a value stays failed at
+    /// its position of the log: the next change of any table may fix the value, and then it is tried again (#823).
+    Failed(i64, i64, String),
 }
 
 /// What asking for a background build did.
@@ -601,7 +610,20 @@ impl Database {
         if gate.is_none() && matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
             *lock(&self.shared.analytics.2) = Build::Idle;
         }
-        if let Some(why) = self.sync(&path, &mut slot, &|| false, gate)? {
+        let synced = self.sync(&path, &mut slot, &|| false, gate);
+        // an automatic read whose catch-up failed (a value the copy cannot hold) wrote a token to SQLite and failed again
+        // at every read: it is remembered at this position of the log (#823)
+        if let Err(e) = &synced
+            && gate.is_some()
+            && !busy(e)
+            && let Ok((version, position)) = self.data_mark()
+        {
+            let mut build = lock(&self.shared.analytics.2);
+            if matches!(*build, Build::Idle) {
+                *build = Build::Failed(version, position, e.to_string());
+            }
+        }
+        if let Some(why) = synced? {
             return Ok(Gated::Refused(why));
         }
         let side = slot.as_ref().expect("sync leaves a copy");
@@ -623,11 +645,9 @@ impl Database {
             let version: i64 = c
                 .conn
                 .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-            let high: i64 = c.conn.query_row(
-                "SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = ?1), 0)",
-                [LOG],
-                |r| r.get(0),
-            )?;
+            let high: i64 = c
+                .conn
+                .query_row(&format!("SELECT {POSITION}"), [], |r| r.get(0))?;
             Ok((version, high))
         })
     }
@@ -638,9 +658,17 @@ impl Database {
     }
 
     /// Why the last background build or catch-up failed at this schema version, if it did.
-    pub(crate) fn build_failure(&self, schema_version: i64) -> Option<String> {
+    pub(crate) fn build_failure(
+        &self,
+        schema_version: i64,
+        position: Option<i64>,
+    ) -> Option<String> {
         match &*lock(&self.shared.analytics.2) {
-            Build::Failed(v, why) if *v == schema_version => Some(why.clone()),
+            Build::Failed(v, at, why)
+                if *v == schema_version && (*at < 0 || position.is_none_or(|p| p == *at)) =>
+            {
+                Some(why.clone())
+            }
             _ => None,
         }
     }
@@ -805,7 +833,7 @@ impl Database {
             {
                 Err("SQLite: the rebuild of the copy could not get a lock it needs (SQLite's write lock or the copy's file lock) that another thread or process holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
             }
-            _ => match self.build_failure(schema_version) {
+            _ => match self.build_failure(schema_version, None) {
                 Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),
                 None => Ok(generation),
             },
@@ -838,7 +866,9 @@ impl Database {
         let mut build = lock(&self.shared.analytics.2);
         match &*build {
             Build::Running => return Started::Building,
-            Build::Failed(v, why) if *v == schema_version => return Started::Failed(why.clone()),
+            Build::Failed(v, at, why) if *v == schema_version && *at < 0 => {
+                return Started::Failed(why.clone());
+            }
             _ => {}
         }
         *build = Build::Running;
@@ -900,11 +930,11 @@ impl Database {
                             .store(build_gen, std::sync::atomic::Ordering::Relaxed);
                         Build::Idle
                     }
-                    Err(e) => Build::Failed(schema_version, e.to_string()),
+                    Err(e) => Build::Failed(schema_version, -1, e.to_string()),
                 };
             });
         if let Err(e) = spawned {
-            *build = Build::Failed(schema_version, format!("no thread: {e}"));
+            *build = Build::Failed(schema_version, -1, format!("no thread: {e}"));
             return Started::Failed(format!("no thread: {e}"));
         }
         Started::Building
@@ -1144,7 +1174,8 @@ impl Database {
         Ok(token)
     }
 
-    /// Delete the log entries up to `watermark`. The writer's lease is held, so no write runs
+    /// Delete the log entries below `watermark`; the entry at it stays, so that the position cannot go back
+    /// (`POSITION`). The writer's lease is held, so no write runs
     /// beside it, but the DELETE runs on a connection of its own: `changes()` and
     /// `total_changes()` are counted per connection, and the caller reads them on the writer's.
     fn trim_log(&self, watermark: i64) -> Result<()> {
@@ -1153,7 +1184,7 @@ impl Database {
         crate::failpoints::hit("log.mid_truncate")?;
         let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
         conn.execute(
-            &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
+            &format!("DELETE FROM main.{LOG} WHERE seq < ?1"),
             [watermark],
         )?;
         crate::failpoints::hit("log.after_truncate")?;
@@ -1398,8 +1429,7 @@ fn read_copy(c: &Connection) -> Result<CopyRead> {
     static STATE_ROW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let key = |k: &str| format!("(SELECT v FROM main.{STATE} WHERE k = '{k}')");
         format!(
-            "SELECT {}, {}, {}, {}, coalesce((SELECT seq FROM main.sqlite_sequence WHERE name = '{LOG}'), 0), \
-             (SELECT min(seq) FROM main.{LOG})",
+            "SELECT {}, {}, {}, {}, {POSITION}, (SELECT min(seq) FROM main.{LOG})",
             key("triggers"),
             key("epoch"),
             key("token"),
@@ -1532,7 +1562,7 @@ fn step(
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written
             return Ok(Step::Done {
-                trim: (applied || low.is_some_and(|l| l <= high)).then_some(high),
+                trim: (applied || low.is_some_and(|l| l < high)).then_some(high),
             });
         }
     }

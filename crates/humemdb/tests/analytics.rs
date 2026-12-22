@@ -184,9 +184,9 @@ fn random_changes_across_transactions_answer_as_sqlite_does() {
         }
     }
     agree(&db, 99);
-    // the entries the copy took are gone from the log
+    // the entries the copy took are gone from the log, but the last one, which keeps the position (#823)
     let left = db
-        .query("SELECT count(*) FROM humemdb_analytics_log", &[])
+        .query("SELECT count(*) FROM humemdb_analytics_log WHERE seq < (SELECT max(seq) FROM humemdb_analytics_log)", &[])
         .unwrap()
         .to_values();
     assert_eq!(left[0][0], Value::Integer(0));
@@ -713,16 +713,19 @@ fn log_entries_the_copy_has_taken_are_trimmed_even_without_a_new_change() {
     db.analytical_internal("SELECT count(*) FROM t", &[])
         .unwrap();
     assert_eq!(log(&db), Value::Integer(0));
-    // what a failed trim leaves: an entry at or below the watermark, and no new change
-    db.execute(
-        "INSERT INTO humemdb_analytics_log (seq, tbl, rid) VALUES (1, 't', 1)",
-        &[],
-    )
-    .unwrap();
-    assert_eq!(log(&db), Value::Integer(1));
+    // what a failed trim leaves: entries below the watermark, and no new change
+    for seq in [1, 2, 3] {
+        db.execute(
+            "INSERT INTO humemdb_analytics_log (seq, tbl, rid) VALUES (?1, 't', 1)",
+            &[Value::Integer(seq)],
+        )
+        .unwrap();
+    }
+    assert_eq!(log(&db), Value::Integer(3));
     db.analytical_internal("SELECT count(*) FROM t", &[])
         .unwrap();
-    assert_eq!(log(&db), Value::Integer(0));
+    // only the entry at the watermark stays: it keeps the position from going back (#823)
+    assert_eq!(log(&db), Value::Integer(1));
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1004,11 +1007,11 @@ fn random_changes_with_the_log_position_reset_between_reads_answer_as_sqlite_doe
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// #823: DuckDB's file lock does not conflict inside one process, so two handles on one file can both open the
-/// copy read-write, and the second one's checkpoints corrupt the first one's view. Whatever the library does about
-/// it (refuse the second copy or share it), no read may answer wrongly, and a refusal must say what to do.
+/// #823 (suspected there, not shown): DuckDB's file lock does not conflict inside one process, so two handles on one file can
+/// both hold the copy read-write. Writes and reads through both handles never answer wrongly; if this ever fails, the second
+/// open has to be refused with a message that says what to do.
 #[test]
-fn two_handles_on_one_file_never_open_the_copy_twice_and_never_answer_wrong() {
+fn two_handles_on_one_file_holding_the_copy_never_answer_wrong() {
     let dir = scratch("two-handles");
     let path = dir.join("h.db");
     let a = Database::open(&path).unwrap();
@@ -1017,7 +1020,6 @@ fn two_handles_on_one_file_never_open_the_copy_twice_and_never_answer_wrong() {
     a.execute_batch("INSERT INTO tags (slug, weight) VALUES ('s0', 1), ('s1', 2), ('s2', 3)")
         .unwrap();
     let mut g = Lcg(5);
-    let mut refused = 0;
     for round in 1..=12 {
         let (writer, reader) = if round % 2 == 0 { (&a, &b) } else { (&b, &a) };
         change(&mut g, writer);
@@ -1025,18 +1027,10 @@ fn two_handles_on_one_file_never_open_the_copy_twice_and_never_answer_wrong() {
             let lite = reader.query(q, &[]).unwrap().to_values();
             match reader.analytical_internal(q, &[]) {
                 Ok(duck) => same(&lite, &duck.to_values(), &format!("round {round}: {q}")),
-                Err(e) => {
-                    let why = e.to_string();
-                    assert!(
-                        why.contains("another handle") || why.contains("already open"),
-                        "round {round}: an unclear refusal: {why}"
-                    );
-                    refused += 1;
-                }
+                Err(e) => panic!("round {round}: {q}: the second handle's copy was refused: {e}"),
             }
         }
     }
-    eprintln!("refused {refused} reads of the second handle");
     drop((a, b));
     let _ = std::fs::remove_dir_all(dir);
 }

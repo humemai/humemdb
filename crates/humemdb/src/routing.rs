@@ -985,11 +985,11 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild, copy_pages, useless_log) = match self
+        let (pending, signal, rebuild, copy_pages, useless_log, position) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0, false),
+            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0, false, high),
             CopyState::Rebuild {
                 version,
                 pages,
@@ -1001,6 +1001,7 @@ impl Database {
                 Some(version),
                 pages.max(0),
                 logged,
+                -1,
             ),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
@@ -1042,10 +1043,10 @@ impl Database {
             self.shared.judged.forget_duck(sql);
         }
         // a catch-up that failed in the background fails again here: no read waits for it again until the schema
-        // changes or a forced read runs
+        // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb
             && pending > 0
-            && let Some(why) = self.build_failure(facts.version)
+            && let Some(why) = self.build_failure(facts.version, Some(position))
         {
             return Err(format!(
                 "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
@@ -1741,8 +1742,87 @@ fn int_overflow_times_constant(
         if (arith(l.clone(), true) && constant(r.clone())) || (arith(r, false) && constant(l)) {
             return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
         }
+        // a constant anywhere in a product of two or more other factors, however it is bracketed (`i * 3 * j`,
+        // `(i * 3) * j`, `(2 * j) * (i * 3)`): DuckDB regroups the factors and multiplies the constants first, so the
+        // product that overflows in SQLite is never computed (#823)
+        let chain = arith_chain(toks, j);
+        let (mut consts, mut others) = (0usize, 0usize);
+        let mut term = chain.start;
+        for k in chain.clone().chain(std::iter::once(chain.end)) {
+            let depth_zero =
+                toks[chain.start..k.min(chain.end)]
+                    .iter()
+                    .fold(0i32, |d, t| match t {
+                        Tok::Punct("(") => d + 1,
+                        Tok::Punct(")") => d - 1,
+                        _ => d,
+                    })
+                    == 0;
+            if k == chain.end
+                || (depth_zero && matches!(toks[k], Tok::Punct("+" | "-")) && binary_arith(toks, k))
+            {
+                let (mut c, mut o) = (0usize, 0usize);
+                product_factors(toks, term..k, &constant, &mut c, &mut o);
+                if c >= 1 && o >= 2 {
+                    consts = c;
+                    others = o;
+                }
+                term = k + 1;
+            }
+        }
+        if consts >= 1 && others >= 2 {
+            return Err("an integer product with a constant among two or more other factors: DuckDB regroups the factors, where SQLite turns an overflow into a REAL".into());
+        }
     }
     Ok(())
+}
+
+/// The factors of the product `r`, counted as constants and others: brackets that hold only a product are opened up.
+fn product_factors(
+    toks: &[Tok],
+    r: std::ops::Range<usize>,
+    constant: &dyn Fn(std::ops::Range<usize>) -> bool,
+    consts: &mut usize,
+    others: &mut usize,
+) {
+    let mut pieces = Vec::new();
+    let (mut depth, mut from) = (0i32, r.start);
+    for k in r.clone() {
+        match &toks[k] {
+            Tok::Punct("(") => depth += 1,
+            Tok::Punct(")") => depth -= 1,
+            Tok::Punct("*") if depth == 0 && binary_arith(toks, k) => {
+                pieces.push(from..k);
+                from = k + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(from..r.end);
+    for mut p in pieces {
+        while p.start < p.end && matches!(toks[p.start], Tok::Punct("-" | "+")) {
+            p.start += 1;
+        }
+        if p.is_empty() {
+            continue;
+        }
+        if constant(p.clone()) {
+            *consts += 1;
+        } else if toks[p.start] == Tok::Punct("(")
+            && close_of(toks, p.start) == Some(p.end - 1)
+            && !matches!(toks.get(p.start + 1), Some(Tok::Word(q)) if q == "select")
+            && !toks[p.start + 1..p.end - 1]
+                .iter()
+                .enumerate()
+                .any(|(n, t)| {
+                    matches!(t, Tok::Punct("+" | "-")) && binary_arith(toks, p.start + 1 + n)
+                })
+        {
+            product_factors(toks, p.start + 1..p.end - 1, constant, consts, others);
+        } else {
+            *others += 1;
+        }
+    }
 }
 
 /// An integer `sum` runs on DuckDB as `humemdb_sum_int`, which raises where SQLite raises `integer overflow`
@@ -2325,6 +2405,319 @@ fn concat_ok(toks: &[Tok], params: &[Value]) -> std::result::Result<(), String> 
     Ok(())
 }
 
+/// The operators that the two engines bind differently, as (SQLite, DuckDB) strength, a higher number binds tighter.
+/// SQLite: `||`, then `*`, then `+ -`, then `< > <= >=`, then `= <> != IS IN BETWEEN` as one level. DuckDB (as
+/// PostgreSQL): `*`, then `+ -`, then `||` (an operator of its own, below arithmetic), then `IN` and `BETWEEN`, then
+/// `< > = <> <= >=`, then `IS`. `None` for what is no such operator.
+fn grouping_level(toks: &[Tok], j: usize) -> Option<(u8, u8)> {
+    match &toks[j] {
+        Tok::Punct("||") => Some((6, 4)),
+        Tok::Punct("*") if binary_arith(toks, j) => Some((5, 6)),
+        Tok::Punct("+" | "-") if binary_arith(toks, j) => Some((4, 5)),
+        Tok::Punct("<" | ">" | "<=" | ">=") => Some((3, 2)),
+        Tok::Punct("=" | "<>" | "!=") => Some((2, 2)),
+        Tok::Word(w) if w == "in" || w == "between" => Some((2, 3)),
+        Tok::Word(w) if w == "is" => Some((2, 1)),
+        _ => None,
+    }
+}
+
+/// The `AND`s that belong to a `BETWEEN` (they join its bounds, they do not join two conditions).
+fn between_ands(toks: &[Tok]) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    // per bracket depth, the `BETWEEN`s that wait for their `AND`
+    let mut waiting = vec![0usize];
+    for (j, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Punct("(") => waiting.push(0),
+            Tok::Punct(")") if waiting.len() > 1 => {
+                waiting.pop();
+            }
+            Tok::Word(w) if w == "between" => *waiting.last_mut().expect("one level") += 1,
+            Tok::Word(w) if w == "and" => {
+                let top = waiting.last_mut().expect("one level");
+                if *top > 0 {
+                    *top -= 1;
+                    found.insert(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Operators written side by side with no bracket between them are grouped by each parser's own strength, and the
+/// two differ (#823): `i + 1 || 'x'` is `i + (1 || 'x')` in SQLite and `(i + 1) || 'x'` in DuckDB, and `i = 5 IN (0, 1)`
+/// is `(i = 5) IN (0, 1)` in one and `i = (5 IN (0, 1))` in the other. One rule for the class: in one expression (up to
+/// a comma, `AND`, `OR` or a clause word, within one bracket) two operators of `grouping_level` that the engines rank
+/// differently stay on SQLite, and so do two comparisons (`< =`, `IN`, `BETWEEN`, `IS`), which no one writes without
+/// brackets and which are chained differently.
+fn grouping_ok(toks: &[Tok]) -> std::result::Result<(), String> {
+    let between = between_ands(toks);
+    let mut stack: Vec<Vec<(u8, u8)>> = vec![Vec::new()];
+    for (j, t) in toks.iter().enumerate() {
+        match t {
+            Tok::Punct("(") => stack.push(Vec::new()),
+            Tok::Punct(")") if stack.len() > 1 => {
+                stack.pop();
+            }
+            Tok::Punct("," | ";") => stack.last_mut().expect("one level").clear(),
+            Tok::Word(w) if w == "and" && !between.contains(&j) => {
+                stack.last_mut().expect("one level").clear()
+            }
+            Tok::Word(w)
+                if matches!(
+                    w.as_str(),
+                    "or" | "where"
+                        | "on"
+                        | "select"
+                        | "having"
+                        | "when"
+                        | "then"
+                        | "else"
+                        | "limit"
+                        | "offset"
+                        | "by"
+                        | "from"
+                        | "as"
+                        | "group"
+                        | "order"
+                        | "join"
+                ) =>
+            {
+                stack.last_mut().expect("one level").clear()
+            }
+            _ => {
+                if let Some(now) = grouping_level(toks, j) {
+                    let seen = stack.last_mut().expect("one level");
+                    let compare = |l: (u8, u8)| l.0 <= 3 && l.1 <= 3;
+                    for &before in seen.iter() {
+                        let (a, b) = (before.0.cmp(&now.0), before.1.cmp(&now.1));
+                        if a != b || (compare(before) && compare(now)) {
+                            return Err("operators of different strength written without brackets are grouped differently in SQLite and DuckDB".into());
+                        }
+                    }
+                    seen.push(now);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What stands for a condition (a comparison, `IN`, `IS`, `EXISTS`, ...) beside an operand: the operand is then a
+/// part of it, not a bare value.
+fn predicate_token(t: Option<&Tok>) -> bool {
+    match t {
+        Some(Tok::Punct("=" | "<>" | "!=" | "<" | ">" | "<=" | ">=")) => true,
+        Some(Tok::Word(w)) => matches!(
+            w.as_str(),
+            "in" | "between"
+                | "is"
+                | "isnull"
+                | "notnull"
+                | "like"
+                | "glob"
+                | "regexp"
+                | "match"
+                | "escape"
+                | "collate"
+                | "exists"
+        ),
+        _ => false,
+    }
+}
+
+/// An operand that stands alone as a condition (the whole of a `WHERE`, `ON` or `HAVING`, or a side of `AND`, `OR`,
+/// `NOT`) is a truth value to the engine. SQLite reads a text by the number it starts with (`'true'` is 0), DuckDB
+/// casts it to BOOLEAN (`'true'` is true), so a bare operand is routed only when it is a number or a condition
+/// itself (#823). `kind` is the kind of an operand, as for a comparison.
+fn conditions_ok(
+    toks: &[Tok],
+    kind: &dyn Fn(std::ops::Range<usize>) -> Kind,
+) -> std::result::Result<(), String> {
+    let between = between_ands(toks);
+    let refuse = || {
+        Err("a text or another value that is no number used as a condition is read differently in SQLite and DuckDB"
+            .to_string())
+    };
+    // an operand, or the bracketed condition that is all of it
+    let judge = |r: std::ops::Range<usize>, before: Option<usize>, after: Option<usize>| {
+        if r.is_empty() {
+            return true;
+        }
+        // a part of a condition: a comparison, `IN`, `IS`, `BETWEEN`, ... is beside it (a `NOT` of `NOT IN` between)
+        let next = after.and_then(|a| match toks.get(a) {
+            Some(Tok::Word(n)) if n == "not" => toks.get(a + 1),
+            other => other,
+        });
+        let prev = before.and_then(|b| match toks.get(b) {
+            Some(Tok::Word(n)) if n == "not" => b.checked_sub(1).and_then(|c| toks.get(c)),
+            other => other,
+        });
+        if predicate_token(next)
+            || predicate_token(prev)
+            || before.is_some_and(|b| between.contains(&b))
+        {
+            return true;
+        }
+        let mut r = r;
+        // brackets that hold the whole operand (not a subquery): what is inside is judged by its own `AND`, `OR`, `NOT`
+        while r.len() >= 2
+            && toks[r.start] == Tok::Punct("(")
+            && close_of(toks, r.start) == Some(r.end - 1)
+            && !matches!(toks.get(r.start + 1), Some(Tok::Word(q)) if q == "select")
+        {
+            r = r.start + 1..r.end - 1;
+        }
+        // a condition inside the brackets is judged by its own parts
+        let mut depth = 0i32;
+        let inner_condition = r.clone().any(|k| {
+            match &toks[k] {
+                Tok::Punct("(") => depth += 1,
+                Tok::Punct(")") => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && (predicate_token(toks.get(k)) || matches!(&toks[k], Tok::Word(w) if matches!(w.as_str(), "and" | "or" | "not")))
+        });
+        if r.is_empty() || inner_condition {
+            return true;
+        }
+        kind(r) == Kind::Number
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Word(w) = t else { continue };
+        let (left, right) = match w.as_str() {
+            "where" | "on" | "having" => (false, true),
+            "and" if !between.contains(&i) => (true, true),
+            "or" => (true, true),
+            "not" if is_prefix_not(toks, i) => (false, true),
+            _ => continue,
+        };
+        if right {
+            let r = side_extent(toks, i, false);
+            let after = (r.end < toks.len()).then_some(r.end);
+            if !judge(r, None, after) {
+                return refuse();
+            }
+        }
+        if left {
+            let r = side_extent(toks, i, true);
+            let before = r.start.checked_sub(1);
+            if !judge(r, before, None) {
+                return refuse();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the `NOT` at `i` is the prefix operator (`NOT x`), not the `NOT` of `x NOT IN`, `IS NOT`, `NOT BETWEEN`.
+fn is_prefix_not(toks: &[Tok], i: usize) -> bool {
+    match i.checked_sub(1).map(|j| &toks[j]) {
+        None => true,
+        Some(Tok::Word(w)) => matches!(
+            w.as_str(),
+            "select"
+                | "where"
+                | "on"
+                | "having"
+                | "and"
+                | "or"
+                | "not"
+                | "when"
+                | "then"
+                | "else"
+                | "distinct"
+                | "all"
+        ),
+        Some(Tok::Punct(p)) => !matches!(*p, ")" | "."),
+        Some(_) => false,
+    }
+}
+
+/// A sign in front of a number literal in `ORDER BY` or `GROUP BY` (`ORDER BY +1`; `ORDER BY -score` is the same on both): SQLite takes it for the column of that
+/// number, DuckDB for a constant that sorts nothing (#823).
+fn sort_terms_ok(toks: &[Tok]) -> std::result::Result<(), String> {
+    for (i, t) in toks.iter().enumerate() {
+        if !matches!(t, Tok::Word(w) if w == "by") {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut term = i + 1;
+        let mut k = i + 1;
+        while k < toks.len() {
+            match &toks[k] {
+                Tok::Punct("(") => depth += 1,
+                Tok::Punct(")") if depth == 0 => break,
+                Tok::Punct(")") => depth -= 1,
+                Tok::Punct(";") if depth == 0 => break,
+                Tok::Word(w)
+                    if depth == 0
+                        && matches!(
+                            w.as_str(),
+                            "limit" | "offset" | "having" | "order" | "group"
+                        ) =>
+                {
+                    break;
+                }
+                Tok::Punct(",") if depth == 0 => term = k + 1,
+                _ => {}
+            }
+            if k == term
+                && matches!(&toks[k], Tok::Punct("+" | "-"))
+                && matches!(toks.get(k + 1), Some(Tok::Num(_)))
+            {
+                return Err("a signed number in ORDER BY or GROUP BY is a column number in SQLite and a constant in DuckDB".into());
+            }
+            k += 1;
+        }
+    }
+    Ok(())
+}
+
+/// A text directly after a name, a number, a bracket or another text is an alias in SQLite (`SELECT e'x'` is the column
+/// `e` named `x`), and a typed literal (`date '2020-01-01'`) or one joined text (`'a' 'b'` over a line break) in
+/// DuckDB (#823). Only what stands before a text on purpose (an operator, a comma, a bracket that opens, a keyword
+/// that takes an operand) lets it pass.
+fn string_directly_after_ok(toks: &[Tok]) -> std::result::Result<(), String> {
+    for (i, t) in toks.iter().enumerate() {
+        if *t != Tok::Text || i == 0 {
+            continue;
+        }
+        let stuck = match &toks[i - 1] {
+            Tok::Text | Tok::Num(_) | Tok::Param | Tok::Quoted(_) | Tok::Punct(")") => true,
+            Tok::Word(w) => !matches!(
+                w.as_str(),
+                "select"
+                    | "distinct"
+                    | "all"
+                    | "where"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "in"
+                    | "on"
+                    | "having"
+                    | "by"
+                    | "is"
+                    | "between"
+                    | "then"
+                    | "when"
+                    | "else"
+                    | "limit"
+                    | "offset"
+            ),
+            Tok::Punct(_) => false,
+        };
+        if stuck {
+            return Err("a text right after a name or another text is an alias or a typed literal, which SQLite and DuckDB read differently".into());
+        }
+    }
+    Ok(())
+}
+
 /// What a whole operand is, for the comparison guards. SQLite compares text with a number by affinity
 /// (and a number is below any text); DuckDB casts the text to the number (`'05' = 5` is true there, and
 /// an error on the first row that is not one). So a comparison, `IN` and `BETWEEN` are routed only when
@@ -2503,6 +2896,11 @@ fn compare_ok(
         })
         .collect();
     let kind = |r: std::ops::Range<usize>| kind_of(toks, r, &param_kind, (numeric, text), aliases);
+    // the other things that are judged by operand kind and operator (#823)
+    grouping_ok(toks)?;
+    conditions_ok(toks, &kind)?;
+    sort_terms_ok(toks)?;
+    string_directly_after_ok(toks)?;
     let fail = |what: &str| {
         Err(format!(
             "{what} compares a number with something that may be text, which SQLite and DuckDB do differently"
@@ -3697,6 +4095,12 @@ mod tests {
             "SELECT i * j * 0 FROM t",
             "SELECT 0 * (i + j) FROM t",
             "SELECT id FROM t WHERE (i * j) * 4 = 3",
+            // a constant anywhere among two or more other factors (#823)
+            "SELECT i * 3 * j FROM t",
+            "SELECT 3 * i * j FROM t",
+            "SELECT 0 * i * j FROM t",
+            "SELECT (i * 3) * j FROM t",
+            "SELECT (2 * j) * (i * 3) FROM t",
         ] {
             assert!(!ok(no), "{no}");
         }
@@ -3704,7 +4108,7 @@ mod tests {
             "SELECT sum(i) FROM t",
             "SELECT sum(i) * j FROM t GROUP BY j",
             "SELECT 4 * max(i), sum(i) * 2.5 FROM t",
-            "SELECT i * j, 3 * i, (2 + 3) * 0, 0 * i * j, i + j * 0 FROM t",
+            "SELECT i * j, 3 * i, (2 + 3) * 0, i + j * 0 FROM t",
         ] {
             assert!(
                 meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),
@@ -3765,6 +4169,90 @@ mod tests {
     fn kept(sql: &str) -> bool {
         let numeric = ["a", "b", "c", "x", "id", "hits"];
         meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok()
+    }
+
+    /// #823: the forms that SQLite and DuckDB read differently stay on SQLite; their neighbours that are the same on both
+    /// stay eligible, and so do the statements that the benchmark sends to the copy.
+    #[test]
+    fn the_forms_of_823_stay_on_sqlite_and_their_neighbours_do_not() {
+        let numeric = [
+            "a",
+            "b",
+            "c",
+            "x",
+            "id",
+            "hits",
+            "ts",
+            "series",
+            "importance",
+            "topic",
+            "grp",
+            "amount",
+        ];
+        let run = |sql: &str, params: &[Value]| meaning_kept(sql, params, &facts(&[], &numeric));
+        for no in [
+            // a text, or anything that is no number, as a condition
+            "SELECT count(*) FROM t WHERE active",
+            "SELECT count(*) FROM t WHERE NOT active",
+            "SELECT id FROM t GROUP BY id HAVING max(active)",
+            "SELECT id FROM t WHERE active AND a > 0",
+            "SELECT id FROM t WHERE a > 0 OR active",
+            "SELECT id FROM t WHERE (active)",
+            "SELECT x.id FROM t x LEFT JOIN u y ON y.active",
+            "SELECT 1 WHERE 'y'",
+            "SELECT id FROM t WHERE (SELECT 'true')",
+            "SELECT active AND a > 0 FROM t",
+            // operators of different strength without brackets
+            "SELECT a + 1 || 'x' FROM t",
+            "SELECT s || a + 1 FROM t",
+            "SELECT 'a' || a * 2 FROM t",
+            "SELECT id FROM t WHERE a = 5 IN (0, 1)",
+            "SELECT id FROM t WHERE a < 5 IN (0, 1)",
+            "SELECT 2 < 3 BETWEEN 0 AND 1",
+            "SELECT a BETWEEN 1 AND 5 > 3 FROM t",
+            // a signed number as a sort or group column
+            "SELECT a FROM t ORDER BY +1",
+            "SELECT a FROM t ORDER BY a, -2",
+            "SELECT a, count(*) FROM t GROUP BY +1",
+            // a text right after a name or a text
+            "SELECT e'x' FROM t",
+            "SELECT date '2020-01-01' FROM t",
+            "SELECT 'a' 'b'",
+            "SELECT a 'x' FROM t",
+        ] {
+            assert!(run(no, &[]).is_err(), "{no}");
+        }
+        for yes in [
+            "SELECT id FROM t WHERE a",
+            "SELECT id FROM t WHERE NOT a AND b > 1",
+            "SELECT id FROM t WHERE (a > 1 OR b < 2) AND c = 3",
+            "SELECT id FROM t WHERE a BETWEEN 1 AND 5 AND b IN (1, 2)",
+            "SELECT id FROM t WHERE a IS NOT NULL AND NOT b IS NULL",
+            "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
+            "SELECT id FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
+            "SELECT a || b FROM t",
+            "SELECT s || ' ' || t FROM t",
+            "SELECT (a + 1) || 'x' FROM t",
+            "SELECT a + b * c, a - b - c FROM t",
+            "SELECT a * 3, 3 * b FROM t",
+            "SELECT a FROM t ORDER BY a DESC LIMIT 5",
+            "SELECT a FROM t ORDER BY 1 DESC, 2",
+            "SELECT a FROM t WHERE s = 'x' AND t = 'y'",
+            // what the scenarios of the benchmark send to the copy
+            "SELECT kind, sum(hits), count(*) FROM facts GROUP BY kind ORDER BY 1",
+            "SELECT agent, count(*), max(importance), sum(importance) FROM facts WHERE kind = 'fact' GROUP BY agent ORDER BY 2 DESC, 1 LIMIT 20",
+            "SELECT grp, count(*), max(amount) FROM big GROUP BY grp ORDER BY grp",
+            "SELECT count(*) FROM big WHERE grp = 3",
+        ] {
+            assert!(run(yes, &[]).is_ok(), "{yes}: {:?}", run(yes, &[]));
+        }
+        let three = [Value::Integer(1), Value::Integer(2), Value::Integer(3)];
+        let q = "SELECT ts, a FROM t WHERE series = ? AND ts >= ? AND ts <= ? ORDER BY ts";
+        assert!(run(q, &three).is_ok(), "{:?}", run(q, &three));
+        // a parameter used as a condition is a number or a Boolean, not a text
+        assert!(run("SELECT id FROM t WHERE ?", &[Value::Integer(1)]).is_ok());
+        assert!(run("SELECT id FROM t WHERE ?", &[Value::Boolean(true)]).is_ok());
+        assert!(run("SELECT id FROM t WHERE ?", &[Value::from("true")]).is_err());
     }
 
     #[test]

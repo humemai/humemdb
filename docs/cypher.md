@@ -395,13 +395,25 @@ A value that the statement gives no type (a key of a map or of a parameter, an e
 
 A node or relationship that a list, a `collect()`, or an `UNWIND` holds is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
 
-```cypher
-MATCH (p:Person) WHERE p.id < 3 WITH collect(p) AS keep
-MATCH (q:Person) WHERE NOT q IN keep
-DETACH DELETE q
+```python
+people = humemdb.connect(":memory:")
+people.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+people.execute("INSERT INTO person VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Alan'), (4, 'Edsger')")
+people.cypher(
+    """
+    MATCH (p:person) WHERE p.id < 3 WITH collect(p) AS keep
+    MATCH (q:person) WHERE NOT q IN keep
+    DETACH DELETE q
+    """
+)
+print(people.cypher("MATCH (p:person) RETURN p.name AS name ORDER BY name").data())
 ```
 
-deletes the nodes that are not in `keep`. The key is read from the node's key properties, so a node over several tables, a node whose key column is no property, and a relationship over a foreign key are refused with the fix (compare `id()`, as in `id(q) IN collect(id(p))`), and so is a node compared with a value of unknown type.
+```text
+[{'name': 'Ada'}, {'name': 'Grace'}]
+```
+
+That deletes the nodes that are not in `keep`. The key is read from the node's key properties, so a node over several tables, a node whose key column is no property, and a relationship over a foreign key are refused with the fix (compare `id()`, as in `id(q) IN collect(id(p))`), and so is a node compared with a value of unknown type.
 
 ## What is refused
 

@@ -680,19 +680,19 @@ SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('fals
 
 -- case rows.in_null_literal (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (NULL IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(NULL) WHERE type IN ('integer', 'real', 'null'))) END);
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ("m7"."c3" IN (SELECT value FROM json_each(coalesce(NULL, '[null]')) WHERE type IN ('integer', 'real', 'null'))));
 
 -- case rows.in_null_map_key (fixture toy)
 -- query, binds ?1=$m (json)
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (json_extract(?1, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?1, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END);
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ("m7"."c3" IN (SELECT value FROM json_each(coalesce(json_extract(?1, '$."ids"'), '[null]')) WHERE type IN ('integer', 'real', 'null'))));
 
 -- case rows.in_null_split (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT CASE WHEN (CASE WHEN NULL IS NULL OR ',' IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, NULL || ',' UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + length(',')) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END IS NULL) THEN NULL ELSE ('x' IN (SELECT value FROM json_each(CASE WHEN NULL IS NULL OR ',' IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, NULL || ',' UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + length(',')) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END))) END);
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE (NOT ('x' IN (SELECT value FROM json_each(coalesce(CASE WHEN NULL IS NULL OR ',' IS NULL THEN NULL ELSE (SELECT json_group_array(part) FROM (WITH RECURSIVE parts(i, part, rest) AS (SELECT 0, NULL, NULL || ',' UNION ALL SELECT i + 1, substr(rest, 1, instr(rest, ',') - 1), substr(rest, instr(rest, ',') + length(',')) FROM parts WHERE rest <> '') SELECT part FROM parts WHERE i > 0 ORDER BY i)) END, '[null]')))));
 
 -- case rows.in_null_labels (fixture toy)
 -- query
-SELECT "m18"."c14" AS "c19" FROM (SELECT "m6"."c1" AS "c7", "m6"."c2" AS "c8" FROM (SELECT 1) AS "unit" LEFT JOIN (SELECT "n5"."id" AS "c1", '["City"]' AS "c2", "n5"."id" AS "c3" FROM "city" AS "n5") AS "m6" ON ("m6"."c3" = 99)) AS "w11" JOIN (SELECT "n17"."id" AS "c14" FROM "person" AS "n17") AS "m18" WHERE (NOT CASE WHEN (CASE WHEN ("w11"."c7" IS NULL) THEN NULL ELSE json("w11"."c8") END IS NULL) THEN NULL ELSE ('City' IN (SELECT value FROM json_each(CASE WHEN ("w11"."c7" IS NULL) THEN NULL ELSE json("w11"."c8") END))) END);
+SELECT "m18"."c14" AS "c19" FROM (SELECT "m6"."c1" AS "c7", "m6"."c2" AS "c8" FROM (SELECT 1) AS "unit" LEFT JOIN (SELECT "n5"."id" AS "c1", '["City"]' AS "c2", "n5"."id" AS "c3" FROM "city" AS "n5") AS "m6" ON ("m6"."c3" = 99)) AS "w11" JOIN (SELECT "n17"."id" AS "c14" FROM "person" AS "n17") AS "m18" WHERE (NOT ('City' IN (SELECT value FROM json_each(coalesce(CASE WHEN ("w11"."c7" IS NULL) THEN NULL ELSE json("w11"."c8") END, '[null]')))));
 
 -- case rows.in_null_param (fixture toy)
 -- query, binds ?1=$l (json)
@@ -708,5 +708,5 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") A
 
 -- case rows.in_null_value (fixture toy)
 -- query, binds ?1=$m (json), ?2=$m (json)
-SELECT "m7"."c3" AS "c8", CASE WHEN (json_extract(?1, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?1, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END AS "c9", (NOT CASE WHEN (json_extract(?2, '$."ids"') IS NULL) THEN NULL ELSE ("m7"."c3" IN (SELECT value FROM json_each(json_extract(?2, '$."ids"')) WHERE type IN ('integer', 'real', 'null'))) END) AS "c10" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+SELECT "m7"."c3" AS "c8", ("m7"."c3" IN (SELECT value FROM json_each(coalesce(json_extract(?1, '$."ids"'), '[null]')) WHERE type IN ('integer', 'real', 'null'))) AS "c9", (NOT ("m7"."c3" IN (SELECT value FROM json_each(coalesce(json_extract(?2, '$."ids"'), '[null]')) WHERE type IN ('integer', 'real', 'null')))) AS "c10" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
 

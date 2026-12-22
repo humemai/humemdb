@@ -3543,16 +3543,15 @@ impl Planner<'_> {
         keep: Option<&'static str>,
     ) -> Result<SExpr, Error> {
         let list = self.list(b)?;
-        let member = SExpr::InList(Box::new(x), Box::new(list.clone()), keep);
-        Ok(if matches!(b, Expr::Param(..)) {
-            member
+        // a null list reads as the list `[null]`, which gives null for every `x`, where the
+        // empty set of `json_each` would give false; the form stays `x IN (SELECT ... json_each)`
+        // so that an index on `x` is searched (a CASE around it makes it a scan)
+        let list = if matches!(b, Expr::Param(..)) {
+            list
         } else {
-            SExpr::Case {
-                subject: None,
-                branches: vec![(SExpr::IsNull(false, Box::new(list)), SExpr::Null)],
-                otherwise: Some(Box::new(member)),
-            }
-        })
+            SExpr::Call(SqlFn::Coalesce, vec![list, SExpr::Str("[null]".into())])
+        };
+        Ok(SExpr::InList(Box::new(x), Box::new(list), keep))
     }
 
     /// The variable of `e` when it is a node or relationship that a pattern matched: its value
@@ -3831,18 +3830,7 @@ impl Planner<'_> {
                     w.iter().map(|w| SExpr::Str((*w).into())).collect(),
                 )
             };
-            // what a JSON type compares as: true and false are booleans, integer and real are
-            // numbers, text a string; an array or an object only equals its own kind
-            let class = |k: &SExpr| SExpr::Case {
-                subject: Some(Box::new(k.clone())),
-                branches: vec![
-                    (SExpr::Str("true".into()), SExpr::Str("b".into())),
-                    (SExpr::Str("false".into()), SExpr::Str("b".into())),
-                    (SExpr::Str("integer".into()), SExpr::Str("n".into())),
-                    (SExpr::Str("real".into()), SExpr::Str("n".into())),
-                ],
-                otherwise: Some(Box::new(k.clone())),
-            };
+            let class = json_class;
             let (eq_op, ne_op) = (SqlOp::Eq, SqlOp::Ne);
             let cmp = if op == BinaryOp::Eq { eq_op } else { ne_op };
             let is_null = |e: &SExpr| SExpr::IsNull(false, Box::new(e.clone()));
@@ -5165,10 +5153,6 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
     }
 }
 
-/// "The value is a number", as one comparison: SQLite orders every number before every text
-/// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
-/// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
-/// values, for one operator in place of a call and a list (#432).
 /// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers
 /// (`n`), text, array, and object only equal their own.
 fn json_class(k: &SExpr) -> SExpr {
@@ -5184,6 +5168,10 @@ fn json_class(k: &SExpr) -> SExpr {
     }
 }
 
+/// "The value is a number", as one comparison: SQLite orders every number before every text
+/// (and text before blobs), so `v < ''` holds for an integer or a real, is false for text and
+/// blobs, and is null for null. The same answer as `typeof(v) IN ('integer', 'real')` in three
+/// values, for one operator in place of a call and a list (#432).
 fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }

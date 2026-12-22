@@ -222,3 +222,72 @@ fn a_property_nobody_declared_keeps_its_type_in_the_open_graph() {
         Vec::<i64>::new()
     );
 }
+
+/// The plan of the first query step of `q`, with the parameters written into its SQL as the
+/// literals in `lits` (EXPLAIN QUERY PLAN takes no binds), as one line.
+fn plan(db: &Database, q: &str, lits: &[(&str, &str)]) -> String {
+    let explain = db.explain(q, &[]).unwrap();
+    let step = explain
+        .steps
+        .iter()
+        .find(|s| s.kind == "query" && s.sql.is_some())
+        .unwrap();
+    let mut sql = step.sql.clone().unwrap();
+    // one parameter per query here, which the SQL may bind more than once (?1, ?2)
+    if let Some((_, lit)) = lits.first() {
+        for n in (1..=9).rev() {
+            sql = sql.replace(&format!("?{n}"), lit);
+        }
+    }
+    db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+        .unwrap_or_else(|e| panic!("{e}: {sql}"))
+        .to_values()
+        .into_iter()
+        .map(|r| format!("{:?}", r[3]))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+#[test]
+fn a_key_that_is_looked_up_is_searched_by_its_index_not_scanned() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+           INSERT INTO person SELECT i, 'p' || i FROM n;
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person);",
+    )
+    .unwrap();
+    let person_is_searched = |plan: String| {
+        eprintln!("{plan}");
+        assert!(plan.contains("SEARCH"), "{plan}");
+        // what SQLite scans is a table of the query by its alias, or a function: only the
+        // parameter or the list of ids may be read in full, never the people
+        assert!(!plan.contains("SCAN n"), "{plan}");
+    };
+    // a list that collect() made
+    person_is_searched(plan(
+        &db,
+        "MATCH (a:Person) WHERE a.id < 3 WITH collect(a.id) AS ids
+         MATCH (p:Person) WHERE p.id IN ids RETURN p.name",
+        &[],
+    ));
+    // a list that a map of an UNWIND holds
+    person_is_searched(plan(
+        &db,
+        "UNWIND $l AS r MATCH (p:Person) WHERE p.id IN r.ids RETURN p.name",
+        &[("l", "'[{\"ids\": [1, 2]}]'")],
+    ));
+    // a key that a map of an UNWIND holds
+    person_is_searched(plan(
+        &db,
+        "UNWIND $l AS r MATCH (p:Person {id: r.id}) RETURN p.name",
+        &[("l", "'[{\"id\": 1}]'")],
+    ));
+    // a key that a map parameter holds
+    person_is_searched(plan(
+        &db,
+        "MATCH (p:Person) WHERE p.id = $m.id RETURN p.name",
+        &[("m", "'{\"id\": 1}'")],
+    ));
+}

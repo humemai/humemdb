@@ -495,14 +495,14 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 | The file holds | Call | If the table is missing |
 |---|---|---|
-| rows | `import_file("orders.csv", table="orders", key="id")` | made from the file: names from the header, a column is a number only if every value in the whole file is one (`007` stays text, an integer too long for 64 bits stays text), an empty unquoted CSV field is `NULL`, and a quoted empty field `""` is an empty string |
+| rows | `import_file("orders.csv", table="orders", key="id")` | made from the file: names from the header, a column is a number only if every value in the whole file is one (`007` stays text, an integer too long for 64 bits stays text, and integers above 2^53 together with decimals make the column `TEXT`, since a `REAL` would change their digits), an empty unquoted CSV field is `NULL`, and a quoted empty field `""` is an empty string |
 | documents | `import_file("visits.jsonl", documents="visit")` | `visit(id, doc)`, one JSON object per row, as in [Document](#document) |
 | nodes | `import_file("cities.csv", node="city", key="id")` | `CREATE NODE TABLE`: a table with the label's name (a label may have a space, as in `import_file("old towns.csv", node="old town", key="id")`; Cypher writes it in backticks), so a lookup is as fast as in any table |
 | relationships | `import_file("trains.csv", relationship="train", source="city", target="city", source_key="from_id", target_key="to_id")` | `CREATE REL TABLE`, with foreign keys to the two node tables and the traversal indexes |
 
 The result says what it did: `rows`, `name`, `created`, `skipped`, `columns` (each with the SQL type used), and `statement` (what made the table). A table that exists is used as it is: its declared types decide how a value is read (an `INTEGER` column takes `"12"` and refuses `"abc"` with the line), and a column of the file that the table lacks is an error that names the `ALTER TABLE` to run. A bad row stops the import and names its line in the file (a quoted CSV field may hold line breaks, so it is the line of the file, not the number of the record), and nothing is kept. Inside `with conn.transaction():` the import runs under a savepoint: if it fails, only it is undone and the block goes on.
 
-`on_conflict` says what a duplicate key does: `"fail"` (the default), `"ignore"` (the row is skipped and counted in `skipped`), or `"replace"` (an upsert: the columns of the file are written over the row, which keeps its relationships and the columns the file does not have; the table needs a primary key). A graph relationship needs the nodes it joins, so load all nodes first; a missing end stops the import with the line and the key.
+`on_conflict` says what a duplicate key does: `"fail"` (the default), `"ignore"` (the row is skipped and counted in `skipped`), or `"replace"` (an upsert: the columns of the file are written over the row, which keeps its relationships and the columns the file does not have; the table needs a primary key). In a JSON file a key that an object lacks is not `null`: `replace` leaves the stored value as it is, `null` writes `NULL`, and a new row takes the `DEFAULT` of the column for it. A graph relationship needs the nodes it joins, so load all nodes first; a missing end stops the import with the line and the key.
 
 The order of the load and its indexes, from [the study of #751](research/experiments/load-forms/results.md): load first and build the full-text index after (about a quarter of the time on an empty table). The other indexes made no measurable difference at the sizes measured. Do not drop an index of a table that has rows to make the load faster: dropping was never faster, and slower for documents and vectors. The import creates no index of its own: a table or documents table that it makes has only its key (a relationship table has its traversal indexes), so make the indexes you need after it.
 
@@ -574,7 +574,38 @@ print(conn.execute("SELECT v FROM setting WHERE ns = 'app' AND k = 'theme'").fet
 ('light',)
 ```
 
-What it leaves out: no Parquet or XML (read a Parquet file in Python and give the rows to `executemany`); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
+A JSON object may leave a key out, which is not the same as `null`; and a number is kept as the file wrote it, in a column that holds text too and inside a document. A column named like a keyword (`primary`, `from`) is written quoted by the import, so it works as a node or relationship property.
+
+```python
+# a key that an object lacks: replace keeps the stored value, a new row takes the DEFAULT, null writes NULL
+conn.execute("CREATE TABLE profile(id INTEGER PRIMARY KEY, name TEXT, plan TEXT DEFAULT 'free', seats INTEGER)")
+conn.execute("INSERT INTO profile VALUES (1, 'Ada', 'pro', 5)")
+Path("profile.jsonl").write_text('{"id": 1, "seats": 9}\n{"id": 2, "name": "Grace"}\n{"id": 3, "name": "Linus", "plan": null}\n')
+conn.import_file("profile.jsonl", table="profile", on_conflict="replace")
+print(conn.execute("SELECT id, name, plan, seats FROM profile ORDER BY id").fetchall())
+
+# numbers as written: 1.0 and 1e300 in a column that also holds text, and digits beyond 64 bits in a document
+Path("sensor.jsonl").write_text('{"id": 1, "reading": 1.0}\n{"id": 2, "reading": "n/a"}\n{"id": 3, "reading": 1e300}\n')
+conn.import_file("sensor.jsonl", table="sensor", key="id")
+print(conn.execute("SELECT reading FROM sensor ORDER BY id").fetchall())
+Path("big.jsonl").write_text('{"id": 123456789012345678901234567890, "total": 1.50}\n')
+conn.import_file("big.jsonl", documents="big")
+print(conn.execute("SELECT doc FROM big").fetchone())
+
+# column names that are keywords
+Path("stops.csv").write_text("id,primary,from\n1,a,Seoul\n")
+conn.import_file("stops.csv", node="stop", key="id")
+print(conn.cypher("MATCH (s:stop) RETURN s.`primary` AS p, s.`from` AS f").data())
+```
+
+```text
+[(1, 'Ada', 'pro', 9), (2, 'Grace', 'free', None), (3, 'Linus', None, None)]
+[('1.0',), ('n/a',), ('1e300',)]
+('{"id":123456789012345678901234567890,"total":1.50}',)
+[{'p': 'a', 'f': 'Seoul'}]
+```
+
+What it leaves out: no Parquet or XML (read a Parquet file in Python and give the rows to `executemany`); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order and its numbers as the file wrote them; a byte order mark at the start of a file is skipped in every format, and Ctrl-C stops the import while the file is first read as well as while it is written; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
 
 ## What the released version does
 

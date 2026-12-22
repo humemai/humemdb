@@ -729,12 +729,12 @@ impl Database {
                 if take_note() == Some(Note::Stopped) {
                     return Err(crate::interrupted());
                 }
-                if let Some(want) = want {
-                    if let Some(why) = disagreement(sql, &want, &rows) {
-                        return Err(crate::Error::Misuse(format!(
-                            "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
-                        )));
-                    }
+                if let Some(want) = want
+                    && let Some(why) = disagreement(sql, &want, &rows)
+                {
+                    return Err(crate::Error::Misuse(format!(
+                        "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
+                    )));
                 }
                 Ok(Routed {
                     rows,

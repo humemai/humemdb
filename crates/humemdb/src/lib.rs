@@ -422,6 +422,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static CONFIGURED: std::sync::Once = std::sync::Once::new();
+
+/// Whether this library has set SQLite up, which is when a first database was opened: before
+/// that, SQLite has not started and has no mutex that a thread could hold.
+pub fn sqlite_started() -> bool {
+    CONFIGURED.is_completed()
+}
+
 /// Set SQLite up once, before its first use (a later `sqlite3_config` is refused, so it is a
 /// no-op in a process whose SQLite already runs). Memory statistics off: with them SQLite takes
 /// one global mutex on every allocation, and a child of `os.fork()` inherits that mutex locked
@@ -429,8 +437,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// waited for ever. Nothing here reads the statistics.
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 fn configure_sqlite() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
+    CONFIGURED.call_once(|| {
         // SAFETY: `sqlite3_config` takes the option and its int argument; called before the
         // first connection of this process, as SQLite requires, or refused with an error code.
         let _ = unsafe {

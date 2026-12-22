@@ -2502,16 +2502,79 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Before `os.fork()`: lock the registry's map.
+/// SQLite's own global mutexes (its static ids: main, memory, prng, the page cache's, and the
+/// VFS's). A thread of the parent that is inside the engine at the fork holds some of them, and
+/// the child, which does not have that thread, would wait for them for ever in its first
+/// `connect()`.
+const SQLITE_STATIC_MUTEXES: [std::ffi::c_int; 9] = [2, 3, 4, 5, 6, 7, 11, 12, 13];
+
+thread_local! {
+    /// The SQLite mutexes that [`_before_fork`] holds until the fork is over.
+    static SQLITE_HELD: std::cell::RefCell<Vec<*mut rusqlite::ffi::sqlite3_mutex>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Take all of SQLite's static mutexes, or none: a mutex that is busy sends back the ones taken
+/// so far, so that two threads that want them in another order cannot wait for each other. After
+/// 2 s without success the fork goes on without them.
+fn hold_sqlite_mutexes() {
+    use rusqlite::ffi;
+    // before the first open SQLite has not started: asking for a mutex would start it, too early
+    if !humemdb::sqlite_started() {
+        return;
+    }
+    for _ in 0..2000 {
+        let mut taken = Vec::new();
+        let mut all = true;
+        for id in SQLITE_STATIC_MUTEXES {
+            // SAFETY: a static mutex id is valid for the life of the process; a null result (a
+            // SQLite built without mutexes) means there is nothing to hold
+            let m = unsafe { ffi::sqlite3_mutex_alloc(id) };
+            if m.is_null() {
+                continue;
+            }
+            // SAFETY: `m` is a mutex of SQLite's, not held by this thread
+            if unsafe { ffi::sqlite3_mutex_try(m) } == ffi::SQLITE_OK {
+                taken.push(m);
+            } else {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            SQLITE_HELD.with(|h| *h.borrow_mut() = taken);
+            return;
+        }
+        for m in taken.into_iter().rev() {
+            // SAFETY: taken just above by this thread
+            unsafe { ffi::sqlite3_mutex_leave(m) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Let go of the SQLite mutexes that [`_before_fork`] took, in the parent and in the child.
+fn release_sqlite_mutexes() {
+    let held = SQLITE_HELD.with(|h| std::mem::take(&mut *h.borrow_mut()));
+    for m in held.into_iter().rev() {
+        // SAFETY: taken by this thread in `hold_sqlite_mutexes`; the child's only thread is the
+        // one that forked
+        unsafe { rusqlite::ffi::sqlite3_mutex_leave(m) };
+    }
+}
+
+/// Before `os.fork()`: lock the registry's map and SQLite's static mutexes.
 #[pyfunction]
 fn _before_fork() {
     let guard = lock(&Registry::current().files);
     FORKING.with(|f| *f.borrow_mut() = Some(guard));
+    hold_sqlite_mutexes();
 }
 
-/// In the parent after `os.fork()`: unlock the registry's map.
+/// In the parent after `os.fork()`: unlock them.
 #[pyfunction]
 fn _after_fork_in_parent() {
+    release_sqlite_mutexes();
     FORKING.with(|f| f.borrow_mut().take());
 }
 
@@ -2519,6 +2582,7 @@ fn _after_fork_in_parent() {
 /// remembers the files that were open, so that `connect` refuses them.
 #[pyfunction]
 fn _after_fork_in_child() {
+    release_sqlite_mutexes();
     FORKS.fetch_add(1, Ordering::Relaxed);
     let parent = Registry::current();
     let held = FORKING.with(|f| f.borrow_mut().take());

@@ -164,7 +164,7 @@
 {"fixture": "toy", "id": "reads.maps_equal", "ordered": false, "params": {}, "statement": "RETURN {a: 1} = {a: 1.0} AS a, {a: null} = {a: null} AS b, {a: 1} = {b: 1} AS c, [[1]] = [[1.0]] AS d", "title": "maps compare by key and element"}
 {"fixture": "toy", "id": "reads.node_coalesce", "ordered": false, "params": {}, "statement": "MATCH (p:Person) OPTIONAL MATCH (p)-[:LIVES_IN]->(c) WITH p, coalesce(c, p) AS y RETURN p.id AS id, y.name AS n", "title": "coalesce of two nodes gives a node"}
 {"fixture": "toy", "id": "reads.node_case", "ordered": false, "params": {}, "statement": "MATCH (p:Person) WITH p, CASE WHEN p.id = 1 THEN p END AS y RETURN p.id AS id, y.name AS n", "title": "CASE that gives a node"}
-{"fixture": "toy", "id": "reads.node_max", "ordered": false, "params": {}, "statement": "MATCH (p:Person) WITH max(p) AS y RETURN y.id AS id", "title": "max of nodes"}
+{"fixture": "toy", "id": "reads.node_max", "ordered": false, "params": {}, "statement": "MATCH (p:Person) WITH max(p) AS y RETURN y IS NOT NULL AS found", "title": "max of nodes (which node it is changes from one Neo4j server to the next, so only that there is one)"}
 {"fixture": "toy", "id": "reads.date_year", "ordered": false, "params": {}, "statement": "RETURN date('2024-01-01').year AS y", "title": "the year of a date literal"}
 {"fixture": "toy", "id": "reads.date_year_with", "ordered": false, "params": {}, "statement": "WITH date('2024-01-01') AS d RETURN d.year AS y, d.month AS m", "title": "the year of a date after WITH"}
 {"fixture": "toy", "id": "reads.add_text_boolean", "ordered": false, "params": {}, "statement": "RETURN 'a' + true AS x, true + 'a' AS y", "title": "a boolean added to a text is written true"}

@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-changed=vec1/vec1.c");
     println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=cksumvfs/humem_cksum_fast.h");
+    println!("cargo:rerun-if-changed=cksumvfs/humem_cksum_late.h");
     println!("cargo:rerun-if-changed=vec1/PIN");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-check-cfg=cfg(humemdb_vec1_avx2)");
@@ -107,20 +108,36 @@ fn main() {
     // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
     // default VFS of the process, wrapping the one that was
     // The file stays as SQLite wrote it (its SHA-256 is checked above). The build compiles a copy
-    // in which the checksum function of SQLite is renamed `cksmComputeUpstream` and a faster one
-    // with the same result, `cksumvfs/humem_cksum_fast.h`, takes its name and place (#713).
+    // with two changes. The checksum function of SQLite is renamed `cksmComputeUpstream` and a
+    // faster one with the same result, `cksumvfs/humem_cksum_fast.h`, takes its name and place
+    // (#713). The write of SQLite is renamed `cksmWriteUpstream`, behind the one of
+    // `cksumvfs/humem_cksum_late.h`, which adds the checksums of the pages that reach a new file
+    // before its page 1 (#836).
     let fast = fs::read_to_string("cksumvfs/humem_cksum_fast.h").expect("read humem_cksum_fast.h");
-    let original = String::from_utf8(cksum_source.clone()).expect("cksumvfs.c is UTF-8");
-    let marker = "static void cksmCompute(\n";
-    assert_eq!(
-        original.matches(marker).count(),
-        1,
-        "cksumvfs.c no longer has exactly one `{}`: update the patch in build.rs",
-        marker.trim_end()
+    let late = fs::read_to_string("cksumvfs/humem_cksum_late.h").expect("read humem_cksum_late.h");
+    let mut patched = String::from_utf8(cksum_source.clone()).expect("cksumvfs.c is UTF-8");
+    let mut patch = |marker: &str, replacement: String| {
+        assert_eq!(
+            patched.matches(marker).count(),
+            1,
+            "cksumvfs.c no longer has exactly one `{}`: update the patch in build.rs",
+            marker.trim_end()
+        );
+        patched = patched.replace(marker, &replacement);
+    };
+    patch(
+        "static void cksmCompute(\n",
+        format!("{fast}\nstatic void cksmComputeUpstream(\n"),
     );
-    let patched = original.replace(
-        marker,
-        &format!("{fast}\nstatic void cksmComputeUpstream(\n"),
+    patch(
+        "static int cksmWrite(\n",
+        format!("{late}static int cksmWriteUpstream(\n"),
+    );
+    patch(
+        "  CksmFile *pPartner; ",
+        "  sqlite3_int64 humemLo, humemHi; /* HumemDB (#836) */\n  \
+         char humemHeader;\n  CksmFile *pPartner; "
+            .to_owned(),
     );
     let patched_file = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("cksumvfs_fast.c");
     fs::write(&patched_file, patched).expect("write the patched cksumvfs.c");

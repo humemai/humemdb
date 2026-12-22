@@ -1,3 +1,7 @@
+# Unreleased
+
+- A `VACUUM INTO` backup of a database larger than the page cache (32 MiB) had wrong checksums on part of its pages, so HumemDB refused to read its own backup. New backups are right ([#836](https://github.com/humemai/humemdb/issues/836)). A backup made before this fix holds all its data: run `humemdb.repair_checksums(path)` on it, then open it.
+
 # Changes in 0.5.0
 
 0.5.0 adds `conn.import_file` (CSV, JSON, and JSON Lines into tables, documents, nodes, and relationships), `open_graph=True` for Cypher writes with names you have not declared (off by default), and `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3`. `executemany` no longer holds all rows in memory.

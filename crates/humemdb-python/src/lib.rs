@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use humemdb::{CellRef, Database, Durability, Options, OwnedTransaction, Row, Rows, Type, Value};
+use humemdb::{
+    CellRef, Database, Durability, FileId, Options, OwnedTransaction, Row, Rows, Type, Value,
+};
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -159,6 +161,18 @@ fn take_signal() -> Option<PyErr> {
     SIGNAL.with(|s| s.borrow_mut().take())
 }
 
+/// Why `connect` refuses.
+enum ConnectError {
+    Db(humemdb::Error),
+    Options(String),
+    Forked(String),
+}
+
+/// What `connect` says of a file that was open when the process was forked.
+const FORKED_FILE: &str = "{} was open when this process was forked from its parent: close \
+    every connection before os.fork(), or start the child with the `spawn` start method \
+    (multiprocessing.set_start_method(\"spawn\")); a child can open another file, or :memory:";
+
 /// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
 /// to run, since SQLite connections must not cross a fork.
 static FORKS: AtomicU64 = AtomicU64::new(0);
@@ -166,7 +180,13 @@ static FORKS: AtomicU64 = AtomicU64::new(0);
 /// The open databases of this process by file, so that connecting twice to one file shares one
 /// `Database` (one writer).
 struct Registry {
-    files: Mutex<BTreeMap<PathBuf, Weak<Opened>>>,
+    /// One entry per file name. The map is locked only to find or add an entry, never while a
+    /// file opens: the open holds the entry of its own name, so that two threads do not open
+    /// two databases on one file and one slow open delays no other file.
+    files: Mutex<BTreeMap<PathBuf, Arc<Entry>>>,
+    /// The files that were open in the parent when this process was forked (by name, and by
+    /// identity when it was known): a child must not open them again.
+    inherited: Vec<(PathBuf, Option<FileId>)>,
     /// The registry of a child of `os.fork()`. The fork may copy `files` locked by a thread that
     /// was inside `connect()` and that the child does not have, so a child never locks it and
     /// takes a registry of its own (#201). Only [`_after_fork_in_child`] sets this, while the
@@ -174,10 +194,17 @@ struct Registry {
     child: OnceLock<Box<Registry>>,
 }
 
+/// The database that is open under one file name, if any.
+#[derive(Default)]
+struct Entry {
+    opened: Mutex<Weak<Opened>>,
+}
+
 impl Registry {
     const fn new() -> Registry {
         Registry {
             files: Mutex::new(BTreeMap::new()),
+            inherited: Vec::new(),
             child: OnceLock::new(),
         }
     }
@@ -204,8 +231,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A `Database` and the options it was opened with.
 struct Opened {
     db: Database,
-    /// The file's device and inode, on Unix.
-    file: Option<(u64, u64)>,
+    /// The file's identity (device and inode, or the platform's equivalent) when it was opened.
+    file: Option<FileId>,
     readers: usize,
     cache_entries: usize,
     durability: Durability,
@@ -304,19 +331,6 @@ fn key(path: &Path) -> PathBuf {
         }
     }
     p
-}
-
-/// The file's device and inode, which two hard links to one file share; `None` before the file
-/// exists, and on other systems than Unix, where a hard link stays a second database.
-#[cfg(unix)]
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
-#[cfg(not(unix))]
-fn file_id(_path: &Path) -> Option<(u64, u64)> {
-    None
 }
 
 /// What a statement runs on: the shared `Database` (each call its own transaction), or the
@@ -421,7 +435,10 @@ impl Connection {
     fn check_fork(&self) -> PyResult<()> {
         if self.forks != FORKS.load(Ordering::Relaxed) {
             return Err(InterfaceError::new_err(
-                "this connection was opened before os.fork(): connect again in the child",
+                "this connection was opened before os.fork() and cannot be used in the child: close \
+                 every connection before os.fork(), or start the child with the `spawn` start \
+                 method (multiprocessing.set_start_method(\"spawn\")); a child can open \
+                 another file, or :memory:",
             ));
         }
         Ok(())
@@ -912,9 +929,23 @@ fn sql_params(params: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Value>> {
     params.try_iter()?.map(|p| value(&p?)).collect()
 }
 
+/// The most levels of lists, tuples, and dicts that one parameter may hold.
+const MAX_NESTING: usize = 100;
+
 /// A Python value as a HumemDB value.
 fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
+    value_at(ob, 0)
+}
+
+/// [`value`] inside `depth` levels of lists, tuples, and dicts.
+fn value_at(ob: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     let py = ob.py();
+    let too_deep = || {
+        DataError::new_err(format!(
+            "a parameter is nested more than {MAX_NESTING} levels deep: flatten it, or pass it as \
+             JSON text"
+        ))
+    };
     if ob.is_none() {
         Ok(Value::Null)
     } else if let Ok(b) = ob.cast::<PyBool>() {
@@ -932,22 +963,31 @@ fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
     } else if let Ok(b) = ob.cast::<PyByteArray>() {
         Ok(Value::Blob(b.to_vec()))
     } else if let Ok(l) = ob.cast::<PyList>() {
+        if depth >= MAX_NESTING {
+            return Err(too_deep());
+        }
         l.iter()
-            .map(|x| value(&x))
+            .map(|x| value_at(&x, depth + 1))
             .collect::<PyResult<_>>()
             .map(Value::List)
     } else if let Ok(t) = ob.cast::<PyTuple>() {
+        if depth >= MAX_NESTING {
+            return Err(too_deep());
+        }
         t.iter()
-            .map(|x| value(&x))
+            .map(|x| value_at(&x, depth + 1))
             .collect::<PyResult<_>>()
             .map(Value::List)
     } else if let Ok(d) = ob.cast::<PyDict>() {
+        if depth >= MAX_NESTING {
+            return Err(too_deep());
+        }
         let mut map = BTreeMap::new();
         for (k, v) in d.iter() {
             let k = k.cast::<PyString>().map_err(|_| {
                 ProgrammingError::new_err("a map parameter has keys that are strings")
             })?;
-            map.insert(k.to_str()?.to_owned(), value(&v)?);
+            map.insert(k.to_str()?.to_owned(), value_at(&v, depth + 1)?);
         }
         Ok(Value::Map(map))
     } else if ob.is_instance(DATETIME.import(py, "datetime", "datetime")?.as_any())? {
@@ -1316,10 +1356,10 @@ fn connect(
         durability: options.durability,
         open_graph: options.open_graph,
     };
-    let out = py.detach(|| -> Result<Arc<Opened>, Result<humemdb::Error, String>> {
+    let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
             // refused before the registry is read, as Database::open refuses it (#179)
-            return Err(Ok(humemdb::Error::Open(format!(
+            return Err(ConnectError::Db(humemdb::Error::Open(format!(
                 "{}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a \
                  path: pass the plain path (for a file whose name starts with `file:`, write \
                  `./{}`)",
@@ -1328,29 +1368,57 @@ fn connect(
             ))));
         }
         if database.as_os_str() == ":memory:" {
-            let db = Database::open_in_memory_with(options.clone()).map_err(Ok)?;
+            let db = Database::open_in_memory_with(options.clone()).map_err(ConnectError::Db)?;
             return Ok(Arc::new(new(db, None)));
         }
-        // held while opening, so that two threads cannot open two databases on one file, and
-        // while the key is made, so that the file cannot be created in between
-        let mut open = lock(&Registry::current().files);
-        open.retain(|_, w| w.strong_count() > 0);
+        let registry = Registry::current();
         let key = key(&database);
-        let id = file_id(&key);
-        let found = open.get(&key).and_then(Weak::upgrade).or_else(|| {
-            // another name of the same file: a hard link
-            let id = id?;
-            open.values()
-                .filter_map(Weak::upgrade)
-                .find(|o| o.file == Some(id))
-        });
+        let id = humemdb::file_identity(&key);
+        // a file that the parent had open at the fork: SQLite's locks of it are the parent's
+        if registry
+            .inherited
+            .iter()
+            .any(|(k, i)| *k == key || (id.is_some() && *i == id))
+        {
+            return Err(ConnectError::Forked(FORKED_FILE.replace("{}", &key.display().to_string())));
+        }
+        // the map is locked only to find the entry of the name and to look for another name of
+        // the same file (a hard link); the open below holds the entry alone
+        let entry = {
+            let mut files = lock(&registry.files);
+            files.retain(|_, e| {
+                Arc::strong_count(e) > 1 || e.opened.try_lock().map_or(true, |w| w.strong_count() > 0)
+            });
+            let linked = id.and_then(|id| {
+                files.iter().filter(|(k, _)| **k != key).find_map(|(_, e)| {
+                    let o = e.opened.try_lock().ok()?.upgrade()?;
+                    (o.file == Some(id)).then_some(o)
+                })
+            });
+            match linked {
+                Some(o) => Err(o),
+                None => Ok(files.entry(key.clone()).or_default().clone()),
+            }
+        };
+        let (found, mut slot) = match &entry {
+            Err(o) => (Some(o.clone()), None),
+            Ok(e) => {
+                let slot = lock(&e.opened);
+                (slot.upgrade(), Some(slot))
+            }
+        };
         if let Some(opened) = found {
+            // the file at the name must be the one that was opened: after a delete or a
+            // replace the connections still hold the old file (or none at all)
+            if opened.file.is_some() && opened.file != id {
+                return Err(ConnectError::Db(humemdb::file_replaced(&key)));
+            }
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || durability.is_some_and(|d| d != opened.durability)
                 || open_graph.is_some_and(|o| o != opened.open_graph);
             if differs {
-                return Err(Err(format!(
+                return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
                      cache_entries={}, durability={}, open_graph={}): leave the options out, pass the same ones, \
                      or close its connections first",
@@ -1363,15 +1431,19 @@ fn connect(
             }
             return Ok(opened);
         }
-        let db = Database::open_with(&database, options.clone()).map_err(Ok)?;
-        let opened = Arc::new(new(db, file_id(&key)));
-        open.insert(key, Arc::downgrade(&opened));
+        let db = Database::open_with(&database, options.clone()).map_err(ConnectError::Db)?;
+        let file = db.file_id();
+        let opened = Arc::new(new(db, file));
+        if let Some(slot) = slot.as_mut() {
+            **slot = Arc::downgrade(&opened);
+        }
         Ok(opened)
     });
     let opened = match out {
         Ok(o) => o,
-        Err(Ok(e)) => return Err(error(py, e)),
-        Err(Err(m)) => return Err(ProgrammingError::new_err(m)),
+        Err(ConnectError::Db(e)) => return Err(error(py, e)),
+        Err(ConnectError::Options(m)) => return Err(ProgrammingError::new_err(m)),
+        Err(ConnectError::Forked(m)) => return Err(InterfaceError::new_err(m)),
     };
     Ok(Connection {
         state: Mutex::new(State {
@@ -2419,13 +2491,61 @@ impl CypherResult {
     }
 }
 
-/// In a child after `os.fork()`: bumps [`FORKS`] and starts an empty [`Registry`].
+/// The map of a [`Registry`], locked.
+type Files<'a> = MutexGuard<'a, BTreeMap<PathBuf, Arc<Entry>>>;
+
+thread_local! {
+    /// The registry's map, locked by the thread that is forking, from [`_before_fork`] to the end
+    /// of the fork on both sides: no other thread can be inside `connect()` at that moment, and
+    /// the child never meets a lock that a thread it does not have was holding.
+    static FORKING: std::cell::RefCell<Option<Files<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Before `os.fork()`: lock the registry's map.
+#[pyfunction]
+fn _before_fork() {
+    let guard = lock(&Registry::current().files);
+    FORKING.with(|f| *f.borrow_mut() = Some(guard));
+}
+
+/// In the parent after `os.fork()`: unlock the registry's map.
+#[pyfunction]
+fn _after_fork_in_parent() {
+    FORKING.with(|f| f.borrow_mut().take());
+}
+
+/// In a child after `os.fork()`: bumps [`FORKS`] and starts a [`Registry`] of its own that
+/// remembers the files that were open, so that `connect` refuses them.
 #[pyfunction]
 fn _after_fork_in_child() {
     FORKS.fetch_add(1, Ordering::Relaxed);
-    Registry::current()
-        .child
-        .get_or_init(|| Box::new(Registry::new()));
+    let parent = Registry::current();
+    let held = FORKING.with(|f| f.borrow_mut().take());
+    let mut inherited = parent.inherited.clone();
+    if let Some(files) = &held {
+        for (name, entry) in files.iter() {
+            // an entry that another thread was opening at the fork is locked for ever in the
+            // child: its file counts as open as well, by name only
+            match entry.opened.try_lock() {
+                Ok(slot) => {
+                    if let Some(o) = slot.upgrade() {
+                        inherited.push((name.clone(), o.file));
+                    }
+                }
+                Err(_) => inherited.push((name.clone(), None)),
+            }
+        }
+    }
+    // the guard belongs to the parent's registry, which the child never locks again
+    std::mem::forget(held);
+    parent.child.get_or_init(|| {
+        Box::new(Registry {
+            files: Mutex::new(BTreeMap::new()),
+            inherited,
+            child: OnceLock::new(),
+        })
+    });
 }
 
 #[pymodule]
@@ -2438,6 +2558,8 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
+    m.add_function(wrap_pyfunction!(_before_fork, m)?)?;
+    m.add_function(wrap_pyfunction!(_after_fork_in_parent, m)?)?;
     m.add_function(wrap_pyfunction!(_after_fork_in_child, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;
@@ -2463,6 +2585,8 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let os = py.import("os")?;
     if os.hasattr("register_at_fork")? {
         let kwargs = PyDict::new(py);
+        kwargs.set_item("before", m.getattr("_before_fork")?)?;
+        kwargs.set_item("after_in_parent", m.getattr("_after_fork_in_parent")?)?;
         kwargs.set_item("after_in_child", m.getattr("_after_fork_in_child")?)?;
         os.call_method("register_at_fork", (), Some(&kwargs))?;
     }

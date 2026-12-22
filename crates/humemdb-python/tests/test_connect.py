@@ -97,7 +97,6 @@ def test_a_symlink_to_a_file_not_created_yet_shares_one_database(tmp_path):
         first.close()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="device and inode are read on Unix only")
 def test_two_hard_links_to_one_file_share_one_database(tmp_path):
     real = tmp_path / "real.db"
     humemdb.connect(real).close()
@@ -146,9 +145,11 @@ def test_a_connection_refuses_use_after_fork(path):
         try:
             conn.execute("SELECT * FROM t")
         except humemdb.InterfaceError:
-            # a new connection in the child works
-            child = humemdb.connect(path)
-            code = 0 if child.execute("SELECT count(*) FROM t").fetchone() == (0,) else 2
+            # a file that the parent had open is refused, another file works
+            with pytest.raises(humemdb.InterfaceError, match="spawn"):
+                humemdb.connect(path)
+            child = humemdb.connect(path.with_name("child.db"))
+            code = 0 if child.execute("SELECT count(*) FROM sqlite_master").fetchone() == (0,) else 2
             child.close()
         finally:
             os._exit(code)
@@ -185,7 +186,7 @@ def test_a_fork_while_a_thread_connects_leaves_the_child_able_to_connect(tmp_pat
         outcome = []
 
         def waits_inside_connect():
-            # the open waits for the lock of the other process, holding the registry of the files
+            # the open waits for the lock of the other process
             try:
                 humemdb.connect(busy).close()
                 outcome.append(None)

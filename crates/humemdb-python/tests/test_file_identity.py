@@ -1,0 +1,431 @@
+"""A connection keeps the file it was opened with (#816), and a few limits of what a call takes."""
+
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+
+import pytest
+
+import humemdb
+
+HAS_FORK = hasattr(os, "fork")
+
+
+def run_script(code, *args, timeout=120):
+    """Run `code` in a new interpreter, with a time limit, and return the finished process."""
+    return subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+# a relative path and the working folder
+
+
+def test_a_connection_keeps_its_file_when_the_working_folder_changes(tmp_path, monkeypatch):
+    first = tmp_path / "first"
+    other = tmp_path / "other"
+    first.mkdir()
+    other.mkdir()
+    monkeypatch.chdir(first)
+    conn = humemdb.connect("x.db", durability="strict")
+    conn.execute("CREATE TABLE n(id INTEGER PRIMARY KEY, a TEXT)")
+    conn.execute("INSERT INTO n VALUES (1, 'real')")
+    # a file of the same name, with other rows, in the folder that the program changes to
+    other_db = humemdb.connect(other / "x.db")
+    other_db.execute("CREATE TABLE n(id INTEGER PRIMARY KEY, a TEXT)")
+    other_db.execute("INSERT INTO n VALUES (1, 'other')")
+    other_db.close()
+    monkeypatch.chdir(other)
+
+    assert conn.execute("SELECT a FROM n").fetchall() == [("real",)]
+    assert conn.cypher("MATCH (n:n) RETURN n.a AS a").data() == [{"a": "real"}]
+    seen = []
+    thread = threading.Thread(target=lambda: seen.append(conn.execute("SELECT a FROM n").fetchall()))
+    thread.start()
+    thread.join()
+    assert seen == [[("real",)]]
+    conn.execute("INSERT INTO n VALUES (2, 'written')")
+    assert conn.enable_checksums() is None
+    conn.execute("INSERT INTO n VALUES (3, 'after checksums')")
+    assert conn.execute("SELECT count(*) FROM n").fetchone() == (3,)
+    # no second database was made under the new folder, and the other file is untouched
+    assert sorted(os.listdir(other)) == ["x.db"] or sorted(os.listdir(other)) == ["x.db", "x.db-shm", "x.db-wal"]
+    conn.close()
+    check = humemdb.connect(other / "x.db")
+    assert check.execute("SELECT a FROM n").fetchall() == [("other",)]
+    check.close()
+    check = humemdb.connect(first / "x.db")
+    assert check.execute("SELECT count(*) FROM n").fetchone() == (3,)
+    check.close()
+
+
+# a file that was deleted or replaced while a connection is open
+
+
+def remove_or_skip(path):
+    try:
+        os.remove(path)
+    except PermissionError:
+        pytest.skip("this system does not delete a file that is open")
+
+
+def test_connect_after_the_file_was_deleted_refuses_and_names_the_fix(tmp_path):
+    path = tmp_path / "x.db"
+    a = humemdb.connect(path, durability="strict")
+    a.execute("CREATE TABLE t(i)")
+    a.execute("INSERT INTO t VALUES (1)")
+    remove_or_skip(path)
+    for suffix in ("-wal", "-shm"):
+        if os.path.exists(str(path) + suffix):
+            os.remove(str(path) + suffix)
+    with pytest.raises(
+        humemdb.OperationalError, match="replaced or deleted while a connection to it is open: close every connection"
+    ):
+        humemdb.connect(path, durability="strict")
+    # nothing was created at the path
+    assert not path.exists()
+    a.close()
+    # with every connection closed, the path is a new, empty database
+    fresh = humemdb.connect(path)
+    assert fresh.execute("SELECT count(*) FROM sqlite_master WHERE name = 't'").fetchone() == (0,)
+    fresh.close()
+
+
+def test_connect_after_the_file_was_replaced_refuses_and_a_restore_after_close_works(tmp_path):
+    path = tmp_path / "y.db"
+    backup = tmp_path / "bak.db"
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(a)")
+    a.execute("INSERT INTO t VALUES ('old')")
+    a.execute(f"VACUUM INTO '{backup.as_posix()}'")
+    a.execute("INSERT INTO t VALUES ('new')")
+    try:
+        os.replace(backup, path)
+    except PermissionError:
+        a.close()
+        pytest.skip("this system does not replace a file that is open")
+    for suffix in ("-wal", "-shm"):
+        if os.path.exists(str(path) + suffix):
+            os.remove(str(path) + suffix)
+    with pytest.raises(humemdb.OperationalError, match="replaced or deleted"):
+        humemdb.connect(path)
+    a.close()
+    b = humemdb.connect(path)
+    assert b.execute("SELECT a FROM t").fetchall() == [("old",)]
+    b.close()
+
+
+def test_a_second_connection_opens_the_same_file_while_it_is_there(tmp_path):
+    path = tmp_path / "same.db"
+    a = humemdb.connect(path)
+    a.execute("CREATE TABLE t(a)")
+    b = humemdb.connect(path)
+    b.execute("INSERT INTO t VALUES (1)")
+    assert a.execute("SELECT count(*) FROM t").fetchone() == (1,)
+    a.close()
+    b.close()
+
+
+# a process that is forked while a file is open
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.filterwarnings("ignore:.*fork:DeprecationWarning")
+def test_a_forked_child_refuses_the_file_that_was_open_and_opens_others(tmp_path):
+    path = tmp_path / "parent.db"
+    parent = humemdb.connect(path, durability="strict")
+    parent.execute("CREATE TABLE t(x)")
+    parent.execute("INSERT INTO t VALUES (1)")
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        report = []
+        try:
+            try:
+                humemdb.connect(path, durability="strict")
+                report.append("connected")
+            except humemdb.InterfaceError as e:
+                report.append("refused" if "spawn" in str(e) and "close" in str(e) else "bad text")
+            try:
+                parent.execute("SELECT 1")
+                report.append("used")
+            except humemdb.InterfaceError:
+                report.append("refused")
+            other = humemdb.connect(tmp_path / "child.db")
+            other.execute("CREATE TABLE z(a)")
+            other.close()
+            mem = humemdb.connect(":memory:")
+            mem.execute("CREATE TABLE z(a)")
+            mem.close()
+            report.append("others work")
+        except BaseException as e:  # noqa: BLE001
+            report.append(repr(e))
+        finally:
+            os.write(w, ",".join(report).encode())
+            os._exit(0)
+    os.close(w)
+    deadline = time.monotonic() + 60
+    done = 0
+    while done == 0 and time.monotonic() < deadline:
+        done, _ = os.waitpid(pid, os.WNOHANG)
+        time.sleep(0.02)
+    if done == 0:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    got = os.read(r, 4096).decode()
+    os.close(r)
+    assert done == pid, "the child did not finish in 60 s"
+    assert got == "refused,refused,others work"
+    # the parent still works, and its rows are all there
+    parent.execute("INSERT INTO t VALUES (2)")
+    assert parent.execute("SELECT count(*) FROM t").fetchone() == (2,)
+    parent.close()
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.filterwarnings("ignore:.*fork:DeprecationWarning")
+def test_a_child_of_a_closed_file_may_open_it(tmp_path):
+    path = tmp_path / "closed.db"
+    humemdb.connect(path).close()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            c = humemdb.connect(path)
+            c.execute("CREATE TABLE t(x)")
+            c.close()
+            code = 0
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+FORK_WHILE_THREADS = """
+import os, signal, sys, threading, time, warnings
+import humemdb
+warnings.simplefilter("ignore")
+folder = sys.argv[1]
+mode = sys.argv[2]
+humemdb.connect(os.path.join(folder, "p.db")).execute("CREATE TABLE t(a)")
+stop = False
+
+def loop(i):
+    d = humemdb.connect(os.path.join(folder, f"q{i}.db"))
+    d.execute("CREATE TABLE IF NOT EXISTS t(a)")
+    while not stop:
+        if mode == "insert":
+            d.execute("INSERT INTO t VALUES (1)")
+        humemdb.connect(":memory:").execute("SELECT 1")
+
+threads = [threading.Thread(target=loop, args=(i,), daemon=True) for i in range(4)]
+for t in threads:
+    t.start()
+time.sleep(0.3)
+hung = 0
+for k in range(40):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            x = humemdb.connect(os.path.join(folder, f"child{k}.db"))
+            x.execute("CREATE TABLE z(a)")
+            x.close()
+            humemdb.connect(":memory:").execute("SELECT 1")
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    t0 = time.monotonic()
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            if status != 0:
+                hung += 1000
+            break
+        if time.monotonic() - t0 > 20:
+            hung += 1
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            break
+        time.sleep(0.005)
+stop = True
+print("hung", hung, flush=True)
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.parametrize("mode", ["insert", "memory"])
+def test_a_child_forked_while_threads_connect_never_hangs(tmp_path, mode):
+    done = run_script(FORK_WHILE_THREADS, tmp_path, mode, timeout=600)
+    assert done.stdout.strip() == "hung 0", done.stderr
+
+
+SPAWN = """
+import multiprocessing, sys
+import humemdb
+
+def work(path, queue):
+    c = humemdb.connect(path)
+    queue.put(c.execute("SELECT count(*) FROM t").fetchone()[0])
+    c.close()
+
+if __name__ == "__main__":
+    ctx = multiprocessing.get_context("spawn")
+    c = humemdb.connect(sys.argv[1])
+    c.execute("CREATE TABLE t(x)")
+    c.execute("INSERT INTO t VALUES (1)")
+    q = ctx.Queue()
+    p = ctx.Process(target=work, args=(sys.argv[1], q))
+    p.start()
+    n = q.get(timeout=60)
+    p.join(60)
+    c.close()
+    print("spawn", n, p.exitcode)
+"""
+
+
+def test_a_spawned_process_and_a_subprocess_open_the_file_as_before(tmp_path):
+    script = tmp_path / "spawn_case.py"
+    script.write_text(textwrap.dedent(SPAWN))
+    done = subprocess.run(
+        [sys.executable, str(script), str(tmp_path / "s.db")], capture_output=True, text=True, timeout=180
+    )
+    assert done.stdout.strip() == "spawn 1 0", done.stderr
+    child = run_script(
+        "import sys, humemdb; c = humemdb.connect(sys.argv[1]); print(c.execute('SELECT count(*) FROM t').fetchone()[0])",
+        tmp_path / "s.db",
+    )
+    assert child.stdout.strip() == "1", child.stderr
+
+
+# the registry of the files is not held while a file opens
+
+HOLD_EXCLUSIVE = """
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("CREATE TABLE t(x)")
+c.execute("BEGIN EXCLUSIVE")
+print("locked", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_slow_open_does_not_delay_the_open_of_another_file(tmp_path):
+    busy = tmp_path / "busy.db"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_EXCLUSIVE, str(busy)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline() == "locked\n"
+        outcome = []
+
+        def waits_inside_connect():
+            try:
+                humemdb.connect(busy).close()
+                outcome.append(None)
+            except humemdb.Error as e:
+                outcome.append(e)
+
+        thread = threading.Thread(target=waits_inside_connect)
+        thread.start()
+        time.sleep(0.5)
+        assert thread.is_alive(), f"connect() did not wait: {outcome}"
+        start = time.monotonic()
+        other = humemdb.connect(tmp_path / "other.db")
+        other.execute("CREATE TABLE t(x)")
+        other.close()
+        assert time.monotonic() - start < 2, "an open of another file waited for the slow one"
+        thread.join(30)
+    finally:
+        holder.communicate(timeout=30)
+
+
+# a parameter nested deeply
+
+NESTED = """
+import humemdb
+
+c = humemdb.connect(":memory:")
+
+def nest(n, wrap):
+    v = 1
+    for _ in range(n):
+        v = wrap(v)
+    return v
+
+out = []
+for name, wrap in (("list", lambda v: [v]), ("tuple", lambda v: (v,)), ("dict", lambda v: {"k": v})):
+    c.cypher("RETURN $p AS p", p=nest(100, wrap))
+    out.append(name + " 100 ok")
+    for depth in (101, 10_000, 200_000):
+        for call in (lambda v: c.cypher("RETURN $p AS p", p=v), lambda v: c.execute("SELECT ?", (v,))):
+            try:
+                call(nest(depth, wrap))
+                out.append(name + f" {depth} ok")
+            except humemdb.DataError as e:
+                assert "nested more than 100 levels" in str(e)
+ring = []
+ring.append(ring)
+for call in (lambda v: c.cypher("RETURN $p AS p", p=v), lambda v: c.execute("SELECT ?", (v,))):
+    try:
+        call(ring)
+    except humemdb.DataError:
+        out.append("ring refused")
+print(";".join(out))
+"""
+
+
+def test_a_parameter_nested_deeper_than_100_levels_raises_data_error():
+    done = run_script(NESTED, timeout=300)
+    assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+    assert done.stdout.strip() == ("list 100 ok;tuple 100 ok;dict 100 ok;ring refused;ring refused"), done.stderr[
+        -2000:
+    ]
+
+
+# a NUL in the SQL text
+
+
+def test_sql_text_with_a_nul_character_is_refused_everywhere(tmp_path):
+    conn = humemdb.connect(tmp_path / "nul.db")
+    conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+    conn.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(5)])
+    texts = [
+        "DELETE FROM t\0 WHERE id = 1",
+        "SELECT 1\0 WHERE 0",
+        "\0DELETE FROM t",
+    ]
+    cursor = conn.cursor()
+    for text in texts:
+        with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+            conn.execute(text)
+        with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+            cursor.execute(text)
+        with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+            conn.executemany(text, [()])
+        with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+            conn.executescript(text)
+        with conn.transaction():
+            with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+                conn.execute(text)
+    with pytest.raises(humemdb.ProgrammingError, match="NUL"):
+        conn.executescript("INSERT INTO t VALUES (100)\0; INSERT INTO t VALUES (101);")
+    with pytest.raises(humemdb.Error):
+        conn.cypher("MATCH (n:t) RETURN count(n) AS n \0 garbage")
+    assert conn.execute("SELECT count(*) FROM t").fetchone() == (5,)
+    # a NUL inside a value is still a value
+    conn.execute("CREATE TABLE s(v TEXT)")
+    conn.execute("INSERT INTO s VALUES (?)", ("a\0b",))
+    assert conn.execute("SELECT v FROM s").fetchone() == ("a\0b",)
+    conn.close()

@@ -27,13 +27,14 @@ if [ -n "$version" ] && [ "$installed" != "$version" ]; then
 fi
 # the quickstart and the docs of the release come from its tag (bare version, no `v`), not from
 # this checkout: a page of main may show what a later release does (main's docs run against main's
-# build in the docs-commands job). The workflow fetches the tags.
+# build in the docs-commands job). The workflow fetches the tags. The whole tag is unpacked: a list of
+# paths misses a file that a later snippet reads (README.md in 0.5.0).
 src="$(dirname "$project")/release-src-$$"
 rm -rf "$src"
 mkdir -p "$src"
 git -c safe.directory='*' rev-parse --verify --quiet "refs/tags/$installed^{commit}" >/dev/null \
   || { echo "no tag $installed in this checkout: fetch the tags" >&2; exit 1; }
-git -c safe.directory='*' archive "refs/tags/$installed" docs docs-site crates/humemdb-python/examples crates/humemdb/src/lib.rs | (cd "$src" && tar -x)
+git -c safe.directory='*' archive "refs/tags/$installed" | (cd "$src" && tar -x)
 run "$src/crates/humemdb-python/examples/quickstart.py"
 run "$src/docs-site/run_snippets.py" python
 ran="the docs snippets of tag $installed pass"

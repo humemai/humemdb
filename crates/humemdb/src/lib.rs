@@ -3828,6 +3828,17 @@ impl Connection {
         Ok(Ran::Rows(self.run(&program, params)?))
     }
 
+    /// The text of a notice of a compiled program. The one for a node table that is written as a relationship type
+    /// names the `CREATE PROPERTY GRAPH` that makes it one, which reads the foreign keys of the table (#797).
+    fn notice(&self, n: &Notice) -> String {
+        match n {
+            Notice::NodeLabelAsType { name, table } => {
+                node_table_as_type_notice(&self.conn, name, table)
+            }
+            other => notice(other),
+        }
+    }
+
     /// Compile `query` for the types of `params` and describe the program; the steps of kind
     /// `notice` read the catalog only, so they are run to name what they find.
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
@@ -3864,7 +3875,7 @@ impl Connection {
             }
             out
         };
-        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        let mut notices: Vec<String> = program.notes.iter().map(|n| self.notice(n)).collect();
         notices.extend(traversal);
         let mut steps = Vec::new();
         for step in &program.steps {
@@ -4154,7 +4165,7 @@ impl Connection {
         let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
         let mut rows = Rows::with_columns(program.column_names.clone());
         let mut counters = (program.access == Access::Write).then(Counters::default);
-        let mut notices: Vec<String> = program.notes.iter().map(notice).collect();
+        let mut notices: Vec<String> = program.notes.iter().map(|n| self.notice(n)).collect();
         let _writing =
             (program.access == Access::Write).then(|| CallerSql::mark(&self.seen.writing));
         if let Some(d) = &program.direct
@@ -4728,6 +4739,84 @@ fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
     }
 }
 
+/// A name as SQL writes it: as it is when it is a plain word, else in double quotes.
+fn sql_name(name: &str) -> String {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain {
+        name.to_owned()
+    } else {
+        vector_sql::quote_ident(name)
+    }
+}
+
+/// A foreign key of one column: its position in the table, its column, the table it references, and the column of that table
+/// when the key names it.
+type ForeignKeyEnd = (i64, String, String, Option<String>);
+
+/// The notice for a relationship type that is the label of a node table (#797). When the table has exactly two foreign
+/// keys of one column each, it carries the `CREATE PROPERTY GRAPH` that makes the table a relationship from the first
+/// of the two columns to the second (the order of the columns in the table); the statement is the one to run as it is.
+/// A reference to a column other than the key keeps that column. When a graph is stored already, a second one is refused,
+/// so the notice has no statement.
+fn node_table_as_type_notice(conn: &rusqlite::Connection, name: &str, table: &str) -> String {
+    let generic = notice(&Notice::NodeLabelAsType {
+        name: name.to_owned(),
+        table: table.to_owned(),
+    });
+    // (position of the column in the table, column, referenced table) of each foreign key; a key of several columns is
+    // none that a SOURCE or DESTINATION of one column can take
+    if catalog::read_graphs(conn).map_or(true, |g| !g.is_empty()) {
+        return generic;
+    }
+    let found = (|| -> rusqlite::Result<Vec<ForeignKeyEnd>> {
+        let mut st = conn.prepare(
+            "SELECT f.\"from\", f.\"table\", (SELECT cid FROM pragma_table_info(?1, 'main') i WHERE i.name = f.\"from\"), f.\"to\" \
+             FROM pragma_foreign_key_list(?1, 'main') f \
+             WHERE f.id IN (SELECT id FROM pragma_foreign_key_list(?1, 'main') GROUP BY id HAVING count(*) = 1) \
+             ORDER BY 3",
+        )?;
+        st.query_map([table], |r| {
+            Ok((r.get(2)?, r.get(0)?, r.get(1)?, r.get(3)?))
+        })?
+        .collect()
+    })();
+    let Ok(keys) = found else {
+        return generic;
+    };
+    let [(_, from, from_table, from_ref), (_, to, to_table, to_ref)] = keys.as_slice() else {
+        return generic;
+    };
+    let mut vertices = vec![sql_name(from_table)];
+    if to_table != from_table {
+        vertices.push(sql_name(to_table));
+    }
+    let label = if name == table {
+        String::new()
+    } else {
+        format!(" LABEL {}", sql_name(name))
+    };
+    // the columns a reference points at, when it names them (a unique column other than the key)
+    let end = |t: &str, r: &Option<String>| match r {
+        Some(c) => format!("{} ({})", sql_name(t), sql_name(c)),
+        None => sql_name(t),
+    };
+    format!(
+        "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \
+         A table with a key of its own is a node. To make it a relationship from {from} to {to}, run \
+         CREATE PROPERTY GRAPH g VERTEX TABLES ({}) EDGE TABLES ({} SOURCE KEY ({}) REFERENCES {} DESTINATION KEY ({}) REFERENCES {}{label})",
+        vertices.join(", "),
+        sql_name(table),
+        sql_name(from),
+        end(from_table, from_ref),
+        sql_name(to),
+        end(to_table, to_ref),
+    )
+}
+
 fn notice(n: &Notice) -> String {
     match n {
         Notice::UnknownLabel(l, None) => format!("the label {l} is not in the mapping"),
@@ -4739,6 +4828,14 @@ fn notice(n: &Notice) -> String {
         Notice::UnknownRelationshipType(t) => {
             format!("the relationship type {t} is not in the mapping")
         }
+        Notice::NodeLabelAsType { name, table } => format!(
+            "the relationship type {name} is not in the mapping: {name} is the label of the node table {table}, not a relationship type. \
+             A table with a key of its own is a node; to make it a relationship, name it in the EDGE TABLES of a CREATE PROPERTY GRAPH \
+             (in the one that is stored, when there is one; see the mapping page of the documentation)"
+        ),
+        Notice::TypeAsLabel(t) => format!(
+            "the label {t} is not in the mapping: {t} is a relationship type here, written in brackets as in -[:{t}]->, not a label of a node"
+        ),
         Notice::UnknownProperty { variable, property } => {
             format!("the property {property} of {variable} is not in the mapping")
         }

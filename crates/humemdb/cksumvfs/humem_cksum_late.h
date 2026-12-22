@@ -36,6 +36,10 @@ static int humemSumEarlierPages(CksmFile *p, int nPage){
     u8 cksum[8];
     if( iOfst<=HUMEM_LOCK_BYTE && HUMEM_LOCK_BYTE<iOfst+nPage ) continue;
     rc = pFile->pMethods->xRead(pFile, a, nPage, iOfst);
+    if( rc==SQLITE_IOERR_SHORT_READ ){
+      rc = SQLITE_OK;  /* the file was cut shorter since (a rollback): no page is left here */
+      break;
+    }
     if( rc!=SQLITE_OK ) break;
     cksmCompute(a, nPage-8, cksum);
     if( memcmp(a+nPage-8, cksum, 8)!=0 ){
@@ -85,4 +89,3 @@ static int cksmWrite(
   }
   return cksmWriteUpstream(pFile, zBuf, iAmt, iOfst);
 }
-

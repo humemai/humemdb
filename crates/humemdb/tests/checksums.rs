@@ -135,7 +135,9 @@ fn the_checksum_on_each_page_is_the_one_that_sqlite_s_cksumvfs_defines() {
 #[cfg(target_endian = "little")]
 #[test]
 fn the_checksum_is_the_same_for_random_pages_of_every_size() {
-    let db = Database::open_in_memory().unwrap();
+    // a file, because the first file that a process opens is what registers `verify_checksum`
+    let d = Dir::new("verify");
+    let db = Database::open(d.file()).unwrap();
     // SQLite's own `verify_checksum` computes it again with the function that the build compiles
     let verify = |page: Vec<u8>| {
         db.query("SELECT verify_checksum(?1)", &[Value::Blob(page)])

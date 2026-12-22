@@ -2146,7 +2146,8 @@ fn statements_of(sql: &str) -> Vec<&str> {
 
 /// The word that says what a statement writes: its first word, or for a `WITH` the first
 /// `INSERT`, `REPLACE`, `UPDATE`, or `DELETE` outside brackets, quotes, and comments (the
-/// statement after the common table expressions). `None` for a read.
+/// statement after the common table expressions). `None` for a read: a `SELECT` or `VALUES` that
+/// comes first ends the search, since `replace(...)` in it is a function.
 fn writing_word(sql: &str) -> Option<String> {
     let b = sql.as_bytes();
     let (mut i, mut depth) = (0, 0usize);
@@ -2176,6 +2177,9 @@ fn writing_word(sql: &str) -> Option<String> {
                 let word = sql[i..end].to_ascii_uppercase();
                 if matches!(word.as_str(), "INSERT" | "REPLACE" | "UPDATE" | "DELETE") {
                     return Some(word);
+                }
+                if matches!(word.as_str(), "SELECT" | "VALUES") {
+                    return None;
                 }
                 i = end - 1;
             }

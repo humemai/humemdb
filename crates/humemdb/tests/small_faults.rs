@@ -235,6 +235,9 @@ fn the_last_rowid_of_an_insert_behind_a_with_is_found() {
         (deleted.changes, deleted.last_insert_rowid),
         (Some(1), None)
     );
+    // a read behind a WITH stays a read: `replace()` in it is a function
+    let read = with("WITH x(v) AS (SELECT 'ab') SELECT replace(v, 'a', 'b') FROM x");
+    assert_eq!((read.changes, read.last_insert_rowid), (None, None));
 }
 
 #[test]

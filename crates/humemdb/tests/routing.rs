@@ -1092,6 +1092,40 @@ fn a_point_lookup_never_starts_a_build() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// One slow read of a lookup (a busy machine, a cold page) took 2.3 ms in CI and started a build that nothing needed (#791).
+// The clock is set by hand: every time the choice sees is given by the test (the machine's own is off), the reads run
+// for their answers and their reasons only.
+#[test]
+fn one_slow_read_of_a_lookup_starts_no_build_but_several_in_a_row_do() {
+    const Q: &str = "SELECT amount FROM big WHERE id = ?";
+    let (db, dir) = unbuilt("auto-build-slow-once", 200_000);
+    let ask = |i: i64| db.query_routed(Q, &[Value::Integer(i)]).unwrap();
+    db.set_route_observing(false);
+    // the lookup is judged once and remembered as staying on SQLite
+    for i in 1..5 {
+        ask(i);
+    }
+    // a slow read, fast reads, a slow one, fast reads: no two slow reads in a row, so nothing moves
+    for round in 0..3 {
+        db.observe_route_read(Q, 2.3e6);
+        for i in 1..20 {
+            db.observe_route_read(Q, 2e4);
+            let got = ask(round * 20 + i);
+            assert_eq!(got.engine, Engine::Sqlite);
+            assert!(!got.reason.contains("copy building"), "{}", got.reason);
+        }
+    }
+    assert_eq!(db.copy_builds_started(), 0);
+    assert!(!dir.join("u.db-duckdb").exists());
+    // the same slow time twice in a row is a statement that is really slow: the next read judges it again
+    db.observe_route_read(Q, 2.3e6);
+    db.observe_route_read(Q, 2.3e6);
+    let got = ask(7);
+    assert!(got.reason.contains("copy building"), "{}", got.reason);
+    assert_eq!(db.copy_builds_started(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn closing_during_a_build_neither_hangs_nor_leaks() {
     let (db, dir) = unbuilt("auto-build-close", 600_000);

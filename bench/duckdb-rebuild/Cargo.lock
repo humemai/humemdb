@@ -648,7 +648,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "humemdb"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "cc",
  "humemdb-cypher",
@@ -656,18 +656,19 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "decypher",
 ]
 
 [[package]]
 name = "humemdb-duckdb-rebuild"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "duckdb",
  "humemdb",

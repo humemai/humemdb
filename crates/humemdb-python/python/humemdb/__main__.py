@@ -14,12 +14,30 @@ import sys
 import humemdb
 
 
+class _NotStored(ValueError):
+    pass
+
+
 def _value(text: str):
-    """A parameter's value: JSON when it parses (5, "text", [1, 2], null), else the text."""
+    """A parameter's value: JSON when it parses (5, "text", [1, 2], null), else the text.
+
+    ``NaN`` is not stored as a value (SQLite keeps NULL for it), so a JSON value that holds it
+    raises ``_NotStored``; text such as ``NaNosecond`` is not JSON and stays text.
+    """
+    seen_nan = []
+
+    def constant(name: str) -> float:
+        if name == "NaN":
+            seen_nan.append(name)
+        return float(name)
+
     try:
-        return json.loads(text)
+        value = json.loads(text, parse_constant=constant)
     except ValueError:
         return text
+    if seen_nan:
+        raise _NotStored("NaN")
+    return value
 
 
 def _line(row: dict) -> str:
@@ -77,10 +95,18 @@ def main(argv: list[str] | None = None) -> int:
         name, equals, value = text.partition("=")
         if args.cypher and not (equals and name):
             parser.error(f"--param {text!r}: a Cypher parameter is NAME=VALUE")
-        if args.cypher:
-            named[name] = _value(value)
-        else:
-            ordered.append(_value(value if equals and name.isidentifier() else text))
+        try:
+            if args.cypher:
+                named[name] = _value(value)
+            else:
+                # a SQL parameter is the whole text: `a=b` is the text "a=b"
+                ordered.append(_value(text))
+        except _NotStored as error:
+            quoted = f'{name}="{error}"' if args.cypher else f'"{error}"'
+            parser.error(
+                f"--param {text!r}: {error} cannot be stored (SQLite keeps NULL for NaN); "
+                f"to pass the text, quote it as JSON: --param '{quoted}'"
+            )
     try:
         connection = humemdb.connect(args.database, durability=args.durability)
         # each call is its own transaction: VACUUM cannot run inside one

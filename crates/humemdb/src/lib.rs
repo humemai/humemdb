@@ -1865,6 +1865,20 @@ fn open_sqlite(
     checksums: bool,
     durability: Durability,
 ) -> Result<rusqlite::Connection> {
+    let opened = open_sqlite_at(target, file, create, checksums, durability);
+    match opened {
+        Err(Error::Sqlite(e)) if file => Err(unwritable_folder(target, e)),
+        other => other,
+    }
+}
+
+fn open_sqlite_at(
+    target: &str,
+    file: bool,
+    create: bool,
+    checksums: bool,
+    durability: Durability,
+) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     if file {
         register_cksumvfs()?;
@@ -1925,6 +1939,24 @@ fn open_sqlite(
         conn.execute_batch("PRAGMA journal_size_limit = 67108864; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0")?;
     }
     Ok(conn)
+}
+
+/// The error of opening a file that SQLite cannot write beside: a WAL database is read through
+/// its `-wal` and `-shm` files, which SQLite creates next to it, so a folder that cannot be
+/// written holds a database that cannot be read either, unless both files are there already
+/// (#819). Any other error stays itself.
+fn unwritable_folder(target: &str, e: rusqlite::Error) -> Error {
+    if let rusqlite::Error::SqliteFailure(f, _) = &e
+        && f.code == rusqlite::ErrorCode::ReadOnly
+    {
+        return Error::Open(format!(
+            "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
+             `{target}-shm` beside it to read a WAL database, and the folder (or the file) is \
+             read-only. Make the folder writable, or close every program that has the database open \
+             and copy it, with its `-wal` file, to a folder that is"
+        ));
+    }
+    Error::from(e)
 }
 
 /// Write the page checksums of a file again, for a file that something other than HumemDB
@@ -2003,18 +2035,106 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
 /// statement is complete (`sqlite3_complete`, which knows that a trigger's body has semicolons
 /// inside). A tail that is not complete (a syntax error, or no semicolon) stays one part for
 /// SQLite to run and refuse.
+///
+/// One pass over the bytes, in time linear in the text: the same small state machine as
+/// `sqlite3_complete` (its table, its tokens: strings and quoted names, `[..]`, comments, and
+/// the `CREATE [TEMP] TRIGGER ... END;` body), run once instead of from the start of the
+/// statement at each `;`, which took quadratic time for a text with many `;` in a string (#819).
+/// A test holds it equal to `sqlite3_complete` on the scripts of the suite.
 fn statements_of(sql: &str) -> Vec<&str> {
+    // the states and tokens of sqlite3_complete (complete.c)
+    const TRANS: [[u8; 8]; 8] = [
+        // ;  WS OTHER EXPLAIN CREATE TEMP TRIGGER END
+        [1, 0, 2, 3, 4, 2, 2, 2], // 0 invalid
+        [1, 1, 2, 3, 4, 2, 2, 2], // 1 start
+        [1, 2, 2, 2, 2, 2, 2, 2], // 2 normal
+        [1, 3, 3, 2, 4, 2, 2, 2], // 3 explain
+        [1, 4, 2, 2, 2, 4, 5, 2], // 4 create
+        [6, 5, 5, 5, 5, 5, 5, 5], // 5 trigger
+        [6, 6, 5, 5, 5, 5, 5, 7], // 6 semi
+        [1, 7, 5, 5, 5, 5, 5, 5], // 7 end
+    ];
+    const SEMI: usize = 0;
+    const WS: usize = 1;
+    const OTHER: usize = 2;
+    const EXPLAIN: usize = 3;
+    const CREATE: usize = 4;
+    const TEMP: usize = 5;
+    const TRIGGER: usize = 6;
+    const END: usize = 7;
+    // a letter, a digit, `_`, `$`, or a byte of a multi-byte character
+    let id_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    let bytes = sql.as_bytes();
+    let n = bytes.len();
     let mut parts = Vec::new();
-    let mut start = 0;
-    for (i, c) in sql.char_indices() {
-        if c != ';' {
-            continue;
-        }
-        let part = &sql[start..=i];
-        if is_complete(part) {
-            parts.push(part);
+    let (mut start, mut i, mut state) = (0, 0, 1);
+    // the first byte of the one that closes a quote, comment, or bracket, or `n` when none does
+    let find = |from: usize, close: &[u8]| -> usize {
+        bytes[from..]
+            .windows(close.len())
+            .position(|w| w == close)
+            .map_or(n, |at| from + at)
+    };
+    'scan: while i < n {
+        let c = bytes[i];
+        let token = match c {
+            b';' => SEMI,
+            b' ' | b'\t' | b'\n' | b'\r' | 0x0c => WS,
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let end = find(i + 2, b"*/");
+                if end == n {
+                    break 'scan;
+                }
+                i = end + 1;
+                WS
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                let end = find(i, b"\n");
+                if end == n {
+                    break 'scan;
+                }
+                i = end;
+                WS
+            }
+            b'[' | b'`' | b'"' | b'\'' => {
+                let close = if c == b'[' { b']' } else { c };
+                let end = find(i + 1, &[close]);
+                if end == n {
+                    break 'scan;
+                }
+                i = end;
+                OTHER
+            }
+            c if id_char(c) => {
+                let mut end = i + 1;
+                while end < n && id_char(bytes[end]) {
+                    end += 1;
+                }
+                let word = &bytes[i..end];
+                i = end - 1;
+                let is = |w: &str| word.eq_ignore_ascii_case(w.as_bytes());
+                if is("create") {
+                    CREATE
+                } else if is("trigger") {
+                    TRIGGER
+                } else if is("temp") || is("temporary") {
+                    TEMP
+                } else if is("end") {
+                    END
+                } else if is("explain") {
+                    EXPLAIN
+                } else {
+                    OTHER
+                }
+            }
+            _ => OTHER,
+        };
+        state = TRANS[state][token] as usize;
+        if token == SEMI && state == 1 {
+            parts.push(&sql[start..=i]);
             start = i + 1;
         }
+        i += 1;
     }
     if !sql[start..].trim().is_empty() {
         parts.push(&sql[start..]);
@@ -2024,12 +2144,50 @@ fn statements_of(sql: &str) -> Vec<&str> {
     parts
 }
 
-fn is_complete(text: &str) -> bool {
-    match std::ffi::CString::new(text) {
-        // SAFETY: a NUL-terminated string that outlives the call
-        Ok(c) => unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) != 0 },
-        Err(_) => false,
+/// The word that says what a statement writes: its first word, or for a `WITH` the first
+/// `INSERT`, `REPLACE`, `UPDATE`, or `DELETE` outside brackets, quotes, and comments (the
+/// statement after the common table expressions). `None` for a read: a `SELECT` or `VALUES` that
+/// comes first ends the search, since `replace(...)` in it is a function.
+fn writing_word(sql: &str) -> Option<String> {
+    let b = sql.as_bytes();
+    let (mut i, mut depth) = (0, 0usize);
+    let skip = |from: usize, close: &[u8]| -> usize {
+        b[from..]
+            .windows(close.len())
+            .position(|w| w == close)
+            .map_or(b.len(), |at| from + at + close.len() - 1)
+    };
+    let first = first_word(sql)?;
+    if first != "WITH" {
+        return Some(first);
     }
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => i = skip(i + 1, &[b[i]]),
+            b'[' => i = skip(i + 1, b"]"),
+            b'-' if b.get(i + 1) == Some(&b'-') => i = skip(i, b"\n"),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = skip(i + 2, b"*/"),
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_ascii_alphabetic() => {
+                let end = b[i..]
+                    .iter()
+                    .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                    .map_or(b.len(), |n| i + n);
+                let word = sql[i..end].to_ascii_uppercase();
+                if matches!(word.as_str(), "INSERT" | "REPLACE" | "UPDATE" | "DELETE") {
+                    return Some(word);
+                }
+                if matches!(word.as_str(), "SELECT" | "VALUES") {
+                    return None;
+                }
+                i = end - 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The first word of a statement, in upper case, after blanks and comments.
@@ -3026,45 +3184,19 @@ impl Connection {
         {
             return self.execute_batch(sql);
         }
-        // a text that holds its own BEGIN, COMMIT or SAVEPOINT is the caller's to bracket
-        let controls = parts.iter().any(|p| {
-            let word: String = p
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_alphabetic)
-                .collect();
-            ["begin", "commit", "end", "rollback", "savepoint", "release"]
-                .iter()
-                .any(|w| word.eq_ignore_ascii_case(w))
-        });
-        let own = self.conn.is_autocommit() && !controls;
-        if own {
-            self.conn
-                .execute_batch("BEGIN IMMEDIATE")
-                .map_err(|e| self.sql_error(e))?;
-        }
-        let run = || -> Result<()> {
-            for part in &parts {
-                if graph_ddl::is_graph_statement(part) {
-                    self.property_graph(sh, part)?;
-                } else if self.is_graph_schema(part) {
-                    // the same path as a single statement: the name of an unnamed index is
-                    // picked where the statement runs, in the transaction that holds the write
-                    self.schema_statement(sh, part)?;
-                } else {
-                    self.execute_batch(part)?;
-                }
+        // the same rule as a text without graph statements: one transaction, ended by a
+        // statement that controls transactions or that SQLite refuses inside one (#819)
+        self.run_script(&parts, |part| {
+            if graph_ddl::is_graph_statement(part) {
+                self.property_graph(sh, part)
+            } else if self.is_graph_schema(part) {
+                // the same path as a single statement: the name of an unnamed index is
+                // picked where the statement runs, in the transaction that holds the write
+                self.schema_statement(sh, part).map(|_| ())
+            } else {
+                self.execute_batch(part)
             }
-            Ok(())
-        };
-        let out = run();
-        if own && !self.conn.is_autocommit() {
-            let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
-            out?;
-            return ended;
-        }
-        out
+        })
     }
 
     /// Run `CREATE PROPERTY GRAPH` or `DROP PROPERTY GRAPH` (#444): the statement is checked
@@ -3230,8 +3362,10 @@ impl Connection {
 
     fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
         check_sql_params(params)?;
-        self.conn
-            .execute(sql, rusqlite::params_from_iter(params.iter()))
+        // through the statement cache, as a query is: parsing and planning cost more than a
+        // lookup by key (#713)
+        let mut st = self.prepare(sql)?;
+        st.execute(rusqlite::params_from_iter(params.iter()))
             .map_err(|e| self.sql_error_of(sql, e))
     }
 
@@ -3253,32 +3387,51 @@ impl Connection {
                 .execute_batch(sql)
                 .map_err(|e| self.sql_error_of(sql, e));
         }
+        self.run_script(&parts, |part| {
+            self.conn
+                .execute_batch(part)
+                .map_err(|e| self.sql_error_of(sql, e))
+        })
+    }
+
+    /// Run the statements of a script outside a transaction as one transaction, `BEGIN`ning
+    /// before the first and committing after the last, with `step` running each. A statement
+    /// that controls transactions or that SQLite refuses inside one ([`controls_transactions`])
+    /// ends the transaction before it runs, and the next statement that does not is wrapped
+    /// again. A script run inside a transaction is not wrapped. This is the one rule of both
+    /// entry points, with and without graph statements.
+    fn run_script(&self, parts: &[&str], mut step: impl FnMut(&str) -> Result<()>) -> Result<()> {
         let mut open = false;
-        let mut run = || -> rusqlite::Result<()> {
-            for part in &parts {
+        let mut run = || -> Result<()> {
+            for part in parts {
                 if controls_transactions(part) {
                     if open {
                         open = false;
-                        self.conn.execute_batch("COMMIT")?;
+                        self.conn
+                            .execute_batch("COMMIT")
+                            .map_err(|e| self.sql_error(e))?;
                     }
                 } else if !open && self.conn.is_autocommit() {
-                    self.conn.execute_batch("BEGIN IMMEDIATE")?;
+                    self.conn
+                        .execute_batch("BEGIN IMMEDIATE")
+                        .map_err(|e| self.sql_error(e))?;
                     open = true;
                 }
-                self.conn.execute_batch(part)?;
+                step(part)?;
             }
             if open {
                 open = false;
-                self.conn.execute_batch("COMMIT")?;
+                self.conn
+                    .execute_batch("COMMIT")
+                    .map_err(|e| self.sql_error(e))?;
             }
             Ok(())
         };
-        run().map_err(|e| {
+        run().inspect_err(|_| {
             if !self.conn.is_autocommit() && open {
                 // SQLite rolls some failures back by itself; the rollback of the rest is ours
                 let _ = self.conn.execute_batch("ROLLBACK");
             }
-            self.sql_error_of(sql, e)
         })
     }
 
@@ -3326,11 +3479,28 @@ impl Connection {
         if checkpoint {
             failpoints::hit("checkpoint.after")?;
         }
-        if kind == Kind::Change {
+        // a `WITH` that ends in a write is a change too: its rows changed and its rowid are reported
+        let writes = kind == Kind::Change
+            || (kind == Kind::Read
+                && first_word(sql).as_deref() == Some("WITH")
+                && matches!(
+                    writing_word(sql).as_deref(),
+                    Some("INSERT" | "REPLACE" | "UPDATE" | "DELETE")
+                ));
+        if writes {
             out.changes = Some(self.conn.changes());
-            out.last_insert_rowid = Some(self.conn.last_insert_rowid());
+            out.last_insert_rowid = self.inserted(sql, out.changes);
         }
         Ok(out)
+    }
+
+    /// The rowid that an `INSERT` or `REPLACE` that changed rows gave its last row, `None` for any
+    /// other statement. SQLite's `last_insert_rowid()` is the last one of the connection, so after
+    /// an `UPDATE` or an `INSERT OR IGNORE` that inserted nothing it names a row of an earlier
+    /// statement, or of another handle (#819).
+    fn inserted(&self, sql: &str, changed: Option<u64>) -> Option<i64> {
+        let inserts = matches!(writing_word(sql).as_deref(), Some("INSERT" | "REPLACE"));
+        (inserts && changed.is_some_and(|n| n > 0)).then(|| self.conn.last_insert_rowid())
     }
 
     /// A change statement run for each of `batch` on one prepared statement: the rows changed,
@@ -3357,8 +3527,9 @@ impl Connection {
             let mut found = st.query(rusqlite::params_from_iter(params.iter()))?;
             while found.next()?.is_some() {}
             drop(found);
-            changes = Some(changes.unwrap_or(0) + self.conn.changes());
-            last = Some(self.conn.last_insert_rowid());
+            let changed = self.conn.changes();
+            changes = Some(changes.unwrap_or(0) + changed);
+            last = self.inserted(sql, Some(changed)).or(last);
             if !self.in_transaction() {
                 break;
             }
@@ -4739,13 +4910,176 @@ fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
     }
 }
 
-/// A name as SQL writes it: as it is when it is a plain word, else in double quotes.
+/// SQLite's keywords, and the words of a `CREATE PROPERTY GRAPH` statement: a name that is one of
+/// them is written in quotes (#819). A quoted name that did not need it is harmless.
+const SQL_KEYWORDS: &[&str] = &[
+    "ABORT",
+    "ACTION",
+    "ADD",
+    "AFTER",
+    "ALL",
+    "ALTER",
+    "ALWAYS",
+    "ANALYZE",
+    "AND",
+    "AS",
+    "ASC",
+    "ATTACH",
+    "AUTOINCREMENT",
+    "BEFORE",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "COMMIT",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DEFERRED",
+    "DELETE",
+    "DESC",
+    "DETACH",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "EACH",
+    "ELSE",
+    "END",
+    "ESCAPE",
+    "EXCEPT",
+    "EXCLUDE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "EXPLAIN",
+    "FAIL",
+    "FILTER",
+    "FIRST",
+    "FOLLOWING",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GENERATED",
+    "GLOB",
+    "GROUP",
+    "GROUPS",
+    "HAVING",
+    "IF",
+    "IGNORE",
+    "IMMEDIATE",
+    "IN",
+    "INDEX",
+    "INDEXED",
+    "INITIALLY",
+    "INNER",
+    "INSERT",
+    "INSTEAD",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "KEY",
+    "LAST",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "MATCH",
+    "MATERIALIZED",
+    "NATURAL",
+    "NO",
+    "NOT",
+    "NOTHING",
+    "NOTNULL",
+    "NULL",
+    "NULLS",
+    "OF",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OTHERS",
+    "OUTER",
+    "OVER",
+    "PARTITION",
+    "PLAN",
+    "PRAGMA",
+    "PRECEDING",
+    "PRIMARY",
+    "QUERY",
+    "RAISE",
+    "RANGE",
+    "RECURSIVE",
+    "REFERENCES",
+    "REGEXP",
+    "REINDEX",
+    "RELEASE",
+    "RENAME",
+    "REPLACE",
+    "RESTRICT",
+    "RETURNING",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAVEPOINT",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "TEMP",
+    "TEMPORARY",
+    "THEN",
+    "TIES",
+    "TO",
+    "TRANSACTION",
+    "TRIGGER",
+    "UNBOUNDED",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VACUUM",
+    "VALUES",
+    "VIEW",
+    "VIRTUAL",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+    "WITHOUT",
+    // the words of the statement itself
+    "DESTINATION",
+    "EDGE",
+    "LABEL",
+    "PROPERTIES",
+    "PROPERTY",
+    "SOURCE",
+    "TABLES",
+    "VERTEX",
+];
+
+/// A name as SQL writes it: as it is when it is a plain word that is no keyword, else in double
+/// quotes.
 fn sql_name(name: &str) -> String {
     let plain = name
         .chars()
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !SQL_KEYWORDS.contains(&name.to_ascii_uppercase().as_str());
     if plain {
         name.to_owned()
     } else {
@@ -4871,6 +5205,114 @@ mod tests {
         assert!(!controls_transactions(
             "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;"
         ));
+    }
+
+    /// The old way to cut a script (#819): `sqlite3_complete` on the text from the start of the
+    /// statement to each `;`. It took quadratic time, and is the reference for the one pass.
+    fn statements_by_sqlite_complete(sql: &str) -> Vec<&str> {
+        let complete = |text: &str| match std::ffi::CString::new(text) {
+            // SAFETY: a NUL-terminated string that outlives the call
+            Ok(c) => unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) != 0 },
+            Err(_) => false,
+        };
+        let mut parts = Vec::new();
+        let mut start = 0;
+        for (i, c) in sql.char_indices() {
+            if c == ';' && complete(&sql[start..=i]) {
+                parts.push(&sql[start..=i]);
+                start = i + 1;
+            }
+        }
+        if !sql[start..].trim().is_empty() {
+            parts.push(&sql[start..]);
+        }
+        parts.retain(|p| first_word(p).is_some());
+        parts
+    }
+
+    /// What is run by a cut: each part without the comments and blanks before it, since the old
+    /// cut made a part of a comment that has a `;` in it and dropped it, and the one pass keeps
+    /// that comment in front of the statement after it.
+    fn run_text(parts: &[&str]) -> Vec<String> {
+        parts
+            .iter()
+            .map(|p| {
+                let mut rest = *p;
+                loop {
+                    rest = rest.trim_start();
+                    if let Some(r) = rest.strip_prefix("--") {
+                        rest = r.split_once('\n').map_or("", |(_, tail)| tail);
+                    } else if let Some(r) = rest.strip_prefix("/*") {
+                        rest = r.split_once("*/").map_or("", |(_, tail)| tail);
+                    } else {
+                        break;
+                    }
+                }
+                rest.split_whitespace().collect::<Vec<_>>().join(" ")
+            })
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn the_one_pass_cut_is_the_cut_of_sqlite_complete() {
+        let scripts = [
+            "CREATE TABLE t(a); INSERT INTO t VALUES ('x;y'); SELECT 1",
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE t SET a = 1; DELETE FROM t; END; SELECT 2;",
+            "CREATE TEMP TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; CREATE TEMPORARY TRIGGER h AFTER INSERT ON t BEGIN SELECT 2; END;",
+            "EXPLAIN CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END; SELECT 3;",
+            "SELECT \"a;b\", [c;d], `e;f`, 'it''s;' ; SELECT 4;",
+            "/* a; */ SELECT 5; -- b; c\n SELECT 6; /* unterminated ;",
+            "SELECT 7 -- x;\n + 1; SELECT 8",
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 'end;'; SELECT \"END\"; END; SELECT 9;",
+            "SELECT 'unterminated; SELECT 10;",
+            "SELECT end FROM t; SELECT created, trigger_x FROM t;",
+            "  ;;; SELECT 11 ;; ; ",
+            "-- only a comment; with a semicolon\n",
+            "SELECT \u{e9}\u{4e2d}; SELECT 12; -- \u{1f600};\n SELECT 13;",
+            "CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END",
+        ];
+        for text in scripts {
+            let (new, old) = (statements_of(text), statements_by_sqlite_complete(text));
+            assert_eq!(run_text(&new), run_text(&old), "{text:?}");
+        }
+        // many scripts from pieces, cut the same way
+        let pieces = [
+            "SELECT", " ", "1", ";", "'a;b'", "\"x;\"", "[y;]", "`z;`", "-- c;\n", "/* d; */",
+            "CREATE", "TEMP", "TRIGGER", "BEGIN", "END", "EXPLAIN", "t", "\n", "'", "--", "/*",
+            "end", "(", ")", "\u{e9}",
+        ];
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..(seed % 12 + 1) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                text.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+                text.push(' ');
+            }
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let (new, old) = (statements_of(&text), statements_by_sqlite_complete(&text));
+            assert_eq!(run_text(&new), run_text(&old), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn cutting_a_text_of_many_semicolons_in_a_string_takes_linear_time() {
+        let text = format!(
+            "INSERT INTO t VALUES ('{}'); SELECT 1;",
+            ";".repeat(200_000)
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(statements_of(&text).len(), 2);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// The router of the `analytics` feature reads the schema on a reader of its own, so the

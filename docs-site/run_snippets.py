@@ -1,5 +1,5 @@
-"""Run the code snippets of the documentation pages (docs/*.md), so that no page shows code or
-output that was not run.
+"""Run the code snippets of the documentation pages (docs/*.md) and of the README, so that no page
+shows code or output that was not run.
 
     python docs-site/run_snippets.py python   # with the humemdb wheel installed (ci.yml)
     python docs-site/run_snippets.py bash     # needs git, uv, and cargo (build-docs.yml)
@@ -74,7 +74,8 @@ def run_bash(source: str, cwd: str) -> str:
 
 
 def main(wanted: str) -> None:
-    pages = sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
+    # the README is read like a page: its blocks must run too (#819)
+    pages = [ROOT / "README.md"] + sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
     doctests = (ROOT / "crates/humemdb/src/lib.rs").read_text(encoding="utf-8")
     ran = checked = 0
     failures = []

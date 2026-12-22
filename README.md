@@ -46,7 +46,7 @@ record = conn.cypher("MATCH (p:person) RETURN p.name AS name").single()
 print(record["name"], record.data())
 ```
 
-- SQL follows PEP 249 (`execute`, `executemany`, cursors with `fetchone`, `fetchmany`, `fetchall`, `description`, `rowcount`, and `lastrowid`, `qmark` parameters, and the PEP 249 exceptions) in SQLite's autocommit. Outside a block each statement commits on its own, unless `execute("BEGIN")` opened a transaction, which `COMMIT`, `ROLLBACK`, `commit()`, or `rollback()` ends; with none open `commit()` does nothing and `rollback()` raises `ProgrammingError`; inside a block they raise `ProgrammingError`, since the block ends its own transaction (an exception that leaves the block rolls it back). `with conn:` is `with conn.transaction():`, and `executemany` runs in one transaction. The transaction is the block's: `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE` in SQL run inside a block (`execute` or `executescript`) raise `ProgrammingError` before they run, and the block goes on. In a script, the statements before the refused one have run in the block, and none after it runs. When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception: nothing of the block is committed.
+- SQL follows PEP 249 (`execute`, `executemany`, cursors with `fetchone`, `fetchmany`, `fetchall`, `description`, `rowcount`, and `lastrowid` (the rowid of the last row an `INSERT` or `REPLACE` of this cursor inserted, else `None`), `qmark` parameters, and the PEP 249 exceptions) in SQLite's autocommit. Outside a block each statement commits on its own, unless `execute("BEGIN")` opened a transaction, which `COMMIT`, `ROLLBACK`, `commit()`, or `rollback()` ends; with none open `commit()` does nothing and `rollback()` raises `ProgrammingError`; inside a block they raise `ProgrammingError`, since the block ends its own transaction (an exception that leaves the block rolls it back). `with conn:` is `with conn.transaction():`, and `executemany` runs in one transaction. The transaction is the block's: `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE` in SQL run inside a block (`execute` or `executescript`) raise `ProgrammingError` before they run, and the block goes on. In a script, the statements before the refused one have run in the block, and none after it runs. When SQLite rolls a block's transaction back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error such as a full disk), the statement raises its own error, `in_transaction` turns `False`, every later statement in the block raises `OperationalError` without running, and so does leaving the block without an exception: nothing of the block is committed.
 - Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers, whatever name reaches the file: symlinks are followed (also to a file not created yet), and on Unix a hard link is found by device and inode. On Windows a hard link is a second database, so open a file there by one name only. Threads may share a connection (`threadsafety` 2), but a statement on a connection with an open block runs in that block, whichever thread runs it: give each thread its own `connect()` when it uses blocks. A write through another handle waits for an open block, and raises `OperationalError` when the block holds the writer for more than 5 seconds of its wait.
 - `cypher(query, params)` returns a `Result` of `Record`s with the accessors of the Neo4j driver: `record["k"]`, `record.get`, `record.data()`, `result.data()`, and `result.single()`. A `datetime.date` or `datetime.datetime` parameter is a Cypher date or datetime, and a `str` is a string, which never equals one (as in Neo4j): pass `since=datetime.date(2026, 1, 1)` to compare a date column. A property declared `date`, `datetime`, or `localdatetime` in the mapping holds one standard text form, which is what `isoformat()` writes (see [Dates and datetimes](#dates-and-datetimes)). A fraction finer than a microsecond is refused. A `float('nan')` parameter, and a list or dict parameter that holds NaN or an infinity, raise `NotSupportedError`, since they would arrive as null. Dates and datetimes come back as `datetime.date` and `datetime.datetime`; a node comes back as a dict of its properties with `_labels`.
 - A cursor and a Cypher `Result` are Arrow streams (`__arrow_c_stream__`, the Arrow PyCapsule interface), so `pyarrow.table(conn.execute(sql))`, `polars.DataFrame(cursor)`, or `polars.DataFrame(result)` read them with no Python object per value. pyarrow is not a dependency. A cursor streams the rows it has not fetched yet and is then exhausted; a `Result` can be read again. Cypher columns take their type from the compiled query: dates are `date32`, datetimes `timestamp[us, UTC]` when every value has an offset and `timestamp[us]` when none has, lists are `list`, and maps, nodes, and relationships are JSON text. SQL columns take the values as SQLite stored them, the same as `fetchall()`, and a column that holds only NULL takes its declared type. Integers mixed with reals become `float64`; any other mix becomes text, or binary when a blob is among the values. A value that does not fit a Cypher column's planned type (SQLite does not check what a column holds) puts that column under the SQL rule.
@@ -74,6 +74,20 @@ The first statement that compares, orders, or groups by such a column is refused
 2. `UPDATE ... SET ...`, when the column holds another form such as `Z`, `+01:00`, a space for the `T`, or another number of fraction digits. Rewriting a value with an offset to UTC keeps the instant and drops the offset. A value without an offset in a `datetime` column is rewritten only as UTC, which the message says before it names the statement. Values that no statement can rewrite without guessing are listed for you to correct.
 
 ```python
+import datetime
+
+import humemdb
+
+conn = humemdb.connect(":memory:")
+conn.executescript(
+    """
+    CREATE TABLE event(id INTEGER PRIMARY KEY, name TEXT, at TEXT);
+    CREATE PROPERTY GRAPH g VERTEX TABLES (
+        event LABEL Event PROPERTIES (name, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at)
+    );
+    INSERT INTO event(name, at) VALUES ('review', '2026-01-01T09:00:00Z');
+    """
+)
 at = datetime.datetime(2026, 1, 1, 9, 30, tzinfo=datetime.timezone.utc)
 for _ in range(3):
     try:
@@ -84,6 +98,11 @@ for _ in range(3):
         if not found:  # no statement rewrites such a value: the message says what to correct
             raise
         conn.executescript(sql)  # read it before you run it
+print(result.data())
+```
+
+```text
+[{'name': 'review'}]
 ```
 
 Parameters need no preparation. As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset: `2026-01-01T10:30:00+01:00` is not equal to `2026-01-01T09:30:00+00:00` and comes after it. A naive datetime is a local datetime: it equals no value of a `datetime` column, and ordering the two is refused. `toString()` of a date or datetime is refused.
@@ -98,7 +117,7 @@ Two tiers. The fast tier is the list of checks on a pull request: it blocks the 
 
 The pages of <https://docs.humem.ai/humemdb/> are `docs/*.md` (all but `docs/README.md` and `docs/components.md`), listed in [`mkdocs.yml`](mkdocs.yml). They are built with MkDocs Material and the HumemAI theme vendored in `docs/brand` from [humemai/design-system](https://github.com/humemai/design-system) (never edit that copy). Build them with `uv run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict`.
 
-Every block of code on a page is run in CI, and a `text` block must be exactly what the block before it prints: Python blocks against the wheel of the pull request (`docs-site/run_snippets.py python`, in [`ci.yml`](.github/workflows/ci.yml)), Rust blocks as doctests of the `humemdb` crate (a new page with Rust code is added to `crates/humemdb/src/lib.rs`), and shell blocks, which clone and build the public `main` branch, in [`build-docs.yml`](.github/workflows/build-docs.yml). The site has released versions only and opens the latest one; a release is published from its tag ([`deploy-docs.yml`](.github/workflows/deploy-docs.yml)).
+Every block of code on a page, and in this README, is run in CI, and a `text` block must be exactly what the block before it prints: Python blocks against the wheel of the pull request (`docs-site/run_snippets.py python`, in [`ci.yml`](.github/workflows/ci.yml)), Rust blocks as doctests of the `humemdb` crate (a new page with Rust code is added to `crates/humemdb/src/lib.rs`), and shell blocks, which clone and build the public `main` branch, in [`build-docs.yml`](.github/workflows/build-docs.yml). The site has released versions only and opens the latest one; a release is published from its tag ([`deploy-docs.yml`](.github/workflows/deploy-docs.yml)).
 
 ## Research notes
 

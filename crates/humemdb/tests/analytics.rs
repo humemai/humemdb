@@ -992,8 +992,19 @@ fn random_changes_with_the_log_position_reset_between_reads_answer_as_sqlite_doe
     agree(&db, 0);
     let mut g = Lcg(11);
     for round in 1..=40 {
+        // (no `tags` ids moved here: two moves can meet on one id, which is not what this test is about)
         for _ in 0..=g.next(3) {
-            change(&mut g, &db);
+            let sql = match g.next(5) {
+                0 | 1 => {
+                    "INSERT INTO memories (agent, kind, importance, hits, created) VALUES ('ada', 'fact', 0.5, 3, '2026-02-03')"
+                }
+                2 => {
+                    "UPDATE memories SET hits = hits + 2, importance = importance / 2 WHERE id % 3 = 0"
+                }
+                3 => "DELETE FROM memories WHERE id % 5 = 0",
+                _ => "INSERT INTO notes VALUES ('bo', 7, 'x')",
+            };
+            db.execute(sql, &[]).unwrap();
         }
         if round % 4 == 1 {
             db.execute("DELETE FROM sqlite_sequence", &[]).unwrap();

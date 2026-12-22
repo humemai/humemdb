@@ -1,6 +1,6 @@
 """Write CHANGELOG.md from the merged pull requests of `git log` (first parent of a ref).
 
-    uv run --no-project python scripts/changelog.py --since 2026-12-18T16:24:33+02:00 --until HEAD --version 0.4.1 > CHANGELOG.md
+    uv run --no-project python scripts/changelog.py --since 2026-12-19T09:33:35+02:00 --until HEAD --version 0.5.0 > CHANGELOG.md
 
 Each pull request is a line of its subject, with its number linked, put in one group by the
 first rule that matches its subject (RULES below). Nothing is typed by hand: a subject that
@@ -32,42 +32,42 @@ GROUPS = [
 RULES = [
     (
         "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
-        r"^(DuckDB copy|Routing|routing:|Database::query|Take the rebuild lock|analytics:|Cypher reads that could be heavy|Analytical copy|Exact sum|fix\(routing\)|Route sum)",
+        r"^(DuckDB copy|Routing|routing:|Database::query|Take the rebuild lock|analytics:|Cypher reads that could be heavy|Analytical copy|Automatic engine choice|Engine choice|Keep the choice of engine|Give up the DuckDB copy|Do not refresh the DuckDB copy|Keep the compiled programs across the analytical copy|Stop the background copy|rebuild:|Document and measure what a write costs while the DuckDB|DuckDB reads|The engine-choice tests|A text with no semicolon is not counted in a new DuckDB|Exact sum|fix\(routing\)|Route sum)",
     ),
     ("Evidence (agent tasks)", r"^Agent tasks"),
     (
         "Safety",
         r"^(Page checksums|Damage tests|Process tests|Fault test|I/O error|Power-cut|Write-pattern|Nightly|"
         r"Remove the page map|Page map|Crash test|Torn|Random graphs|Named points|Coverage-guided|Fuzz|crash-soak|"
-        r"TCK|Default durability|repair_checksums|Litestream)",
+        r"TCK|Default durability|A connection keeps|repair_checksums|Litestream)",
     ),
     (
         "Research and benchmark kits",
         r"^(graph-scale|filtered-vector-timing|bench/|bench\(|Study:|SQL forms kit|Fence test|Research|Graph-schema study|Edge search timing|Vector values note|"
         r"Mixed edge|Add the harness|Add the cold-rebuild|Kit for|Pre-register|test: recall|Filtered-vector tests|"
-        r"diff-soak|route-cost|route-scenario|Differential soak|Bench:|Study kit|SQL extras: agents|test\(differential\))",
+        r"diff-soak|route-cost|route-scenario|Differential soak|Bench:|Study kit|SQL extras: agents|test\(differential\)|Overhead kit|differential-soak)",
     ),
     (
         "CI and dependencies",
-        r"^(Bump|CI:|ci:|Vendor|CodeRabbit:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt|Workflows:|Tests:)",
+        r"^(Bump|CI:|ci:|Vendor|CodeRabbit:|Add the house|Keep CodeRabbit|Add CodeRabbit|Move serde|conformance-neo4j|test_interrupt|Workflows:|Tests:|Build\(deps\)|Fix flaky|deploy-docs:|conformance:)",
     ),
     (
         "Speed",
         r"^(Vector search: AVX2|executemany|Fixed cost|Pool|Node values|Rows no longer|Value::Entity|RETURN n as typed|Release profile|"
-        r"Cypher call:|Cypher path:|Python binding:|Python: (a node|SQL rows|counters)|bench:|Python binding note)",
+        r"Cypher call:|Cypher path:|Python binding:|Python: (a node|SQL rows|counters)|bench:|Python binding note|Delete a node by its key|Batch MERGE)",
     ),
     (
         "Python and install",
-        r"^(Release|wheels:|Ctrl-C|Python:|python:|python -m|A free-threaded|install-from-index|Python Cypher results)",
+        r"^(Release|wheels:|Ctrl-C|Python:|python:|python -m|A free-threaded|Python package|Packaging:|Import|install-from-index|Python Cypher results)",
     ),
     (
         "Language (Cypher and SQL)",
         r"^(Cypher|Parser|SEARCH|SQL vector|vector_distance|pgvector|vec1:|CREATE FULLTEXT|CREATE batch|Schema tokenizer|Vector follow-ups|Digit-first|decypher|EXPLAIN of|A list or a datetime|Notice for|Rows|SQL:|Declare the graph|Make the traversal|"
         r"Traversal indexes|Resolve each|A key constraint|Mapping|Filtered vector search|Vector indexes|"
         r"A read returns|Relationship|repair2|Store vectors|Refuse legacy|Check a legacy|Send a list|Write the JSON|Keep the held|"
-        r"Test the stored type|type_of)",
+        r"Test the stored type|type_of|A search index belongs|Open graph)",
     ),
-    ("Docs and notes", r"^(Docs|docs|README|STRICT migration)"),
+    ("Docs and notes", r"^(Docs|docs|README|STRICT migration|Remove the literature reviews)"),
 ]
 
 

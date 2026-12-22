@@ -1,4 +1,17 @@
-# Unreleased
+# Changes in 0.5.0
+
+0.5.0 adds `conn.import_file` (CSV, JSON, and JSON Lines into tables, documents, nodes, and relationships), `open_graph=True` for Cypher writes with names you have not declared (off by default), and `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3`. `executemany` no longer holds all rows in memory.
+
+Before you upgrade, these can break a caller:
+
+- Cypher: some statements that changed or deleted the wrong rows, and some reads, now give Neo4j's answer or are refused (details below). If you ran such a statement on 0.4.1, check the rows it changed.
+- `rollback()` with no transaction open raises `ProgrammingError`: open one with `execute("BEGIN")` or `with conn.transaction():`.
+- A failing `executemany` inside a block now undoes all rows of that call: to keep earlier rows, insert them in their own call.
+- Fixed faults around a replaced database file and a forked process: close every connection before you replace or delete the file, and before `os.fork()`.
+- SQL text with a NUL character, and parameters nested more than 100 levels deep, are refused: remove the NUL, or pass deep data as JSON text.
+- A search index is dropped with its table, and one that no longer fits its table is refused: run the `DROP INDEX` and `CREATE` statements that the message names.
+- `cursor.lastrowid` is `None` unless that cursor inserted a row: read it from the cursor that ran the `INSERT`.
+- Intel Macs get no ready package: stay on 0.4.1 (`uv add humemdb==0.4.1`) or build from source with a Rust compiler.
 
 ## Statements that gave wrong answers in 0.4.1 (#820)
 
@@ -23,67 +36,88 @@ These Cypher reads ran without an error in 0.4.1 and gave a result that Neo4j do
 - `size('a\u0000b')` gave 1; it gives 3.
 - `CASE` and `coalesce()` that give a node, `max(node)`, and `date(...).year` are refused instead of giving a key or a malformed result.
 
-# Changes in 0.4.1
+## Pull requests
 
-The 39 pull requests merged from 2026-12-18T16:24:33+02:00 to `676829e1c968fa11a2fbcea57e5a69d1a5850f43`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
+The 58 pull requests merged from 2026-12-19T09:33:35+02:00 to `bdf09d5239c78d645dc43eae7ba1199f856c72ee`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).
 
 ## Language (Cypher and SQL)
 
-- A read returns the columns the table has now, also the first time after ALTER TABLE ([#740](https://github.com/humemai/humemdb/pull/740)), 2026-12-19
-- SQL: refuse ANTI, SEMI, ASOF and POSITIONAL JOIN with the SQLite form to write (#696) ([#700](https://github.com/humemai/humemdb/pull/700)), 2026-12-18
-- Cypher: a relationship without a dash on both sides is a syntax error (#679) ([#682](https://github.com/humemai/humemdb/pull/682)), 2026-12-18
+- Cypher: reads that differed from Neo4j now give its answer or are refused (#821) ([#831](https://github.com/humemai/humemdb/pull/831)), 2026-12-22
+- Cypher: statements that deleted or changed the wrong rows now give Neo4j's answer (#820) ([#830](https://github.com/humemai/humemdb/pull/830)), 2026-12-22
+- Cypher: say so when a relationship type is the name of a node table ([#828](https://github.com/humemai/humemdb/pull/828)), 2026-12-22
+- A search index belongs to its table (#817) ([#826](https://github.com/humemai/humemdb/pull/826)), 2026-12-22
+- Cypher: refuse a path that is too long before its SQL is built, and compile long paths faster ([#802](https://github.com/humemai/humemdb/pull/802)), 2026-12-20
+- Cypher: MERGE on a key and MATCH ... SET by key are written directly (part of #575) ([#775](https://github.com/humemai/humemdb/pull/775)), 2026-12-19
+- Open graph: booleans through WITH, rows written in SQL are read at once, no dead relationships after a DROP TABLE ([#767](https://github.com/humemai/humemdb/pull/767)), 2026-12-19
+- Open graph: a relationship between a row of a declared table and an open node ([#766](https://github.com/humemai/humemdb/pull/766)), 2026-12-19
+- Open graph: Cypher writes with names nobody declared (open_graph=True) ([#765](https://github.com/humemai/humemdb/pull/765)), 2026-12-19
+- Cypher: insert the nodes of a simple CREATE directly, with today's steps as the fallback ([#758](https://github.com/humemai/humemdb/pull/758)), 2026-12-19
 
 ## DuckDB copy and routing (behind the analytics feature, not in the wheel)
 
-- Analytical copy: a token shared with SQLite, so a restored older file is not taken for current ([#735](https://github.com/humemai/humemdb/pull/735)), 2026-12-19
-- routing: build the key of a read that gave up only when one is remembered (Part of #719) ([#734](https://github.com/humemai/humemdb/pull/734)), 2026-12-19
-- Routing: a read that the exact aggregate gave up on goes straight to SQLite until the data changes ([#732](https://github.com/humemai/humemdb/pull/732)), 2026-12-19
-- Routing: rebuild a copy that is far behind in the background, do not catch it up ([#726](https://github.com/humemai/humemdb/pull/726)), 2026-12-19
-- Routing: lookups with the value written into the SQL share one remembered choice ([#722](https://github.com/humemai/humemdb/pull/722)), 2026-12-19
-- Exact sum: a second proof, so fewer REAL sums run twice ([#721](https://github.com/humemai/humemdb/pull/721)), 2026-12-19
-- fix(routing): keep IN (SELECT ...) between an INTEGER and a REAL on SQLite ([#716](https://github.com/humemai/humemdb/pull/716)), 2026-12-19
-- Routing: integer sum, integer division, decimal literals, aliases of a derived table and integers beside a REAL on the copy, each written to give SQLite's answer (Part of #627, Closes #709) ([#714](https://github.com/humemai/humemdb/pull/714)), 2026-12-19
-- Route sum and avg of REAL columns and avg of INTEGER columns to the copy through exact aggregates that return SQLite's bits or raise ([#712](https://github.com/humemai/humemdb/pull/712)), 2026-12-19
-- Routing: the catch-up costs a base, a price for each row and 5 µs a change, refitted from the catch-up kit ([#711](https://github.com/humemai/humemdb/pull/711)), 2026-12-19
-- Routing: a text that stays on SQLite is remembered, so a small lookup is nearly free ([#708](https://github.com/humemai/humemdb/pull/708)), 2026-12-19
-- Routing: sum and avg of a REAL column stay on SQLite, avg of an INTEGER column is an exact sum behind a guard ([#705](https://github.com/humemai/humemdb/pull/705)), 2026-12-18
-- Cypher reads that could be heavy run on the DuckDB copy through the SQL router ([#704](https://github.com/humemai/humemdb/pull/704)), 2026-12-18
-- Routing: a computed INTEGER beside a REAL stays on SQLite (Closes #690) ([#699](https://github.com/humemai/humemdb/pull/699)), 2026-12-18
-- analytics: count the rows of guarded tables only when the log has moved (#695) ([#701](https://github.com/humemai/humemdb/pull/701)), 2026-12-18
-- Routing: the savings missed while the copy was behind add up, and pay for the catch-up (Part of #688) ([#692](https://github.com/humemai/humemdb/pull/692)), 2026-12-18
-- Routing: one function classes a whole operand as number, text or unsure (Closes #689) ([#691](https://github.com/humemai/humemdb/pull/691)), 2026-12-18
-- Routing: one function decides whether an operand may be a REAL; the || guard reads the whole operand ([#687](https://github.com/humemai/humemdb/pull/687)), 2026-12-18
-- Routing: arithmetic on a REAL column, a REAL column against integers, and integers near 2^53 stay on SQLite; remove the doubled sqlite_ refusals (Closes #680) ([#683](https://github.com/humemai/humemdb/pull/683)), 2026-12-18
-- Routing: differential tests and shadow mode for the DuckDB path (Part of #651) ([#681](https://github.com/humemai/humemdb/pull/681)), 2026-12-18
+- Routing: reads that answer differently on DuckDB, and the gaps of the test generator (#823) ([#824](https://github.com/humemai/humemdb/pull/824)), 2026-12-22
+- Routing: one slow read of a lookup no longer starts a DuckDB copy ([#822](https://github.com/humemai/humemdb/pull/822)), 2026-12-22
+- Routing: integer arithmetic that may overflow, times a constant, stays on SQLite (#810) ([#811](https://github.com/humemai/humemdb/pull/811)), 2026-12-21
+- rebuild: write the staging file's mark under a private name and rename it, so a kill in between leaves nothing that the next build refuses (#787) ([#794](https://github.com/humemai/humemdb/pull/794)), 2026-12-20
+- Automatic engine choice: stop logging for a copy that must be rebuilt, let a read wait for a rebuild it pays for, run a long graph read once ([#793](https://github.com/humemai/humemdb/pull/793)), 2026-12-20
+- Stop the background copy of the tables before the database closes or the program ends ([#788](https://github.com/humemai/humemdb/pull/788)), 2026-12-20
+- Document and measure what a write costs while the DuckDB copy exists ([#792](https://github.com/humemai/humemdb/pull/792)), 2026-12-20
+- Routing test: decide on the estimate alone, so a busy machine cannot fail it ([#789](https://github.com/humemai/humemdb/pull/789)), 2026-12-19
+- Give up the DuckDB copy when no read uses it, so that writes cost the same as SQLite again ([#786](https://github.com/humemai/humemdb/pull/786)), 2026-12-19
+- Keep the choice of engine for a query longer when it comes out the same again ([#784](https://github.com/humemai/humemdb/pull/784)), 2026-12-19
+- Do not refresh the DuckDB copy again and again when no read uses it ([#782](https://github.com/humemai/humemdb/pull/782)), 2026-12-19
+- Keep the compiled programs across the analytical copy's setup (#780) ([#781](https://github.com/humemai/humemdb/pull/781)), 2026-12-19
+- Analytical copy: delete the changed rows by range or through the appender (#759) ([#779](https://github.com/humemai/humemdb/pull/779)), 2026-12-19
+- Routing: an integer sum that DuckDB may skip stays on SQLite ([#773](https://github.com/humemai/humemdb/pull/773)), 2026-12-19
+- Routing: a read no longer waits for a DuckDB catch-up it does not repay, and real read times correct the estimate ([#769](https://github.com/humemai/humemdb/pull/769)), 2026-12-19
+- DuckDB reads: a REAL with no value is NULL, and a sum times a constant stays on SQLite ([#744](https://github.com/humemai/humemdb/pull/744)), 2026-12-19
+- The engine-choice tests record memory, and their SQLite side is SQLite alone ([#745](https://github.com/humemai/humemdb/pull/745)), 2026-12-19
+- A text with no semicolon is not counted in a new DuckDB database (Part of #695) ([#743](https://github.com/humemai/humemdb/pull/743)), 2026-12-19
+- Engine choice: read the copy's state and the schema facts with statements that stay prepared ([#742](https://github.com/humemai/humemdb/pull/742)), 2026-12-19
 
 ## Safety
 
-- Crash tests for the DuckDB copy: kills at nine named points, damaged and older side files ([#729](https://github.com/humemai/humemdb/pull/729)), 2026-12-19
+- A connection keeps the file it was opened with; fork, nesting and NUL limits (#816) ([#825](https://github.com/humemai/humemdb/pull/825)), 2026-12-22
+- Crash test: cut a half-written line off the side log before appending ([#799](https://github.com/humemai/humemdb/pull/799)), 2026-12-20
+- Crash tests: the upper limit of a lock wait leaves room for a runner that oversleeps (#763) ([#764](https://github.com/humemai/humemdb/pull/764)), 2026-12-19
+- Page checksums: the same bytes, about 2.7 times faster (Part of #713) ([#749](https://github.com/humemai/humemdb/pull/749)), 2026-12-19
 
 ## Speed
 
-- Pool: reads on the writer's warm cache while one thread uses the handle (part of #713) ([#718](https://github.com/humemai/humemdb/pull/718)), 2026-12-19
+- Delete a node by its key in one statement when nothing refers to it ([#785](https://github.com/humemai/humemdb/pull/785)), 2026-12-19
+- Batch MERGE and CREATE of new nodes into a table that other tables refer to (part of #575) ([#776](https://github.com/humemai/humemdb/pull/776)), 2026-12-19
+
+## Python and install
+
+- Python package and command line: nine smaller faults (#819) ([#829](https://github.com/humemai/humemdb/pull/829)), 2026-12-22
+- Import: a missing JSON key is not null, numbers keep the file's text, BOM and interrupt in every pass, quoted names (#818) ([#827](https://github.com/humemai/humemdb/pull/827)), 2026-12-22
+- Import: notice edited files, cap huge JSON elements, allow spaces in labels, keep huge integers and key order ([#790](https://github.com/humemai/humemdb/pull/790)), 2026-12-19
+- Import a CSV, JSON Lines, or JSON file into a table, documents, nodes, or relationships ([#772](https://github.com/humemai/humemdb/pull/772)), 2026-12-19
+- Python: execute("BEGIN") opens a transaction that COMMIT, ROLLBACK, commit(), or rollback() ends ([#760](https://github.com/humemai/humemdb/pull/760)), 2026-12-19
+- Python: executemany inserts in chunks, so memory does not grow with the rows ([#757](https://github.com/humemai/humemdb/pull/757)), 2026-12-19
+- Packaging: no wheel for Intel Macs from 0.5.0 on (#755) ([#756](https://github.com/humemai/humemdb/pull/756)), 2026-12-19
 
 ## Research and benchmark kits
 
-- diff-soak: a run that found a wrong answer fails ([#736](https://github.com/humemai/humemdb/pull/736)), 2026-12-19
-- route-cost: time the engine choice inside the router (Part of #616) ([#733](https://github.com/humemai/humemdb/pull/733)), 2026-12-19
-- Kit for the Cypher and large-read overhead marks of #616 ([#717](https://github.com/humemai/humemdb/pull/717)), 2026-12-19
-- test(differential): the random queries write IN (SELECT ...), EXISTS, correlated subqueries, and LEFT JOIN ([#720](https://github.com/humemai/humemdb/pull/720)), 2026-12-19
-- SQL extras: agents write SQLite syntax, no DuckDB or PostgreSQL piece is common (count of 1,200 statements) ([#707](https://github.com/humemai/humemdb/pull/707)), 2026-12-18
-- Study kit: the price of a large catch-up of the DuckDB copy ([#706](https://github.com/humemai/humemdb/pull/706)), 2026-12-18
-- route-scenario kit: one root folder per harness commit ([#694](https://github.com/humemai/humemdb/pull/694)), 2026-12-18
-- Differential soak: hours of the seeded fuzz and a study kit (Part of #651) ([#685](https://github.com/humemai/humemdb/pull/685)), 2026-12-18
-- Bench: scenario kit for the DuckDB copy per data model (Part of #651) ([#684](https://github.com/humemai/humemdb/pull/684)), 2026-12-18
+- Overhead kit: allow up to 1 percent of throttled time, and choose the cores ([#778](https://github.com/humemai/humemdb/pull/778)), 2026-12-19
+- diff-soak kit: one build log per claim, so that two claims that start together do not stop each other (#651) ([#774](https://github.com/humemai/humemdb/pull/774)), 2026-12-19
+- Study: how to load a file fast (one insert per row, full-text index after the load, existing indexes kept) ([#770](https://github.com/humemai/humemdb/pull/770)), 2026-12-19
+- differential-soak: build the shadow run with the failpoints feature that direct_create needs ([#761](https://github.com/humemai/humemdb/pull/761)), 2026-12-19
 
 ## CI and dependencies
 
-- Workflows: adding another label does not cancel the slow checks that run-slow started ([#731](https://github.com/humemai/humemdb/pull/731)), 2026-12-19
-- Tests: correct the stale DuckDB expectations, and run every DuckDB test file in the checks ([#725](https://github.com/humemai/humemdb/pull/725)), 2026-12-19
-- test_interrupt: the rate of the other thread is measured up to three times, one second on a shared runner can miss by chance ([#728](https://github.com/humemai/humemdb/pull/728)), 2026-12-19
-- CI: build the shadow job of differential-soak without debug information, so it fits on the runner's disk ([#703](https://github.com/humemai/humemdb/pull/703)), 2026-12-18
+- Build(deps): Bump cc from 1.14.0 to 1.15.0, with docs/components.md regenerated ([#815](https://github.com/humemai/humemdb/pull/815)), 2026-12-22
+- Build(deps): Bump taiki-e/install-action from 2.91.4 to 2.91.5 ([#814](https://github.com/humemai/humemdb/pull/814)), 2026-12-22
+- Build(deps): Bump mkdocs-material in /docs-site in the docs-build group ([#805](https://github.com/humemai/humemdb/pull/805)), 2026-12-21
+- Build(deps): Bump taiki-e/install-action from 2.91.2 to 2.91.4 ([#804](https://github.com/humemai/humemdb/pull/804)), 2026-12-21
+- Fix flaky routing test: a read that waited for a rebuild that gave up on a lock ([#809](https://github.com/humemai/humemdb/pull/809)), 2026-12-21
+- CI: keep the analytics checks inside the fast tier (shared cache, scheduled refresh) ([#807](https://github.com/humemai/humemdb/pull/807)), 2026-12-21
+- conformance: number recorded nodes by content, so conformance-neo4j stops failing at random ([#801](https://github.com/humemai/humemdb/pull/801)), 2026-12-20
+- deploy-docs: the docs release asks for no approval ([#798](https://github.com/humemai/humemdb/pull/798)), 2026-12-20
 
 ## Docs and notes
 
-- Docs: SQLite's SQL plus extras that do not collide, and the joins that return wrong rows (Refs #696, #697) ([#698](https://github.com/humemai/humemdb/pull/698)), 2026-12-18
-
+- Remove the literature reviews from the public tree (related work, credibility check); kept privately. Closes #812 ([#813](https://github.com/humemai/humemdb/pull/813)), 2026-12-21
+- Docs: one page of related work, with a section per part of HumemDB ([#795](https://github.com/humemai/humemdb/pull/795)), 2026-12-20
+- Docs: load CSV and JSON files today, and the decisions on import and undeclared names ([#753](https://github.com/humemai/humemdb/pull/753)), 2026-12-19
+- Docs: publish the docs of releases only ([#747](https://github.com/humemai/humemdb/pull/747)), 2026-12-19

@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-load-forms"
-version = "0.4.1"
+version = "0.5.0"
 description = "How rows get into HumemDB: one prepared statement against json_each, and indexes during or after the load (issue #751); measurement harness, not published"
 edition = "2024"
 license = "Apache-2.0"

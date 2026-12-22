@@ -431,7 +431,7 @@ impl Memo {
     /// shape holds such a time.
     pub(crate) fn calm(&self, sql: &str) {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.suspects.load(Relaxed) == 0 {
+        if self.suspects.load(Relaxed) == 0 || !self.observing.load(Relaxed) {
             return;
         }
         with_key(sql, |key| {

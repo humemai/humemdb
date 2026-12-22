@@ -720,7 +720,11 @@ impl Database {
     /// in place of the machine's (#791): what `Database::query_routed` does after such a read.
     #[doc(hidden)]
     pub fn observe_route_read(&self, sql: &str, ns: f64) {
+        // the machine's clock may be off (`set_route_observing(false)`): the time given here still counts
+        let on = &self.shared.judged.observing;
+        let was = on.swap(true, std::sync::atomic::Ordering::Relaxed);
         self.observe_sqlite(sql, Some(crate::routing::Note::Seen), ns);
+        on.store(was, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Test only: what the reads of a text took on each engine, ns, as the choice has seen them.

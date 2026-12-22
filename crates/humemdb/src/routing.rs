@@ -83,6 +83,9 @@ pub(crate) struct Memo {
     pub(crate) unrepaid: std::sync::atomic::AtomicU32,
     /// Whether the times that the reads really took are kept (always, but in the tests that need the prediction alone).
     pub(crate) observing: std::sync::atomic::AtomicBool,
+    /// How many remembered shapes hold a slow time that no second read has confirmed (`Judged::suspect`, #791). A fast
+    /// read of a shape looks for its entry only while this is not zero, so the fast path of a lookup pays one load.
+    pub(crate) suspects: std::sync::atomic::AtomicU32,
 }
 
 /// Times one pass of the long path of the automatic choice: a few `Instant::now()` calls, and the parts are stored when
@@ -126,6 +129,9 @@ struct Judged {
     gave_up: Option<(i64, i64)>,
     /// What the reads of this shape really took (#748). It outlives the window of the judgement.
     seen: worth::Observed,
+    /// The bits of the time, ns, of a slow read of a shape that stays on SQLite, which no second slow read has confirmed;
+    /// zero when there is none (#791). A fast read of the shape clears it, and it outlives the window of the judgement.
+    suspect: std::sync::atomic::AtomicU64,
     /// How many times the window doubled for this text: each judgement that comes out as the one before it (same verdict,
     /// same schema, the tables not 2 times larger or smaller than at the first of them) doubles it, up to `SPAN_MAX`; any
     /// other judgement, a schema change or a verdict that what was seen contradicts takes it back to one window (#748).
@@ -160,6 +166,7 @@ impl Default for Memo {
             build_busy_gen: Default::default(),
             unrepaid: Default::default(),
             observing: std::sync::atomic::AtomicBool::new(true),
+            suspects: Default::default(),
         }
     }
 }
@@ -239,7 +246,10 @@ impl Database {
                 }
             }
             // a read shorter than DuckDB's fixed cost can never win there: nothing is kept for it
-            Some(Note::Seen) if ns > worth::cost::DUCK_FIXED_NS => memo.observe(sql, false, ns),
+            Some(Note::Seen) if ns > worth::cost::DUCK_FIXED_NS => {
+                memo.observe(sql, false, ns);
+            }
+            Some(Note::Seen) => memo.calm(sql),
             _ => {}
         }
     }
@@ -309,6 +319,7 @@ impl Memo {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MEMO_MAX && !map.contains_key(&key) {
             map.clear();
+            self.suspects.store(0, std::sync::atomic::Ordering::Relaxed);
             self.any_gave_up
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
@@ -318,6 +329,15 @@ impl Memo {
         }
         // a new judgement keeps what the reads of the shape took
         let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        // a slow time that waits for a second one goes with the shape while it stays on SQLite, and no longer
+        let mut suspect = map
+            .get(&key)
+            .map_or(0, |j| j.suspect.load(std::sync::atomic::Ordering::Relaxed));
+        if suspect != 0 && !stays {
+            suspect = 0;
+            self.suspects
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let rows = est.as_ref().map_or(0.0, |e| e.duck_rows);
         // the judgement that comes out as the one before it keeps its text longer
         let (span, rows) = match map.get(&key) {
@@ -342,6 +362,7 @@ impl Memo {
                 stays,
                 gave_up,
                 seen,
+                suspect: std::sync::atomic::AtomicU64::new(suspect),
                 span,
                 version,
                 rows,
@@ -359,13 +380,33 @@ impl Memo {
 
     /// Adds the whole time of one read of this shape on an engine to the smoothed figure (#748). A shape that is not
     /// remembered gets none: the memory has no entry for it, and the bound of the map stays.
+    ///
+    /// A slow read of a shape that stays on SQLite on the plan's word joins the figure only when the read before it
+    /// that was kept was slow too (#791): one slow read alone, the first or a later one, is held and moves nothing. The
+    /// time that joins is the smaller of the two.
     pub(crate) fn observe(&self, sql: &str, duck: bool, ns: f64) {
-        if !self.observing.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.observing.load(Relaxed) {
             return;
         }
         with_key(sql, |key| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
             if let Some(j) = map.get_mut(key) {
+                let mut ns = ns;
+                if !duck && j.stays {
+                    let held = j.suspect.swap(0, Relaxed);
+                    if held != 0 {
+                        self.suspects.fetch_sub(1, Relaxed);
+                    }
+                    if ns > worth::cost::DUCK_FIXED_NS {
+                        if held == 0 {
+                            j.suspect.store(ns.to_bits(), Relaxed);
+                            self.suspects.fetch_add(1, Relaxed);
+                            return;
+                        }
+                        ns = ns.min(f64::from_bits(held));
+                    }
+                }
                 let slot = if duck {
                     &mut j.seen.duck_ns
                 } else {
@@ -385,6 +426,24 @@ impl Memo {
         });
     }
 
+    /// A read of a shape that stays on SQLite took less than DuckDB's fixed cost: it takes back a slow read that no
+    /// second one confirmed (#791). The fast path of a lookup pays one load, and the lookup of the entry only when some
+    /// shape holds such a time.
+    pub(crate) fn calm(&self, sql: &str) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.suspects.load(Relaxed) == 0 {
+            return;
+        }
+        with_key(sql, |key| {
+            let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get(key)
+                && j.suspect.swap(0, Relaxed) != 0
+            {
+                self.suspects.fetch_sub(1, Relaxed);
+            }
+        });
+    }
+
     /// Test only: sets what the reads of this remembered shape took.
     pub(crate) fn set_seen(&self, sql: &str, seen: worth::Observed) {
         with_key(sql, |key| {
@@ -400,7 +459,9 @@ impl Memo {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         for j in map.values_mut() {
             j.seen = Default::default();
+            j.suspect.store(0, std::sync::atomic::Ordering::Relaxed);
         }
+        self.suspects.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Forgets what DuckDB took for this shape, so that the prediction is tried again.
@@ -3451,6 +3512,78 @@ fn lex(sql: &str) -> std::result::Result<(Vec<Tok>, Vec<usize>), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::Memo;
+    use crate::worth::{self, Estimate};
+
+    const LOOKUP: &str = "SELECT amount FROM big WHERE id = ?";
+
+    /// A remembered lookup of a table of 200,000 rows: the plan touches one row, so it stays on SQLite.
+    fn lookup_memo() -> Memo {
+        let memo = Memo::default();
+        let est = Estimate {
+            sqlite_ns: 450.0,
+            duck_rows: 200_000.0,
+            touched: 1.0,
+            duck_observed_ns: None,
+        };
+        memo.record(LOOKUP, Some(est), true, 0);
+        memo
+    }
+
+    /// What `observe_sqlite` does after a read of a remembered lookup that took `ns` by the test's own clock.
+    fn read(memo: &Memo, ns: f64) {
+        if ns > worth::cost::DUCK_FIXED_NS {
+            memo.observe(LOOKUP, false, ns);
+        } else {
+            memo.calm(LOOKUP);
+        }
+    }
+
+    #[test]
+    fn one_slow_read_among_fast_ones_moves_nothing_whenever_it_comes() {
+        let memo = lookup_memo();
+        // the first read of the shape is slow, then fast ones, and again, many times over
+        for _ in 0..5 {
+            read(&memo, 2.3e6);
+            for _ in 0..10 {
+                read(&memo, 2e4);
+            }
+            assert!(memo.stays(LOOKUP));
+            assert_eq!(memo.seen(LOOKUP).lite_ns, None);
+        }
+        assert_eq!(memo.suspects.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn two_slow_reads_in_a_row_are_believed_at_the_smaller_time() {
+        let memo = lookup_memo();
+        read(&memo, 9e6);
+        assert!(memo.stays(LOOKUP));
+        read(&memo, 3e6);
+        assert!(!memo.stays(LOOKUP));
+        assert_eq!(memo.seen(LOOKUP).lite_ns, Some(3e6));
+    }
+
+    #[test]
+    fn a_slow_read_waits_for_its_second_across_a_new_judgement() {
+        let memo = lookup_memo();
+        read(&memo, 2.3e6);
+        let est = Estimate {
+            sqlite_ns: 450.0,
+            duck_rows: 200_000.0,
+            touched: 1.0,
+            duck_observed_ns: None,
+        };
+        memo.record(LOOKUP, Some(est.clone()), true, 0);
+        read(&memo, 2.3e6);
+        assert!(!memo.stays(LOOKUP));
+        // a held time does not outlive the shape staying on SQLite
+        let memo = lookup_memo();
+        read(&memo, 2.3e6);
+        memo.record(LOOKUP, Some(est), false, 0);
+        assert_eq!(memo.suspects.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
     /// A reader that has not run since the schema changed still prepares with the old one, and its names must not be kept.
     #[test]
     fn the_names_kept_are_never_those_of_a_reader_that_has_not_seen_the_new_schema() {

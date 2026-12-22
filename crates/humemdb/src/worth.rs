@@ -21,6 +21,15 @@
 //! what the reads of each statement shape really took (`Observed`, smoothed) and `Estimate::with_observed` uses the larger
 //! SQLite time and the observed DuckDB time; the first run of a shape is judged on the prediction alone (#748).
 //!
+//! One slow read is not what a statement costs (#791). A busy machine or a cold page can make a lookup that takes
+//! microseconds take milliseconds once, and taken as it is, that one time would send the statement to DuckDB and
+//! start a build of the copy that nothing needs. So for a statement that the plan keeps on SQLite, a read slower than
+//! DuckDB's fixed cost joins the observed time only when the read before it that was kept was slow too: the first is
+//! held, a fast read of the statement in between takes it back, and when a second slow read follows with none between,
+//! the smaller of the two joins. A single outlier, the first read or a later one, therefore moves nothing, and a statement
+//! that is really slow is believed on its second slow read, one read later than before. A statement the plan sizes
+//! wrongly (a join) runs slow every time and is not held back for longer than that.
+//!
 //! This is the ski-rental rule. Renting is running on SQLite, and each rented read costs its saving;
 //! buying is the catch-up, paid in the background. Buying once the rent paid has reached the price costs at
 //! most the price twice plus one read (the rent paid, which is below the price plus the read that starts

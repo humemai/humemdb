@@ -184,6 +184,12 @@ the property name of p is not in the mapping
 
 Labels, relationship types, and property names are case-sensitive. When the mapping has a label that differs from the missing one only in case, the notice names it.
 
+Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it only links two other tables. A relationship type that is the label of a node table matches nothing, and the notice says so and, when the table has two foreign keys of one column each, gives the `CREATE PROPERTY GRAPH` that makes the table a relationship, from the first of the two columns to the second. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
+
+```text
+the relationship type link is not in the mapping: link is the label of the node table link, not a relationship type. A table with a key of its own is a node. To make it a relationship from src to dst, run CREATE PROPERTY GRAPH g VERTEX TABLES (item) EDGE TABLES (link SOURCE KEY (src) REFERENCES item DESTINATION KEY (dst) REFERENCES item)
+```
+
 ## Value types
 
 The type of a property comes from the declared type of its column, by SQLite's affinity rules, not from the values stored in it.

@@ -441,6 +441,14 @@ pub enum Notice {
     /// case, when there is one (labels are case-sensitive, so the statement matches nothing).
     UnknownLabel(String, Option<String>),
     UnknownRelationshipType(String),
+    /// A relationship type that is the label of a node table (#797): the table is a node here, so the type matches
+    /// nothing. The table, for the `CREATE PROPERTY GRAPH` that makes it a relationship.
+    NodeLabelAsType {
+        name: String,
+        table: String,
+    },
+    /// A label that is the type of a relationship (#797): written on a node it matches nothing.
+    TypeAsLabel(String),
     UnknownProperty {
         variable: String,
         property: String,
@@ -2077,8 +2085,13 @@ impl Resolver<'_> {
                     .flat_map(|n| n.labels.iter())
                     .find(|known| known.eq_ignore_ascii_case(&l.text))
                     .cloned();
-                self.notices
-                    .push(Notice::UnknownLabel(l.text.clone(), hint));
+                self.notices.push(
+                    if self.m.relationships.iter().any(|r| r.rel_type == l.text) {
+                        Notice::TypeAsLabel(l.text.clone())
+                    } else {
+                        Notice::UnknownLabel(l.text.clone(), hint)
+                    },
+                );
             }
             if !set.is_empty()
                 && set
@@ -2804,8 +2817,19 @@ impl Resolver<'_> {
     fn choices(&mut self, rp: &ast::RelationshipPattern) -> Result<Vec<RelChoice>, Error> {
         for t in &rp.types {
             if !self.m.relationships.iter().any(|r| r.rel_type == t.text) {
-                self.notices
-                    .push(Notice::UnknownRelationshipType(t.text.clone()));
+                let table = self
+                    .m
+                    .nodes
+                    .iter()
+                    .find(|n| n.labels.contains(&t.text))
+                    .map(|n| n.table.clone());
+                self.notices.push(match table {
+                    Some(table) => Notice::NodeLabelAsType {
+                        name: t.text.clone(),
+                        table,
+                    },
+                    None => Notice::UnknownRelationshipType(t.text.clone()),
+                });
             }
         }
         let mut out = Vec::new();

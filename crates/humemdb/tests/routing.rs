@@ -1319,6 +1319,8 @@ fn a_check_that_says_yes_only_once_stops_a_routed_read_wherever_it_falls() {
     for duckdb in [false, true] {
         let seen = if duckdb { (1e9, 1e3) } else { (1e3, 1e9) };
         db.set_route_observed(AGG, Some(seen.0), Some(seen.1));
+        let engine = db.query_routed(AGG, &[]).unwrap().engine;
+        assert_eq!(engine == Engine::DuckDb, duckdb, "{engine:?}");
         sweep("SQL", &|| db.query_routed(AGG, &[]).map(drop));
     }
     sweep("forced SQL", &|| {

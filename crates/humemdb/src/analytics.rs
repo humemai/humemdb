@@ -646,18 +646,13 @@ impl Database {
         }
     }
 
-    /// Ask [`Options::progress`](crate::Options::progress) whether to stop this read, and note a yes.
+    /// Ask [`Options::progress`](crate::Options::progress) whether to stop this read (a yes is noted, see `noting_stops`).
     fn stop_asked(&self) -> bool {
-        let stop = self
-            .shared
+        self.shared
             .writer
             .progress
             .as_ref()
-            .is_some_and(|p| (p.check)());
-        if stop {
-            crate::routing::note(Some(crate::routing::Note::Stopped));
-        }
-        stop
+            .is_some_and(|p| (p.check)())
     }
 
     /// The copy's lock, for a read that waits for the catch-up that holds it; the caller's check can stop the wait.

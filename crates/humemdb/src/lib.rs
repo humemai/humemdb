@@ -172,6 +172,22 @@ impl std::fmt::Debug for Progress {
     }
 }
 
+/// The caller's check, made to note a yes on the thread that asked: the automatic choice runs statements whose errors
+/// it answers by leaving the read to SQLite, and a check may say yes only once (Python's `PyErr_CheckSignals`).
+#[cfg(feature = "analytics")]
+fn noting_stops(p: Progress) -> Progress {
+    Progress {
+        every: p.every,
+        check: Arc::new(move || {
+            let stop = (p.check)();
+            if stop {
+                routing::note(Some(routing::Note::Stopped));
+            }
+            stop
+        }),
+    }
+}
+
 /// Settings of [`Database::open_with`]. Unstable.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -648,6 +664,12 @@ impl Database {
         keep: Option<rusqlite::Connection>,
         options: Options,
     ) -> Database {
+        #[cfg(feature = "analytics")]
+        let options = {
+            let mut o = options;
+            o.progress = o.progress.map(noting_stops);
+            o
+        };
         // in memory there is no WAL, so a reader would wait on the writer's lock: none
         let readers = if path.is_some() { options.readers } else { 0 };
         Database {
@@ -844,6 +866,9 @@ impl Database {
         let mut prior = None;
         #[cfg(feature = "analytics")]
         let mut heavy = None;
+        // the read starts here: what a statement before it noted on this thread is not its own
+        #[cfg(feature = "analytics")]
+        routing::note(None);
         if !self.writer_has_local()
             && let Some(reader) = self.reader()?
         {

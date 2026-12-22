@@ -62,6 +62,7 @@ mod direct;
 mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
+mod fileid;
 mod import;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -87,7 +88,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -345,6 +346,9 @@ struct Shared {
     /// The file, or the `memdb` URI of a database in memory.
     target: String,
     path: Option<PathBuf>,
+    /// The file that the first connection opened: every later connection of the pool opens
+    /// the path without creating it and refuses another file there.
+    file_id: OnceLock<FileId>,
     declared: Option<Mapping>,
     /// This connection may write names that are not declared (#752).
     open_graph: bool,
@@ -418,7 +422,40 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static CONFIGURED: std::sync::Once = std::sync::Once::new();
+
+/// Whether this library has set SQLite up, which is when a first database was opened: before
+/// that, SQLite has not started and has no mutex that a thread could hold.
+pub fn sqlite_started() -> bool {
+    CONFIGURED.is_completed()
+}
+
+/// Set SQLite up once, before its first use (a later `sqlite3_config` is refused, so it is a
+/// no-op in a process whose SQLite already runs). Memory statistics off: with them SQLite takes
+/// one global mutex on every allocation, and a child of `os.fork()` inherits that mutex locked
+/// when another thread of the parent was allocating at the fork, so that its first `connect()`
+/// waited for ever. Nothing here reads the statistics.
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+fn configure_sqlite() {
+    CONFIGURED.call_once(|| {
+        // SAFETY: `sqlite3_config` takes the option and its int argument; called before the
+        // first connection of this process, as SQLite requires, or refused with an error code.
+        let _ = unsafe {
+            rusqlite::ffi::sqlite3_config(
+                rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS,
+                0 as std::ffi::c_int,
+            )
+        };
+    });
+}
+
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+fn configure_sqlite() {}
+
+pub use fileid::{FileId, file_identity, replaced as file_replaced};
+
 fn check_floor() -> Result<()> {
+    configure_sqlite();
     if rusqlite::version_number() < SQLITE_FLOOR {
         return Err(Error::SqliteTooOld {
             version: rusqlite::version().to_owned(),
@@ -444,6 +481,14 @@ enum Kind {
 /// `sql` with pgvector's distance operators (`<=>`, `<->`, `<#>`) rewritten to `vector_distance`,
 /// or the refusal that names the fix (#566).
 fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
+    // SQLite reads a text up to its first NUL and drops the rest: a statement would run cut short
+    if sql.contains('\0') {
+        return Err(Error::Misuse(
+            "the SQL text contains a NUL character: remove it (SQLite would read the text only \
+             up to it)"
+                .into(),
+        ));
+    }
     vector_sql::duckdb_join_hint(sql).map_err(Error::Misuse)?;
     vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
 }
@@ -492,6 +537,13 @@ impl Database {
             .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
             .to_owned();
         refuse_uri(&target)?;
+        // made absolute once: the pool opens more connections later, and a program that changes
+        // its working folder in between must not move the database
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let target = path
+            .to_str()
+            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
+            .to_owned();
         let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
         // usually the main thread, whose end is the end of the process (#777)
@@ -566,7 +618,7 @@ impl Database {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let keep = open_sqlite(&target, false, false, Durability::default())?;
+        let keep = open_sqlite(&target, false, false, false, Durability::default())?;
         let open_graph = options.open_graph;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer_lease()?);
@@ -590,6 +642,7 @@ impl Database {
             shared: Arc::new(Shared {
                 target,
                 path,
+                file_id: OnceLock::new(),
                 declared: options.mapping,
                 open_graph: options.open_graph,
                 search_scan_up_to: options.search_scan_up_to,
@@ -627,6 +680,12 @@ impl Database {
                 _keep: keep.map(Mutex::new),
             }),
         }
+    }
+
+    /// The identity (device and inode, or the platform's equivalent) of the file as it was
+    /// opened, `None` in memory.
+    pub fn file_id(&self) -> Option<FileId> {
+        self.shared.file_id.get().copied()
     }
 
     /// The file, or `None` in memory.
@@ -930,7 +989,7 @@ impl Database {
         }
         let conn = sh
             .writer
-            .get(&sh.target, sh.path.is_some(), Some(&sh.holder))?;
+            .get(&sh.target, sh.path.is_some(), &sh.file_id, Some(&sh.holder))?;
         conn.take_settings(sh)?;
         Ok(conn)
     }
@@ -941,7 +1000,7 @@ impl Database {
         if sh.readers.max == 0 {
             return Ok(None);
         }
-        let conn = sh.readers.get(&sh.target, true, None)?;
+        let conn = sh.readers.get(&sh.target, true, &sh.file_id, None)?;
         conn.take_settings(sh)?;
         Ok(Some(conn))
     }
@@ -1435,6 +1494,7 @@ impl Pool {
         &self,
         target: &str,
         file: bool,
+        identity: &OnceLock<FileId>,
         held: Option<&Mutex<Option<Hold>>>,
     ) -> Result<Lease<'_>> {
         let mut idle = lock(&self.idle);
@@ -1452,9 +1512,10 @@ impl Pool {
                 idle.open += 1;
                 drop(idle);
                 clear_checksum_fault();
-                return match Connection::open(
+                return match Connection::open_checked(
                     target,
                     file,
+                    identity,
                     self.readonly,
                     self.seen.clone(),
                     self.progress.as_ref(),
@@ -1800,6 +1861,7 @@ fn set_lookaside(conn: &rusqlite::Connection) {
 fn open_sqlite(
     target: &str,
     file: bool,
+    create: bool,
     checksums: bool,
     durability: Durability,
 ) -> Result<rusqlite::Connection> {
@@ -1811,9 +1873,13 @@ fn open_sqlite(
     // SQLITE_USE_URI, which reads a `file:` name as a URI whatever the flag says, so
     // `refuse_uri` is what keeps a name a path. A database in memory is a `memdb` URI.
     let flags = if file {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        let open = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        // only the first open of a database creates its file
+        if create {
+            open | OpenFlags::SQLITE_OPEN_CREATE
+        } else {
+            open
+        }
     } else {
         OpenFlags::default()
     };
@@ -2289,16 +2355,63 @@ impl Connection {
     /// A connection with `vec1` registered, foreign keys on, a busy timeout of
     /// [`BUSY_TIMEOUT`], and the authorizer of [`authorize`]; a reader refuses writes
     /// (`query_only`). The writer passes its pool's [`Seen`].
-    fn open(
+    #[allow(clippy::too_many_arguments)]
+    fn open_checked(
         target: &str,
         file: bool,
+        identity: &OnceLock<FileId>,
         readonly: bool,
         seen: Option<Arc<Seen>>,
         progress: Option<&Progress>,
         checksums: bool,
         durability: Durability,
     ) -> Result<Connection> {
-        let mut conn = open_sqlite(target, file, checksums, durability)?;
+        if !file {
+            return Connection::open(
+                target, false, true, readonly, seen, progress, checksums, durability,
+            );
+        }
+        let path = Path::new(target);
+        let want = identity.get().copied();
+        // the file that the first connection opened must still be the one at the path, before
+        // and after this open
+        if want.is_some() && file_identity(path) != want {
+            return Err(fileid::replaced(path));
+        }
+        let conn = Connection::open(
+            target,
+            true,
+            want.is_none(),
+            readonly,
+            seen,
+            progress,
+            checksums,
+            durability,
+        )?;
+        match want {
+            Some(w) if file_identity(path) != Some(w) => Err(fileid::replaced(path)),
+            Some(_) => Ok(conn),
+            None => {
+                if let Some(id) = file_identity(path) {
+                    let _ = identity.set(id);
+                }
+                Ok(conn)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        target: &str,
+        file: bool,
+        create: bool,
+        readonly: bool,
+        seen: Option<Arc<Seen>>,
+        progress: Option<&Progress>,
+        checksums: bool,
+        durability: Durability,
+    ) -> Result<Connection> {
+        let mut conn = open_sqlite(target, file, create, checksums, durability)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }

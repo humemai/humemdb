@@ -160,9 +160,10 @@ Workspace members: `humemdb` 0.4.1, `humemdb-conformance` 0.4.1, `humemdb-crash`
 | `windows-core` | 0.62.2 | MIT OR Apache-2.0 | `b8e83a14d34d` | humemdb-python (cfg(unix)) |
 | `windows-implement` | 0.60.2 | MIT OR Apache-2.0 | `053e2e040ab5` | humemdb-python (cfg(unix)) |
 | `windows-interface` | 0.59.3 | MIT OR Apache-2.0 | `3f316c4a2570` | humemdb-python (cfg(unix)) |
-| `windows-link` | 0.2.1 | MIT OR Apache-2.0 | `f0805222e57f` | humemdb-python (cfg(unix) or cfg(windows)) |
+| `windows-link` | 0.2.1 | MIT OR Apache-2.0 | `f0805222e57f` | humemdb (cfg(windows)), humemdb-crash (cfg(windows)), humemdb-overhead (cfg(windows)), humemdb-python (cfg(unix) or cfg(windows)) |
 | `windows-result` | 0.4.1 | MIT OR Apache-2.0 | `7781fa89eaf6` | humemdb-python (cfg(unix)) |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | `7837d08f69c7` | humemdb-python (cfg(unix)) |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | `ae137229bcbd` | humemdb (cfg(windows)), humemdb-crash (cfg(windows)), humemdb-overhead (cfg(windows)), humemdb-python (cfg(windows)) |
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | `cba8a86aee14` | humemdb-python |
 | `zerocopy-derive` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | `f89bca3b96ce` | humemdb-python |
 | `zmij` | 1.0.23 | MIT | `29666d0abbfa` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev), humemdb-fuzz, humemdb-overhead, humemdb-python |

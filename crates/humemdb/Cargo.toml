@@ -36,6 +36,9 @@ duckdb = { version = "=1.20001.0", default-features = false, features = ["bundle
 # the same SQLite release (vec1/update.sh). It moves only with rusqlite above.
 libsqlite3-sys = "=0.40.0"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [features]
 # The analytical copy (#22): a DuckDB file next to the SQLite file, fed by a change log that triggers
 # keep, and `Database::analytical`. Off by default: `bundled` compiles DuckDB, which adds minutes to a

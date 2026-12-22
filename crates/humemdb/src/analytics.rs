@@ -1132,7 +1132,13 @@ impl Database {
     /// which gives the copy up for this call instead.
     fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
         let sh = &*self.shared;
-        let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        let conn = crate::open_sqlite(
+            &sh.target,
+            true,
+            false,
+            sh.writer.checksums,
+            sh.writer.durability,
+        )?;
         if !wait {
             conn.busy_timeout(std::time::Duration::ZERO)?;
         }
@@ -1162,7 +1168,13 @@ impl Database {
         let sh = &*self.shared;
         let _lease = self.writer()?;
         crate::failpoints::hit("log.mid_truncate")?;
-        let conn = crate::open_sqlite(&sh.target, true, sh.writer.checksums, sh.writer.durability)?;
+        let conn = crate::open_sqlite(
+            &sh.target,
+            true,
+            false,
+            sh.writer.checksums,
+            sh.writer.durability,
+        )?;
         conn.execute(
             &format!("DELETE FROM main.{LOG} WHERE seq <= ?1"),
             [watermark],

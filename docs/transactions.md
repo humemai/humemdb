@@ -97,12 +97,15 @@ after the commit: 2
 
 ## Threads and several handles
 
-- Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers, whatever name reaches the file. Symlinks are followed, and on Unix a hard link is found too. On Windows a hard link is a second database, so open a file there by one name only.
+- Connecting twice to one file in a process gives two handles on one database, with one writer and shared readers, whatever name reaches the file. Symlinks are followed, and a hard link is found too (on Unix by device and inode, on Windows by volume and file index).
+- The path is made absolute when the file is first opened: a connection keeps its file when the program changes its working folder.
+- A connection keeps the file that it was opened with. When the file was deleted or replaced while a connection is open, `connect()` on that path raises `OperationalError` ("the file was replaced or deleted while a connection to it is open") and opens nothing: close every connection first. The same error comes from a call that needs a new connection of the pool while the file at the path is another one.
 - Threads may share a connection, but a statement on a connection with an open block runs in that block, whichever thread runs it. When threads use blocks, give each thread its own `connect()`.
 - A write through another handle waits for an open block or a transaction begun by hand. It raises `OperationalError` when the block holds the writer for more than 5 seconds of its wait.
 - A read runs on a read-only connection beside the writer and sees the last commit. It runs on the writer while the writer has temp tables or attached databases, and for `last_insert_rowid()`, `changes()`, and `total_changes()`. A database in memory runs everything on the writer.
 - Every call into the engine releases Python's interpreter lock.
-- A connection opened before `os.fork()` raises `InterfaceError` in the child: connect again there.
+- A child made by `os.fork()` (also the `fork` start method of `multiprocessing`, the default on Linux up to Python 3.13) must not use a file that was open at the fork: `connect()` for that file, and any use of a connection or cursor that was open before the fork, raise `InterfaceError`. SQLite's locks of the file are the parent's, and commits of the child could be lost when the parent closes. Close every connection before the fork, or start the child with `multiprocessing.set_start_method("spawn")` (a `subprocess` and `spawn` are not affected). A child may open any other file, and `:memory:`.
+- A parameter that is a list, tuple, or dict nested more than 100 levels deep raises `DataError`. SQL text that contains a NUL character is refused with `ProgrammingError`; a NUL inside a value is a value.
 
 ## What a connection refuses
 
@@ -210,7 +213,7 @@ With the log of the newer commits still beside the file, the same kind of damage
 What to do:
 
 - Restore a database as a whole. Never put back single pages, or a database file from one time and a log (`-wal`) from another.
-- Back up with `VACUUM INTO 'backup.db'`: it writes one file of one committed state, with its checksums and no log ([tested](https://github.com/humemai/humemdb/blob/main/crates/humemdb/tests/consistency.rs)). To restore it, put the file where the database was, and delete the `-wal` and `-shm` files that are beside it. A log of a newer state beside an older file is not covered: the tests did not give one answer for it.
+- Back up with `VACUUM INTO 'backup.db'`: it writes one file of one committed state, with its checksums and no log ([tested](https://github.com/humemai/humemdb/blob/main/crates/humemdb/tests/consistency.rs)). To restore it, close every connection to the database first (a connection that stays open keeps the old file, and `connect()` refuses the path until it is closed), put the file where the database was, and delete the `-wal` and `-shm` files that are beside it. A log of a newer state beside an older file is not covered: the tests did not give one answer for it.
 - Do not read a clean `integrity_check` as "this is the newest state". HumemDB has no `check` command of its own: `PRAGMA integrity_check` and `PRAGMA quick_check` (for example `humemdb FILE "PRAGMA integrity_check"`) read the pages and test their structure and indexes, and 105 of the 300 files above pass them. After a restore, look for a row that you know was written last.
 - A file and a log that are both from one older time are a valid database of that time, and nothing detects it, here or in SQLite. Only a record kept elsewhere can: the number of commits, or the time of the newest row.
 

@@ -211,6 +211,10 @@ pub struct Mapping {
     /// What the schema commands of HumemDB created in this database, as [`RECORD_READ`] reads
     /// it from [`RECORD_TABLE`]. `DROP INDEX` and `DROP CONSTRAINT` drop only what it holds.
     pub record: Vec<Recorded>,
+    /// The search indexes of the record whose objects no longer fit the database (#817), by index
+    /// name, with the refusal text that a search, a write, or a second `CREATE` of the index
+    /// returns. Set by [`Mapping::check_search`]; an index that is not listed is whole.
+    pub broken: BTreeMap<String, String>,
     /// The collation of each `(table, column)` that has another one than `BINARY`, set by
     /// [`Mapping::collate`]. A column that is not listed is compared as `BINARY`: a caller
     /// that leaves a column's collation out gets that collation's answers from SQL, which
@@ -1089,9 +1093,15 @@ impl Mapping {
     }
 
     /// The refusal text for a vector index over a column of a table whose maintenance triggers
-    /// read the vector as JSON (made before vectors became blobs, #482): `None` for any other.
+    /// read the vector as JSON (made before vectors became blobs, #482), or that does not fit
+    /// its table (#817): `None` for any other.
     /// The old triggers would drop a row from the index on a blob write, so a caller refuses.
     pub fn legacy_vector_index(&self, table: &str, column: &str) -> Option<String> {
+        // an index that does not fit its table (#817) is refused by the same callers: a write
+        // would not reach it either
+        if let Some(fix) = self.broken_vector_index(table, column) {
+            return Some(fix.to_owned());
+        }
         self.record.iter().find_map(|r| {
             let old = r.kind == "VECTOR"
                 && r.object_type == "trigger"
@@ -1106,6 +1116,128 @@ impl Mapping {
                 )
             })
         })
+    }
+
+    /// Check each search index of the record against what `sqlite_schema` holds (#817): its search
+    /// table must be there, and each of its triggers must be there and be on the table of the
+    /// index. A table dropped and made again, or rebuilt by SQLite's twelve steps, has none of
+    /// them: its search table would answer from the rows of the old table, and new rows would
+    /// never reach it. `objects` are the `(type, name, tbl_name)` of the main schema, names in
+    /// lower case. The mapping is read again whenever the schema version changes, so this costs
+    /// one pass per schema version, not one per query.
+    pub fn check_search(&mut self, objects: &[(String, String, String)]) {
+        self.broken.clear();
+        let find = |kind: &str, name: &str| {
+            objects
+                .iter()
+                .find(|(k, n, _)| k == kind && *n == name.to_ascii_lowercase())
+        };
+        let mut broken = BTreeMap::new();
+        for r in self
+            .record
+            .iter()
+            .filter(|r| {
+                r.object_type == "table" && matches!(r.kind.as_str(), "FULLTEXT" | "VECTOR")
+            })
+            .filter(|r| !r.object.starts_with(crate::schema::KEY_PREFIX))
+        {
+            if broken.contains_key(&r.name) {
+                continue;
+            }
+            let mut problem = None;
+            if find("table", &r.object).is_none() {
+                problem = Some(format!("its search table {} is gone", r.object));
+            }
+            for t in self
+                .record
+                .iter()
+                .filter(|t| t.name == r.name && t.object_type == "trigger")
+            {
+                match find("trigger", &t.object) {
+                    None => {
+                        problem = Some(format!(
+                            "its trigger {} is missing, so the table {} no longer feeds it",
+                            t.object, r.table
+                        ));
+                    }
+                    Some((_, _, on)) if !on.eq_ignore_ascii_case(&r.table) => {
+                        problem = Some(format!(
+                            "its trigger {} is on the table {on}, not on {}",
+                            t.object, r.table
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+            if let Some(problem) = problem {
+                broken.insert(r.name.clone(), self.search_fix(r, &problem));
+            }
+        }
+        self.broken = broken;
+    }
+
+    /// The text that refuses a use of a search index that does not fit its table (#817): the
+    /// index, what is wrong, and the statements that make it again.
+    fn search_fix(&self, r: &Recorded, problem: &str) -> String {
+        let quoted = format!("`{}`", r.name.replace('`', "``"));
+        let columns = parse_json_strings(&r.columns).unwrap_or_default();
+        let make = if r.kind == "VECTOR" {
+            let metric = if r.similarity.as_deref() == Some("euclidean") {
+                "l2"
+            } else {
+                "cosine"
+            };
+            let column = columns.first().map_or("embedding", String::as_str);
+            let dimensions = r
+                .dimensions
+                .map_or(String::new(), |d| format!(", dimensions = {d}"));
+            format!(
+                "CREATE VECTOR INDEX {} ON {}({column}) WITH (metric = '{metric}'{dimensions})",
+                r.name, r.table
+            )
+        } else {
+            let label = self
+                .nodes
+                .iter()
+                .find(|n| n.table.eq_ignore_ascii_case(&r.table))
+                .and_then(|n| n.labels.first().cloned())
+                .unwrap_or_else(|| r.table.clone());
+            let each: Vec<String> = columns.iter().map(|c| format!("n.{c}")).collect();
+            format!(
+                "CREATE FULLTEXT INDEX {quoted} FOR (n:{label}) ON EACH [{}]",
+                each.join(", ")
+            )
+        };
+        format!(
+            "the {} index {} of the table {} does not fit it: {problem}, which happens when the \
+             table was dropped and made again, or rebuilt, outside HumemDB, so a search would \
+             answer from the rows of the old table. Make the index again: run DROP INDEX {quoted}, \
+             then {make}",
+            if r.kind == "VECTOR" {
+                "vector"
+            } else {
+                "full-text"
+            },
+            r.name,
+            r.table
+        )
+    }
+
+    /// The refusal for a search index that does not fit its table, if `name` is one (#817).
+    pub fn broken_index(&self, name: &str) -> Option<&str> {
+        self.broken.get(name).map(String::as_str)
+    }
+
+    /// The refusal for a write to a vector column that a broken index covers (#817).
+    pub fn broken_vector_index(&self, table: &str, column: &str) -> Option<&str> {
+        self.search
+            .iter()
+            .find(|s| {
+                s.table == table
+                    && s.node_column.as_deref() == Some(column)
+                    && self.broken.contains_key(&s.name)
+            })
+            .and_then(|s| self.broken_index(&s.name))
     }
 
     /// The search index of a name, as the statement wrote it.

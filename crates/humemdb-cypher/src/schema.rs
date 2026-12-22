@@ -967,6 +967,11 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         );
         return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
     }
+    // `IF NOT EXISTS` is no success for an index that does not fit its table (#817): it is
+    // refused, with the statements that make it again
+    if let Some(fix) = mapping.broken_index(&name) {
+        return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix.to_owned()).into());
+    }
     let mut steps = vec![extension_check(&index)];
     if !fulltext {
         if let Some(fix) = mapping.legacy_vector_index(n.table, &columns[0]) {

@@ -2466,10 +2466,95 @@ impl Connection {
         }
         match humemdb_cypher::graph_schema::route(sql) {
             Some(Route::Create) => true,
-            Some(Route::OnTable(table)) => catalog::read_declared(&self.conn)
-                .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table))),
+            Some(Route::OnTable(table)) => {
+                catalog::read_declared(&self.conn)
+                    .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(&table)))
+                    || self.indexed_table_change(sql).is_some()
+            }
             _ => false,
         }
+    }
+
+    /// `DROP TABLE` or `ALTER TABLE ... RENAME TO` of a table that has a search index (#817) and
+    /// that no `CREATE NODE TABLE` declared: the change, and the names of its indexes. An index
+    /// belongs to its table, so the statement takes the index with it, or lets it follow.
+    fn indexed_table_change(
+        &self,
+        sql: &str,
+    ) -> Option<(humemdb_cypher::graph_schema::TableChange, Vec<String>)> {
+        use humemdb_cypher::graph_schema::TableChange;
+        let change = humemdb_cypher::graph_schema::table_change(sql)?;
+        let (TableChange::Drop { table, .. } | TableChange::Rename { table, .. }) = &change;
+        let names = catalog::search_index_names(&self.conn, table).ok()?;
+        (!names.is_empty()).then_some((change, names))
+    }
+
+    /// Carry out [`Connection::indexed_table_change`] as one unit (#817): `DROP TABLE` drops the
+    /// indexes first, `RENAME TO` makes the record follow the new name. In a caller's transaction
+    /// the unit is a savepoint, so a failed step leaves nothing of it.
+    fn change_indexed_table(
+        &self,
+        sh: &Shared,
+        sql: &str,
+        change: &humemdb_cypher::graph_schema::TableChange,
+        names: &[String],
+    ) -> Result<()> {
+        use humemdb_cypher::graph_schema::TableChange;
+        let own = self.conn.is_autocommit();
+        let bracket = |text: &str| {
+            self.internally(|| self.conn.execute_batch(text).map_err(|e| self.sql_error(e)))
+        };
+        bracket(if own {
+            "BEGIN IMMEDIATE"
+        } else {
+            "SAVEPOINT humemdb_table_change"
+        })?;
+        let run = || -> Result<()> {
+            match change {
+                TableChange::Drop { .. } => {
+                    for name in names {
+                        let quoted = format!("`{}`", name.replace('`', "``"));
+                        self.internally(|| {
+                            self.cypher(
+                                sh,
+                                &format!("DROP INDEX {quoted} IF EXISTS"),
+                                &[],
+                                false,
+                                None,
+                            )
+                        })?;
+                    }
+                    self.execute(sql, &[])?;
+                }
+                TableChange::Rename { table, to } => {
+                    self.execute(sql, &[])?;
+                    // SQLite moved the triggers of the indexes to the new name; the record names
+                    // the table, and the label that the table had as its name
+                    self.internally(|| {
+                        self.conn
+                            .execute(
+                                "UPDATE humemdb_objects SET tbl = ?2, \
+                                 entity = CASE WHEN lower(entity) = lower(?1) THEN ?2 ELSE entity END \
+                                 WHERE lower(tbl) = lower(?1) AND kind IN ('FULLTEXT', 'VECTOR')",
+                                [table, to],
+                            )
+                            .map(|_| ())
+                            .map_err(|e| self.sql_error(e))
+                    })?;
+                }
+            }
+            Ok(())
+        };
+        let out = run();
+        let end = match (own, out.is_ok()) {
+            (true, true) => "COMMIT",
+            (true, false) => "ROLLBACK",
+            (false, true) => "RELEASE humemdb_table_change",
+            (false, false) => "ROLLBACK TO humemdb_table_change; RELEASE humemdb_table_change",
+        };
+        let ended = bracket(end);
+        out?;
+        ended
     }
 
     /// The mapping now in force: the held one when nothing is open in a transaction.
@@ -2560,7 +2645,11 @@ impl Connection {
         // and column of the statement: nothing is written, not even a key table (a request of
         // other keys would otherwise register an empty one under the live index)
         // triggers have a namespace of their own, so only tables, views and indexes take a name
+        // (an index that does not fit its table is no success: it is refused, #817)
         if c.if_not_exists && name_taken(&c.name)? {
+            if let Some(fix) = mapping.broken_index(&c.name) {
+                return Err(Error::Misuse(fix.to_owned()));
+            }
             return Ok(None);
         }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
@@ -2688,6 +2777,11 @@ impl Connection {
                         .as_deref()
                         .is_some_and(|c| c.eq_ignore_ascii_case(column))
             })?;
+            // an index that does not fit its table answers from the old one: refused (#817)
+            if let Some(fix) = mapping.broken_index(&found.name) {
+                *failure.borrow_mut() = Some(Error::Misuse(fix.to_owned()));
+                return None;
+            }
             let node = mapping
                 .nodes
                 .iter()
@@ -2735,6 +2829,10 @@ impl Connection {
     /// between them (another process could commit a change) and the label still names the table
     /// of the SQL statement (#583). Inside a caller's transaction the caller's snapshot is that.
     fn schema_statement(&self, sh: &Shared, sql: &str) -> Result<Ran> {
+        if let Some((change, names)) = self.indexed_table_change(sql) {
+            self.change_indexed_table(sh, sql, &change, &names)?;
+            return Ok(Ran::Rows(Rows::with_columns(Arc::from(Vec::new()))));
+        }
         let own = vector_sql::is_create_index(sql) && self.conn.is_autocommit();
         if own {
             self.conn

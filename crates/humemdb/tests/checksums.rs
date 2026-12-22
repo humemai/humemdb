@@ -432,3 +432,70 @@ fn repair_checksums_refuses_with_an_uncheckpointed_log_and_changes_nothing() {
         "the log was changed"
     );
 }
+
+#[cfg(target_endian = "little")]
+/// The numbers of the pages whose last 8 bytes are not the checksum of the rest.
+fn wrong_pages(path: &std::path::Path) -> Vec<usize> {
+    std::fs::read(path)
+        .unwrap()
+        .chunks(4096)
+        .enumerate()
+        .filter(|(_, page)| reference_checksum(&page[..4088]) != page[4088..])
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+#[cfg(target_endian = "little")]
+/// With a page cache smaller than the copy, SQLite writes pages of the new file before its page 1,
+/// which is where the checksum VFS learns that the file keeps checksums (#836).
+#[test]
+fn a_copy_larger_than_the_page_cache_has_a_checksum_on_each_page() {
+    let d = Dir::new("vacuum-into");
+    let copy = d.0.join("copy.db");
+    let db = Database::open(d.file()).unwrap();
+    fill(&db);
+    db.execute_batch("PRAGMA cache_size = 10").unwrap();
+    // twice, with a fresh handle on a new file each time
+    for copy in [&copy, &d.0.join("second.db")] {
+        db.execute("VACUUM INTO ?1", &[copy.to_str().unwrap().into()])
+            .unwrap();
+        assert!(
+            std::fs::metadata(copy).unwrap().len() > 20 * 4096,
+            "the copy does not outgrow the page cache"
+        );
+        assert_eq!(wrong_pages(copy), Vec::<usize>::new());
+    }
+    let restored = Database::open(&copy).unwrap();
+    assert!(restored.checksums().unwrap());
+    assert_eq!(count(&restored), 400);
+    assert_eq!(
+        restored
+            .query("PRAGMA integrity_check", &[])
+            .unwrap()
+            .to_values(),
+        vec![vec![Value::Text("ok".into())]]
+    );
+}
+
+/// The copy of a file without checksums gets none: its pages keep all their bytes.
+#[test]
+fn a_copy_of_a_file_without_checksums_is_written_as_it_is() {
+    let d = Dir::new("vacuum-into-plain");
+    let copy = d.0.join("copy.db");
+    let db = Database::open_with(d.file(), Options::default().with_checksums(false)).unwrap();
+    fill(&db);
+    db.execute_batch("PRAGMA cache_size = 10").unwrap();
+    db.execute("VACUUM INTO ?1", &[copy.to_str().unwrap().into()])
+        .unwrap();
+    assert_eq!(header(&copy)[20], 0);
+    let restored = Database::open(&copy).unwrap();
+    assert!(!restored.checksums().unwrap());
+    assert_eq!(count(&restored), 400);
+    assert_eq!(
+        restored
+            .query("PRAGMA integrity_check", &[])
+            .unwrap()
+            .to_values(),
+        vec![vec![Value::Text("ok".into())]]
+    );
+}

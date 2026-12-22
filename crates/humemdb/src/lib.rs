@@ -149,6 +149,11 @@ pub(crate) fn interrupted() -> Error {
     ))
 }
 
+/// Whether the caller's check stopped what failed with `e`.
+fn is_interrupt(e: &Error) -> bool {
+    matches!(e, Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted)
+}
+
 /// A check that SQLite makes while a statement runs, for a caller that must be able to stop it
 /// (a Python binding that has to see Ctrl-C, #161): `check` is called every `every` instructions of
 /// the statement's virtual machine, on the thread that runs it, and a `true` stops the statement
@@ -2906,7 +2911,7 @@ impl Connection {
         )?);
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
-        self.note_traversal(sh, &m);
+        self.note_traversal(sh, &m)?;
         self.watch(sh, &m);
         *lock(&sh.mapping) = Some((version, m.clone()));
         Ok(m)
@@ -3754,10 +3759,8 @@ impl Connection {
     /// A mapping that was just read from the tables: its notice, when it lacks traversal indexes
     /// and no graph is stored (#510). The notice waits for the next statement to carry it, and a
     /// mapping that lacks the same indexes does not give it again.
-    fn note_traversal(&self, sh: &Shared, mapping: &Mapping) {
-        let text = catalog::traversal_notice(&self.conn, mapping, sh.declared.as_ref())
-            .ok()
-            .flatten();
+    fn note_traversal(&self, sh: &Shared, mapping: &Mapping) -> Result<()> {
+        let text = catalog::traversal_notice(&self.conn, mapping, sh.declared.as_ref())?;
         let mut told = lock(&sh.traversal);
         match text {
             None => {
@@ -3773,6 +3776,7 @@ impl Connection {
             }
             Some(_) => {}
         }
+        Ok(())
     }
 
     fn cypher_run(
@@ -3845,7 +3849,7 @@ impl Connection {
         if one_read && program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
             // the version of the mapping is checked first, as it is after a run: a program of
             // another version is compiled again
-            if self.mapping_version(sh).is_ok_and(|now| now == version) {
+            if self.mapping_version(sh)? == version {
                 return Ok(Some(Ran::Heavy(version, program)));
             }
             // the router is on here, so the hit was counted
@@ -3855,8 +3859,13 @@ impl Connection {
         #[cfg(not(feature = "analytics"))]
         let _ = reads_only;
         self.last_query.set(None);
+        // a read that failed runs again on the long way, which gives its error; a read that the caller's check stopped
+        // does not: the check may say yes only once
         let rows = if one_read {
-            self.run(&program, params).ok()
+            match self.run(&program, params) {
+                Err(e) if is_interrupt(&e) => return Err(e),
+                ran => ran.ok(),
+            }
         } else {
             None
         };
@@ -3879,7 +3888,7 @@ impl Connection {
             // statement and the first after a change of schema do. The cookie never goes down
             // outside a transaction, and the program was compiled under `version`, so a cookie
             // that is `version` now is the one the run had; then the statement is marked.
-            if self.mapping_version(sh).is_ok_and(|now| now == version) {
+            if self.mapping_version(sh)? == version {
                 if let (Some(Step::Query { sql, .. }), Some((_, count))) =
                     (program.steps.first(), last)
                 {
@@ -4224,7 +4233,7 @@ impl Connection {
                     sh.declared.as_ref(),
                     sh.open_graph,
                 )?);
-                self.note_traversal(sh, &m);
+                self.note_traversal(sh, &m)?;
                 self.watch(sh, &m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)

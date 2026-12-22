@@ -14,10 +14,23 @@ import sys
 import humemdb
 
 
+class _NotStored(ValueError):
+    pass
+
+
+def _refuse_constant(name: str):
+    raise _NotStored(name)
+
+
 def _value(text: str):
-    """A parameter's value: JSON when it parses (5, "text", [1, 2], null), else the text."""
+    """A parameter's value: JSON when it parses (5, "text", [1, 2], null), else the text.
+
+    ``NaN`` and ``Infinity`` are not JSON and SQLite would keep NULL for NaN: they raise ``_NotStored``.
+    """
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_refuse_constant)
+    except _NotStored:
+        raise
     except ValueError:
         return text
 
@@ -77,10 +90,17 @@ def main(argv: list[str] | None = None) -> int:
         name, equals, value = text.partition("=")
         if args.cypher and not (equals and name):
             parser.error(f"--param {text!r}: a Cypher parameter is NAME=VALUE")
-        if args.cypher:
-            named[name] = _value(value)
-        else:
-            ordered.append(_value(value if equals and name.isidentifier() else text))
+        try:
+            if args.cypher:
+                named[name] = _value(value)
+            else:
+                # a SQL parameter is the whole text: `a=b` is the text "a=b"
+                ordered.append(_value(text))
+        except _NotStored as error:
+            parser.error(
+                f"--param {text!r}: {error} cannot be stored (SQLite keeps NULL for NaN); "
+                f"to pass the text, quote it as JSON: --param '\"{error}\"'"
+            )
     try:
         connection = humemdb.connect(args.database, durability=args.durability)
         # each call is its own transaction: VACUUM cannot run inside one

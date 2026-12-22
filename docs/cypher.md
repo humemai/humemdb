@@ -649,7 +649,7 @@ The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE f
 
 How search differs from Neo4j:
 
-- The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not understood.
+- The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not a field search of its own: `body:word` filters on the column `body` of the index (the FTS5 column filter), and a name that is not a column of the index fails with `no such column`.
 - The full-text score is FTS5's `bm25()` with the sign flipped, so higher is still better, but the values differ from Neo4j's.
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
 - The index name is a literal in the statement. `db.index.fulltext.queryRelationships` and a full-text index on a relationship type are not supported.

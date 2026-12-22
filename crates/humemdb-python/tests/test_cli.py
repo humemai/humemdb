@@ -13,3 +13,24 @@ def test_vacuum_runs_from_the_command_line(tmp_path):
     assert run(db, "CREATE TABLE t(a)").returncode == 0
     done = run(db, "VACUUM")
     assert done.returncode == 0, done.stderr
+
+
+def test_a_sql_parameter_with_an_equals_sign_is_stored_whole(tmp_path):
+    db = str(tmp_path / "m.db")
+    assert run(db, "CREATE TABLE t(a)").returncode == 0
+    assert run(db, "INSERT INTO t VALUES (?)", "-p", "a=b").returncode == 0
+    out = run(db, "SELECT a FROM t")
+    assert out.stdout.strip() == '{"a": "a=b"}'
+
+
+def test_nan_is_refused_with_a_message_and_stores_nothing(tmp_path):
+    db = str(tmp_path / "m.db")
+    assert run(db, "CREATE TABLE t(a)").returncode == 0
+    for text in ("NaN", "Infinity", "[NaN]"):
+        done = run(db, "INSERT INTO t VALUES (?)", "-p", text)
+        assert done.returncode != 0
+        assert "cannot be stored" in done.stderr
+    assert run(db, "SELECT count(*) AS n FROM t").stdout.strip() == '{"n": 0}'
+    quoted = run(db, "INSERT INTO t VALUES (?)", "-p", '"NaN"')
+    assert quoted.returncode == 0, quoted.stderr
+    assert run(db, "SELECT a FROM t").stdout.strip() == '{"a": "NaN"}'

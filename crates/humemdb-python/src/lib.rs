@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use humemdb::{
     CellRef, Database, Durability, FileId, Options, OwnedTransaction, Row, Rows, Type, Value,
 };
-use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning};
+use pyo3::exceptions::{
+    PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
@@ -802,6 +804,23 @@ impl Connection {
     }
 }
 
+/// Whether a text is nothing but blanks and comments, which `sqlite3` runs as no statement.
+fn only_blanks_and_comments(sql: &str) -> bool {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("/*")
+            && let Some((_, tail)) = after.split_once("*/")
+        {
+            rest = tail;
+        } else {
+            return rest.is_empty();
+        }
+    }
+}
+
 /// A transaction statement that `execute` handles itself.
 #[derive(Clone, Copy)]
 enum Control {
@@ -996,6 +1015,8 @@ fn value_at(ob: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
         Ok(Value::DateTime(ob.call_method0("isoformat")?.extract()?))
     } else if ob.is_instance(DATE.import(py, "datetime", "date")?.as_any())? {
         Ok(Value::Date(ob.call_method0("isoformat")?.extract()?))
+    } else if let Some(number) = scalar_buffer(ob)? {
+        Ok(number)
     } else if let Some(blob) = float32_buffer(ob)? {
         Ok(Value::Blob(blob))
     } else {
@@ -1005,6 +1026,44 @@ fn value_at(ob: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
             ob.get_type().name()?
         )))
     }
+}
+
+/// A NumPy scalar (`np.int64`, `np.float32`, `np.bool_`) is a number, not a vector: an object
+/// with the buffer protocol and no dimensions. It is an integer when it has `__index__`, a real
+/// when it has `__float__`, a boolean when its buffer format is `?`; an array has dimensions
+/// and stays a vector. `None` for any other object.
+fn scalar_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+    let py = ob.py();
+    // SAFETY: only reads whether the object offers the buffer protocol
+    if unsafe { pyo3::ffi::PyObject_CheckBuffer(ob.as_ptr()) } == 0 {
+        return Ok(None);
+    }
+    let Ok(view) = PyModule::import(py, "builtins")?
+        .getattr("memoryview")?
+        .call1((ob,))
+    else {
+        return Ok(None);
+    };
+    if view.getattr("ndim")?.extract::<usize>()? != 0 {
+        return Ok(None);
+    }
+    let format: String = view.getattr("format")?.extract()?;
+    if format == "?" {
+        return Ok(Some(Value::Boolean(ob.is_truthy()?)));
+    }
+    if ob.hasattr("__index__")? {
+        let n = ob.call_method0("__index__")?;
+        return n
+            .extract::<i64>()
+            .map(|n| Some(Value::Integer(n)))
+            .map_err(|_| {
+                DataError::new_err("an integer outside 64 bits: SQLite stores 64-bit integers")
+            });
+    }
+    if ob.hasattr("__float__")? {
+        return Ok(Some(Value::Real(ob.call_method0("__float__")?.extract()?)));
+    }
+    Ok(None)
 }
 
 /// A vector parameter: an object with the buffer protocol (a NumPy array, `array.array("f")`, a
@@ -1472,7 +1531,8 @@ impl Connection {
         parameters: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Cursor> {
         let mut cur = Cursor::new(slf);
-        cur.run(py, sql, parameters)?;
+        let params = sql_params(parameters)?;
+        cur.run(py, sql, params)?;
         Ok(cur)
     }
 
@@ -1483,8 +1543,9 @@ impl Connection {
         sql: &str,
         seq_of_parameters: &Bound<'_, PyAny>,
     ) -> PyResult<Cursor> {
+        let (changes, last) = Cursor::many(py, slf.get(), sql, seq_of_parameters)?;
         let mut cur = Cursor::new(slf);
-        cur.run_many(py, sql, seq_of_parameters)?;
+        cur.store_many(changes, last);
         Ok(cur)
     }
 
@@ -1813,6 +1874,30 @@ struct Cursor {
     rowcount: i64,
     lastrowid: Option<i64>,
     closed: bool,
+    /// An `execute()` or `executemany()` is reading its parameters, which can run the caller's
+    /// own code (a generator). The cursor is not borrowed meanwhile, so that a call on it from
+    /// there is answered with a `ProgrammingError` and not "Already borrowed".
+    reading: bool,
+}
+
+/// Marks a cursor as reading its parameters until it goes out of scope.
+struct Reading<'a, 'py>(&'a Bound<'py, Cursor>);
+
+impl<'a, 'py> Reading<'a, 'py> {
+    fn enter(cursor: &'a Bound<'py, Cursor>) -> PyResult<Self> {
+        let mut c = cursor.try_borrow_mut()?;
+        c.open()?;
+        c.reading = true;
+        Ok(Reading(cursor))
+    }
+}
+
+impl Drop for Reading<'_, '_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.0.try_borrow_mut() {
+            c.reading = false;
+        }
+    }
 }
 
 impl Cursor {
@@ -1827,10 +1912,20 @@ impl Cursor {
             rowcount: -1,
             lastrowid: None,
             closed: false,
+            reading: false,
         }
     }
 
     fn open(&self) -> PyResult<()> {
+        if self.reading {
+            return Err(ProgrammingError::new_err(
+                "this cursor is reading the parameters of its own execute() or executemany() call,                  so it cannot run another statement or fetch from inside them: use a second cursor                  (`conn.cursor()`) in the generator",
+            ));
+        }
+        self.check_closed()
+    }
+
+    fn check_closed(&self) -> PyResult<()> {
         if self.closed {
             return Err(ProgrammingError::new_err(
                 "cannot operate on a closed cursor",
@@ -1843,11 +1938,19 @@ impl Cursor {
         &mut self,
         py: Python<'_>,
         sql: &Bound<'_, PyString>,
-        params: Option<&Bound<'_, PyAny>>,
+        params: Vec<Value>,
     ) -> PyResult<()> {
-        self.open()?;
+        self.check_closed()?;
         let text = sql.to_str()?;
-        let params = sql_params(params)?;
+        if only_blanks_and_comments(text) {
+            // as `sqlite3`: nothing to run, no rows, and the cursor forgets its last result
+            self.columns = Arc::default();
+            self.sql = None;
+            self.rows = Rows::default();
+            self.next = 0;
+            self.rowcount = -1;
+            return Ok(());
+        }
         if params.is_empty()
             && let Some(ctl) = control_of(text)
             && self.conn.get().control(py, ctl)?
@@ -1871,17 +1974,24 @@ impl Cursor {
         Ok(())
     }
 
-    fn run_many(&mut self, py: Python<'_>, sql: &str, seq: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.open()?;
-        let conn = self.conn.get();
+    /// `sql` run for each item of `seq` in one transaction: the rows changed and the last rowid.
+    fn many(
+        py: Python<'_>,
+        conn: &Connection,
+        sql: &str,
+        seq: &Bound<'_, PyAny>,
+    ) -> PyResult<(Option<u64>, Option<i64>)> {
         let mut rows = seq.try_iter()?;
         let (first, more) = many_chunk(&mut rows)?;
-        let (changes, last) = if more {
-            conn.run_many_chunked(py, sql, first, &mut rows)?
+        if more {
+            conn.run_many_chunked(py, sql, first, &mut rows)
         } else {
             // the whole call fits in one chunk: drained before the transaction starts
-            conn.run_many_whole(py, sql, &first)?
-        };
+            conn.run_many_whole(py, sql, &first)
+        }
+    }
+
+    fn store_many(&mut self, changes: Option<u64>, last: Option<i64>) {
         self.rowcount = changes.map_or(-1, |n| n as i64);
         if last.is_some() {
             self.lastrowid = last;
@@ -1890,7 +2000,6 @@ impl Cursor {
         self.sql = None;
         self.rows = Rows::default();
         self.next = 0;
-        Ok(())
     }
 
     fn take<'py>(&mut self, py: Python<'py>, n: usize) -> PyResult<Bound<'py, PyList>> {
@@ -1912,23 +2021,32 @@ impl Cursor {
 impl Cursor {
     #[pyo3(signature = (sql, parameters=None))]
     fn execute<'py>(
-        mut slf: PyRefMut<'py, Self>,
+        slf: &Bound<'py, Self>,
         sql: &Bound<'py, PyString>,
         parameters: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<PyRefMut<'py, Self>> {
+    ) -> PyResult<Bound<'py, Self>> {
         let py = slf.py();
-        slf.run(py, sql, parameters)?;
-        Ok(slf)
+        let params = {
+            let _reading = Reading::enter(slf)?;
+            sql_params(parameters)?
+        };
+        slf.try_borrow_mut()?.run(py, sql, params)?;
+        Ok(slf.clone())
     }
 
     fn executemany<'py>(
-        mut slf: PyRefMut<'py, Self>,
+        slf: &Bound<'py, Self>,
         sql: &str,
         seq_of_parameters: &Bound<'py, PyAny>,
-    ) -> PyResult<PyRefMut<'py, Self>> {
+    ) -> PyResult<Bound<'py, Self>> {
         let py = slf.py();
-        slf.run_many(py, sql, seq_of_parameters)?;
-        Ok(slf)
+        let (changes, last) = {
+            let _reading = Reading::enter(slf)?;
+            let owner = slf.borrow().conn.clone_ref(py);
+            Cursor::many(py, owner.get(), sql, seq_of_parameters)?
+        };
+        slf.try_borrow_mut()?.store_many(changes, last);
+        Ok(slf.clone())
     }
 
     fn fetchone<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
@@ -1945,9 +2063,15 @@ impl Cursor {
     fn fetchmany<'py>(
         &mut self,
         py: Python<'py>,
-        size: Option<usize>,
+        size: Option<i64>,
     ) -> PyResult<Bound<'py, PyList>> {
-        let n = size.unwrap_or(self.arraysize);
+        // as `sqlite3` of Python 3.13 and later: a negative size is a ValueError (3.11 and 3.12
+        // return every row), and 0 returns no rows
+        let n = match size {
+            None => self.arraysize,
+            Some(n) => usize::try_from(n)
+                .map_err(|_| PyValueError::new_err("fetchmany() size must not be negative"))?,
+        };
         self.take(py, n)
     }
 

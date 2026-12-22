@@ -1224,13 +1224,17 @@ fn a_boolean_beside_concatenation_stays_on_sqlite_text_concatenation_stays_eligi
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// humemdb#839: the Python binding sets `Options.progress` on every database, so that Ctrl-C stops a statement
 #[test]
-fn a_progress_check_keeps_automatic_reads_on_sqlite() {
+fn a_progress_check_leaves_the_choice_on_and_stops_a_read_on_duckdb() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = scratch("progress");
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
     let mut o = humemdb::Options::default();
+    let asked = stop.clone();
     o.progress = Some(humemdb::Progress {
         every: 1000,
-        check: std::sync::Arc::new(|| false),
+        check: std::sync::Arc::new(move || asked.load(Ordering::Relaxed)),
     });
     let db = Database::open_with(dir.join("p.db"), o).unwrap();
     db.execute_batch("CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL)")
@@ -1244,8 +1248,88 @@ fn a_progress_check_keeps_automatic_reads_on_sqlite() {
     let built = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
     assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
     let got = db.query_routed(AGG, &[]).unwrap();
-    assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.reason.contains("progress"), "{}", got.reason);
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+
+    // a join of billions of pairs, which DuckDB works on for far longer than one look of the check
+    let long = "SELECT count(*) FROM big a JOIN big b ON a.grp = b.grp WHERE a.amount < b.amount";
+    stop.store(true, Ordering::Relaxed);
+    for automatic in [false, true] {
+        let started = std::time::Instant::now();
+        let out = if automatic {
+            db.query_routed(long, &[])
+        } else {
+            db.query_on(long, &[], Engine::DuckDb)
+        };
+        let error = out.map(|r| r.reason).unwrap_err().to_string();
+        assert!(error.contains("interrupted"), "{error}");
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+    // the copy answers again after a read of it was interrupted
+    stop.store(false, Ordering::Relaxed);
+    let again = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// `PyErr_CheckSignals` says yes once: wherever in a routed read that one yes falls, the read fails with it
+#[test]
+fn a_check_that_says_yes_only_once_stops_a_routed_read_wherever_it_falls() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = scratch("progress-once");
+    // the calls made on this thread, and the one of them that says yes (0: none)
+    let calls = std::sync::Arc::new(AtomicU64::new(0));
+    let at = std::sync::Arc::new(AtomicU64::new(0));
+    let (n, k, me) = (calls.clone(), at.clone(), std::thread::current().id());
+    let mut o = humemdb::Options::default();
+    o.progress = Some(humemdb::Progress {
+        every: 1,
+        check: std::sync::Arc::new(move || {
+            std::thread::current().id() == me
+                && n.fetch_add(1, Ordering::Relaxed) + 1 == k.load(Ordering::Relaxed)
+        }),
+    });
+    let db = Database::open_with(dir.join("o.db"), o).unwrap();
+    db.execute_batch(
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL);
+         INSERT INTO big (grp, amount) VALUES (1, 0.5), (2, 1.0), (1, 1.5);",
+    )
+    .unwrap();
+    db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    // every read takes the whole choice again
+    db.set_route_window(std::time::Duration::ZERO);
+    db.set_route_observing(false);
+    let cypher = "MATCH (n:big) RETURN n.grp AS g, count(*) AS c ORDER BY g";
+    let sweep = |name: &str, read: &dyn Fn() -> humemdb::Result<()>| {
+        for yes in 1.. {
+            calls.store(0, Ordering::Relaxed);
+            at.store(yes, Ordering::Relaxed);
+            let out = read();
+            at.store(0, Ordering::Relaxed);
+            if calls.load(Ordering::Relaxed) < yes {
+                out.unwrap();
+                assert!(yes > 1, "{name}: the check is never called");
+                break;
+            }
+            let error = out.expect_err(&format!("{name}: yes at call {yes} was lost"));
+            assert!(error.to_string().contains("interrupted"), "{name}: {error}");
+        }
+    };
+    // the choice leaves these to SQLite, then takes DuckDB, then is told to take DuckDB
+    for duckdb in [false, true] {
+        let seen = if duckdb { (1e9, 1e3) } else { (1e3, 1e9) };
+        db.set_route_observed(AGG, Some(seen.0), Some(seen.1));
+        let engine = db.query_routed(AGG, &[]).unwrap().engine;
+        assert_eq!(engine == Engine::DuckDb, duckdb, "{engine:?}");
+        sweep("SQL", &|| db.query_routed(AGG, &[]).map(drop));
+    }
+    sweep("forced SQL", &|| {
+        db.query_on(AGG, &[], Engine::DuckDb).map(drop)
+    });
+    sweep("Cypher", &|| db.cypher(cypher, &[]).map(drop));
+    sweep("forced Cypher", &|| {
+        db.cypher_on(cypher, &[], Engine::DuckDb).map(drop)
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 

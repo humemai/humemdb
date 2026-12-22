@@ -174,15 +174,26 @@ impl Database {
                     break;
                 }
             };
-            crate::routing::note(None);
+            // a yes of the check that no statement answered with an error: a compile goes on without a part it could
+            // not read. It also leaves no note of before for the choice
+            if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
+                return Err(crate::interrupted());
+            }
             match self.try_copy(sql, values, automatic) {
                 Err(refused) => {
                     why = refused;
-                    missed = crate::routing::take_note().map(|n| (n, sql.clone()));
+                    let noted = crate::routing::take_note();
+                    if noted == Some(crate::routing::Note::Stopped) {
+                        return Err(crate::interrupted());
+                    }
+                    missed = noted.map(|n| (n, sql.clone()));
                     break;
                 }
                 Ok((rows, reason)) => {
-                    crate::routing::take_note();
+                    // the check said yes on the way, and the copy answered all the same
+                    if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
+                        return Err(crate::interrupted());
+                    }
                     if self.mapping_now()? == version {
                         match decode(&program, &rows) {
                             Some(rows) => {
@@ -206,6 +217,9 @@ impl Database {
         }
         let started = std::time::Instant::now();
         let rows = self.cypher_sqlite(query, params)?;
+        if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
+            return Err(crate::interrupted());
+        }
         if let Some((noted, sql)) = missed {
             self.observe_sqlite(&sql, Some(noted), started.elapsed().as_nanos() as f64);
         }
@@ -285,6 +299,8 @@ impl Database {
         for (name, v) in params {
             crate::value::check_parameter(name, v)?;
         }
+        // the read starts here: what a statement before it noted on this thread is not its own
+        crate::routing::note(None);
         // a statement that is not a read is refused whatever the engine
         let (version, program, input) = self.heavy_input(query, params)?;
         if engine == Engine::Sqlite {

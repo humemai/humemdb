@@ -209,21 +209,30 @@ pub(crate) enum Note {
     Seen,
     /// DuckDB runs it with no changes to catch up: its whole time is what DuckDB takes for this shape.
     DuckClean,
+    /// The caller's check ([`crate::Options::progress`]) stopped it while DuckDB ran it or while it waited for the
+    /// copy: the call fails as a stopped statement of SQLite does, and SQLite does not run the read instead.
+    Stopped,
 }
 
 thread_local! {
     static NOTE: std::cell::Cell<Option<Note>> = const { std::cell::Cell::new(None) };
 }
 
+/// `note(None)` starts a read. A [`Note::Stopped`] stays until then, or until it is taken: the check can say yes while
+/// any statement of the choice runs, and several of them answer an error by leaving the read to SQLite.
 pub(crate) fn note(n: Option<Note>) {
-    NOTE.with(|c| c.set(n));
+    NOTE.with(|c| {
+        if n.is_none() || c.get() != Some(Note::Stopped) {
+            c.set(n);
+        }
+    });
 }
 
 pub(crate) fn take_note() -> Option<Note> {
     NOTE.with(|c| c.take())
 }
 
-fn peek_note() -> Option<Note> {
+pub(crate) fn peek_note() -> Option<Note> {
     NOTE.with(|c| c.get())
 }
 
@@ -715,14 +724,17 @@ impl Database {
         note(None);
         match self.try_copy(sql, params, automatic && !shadow) {
             Ok((rows, reason)) => {
-                take_note();
-                if shadow {
-                    let want = self.query_sqlite(sql, params);
-                    if let Some(why) = disagreement(sql, &want, &rows) {
-                        return Err(crate::Error::Misuse(format!(
-                            "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
-                        )));
-                    }
+                let want = shadow.then(|| self.query_sqlite(sql, params));
+                // the check said yes on the way, and the copy answered all the same
+                if take_note() == Some(Note::Stopped) {
+                    return Err(crate::interrupted());
+                }
+                if let Some(want) = want
+                    && let Some(why) = disagreement(sql, &want, &rows)
+                {
+                    return Err(crate::Error::Misuse(format!(
+                        "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
+                    )));
                 }
                 Ok(Routed {
                     rows,
@@ -732,6 +744,9 @@ impl Database {
             }
             Err(reason) => {
                 let noted = take_note();
+                if noted == Some(Note::Stopped) {
+                    return Err(crate::interrupted());
+                }
                 let started = std::time::Instant::now();
                 let rows = self.query_sqlite(sql, params)?;
                 self.observe_sqlite(sql, noted, started.elapsed().as_nanos() as f64);
@@ -769,12 +784,6 @@ impl Database {
         // the time of the decision itself (#616); a forced read takes none
         let timer = automatic.then(|| DecisionTimer::new(&self.shared.judged));
         let timer = timer.as_ref();
-        // DuckDB's scan cannot call the check, so the caller could not stop the read
-        if automatic && self.shared.writer.progress.is_some() {
-            return Err(
-                "Options.progress is set, and a read on DuckDB cannot call its check".into(),
-            );
-        }
         if self.path().is_none() {
             return Err("a database in memory has no copy".into());
         }
@@ -854,7 +863,11 @@ impl Database {
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
                         // a read that waited for a catch-up says nothing of what DuckDB takes
-                        note((pending == 0).then_some(Note::DuckClean));
+                        if pending == 0 {
+                            note(Some(Note::DuckClean));
+                        } else if peek_note() == Some(Note::DuckClean) {
+                            note(None);
+                        }
                         None
                     } else {
                         // the backlog grew since the check above: this read stays on SQLite, a miss too
@@ -878,6 +891,10 @@ impl Database {
             let duck_sql = exact_form(sql, &facts);
             if let (Some(t), Some(at)) = (timer, form_at) {
                 t.add(2, at);
+            }
+            // a read that was asked to stop does not go on to run on DuckDB
+            if peek_note() == Some(Note::Stopped) {
+                return Err("SQLite: the caller stopped the read".into());
             }
             let ran = std::time::Instant::now();
             let gated = self.analytical_gated_at(

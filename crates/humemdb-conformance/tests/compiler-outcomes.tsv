@@ -291,7 +291,7 @@ graph-ab	hunt.param_string_gt_int	refused with a named fix	read.where: compare v
 graph-ab	hunt.param_list_strings	same answer	0 rows
 graph-ab	hunt.param_bool_eq_int	same answer	0 rows
 graph-ab	hunt.param_contains_int	refused with a named fix	read.where.string: pass strings on both sides, converting with toString(): Cypher gives null for other types
-graph-ab	hunt.param_to_integer_text	refused with a named fix	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
+graph-ab	hunt.param_to_integer_text	same answer	1 rows
 graph-ab	hunt.param_bool_roundtrip	same answer	1 rows
 graph-ab	hunt.param_list_roundtrip	same answer	1 rows
 graph-ab	hunt.param_unwind_bool	refused with a named fix	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
@@ -340,6 +340,61 @@ graph-ab	rows.in_null_param	same answer	0 rows
 graph-ab	rows.in_null_empty	same answer	6 rows
 graph-ab	rows.in_null_empty_param	same answer	6 rows
 graph-ab	rows.in_null_value	same answer	6 rows
+graph-ab	reads.roundtrip_param	same answer	1 rows
+graph-ab	reads.roundtrip_unwind	same answer	1 rows
+graph-ab	reads.roundtrip_with	same answer	1 rows
+graph-ab	reads.roundtrip_literal	same answer	1 rows
+graph-ab	reads.roundtrip_head_collect	same answer	1 rows
+graph-ab	reads.roundtrip_properties	same answer	1 rows
+graph-ab	reads.roundtrip_list_index	same answer	1 rows
+graph-ab	reads.roundtrip_coalesce	same answer	6 rows
+graph-ab	reads.distinct_types	same answer	2 rows
+graph-ab	reads.distinct_types_param	same answer	2 rows
+graph-ab	reads.equals_boolean_one	same answer	2 rows
+graph-ab	reads.lists_equal_numbers	same answer	6 rows
+graph-ab	reads.lists_equal_params	same answer	1 rows
+graph-ab	reads.lists_equal_nulls	same answer	1 rows
+graph-ab	reads.maps_equal	same answer	1 rows
+graph-ab	reads.node_coalesce	refused with a named fix	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
+graph-ab	reads.node_case	refused with a named fix	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
+graph-ab	reads.node_max	refused with a named fix	read.aggregation: take min() and max() over a property, as in max(n.age): a node has no order here, and SQL would answer with its key
+graph-ab	reads.date_year	refused with a named fix	read.temporal: read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them
+graph-ab	reads.date_year_with	refused with a named fix	read.temporal: read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them
+graph-ab	reads.add_text_boolean	same answer	1 rows
+graph-ab	reads.add_boolean_number	same error	SyntaxError
+graph-ab	reads.string_op_types	same answer	2 rows
+graph-ab	reads.order_types	refused with a named fix	read.unwind: unwind a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+graph-ab	reads.sum_text	same error	TypeError
+graph-ab	reads.avg_text	same error	TypeError
+graph-ab	reads.sum_numbers	same answer	1 rows
+graph-ab	reads.case_sum	same error	TypeError
+graph-ab	reads.toint_map_text	same answer	3 rows
+graph-ab	reads.toint_text_map	same answer	1 rows
+graph-ab	reads.toint_list	same error	TypeError
+graph-ab	reads.tostring_list	same error	SyntaxError
+graph-ab	reads.size_integer	same error	SyntaxError
+graph-ab	reads.abs_list	same error	SyntaxError
+graph-ab	reads.head_text	same error	SyntaxError
+graph-ab	reads.round_half	same answer	1 rows
+graph-ab	reads.unwind_scalar	same answer	1 rows
+graph-ab	reads.unwind_scalar_map	same answer	4 rows
+graph-ab	reads.size_map_text	same answer	2 rows
+graph-ab	reads.size_nul	same answer	1 rows
+graph-ab	reads.nul_literal	same answer	1 rows
+graph-ab	reads.add_text_boolean_map	same answer	1 rows
+graph-ab	reads.add_text_boolean_unwind	same answer	3 rows
+graph-ab	reads.arith_sub_mixed	same error	TypeError
+graph-ab	reads.arith_mul_mixed	same error	TypeError
+graph-ab	reads.arith_div_mixed	same error	TypeError
+graph-ab	reads.arith_neg_mixed	same error	TypeError
+graph-ab	reads.arith_add_bool_mixed	same error	TypeError
+graph-ab	reads.toint_texts	same answer	16 rows
+graph-ab	reads.toint_text_literal	same answer	1 rows
+graph-ab	reads.toint_text_property	same answer	6 rows
+graph-ab	reads.toint_out_of_range	same error	TypeError
+graph-ab	reads.toint_boolean_map	same answer	2 rows
+graph-ab	reads.tofloat_boolean_map	same error	TypeError
+graph-ab	reads.int_real_big_equal	same answer	1 rows
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows
@@ -369,8 +424,8 @@ schema	schema.drop_constraint_of_fulltext	same error	ConstraintDropFailed
 schema	schema.vector	same answer	0 rows
 schema	schema.vector_twice	same answer	0 rows
 schema	schema.drop_vector	same answer	0 rows
-schema	agent-memory.module.1703	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
-schema	agent-memory.module.1709	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
+schema	agent-memory.module.1703	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
+schema	agent-memory.module.1709	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
 schema	agent-memory.create_constraint_query.1734	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	agent-memory.create_index_query.1752	same answer	0 rows
 schema	agent-memory.create_text_index_query.1770	refused with a named fix	ext.schema: SQLite has one index kind; send CREATE INDEX (a range index)
@@ -416,7 +471,7 @@ schema	graphiti.get_fulltext_indices.102	same answer	0 rows
 schema	graphiti.get_fulltext_indices.104	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
 schema	graphiti.get_fulltext_indices.106	same answer	0 rows
 schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: a full-text index on a relationship type is not built, since db.index.fulltext.queryRelationships is not (#119); index a node label, or make a vector index on the relationship type
-schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first
+schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
 schema	llama-index.__init__.100	same error	SyntaxError
 schema	llama-index.__init__.202	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	llama-index.__init__.206	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL

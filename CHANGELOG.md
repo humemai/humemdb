@@ -10,6 +10,19 @@ Five kinds of Cypher statements ran without an error in 0.4.1 and changed or del
 - `UNWIND $l AS x CREATE (:City {name: 'new'})` with `l = None` made one city, and `size($l)` gave 0. A null list is no row, and its size is null.
 - `NOT p.id IN $m.ids` where `ids` is missing deleted or changed every row. `x IN` a null list (a missing key, `split(null, ',')`, `labels()` of a null node, a literal `null`) is null, and an empty list is false.
 
+## Reads that gave other answers than Neo4j in 0.4.1 (#821)
+
+These Cypher reads ran without an error in 0.4.1 and gave a result that Neo4j does not give. They now give Neo4j's result, or are refused with a message that says how to write them.
+
+- A value read from a map, a parameter, or a list lost its type in `RETURN`, `WITH`, `collect()`, `DISTINCT`, and comparisons: `true` came back as `1`, the text `'3'` equalled the number 3, and a list of two types was merged. Every operator now keeps the type.
+- `[1, 2] = [1.0, 2]` and `{a: 1} = {a: 1.0}` were false; they are true, and a null element gives null.
+- `'a' + true` did not give `'atrue'`; it does now. `true + 1`, `toString([1])`, `size(5)`, `head('x')`, and `abs([1])` ran; they are errors, as in Neo4j.
+- `STARTS WITH` over a value that is no text gave a boolean; it gives null. Arithmetic, `sum()`, and `avg()` over a text or a boolean from a map or a list gave a number or a wrong total; they raise `TypeError`, as Neo4j does.
+- `toInteger()` and `toFloat()` of a text read it as SQLite's `CAST` does, and `'12abc'` gave 0; they give what Neo4j gives (`'42.9'` is 42, `' 7 '` is 7, `'0x1A'` is 26, `'12abc'` is null). A text that is beyond the integers is a `TypeError`; `NaN` and the infinities are refused.
+- `[9007199254740993] = [9007199254740992.0]` was true; it is false.
+- `size('a\u0000b')` gave 1; it gives 3.
+- `CASE` and `coalesce()` that give a node, `max(node)`, and `date(...).year` are refused instead of giving a key or a malformed result.
+
 # Changes in 0.4.1
 
 The 39 pull requests merged from 2026-12-18T16:24:33+02:00 to `676829e1c968fa11a2fbcea57e5a69d1a5850f43`, from `git log --first-parent`, grouped by `scripts/changelog.py` (newest first). The earlier work of the first release is in [the milestones](https://github.com/humemai/humemdb/milestones) and [the state of the research](docs/README.md).

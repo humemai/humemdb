@@ -518,7 +518,8 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") A
 -- refused: read.where.string
 
 -- case hunt.param_to_integer_text (fixture toy)
--- refused: read.functions.scalar
+-- query, binds ?1=$s
+SELECT humemdb_to_integer(?1) AS "c1";
 
 -- case hunt.param_bool_roundtrip (fixture toy)
 -- query, binds ?1=$x
@@ -593,7 +594,7 @@ SELECT "m7"."c3" AS "c8", ((CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'a' END = 'a')
 
 -- case rows.case_toint (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8", CAST(CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE '7' END AS INTEGER) AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+SELECT "m7"."c3" AS "c8", CASE WHEN ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END IS NULL) OR (CASE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END END IN ('n', 'b', 'null'))) THEN CAST(CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE '7' END AS INTEGER) WHEN (CASE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END END = 'text') THEN humemdb_to_integer(CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE '7' END) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
 
 -- case rows.case_num_mix (fixture toy)
 -- query
@@ -675,8 +676,8 @@ SELECT json_array_length(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "c1";
 SELECT "m7"."c3" AS "c9" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" JOIN json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u8";
 
 -- case rows.unwind_null_key (fixture toy)
--- query, binds ?1=$m (json)
-SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(json_extract(?1, '$."l"')) AS "u1") AS "w4";
+-- query, binds ?1=$m (json), ?2=$m (json), ?3=$m (json), ?4=$m (json)
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(CASE WHEN ((json_type(?1, '$."l"') IS NULL) OR (json_type(?1, '$."l"') = 'null')) THEN NULL WHEN (json_type(?1, '$."l"') = 'array') THEN json_extract(?2, '$."l"') ELSE json_array(CASE json_type(?3, '$."l"') WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json(json_extract(?4, '$."l"')) WHEN 'object' THEN json(json_extract(?4, '$."l"')) WHEN 'text' THEN json_quote(json_extract(?4, '$."l"')) ELSE json_extract(?4, '$."l"') END) END) AS "u1") AS "w4";
 
 -- case rows.in_null_literal (fixture toy)
 -- query
@@ -709,4 +710,212 @@ SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") A
 -- case rows.in_null_value (fixture toy)
 -- query, binds ?1=$m (json), ?2=$m (json)
 SELECT "m7"."c3" AS "c8", ("m7"."c3" IN (SELECT value FROM json_each(coalesce(json_extract(?1, '$."ids"'), '[null]')) WHERE type IN ('integer', 'real', 'null'))) AS "c9", (NOT ("m7"."c3" IN (SELECT value FROM json_each(coalesce(json_extract(?2, '$."ids"'), '[null]')) WHERE type IN ('integer', 'real', 'null')))) AS "c10" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+
+-- case reads.roundtrip_param (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json), ?3=$m (json), ?4=$m (json), ?5=$m (json), ?6=$m (json)
+SELECT CASE "w7"."j2" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w7"."c1") WHEN 'object' THEN json("w7"."c1") ELSE json_quote("w7"."c1") END AS "c8", CASE "w7"."j4" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w7"."c3") WHEN 'object' THEN json("w7"."c3") ELSE json_quote("w7"."c3") END AS "c9", CASE "w7"."j6" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w7"."c5") WHEN 'object' THEN json("w7"."c5") ELSE json_quote("w7"."c5") END AS "c10" FROM (SELECT CASE WHEN (json_type(?1, '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type(?1, '$."b"') END AS "j2", json_extract(?2, '$."b"') AS "c1", CASE WHEN (json_type(?3, '$."l"') IN ('true', 'false', 'array', 'object')) THEN json_type(?3, '$."l"') END AS "j4", json_extract(?4, '$."l"') AS "c3", CASE WHEN (json_type(?5, '$."m"') IN ('true', 'false', 'array', 'object')) THEN json_type(?5, '$."m"') END AS "j6", json_extract(?6, '$."m"') AS "c5") AS "w7";
+
+-- case reads.roundtrip_unwind (fixture toy)
+-- query, binds ?1=$m (json)
+SELECT CASE "w8"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w8"."c2") WHEN 'object' THEN json("w8"."c2") ELSE json_quote("w8"."c2") END AS "c9", CASE "w8"."j5" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w8"."c4") WHEN 'object' THEN json("w8"."c4") ELSE json_quote("w8"."c4") END AS "c10", CASE "w8"."j7" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w8"."c6") WHEN 'object' THEN json("w8"."c6") ELSE json_quote("w8"."c6") END AS "c11" FROM (SELECT CASE WHEN (json_type("u1"."value", '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."b"') END AS "j3", json_extract("u1"."value", '$."b"') AS "c2", CASE WHEN (json_type("u1"."value", '$."l"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."l"') END AS "j5", json_extract("u1"."value", '$."l"') AS "c4", CASE WHEN (json_type("u1"."value", '$."m"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."m"') END AS "j7", json_extract("u1"."value", '$."m"') AS "c6" FROM json_each(json_array(json(?1))) AS "u1") AS "w8";
+
+-- case reads.roundtrip_with (fixture toy)
+-- query, binds ?1=$m
+SELECT CASE "w9"."j4" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c3") WHEN 'object' THEN json("w9"."c3") ELSE json_quote("w9"."c3") END AS "c10", CASE "w9"."j6" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c5") WHEN 'object' THEN json("w9"."c5") ELSE json_quote("w9"."c5") END AS "c11", CASE "w9"."j8" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c7") WHEN 'object' THEN json("w9"."c7") ELSE json_quote("w9"."c7") END AS "c12" FROM (SELECT CASE WHEN (json_type("w2"."c1", '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."b"') END AS "j4", json_extract("w2"."c1", '$."b"') AS "c3", CASE WHEN (json_type("w2"."c1", '$."l"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."l"') END AS "j6", json_extract("w2"."c1", '$."l"') AS "c5", CASE WHEN (json_type("w2"."c1", '$."m"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."m"') END AS "j8", json_extract("w2"."c1", '$."m"') AS "c7" FROM (SELECT ?1 AS "c1") AS "w2") AS "w9";
+
+-- case reads.roundtrip_literal (fixture toy)
+-- query
+SELECT CASE "w9"."j4" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c3") WHEN 'object' THEN json("w9"."c3") ELSE json_quote("w9"."c3") END AS "c10", CASE "w9"."j6" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c5") WHEN 'object' THEN json("w9"."c5") ELSE json_quote("w9"."c5") END AS "c11", CASE "w9"."j8" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w9"."c7") WHEN 'object' THEN json("w9"."c7") ELSE json_quote("w9"."c7") END AS "c12" FROM (SELECT CASE WHEN (json_type("w2"."c1", '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."b"') END AS "j4", json_extract("w2"."c1", '$."b"') AS "c3", CASE WHEN (json_type("w2"."c1", '$."l"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."l"') END AS "j6", json_extract("w2"."c1", '$."l"') AS "c5", CASE WHEN (json_type("w2"."c1", '$."m"') IN ('true', 'false', 'array', 'object')) THEN json_type("w2"."c1", '$."m"') END AS "j8", json_extract("w2"."c1", '$."m"') AS "c7" FROM (SELECT json_object('b', json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END), 'l', json(json_array(1)), 'm', json(json_object('x', 1))) AS "c1") AS "w2") AS "w9";
+
+-- case reads.roundtrip_head_collect (fixture toy)
+-- query
+SELECT CASE "w8"."j5" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w8"."c4") WHEN 'object' THEN json("w8"."c4") ELSE json_quote("w8"."c4") END AS "c9", CASE "w8"."j7" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w8"."c6") WHEN 'object' THEN json("w8"."c6") ELSE json_quote("w8"."c6") END AS "c10" FROM (SELECT CASE WHEN (json_type(json_extract("w3"."c2", '$[0]'), '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type(json_extract("w3"."c2", '$[0]'), '$."b"') END AS "j5", json_extract(json_extract("w3"."c2", '$[0]'), '$."b"') AS "c4", CASE WHEN (json_type(json_extract("w3"."c2", '$[#-1]'), '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type(json_extract("w3"."c2", '$[#-1]'), '$."b"') END AS "j7", json_extract(json_extract("w3"."c2", '$[#-1]'), '$."b"') AS "c6" FROM (SELECT json_group_array(json("u1"."value")) FILTER (WHERE ("u1"."value" IS NOT NULL)) AS "c2" FROM json_each(json_array(json(json_object('b', json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END))), json(json_object('b', json(CASE WHEN 0 THEN 'true' WHEN NOT 0 THEN 'false' END))))) AS "u1") AS "w3") AS "w8";
+
+-- case reads.roundtrip_properties (fixture toy)
+-- query
+SELECT CASE "w14"."j11" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w14"."c10") WHEN 'object' THEN json("w14"."c10") ELSE json_quote("w14"."c10") END AS "c15", CASE "w14"."j13" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w14"."c12") WHEN 'object' THEN json("w14"."c12") ELSE json_quote("w14"."c12") END AS "c16" FROM (SELECT CASE WHEN (json_type("w9"."c8", '$."name"') IN ('true', 'false', 'array', 'object')) THEN json_type("w9"."c8", '$."name"') END AS "j11", json_extract("w9"."c8", '$."name"') AS "c10", CASE WHEN (json_type("w9"."c8", '$."age"') IN ('true', 'false', 'array', 'object')) THEN json_type("w9"."c8", '$."age"') END AS "j13", json_extract("w9"."c8", '$."age"') AS "c12" FROM (SELECT CASE WHEN ("m7"."c1" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "m7"."c3", 'name', "m7"."c4", 'age', "m7"."c5")) END AS "c8" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1)) AS "w9") AS "w14";
+
+-- case reads.roundtrip_list_index (fixture toy)
+-- query
+SELECT CASE "w4"."j2" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c1") WHEN 'object' THEN json("w4"."c1") ELSE json_quote("w4"."c1") END AS "c5", "w4"."c3" AS "c6" FROM (SELECT CASE WHEN (json_type(json_array(1, json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END)), '$[1]') IN ('true', 'false', 'array', 'object')) THEN json_type(json_array(1, json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END)), '$[1]') END AS "j2", json_extract(json_array(1, json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END)), '$[1]') AS "c1", json_extract(json_array(json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END), json(CASE WHEN 0 THEN 'true' WHEN NOT 0 THEN 'false' END)), '$[0]') AS "c3") AS "w4";
+
+-- case reads.roundtrip_coalesce (fixture toy)
+-- query
+SELECT "w11"."c8" AS "c12", CASE "w11"."j10" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w11"."c9") WHEN 'object' THEN json("w11"."c9") ELSE json_quote("w11"."c9") END AS "c13" FROM (SELECT "m7"."c3" AS "c8", CASE WHEN (CASE WHEN (CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END IS NOT NULL) THEN CASE WHEN (CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END IS NULL) THEN 'null' WHEN CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END THEN 'true' ELSE 'false' END WHEN ('none' IS NOT NULL) THEN 'text' ELSE 'null' END IN ('true', 'false', 'array', 'object')) THEN CASE WHEN (CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END IS NOT NULL) THEN CASE WHEN (CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END IS NULL) THEN 'null' WHEN CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END THEN 'true' ELSE 'false' END WHEN ('none' IS NOT NULL) THEN 'text' ELSE 'null' END END AS "j10", coalesce(CASE WHEN ("m7"."c5" < '') THEN ("m7"."c5" > 29) END, 'none') AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7") AS "w11";
+
+-- case reads.distinct_types (fixture toy)
+-- query
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT DISTINCT CASE WHEN (json_type("u1"."value", '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."b"') END AS "j3", json_extract("u1"."value", '$."b"') AS "c2" FROM json_each(json_array(json(json_object('b', json(CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END))), json(json_object('b', 1)))) AS "u1") AS "w4";
+
+-- case reads.distinct_types_param (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT DISTINCT CASE WHEN (json_type("u1"."value", '$."b"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."b"') END AS "j3", json_extract("u1"."value", '$."b"') AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1") AS "w4";
+
+-- case reads.equals_boolean_one (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT ((json_extract("u1"."value", '$."b"') = 1) AND ((json_type("u1"."value", '$."b"') IN ('integer', 'real')) OR ((json_extract("u1"."value", '$."b"') IS NULL) OR (1 IS NULL)))) AS "c2", CASE WHEN ((json_extract("u1"."value", '$."b"') IS NULL) OR (1 IS NULL)) THEN NULL ELSE (json_type("u1"."value", '$."b"') = CASE WHEN (1 IS NULL) THEN NULL WHEN 1 THEN 'true' ELSE 'false' END) END AS "c3" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.lists_equal_numbers (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", humemdb_json_equal(json_array("m7"."c5"), json_array(30.0)) AS "c9", humemdb_json_equal(json_array("m7"."c5"), json_array("m7"."c5")) AS "c10", (NOT humemdb_json_equal(json_array("m7"."c4"), json_array('bob'))) AS "c11" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7";
+
+-- case reads.lists_equal_params (fixture toy)
+-- query, binds ?1=$x, ?2=$y, ?3=$x, ?4=$y
+SELECT humemdb_json_equal(?1, ?2) AS "c1", (NOT humemdb_json_equal(?3, ?4)) AS "c2";
+
+-- case reads.lists_equal_nulls (fixture toy)
+-- query
+SELECT NULL AS "c1", 0 AS "c2", NULL AS "c3", 1 AS "c4", 0 AS "c5";
+
+-- case reads.maps_equal (fixture toy)
+-- query
+SELECT 1 AS "c1", NULL AS "c2", 0 AS "c3", 1 AS "c4";
+
+-- case reads.node_coalesce (fixture toy)
+-- refused: read.with
+
+-- case reads.node_case (fixture toy)
+-- refused: read.with
+
+-- case reads.node_max (fixture toy)
+-- refused: read.aggregation
+
+-- case reads.date_year (fixture toy)
+-- refused: read.temporal
+
+-- case reads.date_year_with (fixture toy)
+-- refused: read.temporal
+
+-- case reads.add_text_boolean (fixture toy)
+-- query
+SELECT ('a' || CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END) AS "c1", (CASE WHEN 1 THEN 'true' WHEN NOT 1 THEN 'false' END || 'a') AS "c2";
+
+-- case reads.add_boolean_number (fixture toy)
+-- error: SyntaxError
+
+-- case reads.string_op_types (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT (substr(CASE WHEN (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END = 'text') THEN "u1"."value" ELSE NULL END, 1, length('1')) = '1') AS "c2", (length(CASE WHEN (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END = 'text') THEN "u1"."value" ELSE NULL END) >= length('a') AND substr(CASE WHEN (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END = 'text') THEN "u1"."value" ELSE NULL END, length(CASE WHEN (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END = 'text') THEN "u1"."value" ELSE NULL END) - length('a') + 1) = 'a') AS "c3", (instr(CASE WHEN (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END = 'text') THEN "u1"."value" ELSE NULL END, '1') > 0) AS "c4" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.order_types (fixture toy)
+-- refused: read.unwind
+
+-- case reads.sum_text (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT coalesce(sum(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END), humemdb_sum_nan(count(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END)), 0) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.avg_text (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT humemdb_avg(avg(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END), count(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END)) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.sum_numbers (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT coalesce(sum(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END), humemdb_sum_nan(count(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END)), 0) AS "c2", humemdb_avg(avg(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END), count(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('sum() and avg() take numbers') END)) AS "c3" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.case_sum (fixture toy)
+-- query
+SELECT coalesce(sum(CASE WHEN ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END IS NULL) OR (CASE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END END IN ('n', 'null'))) THEN CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'z' END ELSE humemdb_type_fail('sum() and avg() take numbers') END), humemdb_sum_nan(count(CASE WHEN ((CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END IS NULL) OR (CASE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE CASE WHEN ("m7"."c3" = 1) THEN 'integer' ELSE 'text' END END IN ('n', 'null'))) THEN CASE WHEN ("m7"."c3" = 1) THEN 1 ELSE 'z' END ELSE humemdb_type_fail('sum() and avg() take numbers') END)), 0) AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7";
+
+-- case reads.toint_map_text (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'b', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS INTEGER) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_integer(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c2", CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS REAL) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_float(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c3" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.toint_text_map (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'b', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS INTEGER) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_integer(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.toint_list (fixture toy)
+-- error: TypeError
+
+-- case reads.tostring_list (fixture toy)
+-- error: SyntaxError
+
+-- case reads.size_integer (fixture toy)
+-- error: SyntaxError
+
+-- case reads.abs_list (fixture toy)
+-- error: SyntaxError
+
+-- case reads.head_text (fixture toy)
+-- error: SyntaxError
+
+-- case reads.round_half (fixture toy)
+-- query
+SELECT CAST(CASE WHEN abs((- 0.5) + 0.0) >= 4503599627370496 OR (- 0.5) = CAST((- 0.5) AS INTEGER) THEN (- 0.5) ELSE CAST((- 0.5) AS INTEGER) - ((- 0.5) < 0) + ((- 0.5) - (CAST((- 0.5) AS INTEGER) - ((- 0.5) < 0)) >= 0.5) END AS REAL) AS "c1", CAST(CASE WHEN abs(0.5 + 0.0) >= 4503599627370496 OR 0.5 = CAST(0.5 AS INTEGER) THEN 0.5 ELSE CAST(0.5 AS INTEGER) - (0.5 < 0) + (0.5 - (CAST(0.5 AS INTEGER) - (0.5 < 0)) >= 0.5) END AS REAL) AS "c2", CAST(CASE WHEN abs((- 1.5) + 0.0) >= 4503599627370496 OR (- 1.5) = CAST((- 1.5) AS INTEGER) THEN (- 1.5) ELSE CAST((- 1.5) AS INTEGER) - ((- 1.5) < 0) + ((- 1.5) - (CAST((- 1.5) AS INTEGER) - ((- 1.5) < 0)) >= 0.5) END AS REAL) AS "c3";
+
+-- case reads.unwind_scalar (fixture toy)
+-- query
+SELECT CASE "w4"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w4"."c2") WHEN 'object' THEN json("w4"."c2") ELSE json_quote("w4"."c2") END AS "c5" FROM (SELECT CASE WHEN ("u1"."type" IN ('true', 'false', 'array', 'object')) THEN "u1"."type" END AS "j3", "u1"."value" AS "c2" FROM json_each(CASE WHEN ('abc' IS NULL) THEN NULL ELSE json_array('abc') END) AS "u1") AS "w4";
+
+-- case reads.unwind_scalar_map (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE "w5"."j4" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w5"."c3") WHEN 'object' THEN json("w5"."c3") ELSE json_quote("w5"."c3") END AS "c6" FROM (SELECT CASE WHEN ("u2"."type" IN ('true', 'false', 'array', 'object')) THEN "u2"."type" END AS "j4", "u2"."value" AS "c3" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1" JOIN json_each(CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (json_type("u1"."value", '$."x"') = 'null')) THEN NULL WHEN (json_type("u1"."value", '$."x"') = 'array') THEN json_extract("u1"."value", '$."x"') ELSE json_array(CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json(json_extract("u1"."value", '$."x"')) WHEN 'object' THEN json(json_extract("u1"."value", '$."x"')) WHEN 'text' THEN json_quote(json_extract("u1"."value", '$."x"')) ELSE json_extract("u1"."value", '$."x"') END) END) AS "u2") AS "w5";
+
+-- case reads.size_map_text (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN (json_type("u1"."value", '$."x"') = 'text') THEN length(json_extract("u1"."value", '$."x"')) WHEN (json_type("u1"."value", '$."x"') IN ('array', 'object')) THEN json_array_length(json_extract("u1"."value", '$."x"')) WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (json_type("u1"."value", '$."x"') = 'null')) THEN NULL ELSE humemdb_type_fail('size() takes a string or a list') END AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.size_nul (fixture toy)
+-- query, binds ?1=$x
+SELECT humemdb_text_length(?1) AS "c1";
+
+-- case reads.nul_literal (fixture toy)
+-- query
+SELECT humemdb_text_length(('a' || char(0) || 'b')) AS "c1";
+
+-- case reads.add_text_boolean_map (fixture toy)
+-- query, binds ?1=$m (json), ?2=$m (json), ?3=$m (json), ?4=$m (json)
+SELECT ('a' || humemdb_text(CASE WHEN (CASE json_type(?2, '$."b"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?2, '$."b"') END = 'b') THEN CASE WHEN json_extract(?1, '$."b"') THEN 'true' WHEN NOT json_extract(?1, '$."b"') THEN 'false' END ELSE json_extract(?1, '$."b"') END)) AS "c1", (humemdb_text(CASE WHEN (CASE json_type(?4, '$."b"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type(?4, '$."b"') END = 'b') THEN CASE WHEN json_extract(?3, '$."b"') THEN 'true' WHEN NOT json_extract(?3, '$."b"') THEN 'false' END ELSE json_extract(?3, '$."b"') END) || 'a') AS "c2";
+
+-- case reads.add_text_boolean_unwind (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT ('a' || humemdb_text(CASE WHEN (CASE json_type("u1"."value", '$."b"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."b"') END = 'b') THEN CASE WHEN json_extract("u1"."value", '$."b"') THEN 'true' WHEN NOT json_extract("u1"."value", '$."b"') THEN 'false' END ELSE json_extract("u1"."value", '$."b"') END)) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.arith_sub_mixed (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT humemdb_sub(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('-, *, /, % and ^ take numbers') END, 1) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.arith_mul_mixed (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT humemdb_mul(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('-, *, /, % and ^ take numbers') END, 2) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.arith_div_mixed (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT (CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('-, *, /, % and ^ take numbers') END / 2) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.arith_neg_mixed (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT humemdb_neg(CASE WHEN (("u1"."type" IS NULL) OR (CASE "u1"."type" WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE "u1"."type" END IN ('n', 'null'))) THEN "u1"."value" ELSE humemdb_type_fail('-x takes a number') END) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.arith_add_bool_mixed (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT humemdb_add(CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('array', 'null'))) THEN json_extract("u1"."value", '$."x"') ELSE humemdb_type_fail('+ does not add a boolean to a number: write a text with toString(x) to join it') END, 1) AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.toint_texts (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE "w6"."j3" WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json("w6"."c2") WHEN 'object' THEN json("w6"."c2") ELSE json_quote("w6"."c2") END AS "c7", "w6"."c4" AS "c8", "w6"."c5" AS "c9" FROM (SELECT CASE WHEN (json_type("u1"."value", '$."x"') IN ('true', 'false', 'array', 'object')) THEN json_type("u1"."value", '$."x"') END AS "j3", json_extract("u1"."value", '$."x"') AS "c2", CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'b', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS INTEGER) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_integer(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c4", CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS REAL) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_float(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c5" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1") AS "w6";
+
+-- case reads.toint_text_literal (fixture toy)
+-- query
+SELECT humemdb_to_integer('42.9') AS "c1", humemdb_to_float(' 7 ') AS "c2", humemdb_to_integer('0x1A') AS "c3", humemdb_to_integer('12abc') AS "c4", humemdb_to_float('1d') AS "c5";
+
+-- case reads.toint_text_property (fixture toy)
+-- query
+SELECT "m7"."c3" AS "c8", humemdb_to_integer("m7"."c4") AS "c9", humemdb_to_float("m7"."c4") AS "c10" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7";
+
+-- case reads.toint_out_of_range (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'b', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS INTEGER) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_integer(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.toint_boolean_map (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'b', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS INTEGER) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_integer(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.tofloat_boolean_map (fixture toy)
+-- query, binds ?1=$l (json)
+SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END IN ('n', 'null'))) THEN CAST(json_extract("u1"."value", '$."x"') AS REAL) WHEN (CASE json_type("u1"."value", '$."x"') WHEN 'true' THEN 'b' WHEN 'false' THEN 'b' WHEN 'integer' THEN 'n' WHEN 'real' THEN 'n' ELSE json_type("u1"."value", '$."x"') END = 'text') THEN humemdb_to_float(json_extract("u1"."value", '$."x"')) ELSE humemdb_type_fail('toInteger() and toFloat() take a number, a boolean, or a string') END AS "c2" FROM json_each(CASE WHEN (?1 = 'null') THEN NULL ELSE ?1 END) AS "u1";
+
+-- case reads.int_real_big_equal (fixture toy)
+-- query, binds ?1=$x, ?2=$y
+SELECT 0 AS "c1", humemdb_json_equal(?1, ?2) AS "c2", 1 AS "c3";
 

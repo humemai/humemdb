@@ -4304,6 +4304,34 @@ mod tests {
         meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok()
     }
 
+    /// #821: the functions that a Cypher read compiles to (`humemdb_json_equal`, `humemdb_to_integer`, and the rest of
+    /// `humemdb_cypher::functions::FUNCTIONS`) exist only in the SQLite connection, so a statement that calls one never
+    /// goes to the copy: the router lets only `count`, `sum`, `avg`, `min`, `max` through.
+    #[test]
+    fn a_read_that_calls_a_function_of_humemdb_stays_on_sqlite() {
+        assert!(!humemdb_cypher::functions::FUNCTIONS.is_empty());
+        for f in humemdb_cypher::functions::FUNCTIONS {
+            assert!(
+                !kept(&format!("SELECT {}(a, b) FROM t", f.name)),
+                "{} reaches the copy",
+                f.name
+            );
+            assert!(
+                !kept(&format!("SELECT a FROM t WHERE {}(a, b) = 1", f.name)),
+                "{} reaches the copy in a WHERE",
+                f.name
+            );
+        }
+        // the JSON functions that the same reads use are not on the list either
+        for sql in [
+            "SELECT a FROM t WHERE a IN (SELECT value FROM json_each(?))",
+            "SELECT json_extract(?, 'x') FROM t",
+            "SELECT json_type(?, 'x') FROM t",
+        ] {
+            assert!(!kept(sql), "{sql}");
+        }
+    }
+
     /// #823: the forms that SQLite and DuckDB read differently stay on SQLite; their neighbours that are the same on both
     /// stay eligible, and so do the statements that the benchmark sends to the copy.
     #[test]

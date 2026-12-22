@@ -516,7 +516,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
     };
     let pa = Pred::random(rng, 2);
     let pb = Pred::random(rng, 1);
-    let family = rng.below(16);
+    let family = rng.below(17);
     let mut q = match family {
         0 => {
             let w = pa.text("p", &mut ctx, rng);
@@ -887,6 +887,7 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
                 ordered: false,
             }
         }
+        16 => carriers(g, rng),
         _ => {
             // shortestPath between two people: the least length of a trail, no row without one;
             // a start that is the end raises in Neo4j, so the two differ
@@ -913,8 +914,104 @@ fn query(g: &Graph, rng: &mut Rng) -> Query {
             }
         }
     };
-    q.params = Value::Object(ctx.params);
+    if q.params.is_null() {
+        q.params = Value::Object(ctx.params);
+    }
     q
+}
+
+/// `age <op> v` in Cypher's three-valued logic, where `v` may be of any type: a number compares
+/// with a number, a text or a boolean is never equal to one and is not ordered against one, and
+/// a null on either side gives null (#820).
+fn compare_value(age: Option<i64>, op: &str, v: &Value) -> Option<bool> {
+    let age = age?;
+    if v.is_null() {
+        return None;
+    }
+    let order = if let Some(i) = v.as_i64() {
+        age.cmp(&i)
+    } else if let Some(f) = v.as_f64() {
+        (age as f64).partial_cmp(&f)?
+    } else {
+        return match op {
+            "=" => Some(false),
+            "<>" => Some(true),
+            _ => None,
+        };
+    };
+    Some(match op {
+        "=" => order.is_eq(),
+        "<>" => order.is_ne(),
+        "<" => order.is_lt(),
+        "<=" => order.is_le(),
+        ">" => order.is_gt(),
+        _ => order.is_ge(),
+    })
+}
+
+/// One value of any type, compared with a person's age, handed over in one of four ways: written
+/// in the statement, as a whole parameter, as the key of a parameter that is a map, or as the
+/// element of a list that `collect()` made. All four must give the answer of the evaluator, or be
+/// refused (#820): the type of a value may not depend on how it reached the comparison.
+fn carriers(g: &Graph, rng: &mut Rng) -> Query {
+    let pool = [
+        json!(25),
+        json!(30),
+        json!(30.0),
+        json!(30.5),
+        json!(41),
+        json!("30"),
+        json!("Ada"),
+        json!(true),
+        json!(false),
+        Value::Null,
+    ];
+    let v = rng.pick(&pool).clone();
+    let op = *rng.pick(&["=", "<>", "<", "<=", ">", ">=", "IN"]);
+    let carrier = rng.below(4);
+    let text = match &v {
+        Value::String(s) => format!("'{s}'"),
+        other => other.to_string(),
+    };
+    let (prefix, operand, params) = match carrier {
+        0 => (String::new(), text.clone(), json!({})),
+        1 => (String::new(), "$v".to_owned(), json!({"v": v})),
+        2 => (String::new(), "$m.k".to_owned(), json!({"m": {"k": v}})),
+        _ => (
+            format!("WITH [{text}] AS l UNWIND l AS x WITH collect(x) AS vs "),
+            "vs[0]".to_owned(),
+            json!({}),
+        ),
+    };
+    let family = [
+        "carrier-literal",
+        "carrier-parameter",
+        "carrier-map",
+        "carrier-collected",
+    ][carrier];
+    let (expr, op) = if op == "IN" {
+        (format!("p.age IN [{operand}]"), "=")
+    } else {
+        (format!("p.age {op} {operand}"), op)
+    };
+    let rows = g
+        .people
+        .iter()
+        .map(|p| {
+            vec![
+                json!(p.id),
+                compare_value(p.age, op, &v).map_or(Value::Null, |b| json!(b)),
+            ]
+        })
+        .collect();
+    Query {
+        family,
+        text: format!("{prefix}MATCH (p:Person) RETURN p.id AS id, {expr} AS r"),
+        params,
+        columns: vec!["id", "r"],
+        rows,
+        ordered: false,
+    }
 }
 
 fn rows_text(rows: &[Vec<Value>], ordered: bool) -> Vec<String> {

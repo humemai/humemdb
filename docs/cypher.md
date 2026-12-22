@@ -380,6 +380,41 @@ A statement that cannot run is refused by `explain` as it is by `cypher`.
 
 A write that uses a label, relationship type, or property that has no table or column is refused, and the message says to declare it or to open the file with `open_graph=True`. With the option, `CREATE`, `MATCH`, `MERGE`, `SET`, `REMOVE`, and `DELETE` work on such names, as open nodes and relationships (a row of a table you declared still needs a column for a new property, as in [limits](limits.md)) as they do on mapped tables, with no new syntax: one label per node, a relationship with a type, and properties of any simple type. A relationship pattern with no type reads the open relationships too. [Graph with names nobody declared](data-models.md#graph-with-names-nobody-declared) has an example and every rule, and [limits](limits.md) lists what is refused.
 
+## Values of unknown type, lists, and nodes in lists
+
+A value that the statement gives no type (a key of a map or of a parameter, an element of a list, the result of a `CASE` or `coalesce()` over values of two types) keeps its own type, as Neo4j has it. A stored `true` is not `1`, the text `'3'` is not the number 3, and a list is not text. The rule is the same for every operator, whether the value is written in the statement, sent as a parameter, read from a map, or taken from a list.
+
+| Written as | Answer |
+|---|---|
+| `p.id = r.id` where `r.id` is `'3'`, or `true`, and `p.id` is a column of integers | false (`<>` is true), so no row is found, changed, or deleted; `3.0` is the number 3 |
+| `p.age > $m.x` where `x` is `'35'` | null: a text is not ordered against a number |
+| `CASE p.id WHEN $m.x THEN ...` | the same comparison as `=` |
+| `CASE WHEN c THEN 0 ELSE 'keep' END` | a value of either type: `= 'keep'`, `<> 'keep'`, `IN`, and the result use the type of the branch that was taken |
+| `x IN list` where `list` is null (a missing key, `split(null, ',')`, `labels(c)` of a null `c`) | null, so `NOT x IN list` keeps no row. An empty list gives false |
+| `UNWIND $l AS x` and `size($l)` where `l` is null | no row, and null |
+
+A node or relationship that a list, a `collect()`, or an `UNWIND` holds is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
+
+```python
+people = humemdb.connect(":memory:")
+people.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+people.execute("INSERT INTO person VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Alan'), (4, 'Edsger')")
+people.cypher(
+    """
+    MATCH (p:person) WHERE p.id < 3 WITH collect(p) AS keep
+    MATCH (q:person) WHERE NOT q IN keep
+    DETACH DELETE q
+    """
+)
+print(people.cypher("MATCH (p:person) RETURN p.name AS name ORDER BY name").data())
+```
+
+```text
+[{'name': 'Ada'}, {'name': 'Grace'}]
+```
+
+That deletes the nodes that are not in `keep`. The key is read from the node's key properties, so a node over several tables, a node whose key column is no property, and a relationship over a foreign key are refused with the fix (compare `id()`, as in `id(q) IN collect(id(p))`), and so is a node compared with a value of unknown type.
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.

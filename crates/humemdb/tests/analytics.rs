@@ -916,3 +916,127 @@ fn a_capture_given_up_is_set_up_again_and_no_handle_answers_from_the_old_copy() 
     drop((db, other));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #823: the position of the log is the counter of `humemdb_analytics_log` in `sqlite_sequence`, which any program may
+/// reset (`DELETE FROM sqlite_sequence` is a common way to restart AUTOINCREMENT). A copy that trusts the counter alone
+/// then skips the changes written after the reset, or applies none of them when the new position equals its watermark.
+#[test]
+fn a_reset_of_sqlite_sequence_never_leaves_the_copy_behind() {
+    let q = "SELECT count(*), sum(n), max(n) FROM t";
+    let mut bad = Vec::new();
+    for (reset_name, reset) in [
+        ("DELETE FROM sqlite_sequence", "DELETE FROM sqlite_sequence"),
+        (
+            "UPDATE sqlite_sequence SET seq = 0",
+            "UPDATE sqlite_sequence SET seq = 0",
+        ),
+    ] {
+        // after the reset: fewer writes than the old watermark, as many as it, more than it
+        for (label, writes) in [("fewer", 1usize), ("equal", 3), ("more", 5)] {
+            let dir = scratch(&format!("reset-{}-{label}", reset_name.len()));
+            let db = Database::open(dir.join("s.db")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER);
+                 INSERT INTO t VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1)",
+            )
+            .unwrap();
+            db.analytical_internal(q, &[]).unwrap();
+            // three changes, caught up: the watermark is the position of the log, 3
+            db.execute_batch("UPDATE t SET n = 10 WHERE id = 1; UPDATE t SET n = 10 WHERE id = 2; UPDATE t SET n = 10 WHERE id = 3")
+                .unwrap();
+            same(
+                &db.query(q, &[]).unwrap().to_values(),
+                &db.analytical_internal(q, &[]).unwrap().to_values(),
+                "before the reset",
+            );
+            db.execute(reset, &[]).unwrap();
+            // "equal" writes as many changes as the old watermark, 3
+            for k in 0..writes {
+                db.execute(
+                    "UPDATE t SET n = ?1 WHERE id = ?2",
+                    &[
+                        Value::Integer(100 + k as i64),
+                        Value::Integer(4 + (k as i64 % 3)),
+                    ],
+                )
+                .unwrap();
+            }
+            let want = db.query(q, &[]).unwrap().to_values();
+            let got = db.analytical_internal(q, &[]).unwrap().to_values();
+            if want != got {
+                bad.push(format!(
+                    "{reset_name}, {label}: SQLite {want:?}, copy {got:?}"
+                ));
+            }
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "the copy kept wrong rows:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn random_changes_with_the_log_position_reset_between_reads_answer_as_sqlite_does() {
+    let dir = scratch("random-reset");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO tags (slug, weight) VALUES ('s0', 1), ('s1', 2), ('s2', 3)")
+        .unwrap();
+    agree(&db, 0);
+    let mut g = Lcg(11);
+    for round in 1..=40 {
+        for _ in 0..=g.next(3) {
+            change(&mut g, &db);
+        }
+        if round % 4 == 1 {
+            db.execute("DELETE FROM sqlite_sequence", &[]).unwrap();
+        } else if round % 4 == 3 {
+            db.execute("UPDATE sqlite_sequence SET seq = 0", &[])
+                .unwrap();
+        }
+        agree(&db, round);
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #823: DuckDB's file lock does not conflict inside one process, so two handles on one file can both open the
+/// copy read-write, and the second one's checkpoints corrupt the first one's view. Whatever the library does about
+/// it (refuse the second copy or share it), no read may answer wrongly, and a refusal must say what to do.
+#[test]
+fn two_handles_on_one_file_never_open_the_copy_twice_and_never_answer_wrong() {
+    let dir = scratch("two-handles");
+    let path = dir.join("h.db");
+    let a = Database::open(&path).unwrap();
+    let b = Database::open(&path).unwrap();
+    a.execute_batch(SCHEMA).unwrap();
+    a.execute_batch("INSERT INTO tags (slug, weight) VALUES ('s0', 1), ('s1', 2), ('s2', 3)")
+        .unwrap();
+    let mut g = Lcg(5);
+    let mut refused = 0;
+    for round in 1..=12 {
+        let (writer, reader) = if round % 2 == 0 { (&a, &b) } else { (&b, &a) };
+        change(&mut g, writer);
+        for q in QUERIES {
+            let lite = reader.query(q, &[]).unwrap().to_values();
+            match reader.analytical_internal(q, &[]) {
+                Ok(duck) => same(&lite, &duck.to_values(), &format!("round {round}: {q}")),
+                Err(e) => {
+                    let why = e.to_string();
+                    assert!(
+                        why.contains("another handle") || why.contains("already open"),
+                        "round {round}: an unclear refusal: {why}"
+                    );
+                    refused += 1;
+                }
+            }
+        }
+    }
+    eprintln!("refused {refused} reads of the second handle");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -3760,7 +3760,12 @@ impl Connection {
     /// and no graph is stored (#510). The notice waits for the next statement to carry it, and a
     /// mapping that lacks the same indexes does not give it again.
     fn note_traversal(&self, sh: &Shared, mapping: &Mapping) -> Result<()> {
-        let text = catalog::traversal_notice(&self.conn, mapping, sh.declared.as_ref())?;
+        // the notice is a hint: what cannot be read for it gives none, and no statement fails for it. A stop is not a failure
+        // of the hint but the caller's answer
+        let text = match catalog::traversal_notice(&self.conn, mapping, sh.declared.as_ref()) {
+            Err(e) if is_interrupt(&e) => return Err(e),
+            read => read.ok().flatten(),
+        };
         let mut told = lock(&sh.traversal);
         match text {
             None => {

@@ -26,7 +26,7 @@ def test_a_sql_parameter_with_an_equals_sign_is_stored_whole(tmp_path):
 def test_nan_is_refused_with_a_message_and_stores_nothing(tmp_path):
     db = str(tmp_path / "m.db")
     assert run(db, "CREATE TABLE t(a)").returncode == 0
-    for text in ("NaN", "Infinity", "[NaN]"):
+    for text in ("NaN", "[NaN]"):
         done = run(db, "INSERT INTO t VALUES (?)", "-p", text)
         assert done.returncode != 0
         assert "cannot be stored" in done.stderr
@@ -34,3 +34,16 @@ def test_nan_is_refused_with_a_message_and_stores_nothing(tmp_path):
     quoted = run(db, "INSERT INTO t VALUES (?)", "-p", '"NaN"')
     assert quoted.returncode == 0, quoted.stderr
     assert run(db, "SELECT a FROM t").stdout.strip() == '{"a": "NaN"}'
+
+
+def test_text_that_starts_like_nan_is_text_and_a_cypher_message_keeps_the_name(tmp_path):
+    db = str(tmp_path / "m.db")
+    assert run(db, "CREATE TABLE t(a)").returncode == 0
+    for text in ("NaNosecond", "Infinity Labs"):
+        assert run(db, "INSERT INTO t VALUES (?)", "-p", text).returncode == 0
+    assert run(db, "SELECT a FROM t ORDER BY rowid").stdout.splitlines() == [
+        '{"a": "NaNosecond"}',
+        '{"a": "Infinity Labs"}',
+    ]
+    done = run(db, "--cypher", "RETURN $x AS x", "-p", "x=NaN")
+    assert done.returncode != 0 and "--param 'x=\"NaN\"'" in done.stderr

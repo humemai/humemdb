@@ -61,6 +61,8 @@ def test_numpy_scalars_are_numbers_and_arrays_stay_vectors(mem):
         mem.execute("SELECT ?", (np.uint64(2**63),))
     with pytest.raises(humemdb.ProgrammingError):
         mem.execute("SELECT ?", (np.zeros((2, 2), dtype="float32"),))
+    with pytest.raises(humemdb.ProgrammingError, match="complex"):
+        mem.execute("SELECT ?", (np.complex128(1 + 2j),))
     assert mem.cypher("RETURN $x AS x", x=np.int64(3)).single()["x"] == 3
 
 
@@ -71,6 +73,10 @@ def test_an_empty_statement_does_nothing_and_returns_no_rows(mem):
         assert cursor.description is None
         assert cursor.rowcount == -1
     assert mem.cursor().execute("").fetchone() is None
+    closed = humemdb.connect(":memory:")
+    closed.close()
+    with pytest.raises(humemdb.ProgrammingError):
+        closed.execute("")
 
 
 def test_fetchmany_follows_sqlite3_of_python_3_13(mem):

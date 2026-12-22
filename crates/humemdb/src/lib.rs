@@ -1952,7 +1952,8 @@ fn unwritable_folder(target: &str, e: rusqlite::Error) -> Error {
         return Error::Open(format!(
             "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
              `{target}-shm` beside it to read a WAL database, and the folder (or the file) is \
-             read-only. Make the folder writable, or copy the database to a folder that is"
+             read-only. Make the folder writable, or close every program that has the database open \
+             and copy it, with its `-wal` file, to a folder that is"
         ));
     }
     Error::from(e)

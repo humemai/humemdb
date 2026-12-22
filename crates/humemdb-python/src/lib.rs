@@ -1051,6 +1051,14 @@ fn scalar_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     if format == "?" {
         return Ok(Some(Value::Boolean(ob.is_truthy()?)));
     }
+    // `__float__` of a complex number drops its imaginary part: never a conversion
+    if format.contains('Z') {
+        return Err(ProgrammingError::new_err(format!(
+            "a complex number ({}) cannot be a parameter: pass its real and imaginary parts as \
+             two floats",
+            ob.get_type().name()?
+        )));
+    }
     if ob.hasattr("__index__")? {
         let n = ob.call_method0("__index__")?;
         return n
@@ -1943,7 +1951,9 @@ impl Cursor {
         self.check_closed()?;
         let text = sql.to_str()?;
         if only_blanks_and_comments(text) {
-            // as `sqlite3`: nothing to run, no rows, and the cursor forgets its last result
+            // as `sqlite3`: nothing to run, no rows, and the cursor forgets its last result; a
+            // closed connection and a connection inherited by a fork are refused as ever
+            self.conn.get().run(py, |_| Ok(()))?;
             self.columns = Arc::default();
             self.sql = None;
             self.rows = Rows::default();

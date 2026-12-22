@@ -144,7 +144,7 @@ A cursor and a Cypher result are also Arrow streams (the Arrow PyCapsule interfa
 
 ## From a shell
 
-`humemdb` is also a command, and `python -m humemdb` the same, for a shell that has no Python session of its own, such as an agent's. It runs one statement on a file and prints each row as one JSON object on a line. `--cypher` says the statement is Cypher, `--param` gives a parameter (`NAME=VALUE` for `$NAME` in Cypher, the values in order for the `?` marks of SQL, where `a=b` is the text `a=b`; a value is JSON when it parses and text otherwise, and `NaN` and `Infinity`, which SQLite cannot store, are refused: write `'"NaN"'` for the text), `-` reads the statement from standard input, and an error goes to standard error with exit status 1.
+`humemdb` is also a command, and `python -m humemdb` the same, for a shell that has no Python session of its own, such as an agent's. It runs one statement on a file and prints each row as one JSON object on a line. `--cypher` says the statement is Cypher, `--param` gives a parameter (`NAME=VALUE` for `$NAME` in Cypher, the values in order for the `?` marks of SQL, where `a=b` is the text `a=b`; a value is JSON when it parses and text otherwise, and `NaN`, which SQLite would keep as NULL, is refused: write `'"NaN"'` for the text), `-` reads the statement from standard input, and an error goes to standard error with exit status 1.
 
 ```python
 import subprocess

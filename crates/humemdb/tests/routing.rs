@@ -1100,11 +1100,11 @@ fn one_slow_read_of_a_lookup_starts_no_build_but_several_in_a_row_do() {
     const Q: &str = "SELECT amount FROM big WHERE id = ?";
     let (db, dir) = unbuilt("auto-build-slow-once", 200_000);
     let ask = |i: i64| db.query_routed(Q, &[Value::Integer(i)]).unwrap();
+    db.set_route_observing(false);
     // the lookup is judged once and remembered as staying on SQLite
     for i in 1..5 {
         ask(i);
     }
-    db.set_route_observing(false);
     // a slow read, fast reads, a slow one, fast reads: no two slow reads in a row, so nothing moves
     for round in 0..3 {
         db.observe_route_read(Q, 2.3e6);

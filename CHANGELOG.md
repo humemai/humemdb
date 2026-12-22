@@ -1,6 +1,11 @@
-# Unreleased
+# Changes in 0.5.1
 
-- A `VACUUM INTO` backup of a database larger than the page cache (32 MiB) had wrong checksums on part of its pages, so HumemDB refused to read its own backup. New backups are right ([#836](https://github.com/humemai/humemdb/issues/836)). A backup made before this fix holds all its data: run `humemdb.repair_checksums(path)` on it, then open it.
+0.5.1 repairs backups. Upgrade if you make backups with `VACUUM INTO`.
+
+- A `VACUUM INTO` backup of a database larger than the page cache (32 MiB) had wrong checksums on part of its pages, so HumemDB refused to read its own backup. Every release from 0.2.0 to 0.5.0 has this fault; the database itself was never affected. New backups are right ([#836](https://github.com/humemai/humemdb/issues/836), [#837](https://github.com/humemai/humemdb/pull/837)).
+- A backup made before this release holds all its data: run `humemdb.repair_checksums(path)` on it, then open it.
+
+Nothing else in the package changes, and no code that ran on 0.5.0 has to change.
 
 # Changes in 0.5.0
 

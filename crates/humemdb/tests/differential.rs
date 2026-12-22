@@ -291,8 +291,10 @@ const REAL_EDGES: [f64; 14] = [
     1e-300,
     3.0,
 ];
-const TEXT_EDGES: [&str; 12] = [
-    "", "05", "5", " 5", "abc", "5.0", "1e3", "Abc", "é", "É", "a%", "-0",
+// the Boolean words (#823): SQLite reads the leading number of a text used as a condition (`'true'` is 0), DuckDB casts it
+const TEXT_EDGES: [&str; 20] = [
+    "", "05", "5", " 5", "abc", "5.0", "1e3", "Abc", "é", "É", "a%", "-0", "true", "false", "t",
+    "f", "y", "no", "0", "1",
 ];
 const INT_COLS: [&str; 3] = ["id", "i", "j"];
 const REAL_COLS: [&str; 2] = ["r", "s"];
@@ -377,12 +379,13 @@ fn lit_real(g: &mut Lcg) -> String {
 }
 
 fn param(g: &mut Lcg, params: &mut Vec<Value>) -> String {
-    params.push(match g.next(6) {
+    params.push(match g.next(7) {
         0 => Value::Null,
         1 => Value::Integer(*g.pick(&INT_EDGES)),
         2 => Value::Real(*g.pick(&REAL_EDGES)),
         3 => Value::from(*g.pick(&TEXT_EDGES)),
         4 => Value::Integer(g.next(10) as i64),
+        6 => Value::Boolean(g.next(2) == 0),
         _ => Value::Real(g.next(40) as f64 / 8.0),
     });
     "?".into()
@@ -462,10 +465,135 @@ fn predicate(g: &mut Lcg, depth: u32, params: &mut Vec<Value>, qual: &str) -> St
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// the forms of #823: what the generator above never writes (it brackets every nested expression, and its
+// conditions are always comparisons). They read the table `w`, whose text columns hold Boolean words only: one
+// other value in a column turns the wrong answer into an error that falls back to SQLite.
+// ---------------------------------------------------------------------------------------------
+
+const WORDS_SCHEMA: &str = "
+    CREATE TABLE w (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s TEXT, active TEXT, flag TEXT, e TEXT, b TEXT, date TEXT);
+    INSERT INTO w VALUES (1, 9223372036854775807, 0, 0.5, 'a', 'true', 'y', 'q', 'w', '2020-01-01');
+    INSERT INTO w VALUES (2, 0, 9223372036854775807, 1.5, 'b', 'false', 'no', 'w', 'x', '2021-02-02');
+    INSERT INTO w VALUES (3, 5, 1, 2.5, 'c', 't', 'f', 'e', 'y', '2022-03-03');
+    INSERT INTO w VALUES (4, -3, 7, -0.5, 'd', 'y', '1', 'r', 'z', '2023-04-04');
+    INSERT INTO w VALUES (5, 2, 2, 3.0, 'e', 'no', '0', 't', 'u', '2024-05-05');
+";
+
+const W_ANY: [&str; 10] = ["i", "j", "id", "r", "s", "active", "flag", "1", "3", "'a'"];
+const W_CONDITIONS: [&str; 7] = ["active", "flag", "s", "i", "r", "e", "b"];
+
+/// `+ - * ||` and `IN`, `BETWEEN` and comparisons written without brackets: the two parsers group them differently.
+fn unbracketed(g: &mut Lcg, p: &mut Vec<Value>) -> String {
+    let leaf = |g: &mut Lcg, p: &mut Vec<Value>| match g.next(8) {
+        0 => param(g, p),
+        _ => g.pick(&W_ANY).to_string(),
+    };
+    let ops = ["+", "-", "*", "||"];
+    let cmp = *g.pick(&["=", "<>", "<", ">", "<=", ">="]);
+    match g.next(5) {
+        0 => {
+            let (a, b, c) = (leaf(g, p), leaf(g, p), leaf(g, p));
+            format!(
+                "SELECT {a} {} {b} {} {c}, id FROM w ORDER BY 2",
+                g.pick(&ops),
+                g.pick(&ops)
+            )
+        }
+        1 => {
+            let (a, b, c, d) = (leaf(g, p), leaf(g, p), leaf(g, p), leaf(g, p));
+            format!("SELECT id FROM w WHERE {a} {cmp} {b} IN ({c}, {d}) ORDER BY 1")
+        }
+        2 => {
+            let (a, b, c, d) = (leaf(g, p), leaf(g, p), leaf(g, p), leaf(g, p));
+            format!("SELECT id FROM w WHERE {a} {cmp} {b} BETWEEN {c} AND {d} ORDER BY 1")
+        }
+        3 => {
+            let (a, b, c, d) = (leaf(g, p), leaf(g, p), leaf(g, p), leaf(g, p));
+            format!("SELECT {a} BETWEEN {b} AND {c} {cmp} {d}, id FROM w ORDER BY 2")
+        }
+        _ => {
+            let (a, b, c) = (leaf(g, p), leaf(g, p), leaf(g, p));
+            format!(
+                "SELECT {a} {cmp} {b} {} {c}, id FROM w ORDER BY 2",
+                g.pick(&ops)
+            )
+        }
+    }
+}
+
+/// An operand used as a condition, in `WHERE`, `ON`, `HAVING` and the select list.
+fn bare_condition(g: &mut Lcg, p: &mut Vec<Value>) -> String {
+    let col = *g.pick(&W_CONDITIONS);
+    match g.next(10) {
+        0 => format!("SELECT count(*) FROM w WHERE {col}"),
+        1 => format!("SELECT count(*) FROM w WHERE NOT {col}"),
+        2 => format!("SELECT id FROM w WHERE {col} AND i > 0 ORDER BY 1"),
+        3 => format!("SELECT id FROM w WHERE i > 0 OR {col} ORDER BY 1"),
+        4 => format!("SELECT id FROM w GROUP BY id HAVING max({col}) ORDER BY 1"),
+        5 => format!("SELECT a.id, b.id FROM w a LEFT JOIN w b ON b.{col} ORDER BY 1, 2"),
+        6 => format!("SELECT {col} AND i > 0, id FROM w ORDER BY 2"),
+        7 => {
+            let q = param(g, p);
+            format!("SELECT id FROM w WHERE {q} ORDER BY 1")
+        }
+        8 => format!(
+            "SELECT id FROM w WHERE '{}' ORDER BY 1",
+            g.pick(&TEXT_EDGES)
+        ),
+        _ => format!(
+            "SELECT id FROM w WHERE EXISTS (SELECT 1 FROM w x WHERE x.{col} AND x.id = w.id) ORDER BY 1"
+        ),
+    }
+}
+
+/// Integer products with a constant anywhere in the product, with 0 in one column and the largest integer in another.
+fn integer_product(g: &mut Lcg) -> String {
+    let (a, b) = (*g.pick(&["i", "j"]), *g.pick(&["i", "j"]));
+    let (k, k2) = (*g.pick(&["3", "2", "0", "-1"]), *g.pick(&["2", "3", "0"]));
+    match g.next(4) {
+        0 => format!("SELECT {a} * {k} * {b} FROM w ORDER BY id"),
+        1 => format!("SELECT {k} * {a} * {b} FROM w ORDER BY id"),
+        2 => format!("SELECT ({a} * {k}) * {b} FROM w ORDER BY id"),
+        _ => format!("SELECT ({k} * {a}) * ({b} * {k2}) FROM w ORDER BY id"),
+    }
+}
+
+/// A signed number as a sort or group column: SQLite reads it as a column number, DuckDB as a constant.
+fn sort_by_a_number(g: &mut Lcg) -> String {
+    let sign = *g.pick(&["+", "+", "-"]);
+    let n = 1 + g.next(2);
+    match g.next(4) {
+        0 => format!("SELECT i, j FROM w ORDER BY {sign}{n}"),
+        1 => format!("SELECT i, j FROM w ORDER BY {sign}{n} LIMIT 2"),
+        2 => format!("SELECT i, count(*) FROM w GROUP BY {sign}1 ORDER BY 1"),
+        _ => format!("SELECT i FROM w ORDER BY {sign}1 DESC LIMIT 3"),
+    }
+}
+
+/// A text right after a word or another text.
+fn word_before_a_string(g: &mut Lcg) -> String {
+    match g.next(5) {
+        0 => format!("SELECT {}'x' FROM w ORDER BY id", g.pick(&["e", "b", "s"])),
+        1 => "SELECT date '2020-01-01' FROM w ORDER BY id".to_string(),
+        2 => "SELECT 'a'\n'b'".to_string(),
+        3 => "SELECT 'a' 'b'".to_string(),
+        _ => format!(
+            "SELECT id, {} 'z' FROM w ORDER BY id",
+            g.pick(&["e", "b", "date"])
+        ),
+    }
+}
+
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(16) {
+    let sql = match g.next(21) {
+        16 => unbracketed(g, &mut p),
+        17 => bare_condition(g, &mut p),
+        18 => integer_product(g),
+        19 => sort_by_a_number(g),
+        20 => word_before_a_string(g),
         0 => {
             let (a, b) = (operand(g, 2, &mut p, ""), operand(g, 1, &mut p, ""));
             let w = predicate(g, 1, &mut p, "");
@@ -889,6 +1017,7 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
         let dir = scratch(&format!("fuzz{seed}"));
         let db = Database::open(dir.join("f.db")).unwrap();
         db.execute_batch(FUZZ_SCHEMA).unwrap();
+        db.execute_batch(WORDS_SCHEMA).unwrap();
         let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         fuzz_data(&db, &mut g, 40);
         let mut t = Tally::default();
@@ -3322,4 +3451,160 @@ fn automatic_reads_between_large_writes_answer_as_sqlite_does() {
         let _ = std::fs::remove_dir_all(dir);
     }
     assert!(routed > 0, "no automatic read reached the copy");
+}
+
+// ---------------------------------------------------------------------------------------------
+// #823: reads that answer differently on DuckDB. One test for each case; each runs all its statements and
+// lists every one that differs, so that one run shows the whole case.
+// ---------------------------------------------------------------------------------------------
+
+/// Run each statement through `check` on a fresh copy of `w`; panic with the list of those that differ.
+fn all_agree(name: &str, cases: &[(&str, Vec<Value>)]) {
+    let dir = scratch(name);
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(WORDS_SCHEMA).unwrap();
+    let mut bad = Vec::new();
+    let mut routed = 0;
+    for (sql, params) in cases {
+        match check(&db, sql, params) {
+            Outcome::Mismatch(m) => bad.push(m),
+            Outcome::Routed => routed += 1,
+            _ => {}
+        }
+    }
+    eprintln!("{name}: {routed} of {} reached the copy", cases.len());
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ:\n{}",
+        bad.len(),
+        cases.len(),
+        bad.join("\n")
+    );
+}
+
+fn plain(sqls: &[&'static str]) -> Vec<(&'static str, Vec<Value>)> {
+    sqls.iter().map(|s| (*s, Vec::new())).collect()
+}
+
+#[test]
+fn a_text_used_as_a_condition_answers_as_sqlite_does() {
+    let mut cases = plain(&[
+        "SELECT count(*) FROM w WHERE active",
+        "SELECT count(*) FROM w WHERE NOT active",
+        "SELECT count(*) FROM w WHERE flag",
+        "SELECT id FROM w GROUP BY id HAVING max(active)",
+        "SELECT id FROM w WHERE active AND i > 0 ORDER BY 1",
+        "SELECT id FROM w WHERE i > 0 OR active ORDER BY 1",
+        "SELECT a.id, b.id FROM w a LEFT JOIN w b ON b.active ORDER BY 1, 2",
+        "SELECT id FROM w WHERE (SELECT 'true') ORDER BY 1",
+        "SELECT id FROM w WHERE EXISTS (SELECT 1 FROM w x WHERE x.active AND x.id = w.id) ORDER BY 1",
+        "SELECT active AND i > 0, id FROM w ORDER BY 2",
+        "SELECT 1 WHERE 'y'",
+        "SELECT 1 WHERE 'true'",
+        "SELECT id FROM w WHERE 'false' OR i = 5 ORDER BY 1",
+    ]);
+    cases.push((
+        "SELECT id FROM w WHERE ? ORDER BY 1",
+        vec![Value::from("true")],
+    ));
+    cases.push((
+        "SELECT id FROM w WHERE ? ORDER BY 1",
+        vec![Value::from("y")],
+    ));
+    all_agree("f823-cond", &cases);
+}
+
+#[test]
+fn a_boolean_parameter_answers_as_sqlite_does() {
+    let mut cases = Vec::new();
+    for b in [true, false] {
+        for sql in [
+            "SELECT id FROM w WHERE ? ORDER BY 1",
+            "SELECT id FROM w WHERE i = ? ORDER BY 1",
+            "SELECT id FROM w WHERE j > ? ORDER BY 1",
+            "SELECT ?, id FROM w ORDER BY 2",
+            "SELECT id FROM w WHERE active = ? ORDER BY 1",
+            "SELECT id FROM w WHERE ? AND i > 0 ORDER BY 1",
+        ] {
+            cases.push((sql, vec![Value::Boolean(b)]));
+        }
+    }
+    all_agree("f823-bool", &cases);
+}
+
+#[test]
+fn a_concatenation_beside_arithmetic_without_brackets_answers_as_sqlite_does() {
+    all_agree(
+        "f823-concat",
+        &plain(&[
+            "SELECT i + 1 || 'x' FROM w WHERE id = 3",
+            "SELECT s || i + 1 FROM w WHERE id = 3",
+            "SELECT 'a' || i * 2 FROM w WHERE id = 3",
+            "SELECT i - 1 || j FROM w WHERE id = 3",
+            "SELECT i * j || 'x' FROM w WHERE id = 3",
+            "SELECT id || 1 + 2 FROM w ORDER BY 1",
+        ]),
+    );
+}
+
+#[test]
+fn in_and_between_beside_a_comparison_without_brackets_answer_as_sqlite_does() {
+    all_agree(
+        "f823-compare",
+        &plain(&[
+            "SELECT id FROM w WHERE i = 5 IN (0, 1) ORDER BY 1",
+            "SELECT id FROM w WHERE i < 5 IN (0, 1) ORDER BY 1",
+            "SELECT 2 < 3 BETWEEN 0 AND 1",
+            "SELECT i BETWEEN 1 AND 5 > 3 FROM w WHERE id = 3",
+            "SELECT id FROM w WHERE i = 5 BETWEEN 0 AND 1 ORDER BY 1",
+            "SELECT id FROM w WHERE i BETWEEN 0 AND 1 = j ORDER BY 1",
+            "SELECT 1 = 1 + 1 IN (0), id FROM w ORDER BY 2",
+        ]),
+    );
+}
+
+#[test]
+fn an_integer_product_with_a_constant_anywhere_answers_as_sqlite_does() {
+    all_agree(
+        "f823-product",
+        &plain(&[
+            "SELECT i * 3 * j FROM w ORDER BY id",
+            "SELECT 3 * i * j FROM w ORDER BY id",
+            "SELECT (i * 3) * j FROM w ORDER BY id",
+            "SELECT (2 * j) * (i * 3) FROM w ORDER BY id",
+            "SELECT i * j * 0 FROM w ORDER BY id",
+            "SELECT i * 0 * j FROM w ORDER BY id",
+            "SELECT id FROM w WHERE i * 3 * j = 0 ORDER BY 1",
+        ]),
+    );
+}
+
+#[test]
+fn a_signed_number_as_a_sort_or_group_column_answers_as_sqlite_does() {
+    all_agree(
+        "f823-orderby",
+        &plain(&[
+            "SELECT i FROM w ORDER BY +1",
+            "SELECT i, j FROM w ORDER BY +2 LIMIT 2",
+            "SELECT i FROM w ORDER BY +1 DESC LIMIT 3",
+            "SELECT i FROM w ORDER BY -1",
+            "SELECT i, count(*) FROM w GROUP BY +1 ORDER BY 1",
+        ]),
+    );
+}
+
+#[test]
+fn a_text_right_after_a_word_or_a_text_answers_as_sqlite_does() {
+    all_agree(
+        "f823-string",
+        &plain(&[
+            "SELECT e'x' FROM w ORDER BY id",
+            "SELECT b'x' FROM w ORDER BY id",
+            "SELECT id, s 'z' FROM w ORDER BY id",
+            "SELECT date '2020-01-01' FROM w ORDER BY id",
+            "SELECT 'a'\n'b'",
+            "SELECT 'a' 'b'",
+        ]),
+    );
 }

@@ -85,6 +85,14 @@ Every steady write (and every burst, flagged) is counted under the state of the 
 
 The router gives the copy up at its fourth background start with no read answered by it. The `series` trace starts it 3 times by 1M rows, so its copy stays; `held` uses it. `series400` is `series` with 400 checkpoints (seed 2026121804): the same appended points, ten times the reads, all kept on SQLite, so the starts come fast enough for the give-up. It is a trace of its own, read for writes only (no verdict). The smoke claim `smoke-states` fails unless `none` and `present` each hold steady writes. It reports whether the copy was given up and does not fail without it: on a host where a read uses the copy in time, the copy stays. That the give-up happens is checked by the tests of the crate (`tests/routing.rs`), not here.
 
+### Small reads and writes while the copy is busy (humemdb#748)
+
+Every lookup and every steady write is also counted under the state of the copy when it began. `running` means that a build or a catch-up of the copy runs in the background (`Database::copy_is_building`, which also covers the drop of a change log that nothing reads); it replaces the state of the copy for that operation. The other states are `none`, `present`, and `given_up` as above, so `present` now means that the copy is there and nothing runs. `k: read_state` lines hold n, p50, p99, and the slowest by state and class (`all` is every lookup), `k: write_state` the same for writes. `summarize.py --small-ops <file or folder>` prints them, pooling the runs below a folder (count summed, p50 and p99 as the median of the runs, the slowest of any run), and exits 1 when a needed state has no rows: `none` for the `sqlite` arm, `present` and `running` for the `router` arm, for small reads and for writes.
+
+The trace is one thread, so the operations counted as `running` are the ones that the agent issues while the background thread works, and there are as many of them as fit in that time. An operation that began while it ran and ended after it counts as `running`. This is a measurement beside `none` (SQLite alone) and `present`, with no pass mark of its own. It does not match operations one by one: the `running` operations sit at particular places of the growth, after the heavy reads of a checkpoint.
+
+The claims of this measurement: `tune` at 1M, arms `sqlite` and `router-t4`, r1 to r3; the same at 10M, r1 and r2; then `small-ops`.
+
 ### What makes a model NOT worth it
 
 Any of these, decided from the files, before anyone argues for the model:

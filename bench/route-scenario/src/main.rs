@@ -564,6 +564,24 @@ fn capture_present(_db: &Database) -> R<bool> {
     Ok(false)
 }
 
+/// Whether a build or a catch-up of the copy (or the drop of its change log) runs in the background now. The build
+/// without the feature has none.
+#[cfg(feature = "analytics")]
+fn background_running(db: &Database) -> bool {
+    db.copy_is_building()
+}
+
+#[cfg(not(feature = "analytics"))]
+fn background_running(_db: &Database) -> bool {
+    false
+}
+
+/// The state of an operation that begins now (humemdb#748): `running` while background work of the copy runs,
+/// whatever the capture is, else the state of the copy.
+fn op_state(running: bool, copy: &'static str) -> &'static str {
+    if running { "running" } else { copy }
+}
+
 /// The state of the copy that a write found: `none` (no capture yet, or never in this build), `present`, `given_up`
 /// (it was there and is gone).
 fn copy_state(present: bool, seen: &mut bool) -> &'static str {
@@ -737,8 +755,11 @@ fn main() -> R<()> {
     // samples of lookups and writes by (decile of the growth, class); decile 10 holds all
     let mut lk: std::collections::BTreeMap<(u64, &'static str), Vec<u64>> = Default::default();
     let mut wr: std::collections::BTreeMap<u64, Vec<u64>> = Default::default();
-    // write transactions by (state of the copy when the write began, burst or steady) (#783)
+    // write transactions by (state when the write began, burst or steady) (#783, #748)
     let mut ws: std::collections::BTreeMap<(&'static str, bool), Vec<u64>> = Default::default();
+    // lookups (the small reads) by (state when the read began, class, and `all` for every class) (#748)
+    let mut rs: std::collections::BTreeMap<(&'static str, &'static str), Vec<u64>> =
+        Default::default();
     let (mut seen_capture, mut last_state) = (false, "");
     let mut lookup_engines = [0u64; 2];
     let (mut unavailable, mut heavy_n) = (0u64, 0u64);
@@ -783,6 +804,7 @@ fn main() -> R<()> {
             )?;
             last_state = state;
         }
+        let write_state = op_state(background_running(&db), state);
         let t = Instant::now();
         if series {
             write_points(&db, done[1], done[1] + n, tr.seed)?;
@@ -793,7 +815,7 @@ fn main() -> R<()> {
         let dec = total(&done) * 10 / total_rows;
         wr.entry(dec).or_default().push(ns);
         wr.entry(10).or_default().push(ns);
-        ws.entry((state, burst)).or_default().push(ns);
+        ws.entry((write_state, burst)).or_default().push(ns);
         done[m] += n;
         pend_txns += 1;
         pend_rows += rows_of(m, n);
@@ -806,7 +828,10 @@ fn main() -> R<()> {
                 lookup(&done, done[4] as i64, g)
             } {
                 fnv(&mut digest, &format!("l{}:{:?};", op.class, op.params));
+                let read_state = op_state(background_running(&db), state);
                 let r = run(&db, arm, &op, false)?;
+                rs.entry((read_state, op.class)).or_default().push(r.ns);
+                rs.entry((read_state, "all")).or_default().push(r.ns);
                 lk.entry((dec, op.class)).or_default().push(r.ns);
                 lk.entry((10, op.class)).or_default().push(r.ns);
                 lookup_engines[usize::from(r.engine == "duckdb")] += 1;
@@ -878,6 +903,18 @@ fn main() -> R<()> {
         writeln!(
             out,
             "{{\"k\":\"write_state\",{label},\"state\":\"{state}\",\"burst\":{burst},\"n\":{},\"p50\":{},\"p99\":{},\"max\":{},\"sum_ns\":{}}}",
+            v.len(),
+            quantile(v, 0.5),
+            quantile(v, 0.99),
+            v.last().unwrap(),
+            v.iter().sum::<u64>()
+        )?;
+    }
+    for ((state, class), v) in rs.iter_mut() {
+        v.sort_unstable();
+        writeln!(
+            out,
+            "{{\"k\":\"read_state\",{label},\"state\":\"{state}\",\"class\":\"{class}\",\"n\":{},\"p50\":{},\"p99\":{},\"max\":{},\"sum_ns\":{}}}",
             v.len(),
             quantile(v, 0.5),
             quantile(v, 0.99),

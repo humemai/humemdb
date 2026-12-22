@@ -1,14 +1,19 @@
 """The tables and the verdict of the scenario study (humemdb#651), from the result files of route-scenario.
 
     uv run --no-project python -I -B summarize.py <results-dir> [--threads 4]
+    uv run --no-project python -I -B summarize.py --small-ops <result-file-or-folder>
 
 Reads every `*.jsonl` in the folder (the files of the counted attempts). The reading rule is the one in
 README.md, written before any run; the thresholds below are that rule and nothing else.
+
+`--small-ops` prints only the small reads and write transactions by state (humemdb#748), from one result file
+or from every result file below a folder (the runs of one cell are pooled), and exits 1 when a state has no rows.
 """
 
 import collections
 import json
 import os
+import statistics
 import sys
 
 # README.md, "Reading rule per model"
@@ -51,7 +56,79 @@ def secs(ns):
     return ns / 1e9
 
 
+# the states in which each arm must have small reads and write transactions (humemdb#748)
+NEEDED_STATES = {"sqlite": ["none"], "router": ["present", "running"]}
+
+
+def small_ops(files):
+    """The table of small reads and write transactions by state, and the states that have no rows."""
+    cells = collections.defaultdict(list)
+    missing = []
+    for path in files:
+        seen = set()
+        meta = None
+        with open(path) as f:
+            for line in f:
+                d = json.loads(line)
+                meta = meta or (d["trace"], d["rows"], d["arm"])
+                if d["k"] == "read_state":
+                    op, cls = "small read", d["class"]
+                elif d["k"] == "write_state" and not d["burst"]:
+                    op, cls = "write transaction", "all"
+                else:
+                    continue
+                if d["n"] > 0:
+                    cells[(d["trace"], d["rows"], d["arm"], op, cls, d["state"])].append(d)
+                    seen.add((op, cls, d["state"]))
+        if meta is None:
+            missing.append(f"{path}: no rows at all")
+            continue
+        for state in NEEDED_STATES.get(meta[2], []):
+            for op in ("small read", "write transaction"):
+                if (op, "all", state) not in seen:
+                    missing.append(f"{path}: no {op} in the state `{state}`")
+    out = [
+        "| trace | rows | arm | operation | class | state | runs | count | p50 (us) | p99 (us) | slowest (ms) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    order = {"none": 0, "present": 1, "given_up": 2, "running": 3}
+    for key in sorted(cells, key=lambda k: (k[0], k[1], k[3], k[4] != "all", k[4], order[k[5]], k[2])):
+        t, r, a, op, cls, state = key
+        v = cells[key]
+        out.append(
+            f"| {t} | {r:,} | {a} | {op} | {cls} | {state} | {len(v)} | {sum(x['n'] for x in v):,} | "
+            f"{statistics.median(x['p50'] for x in v) / 1e3:.2f} | {statistics.median(x['p99'] for x in v) / 1e3:.2f} | "
+            f"{max(x['max'] for x in v) / 1e6:.3f} |"
+        )
+    return out, missing
+
+
+SMALL_OPS_TEXT = (
+    "Small reads (the lookups) and steady write transactions by the state when the operation began: `none` (the `sqlite` arm, "
+    "SQLite alone), `present` (copy there, nothing running), `given_up` (copy dropped, nothing running), `running` (a build or "
+    "a catch-up of the copy runs in the background). Count is the sum over the runs, p50 and p99 are the median over the runs, "
+    "slowest is the largest of any run.\n"
+)
+
+
+def result_files(path):
+    if os.path.isfile(path):
+        return [path]
+    return sorted(os.path.join(d, n) for d, _, names in os.walk(path) for n in names if n.endswith(".jsonl"))
+
+
 def main():
+    if sys.argv[1] == "--small-ops":
+        files = result_files(sys.argv[2])
+        table, missing = small_ops(files)
+        if not files:
+            missing.append(f"{sys.argv[2]}: no result files")
+        print(SMALL_OPS_TEXT)
+        print("\n".join(table))
+        if missing:
+            print("\n".join(missing), file=sys.stderr)
+            sys.exit(1)
+        return
     folder = sys.argv[1]
     threads = int(sys.argv[sys.argv.index("--threads") + 1]) if "--threads" in sys.argv else 4
     runs = load(folder)
@@ -178,7 +255,7 @@ def main():
 
     p("\n## Writes by the state of the copy (humemdb#783)\n")
     p(
-        "Steady writes (one transaction of 1 to 8 rows), by the state of the copy when the write began: `none` (no copy yet, and every write of the `sqlite` arm), `present` (triggers and log on), `given_up` (they were there and were dropped). `vs sqlite` is the state's median over the `sqlite` arm's median of all steady writes of the same trace and size; the issue asks for at most 1.10 or 1 us more once the copy is given up. Bursts are in the result files (`k: write_state`, `burst: true`).\n"
+        "Steady writes (one transaction of 1 to 8 rows), by the state when the write began: `none` (no copy yet, and every write of the `sqlite` arm), `present` (triggers and log on), `given_up` (they were there and were dropped), `running` (a build or a catch-up of the copy runs in the background, whatever the copy is, humemdb#748). `vs sqlite` is the state's median over the `sqlite` arm's median of all steady writes of the same trace and size; the issue asks for at most 1.10 or 1 us more once the copy is given up. Bursts are in the result files (`k: write_state`, `burst: true`).\n"
     )
     p("| trace | rows | arm | state | writes | p50 (us) | p99 (us) | p50 vs sqlite | extra p50 (us) |")
     p("|---|---|---|---|---|---|---|---|---|")
@@ -199,6 +276,12 @@ def main():
                 p(
                     f"| {t} | {r:,} | {a} | {x['state']} | {x['n']:,} | {x['p50'] / 1e3:.2f} | {x['p99'] / 1e3:.2f} | {rel} | {extra} |"
                 )
+    p("")
+
+    p("## Small reads and writes while the copy is built or catches up (humemdb#748)\n")
+    p(SMALL_OPS_TEXT)
+    for line in small_ops(result_files(folder))[0]:
+        p(line)
     p("")
 
     p("## Cost of keeping the copy\n")

@@ -498,6 +498,9 @@ enum Step {
     Refused(String),
 }
 
+/// How often a read that the caller's check can stop asks it, while DuckDB runs it or while it waits for the copy.
+const STOP_TICK: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// What a gated call to the copy did (see [`Database::analytical_gated`]).
 pub(crate) enum Gated {
     Rows(Rows, i64),
@@ -602,7 +605,7 @@ impl Database {
                             "SQLite: copy building or catching up on another thread".into(),
                         ));
                     }
-                    lock(&self.shared.analytics.0)
+                    self.lock_copy_or_stop()?
                 }
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             }
@@ -633,14 +636,83 @@ impl Database {
         if let Some(why) = synced? {
             return Ok(Gated::Refused(why));
         }
-        let side = slot.as_ref().expect("sync leaves a copy");
-        match run_duck(&side.duck, sql, params) {
+        let side = slot.as_mut().expect("sync leaves a copy");
+        match self.run_duck_stoppable(&mut side.duck, sql, params) {
             Ok(rows) => Ok(Gated::Rows(rows, side.schema_version)),
             Err(e) if crate::exact_sum::gave_up(&e) => {
                 Ok(Gated::GaveUp(e, side.watermark, side.schema_version))
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Ask [`Options::progress`](crate::Options::progress) whether to stop this read, and note a yes.
+    fn stop_asked(&self) -> bool {
+        let stop = self
+            .shared
+            .writer
+            .progress
+            .as_ref()
+            .is_some_and(|p| (p.check)());
+        if stop {
+            crate::routing::note(Some(crate::routing::Note::Stopped));
+        }
+        stop
+    }
+
+    /// The copy's lock, for a read that waits for the catch-up that holds it; the caller's check can stop the wait.
+    fn lock_copy_or_stop(&self) -> Result<std::sync::MutexGuard<'_, Option<Sidecar>>> {
+        if self.shared.writer.progress.is_none() {
+            return Ok(lock(&self.shared.analytics.0));
+        }
+        loop {
+            match self.shared.analytics.0.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if self.stop_asked() {
+                        return Err(crate::interrupted());
+                    }
+                    std::thread::sleep(STOP_TICK);
+                }
+            }
+        }
+    }
+
+    /// [`run_duck`], stopped by the caller's check as a statement of SQLite is. DuckDB cannot call the check, and
+    /// the check belongs to the calling thread (a Python signal is seen on the main thread only): so the statement
+    /// runs on a thread of its own, and this one asks every [`STOP_TICK`] and interrupts it. With no check, or in a
+    /// read shorter than one tick, the check is not called.
+    fn run_duck_stoppable(&self, duck: &mut Duck, sql: &str, params: &[Value]) -> Result<Rows> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        if self.shared.writer.progress.is_none() {
+            return run_duck(duck, sql, params);
+        }
+        let handle = duck.interrupt_handle();
+        let (done, wait) = channel::<()>();
+        let mut stopped = false;
+        let out = std::thread::scope(|s| {
+            let conn = &mut *duck;
+            let run = s.spawn(move || {
+                // dropped when the statement has ended, whatever way: it wakes the caller
+                let _done = done;
+                run_duck(conn, sql, params)
+            });
+            while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(STOP_TICK) {
+                stopped = stopped || self.stop_asked();
+                if stopped {
+                    // again at every tick: an interrupt that arrives between two statements is lost
+                    handle.interrupt();
+                }
+            }
+            run.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+        });
+        if stopped {
+            // an interrupt can reach the `ROLLBACK` that ends the read's transaction: roll back again
+            let _ = duck.execute_batch("ROLLBACK");
+            return Err(crate::interrupted());
+        }
+        out
     }
 
     /// The schema version and the position of the change log of the committed data, from any
@@ -836,7 +908,23 @@ impl Database {
             .load(std::sync::atomic::Ordering::Relaxed);
         // nothing is ever sent: the thread's end drops the sender. Another read's build that runs already drops this one at
         // once, and then the copy's lock is what the read finds taken
-        match wait.recv_timeout(limit) {
+        let ended = if self.shared.writer.progress.is_none() {
+            wait.recv_timeout(limit)
+        } else {
+            let until = std::time::Instant::now() + limit;
+            loop {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                match wait.recv_timeout(left.min(STOP_TICK)) {
+                    Err(RecvTimeoutError::Timeout) if left > STOP_TICK => {
+                        if self.stop_asked() {
+                            return Err("SQLite: the caller stopped the read".into());
+                        }
+                    }
+                    other => break other,
+                }
+            }
+        };
+        match ended {
             Err(RecvTimeoutError::Timeout) => Err(
                 "SQLite: the rebuild of the copy takes longer than predicted and goes on in the background".into(),
             ),

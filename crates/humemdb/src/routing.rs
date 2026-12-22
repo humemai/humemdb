@@ -209,6 +209,9 @@ pub(crate) enum Note {
     Seen,
     /// DuckDB runs it with no changes to catch up: its whole time is what DuckDB takes for this shape.
     DuckClean,
+    /// The caller's check ([`crate::Options::progress`]) stopped it while DuckDB ran it or while it waited for the
+    /// copy: the call fails as a stopped statement of SQLite does, and SQLite does not run the read instead.
+    Stopped,
 }
 
 thread_local! {
@@ -223,7 +226,7 @@ pub(crate) fn take_note() -> Option<Note> {
     NOTE.with(|c| c.take())
 }
 
-fn peek_note() -> Option<Note> {
+pub(crate) fn peek_note() -> Option<Note> {
     NOTE.with(|c| c.get())
 }
 
@@ -732,6 +735,9 @@ impl Database {
             }
             Err(reason) => {
                 let noted = take_note();
+                if noted == Some(Note::Stopped) {
+                    return Err(crate::interrupted());
+                }
                 let started = std::time::Instant::now();
                 let rows = self.query_sqlite(sql, params)?;
                 self.observe_sqlite(sql, noted, started.elapsed().as_nanos() as f64);
@@ -769,12 +775,6 @@ impl Database {
         // the time of the decision itself (#616); a forced read takes none
         let timer = automatic.then(|| DecisionTimer::new(&self.shared.judged));
         let timer = timer.as_ref();
-        // DuckDB's scan cannot call the check, so the caller could not stop the read
-        if automatic && self.shared.writer.progress.is_some() {
-            return Err(
-                "Options.progress is set, and a read on DuckDB cannot call its check".into(),
-            );
-        }
         if self.path().is_none() {
             return Err("a database in memory has no copy".into());
         }
@@ -1192,10 +1192,12 @@ impl Database {
                             Some(generation),
                         )),
                         Err(why) => {
-                            note(Some(Note::Miss {
-                                duck: est.duck_ns(),
-                                lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
-                            }));
+                            if peek_note() != Some(Note::Stopped) {
+                                note(Some(Note::Miss {
+                                    duck: est.duck_ns(),
+                                    lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                                }));
+                            }
                             Err(why)
                         }
                     };

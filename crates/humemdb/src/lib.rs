@@ -141,11 +141,23 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// What a call that the caller's [`Progress`] check stopped fails with: SQLite's `SQLITE_INTERRUPT`.
+pub(crate) fn interrupted() -> Error {
+    Error::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+        Some("interrupted".to_owned()),
+    ))
+}
+
 /// A check that SQLite makes while a statement runs, for a caller that must be able to stop it
 /// (a Python binding that has to see Ctrl-C, #161): `check` is called every `every` instructions of
 /// the statement's virtual machine, on the thread that runs it, and a `true` stops the statement
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
 /// database.
+///
+/// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
+/// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
+/// the catch-up that a read makes before it runs is not stopped.
 #[derive(Clone)]
 pub struct Progress {
     pub every: i32,
@@ -3548,10 +3560,7 @@ impl Connection {
     /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.
     fn poll_progress(&self) -> Result<()> {
         match &self.progress {
-            Some(p) if (p.check)() => Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
-                Some("interrupted".to_owned()),
-            ))),
+            Some(p) if (p.check)() => Err(interrupted()),
             _ => Ok(()),
         }
     }

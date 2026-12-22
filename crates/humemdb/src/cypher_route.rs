@@ -178,7 +178,11 @@ impl Database {
             match self.try_copy(sql, values, automatic) {
                 Err(refused) => {
                     why = refused;
-                    missed = crate::routing::take_note().map(|n| (n, sql.clone()));
+                    let noted = crate::routing::take_note();
+                    if noted == Some(crate::routing::Note::Stopped) {
+                        return Err(crate::interrupted());
+                    }
+                    missed = noted.map(|n| (n, sql.clone()));
                     break;
                 }
                 Ok((rows, reason)) => {

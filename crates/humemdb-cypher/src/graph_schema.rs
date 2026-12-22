@@ -330,6 +330,63 @@ pub fn route(sql: &str) -> Option<Route> {
     None
 }
 
+/// A change of a table that a search index belongs to (#817): the SQL statement `DROP TABLE` or
+/// `ALTER TABLE ... RENAME TO`, which a SQL entry point carries out together with the index.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableChange {
+    Drop { table: String, if_exists: bool },
+    Rename { table: String, to: String },
+}
+
+/// The [`TableChange`] that `sql` is, if it is one of the two statements on a table of the main
+/// schema (`main.t` is the table `t`; any other schema is not).
+pub fn table_change(sql: &str) -> Option<TableChange> {
+    let toks = lex(sql).ok()?;
+    let w = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
+    // the name at `i` and the position after it
+    let name = |i: usize| -> Option<(String, usize)> {
+        let i = match (toks.get(i), toks.get(i + 1)) {
+            (Some(T::Word(x) | T::Quoted(x)), Some(T::Sym('.')))
+                if x.eq_ignore_ascii_case("main") =>
+            {
+                i + 2
+            }
+            _ => i,
+        };
+        match (toks.get(i), toks.get(i + 1)) {
+            (_, Some(T::Sym('.'))) => None,
+            (Some(T::Word(x) | T::Quoted(x)), _) => Some((x.clone(), i + 1)),
+            _ => None,
+        }
+    };
+    let ended = |i: usize| match toks.get(i) {
+        None => true,
+        Some(T::Sym(';')) => toks.get(i + 1).is_none(),
+        _ => false,
+    };
+    if w(0, "drop") && w(1, "table") {
+        let at = if w(2, "if") && w(3, "exists") { 4 } else { 2 };
+        let (table, end) = name(at)?;
+        return ended(end).then_some(TableChange::Drop {
+            table,
+            if_exists: at == 4,
+        });
+    }
+    if w(0, "alter") && w(1, "table") {
+        let (table, at) = name(2)?;
+        if w(at, "rename") && w(at + 1, "to") {
+            // the new name is one name of the main schema, with no schema of its own
+            let to = match (toks.get(at + 2), toks.get(at + 3)) {
+                (_, Some(T::Sym('.'))) => return None,
+                (Some(T::Word(x) | T::Quoted(x)), _) => x.clone(),
+                _ => return None,
+            };
+            return ended(at + 3).then_some(TableChange::Rename { table, to });
+        }
+    }
+    None
+}
+
 struct P {
     toks: Vec<T>,
     at: usize,

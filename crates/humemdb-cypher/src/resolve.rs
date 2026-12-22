@@ -2102,29 +2102,45 @@ impl Resolver<'_> {
 
     /// What a search index yields: the node variable of its table, or the relationship
     /// variable of its edge table.
-    fn ranked(&self, index: usize) -> VarKind {
-        let table = &self.m.search[index].table;
-        match self
-            .m
-            .edge_of(table)
-            .filter(|_| self.m.node_of(table).is_none())
-        {
-            Some(source) => VarKind::Relationship {
+    ///
+    /// An index that does not fit its table is refused with the statements that make it again
+    /// (#817), and so is one whose table the mapping does not have: no source is ever a made-up
+    /// position.
+    fn ranked(&self, index: usize, span: Span) -> Result<VarKind, Error> {
+        let search = &self.m.search[index];
+        if let Some(fix) = self.m.broken_index(&search.name) {
+            return Err(self.refuse_with("read.call.search", span, fix.to_owned()));
+        }
+        let table = &search.table;
+        match (self.m.node_of(table), self.m.edge_of(table)) {
+            (None, Some(source)) => Ok(VarKind::Relationship {
                 sources: vec![source],
                 start: None,
                 end: None,
-            },
-            None => VarKind::Node {
-                labels: vec![self.m.node_of(table).unwrap_or(usize::MAX)],
-            },
+            }),
+            (Some(label), _) => Ok(VarKind::Node {
+                labels: vec![label],
+            }),
+            (None, None) => Err(self.refuse_with(
+                "read.call.search",
+                span,
+                format!(
+                    "the index {} ranks the table {table}, which the mapping does not have (it was \
+                     renamed or dropped outside HumemDB): run DROP INDEX {}, and create it again \
+                     on the table",
+                    search.name, search.name
+                ),
+            )),
         }
     }
 
-    fn node_index(&self, table: &str) -> usize {
-        self.m.node_of(table).unwrap_or(usize::MAX)
+    fn node_index(&self, table: &str) -> Option<usize> {
+        self.m.node_of(table)
     }
 
-    fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
+    /// The node source at each end of a relationship choice; `None` for an end that is no node
+    /// table of the mapping, which no label matches.
+    fn end_labels(&self, c: &RelChoice) -> (Option<usize>, Option<usize>) {
         let s = &self.m.relationships[c.source];
         let (l, r) = if c.forward {
             (&s.from.table, &s.to.table)
@@ -2222,7 +2238,7 @@ impl Resolver<'_> {
                 c.span,
             ));
         }
-        let ranked = self.ranked(index);
+        let ranked = self.ranked(index, c.arguments[0].span)?;
         let mut node = None;
         let mut score = None;
         for (field, v) in &c.yields {
@@ -2341,7 +2357,7 @@ impl Resolver<'_> {
                 name.span,
             ));
         };
-        let ranked = self.ranked(index);
+        let ranked = self.ranked(index, name.span)?;
         let node = if self.ranks_relationships(&self.m.search[index]) {
             // `()-[r:TYPE]-()`: the relationship stands alone, with no ends bound
             let [(rp, _)] = pattern.steps.as_slice() else {
@@ -2556,7 +2572,7 @@ impl Resolver<'_> {
                     let ends = |from: bool| -> Vec<usize> {
                         let mut v: Vec<usize> = sources
                             .iter()
-                            .map(|&i| {
+                            .filter_map(|&i| {
                                 let r = &self.m.relationships[i];
                                 self.node_index(if from { &r.from.table } else { &r.to.table })
                             })
@@ -2856,8 +2872,8 @@ impl Resolver<'_> {
                         let mut rs = BTreeSet::new();
                         for c in &s.choices {
                             let (a, b) = self.end_labels(c);
-                            ls.insert(a);
-                            rs.insert(b);
+                            ls.extend(a);
+                            rs.extend(b);
                         }
                         let ends = if len.min > 0 {
                             [(left, Some(ls)), (s.node, Some(rs))]
@@ -2876,16 +2892,19 @@ impl Resolver<'_> {
                     let before = s.choices.len();
                     s.choices.retain(|c| {
                         let (a, b) = self.end_labels(c);
-                        ll.as_ref().is_none_or(|x| x.contains(&a))
-                            && rl.as_ref().is_none_or(|x| x.contains(&b))
+                        ll.as_ref()
+                            .is_none_or(|x| a.is_some_and(|a| x.contains(&a)))
+                            && rl
+                                .as_ref()
+                                .is_none_or(|x| b.is_some_and(|b| x.contains(&b)))
                     });
                     changed |= before != s.choices.len();
                     let mut ls = BTreeSet::new();
                     let mut rs = BTreeSet::new();
                     for c in &s.choices {
                         let (a, b) = self.end_labels(c);
-                        ls.insert(a);
-                        rs.insert(b);
+                        ls.extend(a);
+                        rs.extend(b);
                     }
                     for (v, set) in [(left, ls), (s.node, rs)] {
                         let e = reach.entry(v).or_insert_with(|| set.clone());

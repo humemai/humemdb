@@ -239,6 +239,40 @@ pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
     Ok(rows)
 }
 
+/// The tables and triggers of HumemDB's own names in the main schema, as `(type, name, tbl_name)`
+/// with the name in lower case: what a search index of the record is checked against (#817).
+fn read_search_objects(db: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut st = db.prepare(
+        "SELECT type, lower(name), tbl_name FROM main.sqlite_schema \
+         WHERE type IN ('table', 'trigger') AND name LIKE 'humemdb\\_%' ESCAPE '\\'",
+    )?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The names of the search indexes (full-text and vector) of the record that are on `table`
+/// (#817), in the order they were made; none when the file has no record.
+pub(crate) fn search_index_names(db: &Connection, table: &str) -> Result<Vec<String>> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [RECORD_TABLE],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let mut st = db.prepare(
+        "SELECT name FROM humemdb_objects WHERE kind IN ('FULLTEXT', 'VECTOR') \
+         AND lower(tbl) = lower(?1) GROUP BY name ORDER BY min(rowid)",
+    )?;
+    let names = st
+        .query_map([table], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(names)
+}
+
 fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
     let exists: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
@@ -526,6 +560,10 @@ pub(crate) fn mapping(
         }
     }
     mapping.record(read_record(db)?);
+    // a search index whose objects do not fit its table is refused when used (#817)
+    if !mapping.search.is_empty() {
+        mapping.check_search(&read_search_objects(db)?);
+    }
     // the facts that a write needs, of the tables of nodes and of relationships
     let open_edge = mapping
         .open

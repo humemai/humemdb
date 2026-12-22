@@ -1,0 +1,353 @@
+//! A search index belongs to its table (humemdb#817). `DROP TABLE` through HumemDB drops the index
+//! with it, `ALTER TABLE ... RENAME TO` through HumemDB keeps it working under the new name, and a
+//! table that was changed in another way (another program, SQLite's twelve steps run outside
+//! HumemDB) leaves an index whose triggers are missing or on another table: every use of that
+//! index is refused with the statements that make it again, never answered from the old rows.
+
+use humemdb::{Database, Value};
+
+const FULLTEXT: &str = "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:z) ON EACH [n.b]";
+const SEARCH: &str = "CALL db.index.fulltext.queryNodes('zf', $q) YIELD node RETURN node.id AS i";
+const VECTOR: &str = "CREATE VECTOR INDEX zv ON z(e) WITH (metric = 'l2')";
+const NEAREST: &str =
+    "SELECT id FROM z ORDER BY vector_distance(e, vec1_from_json(?), 'l2') LIMIT 1";
+
+fn ids(db: &Database, q: &str) -> Result<Vec<i64>, String> {
+    let rows = db
+        .cypher(SEARCH, &[("q", Value::Text(q.into()))])
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .to_values()
+        .into_iter()
+        .map(|r| match &r[0] {
+            Value::Integer(i) => *i,
+            other => panic!("{other:?}"),
+        })
+        .collect())
+}
+
+fn nearest(db: &Database, to: &str) -> Result<Vec<i64>, String> {
+    let rows = db
+        .query(NEAREST, &[Value::Text(to.into())])
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .to_values()
+        .into_iter()
+        .map(|r| match &r[0] {
+            Value::Integer(i) => *i,
+            other => panic!("{other:?}"),
+        })
+        .collect())
+}
+
+fn make(db: &Database) {
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'kiwi', vec1_from_json('[1,0]')), (2, 'fig', vec1_from_json('[0,1]'));",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+}
+
+fn file(name: &str) -> (Database, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("humemdb-817-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("i.db");
+    (Database::open(&path).unwrap(), path, dir)
+}
+
+fn objects(db: &Database) -> Vec<String> {
+    db.query(
+        "SELECT name FROM sqlite_schema WHERE name LIKE 'humemdb\\_%' ESCAPE '\\' ORDER BY name",
+        &[],
+    )
+    .unwrap()
+    .to_values()
+    .into_iter()
+    .map(|r| format!("{:?}", r[0]))
+    .collect()
+}
+
+#[test]
+fn drop_table_drops_its_indexes_and_the_new_table_has_none() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    assert_eq!(nearest(&db, "[1,0]").unwrap(), [1]);
+    db.execute("DROP TABLE z", &[]).unwrap();
+    // nothing of the index is left: not its search tables, not its triggers, not its record
+    assert!(
+        objects(&db).iter().all(|o| o.contains("objects")),
+        "{:?}",
+        objects(&db)
+    );
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'plum', vec1_from_json('[0,1]')), (2, 'new', vec1_from_json('[1,0]')), (3, 'far', vec1_from_json('[5,5]'));",
+    )
+    .unwrap();
+    // the old index is not there to answer
+    assert!(ids(&db, "kiwi").unwrap_err().contains("zf"));
+    db.cypher(FULLTEXT, &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(ids(&db, "plum").unwrap(), [1]);
+    assert!(ids(&db, "kiwi").unwrap().is_empty());
+    assert_eq!(nearest(&db, "[5,5]").unwrap(), [3]);
+}
+
+#[test]
+fn drop_table_if_exists_and_a_table_without_an_index_are_as_before() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("DROP TABLE IF EXISTS missing_table", &[])
+        .unwrap();
+    db.execute("CREATE TABLE plain(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.execute("DROP TABLE main.plain", &[]).unwrap();
+    make(&db);
+    db.execute("DROP TABLE IF EXISTS main.z", &[]).unwrap();
+    assert!(db.execute("DROP TABLE z", &[]).is_err());
+}
+
+#[test]
+fn a_drop_inside_a_transaction_is_undone_by_its_rollback() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    let before = objects(&db);
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TABLE z", &[]).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(objects(&db), before);
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    assert_eq!(nearest(&db, "[1,0]").unwrap(), [1]);
+    // and committed, it is gone
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TABLE z", &[]).unwrap();
+    tx.commit().unwrap();
+    assert!(objects(&db).iter().all(|o| o.contains("objects")));
+}
+
+#[test]
+fn rename_table_keeps_the_indexes_working_under_the_new_name() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    db.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    db.execute(
+        "INSERT INTO y VALUES (3, 'plum', vec1_from_json('[5,5]'))",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(ids(&db, "plum").unwrap(), [3]);
+    let rows = db
+        .query(
+            "SELECT id FROM y ORDER BY vector_distance(e, vec1_from_json('[5,5]'), 'l2') LIMIT 1",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.to_values(), [[Value::Integer(3)]]);
+    // the index of the new name is dropped with the table
+    db.execute("DROP TABLE y", &[]).unwrap();
+    assert!(objects(&db).iter().all(|o| o.contains("objects")));
+}
+
+#[test]
+fn the_twelve_steps_of_sqlite_through_humemdb_leave_no_index_that_answers() {
+    let db = Database::open_in_memory().unwrap();
+    make(&db);
+    db.execute_batch(
+        "CREATE TABLE z_new(id INTEGER PRIMARY KEY, b TEXT, e BLOB, x INT);
+         INSERT INTO z_new SELECT id, b, e, 1 FROM z;
+         DROP TABLE z;
+         ALTER TABLE z_new RENAME TO z;
+         INSERT INTO z(id, b, e) VALUES (3, 'plum', vec1_from_json('[5,5]'));",
+    )
+    .unwrap();
+    // the rebuilt table has no index: a search says so, and the statements make it again
+    let e = ids(&db, "kiwi").unwrap_err();
+    assert!(e.contains("zf"), "{e}");
+    db.cypher(FULLTEXT, &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(ids(&db, "plum").unwrap(), [3]);
+    assert_eq!(nearest(&db, "[5,5]").unwrap(), [3]);
+}
+
+/// The table is dropped and made again by another program: the file holds an index whose triggers
+/// are gone.
+fn dropped_outside(db: &Database, path: &std::path::Path) {
+    let outside = rusqlite::Connection::open(path).unwrap();
+    outside
+        .execute_batch(
+            "DROP TABLE z;
+             CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+             INSERT INTO z VALUES (1, 'plum', NULL), (2, 'new', NULL);",
+        )
+        .unwrap();
+    drop(outside);
+    let _ = db;
+}
+
+#[test]
+fn an_index_whose_table_was_made_again_outside_is_refused_never_answered() {
+    let (db, path, dir) = file("outside");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'kiwi', NULL), (2, 'fig', NULL);",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    dropped_outside(&db, &path);
+    for q in ["kiwi", "plum"] {
+        let e = ids(&db, q).unwrap_err();
+        assert!(
+            e.contains("zf")
+                && e.contains("DROP INDEX `zf`")
+                && e.contains("CREATE FULLTEXT INDEX"),
+            "{e}"
+        );
+    }
+    // IF NOT EXISTS is not a success for it
+    let e = db.cypher(FULLTEXT, &[]).unwrap_err().to_string();
+    assert!(e.contains("DROP INDEX `zf`"), "{e}");
+    // a second connection (another handle on the file) is refused the same way
+    let other = Database::open(&path).unwrap();
+    assert!(ids(&other, "plum").unwrap_err().contains("DROP INDEX `zf`"));
+    // the statements that the message names make it again
+    db.cypher("DROP INDEX zf", &[]).unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    assert_eq!(ids(&db, "plum").unwrap(), [1]);
+    assert!(ids(&db, "kiwi").unwrap().is_empty());
+    assert_eq!(ids(&other, "new").unwrap(), [2]);
+    drop((db, other));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_check_holds_inside_a_transaction_and_after_its_rollback() {
+    let (db, path, dir) = file("transaction");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'kiwi', NULL), (2, 'fig', NULL);",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    // a trigger taken away inside a transaction, which is then rolled back
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TRIGGER humemdb_fts_zf_insert", &[])
+        .unwrap();
+    let e = tx
+        .cypher(SEARCH, &[("q", Value::Text("kiwi".into()))])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DROP INDEX `zf`"), "{e}");
+    tx.rollback().unwrap();
+    assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
+    // and committed, the refusal is the file's, for this handle and for another
+    let tx = db.begin().unwrap();
+    tx.execute("DROP TRIGGER humemdb_fts_zf_insert", &[])
+        .unwrap();
+    tx.commit().unwrap();
+    assert!(ids(&db, "kiwi").unwrap_err().contains("DROP INDEX `zf`"));
+    let other = Database::open(&path).unwrap();
+    assert!(ids(&other, "kiwi").unwrap_err().contains("DROP INDEX `zf`"));
+    drop((db, other));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rename_outside_leaves_triggers_on_another_table_and_is_refused() {
+    let (db, path, dir) = file("rename");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'kiwi', NULL);",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let outside = rusqlite::Connection::open(&path).unwrap();
+    outside.execute_batch("ALTER TABLE z RENAME TO y").unwrap();
+    drop(outside);
+    // never a panic, and the refusal names the index and the statement that makes it again
+    let e = ids(&db, "kiwi").unwrap_err();
+    assert!(e.contains("zf") && e.contains("DROP INDEX `zf`"), "{e}");
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_vector_index_of_a_table_rebuilt_outside_is_refused_in_sql_and_in_cypher() {
+    let (db, path, dir) = file("vector");
+    make(&db);
+    assert_eq!(nearest(&db, "[1,0]").unwrap(), [1]);
+    // SQLite's twelve steps, run by another program
+    let outside = rusqlite::Connection::open(&path).unwrap();
+    outside
+        .execute_batch(
+            "CREATE TABLE z_new(id INTEGER PRIMARY KEY, b TEXT, e BLOB, x INT);
+             INSERT INTO z_new SELECT id, b, e, 1 FROM z;
+             DROP TABLE z;
+             ALTER TABLE z_new RENAME TO z;",
+        )
+        .unwrap();
+    drop(outside);
+    let e = nearest(&db, "[1,0]").unwrap_err();
+    assert!(
+        e.contains("DROP INDEX `zv`") && e.contains("CREATE VECTOR INDEX zv ON z(e)"),
+        "{e}"
+    );
+    let e = db
+        .cypher(
+            "MATCH (n:z) SEARCH n IN (VECTOR INDEX zv FOR [1.0, 0.0] LIMIT 1) SCORE AS s RETURN n.id AS i",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DROP INDEX `zv`"), "{e}");
+    // writing the vector column in Cypher is refused too, since the index would not see it
+    let e = db
+        .cypher("MATCH (n:z {id: 1}) SET n.e = [0.0, 1.0]", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DROP INDEX `zv`"), "{e}");
+    // IF NOT EXISTS is no success; the plain statement says the name is taken
+    let e = db
+        .execute(
+            "CREATE VECTOR INDEX IF NOT EXISTS zv ON z(e) WITH (metric = 'l2')",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("DROP INDEX `zv`"), "{e}");
+    assert!(db.execute(VECTOR, &[]).is_err());
+    // the statements that the message names make it again, and the rows are the table's
+    db.cypher("DROP INDEX zv", &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(nearest(&db, "[0,1]").unwrap(), [2]);
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_search_after_a_rename_outside_never_panics() {
+    let (db, path, dir) = file("panic");
+    // (the other program has no vec1, so its rename can only be of a table with a text index)
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
+         INSERT INTO z VALUES (1, 'kiwi', NULL), (2, 'fig', NULL);",
+    )
+    .unwrap();
+    db.cypher(FULLTEXT, &[]).unwrap();
+    let outside = rusqlite::Connection::open(&path).unwrap();
+    outside.execute_batch("ALTER TABLE z RENAME TO y").unwrap();
+    drop(outside);
+    assert!(ids(&db, "kiwi").is_err());
+    // the database still works
+    assert_eq!(
+        db.query("SELECT count(*) FROM y", &[]).unwrap().to_values(),
+        [[Value::Integer(2)]]
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

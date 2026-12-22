@@ -199,11 +199,24 @@ enum Ranked {
     Edge(usize),
 }
 
-fn ranked(mapping: &Mapping, index: &SearchIndex) -> Ranked {
-    match mapping.node_of(&index.table) {
-        Some(label) => Ranked::Node(label),
-        None => Ranked::Edge(mapping.edge_of(&index.table).unwrap_or(usize::MAX)),
-    }
+/// What the index ranks. An index that does not fit its table (#817), or whose table the mapping
+/// does not have, is refused: no source is a made-up position.
+fn ranked(text: &str, mapping: &Mapping, index: &SearchIndex) -> Result<Ranked, Error> {
+    let why = match (
+        mapping.broken_index(&index.name),
+        mapping.node_of(&index.table),
+        mapping.edge_of(&index.table),
+    ) {
+        (Some(fix), _, _) => fix.to_owned(),
+        (None, Some(label), _) => return Ok(Ranked::Node(label)),
+        (None, None, Some(source)) => return Ok(Ranked::Edge(source)),
+        (None, None, None) => format!(
+            "the index {0} ranks the table {1}, which the mapping does not have: run DROP INDEX \
+             {0}, and create it again on the table",
+            index.name, index.table
+        ),
+    };
+    Err(syntax::refuse_with(text, "search.index.stale", Span::default(), why).into())
 }
 
 /// One search over an FTS5 or `vec1` table.
@@ -927,7 +940,7 @@ pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Opti
         return Ok(None);
     };
     let mut p = Planner::new(text, bound, mapping);
-    let label = ranked(mapping, &mapping.search[s.index]);
+    let label = ranked(text, mapping, &mapping.search[s.index])?;
     let filter = s.prefilter.as_ref().expect("a filtered search");
     let selection = p.selection(s, label, Some(filter))?;
     Ok(Some(Probe {
@@ -1368,9 +1381,11 @@ impl Planner<'_> {
         }
     }
 
-    fn end_labels(&self, c: &RelChoice) -> (usize, usize) {
+    /// The node source at each end of a choice; `None` for an end that is no node table of the
+    /// mapping.
+    fn end_labels(&self, c: &RelChoice) -> (Option<usize>, Option<usize>) {
         let s = &self.m.relationships[c.source];
-        let index = |t: &str| self.m.node_of(t).unwrap_or(usize::MAX);
+        let index = |t: &str| self.m.node_of(t);
         let (a, b) = (index(&s.from.table), index(&s.to.table));
         if c.forward { (a, b) } else { (b, a) }
     }
@@ -1880,7 +1895,7 @@ impl Planner<'_> {
     /// read no variable, so the search runs once).
     fn search_clause(&mut self, rel: Plan, s: &Search) -> Result<Plan, Error> {
         let idx = &self.m.search[s.index];
-        let label = ranked(self.m, idx);
+        let label = ranked(self.text, self.m, idx)?;
         let search = match idx.kind {
             SearchKind::FullText => SearchPlan::FullText {
                 table: idx.search_table.clone(),
@@ -2296,7 +2311,10 @@ impl Planner<'_> {
                                 .iter()
                                 .filter(move |c| {
                                     seq.last().is_none_or(|p| {
-                                        self.end_labels(p).1 == self.end_labels(c).0
+                                        // an end that is no node table joins nothing
+                                        let (end, start) =
+                                            (self.end_labels(p).1, self.end_labels(c).0);
+                                        end.is_some() && end == start
                                     })
                                 })
                                 .map(move |c| {
@@ -2312,8 +2330,17 @@ impl Planner<'_> {
         };
         for picks in combos {
             let ends: Vec<(usize, usize)> = match (step.length, picks.first(), picks.last()) {
-                (None, Some(c), _) => vec![self.end_labels(c)],
-                (Some(_), Some(f), Some(l)) => vec![(self.end_labels(f).0, self.end_labels(l).1)],
+                // an end that is no node table of the mapping has no label to assign: no pick
+                (None, Some(c), _) => {
+                    let (a, b) = self.end_labels(c);
+                    a.zip(b).into_iter().collect()
+                }
+                (Some(_), Some(f), Some(l)) => self
+                    .end_labels(f)
+                    .0
+                    .zip(self.end_labels(l).1)
+                    .into_iter()
+                    .collect(),
                 // zero hops: one node, on any table both ends may be on
                 (Some(_), None, _) => self
                     .labels(left)
@@ -2759,7 +2786,11 @@ impl Planner<'_> {
                             r.clone()
                         } else {
                             // the node between two hops, on the table the hop ends on
-                            let t = self.end_labels(c).1;
+                            // enumeration only joins hops through an end that is a node table
+                            let Some(t) = self.end_labels(c).1 else {
+                                preds.push(SExpr::Bool(false));
+                                break;
+                            };
                             let a = self.name("n");
                             tables.push((self.m.nodes[t].table.clone(), a.clone()));
                             (a, t)
@@ -4358,10 +4389,9 @@ impl Planner<'_> {
             if !s.enforced || self.m.open_kind(c.source).is_some() {
                 return None;
             }
-            let (fl, tl) = self.end_labels(c);
-            if fl == usize::MAX || tl == usize::MAX {
+            let (Some(fl), Some(tl)) = self.end_labels(c) else {
                 return None;
-            }
+            };
             let (from, to) = if c.forward {
                 (&s.from, &s.to)
             } else {

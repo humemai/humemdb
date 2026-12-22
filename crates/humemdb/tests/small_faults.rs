@@ -178,3 +178,91 @@ fn a_folder_that_cannot_be_written_gives_a_message_that_says_so() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_text_of_two_statements_is_refused_by_execute_and_runs_nothing() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE t(a)", &[]).unwrap();
+    db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    let text = "INSERT INTO t VALUES (2); DELETE FROM t";
+    let on_db = db.execute(text, &[]).unwrap_err().to_string();
+    assert!(on_db.contains("Multiple statements"), "{on_db}");
+    // twice, so that the second call meets the cache
+    let in_tx = db
+        .transaction(|tx| {
+            let first = tx.execute(text, &[]).unwrap_err().to_string();
+            let second = tx.execute(text, &[]).unwrap_err().to_string();
+            assert_eq!(first, second);
+            Ok(first)
+        })
+        .unwrap();
+    assert_eq!(in_tx, on_db);
+    assert_eq!(first(&db, "SELECT count(*) FROM t"), Value::Integer(1));
+    assert_eq!(first(&db, "SELECT a FROM t"), Value::Integer(1));
+}
+
+#[test]
+fn the_last_rowid_of_an_insert_behind_a_with_is_found() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE)",
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO t(k) VALUES (1), (2), (3)", &[])
+        .unwrap();
+    let with = |sql: &str| db.query(sql, &[]).unwrap();
+    let inserted =
+        with("WITH x(v) AS (SELECT 10 UNION ALL SELECT 11) INSERT INTO t(k) SELECT v FROM x");
+    assert_eq!(
+        (inserted.changes, inserted.last_insert_rowid),
+        (Some(2), Some(5))
+    );
+    let replaced =
+        with("WITH x(v) AS (SELECT ')' || 'INSERT') REPLACE INTO t(id, k) SELECT 9, 99 FROM x");
+    assert_eq!(
+        (replaced.changes, replaced.last_insert_rowid),
+        (Some(1), Some(9))
+    );
+    let updated =
+        with("WITH x(v) AS (SELECT 1) UPDATE t SET k = k + 100 WHERE k IN (SELECT v FROM x)");
+    assert_eq!(
+        (updated.changes, updated.last_insert_rowid),
+        (Some(1), None)
+    );
+    let deleted = with("WITH x(v) AS (SELECT 2) DELETE FROM t WHERE k IN (SELECT v FROM x)");
+    assert_eq!(
+        (deleted.changes, deleted.last_insert_rowid),
+        (Some(1), None)
+    );
+}
+
+#[test]
+fn the_statement_of_the_hint_quotes_a_name_that_is_an_sql_keyword() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE item(id INTEGER PRIMARY KEY, k INTEGER);
+         CREATE TABLE \"order\"(id INTEGER PRIMARY KEY, \"from\" INTEGER NOT NULL REFERENCES item(id), \"to\" INTEGER NOT NULL REFERENCES item(id));
+         INSERT INTO item VALUES (1, 1), (2, 2);
+         INSERT INTO \"order\"(\"from\", \"to\") VALUES (1, 2);",
+    )
+    .unwrap();
+    let query = "MATCH (a:item)-[:`order`]->(b:item) RETURN a.k AS a, b.k AS b";
+    let rows = db.cypher(query, &[]).unwrap();
+    assert!(rows.to_values().is_empty());
+    let told = rows
+        .notices
+        .iter()
+        .find(|n| n.contains("CREATE PROPERTY GRAPH"))
+        .expect("a notice with the statement");
+    let statement = &told[told.find("CREATE PROPERTY GRAPH").unwrap()..];
+    assert!(
+        statement.contains("\"order\"") && statement.contains("\"from\""),
+        "{statement}"
+    );
+    db.execute_batch(statement).unwrap();
+    assert_eq!(
+        db.cypher(query, &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(1), Value::Integer(2)]]
+    );
+}

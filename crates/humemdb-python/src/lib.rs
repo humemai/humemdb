@@ -1927,7 +1927,9 @@ impl Cursor {
     fn open(&self) -> PyResult<()> {
         if self.reading {
             return Err(ProgrammingError::new_err(
-                "this cursor is reading the parameters of its own execute() or executemany() call,                  so it cannot run another statement or fetch from inside them: use a second cursor                  (`conn.cursor()`) in the generator",
+                "this cursor is reading the parameters of its own execute() or executemany() call, \
+                 so it cannot run another statement or fetch from inside them: use a second cursor \
+                 (`conn.cursor()`) in the generator",
             ));
         }
         self.check_closed()

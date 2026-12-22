@@ -2144,6 +2144,48 @@ fn statements_of(sql: &str) -> Vec<&str> {
     parts
 }
 
+/// The word that says what a statement writes: its first word, or for a `WITH` the first
+/// `INSERT`, `REPLACE`, `UPDATE`, or `DELETE` outside brackets, quotes, and comments (the
+/// statement after the common table expressions). `None` for a read.
+fn writing_word(sql: &str) -> Option<String> {
+    let b = sql.as_bytes();
+    let (mut i, mut depth) = (0, 0usize);
+    let skip = |from: usize, close: &[u8]| -> usize {
+        b[from..]
+            .windows(close.len())
+            .position(|w| w == close)
+            .map_or(b.len(), |at| from + at + close.len() - 1)
+    };
+    let first = first_word(sql)?;
+    if first != "WITH" {
+        return Some(first);
+    }
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => i = skip(i + 1, &[b[i]]),
+            b'[' => i = skip(i + 1, b"]"),
+            b'-' if b.get(i + 1) == Some(&b'-') => i = skip(i, b"\n"),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = skip(i + 2, b"*/"),
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_ascii_alphabetic() => {
+                let end = b[i..]
+                    .iter()
+                    .position(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+                    .map_or(b.len(), |n| i + n);
+                let word = sql[i..end].to_ascii_uppercase();
+                if matches!(word.as_str(), "INSERT" | "REPLACE" | "UPDATE" | "DELETE") {
+                    return Some(word);
+                }
+                i = end - 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// The first word of a statement, in upper case, after blanks and comments.
 fn first_word(part: &str) -> Option<String> {
     let mut rest = part;
@@ -3433,7 +3475,15 @@ impl Connection {
         if checkpoint {
             failpoints::hit("checkpoint.after")?;
         }
-        if kind == Kind::Change {
+        // a `WITH` that ends in a write is a change too: its rows changed and its rowid are reported
+        let writes = kind == Kind::Change
+            || (kind == Kind::Read
+                && first_word(sql).as_deref() == Some("WITH")
+                && matches!(
+                    writing_word(sql).as_deref(),
+                    Some("INSERT" | "REPLACE" | "UPDATE" | "DELETE")
+                ));
+        if writes {
             out.changes = Some(self.conn.changes());
             out.last_insert_rowid = self.inserted(sql, out.changes);
         }
@@ -3445,7 +3495,7 @@ impl Connection {
     /// an `UPDATE` or an `INSERT OR IGNORE` that inserted nothing it names a row of an earlier
     /// statement, or of another handle (#819).
     fn inserted(&self, sql: &str, changed: Option<u64>) -> Option<i64> {
-        let inserts = matches!(first_word(sql).as_deref(), Some("INSERT" | "REPLACE"));
+        let inserts = matches!(writing_word(sql).as_deref(), Some("INSERT" | "REPLACE"));
         (inserts && changed.is_some_and(|n| n > 0)).then(|| self.conn.last_insert_rowid())
     }
 
@@ -4856,13 +4906,176 @@ fn push_decoded(rows: &mut Rows, v: ValueRef<'_>, ty: &Type) -> Result<()> {
     }
 }
 
-/// A name as SQL writes it: as it is when it is a plain word, else in double quotes.
+/// SQLite's keywords, and the words of a `CREATE PROPERTY GRAPH` statement: a name that is one of
+/// them is written in quotes (#819). A quoted name that did not need it is harmless.
+const SQL_KEYWORDS: &[&str] = &[
+    "ABORT",
+    "ACTION",
+    "ADD",
+    "AFTER",
+    "ALL",
+    "ALTER",
+    "ALWAYS",
+    "ANALYZE",
+    "AND",
+    "AS",
+    "ASC",
+    "ATTACH",
+    "AUTOINCREMENT",
+    "BEFORE",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COLLATE",
+    "COLUMN",
+    "COMMIT",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DEFAULT",
+    "DEFERRABLE",
+    "DEFERRED",
+    "DELETE",
+    "DESC",
+    "DETACH",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "EACH",
+    "ELSE",
+    "END",
+    "ESCAPE",
+    "EXCEPT",
+    "EXCLUDE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "EXPLAIN",
+    "FAIL",
+    "FILTER",
+    "FIRST",
+    "FOLLOWING",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "GENERATED",
+    "GLOB",
+    "GROUP",
+    "GROUPS",
+    "HAVING",
+    "IF",
+    "IGNORE",
+    "IMMEDIATE",
+    "IN",
+    "INDEX",
+    "INDEXED",
+    "INITIALLY",
+    "INNER",
+    "INSERT",
+    "INSTEAD",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "ISNULL",
+    "JOIN",
+    "KEY",
+    "LAST",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "MATCH",
+    "MATERIALIZED",
+    "NATURAL",
+    "NO",
+    "NOT",
+    "NOTHING",
+    "NOTNULL",
+    "NULL",
+    "NULLS",
+    "OF",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OTHERS",
+    "OUTER",
+    "OVER",
+    "PARTITION",
+    "PLAN",
+    "PRAGMA",
+    "PRECEDING",
+    "PRIMARY",
+    "QUERY",
+    "RAISE",
+    "RANGE",
+    "RECURSIVE",
+    "REFERENCES",
+    "REGEXP",
+    "REINDEX",
+    "RELEASE",
+    "RENAME",
+    "REPLACE",
+    "RESTRICT",
+    "RETURNING",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAVEPOINT",
+    "SELECT",
+    "SET",
+    "TABLE",
+    "TEMP",
+    "TEMPORARY",
+    "THEN",
+    "TIES",
+    "TO",
+    "TRANSACTION",
+    "TRIGGER",
+    "UNBOUNDED",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VACUUM",
+    "VALUES",
+    "VIEW",
+    "VIRTUAL",
+    "WHEN",
+    "WHERE",
+    "WINDOW",
+    "WITH",
+    "WITHOUT",
+    // the words of the statement itself
+    "DESTINATION",
+    "EDGE",
+    "LABEL",
+    "PROPERTIES",
+    "PROPERTY",
+    "SOURCE",
+    "TABLES",
+    "VERTEX",
+];
+
+/// A name as SQL writes it: as it is when it is a plain word that is no keyword, else in double
+/// quotes.
 fn sql_name(name: &str) -> String {
     let plain = name
         .chars()
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !SQL_KEYWORDS.contains(&name.to_ascii_uppercase().as_str());
     if plain {
         name.to_owned()
     } else {

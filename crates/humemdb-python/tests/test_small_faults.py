@@ -99,8 +99,13 @@ def test_a_cursor_used_inside_its_own_generator_is_a_programming_error(mem):
         cursor.execute("SELECT 1")
         yield (2,)
 
-    with pytest.raises(humemdb.ProgrammingError, match="second cursor"):
+    with pytest.raises(humemdb.ProgrammingError) as caught:
         cursor.executemany("INSERT INTO t VALUES (?)", rows())
+    assert str(caught.value) == (
+        "this cursor is reading the parameters of its own execute() or executemany() call, "
+        "so it cannot run another statement or fetch from inside them: use a second cursor "
+        "(`conn.cursor()`) in the generator"
+    )
     # the cursor is free again, and nothing of the failed call was written
     assert cursor.execute("SELECT count(*) FROM t").fetchone() == (0,)
 
@@ -140,3 +145,27 @@ def test_a_database_in_a_folder_that_cannot_be_written(tmp_path):
     assert reader.execute("SELECT count(*) FROM t").fetchone() == (0,)
     reader.close()
     database.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def test_a_text_of_two_statements_runs_nothing_in_a_block_and_outside(mem):
+    mem.execute("CREATE TABLE t(a)")
+    mem.execute("INSERT INTO t VALUES (1)")
+    text = "INSERT INTO t VALUES (2); DELETE FROM t"
+    with pytest.raises(humemdb.Error) as outside:
+        mem.execute(text)
+    with mem.transaction():
+        for _ in range(2):
+            with pytest.raises(humemdb.Error) as inside:
+                mem.execute(text)
+            assert str(inside.value) == str(outside.value)
+    assert mem.execute("SELECT a FROM t").fetchall() == [(1,)]
+
+
+def test_lastrowid_of_an_insert_behind_a_with(mem):
+    mem.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, k INTEGER UNIQUE)")
+    mem.execute("INSERT INTO t(k) VALUES (1), (2)")
+    cursor = mem.cursor()
+    cursor.execute("WITH x(v) AS (SELECT 10) INSERT INTO t(k) SELECT v FROM x")
+    assert cursor.lastrowid == 3
+    cursor.execute("WITH x(v) AS (SELECT 1) UPDATE t SET k = k + 100 WHERE k IN (SELECT v FROM x)")
+    assert cursor.lastrowid == 3 and cursor.rowcount == 1

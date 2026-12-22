@@ -5,6 +5,9 @@
 #   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series, series400; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
 #   smoke-states                   the smoke, then series400 at 1,000,000 rows: the states without a copy and with one must hold writes, the give-up is reported (untimed)
 #   summary-r<k>                   the tables and verdicts of run k from the counted result files (untimed)
+#   small-ops                      small reads and write transactions by state, the runs of each cell pooled, from all counted result files (untimed, humemdb#748)
+# Every timed claim prints those rows for its own result and exits 1 when a state its arm needs has no rows: `none` for the sqlite arm,
+# `present` and `running` (a build or a catch-up of the copy runs) for the router arm, for small reads and for write transactions.
 # Heat rule (the amended rule of the calibration study, 2026-12-17): an attempt counts when the host's throttled time is at most 1% of its own wall time, read from
 # $HUMEMOPS_RUN_SAMPLES (`throttle_ms`, cumulative); the first attempt that passes counts, at most three attempts, exit 3 when none passes. A timed claim without that file stops at once (exit 2).
 # Each attempt keeps its folder $OUT/attempt-N/; the counting attempt's file is $OUT/<claim>.jsonl and a copy goes to $SCEN_ROOT/results/r<k>/.
@@ -43,6 +46,9 @@ case "$OUT" in
     RUN="${OUT#summary-r}"
     [ -d "$SCEN_ROOT/results/r$RUN" ] || { echo "no counted result files of run $RUN" >&2; exit 2; }
     uv run --no-project python -I -B src/bench/route-scenario/summarize.py "$SCEN_ROOT/results/r$RUN" --threads 4 | tee "$OUT/summary.md"
+    exit 0 ;;
+  small-ops)
+    uv run --no-project python -I -B src/bench/route-scenario/summarize.py --small-ops "$SCEN_ROOT/results" | tee "$OUT/small-ops.md"
     exit 0 ;;
 esac
 [[ "$OUT" =~ ^(tune|held|series|series400)-(1m|10m)-(sqlite|duckdb|router)(-t(1|2|4))?-r([1-3])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
@@ -92,3 +98,5 @@ cp "$OUT/attempt-$counted/$CLAIM.jsonl" "$OUT/$CLAIM.jsonl"
 mkdir -p "$SCEN_ROOT/results/r$RUN"
 cp "$OUT/$CLAIM.jsonl" "$SCEN_ROOT/results/r$RUN/$CLAIM.jsonl"
 echo "$CLAIM counts attempt $counted" | tee "$OUT/ATTEMPT-COUNTS"
+# the last step, so that the counted result is kept whatever it says: the exit code is the claim's when a state has no rows
+uv run --no-project python -I -B src/bench/route-scenario/summarize.py --small-ops "$OUT/$CLAIM.jsonl" | tee "$OUT/small-ops.md"

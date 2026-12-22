@@ -150,6 +150,9 @@ pub(crate) struct State(
     std::sync::Arc<BuildProbe>,
     /// How many times the row counts of the guarded tables were taken, copy rebuilds included (the tests read it).
     std::sync::atomic::AtomicUsize,
+    /// The schema version and the position of the log that the last `step` read in its snapshot, `(-1, -1)` when it
+    /// read none: where a catch-up that failed was tried (#823).
+    Mutex<(i64, i64)>,
 );
 
 /// What the builds of one database did, for the tests: `checks` counts the page starts of the
@@ -610,13 +613,17 @@ impl Database {
         if gate.is_none() && matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
             *lock(&self.shared.analytics.2) = Build::Idle;
         }
+        *lock(&self.shared.analytics.6) = (-1, -1);
         let synced = self.sync(&path, &mut slot, &|| false, gate);
         // an automatic read whose catch-up failed (a value the copy cannot hold) wrote a token to SQLite and failed again
-        // at every read: it is remembered at this position of the log (#823)
+        // at every read: it is remembered at the position of the log that its own snapshot read, so a fix committed
+        // meanwhile is seen as a change (#823)
+        let (version, position) = *lock(&self.shared.analytics.6);
         if let Err(e) = &synced
             && gate.is_some()
             && !busy(e)
-            && let Ok((version, position)) = self.data_mark()
+            && position >= 0
+            && !e.to_string().contains("kept changing")
         {
             let mut build = lock(&self.shared.analytics.2);
             if matches!(*build, Build::Idle) {
@@ -665,7 +672,7 @@ impl Database {
     ) -> Option<String> {
         match &*lock(&self.shared.analytics.2) {
             Build::Failed(v, at, why)
-                if *v == schema_version && (*at < 0 || position.is_none_or(|p| p == *at)) =>
+                if *v == schema_version && (*at < 0 || position.is_some_and(|p| p == *at)) =>
             {
                 Some(why.clone())
             }
@@ -1113,17 +1120,9 @@ impl Database {
         for _ in 0..4 {
             // a gated read never waits for SQLite's write lock; the others wait as any write does
             let mark = |prev: &str| self.mark_token(prev, gate.is_none());
-            match self.snapshot(|c| {
-                step(
-                    c,
-                    path,
-                    slot,
-                    abandon,
-                    gate,
-                    &self.shared.analytics.5,
-                    &mark,
-                )
-            })? {
+            match self
+                .snapshot(|c| step(c, path, slot, abandon, gate, &self.shared.analytics, &mark))?
+            {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
@@ -1477,7 +1476,7 @@ fn step(
     slot: &mut Option<Sidecar>,
     abandon: &dyn Fn() -> bool,
     gate: Option<Gate<'_>>,
-    counts: &std::sync::atomic::AtomicUsize,
+    state: &State,
     mark: &dyn Fn(&str) -> Result<String>,
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
@@ -1492,6 +1491,7 @@ fn step(
         .ok_or_else(|| analytics_error("the state of the copy has no epoch"))?;
     let (token, prev) = (read.token, read.prev);
     let (high, low) = (read.high, read.low);
+    *lock(&state.6) = (schema_version, high);
 
     if !path.exists() {
         // deleted while open: what is open is a file nobody can see
@@ -1557,7 +1557,7 @@ fn step(
         // copy is at `high` after the catch-up, so equal positions mean no commit changed a row
         // between the two snapshots. The first call on a copy has `counted == None` and counts.
         let skip = side.counted == Some(high);
-        if skip || counts_agree(c, side, &tables, counts)? {
+        if skip || counts_agree(c, side, &tables, &state.5)? {
             side.counted = Some(high);
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written

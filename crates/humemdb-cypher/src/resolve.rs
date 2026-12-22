@@ -841,7 +841,10 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
 /// A type that no arithmetic here takes (a string, a boolean, a date, or a datetime), as far as
 /// the mapping, the query, or a parameter's value says.
 fn not_number(t: &Type) -> bool {
-    matches!(t, Type::String | Type::Boolean) || t.is_temporal()
+    matches!(
+        t,
+        Type::String | Type::Boolean | Type::Node | Type::Relationship | Type::Map
+    ) || t.is_temporal()
 }
 
 pub fn resolve(text: &str, query: &ast::Query, mapping: &Mapping) -> Result<Bound, Error> {
@@ -1077,15 +1080,6 @@ fn reads_variable(e: &ast::Expr) -> bool {
 }
 const ROUND_FIX: &str =
     "round to a whole number with round(x), or round to a precision in the host";
-const NON_FINITE_FIX: &str = "test for the string in Cypher or in the host: Cypher reads it as NaN or Infinity, and SQLite cannot hold NaN, nor its JSON functions Infinity";
-
-/// Whether Cypher reads the string `s` as a float that is not finite: `NaN` or `Infinity` in this
-/// spelling, with an optional sign and surrounding space, as Java's `Double.parseDouble` does.
-fn is_non_finite(s: &str) -> bool {
-    let s = s.trim();
-    matches!(s.strip_prefix(['+', '-']).unwrap_or(s), "NaN" | "Infinity")
-}
-
 const NUMBER_FIX: &str = "pass a number: a numeric property, a literal, or toFloat() of the value";
 /// The fix of a named path that is returned or carried: only its length is built.
 const PATH_FIX: &str = "read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables";
@@ -3043,6 +3037,20 @@ impl Resolver<'_> {
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
+            // a node that coalesce() or CASE picks is its key to SQL: a property read from it is
+            // null, and a result is the key
+            if matches!(&expr, Expr::Case(..) | Expr::Call(Func::Coalesce, _))
+                && matches!(
+                    type_of(self.m, &self.vars, &expr),
+                    Type::Node | Type::Relationship
+                )
+            {
+                return Err(self.refuse(
+                    "read.with",
+                    p.span,
+                    "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH",
+                ));
+            }
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
@@ -3408,6 +3416,13 @@ impl Resolver<'_> {
                             e.span,
                         ));
                     }
+                    if t.is_temporal() {
+                        return Err(self.refuse(
+                            "read.temporal",
+                            e.span,
+                            "read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them",
+                        ));
+                    }
                     Expr::Field(Box::new(b), key.text.clone())
                 }
             },
@@ -3645,6 +3660,19 @@ impl Resolver<'_> {
                     "-, *, /, % and ^ take numbers",
                     t,
                     "convert the operand with toInteger() or toFloat()",
+                    span,
+                ))
+            }
+            // a boolean is added to a text (as 'true') or a list, and to nothing else
+            B::Add
+                if (ta == Type::Boolean
+                    && !matches!(tb, Type::String | Type::Null | Type::List(_) | Type::Json | Type::Any))
+                    || (tb == Type::Boolean
+                        && !matches!(ta, Type::String | Type::Null | Type::List(_) | Type::Json | Type::Any)) =>
+            {
+                Err(self.semantic(
+                    "SyntaxError",
+                    "Type mismatch: a boolean is added only to a string or a list: write it as text with toString()".into(),
                     span,
                 ))
             }
@@ -3922,6 +3950,18 @@ impl Resolver<'_> {
             if matches!(a, Agg::Min | Agg::Max)
                 && matches!(
                     type_of(self.m, &self.vars, &arg),
+                    Type::Node | Type::Relationship
+                )
+            {
+                return Err(self.refuse(
+                    "read.aggregation",
+                    span,
+                    "take min() and max() over a property, as in max(n.age): a node has no order here, and SQL would answer with its key",
+                ));
+            }
+            if matches!(a, Agg::Min | Agg::Max)
+                && matches!(
+                    type_of(self.m, &self.vars, &arg),
                     Type::List(_) | Type::Map | Type::Json
                 )
             {
@@ -4096,6 +4136,35 @@ impl Resolver<'_> {
                 return Err(self.refuse("read.functions.scalar", span, FUNCTION_FIX));
             }
             let t = type_of(self.m, &self.vars, &args[0]);
+            // Neo4j refuses these at compile time: a type that the function never takes
+            if (f == Func::ToString
+                && matches!(
+                    t,
+                    Type::List(_) | Type::Map | Type::Node | Type::Relationship
+                ))
+                || (f == Func::Size && matches!(t, Type::Integer | Type::Float | Type::Boolean))
+                || (matches!(f, Func::Head | Func::Last)
+                    && matches!(
+                        t,
+                        Type::String | Type::Integer | Type::Float | Type::Boolean
+                    ))
+                || (f == Func::Abs && matches!(t, Type::List(_)))
+            {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Type mismatch: {} does not take a {t:?}", name.text),
+                    span,
+                ));
+            }
+            if matches!(f, Func::ToInteger | Func::ToFloat)
+                && matches!(t, Type::List(_) | Type::Map)
+            {
+                return Err(self.semantic(
+                    "TypeError",
+                    format!("Invalid input for function '{}()': a {t:?}", name.text),
+                    span,
+                ));
+            }
             if matches!(
                 f,
                 Func::ToLower | Func::ToUpper | Func::Trim | Func::LTrim | Func::RTrim
@@ -4131,31 +4200,6 @@ impl Resolver<'_> {
                     "compare dates and datetimes with date and datetime parameter values",
                     span,
                 ));
-            }
-            if matches!(f, Func::ToInteger | Func::ToFloat)
-                && type_of(self.m, &self.vars, &args[0]) == Type::String
-            {
-                // SQLite's CAST reads 'foo' as 0 where Cypher gives null: a literal is converted
-                // here, a string from the data is refused
-                let s = match &args[0] {
-                    Expr::Str(s) => s.as_str(),
-                    _ => "1-",
-                };
-                if f == Func::ToFloat && is_non_finite(s) {
-                    return Err(self.refuse("read.functions.scalar", span, NON_FINITE_FIX));
-                }
-                return match (f, s.parse::<i64>(), s.parse::<f64>()) {
-                    (Func::ToInteger, Ok(i), _) => Ok(Expr::Int(i)),
-                    (Func::ToFloat, _, Ok(x)) if s.bytes().all(|b| b"0123456789.-".contains(&b)) => {
-                        Ok(Expr::Float(x))
-                    }
-                    _ if !s.bytes().any(|b| b.is_ascii_digit()) => Ok(Expr::Null),
-                    _ => Err(self.refuse(
-                        "read.functions.scalar",
-                        span,
-                        "convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0",
-                    )),
-                };
             }
             return Ok(Expr::Call(f, args));
         }
@@ -4371,7 +4415,9 @@ fn equal(a: &Expr, b: &Expr) -> Option<bool> {
     match (a, b) {
         (Expr::Null, _) | (_, Expr::Null) => None,
         (Expr::Int(x), Expr::Int(y)) => Some(x == y),
-        (Expr::Int(x), Expr::Float(y)) | (Expr::Float(y), Expr::Int(x)) => Some(*x as f64 == *y),
+        (Expr::Int(x), Expr::Float(y)) | (Expr::Float(y), Expr::Int(x)) => {
+            Some(crate::functions::int_equals_real(*x, *y))
+        }
         (Expr::Float(x), Expr::Float(y)) => Some(x == y),
         (Expr::Bool(x), Expr::Bool(y)) => Some(x == y),
         (Expr::Str(x), Expr::Str(y)) => Some(x == y),
@@ -4511,23 +4557,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn to_float_of_a_string_that_names_no_finite_float_is_refused() {
-        for s in ["NaN", "Infinity", "+Infinity", "-Infinity", " NaN ", "-NaN"] {
-            let q = format!("RETURN toFloat('{s}') AS x");
-            assert_eq!(
-                refused(&q),
-                ("read.functions.scalar", NON_FINITE_FIX),
-                "{s}"
-            );
-            // an integer is never NaN or infinite: null, as in Neo4j
-            assert!(
-                bind(&format!("RETURN toInteger('{s}') AS x")).is_ok(),
-                "{s}"
-            );
-        }
-        // other spellings are no number: null, as in Neo4j
-        for s in ["nan", "inf", "-inf", "INF", "infinity", "abc", ""] {
-            assert!(bind(&format!("RETURN toFloat('{s}') AS x")).is_ok(), "{s}");
+    fn to_float_and_to_integer_of_a_string_are_read_when_the_statement_runs() {
+        // the text is read by `humemdb_to_integer` and `humemdb_to_float`, as Neo4j reads it
+        for s in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            " NaN ",
+            "nan",
+            "12abc",
+            "",
+            "42",
+        ] {
+            for f in ["toFloat", "toInteger"] {
+                assert!(bind(&format!("RETURN {f}('{s}') AS x")).is_ok(), "{f} {s}");
+            }
         }
     }
 

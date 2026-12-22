@@ -415,6 +415,27 @@ print(people.cypher("MATCH (p:person) RETURN p.name AS name ORDER BY name").data
 
 That deletes the nodes that are not in `keep`. The key is read from the node's key properties, so a node over several tables, a node whose key column is no property, and a relationship over a foreign key are refused with the fix (compare `id()`, as in `id(q) IN collect(id(p))`), and so is a node compared with a value of unknown type.
 
+## Reads that differ from Neo4j (#821)
+
+A value of unknown type keeps its type in every operator, so these read as Neo4j reads them:
+
+| Written as | Answer |
+|---|---|
+| `RETURN $m.x` and `WITH`, `collect()`, `head()`, `[0]`, `coalesce()` of it | the value comes back as it went in: `true` is no `1`, `'3'` is no `3`, `1.0` is no `1` |
+| `DISTINCT` and `=` over values of two types | `1`, `'1'`, `true` are three values |
+| `[1, 2] = [1.0, 2]`, `{a: 1} = {a: 1.0}` | true; a null element gives null unless another element already differs. An integer beside a real compares exactly: `[9007199254740993] = [9007199254740992.0]` is false |
+| `'a' + true`, `'a' + $m.b` where `b` is `true` | `'atrue'`, however the boolean is held; `true + 1` is a `SyntaxError` when the types are known, and a `TypeError` when the value comes from a map or a list |
+| `x STARTS WITH 1`, `ENDS WITH`, `CONTAINS` over a non-text value | null |
+| `-x`, `x - y`, `x * y`, `x / y`, `x % y`, `x ^ y` where a value from a map or a list is no number | `TypeError`, as in Neo4j; with the types known it is a `SyntaxError` |
+| `sum()`, `avg()` over a text | `TypeError` |
+| `toInteger(text)`, `toFloat(text)` | what Neo4j reads: `' 42 '`, `'+5'`, `'1e3'`, `'0x1A'`, `'1.'`, `'.5'` are numbers (`toInteger('42.9')` is 42), `'12abc'`, `''`, `'NaN'` for an integer are null; a text outside the integers is a `TypeError` |
+| `toInteger(list)`, `toFloat(map)` | `TypeError` |
+| `toString(list)`, `size(5)`, `head('x')`, `abs(list)` | `SyntaxError` |
+| `UNWIND $x AS y` where `x` is no list | one row holding `x` |
+| `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
+
+Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, `date(...).year` (use the function that reads that part), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+
 ## What is refused
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.

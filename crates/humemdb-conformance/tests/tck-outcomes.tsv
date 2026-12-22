@@ -285,7 +285,7 @@ clauses/match/Match7.feature::[16] Optionally matching named paths - null result
 clauses/match/Match7.feature::[17] Optionally matching named paths - existing result	not representable	a node without a label in the setup
 clauses/match/Match7.feature::[18] Named paths inside optional matches with node predicates	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match7.feature::[21] Handling optional matches between nulls	passed	1 rows
-clauses/match/Match7.feature::[22] MATCH after OPTIONAL MATCH	unsupported	read.with: carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c)
+clauses/match/Match7.feature::[22] MATCH after OPTIONAL MATCH	unsupported	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
 clauses/match/Match7.feature::[23] OPTIONAL MATCH with labels on the optional end node	passed	3 rows
 clauses/match/Match7.feature::[24] Optionally matching self-loops	passed	1 rows
 clauses/match/Match7.feature::[25] Optionally matching self-loops without matches	unsupported	ext.label_predicate: put the label in the pattern
@@ -1645,10 +1645,10 @@ expressions/typeConversion/TypeConversion1.feature::[2] `toBoolean()` on valid l
 expressions/typeConversion/TypeConversion1.feature::[3] `toBoolean()` on variables with valid string values	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 expressions/typeConversion/TypeConversion1.feature::[4] `toBoolean()` on invalid strings	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 expressions/typeConversion/TypeConversion2.feature::[1] `toInteger()` on float	passed	1 rows
-expressions/typeConversion/TypeConversion2.feature::[2] `toInteger()` returning null on non-numerical string	unsupported	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
+expressions/typeConversion/TypeConversion2.feature::[2] `toInteger()` returning null on non-numerical string	passed	1 rows
 expressions/typeConversion/TypeConversion2.feature::[6] `toInteger()` on a complex-typed expression	passed	1 rows
 expressions/typeConversion/TypeConversion2.feature::[7] `toInteger()` on node property	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
-expressions/typeConversion/TypeConversion3.feature::[2] `toFloat()` returning null on non-numerical string	unsupported	read.functions.scalar: convert strings to numbers in the host, or store the number: SQLite reads text that is no number as 0
+expressions/typeConversion/TypeConversion3.feature::[2] `toFloat()` returning null on non-numerical string	passed	1 rows
 expressions/typeConversion/TypeConversion3.feature::[5] `toFloat()` on node property	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/typeConversion/TypeConversion4.feature::[1] `toString()` handling integer literal	passed	1 rows
 expressions/typeConversion/TypeConversion4.feature::[2] `toString()` handling boolean literal	passed	1 rows

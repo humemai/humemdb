@@ -156,6 +156,30 @@ pub const VECTOR_LIST: &str = "humemdb_vector_list";
 /// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
 pub const NUMBER_ONLY: &str = "humemdb_number_only";
 
+/// `=` of two lists or two maps, as JSON text: Cypher's equality of each element, with its three
+/// values. A number equals a number of another form (`1` and `1.0`), a null element makes the
+/// answer null unless another element already differs, and lists of other lengths, or maps of
+/// other keys, differ (#821).
+pub const JSON_EQUAL: &str = "humemdb_json_equal";
+
+/// The number of characters of a text, a NUL character counted (SQLite's `length()` stops at one).
+pub const TEXT_LENGTH: &str = "humemdb_text_length";
+/// `toInteger()` of a value of unknown type or of a string, as Neo4j reads it.
+pub const TO_INTEGER: &str = "humemdb_to_integer";
+/// `toFloat()` of a value of unknown type or of a string, as Neo4j reads it.
+pub const TO_FLOAT: &str = "humemdb_to_float";
+/// The fix of a text that Neo4j reads as a number by a rule that this version does not copy.
+pub const TEXT_NUMBER_FIX: &str = "this text has underscores, digits of another script, or an 0o prefix, which Neo4j reads as a number: strip them in the host, or store the number";
+/// The fix of a `toFloat()` of a text that reads as NaN or an infinity.
+pub const TEXT_NON_FINITE_FIX: &str = "test for the string in Cypher or in the host: Cypher reads it as NaN or Infinity, and SQLite cannot hold NaN, nor its JSON functions Infinity";
+
+/// Raises Neo4j's `TypeError` with the message it is given: the branch of a value that carries its
+/// JSON type and is not of the type its operator takes (#821).
+pub const TYPE_FAIL: &str = "humemdb_type_fail";
+
+/// Refuses, with the fix it is given, a value that SQLite cannot convert as Cypher does (#821).
+pub const REFUSE_SCALAR: &str = "humemdb_refuse_scalar";
+
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
     Function {
@@ -222,6 +246,74 @@ pub const FUNCTIONS: &[Function] = &[
                 Arg::Null => Out::Null,
                 other => Out::from(other),
             })
+        },
+    },
+    Function {
+        name: JSON_EQUAL,
+        arity: 2,
+        call: |a| match (a[0], a[1]) {
+            (Arg::Text(x), Arg::Text(y)) => {
+                let (x, y) = (
+                    json::parse(x).map_err(refused)?,
+                    json::parse(y).map_err(refused)?,
+                );
+                Ok(match json::equal(&x, &y).map_err(refused)? {
+                    Some(b) => Out::Integer(i64::from(b)),
+                    None => Out::Null,
+                })
+            }
+            (Arg::Null, _) | (_, Arg::Null) => Ok(Out::Null),
+            _ => Err(refused("compare lists and maps that are JSON text")),
+        },
+    },
+    Function {
+        name: TO_INTEGER,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Null => Ok(Out::Null),
+            Arg::Integer(i) => Ok(Out::Integer(i)),
+            // a real is cut towards zero and stays inside the integers, as Neo4j gives
+            Arg::Real(f) => Ok(Out::Integer(f as i64)),
+            Arg::Text(t) => Ok(text_to_integer(t)?.map_or(Out::Null, Out::Integer)),
+            Arg::Blob(_) => Err(type_error(
+                "toInteger() takes a number, a boolean, or a string",
+            )),
+        },
+    },
+    Function {
+        name: TO_FLOAT,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Null => Ok(Out::Null),
+            Arg::Integer(i) => Ok(Out::Real(i as f64)),
+            Arg::Real(f) => Ok(Out::Real(f)),
+            Arg::Text(t) => Ok(text_to_float(t)?.map_or(Out::Null, Out::Real)),
+            Arg::Blob(_) => Err(type_error("toFloat() takes a number or a string")),
+        },
+    },
+    Function {
+        name: TEXT_LENGTH,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Null => Ok(Out::Null),
+            Arg::Text(t) => Ok(Out::Integer(t.chars().count() as i64)),
+            other => Ok(other.into()),
+        },
+    },
+    Function {
+        name: TYPE_FAIL,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Text(m) => Err(type_error(m)),
+            _ => Err(type_error("a value of the wrong type")),
+        },
+    },
+    Function {
+        name: REFUSE_SCALAR,
+        arity: 1,
+        call: |a| match a[0] {
+            Arg::Text(m) => Err(refused(m)),
+            _ => Err(refused("convert the value in the host")),
         },
     },
     Function {
@@ -360,6 +452,123 @@ fn refused(fix: &str) -> Raised {
         code: SCALAR_REFUSED,
         message: fix.into(),
     }
+}
+
+/// What `s` holds as a decimal number, written as Java reads one: an optional sign, digits with an
+/// optional point (`1.`, `.5`), and an optional exponent. `(integer part, fraction, exponent)`.
+fn decimal(s: &str) -> Option<(&str, &str, bool)> {
+    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (mantissa, exp) = match body.find(['e', 'E']) {
+        Some(at) => {
+            let exp = &body[at + 1..];
+            let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            (&body[..at], true)
+        }
+        None => (body, false),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    (digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty()))
+        .then_some((whole, fraction, exp))
+}
+
+/// A text with parts that Neo4j reads as a number and this version does not copy: a digit of
+/// another script, underscores between digits, an octal `0o` prefix. `number` is the answer that the
+/// plain rules give for the text without them.
+fn exotic(t: &str, number: impl Fn(&str) -> bool) -> Result<(), Raised> {
+    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let octal = unsigned
+        .strip_prefix("0o")
+        .or_else(|| unsigned.strip_prefix("0O"))
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| (b'0'..=b'7').contains(&b)));
+    let script = t.chars().any(|c| !c.is_ascii() && c.is_numeric());
+    let plain = t.replace('_', "");
+    let underscores = t.contains('_') && number(&plain);
+    if octal || script || underscores {
+        return Err(refused(TEXT_NUMBER_FIX));
+    }
+    Ok(())
+}
+
+/// `toInteger()` of a text as Neo4j reads it (recorded against Neo4j 2026.10.2): white space is
+/// cut off, `0x1A` and `-0x1A` are hexadecimal, `+5`, `01`, `1.`, `.5`, and `1e3` are numbers, a
+/// fraction is cut off, and a text that is no number gives null. A number outside the integers
+/// raises `TypeError`, as in Neo4j. `Err` is also a text that this version does not read
+/// ([`TEXT_NUMBER_FIX`]).
+pub fn text_to_integer(text: &str) -> Result<Option<i64>, Raised> {
+    let t = text.trim();
+    let hex = |t: &str| {
+        let (sign, digits) = t.strip_prefix('-').map_or(("", t), |d| ("-", d));
+        digits
+            .strip_prefix("0x")
+            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|d| i64::from_str_radix(&format!("{sign}{d}"), 16).ok())
+    };
+    let plain = |t: &str| -> Result<Option<i64>, Raised> {
+        if let Some(h) = hex(t) {
+            return Ok(h);
+        }
+        let too_large = || type_error(&format!("integer, {t}, is too large"));
+        let Some((whole, fraction, exp)) = decimal(t) else {
+            return Ok(None);
+        };
+        // a whole number is exact; a fraction of zeros only is the whole number as well
+        if !exp && fraction.bytes().all(|b| b == b'0') {
+            let sign = if t.starts_with('-') { "-" } else { "" };
+            let digits = if whole.is_empty() { "0" } else { whole };
+            return format!("{sign}{digits}")
+                .parse::<i64>()
+                .map(Some)
+                .map_err(|_| too_large());
+        }
+        let f: f64 = t.parse().map_err(|_| too_large())?;
+        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f.trunc()) {
+            return Err(too_large());
+        }
+        Ok(Some(f as i64))
+    };
+    let answer = plain(t)?;
+    exotic(t, |p| plain(p).is_ok_and(|a| a.is_some()))?;
+    Ok(answer)
+}
+
+/// `toFloat()` of a text as Neo4j reads it: as [`text_to_integer`], and a trailing `d` or `f`
+/// (Java's suffixes) is allowed. `NaN`, an infinity, and a number too large for a float are
+/// refused ([`TEXT_NON_FINITE_FIX`]), since SQLite cannot hold them.
+pub fn text_to_float(text: &str) -> Result<Option<f64>, Raised> {
+    let t = text.trim();
+    let plain = |t: &str| -> Result<Option<f64>, Raised> {
+        if matches!(t.strip_prefix(['+', '-']).unwrap_or(t), "NaN" | "Infinity") {
+            return Err(refused(TEXT_NON_FINITE_FIX));
+        }
+        if let Some(h) = t
+            .strip_prefix('-')
+            .map_or(("", t), |d| ("-", d))
+            .1
+            .strip_prefix("0x")
+            .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            let sign = if t.starts_with('-') { "-" } else { "" };
+            return Ok(i64::from_str_radix(&format!("{sign}{h}"), 16)
+                .ok()
+                .map(|i| i as f64));
+        }
+        let number = t.strip_suffix(['d', 'D', 'f', 'F']).unwrap_or(t);
+        if decimal(number).is_none() {
+            return Ok(None);
+        }
+        let f: f64 = number.parse().map_err(|_| refused(TEXT_NON_FINITE_FIX))?;
+        if f.is_infinite() {
+            return Err(refused(TEXT_NON_FINITE_FIX));
+        }
+        Ok(Some(f))
+    };
+    let answer = plain(t)?;
+    exotic(t, |p| plain(p).is_ok_and(|a| a.is_some()))?;
+    Ok(answer)
 }
 
 /// `/` as Neo4j computes it: an integer divisor of zero raises, whatever the dividend, two
@@ -527,6 +736,278 @@ fn overflow() -> Raised {
     Raised {
         code: ARITHMETIC_ERROR,
         message: "long overflow".into(),
+    }
+}
+
+/// An integer and a real are equal when the real is that whole number, exactly: `2^53 + 1` is not
+/// `2^53` as a real, as SQLite and Neo4j compare them.
+pub fn int_equals_real(x: i64, y: f64) -> bool {
+    y.fract() == 0.0
+        && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&y)
+        && y as i64 == x
+}
+
+/// A small JSON reader for [`JSON_EQUAL`]: the values SQLite's JSON functions write.
+mod json {
+    use std::collections::BTreeMap;
+
+    /// The deepest nesting that is read: SQLite's own limit for JSON (1000 levels). The reader
+    /// and `equal` recurse once for each level, and a level takes less than 1 KB of stack in a
+    /// debug build, so this fits the 2 MB stack of a test thread.
+    pub const MAX_DEPTH: usize = 1000;
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Value {
+        Null,
+        Bool(bool),
+        Int(i64),
+        Real(f64),
+        Text(String),
+        List(Vec<Value>),
+        /// A map with each key once. A repeated key keeps its first value, which is what SQLite's
+        /// `json_extract` reads for the same text (the other paths of a property see that value),
+        /// so `=` answers for the value that `m.k` reads.
+        Map(BTreeMap<String, Value>),
+    }
+
+    /// Why a text is not read: the message that the refusal gives.
+    pub type Bad = &'static str;
+
+    const SYNTAX: Bad = "compare lists and maps that are JSON text";
+    const DEEP: Bad = "a list or map nested deeper than 1000 levels cannot be compared";
+    const SURROGATE: Bad = "a text with a lone surrogate cannot be compared";
+
+    pub fn parse(text: &str) -> Result<Value, Bad> {
+        let mut p = Parser {
+            s: text,
+            b: text.as_bytes(),
+            i: 0,
+        };
+        let v = p.value(0)?;
+        p.skip();
+        if p.i == p.b.len() { Ok(v) } else { Err(SYNTAX) }
+    }
+
+    struct Parser<'a> {
+        s: &'a str,
+        b: &'a [u8],
+        i: usize,
+    }
+
+    impl Parser<'_> {
+        fn skip(&mut self) {
+            while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+                self.i += 1;
+            }
+        }
+
+        fn eat(&mut self, c: u8) -> bool {
+            self.skip();
+            if self.b.get(self.i) == Some(&c) {
+                self.i += 1;
+                true
+            } else {
+                false
+            }
+        }
+
+        fn word(&mut self, w: &str) -> bool {
+            if self.b[self.i..].starts_with(w.as_bytes()) {
+                self.i += w.len();
+                true
+            } else {
+                false
+            }
+        }
+
+        fn value(&mut self, depth: usize) -> Result<Value, Bad> {
+            if depth > MAX_DEPTH {
+                return Err(DEEP);
+            }
+            self.skip();
+            match *self.b.get(self.i).ok_or(SYNTAX)? {
+                b'n' if self.word("null") => Ok(Value::Null),
+                b't' if self.word("true") => Ok(Value::Bool(true)),
+                b'f' if self.word("false") => Ok(Value::Bool(false)),
+                b'"' => self.text().map(Value::Text),
+                b'[' => {
+                    self.i += 1;
+                    let mut out = Vec::new();
+                    if self.eat(b']') {
+                        return Ok(Value::List(out));
+                    }
+                    loop {
+                        out.push(self.value(depth + 1)?);
+                        if self.eat(b']') {
+                            return Ok(Value::List(out));
+                        }
+                        if !self.eat(b',') {
+                            return Err(SYNTAX);
+                        }
+                    }
+                }
+                b'{' => {
+                    self.i += 1;
+                    let mut out = BTreeMap::new();
+                    if self.eat(b'}') {
+                        return Ok(Value::Map(out));
+                    }
+                    loop {
+                        self.skip();
+                        let k = self.text()?;
+                        if !self.eat(b':') {
+                            return Err(SYNTAX);
+                        }
+                        let v = self.value(depth + 1)?;
+                        out.entry(k).or_insert(v);
+                        if self.eat(b'}') {
+                            return Ok(Value::Map(out));
+                        }
+                        if !self.eat(b',') {
+                            return Err(SYNTAX);
+                        }
+                    }
+                }
+                _ => self.number(),
+            }
+        }
+
+        fn number(&mut self) -> Result<Value, Bad> {
+            let start = self.i;
+            while self.i < self.b.len() && b"+-.eE0123456789".contains(&self.b[self.i]) {
+                self.i += 1;
+            }
+            let t = &self.s[start..self.i];
+            match t.parse::<i64>() {
+                Ok(i) => Ok(Value::Int(i)),
+                Err(_) => t.parse::<f64>().map(Value::Real).map_err(|_| SYNTAX),
+            }
+        }
+
+        fn hex4(&mut self) -> Result<u32, Bad> {
+            let h = self.s.get(self.i..self.i + 4).ok_or(SYNTAX)?;
+            if !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err(SYNTAX);
+            }
+            self.i += 4;
+            u32::from_str_radix(h, 16).map_err(|_| SYNTAX)
+        }
+
+        /// A text: runs between a quote and a backslash are copied as slices of the input.
+        fn text(&mut self) -> Result<String, Bad> {
+            if self.b.get(self.i) != Some(&b'"') {
+                return Err(SYNTAX);
+            }
+            self.i += 1;
+            let mut out = String::new();
+            loop {
+                let run = self.i;
+                while self.i < self.b.len() && self.b[self.i] != b'"' && self.b[self.i] != b'\\' {
+                    self.i += 1;
+                }
+                // a quote and a backslash are ASCII: both ends of the run are on a boundary
+                out.push_str(&self.s[run..self.i]);
+                match self.b.get(self.i).ok_or(SYNTAX)? {
+                    b'"' => {
+                        self.i += 1;
+                        return Ok(out);
+                    }
+                    _ => {
+                        self.i += 1;
+                        let e = *self.b.get(self.i).ok_or(SYNTAX)?;
+                        self.i += 1;
+                        match e {
+                            b'"' => out.push('"'),
+                            b'\\' => out.push('\\'),
+                            b'/' => out.push('/'),
+                            b'n' => out.push('\n'),
+                            b't' => out.push('\t'),
+                            b'r' => out.push('\r'),
+                            b'b' => out.push('\u{8}'),
+                            b'f' => out.push('\u{c}'),
+                            b'u' => {
+                                let u = self.hex4()?;
+                                let c = match u {
+                                    0xD800..=0xDBFF => {
+                                        // a high surrogate needs its low one
+                                        if !self.b[self.i..].starts_with(b"\\u") {
+                                            return Err(SURROGATE);
+                                        }
+                                        self.i += 2;
+                                        let lo = self.hex4()?;
+                                        if !(0xDC00..=0xDFFF).contains(&lo) {
+                                            return Err(SURROGATE);
+                                        }
+                                        0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+                                    }
+                                    0xDC00..=0xDFFF => return Err(SURROGATE),
+                                    u => u,
+                                };
+                                out.push(char::from_u32(c).ok_or(SYNTAX)?);
+                            }
+                            _ => return Err(SYNTAX),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cypher's `=`: `Ok(None)` is null.
+    pub fn equal(a: &Value, b: &Value) -> Result<Option<bool>, Bad> {
+        equal_at(a, b, 0)
+    }
+
+    fn equal_at(a: &Value, b: &Value, depth: usize) -> Result<Option<bool>, Bad> {
+        use Value::*;
+        if depth > MAX_DEPTH {
+            return Err(DEEP);
+        }
+        Ok(match (a, b) {
+            (Null, _) | (_, Null) => None,
+            (Bool(x), Bool(y)) => Some(x == y),
+            (Int(x), Int(y)) => Some(x == y),
+            (Int(x), Real(y)) | (Real(y), Int(x)) => Some(super::int_equals_real(*x, *y)),
+            (Real(x), Real(y)) => Some(x == y),
+            (Text(x), Text(y)) => Some(x == y),
+            (List(x), List(y)) => {
+                if x.len() != y.len() {
+                    return Ok(Some(false));
+                }
+                let mut parts = Vec::with_capacity(x.len());
+                for (p, q) in x.iter().zip(y) {
+                    parts.push(equal_at(p, q, depth + 1)?);
+                }
+                all(parts.into_iter())
+            }
+            (Map(x), Map(y)) => {
+                if x.len() != y.len() {
+                    return Ok(Some(false));
+                }
+                let mut parts = Vec::with_capacity(x.len());
+                for (k, p) in x {
+                    match y.get(k) {
+                        Some(q) => parts.push(equal_at(p, q, depth + 1)?),
+                        None => return Ok(Some(false)),
+                    }
+                }
+                all(parts.into_iter())
+            }
+            _ => Some(false),
+        })
+    }
+
+    /// False when any is false, else null when any is null, else true.
+    fn all(parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+        let mut unknown = false;
+        for p in parts {
+            match p {
+                Some(false) => return Some(false),
+                None => unknown = true,
+                Some(true) => {}
+            }
+        }
+        if unknown { None } else { Some(true) }
     }
 }
 
@@ -810,5 +1291,317 @@ mod tests {
                 f.name
             );
         }
+    }
+
+    /// A small generator of values, so that the reader is tried on many shapes without a crate.
+    struct Gen(u64);
+
+    impl Gen {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn text(&mut self) -> String {
+            let pool = [
+                'a', 'Z', '0', ' ', '"', '\\', '/', '\n', '\t', '\u{1}', 'é', '日', '😀', '\u{0}',
+                '\u{7f}',
+            ];
+            (0..self.next() % 8)
+                .map(|_| pool[(self.next() % pool.len() as u64) as usize])
+                .collect()
+        }
+
+        fn value(&mut self, depth: u32) -> serde_json::Value {
+            use serde_json::Value as V;
+            match self.next() % if depth > 3 { 5 } else { 7 } {
+                0 => V::Null,
+                1 => V::Bool(self.next().is_multiple_of(2)),
+                2 => V::from(self.next() as i64),
+                3 => V::from((self.next() as i64 as f64) / 1000.0),
+                4 => V::String(self.text()),
+                5 => V::Array(
+                    (0..self.next() % 4)
+                        .map(|_| self.value(depth + 1))
+                        .collect(),
+                ),
+                _ => V::Object(
+                    (0..self.next() % 4)
+                        .map(|_| (self.text(), self.value(depth + 1)))
+                        .collect(),
+                ),
+            }
+        }
+    }
+
+    fn same(mine: &json::Value, theirs: &serde_json::Value) -> bool {
+        use serde_json::Value as V;
+        match (mine, theirs) {
+            (json::Value::Null, V::Null) => true,
+            (json::Value::Bool(a), V::Bool(b)) => a == b,
+            (json::Value::Int(a), V::Number(n)) => n.as_i64() == Some(*a),
+            (json::Value::Real(a), V::Number(n)) => n.as_i64().is_none() && n.as_f64() == Some(*a),
+            (json::Value::Text(a), V::String(b)) => a == b,
+            (json::Value::List(a), V::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
+            }
+            (json::Value::Map(a), V::Object(b)) => {
+                a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_json_reader_reads_what_serde_json_reads() {
+        let mut g = Gen(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..3000 {
+            let v = g.value(0);
+            // compact and pretty, so that the white space is read too
+            for text in [
+                serde_json::to_string(&v).unwrap(),
+                serde_json::to_string_pretty(&v).unwrap(),
+            ] {
+                let mine = json::parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+                assert!(same(&mine, &v), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_json_reader_refuses_what_serde_json_refuses() {
+        for text in [
+            "",
+            "[",
+            "[1,]",
+            "{\"a\"}",
+            "{\"a\":}",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "1 2",
+            "[1 2]",
+            "tru",
+            "\"a",
+            "\"\\ud800\"",
+            "\"\\udc00\"",
+            "\"\\ud800\\u0041\"",
+            "\"\\ud800x\"",
+        ] {
+            assert!(json::parse(text).is_err(), "{text}");
+        }
+        // a pair of surrogates is one character
+        assert_eq!(
+            json::parse("\"\\ud83d\\ude00\"").unwrap(),
+            json::Value::Text("😀".into())
+        );
+    }
+
+    #[test]
+    fn a_repeated_key_keeps_its_first_value_as_json_extract_reads_it() {
+        let m = json::parse("{\"a\":1,\"a\":2}").unwrap();
+        assert_eq!(
+            m,
+            json::Value::Map([("a".to_owned(), json::Value::Int(1))].into())
+        );
+    }
+
+    #[test]
+    fn an_integer_and_a_real_are_equal_exactly() {
+        let eq = |a: &str, b: &str| {
+            json::equal(&json::parse(a).unwrap(), &json::parse(b).unwrap()).unwrap()
+        };
+        assert_eq!(eq("9007199254740993", "9007199254740992.0"), Some(false));
+        assert_eq!(eq("9007199254740992", "9007199254740992.0"), Some(true));
+        assert_eq!(eq("[1, 2]", "[1.0, 2]"), Some(true));
+        assert_eq!(
+            eq("9223372036854775807", "9223372036854775808.0"),
+            Some(false)
+        );
+        assert_eq!(
+            eq("-9223372036854775808", "-9223372036854775808.0"),
+            Some(true)
+        );
+        assert_eq!(eq("[1, null]", "[1, 2]"), None);
+        assert_eq!(eq("[1, null]", "[2, 2]"), Some(false));
+    }
+
+    #[test]
+    fn a_text_of_a_megabyte_is_read_and_compared_in_a_moment() {
+        let big = format!("[\"{}\", \"a\\nb\"]", "x".repeat(1 << 20));
+        let escaped = format!("[\"{}\", \"a\\nb\"]", "\\u0078".repeat(1 << 18));
+        let start = std::time::Instant::now();
+        let (a, b) = (json::parse(&big).unwrap(), json::parse(&escaped).unwrap());
+        assert_eq!(json::equal(&a, &a).unwrap(), Some(true));
+        assert_eq!(json::equal(&a, &b).unwrap(), Some(false));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn nesting_beyond_the_limit_is_an_error_not_a_crash() {
+        let nested = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        // at the limit, on the stack of an ordinary thread of 2 MB
+        let at_limit = nested(json::MAX_DEPTH);
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let v = json::parse(&at_limit).unwrap();
+                assert_eq!(json::equal(&v, &v).unwrap(), Some(true));
+                drop(v);
+                for n in [json::MAX_DEPTH + 1, 100_000, 5_000_000] {
+                    assert!(json::parse(&nested(n)).is_err(), "{n}");
+                }
+                let braces = "{\"a\":".repeat(100_000) + "1" + &"}".repeat(100_000);
+                assert!(json::parse(&braces).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn int(s: &str) -> Result<Option<i64>, String> {
+        text_to_integer(s).map_err(|e| e.message)
+    }
+
+    fn float(s: &str) -> Result<Option<f64>, String> {
+        text_to_float(s).map_err(|e| e.message)
+    }
+
+    /// The answers of Neo4j 2026.10.2, as recorded with `RETURN toInteger('...')`.
+    #[test]
+    fn to_integer_of_a_text_is_what_neo4j_gives() {
+        for (s, want) in [
+            ("42", Some(42)),
+            ("42.9", Some(42)),
+            ("-0.5", Some(0)),
+            (" 42 ", Some(42)),
+            ("\t5", Some(5)),
+            ("5\n", Some(5)),
+            ("\u{a0}5", Some(5)),
+            ("+5", Some(5)),
+            ("01", Some(1)),
+            ("1.", Some(1)),
+            (".5", Some(0)),
+            ("+.5", Some(0)),
+            ("1e3", Some(1000)),
+            ("1E3", Some(1000)),
+            ("1.5e3", Some(1500)),
+            ("1e-3", Some(0)),
+            ("0x1A", Some(26)),
+            ("-0x1A", Some(-26)),
+            ("0x7FFFFFFFFFFFFFFF", Some(i64::MAX)),
+            ("0x8000000000000000", None),
+            ("+0x1A", None),
+            ("0X1A", None),
+            ("0b11", None),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775807.0", Some(i64::MAX)),
+            ("-0", Some(0)),
+            ("12abc", None),
+            ("", None),
+            ("  ", None),
+            ("1 2", None),
+            ("--5", None),
+            ("+-5", None),
+            ("1e", None),
+            ("e5", None),
+            (".", None),
+            ("-", None),
+            ("1,5", None),
+            ("1d", None),
+            ("NaN", None),
+            ("Infinity", None),
+            ("-Infinity", None),
+            ("infinity", None),
+            ("true", None),
+            ("1\u{200b}", None),
+        ] {
+            assert_eq!(int(s), Ok(want), "toInteger({s:?})");
+        }
+        // outside the integers: Neo4j raises TypeError
+        for s in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "1e30",
+            "9.3e18",
+            "9223372036854775807.5",
+            "123456789012345678901234567890",
+            "1e400",
+            "-1e400",
+        ] {
+            let e = text_to_integer(s).unwrap_err();
+            assert_eq!(e.code, TYPE_ERROR, "toInteger({s:?})");
+            assert!(e.message.contains("is too large"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn to_float_of_a_text_is_what_neo4j_gives() {
+        for (s, want) in [
+            ("42", Some(42.0)),
+            ("42.9", Some(42.9)),
+            (" 42 ", Some(42.0)),
+            ("+5", Some(5.0)),
+            ("1e3", Some(1000.0)),
+            ("1E3", Some(1000.0)),
+            ("1.", Some(1.0)),
+            (".5", Some(0.5)),
+            ("1d", Some(1.0)),
+            ("1f", Some(1.0)),
+            ("0x1A", Some(26.0)),
+            ("-0x1A", Some(-26.0)),
+            ("0x8000000000000000", None),
+            ("-0", Some(-0.0)),
+            ("1e-400", Some(0.0)),
+            ("4.9e-324", Some(5e-324)),
+            ("9223372036854775807", Some(9.223372036854776e18)),
+            ("12abc", None),
+            ("", None),
+            ("1e", None),
+            ("inf", None),
+            ("infinity", None),
+            ("nan", None),
+            ("0b11", None),
+            ("true", None),
+        ] {
+            assert_eq!(float(s), Ok(want), "toFloat({s:?})");
+        }
+        // NaN and the infinities: refused, SQLite cannot hold them
+        for s in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "+Infinity",
+            " NaN ",
+            "1e400",
+            "-1e400",
+        ] {
+            assert_eq!(float(s), Err(TEXT_NON_FINITE_FIX.into()), "toFloat({s:?})");
+        }
+        // the forms that need much code to copy are refused with the fix, not answered wrongly
+        for s in ["1_000", "٣", "0o7", "-0o17"] {
+            assert_eq!(int(s), Err(TEXT_NUMBER_FIX.into()), "toInteger({s:?})");
+        }
+        for s in ["1_0", "0o7"] {
+            assert_eq!(float(s), Err(TEXT_NUMBER_FIX.into()), "toFloat({s:?})");
+        }
+        // a text with an underscore that is no number stays null
+        assert_eq!(int("a_b"), Ok(None));
+        assert_eq!(float("_"), Ok(None));
+    }
+
+    #[test]
+    fn to_integer_of_a_value_that_is_no_text() {
+        assert_eq!(call(TO_INTEGER, &[Arg::Real(2.9)]), Out::Integer(2));
+        assert_eq!(call(TO_INTEGER, &[Arg::Real(-2.9)]), Out::Integer(-2));
+        assert_eq!(call(TO_INTEGER, &[Arg::Real(1e30)]), Out::Integer(i64::MAX));
+        assert_eq!(
+            call(TO_INTEGER, &[Arg::Real(-1e30)]),
+            Out::Integer(i64::MIN)
+        );
+        assert_eq!(call(TO_INTEGER, &[Arg::Null]), Out::Null);
+        assert_eq!(call(TO_FLOAT, &[Arg::Integer(3)]), Out::Real(3.0));
     }
 }

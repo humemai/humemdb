@@ -436,6 +436,17 @@ pub enum SqlFn {
     DaysBetween,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
     NumberOnly,
+    /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
+    TypeFail,
+    RefuseScalar,
+    /// `functions::TEXT_LENGTH`.
+    TextLength,
+    /// `functions::TO_INTEGER`.
+    ToInteger,
+    /// `functions::TO_FLOAT`.
+    ToFloat,
+    /// `functions::JSON_EQUAL`.
+    JsonEqual,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
     SumNan,
     /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
@@ -3257,6 +3268,42 @@ impl Planner<'_> {
     /// The list of an `UNWIND`, or of `size()`: as [`Planner::list`], but a parameter that is null
     /// is no list (the host sends the JSON text `null`, which `json_each` reads as one row).
     fn unwound(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        // a value that is no list is one row, as Neo4j reads it (`UNWIND 'abc' AS x` gives 'abc')
+        let t = self.b.type_of(self.m, e);
+        if matches!(
+            t,
+            Type::String | Type::Integer | Type::Float | Type::Boolean
+        ) {
+            let j = self.json(e)?;
+            return Ok(SExpr::Case {
+                subject: None,
+                branches: vec![(SExpr::IsNull(false, Box::new(j.clone())), SExpr::Null)],
+                otherwise: Some(Box::new(SExpr::Call(SqlFn::JsonArray, vec![j]))),
+            });
+        }
+        if self.b.is_open_key(self.m, e)
+            && !matches!(e, Expr::Prop(..))
+            && let Some(k) = self.json_kind(e)?
+        {
+            let plain = self.value(e)?;
+            let j = self.json(e)?;
+            let word = |w: &str| SExpr::Str(w.into());
+            return Ok(SExpr::Case {
+                subject: None,
+                branches: vec![
+                    (
+                        SExpr::Binary(
+                            SqlOp::Or,
+                            Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
+                            Box::new(eq(k.clone(), word("null"))),
+                        ),
+                        SExpr::Null,
+                    ),
+                    (eq(k, word("array")), plain),
+                ],
+                otherwise: Some(Box::new(SExpr::Call(SqlFn::JsonArray, vec![j]))),
+            });
+        }
         let list = self.list(e)?;
         Ok(match e {
             Expr::Param(..) => SExpr::Case {
@@ -3441,7 +3488,11 @@ impl Planner<'_> {
                 _ if self.b.type_of(self.m, x) == Type::Float => {
                     SExpr::Neg(Box::new(self.value(x)?))
                 }
-                _ => SExpr::Call(SqlFn::CheckedNeg, vec![self.value(x)?]),
+                _ => {
+                    let v = self.value(x)?;
+                    let v = self.expect_kind(x, v, &["n"], "-x takes a number")?;
+                    SExpr::Call(SqlFn::CheckedNeg, vec![v])
+                }
             },
             Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
             Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
@@ -3972,6 +4023,163 @@ impl Planner<'_> {
         Ok(false)
     }
 
+    /// `size()` of a value that carries its JSON type: the characters of a text, the elements of
+    /// a list, the keys of a map.
+    #[inline(never)]
+    fn size_of_kinded(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let Some(k) = self.json_kind(e)? else {
+            return Ok(SExpr::Call(SqlFn::JsonLength, vec![self.unwound(e)?]));
+        };
+        let v = self.value(e)?;
+        let word = |w: &str| SExpr::Str(w.into());
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![
+                (
+                    eq(k.clone(), word("text")),
+                    SExpr::Call(SqlFn::Length, vec![v.clone()]),
+                ),
+                (
+                    SExpr::InValues(Box::new(k.clone()), vec![word("array"), word("object")]),
+                    SExpr::Call(SqlFn::JsonLength, vec![v]),
+                ),
+                (
+                    SExpr::Binary(
+                        SqlOp::Or,
+                        Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
+                        Box::new(eq(k, word("null"))),
+                    ),
+                    SExpr::Null,
+                ),
+            ],
+            otherwise: Some(Box::new(SExpr::Call(
+                SqlFn::TypeFail,
+                vec![word("size() takes a string or a list")],
+            ))),
+        })
+    }
+
+    /// An operand that carries its JSON type, read only when it is of a type its operator takes:
+    /// any other raises Neo4j's `TypeError`, where SQLite would add a text as 0 or a boolean as 1.
+    /// A string operator gives null for another type, as Neo4j does. Out of line, like
+    /// [`Planner::json_equality`].
+    #[inline(never)]
+    fn expect_kind(
+        &mut self,
+        e: &Expr,
+        v: SExpr,
+        classes: &[&str],
+        message: &str,
+    ) -> Result<SExpr, Error> {
+        if !self.b.is_open_key(self.m, e) {
+            return Ok(v);
+        }
+        let Some(k) = self.json_kind(e)? else {
+            return Ok(v);
+        };
+        let word = |w: &str| SExpr::Str(w.into());
+        let mut words: Vec<SExpr> = classes.iter().map(|w| word(w)).collect();
+        words.push(word("null"));
+        let ok = SExpr::Binary(
+            SqlOp::Or,
+            Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
+            Box::new(SExpr::InValues(Box::new(json_class(&k)), words)),
+        );
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![(ok, v)],
+            otherwise: Some(Box::new(SExpr::Call(SqlFn::TypeFail, vec![word(message)]))),
+        })
+    }
+
+    /// A value that carries its JSON type, as the text `true` or `false` where it is a boolean.
+    #[inline(never)]
+    fn bool_text_of_kind(&mut self, e: &Expr, v: SExpr) -> Result<SExpr, Error> {
+        if !self.b.is_open_key(self.m, e) {
+            return Ok(v);
+        }
+        let Some(k) = self.json_kind(e)? else {
+            return Ok(v);
+        };
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![(
+                eq(json_class(&k), SExpr::Str("b".into())),
+                SExpr::Call(SqlFn::BoolText, vec![v.clone()]),
+            )],
+            otherwise: Some(Box::new(v)),
+        })
+    }
+
+    #[inline(never)]
+    fn gate_operands(
+        &mut self,
+        op: BinaryOp,
+        a: &Expr,
+        b: &Expr,
+        x: SExpr,
+        y: SExpr,
+    ) -> Result<(SExpr, SExpr), Error> {
+        use BinaryOp as B;
+        match op {
+            B::Subtract | B::Multiply | B::Divide | B::Modulo | B::Power => {
+                let m = "-, *, /, % and ^ take numbers";
+                let x = self.expect_kind(a, x, &["n"], m)?;
+                let y = self.expect_kind(b, y, &["n"], m)?;
+                Ok((x, y))
+            }
+            // a boolean is added to nothing; a text, a list, and a number may be
+            B::Add => {
+                // next to a string, a boolean is written out as text: 'a' + true is 'atrue', however
+                // the boolean is held
+                let string = |p: &mut Self, e: &Expr| p.b.type_of(p.m, e) == Type::String;
+                let (xs, ys) = (string(self, a), string(self, b));
+                if xs || ys {
+                    let x = if ys { self.bool_text_of_kind(a, x)? } else { x };
+                    let y = if xs { self.bool_text_of_kind(b, y)? } else { y };
+                    return Ok((x, y));
+                }
+                let m = "+ does not add a boolean to a number: write a text with toString(x) to join it";
+                let c = ["n", "text", "array", "object"];
+                // beside a boolean, only a list is added to (a text takes the boolean as text, which
+                // this does not copy for a value that is not known to be one)
+                let other_is_boolean =
+                    |p: &mut Self, e: &Expr| p.b.type_of(p.m, e) == Type::Boolean;
+                let cx: &[&str] = if other_is_boolean(self, b) {
+                    &["array"]
+                } else {
+                    &c
+                };
+                let cy: &[&str] = if other_is_boolean(self, a) {
+                    &["array"]
+                } else {
+                    &c
+                };
+                let x = self.expect_kind(a, x, cx, m)?;
+                let y = self.expect_kind(b, y, cy, m)?;
+                Ok((x, y))
+            }
+            B::StartsWith | B::EndsWith | B::Contains => {
+                // another type than a text gives null
+                let (mut x, mut y) = (x, y);
+                for (e, v) in [(a, &mut x), (b, &mut y)] {
+                    if self.b.is_open_key(self.m, e)
+                        && let Some(k) = self.json_kind(e)?
+                    {
+                        let text = eq(json_class(&k), SExpr::Str("text".into()));
+                        *v = SExpr::Case {
+                            subject: None,
+                            branches: vec![(text, v.clone())],
+                            otherwise: Some(Box::new(SExpr::Null)),
+                        };
+                    }
+                }
+                Ok((x, y))
+            }
+            _ => Ok((x, y)),
+        }
+    }
+
     /// What one branch of a `CASE` or one argument of `coalesce` is, as a JSON type: its own
     /// type when the query gives one, else the type it carries.
     fn branch_kind(&mut self, e: &Expr) -> Result<SExpr, Error> {
@@ -4184,6 +4392,23 @@ impl Planner<'_> {
             },
             _ => (x, y),
         };
+        let (x, y) = self.gate_operands(op, a, b, x, y)?;
+        // two lists or two maps are equal element by element, a 1 and a 1.0 equal, a null element
+        // making the answer null: the JSON texts are not compared
+        let listy = |t: &Type| matches!(t, Type::List(_) | Type::Map | Type::Json);
+        if matches!(op, B::Eq | B::Ne)
+            && listy(&ta)
+            && listy(&tb)
+            && !self.is_vector_prop(a)
+            && !self.is_vector_prop(b)
+        {
+            let same = SExpr::Call(SqlFn::JsonEqual, vec![x, y]);
+            return Ok(if op == B::Eq {
+                same
+            } else {
+                SExpr::Not(Box::new(same))
+            });
+        }
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
         // a key of a JSON column holds true as a JSON true, which SQLite reads as 1: a number
         // never equals it, and a boolean equals only a boolean. The test is a conjunct beside
@@ -4223,6 +4448,7 @@ impl Planner<'_> {
                 // a float joins as Java's text, as in Neo4j
                 let text = |e: SExpr, t: &Type| match t {
                     Type::Float | Type::Any => SExpr::Call(SqlFn::CastText, vec![e]),
+                    Type::Boolean => SExpr::Call(SqlFn::BoolText, vec![e]),
                     _ => e,
                 };
                 bin(SqlOp::Concat, text(x, &ta), text(y, &tb))
@@ -4302,14 +4528,76 @@ impl Planner<'_> {
             Func::LTrim => one(SqlFn::LTrim, self)?,
             Func::RTrim => one(SqlFn::RTrim, self)?,
             Func::Abs => one(SqlFn::Abs, self)?,
-            Func::ToInteger => one(SqlFn::CastInteger, self)?,
-            Func::ToFloat => one(SqlFn::CastReal, self)?,
+            Func::ToInteger | Func::ToFloat => {
+                // a text is read as Neo4j reads it (`humemdb_to_integer`), not as SQLite's CAST
+                let (cast, text) = if f == Func::ToInteger {
+                    (SqlFn::CastInteger, SqlFn::ToInteger)
+                } else {
+                    (SqlFn::CastReal, SqlFn::ToFloat)
+                };
+                let v = self.value(&args[0])?;
+                if self.b.type_of(self.m, &args[0]) == Type::String {
+                    return Ok(SExpr::Call(text, vec![v]));
+                }
+                if let Some(k) = self
+                    .b
+                    .is_open_key(self.m, &args[0])
+                    .then(|| self.json_kind(&args[0]))
+                    .transpose()?
+                    .flatten()
+                {
+                    // a text that is no number is null in Cypher and 0 for SQLite's CAST
+                    let word = |w: &str| SExpr::Str(w.into());
+                    let number = SExpr::Binary(
+                        SqlOp::Or,
+                        Box::new(SExpr::IsNull(false, Box::new(k.clone()))),
+                        Box::new(SExpr::InValues(
+                            Box::new(json_class(&k)),
+                            // a boolean is an integer for toInteger() and no float for toFloat()
+                            if f == Func::ToInteger {
+                                vec![word("n"), word("b"), word("null")]
+                            } else {
+                                vec![word("n"), word("null")]
+                            },
+                        )),
+                    );
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![
+                            (number, SExpr::Call(cast, vec![v.clone()])),
+                            (
+                                eq(json_class(&k), word("text")),
+                                SExpr::Call(text, vec![v.clone()]),
+                            ),
+                        ],
+                        otherwise: Some(Box::new(SExpr::Call(
+                            SqlFn::TypeFail,
+                            vec![word(
+                                "toInteger() and toFloat() take a number, a boolean, or a string",
+                            )],
+                        ))),
+                    }
+                } else {
+                    SExpr::Call(cast, vec![v])
+                }
+            }
             Func::ToString if self.b.type_of(self.m, &args[0]) == Type::Boolean => {
                 one(SqlFn::BoolText, self)?
             }
             Func::ToString => one(SqlFn::CastText, self)?,
             Func::Size if self.b.type_of(self.m, &args[0]) == Type::String => {
-                one(SqlFn::Length, self)?
+                // length() stops at a NUL character: a text that is written in the statement or
+                // sent as a parameter is counted with each NUL read as another character
+                if matches!(&args[0], Expr::Str(_) | Expr::Param(..)) {
+                    SExpr::Call(SqlFn::TextLength, vec![self.value(&args[0])?])
+                } else {
+                    one(SqlFn::Length, self)?
+                }
+            }
+            Func::Size
+                if self.b.is_open_key(self.m, &args[0]) && !matches!(&args[0], Expr::Prop(..)) =>
+            {
+                self.size_of_kinded(&args[0])?
             }
             Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.unwound(&args[0])?]),
             Func::Head | Func::Last => {
@@ -4497,6 +4785,7 @@ impl Planner<'_> {
             // sum() of no rows is 0 in Cypher and null in SQL, and so is a sum that is NaN
             Agg::Sum => {
                 let v = self.value(x)?;
+                let v = self.expect_kind(x, v, &["n"], "sum() and avg() take numbers")?;
                 let v = if self.reads_numeric_column(x) {
                     SExpr::Call(SqlFn::NumberOnly, vec![v])
                 } else {
@@ -4512,6 +4801,7 @@ impl Planner<'_> {
             }
             Agg::Avg => {
                 let v = self.value(x)?;
+                let v = self.expect_kind(x, v, &["n"], "sum() and avg() take numbers")?;
                 let v = if self.reads_numeric_column(x) {
                     SExpr::Call(SqlFn::NumberOnly, vec![v])
                 } else {

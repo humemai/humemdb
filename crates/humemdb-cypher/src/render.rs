@@ -43,7 +43,13 @@ pub fn quote(ident: &str) -> String {
 }
 
 fn string(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    // SQLite ends a literal at a NUL character: the parts are joined around `char(0)`
+    if s.contains('\0') {
+        let parts: Vec<String> = s.split('\0').map(quoted).collect();
+        return format!("({})", parts.join(" || char(0) || "));
+    }
+    quoted(s)
 }
 
 /// The SQL of a plan whose top is a projection, or a relation (rendered as `SELECT *`).
@@ -1065,6 +1071,12 @@ impl Renderer {
             SqlFn::Pow => named(functions::POW),
             SqlFn::CheckedDiv => named(functions::DIV),
             SqlFn::NumberOnly => named(functions::NUMBER_ONLY),
+            SqlFn::TypeFail => named(functions::TYPE_FAIL),
+            SqlFn::TextLength => named(functions::TEXT_LENGTH),
+            SqlFn::ToInteger => named(functions::TO_INTEGER),
+            SqlFn::ToFloat => named(functions::TO_FLOAT),
+            SqlFn::JsonEqual => named(functions::JSON_EQUAL),
+            SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
             SqlFn::DaysBetween => format!(
                 "CAST(round(julianday({}) - julianday({})) AS INTEGER)",
                 a(1),

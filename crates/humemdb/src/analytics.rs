@@ -1552,6 +1552,17 @@ fn step(
             return Ok(Step::Refused(why));
         }
     }
+    // nothing to apply, and the counts agreed at this position of the log: the list of the tables, which only the
+    // catch-up, the counts and a rebuild read, is not taken (#616)
+    if usable
+        && slot
+            .as_ref()
+            .is_some_and(|s| s.watermark == high && s.counted == Some(high))
+    {
+        return Ok(Step::Done {
+            trim: low.is_some_and(|l| l < high).then_some(high),
+        });
+    }
     let tables = tables(c)?;
     if usable {
         let side = slot.as_mut().expect("usable");

@@ -91,7 +91,7 @@ Every lookup and every steady write is also counted under the state of the copy 
 
 The trace is one thread, so the operations counted as `running` are the ones that the agent issues while the background thread works, and there are as many of them as fit in that time. An operation that began while it ran and ended after it counts as `running`. This is a measurement beside `none` (SQLite alone) and `present`, with no pass mark of its own. It does not match operations one by one: the `running` operations sit at particular places of the growth, after the heavy reads of a checkpoint.
 
-The claims of this measurement: `tune` at 1M, arms `sqlite` and `router-t4`, r1 to r3; the same at 10M, r1 and r2; then `small-ops`.
+The claims of this measurement: `series` at 1M, arms `sqlite` and `router-t4`, r1 to r3; the same at 10M, r1 and r2; then `small-ops`. It is the `series` trace because its background work overlaps the writes and the short reads. In `tune` at 1M the reads that start a build wait for it, and a local run had no operation in the state `running`.
 
 ### What makes a model NOT worth it
 

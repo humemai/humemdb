@@ -24,7 +24,7 @@ fn name(table: &str, columns: &[&str]) -> String {
 }
 
 fn knows_dst() -> String {
-    name("knows", &["dst"])
+    name("knows", &["dst", "src"])
 }
 
 fn person_city() -> String {
@@ -101,8 +101,8 @@ fn create_property_graph_makes_exactly_the_missing_traversal_indexes() {
     let db = database();
     assert!(made(&db).is_empty(), "a plain table gets no index");
     pin(&db);
-    // the foreign key, and the second column of the composite key; the key's first column, the
-    // primary keys, and the referenced keys are indexed already
+    // the foreign key, and the second column of the composite key with the first after it; the
+    // key itself leads with both ends, and the primary and referenced keys are indexed already
     assert_eq!(made(&db), traversals());
     assert_eq!(recorded(&db), traversals());
     // CREATE OR REPLACE makes none twice
@@ -134,6 +134,65 @@ fn an_index_the_user_has_on_the_column_is_used_not_repeated() {
         ),
         ["knows_by_dst"]
     );
+}
+
+#[test]
+fn an_index_on_one_end_of_an_edge_table_does_not_stand_for_both() {
+    let db = database();
+    db.execute_batch("CREATE INDEX knows_by_dst ON knows(dst)")
+        .unwrap();
+    pin(&db);
+    assert_eq!(made(&db), traversals());
+}
+
+#[test]
+fn create_or_replace_renews_the_one_column_indexes_of_an_older_version() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE likes(src INTEGER NOT NULL REFERENCES person(id),
+                            dst INTEGER NOT NULL REFERENCES person(id));",
+    )
+    .unwrap();
+    pin(&db);
+    let new = made(&db);
+    // the database as 0.5 left it: one column each, recorded as HumemDB's own
+    for index in &new {
+        db.execute_batch(&format!("DROP INDEX \"{index}\""))
+            .unwrap();
+    }
+    db.execute_batch("DELETE FROM humemdb_objects WHERE kind = 'TRAVERSAL'")
+        .unwrap();
+    for column in ["src", "dst"] {
+        let old = name("likes", &[column]);
+        db.execute_batch(&format!(
+            "CREATE INDEX \"{old}\" ON likes({column});
+             INSERT INTO humemdb_objects (name, kind, entity, tbl, columns, type, object, sql)
+             VALUES ('{old}', 'TRAVERSAL', 'likes', 'likes', '[\"{column}\"]', 'index', '{old}', '')"
+        ))
+        .unwrap();
+    }
+    let statement = db.property_graph().unwrap();
+    db.execute(
+        &statement.replace("CREATE PROPERTY", "CREATE OR REPLACE PROPERTY"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(made(&db), new);
+    assert_eq!(recorded(&db), new);
+}
+
+#[test]
+fn a_pattern_that_closes_a_cycle_searches_by_both_ends() {
+    let db = database();
+    pin(&db);
+    for q in [
+        "SELECT dst FROM knows WHERE src = 1 AND dst = 2",
+        "SELECT src FROM knows WHERE dst = 2",
+    ] {
+        let p = plan(&db, q);
+        assert!(p.contains("USING COVERING INDEX"), "{q}: {p}");
+    }
 }
 
 #[test]

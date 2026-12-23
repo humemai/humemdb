@@ -836,7 +836,7 @@ fn grow_the_log(db: &Database, dir: &std::path::Path) {
     let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    until_build_starts(&db, AGG);
+    until_build_starts(db, AGG);
     probe.wait_parked();
     // the build's snapshot holds the log, which grows past the limit
     while wal() < 400 << 20 {

@@ -814,8 +814,8 @@ impl Database {
     }
 
     /// Bench only (#616): the nanoseconds the last automatic choice on this database spent deciding, in three parts: the
-    /// facts, the closed list and the column names; the estimate and the first break-even check; the form for DuckDB and
-    /// the gate. The catch-up and the read are not in it, and a text remembered as staying on SQLite sets none.
+    /// facts, the column names, and the check that writes the text for DuckDB; the estimate and the first break-even
+    /// check; the gate. The catch-up and the read are not in it, and a text remembered as staying on SQLite sets none.
     #[doc(hidden)]
     pub fn route_decision_ns(&self) -> [u64; 3] {
         let d = &self.shared.judged.decision_ns;

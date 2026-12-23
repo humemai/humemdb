@@ -5,8 +5,8 @@
 //! it, with a join that has no condition written `CROSS JOIN`); no other text is made for a read, and
 //! none for a lookup, a walk from one node, or any read that neither aggregates nor joins three
 //! tables or more. That text
-//! goes through the router of SQL reads (`routing.rs`), which runs it on DuckDB only when every token
-//! of it keeps SQLite's meaning (the closed list, #616), and otherwise says why it ran on SQLite.
+//! goes through the router of SQL reads (`routing.rs`), which runs it on DuckDB only when it can show
+//! that it keeps SQLite's meaning (#616, #857), and otherwise says why it ran on SQLite.
 //!
 //! What differs from a SQL read is the form of the statement:
 //!

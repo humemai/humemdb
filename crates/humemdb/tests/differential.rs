@@ -320,6 +320,7 @@ const FUZZ_SCHEMA: &str = "
     CREATE TABLE k (id INTEGER PRIMARY KEY, tag TEXT, data BLOB, other BLOB);
     CREATE TABLE tag (v TEXT);
     CREATE TABLE bare (raw BLOB);
+    CREATE TABLE f (id INTEGER PRIMARY KEY, i TEXT, j REAL, r INTEGER, s INTEGER, t REAL, b INTEGER);
     INSERT INTO k (tag, data, other) VALUES ('a', x'61', x'62'), ('zz', x'ff', x'ff'),
         ('15', x'00', x''), (NULL, NULL, x'5c'), ('5', x'c3a9', NULL);
     INSERT INTO tag VALUES ('a'), ('5'), (NULL);
@@ -392,7 +393,361 @@ fn fuzz_data(db: &Database, g: &mut Lcg, rows: usize) {
             &params,
         )
         .unwrap();
+        // `f` has the names of `e` with other types (#857)
+        let params = [tt_of(g), rr(g), ii(g), ii(g), rr(g), ii(g)];
+        db.execute(
+            "INSERT INTO f (i, j, r, s, t, b) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            &params,
+        )
+        .unwrap();
     }
+}
+
+fn tt_of(g: &mut Lcg) -> Value {
+    match g.next(6) {
+        0 => Value::Null,
+        _ => Value::from(*g.pick(&TEXT_EDGES)),
+    }
+}
+
+/// The classes of statements that only types allow (#857), one of each shape with random columns.
+fn typed_shape(g: &mut Lcg) -> String {
+    let class = g.next(TYPED_CLASSES.len() as u64);
+    let (_, shapes) = TYPED_CLASSES[class];
+    let shape = g_pick(g, shapes);
+    fill_shape(g, shape)
+}
+
+fn g_pick<'a>(g: &mut Lcg, shapes: &[&'a str]) -> &'a str {
+    shapes[g.next(shapes.len() as u64)]
+}
+
+/// `{n}` a numeric column or expression of `e`, `{c}` any column of `e`, `{k}` a number, `{o}` a comparison,
+/// `{g}` an aggregate of one column.
+fn fill_shape(g: &mut Lcg, shape: &str) -> String {
+    let mut out = shape.to_string();
+    while let Some(at) = out.find('{') {
+        let word = match &out[at + 1..at + 2] {
+            "n" => (*g.pick(&[
+                "i", "j", "r", "s", "id", "i * j", "i + j", "i - 1", "r * s", "r - r", "r * 0",
+                "-i", "i / 2", "j + r",
+            ]))
+            .to_string(),
+            "c" => (*g.pick(&["i", "j", "r", "s", "t", "id"])).to_string(),
+            "k" => (*g.pick(&[
+                "0",
+                "1",
+                "-3",
+                "2.5",
+                "9007199254740993",
+                "'05'",
+                "'a'",
+                "5",
+            ]))
+            .to_string(),
+            "o" => (*g.pick(&["=", "<>", "<", "<=", ">", ">="])).to_string(),
+            _ => (*g.pick(&["min", "max", "count"])).to_string(),
+        };
+        out.replace_range(at..at + 3, &word);
+    }
+    out
+}
+
+/// Each class of statement that the types allow and the token rules refused.
+const TYPED_CLASSES: [(&str, &[&str]); 10] = [
+    (
+        "sum and avg of a column of a subquery",
+        &[
+            "SELECT sum(x), avg(x), count(*) FROM (SELECT {n} AS x FROM e) q",
+            "SELECT sum(r), avg(r) FROM (SELECT {n} AS r FROM e) q",
+            "SELECT i, sum(x) FROM (SELECT i, {n} AS x FROM e) q GROUP BY i ORDER BY i",
+            "SELECT sum(x) FROM (SELECT max({c}) AS x FROM e GROUP BY t) q",
+            "SELECT avg(x) FROM (SELECT {n} AS x FROM e WHERE id {o} 7) q",
+        ],
+    ),
+    (
+        "a type known per table, not by name",
+        &[
+            "SELECT id, i || 'x' FROM f ORDER BY id",
+            "SELECT id FROM f WHERE i {o} '05' ORDER BY id",
+            "SELECT id FROM f WHERE s {o} {k} ORDER BY id",
+            "SELECT e.id, f.id FROM e JOIN f ON e.i = f.r ORDER BY 1, 2",
+            "SELECT e.id, f.id FROM e JOIN f ON e.t {o} f.i ORDER BY 1, 2",
+            "SELECT count(*), max(f.b), min(f.i) FROM f",
+            "SELECT id, b + 1, r || '' FROM f ORDER BY id",
+            "SELECT * FROM f WHERE r {o} {k} ORDER BY id",
+        ],
+    ),
+    (
+        "an aggregate or a subquery in a comparison",
+        &[
+            "SELECT id FROM e WHERE {c} {o} (SELECT {g}({c}) FROM e) ORDER BY id",
+            "SELECT id FROM e WHERE {c} {o} (SELECT {c} FROM f ORDER BY {c}, id LIMIT 1) ORDER BY id",
+            "SELECT id FROM e WHERE {c} IN (SELECT {g}({c}) FROM e GROUP BY t) ORDER BY id",
+            "SELECT id FROM e WHERE {c} NOT IN (SELECT {c} FROM f) ORDER BY id",
+            "SELECT t, count(*) FROM e GROUP BY t HAVING {g}({c}) {o} {k} ORDER BY t",
+            "SELECT sum(j) FROM e HAVING max(r) {o} 1000000.0",
+            "SELECT i, sum(j) FROM e GROUP BY i HAVING min(r) {o} 2.5 ORDER BY i",
+        ],
+    ),
+    (
+        "a column of a subquery in a comparison",
+        &[
+            "SELECT id FROM (SELECT id, {n} AS c FROM e) q WHERE c {o} {k} ORDER BY id",
+            "SELECT c FROM (SELECT {c} AS c FROM e) q WHERE c {o} {k} ORDER BY c",
+            "SELECT m FROM (SELECT avg(i) AS m FROM e GROUP BY t) q WHERE m {o} 1.5 ORDER BY m",
+            "SELECT c FROM (SELECT count(*) AS c, t FROM e GROUP BY t) q WHERE c {o} 1 ORDER BY c",
+            "SELECT c FROM (SELECT {n} AS c FROM e) q WHERE c BETWEEN -10 AND 10 ORDER BY c",
+        ],
+    ),
+    (
+        "a result name that is also a column",
+        &[
+            "SELECT e.id AS id, count(*) FROM e GROUP BY e.id ORDER BY id",
+            "SELECT f.r AS i, count(*) FROM f GROUP BY f.r ORDER BY i",
+            "SELECT count(*) AS i FROM e WHERE j {o} (SELECT min(i) FROM e)",
+            "SELECT (SELECT max({c}) AS i FROM e) AS q, i FROM e ORDER BY id",
+            "SELECT max(x) AS i FROM (SELECT {n} AS x FROM e) q ORDER BY i",
+            "SELECT id, (SELECT count(*) FROM f WHERE f.r = e.i) AS r FROM e ORDER BY id",
+        ],
+    ),
+    (
+        "integer division of typed values",
+        &[
+            "SELECT max(i) / 2, min(i) / -3, max(j) / 0 FROM e",
+            "SELECT sum(i) / count(*) FROM e WHERE id {o} 20",
+            "SELECT t, sum(j) / count(*) FROM e GROUP BY t ORDER BY t",
+            "SELECT x / 3 FROM (SELECT i + j AS x FROM e) q ORDER BY 1",
+            "SELECT id, i / (SELECT max(j) FROM e) FROM e ORDER BY id",
+            "SELECT id, -i / j / 2, i / -1 FROM e ORDER BY id",
+        ],
+    ),
+    (
+        "a number as a condition",
+        &[
+            "SELECT id FROM e WHERE (SELECT {g}(i) FROM e) ORDER BY id",
+            "SELECT id FROM e WHERE (SELECT max(j) FROM e) - {c} ORDER BY id",
+            "SELECT t, count(*) FROM e GROUP BY t HAVING max(i) ORDER BY t",
+            "SELECT id FROM (SELECT id, {n} AS c FROM e) q WHERE c ORDER BY id",
+        ],
+    ),
+    (
+        "written in a way the token rules did not read",
+        &[
+            "SELECT id FROM e WHERE i == {k} ORDER BY id",
+            "SELECT `id`, [i] FROM e ORDER BY [id]",
+            "SELECT id /* c ? */ FROM e -- c\n WHERE j {o} 1 ORDER BY id",
+        ],
+    ),
+    (
+        "a BLOB or DATE column of another table",
+        &[
+            "SELECT count(*) FROM (SELECT * FROM f) q",
+            "SELECT count(*), max(b) FROM f WHERE b {o} 1",
+            "SELECT id, raw FROM bare, f WHERE b {o} 1 ORDER BY id",
+            "SELECT count(*) FROM (SELECT * FROM e WHERE i {o} 1) q, f WHERE f.id = 1",
+        ],
+    ),
+    (
+        "min and max of typed values",
+        &[
+            "SELECT max(x), min(x) FROM (SELECT {n} AS x FROM e) q",
+            "SELECT max(c), min(c) FROM (SELECT {c} AS c FROM f) q",
+            "SELECT count(DISTINCT x), max(DISTINCT x) FROM (SELECT {n} AS x FROM e) q",
+        ],
+    ),
+];
+
+/// Each class that only types allow, on edge values (NULL, infinities, -0.0, integers past 2^53 and at the
+/// limits, text that looks like numbers, empty text, BLOBs, the same names in several tables with other
+/// types): every statement answers as SQLite does, and each class reaches the copy.
+#[test]
+fn the_classes_that_types_allow_answer_as_sqlite_does() {
+    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    for (n, (class, shapes)) in TYPED_CLASSES.iter().enumerate() {
+        let (mut t, mut rows, mut run) = (Tally::default(), 0, 0);
+        for seed in seeds() {
+            let dir = scratch(&format!("typed{n}-{seed}"));
+            let db = Database::open(dir.join("f.db")).unwrap();
+            db.execute_batch(FUZZ_SCHEMA).unwrap();
+            let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            // without the extremes first, so that sums and products do not overflow and the shapes reach
+            // the copy; then with them
+            db.execute_batch(
+                "INSERT INTO e (i, j, r, s, t) VALUES (1, 2, 0.5, -0.0, '05'), (NULL, NULL, NULL, NULL, NULL), \
+                 (-7, 3, 9e999, 2.5, ''), (5, 0, -9e999, 1.0, 'a'), (3, 1, 1.5, 5.0, '5'); \
+                 INSERT INTO f (i, j, r, s, t, b) VALUES ('05', 0.5, 1, 5, 2.5, 1), ('', NULL, -7, 0, -0.0, 2), \
+                 (NULL, 9e999, NULL, NULL, NULL, NULL), ('a', 5.0, 5, 3, 1.0, 0);",
+            )
+            .unwrap();
+            for round in 0..2 {
+                for k in 0..statements / 6 {
+                    // every shape once, then at random
+                    let shape = shapes
+                        .get(k as usize)
+                        .copied()
+                        .unwrap_or_else(|| g_pick(&mut g, shapes));
+                    let sql = fill_shape(&mut g, shape);
+                    let got = check(&db, &sql, &[]);
+                    run += 1;
+                    match got {
+                        Outcome::Routed => {
+                            t.routed += 1;
+                            rows += db.query_on(&sql, &[], Engine::Sqlite).unwrap().rows.len();
+                        }
+                        Outcome::Kept => t.kept += 1,
+                        Outcome::Refused => t.refused += 1,
+                        Outcome::Mismatch(m) => panic!("{class}: {m}"),
+                    }
+                }
+                if round == 0 {
+                    fuzz_data(&db, &mut g, 30);
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        eprintln!(
+            "CLASS {class}: statements {run}, routed {} (rows compared {rows}), kept {}, both refused {}",
+            t.routed, t.kept, t.refused
+        );
+        assert!(
+            t.routed * 10 >= run,
+            "{class}: the copy ran {} of {run} statements, so the class is not proven",
+            t.routed
+        );
+    }
+}
+
+/// A double-quoted name that no source declares is a string in SQLite; DuckDB reads an earlier result name
+/// or one of its functions that need no brackets. Neither reaches the copy, in any place of a statement; the
+/// words without quotes, which SQLite reads as a column, a value, or an error, answer as SQLite does.
+#[test]
+fn a_name_that_no_source_declares_stays_on_sqlite() {
+    let dir = scratch("words");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, i INTEGER, s TEXT);
+         INSERT INTO t VALUES (1, 3, 'b'), (2, 5, '05');
+         CREATE VIEW vw AS SELECT id, \"user\" AS x FROM t;
+         CREATE VIEW vz AS SELECT i AS zz, \"zz\" AS x FROM t;",
+    )
+    .unwrap();
+    let mut words: Vec<String> = [
+        "zz",
+        "n",
+        "user",
+        "current_user",
+        "session_user",
+        "current_schema",
+        "current_catalog",
+        "current_role",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "localtime",
+        "localtimestamp",
+        "current_database",
+        "today",
+        "now",
+        "pi",
+        "version",
+        "true",
+        "false",
+        "null",
+        "rowid",
+        "_rid",
+    ]
+    .iter()
+    .map(|w| w.to_string())
+    .collect();
+    // every word of DuckDB's own list, and every function of it that takes no argument
+    for sql in [
+        "SELECT keyword_name FROM duckdb_keywords()",
+        "SELECT DISTINCT function_name FROM duckdb_functions() WHERE len(parameters) = 0",
+    ] {
+        for row in db.analytical_internal(sql, &[]).unwrap().to_values() {
+            if let Value::Text(w) = &row[0] {
+                words.push(w.to_string());
+            }
+        }
+    }
+    words.sort();
+    words.dedup();
+    let mut t = Tally::default();
+    for w in &words {
+        for name in [format!("\"{w}\""), w.clone()] {
+            for sql in [
+                format!("SELECT {name} FROM t"),
+                format!("SELECT i AS zz, {name} FROM t ORDER BY id"),
+                format!("SELECT i AS zz FROM t WHERE {name} IS NOT NULL ORDER BY id"),
+            ] {
+                diff(&db, &sql, &[], &mut t);
+            }
+        }
+    }
+    let t_kept = t.kept;
+    for w in [
+        "zz",
+        "user",
+        "current_user",
+        "session_user",
+        "current_schema",
+        "current_catalog",
+        "current_role",
+    ] {
+        for sql in [
+            format!("SELECT i AS zz, \"{w}\" FROM t ORDER BY id"),
+            format!("SELECT i AS zz FROM t WHERE \"{w}\" = '{w}' ORDER BY id"),
+            format!("SELECT i AS zz, count(*) FROM t GROUP BY i, \"{w}\" ORDER BY i"),
+            format!("SELECT i AS zz FROM t ORDER BY \"{w}\", id"),
+            format!(
+                "SELECT i AS zz, count(*) FROM t GROUP BY i HAVING max(\"{w}\") = '{w}' ORDER BY i"
+            ),
+            format!("SELECT i AS zz FROM t WHERE \"{w}\" IN ('{w}') ORDER BY id"),
+            format!("SELECT i AS zz, (SELECT max(\"{w}\") FROM t) FROM t ORDER BY id"),
+            format!("SELECT x FROM (SELECT i AS zz, \"{w}\" AS x FROM t) q"),
+            format!(
+                "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t b WHERE \"{w}\" = '{w}') ORDER BY id"
+            ),
+            format!("SELECT count(\"{w}\"), max(\"{w}\") FROM t"),
+        ] {
+            diff(&db, &sql, &[], &mut t);
+            let got = db.query_on(&sql, &[], Engine::DuckDb);
+            // `ORDER BY \"zz\"` and `GROUP BY i, \"zz\"` name the result column in both engines
+            if !(w == "zz" && (sql.contains("ORDER BY \"zz\"") || sql.contains("BY i, \"zz\""))) {
+                assert!(
+                    got.is_ok_and(|g| g.engine == Engine::Sqlite),
+                    "{sql} must stay on SQLite"
+                );
+            }
+        }
+    }
+    // nor is a view named like one of DuckDB's system views, which the name would reach there (#902)
+    for (view, sql) in [
+        ("pg_type", "SELECT count(*) FROM pg_type"),
+        ("duckdb_schemas", "SELECT min(x) FROM duckdb_schemas"),
+        ("pg_tables", "SELECT x FROM pg_tables ORDER BY 1"),
+    ] {
+        db.execute(&format!("CREATE VIEW {view} AS SELECT 1 AS x"), &[])
+            .unwrap();
+        diff(&db, sql, &[], &mut t);
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    }
+    // a view is not in the copy
+    for sql in ["SELECT x FROM vw", "SELECT x FROM vz", "SELECT * FROM vz"] {
+        diff(&db, sql, &[], &mut t);
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    }
+    eprintln!(
+        "{} words: routed {} kept {} ({t_kept} of the words alone) both refused {}",
+        words.len(),
+        t.routed,
+        t.kept,
+        t.refused
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn lit_int(g: &mut Lcg) -> String {
@@ -630,7 +985,8 @@ fn word_before_a_string(g: &mut Lcg) -> String {
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(22) {
+    let sql = match g.next(23) {
+        22 => typed_shape(g),
         21 => table_names_and_blobs(g, &mut p),
         16 => unbracketed(g, &mut p),
         17 => bare_condition(g, &mut p),
@@ -1910,8 +2266,12 @@ fn an_integer_against_arithmetic_on_a_real_column_answers_as_sqlite_does() {
     ] {
         diff(&db, sql, &[], &mut t);
         let routed = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-        if sql.contains("i = j + r") || sql.contains("j + r = i") || sql.contains("w ||") {
+        if sql.contains("i = j + r") || sql.contains("j + r = i") || sql.ends_with("FROM t1") {
             assert_eq!(routed.engine, Engine::Sqlite, "{sql} must stay on SQLite");
+        }
+        // `t2.w` is an INTEGER, whatever `w` is in `t1` (#857)
+        if sql.ends_with("FROM t2") {
+            assert_eq!(routed.engine, Engine::DuckDb, "{}", routed.reason);
         }
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -2449,10 +2809,6 @@ fn text_against_a_signed_or_computed_number_answers_as_sqlite_does() {
             vec![],
         ),
         ("SELECT id FROM e WHERE main.e.i = (r) ORDER BY 1", vec![]),
-        (
-            "SELECT id FROM e WHERE (SELECT count(*) || 'a' FROM e) = '6a' ORDER BY 1",
-            vec![],
-        ),
         ("SELECT id FROM e WHERE rowid = '5' ORDER BY 1", vec![]),
         (
             "SELECT id FROM e WHERE (SELECT count(*) FROM e UNION ALL SELECT 'x') = 6 ORDER BY 1",
@@ -2473,6 +2829,11 @@ fn text_against_a_signed_or_computed_number_answers_as_sqlite_does() {
     ];
     let must_route = [
         ("SELECT id FROM e WHERE t = 'x' ORDER BY 1", vec![]),
+        // a count written as text is text (#857)
+        (
+            "SELECT id FROM e WHERE (SELECT count(*) || 'a' FROM e) = '6a' ORDER BY 1",
+            vec![],
+        ),
         (
             "SELECT id FROM e WHERE t = ? ORDER BY 1",
             vec![Value::from("5")],
@@ -2729,7 +3090,8 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
         &db,
         "SELECT id FROM e WHERE i + 0.5 = r ORDER BY 1",
         &[],
-        false,
+        // the sum is a REAL in both engines, and so is `r`
+        true,
     );
     // a REAL beside integer arithmetic on constants and parameters (#709): SQLite compares the integer exactly
     let big = int(9_007_199_254_740_991);
@@ -2793,19 +3155,19 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
             "SELECT id FROM (SELECT i AS c0, r AS c1, id FROM e) q WHERE c0 = c1 ORDER BY 1",
             false,
         ),
-        // a subquery that renames an INTEGER column to the name of a REAL one, and the reverse: the sum must
-        // not be asked for as the other type (SQLite gives an INTEGER sum of the first, a REAL one of the second)
+        // a subquery that renames an INTEGER column to the name of a REAL one, and the reverse: the sum is asked
+        // for by the type the column has where it comes from (#857)
         (
             "SELECT sum(r) FROM (SELECT i AS r FROM e WHERE id < 7) q",
-            false,
+            true,
         ),
         (
             "SELECT sum(i) FROM (SELECT r AS i FROM e WHERE id < 7) q",
-            false,
+            true,
         ),
         (
             "SELECT avg(r) FROM (SELECT i AS r FROM e WHERE id < 7) q",
-            false,
+            true,
         ),
         (
             "SELECT sum(c0), avg(c0) FROM (SELECT i AS c0 FROM e WHERE id < 7) q",
@@ -2829,11 +3191,11 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
         ),
         (
             "SELECT id FROM (SELECT max(i) AS c0, k AS id FROM e GROUP BY k) q WHERE c0 > 3 ORDER BY 1",
-            false,
+            true,
         ),
         (
             "SELECT id FROM (SELECT i AS c0, id FROM e) q, (SELECT j AS c0 FROM e) p WHERE q.c0 > 3 ORDER BY 1",
-            false,
+            true,
         ),
     ] {
         want_routed(&db, sql, &[], routed);
@@ -3720,10 +4082,10 @@ fn a_table_name_after_in_and_a_blob_in_an_expression_stay_on_sqlite() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Arithmetic on a TEXT column runs on SQLite because DuckDB rejects it when it binds the types, not when
-/// it meets a value that is no number: the reason is the same for numbers, words, and no rows.
+/// Arithmetic on a TEXT column runs on SQLite, whether the column holds numbers, words, or no rows: the
+/// verdict comes from the declared types (#857).
 #[test]
-fn arithmetic_on_a_text_column_fails_in_duckdb_by_its_type_alone() {
+fn arithmetic_on_a_text_column_stays_on_sqlite_whatever_it_holds() {
     let dir = scratch("text-arith");
     let db = Database::open(dir.join("t.db")).unwrap();
     db.execute_batch(
@@ -3747,17 +4109,414 @@ fn arithmetic_on_a_text_column_fails_in_duckdb_by_its_type_alone() {
         "s + (i = 1)",
         "max(s) + 1",
     ] {
-        let reasons: Vec<String> = ["numbers", "words", "no_rows"]
-            .iter()
-            .map(|table| {
-                let sql = format!("SELECT {e} FROM {table}");
-                let got = db.query_on(&sql, &[], Engine::DuckDb).unwrap();
-                assert_eq!(got.engine, Engine::Sqlite, "{sql} ran on the copy");
-                got.reason.replace(table, "T")
-            })
-            .collect();
-        assert!(reasons[0].contains("Binder Error"), "{e}: {}", reasons[0]);
-        assert!(reasons.iter().all(|r| *r == reasons[0]), "{e}: {reasons:?}");
+        for table in ["numbers", "words", "no_rows"] {
+            let sql = format!("SELECT {e} FROM {table}");
+            let got = db.query_on(&sql, &[], Engine::DuckDb).unwrap();
+            assert_eq!(got.engine, Engine::Sqlite, "{sql} ran on the copy");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A TABLE of the user's named like something DuckDB has itself is mirrored in the copy under that name, and
+/// the name must reach the copy's table there, with and without `main.` (#902).
+#[test]
+fn a_table_named_like_something_of_duckdbs_answers_as_sqlite_does() {
+    let dir = scratch("duck-names");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    let names = [
+        "pg_type",
+        "pg_class",
+        "pg_tables",
+        "pg_views",
+        "pg_namespace",
+        "pg_settings",
+        "duckdb_tables",
+        "duckdb_columns",
+        "duckdb_views",
+        "duckdb_settings",
+        "duckdb_schemas",
+        "duckdb_types",
+        "information_schema",
+        "range",
+        "generate_series",
+        "repeat",
+        "glob",
+        "read_csv",
+        "unnest",
+        "summary",
+        "meta",
+        "hdb",
+        "main",
+        "memory",
+        "system",
+        "temp_table",
+    ];
+    for name in names {
+        db.execute_batch(&format!(
+            "CREATE TABLE \"{name}\" (g INTEGER, x TEXT);
+             INSERT INTO \"{name}\" VALUES (1, 'a'), (1, 'b'), (2, 'c');"
+        ))
+        .unwrap();
+    }
+    let mut t = Tally::default();
+    let mut routed = Vec::new();
+    for name in names {
+        for from in [
+            name.to_string(),
+            format!("\"{name}\""),
+            format!("main.{name}"),
+            format!("main.\"{name}\""),
+        ] {
+            for sql in [
+                format!("SELECT count(*) FROM {from}"),
+                format!("SELECT g, count(*), max(x) FROM {from} GROUP BY g ORDER BY g"),
+                format!("SELECT * FROM {from} ORDER BY 1, 2"),
+            ] {
+                diff(&db, &sql, &[], &mut t);
+                if let Ok(got) = db.query_on(&sql, &[], Engine::DuckDb)
+                    && got.engine == Engine::DuckDb
+                {
+                    routed.push(from.clone());
+                }
+            }
+        }
+    }
+    routed.dedup();
+    eprintln!(
+        "duck names: routed {} kept {} refused {} | {routed:?}",
+        t.routed, t.kept, t.refused
+    );
+    assert!(t.routed > 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a review of the typed verdict found (#857): each form answered otherwise on the copy, or is the
+/// neighbour of one that did.
+#[test]
+fn the_findings_of_the_review_of_857_answer_as_sqlite_does() {
+    let dir = scratch("review857");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (name TEXT, a TEXT, g TEXT, b TEXT);
+         INSERT INTO t VALUES ('x', 'a', 'p', 'z');
+         CREATE TABLE n (a INTEGER, b INTEGER);
+         INSERT INTO n VALUES (3, 1), (1, 3), (2, 2);
+         CREATE TABLE o (id INTEGER, x INTEGER);
+         INSERT INTO o VALUES (1, 1), (2, 2);
+         CREATE TABLE aa (id INTEGER);
+         INSERT INTO aa VALUES (1);
+         CREATE TABLE bb (id INTEGER);
+         INSERT INTO bb VALUES (1);
+         CREATE TABLE cc (id INTEGER, x INTEGER);
+         INSERT INTO cc VALUES (1, 2);
+         CREATE TABLE s (g INTEGER, i INTEGER);
+         INSERT INTO s VALUES (0, 9223372036854775807), (0, 9223372036854775807), (5, 1);
+         CREATE TABLE u (z INTEGER);
+         INSERT INTO u VALUES (1), (2);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT count(*) AS name FROM t HAVING name = '1'",
+        "SELECT max(b) AS a, g FROM t GROUP BY g HAVING a > 'm'",
+        "SELECT count(*) AS name, g FROM t GROUP BY g HAVING max(name) = '1'",
+        "SELECT count(*) AS name, g FROM t GROUP BY g, name HAVING name = '1'",
+        "SELECT count(*) AS name FROM t WHERE name = '1'",
+        "SELECT count(*) AS name, g FROM t GROUP BY name, g",
+        "SELECT count(*) AS name, g FROM t GROUP BY g ORDER BY max(name)",
+        "SELECT a, b FROM n ORDER BY (+2)",
+        "SELECT a, b FROM n ORDER BY + +2",
+        "SELECT a, b FROM n ORDER BY (2)",
+        "SELECT a, b FROM n ORDER BY ((-(2)))",
+        "SELECT a, count(*) FROM n GROUP BY (+1)",
+        "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM aa JOIN bb ON x = 1 JOIN cc ON cc.id = aa.id)",
+        "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM aa JOIN bb ON cc.x = 2 JOIN cc ON cc.id = aa.id)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > (SELECT count(*) FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > (SELECT max(z) FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g IN (SELECT count(*) + 3 FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g = 5",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > count(*)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING EXISTS (SELECT count(*) FROM u WHERE z > g)",
+        "SELECT sum(i) / 0 FROM s",
+        "SELECT sum(i) / (1 - 1) FROM s",
+        "SELECT 0 / sum(i) FROM s",
+        "SELECT g, sum(i) / 0 FROM s GROUP BY g",
+        "SELECT g FROM s GROUP BY g HAVING sum(i) / 0 > 1",
+        "SELECT g, sum(i), 1 / 0 FROM s GROUP BY g",
+        "SELECT sum(i) + 1 / (1 - 1) FROM s",
+        "SELECT sum(i) / max(g - g) FROM s",
+        "SELECT sum(i) / count(*) FROM s WHERE g = 5",
+    ] {
+        // a statement that SQLite does not take is no read
+        if db
+            .query_on(sql, &[], Engine::Sqlite)
+            .is_err_and(|e| e.to_string().contains("out of range"))
+        {
+            continue;
+        }
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed > 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The findings of the second review of #857: a name that DuckDB resolved by its own rules, and a sign on a text.
+#[test]
+fn names_that_duckdb_would_resolve_otherwise_answer_as_sqlite_does() {
+    let dir = scratch("names857");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT);
+         INSERT INTO t VALUES (1, 'b'), (2, 'duckdb'), (3, 'main');
+         CREATE TABLE p ("user" TEXT, "current_user" TEXT);
+         INSERT INTO p VALUES ('b', 'b'), ('zz', 'zz');
+         CREATE TABLE o (id INTEGER PRIMARY KEY, k INTEGER, x INTEGER);
+         INSERT INTO o VALUES (1, 1, -5), (2, 2, 7);
+         CREATE TABLE a (v INTEGER);
+         INSERT INTO a VALUES (2);
+         CREATE TABLE b (id INTEGER PRIMARY KEY);
+         INSERT INTO b VALUES (1), (2);
+         CREATE TABLE i (x INTEGER, g INTEGER);
+         INSERT INTO i VALUES (3, 1), (-3, 2);"#,
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT user FROM p WHERE EXISTS (SELECT 1 FROM t WHERE t.s = user)",
+        r#"SELECT "current_user" FROM p WHERE EXISTS (SELECT 1 FROM t WHERE t.s = current_user)"#,
+        "SELECT o.id, (SELECT b.id AS k FROM a JOIN b ON b.id = k ORDER BY b.id DESC LIMIT 1) FROM o ORDER BY o.id",
+        "SELECT (SELECT o.x AS x FROM i GROUP BY i.g HAVING x > 0 LIMIT 1) FROM o ORDER BY 1",
+        "SELECT +'05' FROM t",
+        // the router's own name for a subquery without one
+        "SELECT _hdb_src1.id FROM (SELECT id FROM t) AS _hdb_src1, (SELECT 1) ORDER BY 1",
+        "SELECT id FROM t WHERE s = +'b'",
+        // the names the caller sees are SQLite's
+        "SELECT * FROM (SELECT id, s FROM t) ORDER BY 1",
+        "SELECT q.*, o.* FROM (SELECT ID, S AS Label FROM t) q JOIN o ON o.id = q.id ORDER BY 1",
+        "SELECT t.ID, T.s, t.id + 1, -t.id, (t.id), o.K AS \"A B\" FROM t JOIN o ON o.id = t.id ORDER BY 1",
+        "SELECT ID, T.s, id + 1, -id, (id), o.K AS \"A B\" FROM t, o ORDER BY 1, 6",
+        "SELECT Label, label AS Other FROM (SELECT s AS LABEL FROM t) ORDER BY 1",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed >= 6, "only {} were routed", t.routed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every clause, against every set of places where a name exists: a column of the first source, of a second
+/// source, a result name, a column or a result name of the `SELECT` around it. The names are an ordinary one and
+/// words that DuckDB reads as values. No statement may answer otherwise than SQLite does.
+#[test]
+fn a_name_answers_as_sqlite_does_in_every_clause_wherever_it_is_declared() {
+    const HERE: u8 = 1;
+    const SECOND: u8 = 2;
+    const RESULT: u8 = 4;
+    const OUTER: u8 = 8;
+    const OUTER_RESULT: u8 = 16;
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for word in ["k", "user", "current_user", "current_schema"] {
+        let dir = scratch(&format!("matrix-{word}"));
+        let db = Database::open(dir.join("m.db")).unwrap();
+        db.execute_batch(&format!(
+            r#"CREATE TABLE a1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, x INTEGER);
+             CREATE TABLE a0 (id INTEGER PRIMARY KEY, x INTEGER);
+             CREATE TABLE b1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, y INTEGER);
+             CREATE TABLE b0 (id INTEGER PRIMARY KEY, y INTEGER);
+             CREATE TABLE o1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, z INTEGER);
+             CREATE TABLE o0 (id INTEGER PRIMARY KEY, z INTEGER);
+             INSERT INTO a1 VALUES (1, 1, -5), (2, -1, 7), (3, 4, 2);
+             INSERT INTO a0 VALUES (1, -5), (2, 7), (3, 2);
+             INSERT INTO b1 VALUES (1, -3, 1), (2, 6, 2), (3, 0, 3);
+             INSERT INTO b0 VALUES (1, 1), (2, 2), (3, 3);
+             INSERT INTO o1 VALUES (1, 9, -2), (2, -9, 3), (3, 0, 8);
+             INSERT INTO o0 VALUES (1, -2), (2, 3), (3, 8);"#
+        ))
+        .unwrap();
+        for n in [word.to_string(), format!("\"{word}\"")] {
+            for places in 0..32u8 {
+                let has = |p| places & p != 0;
+                let alias = if has(RESULT) {
+                    format!(" AS {n}")
+                } else {
+                    String::new()
+                };
+                let from = format!(
+                    "FROM a{} AS a JOIN b{} AS b ON a.id = b.id",
+                    u8::from(has(HERE)),
+                    u8::from(has(SECOND))
+                );
+                let inner = [
+                    format!("SELECT {n} + a.x{alias} {from} ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} AND {n} > 0 ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} WHERE {n} > 0 ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.id % 2{alias} {from} GROUP BY {n} ORDER BY 1 DESC LIMIT 2"),
+                    format!(
+                        "SELECT sum(a.x){alias} {from} GROUP BY a.id HAVING {n} > 0 ORDER BY 1 LIMIT 2"
+                    ),
+                    format!("SELECT a.x{alias} {from} ORDER BY {n}, a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} ORDER BY {n} + 0, a.id LIMIT 2"),
+                ];
+                let outer_table = format!("o{} AS o", u8::from(has(OUTER)));
+                let outer_alias = if has(OUTER_RESULT) {
+                    format!("o.z AS {n}")
+                } else {
+                    "o.z".into()
+                };
+                for q in &inner {
+                    let one = q.replace("LIMIT 2", "LIMIT 1");
+                    let mut statements = vec![
+                        format!("SELECT {outer_alias}, ({one}) FROM {outer_table} ORDER BY o.id"),
+                        format!(
+                            "SELECT {outer_alias} FROM {outer_table} WHERE EXISTS ({q}) ORDER BY o.id"
+                        ),
+                    ];
+                    // no SELECT around it
+                    if places & (OUTER | OUTER_RESULT) == 0 {
+                        statements.push(q.clone());
+                    }
+                    for sql in statements {
+                        tally(&db, &sql, &[], &mut t, &mut bad);
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(
+        bad.is_empty(),
+        "{} differ, among them:\n{}",
+        bad.len(),
+        bad[..bad.len().min(15)].join("\n")
+    );
+    println!(
+        "names: {} routed, {} kept, {} refused by both",
+        t.routed, t.kept, t.refused
+    );
+    assert!(t.routed > 1500, "only {} were routed", t.routed);
+}
+
+/// Words that SQLite takes as names and DuckDB reads otherwise when bare: the walk writes every name in
+/// quotes, so a column, a table, an alias and a result name may be called so. (`collate` is not here: a schema
+/// with that word anywhere keeps every read on SQLite.)
+#[test]
+fn a_column_a_table_and_an_alias_named_like_a_duckdb_word_answer_as_sqlite_does() {
+    const WORDS: [&str; 27] = [
+        "case",
+        "union",
+        "except",
+        "intersect",
+        "like",
+        "glob",
+        "regexp",
+        "match",
+        "escape",
+        "cast",
+        "over",
+        "filter",
+        "window",
+        "true",
+        "false",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "with",
+        "natural",
+        "indexed",
+        "values",
+        "returning",
+        "user",
+        "end",
+        "select",
+        "order",
+    ];
+    let dir = scratch("duckwords");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    for (n, w) in WORDS.iter().enumerate() {
+        db.execute_batch(&format!(
+            r#"CREATE TABLE "{w}" (id INTEGER PRIMARY KEY, x INTEGER);
+             CREATE TABLE c{n} (id INTEGER PRIMARY KEY, "{w}" INTEGER);
+             INSERT INTO "{w}" VALUES (1, 4), (2, 6);
+             INSERT INTO c{n} VALUES (1, 7), (2, -3);"#
+        ))
+        .unwrap();
+    }
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for (n, w) in WORDS.iter().enumerate() {
+        for name in [format!("\"{w}\""), w.to_string()] {
+            for sql in [
+                format!("SELECT {name} FROM c{n} ORDER BY id"),
+                format!("SELECT c{n}.{name} FROM c{n} WHERE {name} > 0 ORDER BY {name}"),
+                format!("SELECT x FROM {name} ORDER BY id"),
+                format!("SELECT {name}.x FROM {name} ORDER BY {name}.id"),
+                format!("SELECT {name}.id FROM c{n} AS {name} ORDER BY 1"),
+                format!("SELECT id AS {name} FROM c{n} ORDER BY {name}"),
+                format!("SELECT id AS {name}, count(*) FROM c{n} GROUP BY 1 ORDER BY 1"),
+                format!("SELECT q.{name} FROM (SELECT {name} FROM c{n}) AS q ORDER BY 1"),
+            ] {
+                tally(&db, &sql, &[], &mut t, &mut bad);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    println!(
+        "duckdb words as names: {} routed, {} kept, {} refused by both",
+        t.routed, t.kept, t.refused
+    );
+    assert!(t.routed > 200, "only {} were routed", t.routed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The findings of the third review of #857, which `main` has too: a `RIGHT` or `FULL JOIN` after a comma, a
+/// product through a name that stands for arithmetic, and a subquery in `FROM` beside a source that has the name
+/// of one around it.
+#[test]
+fn joins_after_a_comma_names_in_products_and_sources_beside_a_subquery_answer_as_sqlite_does() {
+    let dir = scratch("review3");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE a (x INTEGER); INSERT INTO a VALUES (1), (2);
+         CREATE TABLE b (id INTEGER); INSERT INTO b VALUES (1);
+         CREATE TABLE c (id INTEGER); INSERT INTO c VALUES (2);
+         CREATE TABLE r (a INTEGER, b INTEGER); INSERT INTO r VALUES (6000000000000000000, 0);
+         CREATE TABLE t (id INTEGER, k INTEGER); INSERT INTO t VALUES (1, 10), (2, 20);
+         CREATE TABLE u (id INTEGER, k INTEGER); INSERT INTO u VALUES (1, 30), (2, 20);
+         CREATE TABLE v (id INTEGER, k INTEGER); INSERT INTO v VALUES (1, 10), (2, 20), (3, 30), (4, 30);",
+    )
+    .unwrap();
+    // answered on SQLite
+    for sql in [
+        "SELECT count(*) FROM a, b RIGHT JOIN c ON b.id = c.id",
+        "SELECT count(*) FROM a, b FULL JOIN c ON b.id = c.id",
+        "SELECT count(*) FROM a JOIN b ON a.x = b.id, b AS d RIGHT JOIN c ON d.id = c.id",
+        // DuckDB would not see `a` in this `ON`
+        "SELECT a.x, b.id, c.id FROM a, b LEFT JOIN c ON a.x = c.id ORDER BY 1, 2",
+        "SELECT a * 2 AS x FROM r WHERE x * b = 0",
+        "SELECT a * 2 AS x FROM r ORDER BY x * b",
+        "SELECT d.a FROM (SELECT a, a * 2 AS x, b FROM r) d WHERE d.x * d.b = 0",
+        "SELECT d.x * d.b FROM (SELECT a * 2 AS x, b FROM r) d",
+        "SELECT d.x * 0 FROM (SELECT a * b AS x FROM r) d",
+        "SELECT e.y * e.b FROM (SELECT d.x AS y, d.b FROM (SELECT a * 2 AS x, b FROM r) d) e",
+        "SELECT d.x * d.b FROM (SELECT * FROM (SELECT a * 2 AS x, b FROM r)) d",
+        "SELECT o.id, (SELECT count(*) FROM u AS o, (SELECT v.id FROM v WHERE v.k = o.k) d) FROM t AS o ORDER BY o.id",
+        "SELECT o.id, (SELECT count(*) FROM u AS o, (SELECT e.id FROM (SELECT v.id FROM v WHERE v.k = o.k) e) d) FROM t AS o ORDER BY o.id",
+    ] {
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        assert_eq!((t.kept, t.routed), (1, 0), "{sql}");
+    }
+    // and their neighbours on the copy
+    for sql in [
+        "SELECT a.x, b.id, c.id FROM a, b LEFT JOIN c ON b.id = c.id ORDER BY 1, 2",
+        "SELECT count(*) FROM a JOIN b ON a.x = b.id RIGHT JOIN c ON b.id = c.id",
+        "SELECT d.a FROM (SELECT a, b FROM r) d WHERE d.a * d.b = 0",
+        "SELECT o.id, (SELECT count(*) FROM u, (SELECT v.id FROM v WHERE v.k = o.k) d) FROM t AS o ORDER BY o.id",
+    ] {
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        assert_eq!(t.routed, 1, "{sql}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

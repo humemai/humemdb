@@ -9,8 +9,8 @@ Marks (read as the kit README states before any number exists):
           and on the median over repetitions; p99 is shown, not judged.
   first   Cypher text seen for the first time: p50 under 10 times the p50 of a new SQL text.
   large   the engine choice on a large read: the time the router itself timed inside the decision (arm `decision`: the
-          facts, the closed list and the column names; the estimate and the first break-even check; the form for DuckDB and
-          the gate; never the catch-up or the read), as p50 under 1% of the read's own time (`read`, with nothing to catch
+          facts, the column names and the check that writes the text for DuckDB; the estimate and the first break-even
+          check; the gate; never the catch-up or the read), as p50 under 1% of the read's own time (`read`, with nothing to catch
           up). Two measurements of it: `large` (the same text over and over, so a warm statement cache may hide the cost of a
           first-time text) and `choice` (texts never seen, on a 5-row file, with no gate); the cell is judged on the WORSE
           of the two. The routed-minus-forced difference of two whole reads is printed as an extra and is not judged: it is
@@ -174,8 +174,8 @@ def large_table(rows):
     print("### The engine choice on a large read (mark: under 1% of the read's own time; the sync is apart)\n")
     print(
         "`decision` is the time the router measured inside its own choice on the routed calls of the large file (same text each "
-        "call): the facts, the closed list and the column names, then the estimate and the first break-even check, then the form "
-        "for DuckDB and the gate (the second check; the first count of the changes waiting is in the estimate, the second one is part of the catch-up). The catch-up and the read are not in it. `unseen` is the same "
+        "call): the facts, the column names and the check that writes the text for DuckDB, then the estimate and the first "
+        "break-even check, then the gate (the second check; the first count of the changes waiting is in the estimate, the second one is part of the catch-up). The catch-up and the read are not in it. `unseen` is the same "
         "timer on a 5-row file with texts never seen (no gate, it stops at the cost rule): the statement cache is cold there. The "
         "mark is judged on the WORSE of the two p50 against the read's own p50. `routed - forced` is the difference of two whole "
         "reads: an extra, not judged.\n"

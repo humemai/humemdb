@@ -465,6 +465,7 @@ fn statement_count(sql: &str) -> Result<usize> {
         .map_err(|_| Error::Misuse("an analytical query has no NUL character".into()))?;
     // SAFETY: each handle is created, used, and destroyed here, in this order, and not shared
     unsafe {
+        let entry = crate::exact_sum::warm_entry();
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
         let Some(mut config) = crate::exact_sum::closed_config(false) else {
             return Err(analytics_error("DuckDB could not create a configuration"));
@@ -477,7 +478,9 @@ fn statement_count(sql: &str) -> Result<usize> {
             ));
         }
         let mut con: ffi::duckdb_connection = std::ptr::null_mut();
-        let out = if ffi::duckdb_connect(db, &mut con) != ffi::DuckDBSuccess {
+        let connected = ffi::duckdb_connect(db, &mut con);
+        drop(entry);
+        let out = if connected != ffi::DuckDBSuccess {
             Err(analytics_error(
                 "DuckDB could not connect to a database in memory",
             ))

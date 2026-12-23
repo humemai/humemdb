@@ -105,6 +105,11 @@
 - sql-extras: `SELECT t.id, q.price FROM trades t LEFT JOIN quotes q ON q.sym = t.sym AND q.ts = (SELECT MAX(q2.ts) FROM quotes q2 WHERE q2.sym = t.sym AND q2.ts <= t.ts) ORDER BY t.id`
   - today: a comparison compares a number with something that may be text, which SQLite and DuckDB do differently
 
+### `ORDER BY ... LIMIT 1` scalar subquery in a comparison
+
+- sql-extras: `SELECT r.sensor_id, r.ts, r.value FROM readings r WHERE r.ts = ( SELECT r2.ts FROM readings r2 WHERE r2.sensor_id = r.sensor_id ORDER BY r2.value DESC, r2.ts ASC LIMIT 1 ) ORDER BY r.sensor_id`
+  - today: a comparison compares a number with something that may be text, which SQLite and DuckDB do differently
+
 ### a computed column of a derived table in a comparison
 
 - differential.rs: `SELECT id FROM (SELECT i + 1 AS c0, id FROM e) q WHERE c0 > 3 ORDER BY 1`
@@ -121,8 +126,6 @@
 
 ### a type known per table or expression, not by name
 
-- sql-extras: `SELECT r.sensor_id, r.ts, r.value FROM readings r WHERE r.ts = ( SELECT r2.ts FROM readings r2 WHERE r2.sensor_id = r.sensor_id ORDER BY r2.value DESC, r2.ts ASC LIMIT 1 ) ORDER BY r.sensor_id`
-  - today: a comparison compares a number with something that may be text, which SQLite and DuckDB do differently
 - differential.rs: `SELECT w \|\| 'x' FROM t2`
   - today: a REAL written as text has another form in DuckDB
 - differential.rs: `SELECT id FROM e WHERE i + 0.5 = r ORDER BY 1`

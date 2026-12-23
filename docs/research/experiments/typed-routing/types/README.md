@@ -37,6 +37,8 @@ Any other value makes the build fail, so no read runs on such a copy. The copy d
   ([`build.rs`](build.rs)). "Today" in the tables is `meaning_kept`, taken the same way.
 - The walk carries its depth and stops at 200. [`tests/depth.rs`](tests/depth.rs) runs twelve shapes to
   the limit, and 100,000 levels past it, on a 2 MiB stack in a debug build.
+- The tree has no source positions, so a `?` has a type only when all parameters have the same one.
+- [`tests/rules.rs`](tests/rules.rs) holds the cases that a review of the prototype found.
 
 ## Numbers
 
@@ -51,7 +53,7 @@ texts are the query literals of `routing.rs` and `differential.rs` and the traps
 | all | 1,197 | 1,130 |
 | analytic | 877 | 870 |
 
-18,051 expressions; the deepest tree is 14 levels.
+17,927 expressions; the deepest tree is 14 levels.
 
 ### What leaves an unknown
 
@@ -68,8 +70,9 @@ texts are the query literals of `routing.rs` and `differential.rs` and the traps
 
 |  | median | p99 | max |
 |---|---|---|---|
-| parse, types, and typed rules | 6.6 | 15.9 | 44.4 |
-| today's `meaning_kept` | 6.4 | 15.5 | 29.8 |
+| parse, types, and the rules on the tree | 5.1 | 12.4 | 12.9 |
+| the whole typed verdict, with the token rules | 8.3 | 18.3 | 18.7 |
+| today's `meaning_kept` | 5.1 | 12.0 | 16.5 |
 
 ### Verdicts
 
@@ -89,9 +92,10 @@ Distinct texts where only the typed rules allow, by class:
 | a name that is both a result name and a column, told apart by scope | 13 |
 | `NOT IN (SELECT ...)` | 2 |
 | `min` or `max` in a comparison (subquery or derived column) | 11 |
+| `ORDER BY ... LIMIT 1` scalar subquery in a comparison | 1 |
 | a computed column of a derived table in a comparison | 2 |
 | `avg` column of a derived table in a comparison | 2 |
-| a type known per table or expression, not by name | 3 |
+| a type known per table or expression, not by name | 2 |
 <!-- /numbers -->
 
 Every differing text is listed in [`results/exceptions.md`](results/exceptions.md).
@@ -154,13 +158,14 @@ bracket patch, so the released printer needs its own check first.
 W=/some/scratch/dir
 uv run --no-project python statements.py $W
 cargo run --release -- $W results
-cargo test --test depth
+cargo test --test depth --test rules
 uv run --no-project python report.py
 ```
 
 ## Not checked
 
 - No answer was compared with DuckDB: this compares verdicts.
-- Parameters (the statements have none), views, virtual tables, and windows are typed roughly.
+- Parameters (the measured statements have none), views, virtual tables, and windows are typed
+  roughly.
 - The function types cover what the statements use and some more; the rest is unknown.
-- Cost was measured once, on a busy laptop (load about 12 on 16 threads): an indication only.
+- Cost was measured once, on a busy laptop (load about 10 on 16 threads): an indication only.

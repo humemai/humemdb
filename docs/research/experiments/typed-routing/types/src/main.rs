@@ -81,7 +81,7 @@ fn main() {
     // one statement for each cause
     let mut examples: BTreeMap<String, &str> = BTreeMap::new();
     let mut failures: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut t_typed, mut t_today) = (Vec::new(), Vec::new());
+    let (mut t_typed, mut t_verdict, mut t_today) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
     for s in &statements {
         let (sql, db) = (s["sql"].as_str().unwrap(), &dbs[s["db"].as_str().unwrap()]);
@@ -132,9 +132,12 @@ fn main() {
             )
             .unwrap();
         }
-        // time: parse and types with the rules, against today's rules
+        // time: parse and types with the tree's rules, then the whole typed verdict, against today's rules
         t_typed.push(time(101, || {
             std::hint::black_box(typed(std::hint::black_box(sql), &[], &db.catalog).ok());
+        }));
+        t_verdict.push(time(101, || {
+            std::hint::black_box(verdict(std::hint::black_box(sql), &[], &db.catalog).ok());
         }));
         t_today.push(time(101, || {
             std::hint::black_box(today::verdict(std::hint::black_box(sql), &[], &db.facts).ok());
@@ -201,6 +204,7 @@ fn main() {
 
     t_typed.sort_by(f64::total_cmp);
     t_today.sort_by(f64::total_cmp);
+    t_verdict.sort_by(f64::total_cmp);
     let us = |v: &[f64]| json!({"median": quantile(v, 0.5), "p99": quantile(v, 0.99), "max": quantile(v, 1.0)});
     let report = json!({
         "statements": statements.len(),
@@ -216,7 +220,7 @@ fn main() {
         "typed_allows": typed_ok,
         "both_allow": both,
         "test_texts": tests,
-        "microseconds": {"parse_types_rules": us(&t_typed), "todays_rules": us(&t_today)},
+        "microseconds": {"parse_types_rules": us(&t_typed), "typed_verdict": us(&t_verdict), "todays_rules": us(&t_today)},
     });
     std::fs::write(
         format!("{results}/typing.json"),

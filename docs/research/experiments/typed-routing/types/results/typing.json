@@ -4,17 +4,22 @@
   "analytic_all_typed": 870,
   "both_allow": 281,
   "deepest": 14,
-  "expressions": 18051,
+  "expressions": 17927,
   "microseconds": {
     "parse_types_rules": {
-      "max": 44.425000000000004,
-      "median": 6.574,
-      "p99": 15.889999999999999
+      "max": 12.949,
+      "median": 5.107,
+      "p99": 12.397
     },
     "todays_rules": {
-      "max": 29.777,
-      "median": 6.365,
-      "p99": 15.540999999999999
+      "max": 16.479,
+      "median": 5.063,
+      "p99": 12.029
+    },
+    "typed_verdict": {
+      "max": 18.706,
+      "median": 8.321,
+      "p99": 18.29
     }
   },
   "not_walked": {},

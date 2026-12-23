@@ -234,8 +234,7 @@ pub fn aggregate(name: &str, args: &[Arg], distinct: bool, out: &mut Refusals) {
     match name {
         "sum" | "avg" => {
             // the shape that `exact_form` can rewrite
-            let routed = !distinct
-                && matches!(args, [a] if a.bare_column && matches!(a.ex.t, T::Integer | T::Real));
+            let routed = !distinct && matches!(args, [a] if a.bare_column && a.ex.number());
             if !routed {
                 out.push(format!(
                     "`{name}` of anything but one INTEGER or REAL column"

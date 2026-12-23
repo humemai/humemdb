@@ -32,13 +32,13 @@ pub struct Typed {
     pub deepest: usize,
 }
 
-type Ctes = Vec<(String, Vec<Col>)>;
+/// The CTEs in sight; `None` while its own body is walked (a recursive reference).
+type Ctes = Vec<(String, Option<Vec<Col>>)>;
 type R<T> = Result<T, String>;
 
 pub struct Walk<'c> {
     catalog: &'c Catalog,
     params: &'c [Value],
-    next_param: usize,
     out: Typed,
 }
 
@@ -55,10 +55,24 @@ fn name_of(raw: &str) -> String {
     inner.to_lowercase()
 }
 
+fn quoted(raw: &str) -> bool {
+    raw.starts_with(['"', '`', '[', '\''])
+}
+
 fn alias_of(a: &Option<As<'_>>) -> Option<String> {
     a.as_ref().map(|a| match a {
         As::As(n) | As::Elided(n) => name_of(n.0),
     })
+}
+
+/// The expression without brackets around it.
+fn unbracketed<'a, 'b>(mut e: &'a Expr<'b>) -> &'a Expr<'b> {
+    while let Expr::Parenthesized(v) = e
+        && v.len() == 1
+    {
+        e = &v[0];
+    }
+    e
 }
 
 /// The expression without brackets around it and signs before it.
@@ -83,12 +97,25 @@ fn operand(e: &Expr<'_>, ex: Ex) -> Operand {
     Operand { ex, exact }
 }
 
+fn parameter(p: &Value) -> Ex {
+    match p {
+        Value::Integer(_) => Ex::new(T::Integer, false),
+        Value::Boolean(_) => Ex {
+            cond: true,
+            ..Ex::new(T::Integer, false)
+        },
+        Value::Real(_) => Ex::new(T::Real, false),
+        Value::Text(_) | Value::Date(_) | Value::DateTime(_) => Ex::new(T::Text, false),
+        Value::Blob(_) => Ex::new(T::Blob, false),
+        Value::Null => Ex::new(T::Null, true),
+    }
+}
+
 impl<'c> Walk<'c> {
     pub fn new(catalog: &'c Catalog, params: &'c [Value]) -> Self {
         Walk {
             catalog,
             params,
-            next_param: 0,
             out: Typed::default(),
         }
     }
@@ -119,7 +146,21 @@ impl<'c> Walk<'c> {
         ctes: &Ctes,
         depth: usize,
     ) -> R<Vec<Col>> {
+        self.query(s, outer, ctes, depth, None)
+    }
+
+    /// `own` is set for the body of a CTE, with the CTE's column names: the last of `ctes` is then
+    /// the CTE itself, and the arms after the first read the types of the first.
+    fn query(
+        &mut self,
+        s: &Select<'_>,
+        outer: Option<&Scope<'_>>,
+        ctes: &Ctes,
+        depth: usize,
+        own: Option<Option<&[String]>>,
+    ) -> R<Vec<Col>> {
         let depth = self.enter(depth)?;
+        let own_at = ctes.len().saturating_sub(1);
         let mut ctes = ctes.clone();
         if let Some(with) = &s.with {
             for cte in with.ctes {
@@ -127,41 +168,31 @@ impl<'c> Walk<'c> {
                 let names: Option<Vec<String>> = cte
                     .columns
                     .map(|c| c.iter().map(|c| name_of(c.col_name.0)).collect());
-                let rename = |mut cols: Vec<Col>| {
-                    if let Some(names) = &names {
-                        for (c, n) in cols.iter_mut().zip(names) {
-                            c.name.clone_from(n);
-                        }
+                ctes.push((name, None));
+                let mut cols =
+                    self.query(cte.select, outer, &ctes, depth, Some(names.as_deref()))?;
+                if let Some(names) = &names {
+                    for (c, n) in cols.iter_mut().zip(names) {
+                        c.name.clone_from(n);
                     }
-                    cols
-                };
-                let body = &cte.select.body;
-                let recursive = body.compounds.is_some();
-                if recursive {
-                    // the first arm gives the types; the other arms read them
-                    let first = self.one(&body.select, outer, &ctes, depth, None)?.0;
-                    ctes.push((name.clone(), rename(first)));
-                    let cols = rename(self.select(cte.select, outer, &ctes, depth)?);
-                    let slot = ctes.last_mut().expect("just pushed");
-                    let changed = slot.1.iter().zip(&cols).any(|(a, b)| a.ex.t != b.ex.t);
-                    slot.1 = cols;
-                    if changed {
-                        // an arm changes a type: a second pass would see it, so say that it is not known
-                        for c in &mut slot.1 {
-                            c.ex = Ex::UNKNOWN;
-                        }
-                        self.unknown("a recursive CTE whose arms change a type");
-                    }
-                } else {
-                    let cols = rename(self.select(cte.select, outer, &ctes, depth)?);
-                    ctes.push((name, cols));
                 }
+                ctes.last_mut().expect("just pushed").1 = Some(cols);
             }
         }
         let compound = s.body.compounds.is_some();
         // with a compound select, ORDER BY names result columns, not the sources of one arm
         let order = (!compound).then_some(s);
         let (mut cols, _) = self.one(&s.body.select, outer, &ctes, depth, order)?;
+        if let Some(names) = own
+            && compound
+            && !cols.is_empty()
+        {
+            let mut first = cols.clone();
+            for (c, n) in first.iter_mut().zip(names.into_iter().flatten()) {
+                c.name.clone_from(n);
+            }
+            ctes[own_at].1 = Some(first);
+        }
         for c in s.body.compounds.iter().flatten() {
             let (arm, _) = self.one(&c.select, outer, &ctes, depth, None)?;
             for (a, b) in cols.iter_mut().zip(&arm) {
@@ -170,6 +201,30 @@ impl<'c> Walk<'c> {
                     self.unknown("arms of a compound select with different types");
                 }
                 a.ex = joined;
+            }
+        }
+        if compound {
+            // ORDER BY of a compound select names result columns
+            let aliases = cols
+                .iter()
+                .map(|c| Alias {
+                    name: c.name.clone(),
+                    ex: c.ex,
+                    counts: false,
+                    same: false,
+                })
+                .collect();
+            let scope = Scope {
+                aliases,
+                parent: outer,
+                ..Scope::default()
+            };
+            for term in s.order_by.into_iter().flatten() {
+                let clause = match &term.expr {
+                    Expr::Id(_) => Clause::OrderTerm,
+                    _ => Clause::OrderExpr,
+                };
+                self.expr(&term.expr, &scope, &ctes, clause, depth)?;
             }
         }
         if let Some(limit) = s.limit {
@@ -275,7 +330,7 @@ impl<'c> Walk<'c> {
                 }
                 ResultColumn::Expr(e, alias) => {
                     let ex = self.expr(e, &scope, ctes, Clause::Select, depth)?;
-                    let column = match bare(e) {
+                    let column = match unbracketed(e) {
                         Expr::Id(i) => Some(name_of(i.0)),
                         Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => {
                             Some(name_of(n.0))
@@ -391,12 +446,17 @@ impl<'c> Walk<'c> {
                     .is_none()
                     .then(|| ctes.iter().rev().find(|c| c.0 == table))
                     .flatten();
-                let found = cte
-                    .map(|c| c.1.clone())
-                    .or_else(|| self.catalog.tables.get(&table).cloned());
+                let found = match cte {
+                    Some(c) => c.1.clone(),
+                    None => self.catalog.tables.get(&table).cloned(),
+                };
                 let open = found.is_none();
                 if open {
-                    self.unknown("a name that is no table of the schema (a view, a virtual table)");
+                    self.unknown(if cte.is_some() {
+                        "a recursive CTE's reference to itself"
+                    } else {
+                        "a name that is no table of the schema (a view, a virtual table)"
+                    });
                 }
                 sources.push(Source {
                     name: Some(alias_of(alias).unwrap_or(table)),
@@ -583,21 +643,14 @@ impl<'c> Walk<'c> {
                 }
             },
             Expr::Variable(_) => {
-                let p = self.params.get(self.next_param);
-                self.next_param += 1;
-                match p {
-                    Some(Value::Integer(_)) => Ex::new(T::Integer, false),
-                    Some(Value::Boolean(_)) => Ex {
-                        cond: true,
-                        ..Ex::new(T::Integer, false)
-                    },
-                    Some(Value::Real(_)) => Ex::new(T::Real, false),
-                    Some(Value::Text(_) | Value::Date(_) | Value::DateTime(_)) => {
-                        Ex::new(T::Text, false)
+                // the tree has no positions, and the walk is not in the order of the text: a `?` has a
+                // type only when all parameters have the same one
+                let all: Vec<Ex> = self.params.iter().map(parameter).collect();
+                match all.first() {
+                    Some(first) if all.iter().all(|p| p.t == first.t && p.cond == first.cond) => {
+                        all.into_iter().reduce(Ex::join).expect("one at least")
                     }
-                    Some(Value::Blob(_)) => Ex::new(T::Blob, false),
-                    Some(Value::Null) => Ex::new(T::Null, true),
-                    None => self.unknown("a parameter without a value"),
+                    _ => self.unknown("parameters of different types, or without a value"),
                 }
             }
             Expr::Parenthesized(v) => {
@@ -610,12 +663,20 @@ impl<'c> Walk<'c> {
             }
             Expr::Unary(op, x) => {
                 let x = typed!(x);
-                rules::unary(*op, x, &mut self.out.refusals)
+                let ex = rules::unary(*op, x, &mut self.out.refusals);
+                if ex.t == T::Unknown && x.t != T::Unknown {
+                    self.unknown("a sign before a text or a blob");
+                }
+                ex
             }
             Expr::Binary(l, op, r) => {
                 let a = typed!(l);
                 let b = typed!(r);
-                rules::binary(*op, operand(l, a), operand(r, b), &mut self.out.refusals)
+                let ex = rules::binary(*op, operand(l, a), operand(r, b), &mut self.out.refusals);
+                if ex.t == T::Unknown && a.t != T::Unknown && b.t != T::Unknown {
+                    self.unknown("arithmetic on a text or a blob, or `->>`");
+                }
+                ex
             }
             Expr::Between {
                 lhs, start, end, ..
@@ -748,9 +809,10 @@ impl<'c> Walk<'c> {
                 let mut typed_args = Vec::new();
                 for a in args.iter().flat_map(|a| a.iter()) {
                     let ex = typed!(a);
+                    // `exact_form` and the integer-sum rules see only a name without quotes
                     typed_args.push(Arg {
                         ex,
-                        bare_column: matches!(a, Expr::Id(_)),
+                        bare_column: matches!(a, Expr::Id(i) if !quoted(i.0)),
                     });
                 }
                 if let Some(FunctionCallOrder::SortList(s)) = order_by {
@@ -763,6 +825,8 @@ impl<'c> Walk<'c> {
                 }
                 if name == "sum"
                     && let Some([Expr::Id(i)]) = args
+                    && typed_args[0].bare_column
+                    && typed_args[0].ex.number()
                     && typed_args[0].ex.t == T::Integer
                 {
                     self.out.int_sums.insert(name_of(i.0));

@@ -47,7 +47,7 @@ def main():
 
     groups = defaultdict(list)
     for o in typed_only:
-        groups[next(name for name, test in CLASSES if test(o["why"], o["sql"]))].append(o)
+        groups[next(name for name, test in CLASSES if test(o["why"], " ".join(o["sql"].split())))].append(o)
     order = [name for name, _ in CLASSES if name in groups]
 
     out = ["# Every text where today's rules and the typed version differ", ""]
@@ -91,7 +91,8 @@ def main():
             [
                 [label, *(f"{us[k][q]:.1f}" for q in ("median", "p99", "max"))]
                 for label, k in (
-                    ("parse, types, and typed rules", "parse_types_rules"),
+                    ("parse, types, and the rules on the tree", "parse_types_rules"),
+                    ("the whole typed verdict, with the token rules", "typed_verdict"),
                     ("today's `meaning_kept`", "todays_rules"),
                 )
             ],

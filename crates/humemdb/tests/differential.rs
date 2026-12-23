@@ -314,9 +314,51 @@ const CMP: [&str; 11] = [
 const ARITH: [&str; 6] = ["+", "-", "*", "/", "%", "||"];
 const AGGS: [&str; 6] = ["count", "sum", "avg", "min", "max", "total"];
 
+// `k` and `bare` hold BLOB columns, and the table `tag` has the name of the column `k.tag` (#857)
 const FUZZ_SCHEMA: &str = "
     CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, j INTEGER, r REAL, s REAL, t TEXT, d DATE);
+    CREATE TABLE k (id INTEGER PRIMARY KEY, tag TEXT, data BLOB, other BLOB);
+    CREATE TABLE tag (v TEXT);
+    CREATE TABLE bare (raw BLOB);
+    INSERT INTO k (tag, data, other) VALUES ('a', x'61', x'62'), ('zz', x'ff', x'ff'),
+        ('15', x'00', x''), (NULL, NULL, x'5c'), ('5', x'c3a9', NULL);
+    INSERT INTO tag VALUES ('a'), ('5'), (NULL);
+    INSERT INTO bare VALUES (x'61');
 ";
+
+/// `IN` with a table name that is also a column, and BLOB values in and outside expressions.
+fn table_names_and_blobs(g: &mut Lcg, p: &mut Vec<Value>) -> String {
+    let not = if g.next(2) == 0 { "NOT " } else { "" };
+    let x = *g.pick(&["tag", "'a'", "'zz'", "id"]);
+    let blob = |g: &mut Lcg, p: &mut Vec<Value>| {
+        let bytes: [&[u8]; 4] = [b"a", b"\xff", b"\0", b""];
+        p.push(Value::Blob(g.pick(&bytes).to_vec()));
+        "?"
+    };
+    let operand = |g: &mut Lcg, p: &mut Vec<Value>| match g.next(6) {
+        0 => "data",
+        1 => "other",
+        2 => "tag",
+        3 => "id",
+        4 => "'x'",
+        _ => blob(g, p),
+    };
+    match g.next(7) {
+        0 => format!("SELECT id, {x} {not}IN tag FROM k ORDER BY id"),
+        1 => format!("SELECT count(*) FROM k WHERE {x} {not}IN tag"),
+        2 => {
+            let (a, b) = (operand(g, p), operand(g, p));
+            format!("SELECT id, {a} || {b} FROM k ORDER BY id")
+        }
+        3 => "SELECT c || 'x' FROM (SELECT data AS c, id FROM k) q ORDER BY id".to_string(),
+        4 => "SELECT id, (SELECT * FROM bare) || tag FROM k ORDER BY id".to_string(),
+        5 => {
+            let cmp = *g.pick(&["=", "<>", "<", "IS"]);
+            format!("SELECT id FROM k WHERE data {cmp} other ORDER BY id")
+        }
+        _ => "SELECT id, data, other FROM k ORDER BY id".to_string(),
+    }
+}
 
 fn fuzz_data(db: &Database, g: &mut Lcg, rows: usize) {
     for _ in 0..rows {
@@ -588,7 +630,8 @@ fn word_before_a_string(g: &mut Lcg) -> String {
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(21) {
+    let sql = match g.next(22) {
+        21 => table_names_and_blobs(g, &mut p),
         16 => unbracketed(g, &mut p),
         17 => bare_condition(g, &mut p),
         18 => integer_product(g),
@@ -3607,4 +3650,114 @@ fn a_text_right_after_a_word_or_a_text_answers_as_sqlite_does() {
             "SELECT 'a' 'b'",
         ]),
     );
+}
+
+/// Two shapes that answered differently without an error (#857): `x IN name`, which DuckDB reads as a
+/// column of that name, and a BLOB in an expression. `true`: the statement must reach the copy.
+#[test]
+fn a_table_name_after_in_and_a_blob_in_an_expression_stay_on_sqlite() {
+    let dir = scratch("in-blob");
+    let db = Database::open(dir.join("b.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE names (name TEXT);
+         INSERT INTO names VALUES ('bob');
+         CREATE TABLE p (id INTEGER PRIMARY KEY, who TEXT, names TEXT);
+         INSERT INTO p (who, names) VALUES ('bob', 'alice'), ('ali', 'alice');
+         CREATE TABLE v (id INTEGER PRIMARY KEY, i INTEGER, s TEXT, b BLOB);
+         INSERT INTO v (i, s, b) VALUES (1, 'a', x'61'), (2, 'b', x'ff'), (NULL, NULL, NULL);
+         CREATE TABLE bare (raw BLOB);
+         INSERT INTO bare VALUES (x'61');
+         CREATE VIEW vb AS SELECT b FROM v;
+         CREATE VIEW renamed AS SELECT b AS other FROM v;",
+    )
+    .unwrap();
+    let want = |sql: &str, params: &[Value], routed: bool| match check(&db, sql, params) {
+        Outcome::Routed => assert!(routed, "reached the copy, which was not expected: {sql}"),
+        Outcome::Kept => assert!(!routed, "stayed on SQLite, which was not expected: {sql}"),
+        Outcome::Refused => panic!("both engines refuse it: {sql}"),
+        Outcome::Mismatch(m) => panic!("{m}"),
+    };
+    for sql in [
+        "SELECT id, who IN names FROM p ORDER BY id",
+        "SELECT id FROM p WHERE who NOT IN names ORDER BY id",
+        "SELECT count(*) FROM p GROUP BY who IN names ORDER BY 1",
+        "SELECT b || b FROM v ORDER BY id",
+        "SELECT b || 'x' FROM v ORDER BY id",
+        "SELECT s || b FROM v ORDER BY id",
+        "SELECT i || v.b FROM v ORDER BY id",
+        "SELECT \"b\" || '' FROM v ORDER BY id",
+        "SELECT max(b || b) FROM v",
+        "SELECT DISTINCT b || b FROM v ORDER BY 1",
+        "SELECT b AS c FROM v WHERE c || 'x' = 'ax'",
+        "SELECT c || c FROM (SELECT b AS c, id FROM v) q ORDER BY id",
+        "SELECT (SELECT * FROM bare) || 'x' FROM v ORDER BY id",
+        "SELECT v.'b' || '' FROM v ORDER BY id",
+        "SELECT b || b FROM vb ORDER BY 1",
+        // the copy has no views of the user's, so a view that renames a BLOB column is not in it
+        "SELECT other || other FROM renamed ORDER BY 1",
+        "SELECT max(other) FROM renamed",
+    ] {
+        want(sql, &[], false);
+    }
+    for sql in [
+        "SELECT ? || s FROM v ORDER BY id",
+        "SELECT ? || ? FROM v ORDER BY id",
+        "SELECT i || ? FROM v ORDER BY id",
+    ] {
+        let blobs = vec![Value::Blob(vec![0xff]); sql.matches('?').count()];
+        want(sql, &blobs, false);
+    }
+    for sql in [
+        "SELECT b FROM v ORDER BY id",
+        "SELECT id, v.b FROM v ORDER BY id",
+        "SELECT DISTINCT b FROM v",
+        "SELECT * FROM v ORDER BY id",
+        "SELECT who FROM p WHERE who IN ('bob', 'eve') ORDER BY id",
+        "SELECT who FROM p WHERE EXISTS (SELECT * FROM names WHERE name = p.who) ORDER BY id",
+    ] {
+        want(sql, &[], true);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Arithmetic on a TEXT column runs on SQLite because DuckDB rejects it when it binds the types, not when
+/// it meets a value that is no number: the reason is the same for numbers, words, and no rows.
+#[test]
+fn arithmetic_on_a_text_column_fails_in_duckdb_by_its_type_alone() {
+    let dir = scratch("text-arith");
+    let db = Database::open(dir.join("t.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE numbers (s TEXT, i INTEGER);
+         INSERT INTO numbers VALUES ('1', 1), ('2.5', 2);
+         CREATE TABLE words (s TEXT, i INTEGER);
+         INSERT INTO words VALUES ('abc', 1), ('', 2), ('0x10', 3);
+         CREATE TABLE no_rows (s TEXT, i INTEGER);",
+    )
+    .unwrap();
+    for e in [
+        "s + 1",
+        "s - i",
+        "i * s",
+        "s + s",
+        "-s",
+        "+s",
+        "s + 1.5",
+        "s + NULL",
+        "s * NULL",
+        "s + (i = 1)",
+        "max(s) + 1",
+    ] {
+        let reasons: Vec<String> = ["numbers", "words", "no_rows"]
+            .iter()
+            .map(|table| {
+                let sql = format!("SELECT {e} FROM {table}");
+                let got = db.query_on(&sql, &[], Engine::DuckDb).unwrap();
+                assert_eq!(got.engine, Engine::Sqlite, "{sql} ran on the copy");
+                got.reason.replace(table, "T")
+            })
+            .collect();
+        assert!(reasons[0].contains("Binder Error"), "{e}: {}", reasons[0]);
+        assert!(reasons.iter().all(|r| *r == reasons[0]), "{e}: {reasons:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

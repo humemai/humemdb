@@ -25,6 +25,7 @@ dir = "concurrentqueue"
 licence = 'BSD-2-Clause or BSL-1.0, and Zlib'
 text = "concurrentqueue.txt"
 from = ["third_party/concurrentqueue/LICENSE", "third_party/concurrentqueue/lightweightsemaphore.h"]
+sha256 = { "third_party/concurrentqueue/lightweightsemaphore.h" = "5cc28224397e55eb6c92a8a8d0a13059e4defbe6bcffbce8c1fdd04c778fa2dd" }
 
 [[component]]
 name = "fast_float"
@@ -71,6 +72,7 @@ dir = "hyperloglog"
 licence = 'MIT and BSD-3-Clause'
 text = "hyperloglog.txt"
 from = ["third_party/hyperloglog/LICENSE", "third_party/hyperloglog/hyperloglog.cpp", "third_party/hyperloglog/sds.cpp"]
+sha256 = { "third_party/hyperloglog/hyperloglog.cpp" = "388bda9c3b14379c12f6a91417c03ef7fbd15d3d262a797e31182db689fb8cf5", "third_party/hyperloglog/sds.cpp" = "c1115660732bcc75cd9989fcd411de4541a9bade9e93a062af64d0d5c13074c9" }
 
 [[component]]
 name = "jaro_winkler"
@@ -210,6 +212,7 @@ name = 'nanoarrow'
 licence = 'Apache-2.0'
 text = "nanoarrow.txt"
 from = ["src/common/adbc/nanoarrow/metadata.cpp", "third_party/parquet/LICENSE"]
+sha256 = { "src/common/adbc/nanoarrow/metadata.cpp" = "86da1b9dc27585750058cf751149443b8d73a40e87b8aef1416722062bba9df2" }
 covers = ["src/common/adbc/nanoarrow/", "src/include/duckdb/common/arrow/nanoarrow/"]
 
 [[component]]
@@ -217,6 +220,7 @@ name = 'ADBC'
 licence = 'Apache-2.0'
 text = "adbc.txt"
 from = ["src/include/duckdb/common/adbc/adbc.h", "third_party/parquet/LICENSE"]
+sha256 = { "src/include/duckdb/common/adbc/adbc.h" = "579ea9b48c285d262a1879a3ed5c72ed266101c16070e3fa27746eee36f7fd4a" }
 covers = ["src/include/duckdb/common/adbc/"]
 
 [[component]]
@@ -224,6 +228,7 @@ name = 'robin-hood-hashing'
 licence = 'MIT'
 text = "robin-hood-hashing.txt"
 from = ["src/common/checksum.cpp", "LICENSE"]
+sha256 = { "src/common/checksum.cpp" = "8c3004101753248ee08db4d30ca03a9c0a1a0a5b754c6c293c6edd6054dc3d19" }
 covers = ["src/common/checksum.cpp", "src/common/types/hash.cpp"]
 
 [[component]]
@@ -231,6 +236,7 @@ name = 'merge sort tree (salesforce.com)'
 licence = 'MIT'
 text = "merge-sort-tree.txt"
 from = ["src/include/duckdb/execution/merge_sort_tree.hpp"]
+sha256 = { "src/include/duckdb/execution/merge_sort_tree.hpp" = "25de6e4d76ca81a4fc918f7f81b121e96a309c3d24de0ee6609addeddadb2b86" }
 covers = ["src/include/duckdb/execution/merge_sort_tree.hpp"]
 
 [[component]]
@@ -238,4 +244,5 @@ name = 'MD5 (Colin Plumb)'
 licence = 'public domain'
 text = "md5.txt"
 from = ["src/common/crypto/md5.cpp"]
+sha256 = { "src/common/crypto/md5.cpp" = "0c0101367304fb4aeb0ab5a2144efd490b4a424161416081af1285065f0f96d1" }
 covers = ["src/common/crypto/md5.cpp"]

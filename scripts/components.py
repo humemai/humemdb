@@ -13,11 +13,13 @@ the regenerated page fails.
 The page also lists what the `analytics` feature adds (#839): its crates, DuckDB, and the libraries
 inside DuckDB, whose licence texts are in LICENCES. components.toml there names them; this script
 checks it against the sources in libduckdb-sys (the same DuckDB release, a text for every directory
-of third_party/ and for every file of src/ and extension/ with a copyright notice of its own) and
+of third_party/ and for every file of src/ and extension/ with a copyright notice of its own, and the
+same source file behind each text taken from one; libduckdb-sys has no licence files to compare) and
 writes the README.md beside the texts, which goes into the wheel.
 """
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -32,7 +34,8 @@ VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
 LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
 ANALYTICS = "humemdb/analytics"
 NOTICE = re.compile(
-    rb"(?i)copyright\s*(\(c\)|(19|20)\d\d)|SPDX-License-Identifier|licensed to the apache|public domain"
+    rb"(?i:copyright\s*(?:\(c\)|(?:19|20)\d\d)|\(c\)\s*(?:19|20)\d\d|SPDX-License-Identifier|licensed to the apache|public domain)"
+    rb"|\xc2\xa9|[Cc]opyright (?:by )?[A-Z]"
 )
 
 # The update rule (#129). The script enforces its checkable parts: every component requirement is
@@ -141,7 +144,9 @@ def duckdb_sources(tarball):
     """The DuckDB release in libduckdb-sys, its third_party directories, the version files, and the files with a notice."""
     index = tomllib.load(open(os.path.join(LICENCES, "components.toml"), "rb"))
     wanted = {c["version_file"] for c in index["component"] if "version_file" in c}
+    wanted |= {path for c in index["component"] for path in c["from"]}
     release, third, files, noticed = "", set(), {}, []
+    names, hashes = set(), {}
     with tarfile.open(tarball) as tar:
         for member in tar:
             name = member.name.removeprefix("./").removeprefix("duckdb/")
@@ -150,21 +155,23 @@ def duckdb_sources(tarball):
             parts = name.split("/")
             if parts[0] == "third_party":
                 third.add(parts[1])
+            names.add(name)
             if name not in wanted and parts[0] not in ("src", "extension"):
                 continue
             data = tar.extractfile(member).read()
             if name in wanted:
                 files[name] = data.decode("utf-8", errors="replace")
+                hashes[name] = hashlib.sha256(data).hexdigest()
             if parts[0] in ("src", "extension") and NOTICE.search(data):
                 noticed.append(name)
             if name == "src/function/table/version/pragma_version.cpp":
                 release = re.search(rb'#define DUCKDB_VERSION "([^"]+)"', data).group(1).decode()
-    return index, release, third, files, noticed
+    return index, release, third, files, noticed, names, hashes
 
 
 def duckdb_components(tarball):
     """The rows (name, version, licence, text, sources) of components.toml; every gap between it and DuckDB stops."""
-    index, release, third, files, noticed = duckdb_sources(tarball)
+    index, release, third, files, noticed, names, hashes = duckdb_sources(tarball)
     tag, entries = index["tag"], index["component"]
     wrong = []
     if release != tag:
@@ -174,6 +181,21 @@ def duckdb_components(tarball):
     wrong += [f"third_party/{d} is listed and DuckDB does not have it" for d in sorted(listed - third)]
     covered = [prefix for c in entries for prefix in c.get("covers", [])]
     wrong += [f"{n} has a notice and no licence text" for n in noticed if not n.startswith(tuple(covered))]
+    wrong += [
+        f"{p} is under `covers` and DuckDB does not have it" for p in covered if not any(n.startswith(p) for n in names)
+    ]
+    # a text taken from a source file is compared through that file's hash; libduckdb-sys holds no LICENSE or
+    # NOTICES file, so a text from one of those is only as new as the tag
+    for c in entries:
+        for path in c["from"]:
+            if os.path.basename(path) in ("LICENSE", "NOTICES"):
+                continue
+            if path not in names:
+                wrong.append(f"{c['text']} is from {path}, which DuckDB does not have")
+            elif hashes[path] != c.get("sha256", {}).get(path):
+                wrong.append(
+                    f"{path} is not the file {c['text']} was taken from: check the text, then record {hashes[path]}"
+                )
     texts = {c["text"] for c in entries}
     present = {f for f in os.listdir(LICENCES) if f.endswith(".txt")}
     wrong += [f"{t} is missing" for t in sorted(texts - present)]
@@ -223,7 +245,7 @@ def analytics_section(meta, checksum, default_names):
         "",
         "## What the `analytics` feature adds: DuckDB",
         "",
-        f"Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB {tag}. Each library that those sources carry, with its licence text:",
+        f"Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB {tag}. Each library that those sources carry, with its licence text. The check knows each of them from the sources and compares the source files that a text was taken from; `libduckdb-sys` holds no `LICENSE` or `NOTICES` file, so the texts taken from those are not compared and are taken again from DuckDB's repository with a new release:",
         "",
         "| component | version | licence | text |",
         "|---|---|---|---|",

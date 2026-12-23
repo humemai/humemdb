@@ -172,7 +172,7 @@ Workspace members: `humemdb` 0.5.1, `humemdb-conformance` 0.5.1, `humemdb-crash`
 
 ## What the `analytics` feature adds: DuckDB
 
-Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB v2.0.1. Each library that those sources carry, with its licence text:
+Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB v2.0.1. Each library that those sources carry, with its licence text. The check knows each of them from the sources and compares the source files that a text was taken from; `libduckdb-sys` holds no `LICENSE` or `NOTICES` file, so the texts taken from those are not compared and are taken again from DuckDB's repository with a new release:
 
 | component | version | licence | text |
 |---|---|---|---|

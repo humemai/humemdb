@@ -32,6 +32,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/release.yml"
       - "scripts/check-release-tag.sh"
+      - "scripts/install-uv.sh"
   workflow_dispatch:
     inputs:
       wheels_run_id:
@@ -69,7 +70,7 @@ jobs:
         run: rustup toolchain install && rustc --version
       - name: uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: The tag names that the release jobs accept
         run: |
@@ -156,7 +157,7 @@ jobs:
           [ "$version" = "$TAG" ] || { echo "::error::the tag is '$TAG', the version is '$version'"; exit 1; }
       - name: uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       # started by hand: only such a run builds without the shared compiler cache (wheels.yml)
       - name: The wheels run was started by hand and succeeded on this commit

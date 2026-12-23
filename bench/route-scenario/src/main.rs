@@ -77,7 +77,11 @@ fn trace(name: &str) -> R<Trace> {
 }
 
 const T0: i64 = 1_700_000_000;
-const TOPICS: i64 = 5000;
+/// Rows of `topics`: one per 200 rows of the trace and at most 5,000, so that a small size is not mostly topics (the
+/// same 5,000 as before from 1M rows up).
+fn topics(total_rows: u64) -> i64 {
+    (total_rows / 200).clamp(1, 5000) as i64
+}
 /// Shares of the rows: facts, readings, documents, key-values, graph (persons and their relationships).
 const SHARE: [f64; 5] = [0.35, 0.25, 0.15, 0.05, 0.20];
 const KINDS: [&str; 4] = ["fact", "plan", "chat", "note"];
@@ -270,7 +274,11 @@ fn trails_sql(k: usize) -> String {
     format!("SELECT sum(n) FROM ({})", parts.join(" UNION ALL "))
 }
 
-fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
+/// The smallest size with `ts_hourly`. A point comes every 20 s for each of 1,000 series, so a smaller database has so
+/// few timestamps that "the last 40% of time" is all of them (1k) or a fifth (10k).
+const HOURLY_FROM_ROWS: u64 = 20_000;
+
+fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64, hourly_reads: bool) -> Vec<Q> {
     let span = ((done[1] / 1000) as i64) * 20;
     let ts_now = T0 + span + 1;
     let ts_from = T0 + span * 6 / 10;
@@ -359,6 +367,9 @@ fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
                 vec![("id", Value::Integer(id))],
             )),
         });
+    }
+    if !hourly_reads {
+        out.retain(|op| !op.class.starts_with("ts_hourly"));
     }
     out
 }
@@ -612,7 +623,7 @@ fn ins(db: &Database, sql: &str, p: Vec<Value>) -> R<()> {
 }
 
 /// Insert rows `from..to` of model `m` in one transaction.
-fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64) -> R<()> {
+fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64, topics: i64) -> R<()> {
     db.transaction(|tx| {
         for i in from..to {
             let x = mix(i, seed + m as u64);
@@ -620,7 +631,7 @@ fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64) -> R<()> {
                 0 => {
                     tx.execute("INSERT INTO facts (agent, topic, kind, importance, hits, ts) VALUES (?, ?, ?, ?, ?, ?)", &[
                         Value::Integer((x % 200) as i64),
-                        Value::Integer(1 + (mix(x, 1) % TOPICS as u64) as i64),
+                        Value::Integer(1 + (mix(x, 1) % topics as u64) as i64),
                         Value::from(KINDS[(mix(x, 2) % 4) as usize]),
                         Value::Real((mix(x, 3) % 2000) as f64 / 8.0),
                         Value::Integer((mix(x, 4) % 50) as i64),
@@ -724,7 +735,7 @@ fn main() -> R<()> {
     );
     let db = Database::open(path)?;
     db.execute_batch(&if series { series_schema() } else { schema() })?;
-    for t in 1..=TOPICS {
+    for t in 1..=topics(total_rows) {
         if series {
             break;
         }
@@ -809,7 +820,7 @@ fn main() -> R<()> {
         if series {
             write_points(&db, done[1], done[1] + n, tr.seed)?;
         } else {
-            write(&db, m, done[m], done[m] + n, tr.seed)?;
+            write(&db, m, done[m], done[m] + n, tr.seed, topics(total_rows))?;
         }
         let ns = t.elapsed().as_nanos() as u64;
         let dec = total(&done) * 10 / total_rows;
@@ -845,7 +856,13 @@ fn main() -> R<()> {
             for op in if series {
                 series_heavy(done[1], cp, tr.seed)
             } else {
-                heavy(&done, done[4] as i64, tr.seed, cp)
+                heavy(
+                    &done,
+                    done[4] as i64,
+                    tr.seed,
+                    cp,
+                    total_rows >= HOURLY_FROM_ROWS,
+                )
             } {
                 heavy_n += 1;
                 fnv(&mut digest, &format!("h{}:{:?};", op.class, op.params));

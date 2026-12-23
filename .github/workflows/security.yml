@@ -29,6 +29,7 @@ on:
       - "crates/humemdb-python/pyproject.toml"
       - "docs-site/requirements.txt"
       - "scripts/open-check-issue.sh"
+      - "scripts/install-uv.sh"
       - ".github/workflows/security.yml"
   workflow_dispatch:
     inputs:
@@ -72,7 +73,7 @@ jobs:
           tool: cargo-deny@0.22.2,cargo-audit@0.23.0
       - name: uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       # each check runs whatever the one before it found, writes its output to a file of its own, and
       # the last steps report all of them
@@ -111,6 +112,7 @@ jobs:
         run: |
           body="$RUNNER_TEMP/body.md"
           failed=0
+          passed=1
           {
             echo "The daily advisory check failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
@@ -119,6 +121,8 @@ jobs:
           for pair in $OUTCOMES; do
             name=${pair%%=*}
             outcome=${pair#*=}
+            # the simulated finding is skipped unless it was asked for; a check that did not run has not passed
+            [ "$outcome" = success ] || [ "$pair" = simulated=skipped ] || passed=0
             if [ "$outcome" = failure ]; then
               failed=1
               {
@@ -135,7 +139,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             if [ "$failed" = 1 ]; then
               scripts/open-check-issue.sh "Daily check failed: advisories" "$body" bug area:testing
-            else
+            elif [ "$passed" = 1 ]; then
               echo "The advisory check is green again: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$body"
               scripts/open-check-issue.sh --resolve "Daily check failed: advisories" "$body"
             fi

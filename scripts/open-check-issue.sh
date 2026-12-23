@@ -4,7 +4,7 @@
 # and the next finding of the same check is a comment on it, so a check that stays red does not
 # open an issue a week. With --resolve, the check is green again: the open issue for the title gets
 # the body as a comment and is closed, and nothing happens when there is none. DRY_RUN=1 prints what
-# it would do. Needs `gh` and GH_TOKEN (the workflow's
+# it would do. Call it with --resolve only when the check ran and passed. Needs `gh` and GH_TOKEN (the workflow's
 # GITHUB_TOKEN, with `issues: write`) and GITHUB_REPOSITORY.
 set -euo pipefail
 resolve=0

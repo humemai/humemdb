@@ -19,9 +19,9 @@
 //! * the schema declares a collation, or the statement names a column whose values the copy does not
 //!   hold as SQLite does (no declared type, NUMERIC affinity);
 //! * the copy cannot be brought up to date, or DuckDB fails on the statement;
-//! * (automatic choice only) the copy is missing or due for a rebuild, which a read never waits for: it
-//!   runs on SQLite, and when DuckDB would pay if the copy were ready, one background build starts,
-//!   or the predicted saving does not exceed the predicted catch-up wait;
+//! * (automatic choice only) the copy is missing or due for a rebuild: the read runs on SQLite, and one
+//!   background build starts when the savings missed, with this read, pass the build's price
+//!   (`worth::due`, #861). Only a read that alone saves more than the price waits for the build;
 //! * (automatic choice only) the copy is behind and a catch-up would wait longer than this read saves (#748):
 //!   the read never waits for it. It runs on SQLite and adds its saving to the sum of missed savings; when
 //!   that sum passes the wait, the catch-up starts on the thread of the background build, the sum starts again,
@@ -264,10 +264,19 @@ impl Database {
     }
 }
 
-/// A rough count of rows per page of the file, to size a rebuild (which copies every table) when the pages are all that is
-/// known. It can be too high for wide rows (a 1,536-dimension vector needs more than one page) and the index and free
-/// pages count too; the only effect of a size that is too high is that a rebuild which no read used starts later.
+/// A rough count of rows per page in use, to size a build (which copies every table) when the pages are all that is
+/// known; free pages are not counted. It can be too high for wide rows (a 1,536-dimension vector needs more than one page),
+/// and the pages of indexes and of tables that the copy leaves out count too. A size that is too high starts every build
+/// later, the first one included.
 const ROWS_PER_PAGE: i64 = 4;
+
+const NO_READER_NO_BUILD: &str = "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it";
+
+fn last_work_failed(why: &str) -> String {
+    format!(
+        "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+    )
+}
 
 /// How long a read may wait for a rebuild that it pays for, ns, when ten times the predicted price is less and the read
 /// saves at least as much (#748). The limit is there for a build that cannot get SQLite's write lock, not for a slow one.
@@ -979,7 +988,8 @@ impl Database {
 
     /// W2 for one statement: `Ok(reason)` when DuckDB pays and the copy is ready, `Err(reason)` when
     /// SQLite runs it. When DuckDB would pay if the copy were fresh and the copy is missing or due for
-    /// a rebuild, SQLite runs the read and one background build of the copy starts (#616).
+    /// a rebuild, SQLite runs the read, and one background build of the copy starts once the savings missed pass its
+    /// price (#616, #861).
     fn worth(
         &self,
         sql: &str,
@@ -1129,15 +1139,13 @@ impl Database {
             && pending > 0
             && let Some(why) = self.build_failure(facts.version, Some(position))
         {
-            return Err(format!(
-                "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-            ));
+            return Err(last_work_failed(&why));
         }
         // background work that was not used since it was last started is paid for again by what was missed (#748)
         let debt = self.shared.judged.backoff();
         let missed = self.shared.missed.get();
         let wait = worth::cost::catchup_ns(est.duck_rows, pending);
-        let held_back = verdict.catch_up && verdict.saving + missed <= wait * (1.0 + debt);
+        let held_back = verdict.catch_up && !worth::due(verdict.saving, missed, wait, debt);
         if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
@@ -1156,9 +1164,7 @@ impl Database {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
                 Started::Forking => crate::analytics::FORKING.to_string(),
-                Started::Failed(why) => format!(
-                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-                ),
+                Started::Failed(why) => last_work_failed(&why),
             });
         }
         if !verdict.duckdb {
@@ -1187,7 +1193,7 @@ impl Database {
             }
             Some(version) => {
                 // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
-                // rows (`ROWS_PER_PAGE`), which only sets how late a rebuild that no read used starts
+                // rows (`ROWS_PER_PAGE`), which sets how late every build starts, the first included
                 let price =
                     worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
                 if verdict.saving > price {
@@ -1221,20 +1227,31 @@ impl Database {
                         }
                     };
                 }
-                if debt > 0.0 && verdict.saving + missed <= price * debt {
-                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum, and
-                    // the writes until then log nothing
+                // no background build can start: say why now, not only on the read that would pay, and keep the sum
+                if self.shared.readers.max == 0 {
+                    return Err(NO_READER_NO_BUILD.to_string());
+                }
+                if let Some(why) = self.build_failure(version, None) {
+                    return Err(last_work_failed(&why));
+                }
+                if !worth::due(verdict.saving, missed, price, debt) {
+                    // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until
+                    // then log nothing
                     if useless_log {
                         self.start_log_drop(version);
                     }
-                    if verdict.saving > 0.0 {
-                        note(Some(Note::Miss {
-                            duck: est.duck_ns(),
-                            lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
-                        }));
-                    }
+                    note(Some(Note::Miss {
+                        duck: est.duck_ns(),
+                        lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                    }));
+                    let why = if debt > 0.0 {
+                        "the last background work of the copy has not answered a read yet"
+                    } else {
+                        "the savings that reads missed have not passed its price"
+                    };
                     return Err(format!(
-                        "SQLite: the rebuild of the copy is held back, the last background work of the copy has not answered a read yet. If it were ready: {}",
+                        "SQLite: the build of the copy is held back, {why} (predicted build {:.2} ms). If it were ready: {}",
+                        price / 1e6,
                         verdict.reason
                     ));
                 }
@@ -1245,15 +1262,13 @@ impl Database {
                     .catch_up_price_ns
                     .store(price as u64, std::sync::atomic::Ordering::Relaxed);
                 Err(match self.start_build(version) {
-                Started::Building => format!(
-                    "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
-                    verdict.reason
-                ),
-                Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".to_string(),
-                Started::Forking => crate::analytics::FORKING.to_string(),
-                Started::Failed(why) => format!(
-                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-                ),
+                    Started::Building => format!(
+                        "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
+                        verdict.reason
+                    ),
+                    Started::NoReader => NO_READER_NO_BUILD.to_string(),
+                    Started::Forking => crate::analytics::FORKING.to_string(),
+                    Started::Failed(why) => last_work_failed(&why),
                 })
             }
         }

@@ -815,6 +815,78 @@ fn a_build_leaves_no_write_ahead_log_backlog_to_the_next_write() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn journal_size_limit(db: &Database) -> i64 {
+    match db
+        .query("PRAGMA journal_size_limit", &[])
+        .unwrap()
+        .to_values()[0][0]
+    {
+        Value::Integer(n) => n,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+// The commit that restarts the log cuts its file back to the limit, which took the first write after a build as long
+// as the file was large (#849). With the copy set up nothing is cut; without it the 64 MiB limit is back.
+#[test]
+fn the_log_file_is_not_cut_back_while_the_copy_is_set_up() {
+    let (db, dir) = unbuilt("log-kept", 200_000);
+    db.execute_batch("CREATE TABLE scratch (id INTEGER PRIMARY KEY, x BLOB)")
+        .unwrap();
+    let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
+    assert_eq!(journal_size_limit(&db), 67_108_864);
+    let probe = db.copy_build_probe();
+    probe.hold_at_second_page();
+    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    probe.wait_parked();
+    // the build's snapshot holds the log, which grows past the limit
+    while wal() < 200 << 20 {
+        db.execute(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000) \
+             INSERT OR REPLACE INTO scratch (id, x) SELECT x, zeroblob(4000) FROM c",
+            &[],
+        )
+        .unwrap();
+    }
+    probe.release();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let grown = wal();
+    for _ in 0..3 {
+        db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
+            .unwrap();
+        assert!(wal() >= grown, "cut from {grown} to {}", wal());
+    }
+    assert_eq!(journal_size_limit(&db), -1);
+    // another schema's limit is not the log's: it does not count as the caller's own
+    db.execute_batch("PRAGMA temp.journal_size_limit = 1048576")
+        .unwrap();
+    db.give_up_copy_capture().unwrap();
+    assert_eq!(journal_size_limit(&db), 67_108_864);
+    // and the next restart of the log cuts it
+    for _ in 0..3 {
+        db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
+            .unwrap();
+        db.query("PRAGMA wal_checkpoint(PASSIVE)", &[]).unwrap();
+    }
+    assert!(wal() <= 64 << 20, "{}", wal());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_journal_size_limit_that_the_caller_set_stays() {
+    let (db, dir) = unbuilt("log-limit-own", 10);
+    db.execute_batch("PRAGMA journal_size_limit = 1048576")
+        .unwrap();
+    db.analytical_internal("SELECT count(*) FROM big", &[])
+        .unwrap();
+    db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
+        .unwrap();
+    assert_eq!(journal_size_limit(&db), 1_048_576);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_copy_far_behind_is_rebuilt_in_the_background_and_writes_during_the_build_are_kept() {
     // the share at 600,000 rows is about 82,000 changes

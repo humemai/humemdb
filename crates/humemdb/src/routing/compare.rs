@@ -1,7 +1,7 @@
 //! Step 1 of #857: the verdict of the typed tree beside today's (`meaning_kept`), over the same texts.
 //! Nothing here runs in the library.
 //!
-//! `cargo test -p humemdb --lib routing::compare` compares over the traps of
+//! `cargo test -p humemdb --features analytics --lib routing::compare` compares over the traps of
 //! `docs/research/experiments/typed-routing/harness` and fails when a difference is not the one written
 //! down in `differences.txt`. `HUMEMDB_WRITE_DIFFERENCES=1` writes that file again.
 //! `HUMEMDB_TYPED_WORK=<dir>`, a directory that `types/statements.py` wrote, adds the statements of

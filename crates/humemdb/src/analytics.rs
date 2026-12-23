@@ -1705,9 +1705,10 @@ fn table_size(c: &Connection, t: &Table, file: f64) -> Result<Size> {
     }
     let average = bytes / seen.max(1) as f64;
     let taken = if span > 0.0 { steps as f64 / span } else { 0.0 };
-    // a row takes a few bytes of its own beside its values
+    // a row takes a few bytes of its own beside its values; the length of a number is of its text, up to three
+    // times what is stored of it
     let rows = (1.0 + width as f64 * taken)
-        .min(file / (average + 4.0))
+        .min(file / (average / 3.0 + 4.0))
         .max(SAMPLE_ROWS as f64 + 1.0);
     Ok(Size {
         tables: 1.0,
@@ -2535,7 +2536,10 @@ fn civil(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyState, Gated, LOG, TRIM_BATCH, civil, statement_count, surely_one_statement};
+    use super::{
+        CopyState, Gated, LOG, Size, TRIM_BATCH, civil, copy_size, statement_count,
+        surely_one_statement,
+    };
     use crate::{Database, Value};
     use std::cell::RefCell;
     use std::path::Path;

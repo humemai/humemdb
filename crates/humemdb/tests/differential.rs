@@ -4288,6 +4288,8 @@ fn names_that_duckdb_would_resolve_otherwise_answer_as_sqlite_does() {
         "SELECT o.id, (SELECT b.id AS k FROM a JOIN b ON b.id = k ORDER BY b.id DESC LIMIT 1) FROM o ORDER BY o.id",
         "SELECT (SELECT o.x AS x FROM i GROUP BY i.g HAVING x > 0 LIMIT 1) FROM o ORDER BY 1",
         "SELECT +'05' FROM t",
+        // the router's own name for a subquery without one
+        "SELECT _hdb_src1.id FROM (SELECT id FROM t) AS _hdb_src1, (SELECT 1) ORDER BY 1",
         "SELECT id FROM t WHERE s = +'b'",
         // the names the caller sees are SQLite's
         "SELECT * FROM (SELECT id, s FROM t) ORDER BY 1",

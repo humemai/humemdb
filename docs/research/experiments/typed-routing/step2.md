@@ -4,7 +4,7 @@
 
 ## Which statements may use the copy
 
-The coverage of agents' statements and the size were measured again at `fd9286fb`, with those refusals in; the counts of allowed statements did not change.
+The coverage of agents' statements was measured again at `f5f622c2`, with DuckDB resolving no name (below), and the size at `fd9286fb`; the counts of allowed statements did not change.
 
 | texts | compared | old rules allow | typed verdict allows | only typed | only old |
 |---|---:|---:|---:|---:|---:|
@@ -58,6 +58,22 @@ SQLite stores an infinity and no `NaN` (it keeps `NULL`), so the tables hold inf
 - `IS` and `IS NOT` with a value that is not `NULL` are refused: DuckDB does not read them.
 - `ORDER BY (+2)` and `ORDER BY + +2` sort by column 2 in SQLite and not at all on DuckDB; an `ON` condition that names a column of a table joined later reads it in SQLite, and DuckDB takes a column of the outer query. Both were on the copy under the old rules (#904). Both are refused.
 - A review of the typed verdict found three more that only it had: in `HAVING`, DuckDB takes a result name for a text column that is not grouped; an aggregate inside a subquery in `HAVING` does not stop DuckDB from filtering the groups before a sum; and `sum(i) / 0` is folded to `NULL` without adding the sum. All are refused and pinned in `tests/differential.rs`.
+
+## DuckDB resolves no name
+
+A second review found wrong answers with one cause: the text for DuckDB still held bare names, and DuckDB resolved them again by its own rules (`user` as a function where SQLite found the outer column; a result name in `ON` or `HAVING` where SQLite found a column). The walk now writes what each name means in SQLite: a column with its source, a result name as its expression or its column number, and every name in quotes. It replaces the refusals of a name that is both a column and a result name, and the list of 28 words that were no name (`rowid`, `true`, `false`, and the current date words are still refused).
+
+| statement, on `origin/main` or on the pull request before this change | on `main` | before this change |
+|---|---|---|
+| `SELECT user FROM p WHERE EXISTS (SELECT 1 FROM t WHERE t.s = user)` | other answer | other answer |
+| `SELECT o.id, (SELECT b.id AS k FROM a JOIN b ON b.id = k ...) FROM o` | SQLite's | other answer |
+| `SELECT (SELECT o.x AS x FROM i GROUP BY i.g HAVING x > 0 LIMIT 1) FROM o` | SQLite's | other answer |
+| `SELECT o.z AS "k", (SELECT "k" + a.x FROM a0 AS a ...) FROM o0 AS o` | other answer | SQLite's |
+| `SELECT o.z, (SELECT a.x AS k FROM ... ON ... AND k > 0 ...) FROM o1 AS o` | SQLite's | other answer |
+
+A sign on a text (`+'05'`) is refused too; it gave no wrong answer, DuckDB raised and SQLite answered.
+
+`tests/differential.rs` runs each clause (result column, `ON`, `WHERE`, `GROUP BY`, `HAVING`, an `ORDER BY` name, an `ORDER BY` expression; at the top and inside a correlated subquery) against each set of places where the name exists (a column of the first source, of a second, a result name, an outer column, an outer result name), for an ordinary name and for `user`, `current_user`, and `current_schema`: 1,888 statements run on the copy, 1,080 on SQLite, 1,064 are refused by both, and none differs. A second test gives columns, tables, and aliases the names of 27 words: 332 run on the copy, none differs.
 
 ## Cost
 

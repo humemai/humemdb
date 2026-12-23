@@ -709,15 +709,38 @@ impl Drop for RawDb {
     }
 }
 
-/// The configuration of every DuckDB database that this crate opens: no extension is installed or loaded, and,
-/// unless `external_access`, no address or file is reached but the database's own and its temporary ones (#839): a
-/// library inside another program downloads nothing by itself. The external access cannot be turned on again while
-/// the database runs. The caller destroys the configuration.
+/// What a DuckDB database that this crate opens is for, which sets its threads (#839).
+#[derive(Clone, Copy)]
+pub(crate) enum Instance {
+    /// The copy of a database: at most four `threads` (the caller's own thread is one of them), so that a program
+    /// that embeds HumemDB keeps its cores, and four `async_threads`. DuckDB's own are one per core and many more.
+    Copy,
+    /// A database in memory that only parses a statement: the caller's thread is enough.
+    Parser,
+}
+
+/// The configuration of every DuckDB database that this crate opens, given at the open so that no other thread
+/// starts first: the threads of `instance`; no extension installed or loaded, and none from the community store;
+/// and, unless `external_access`, no address or file reached but the database's own and its temporary ones (#839):
+/// a library inside another program downloads nothing by itself. The external access cannot be turned on again
+/// while the database runs. No memory limit is set, so DuckDB's own holds. The caller destroys the configuration.
 ///
 /// # Safety
 ///
 /// Calls DuckDB's C API; the handle returned is destroyed once, with `duckdb_destroy_config`.
-pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_config> {
+pub(crate) unsafe fn closed_config(
+    instance: Instance,
+    external_access: bool,
+) -> Option<ffi::duckdb_config> {
+    let (threads, async_threads) = match instance {
+        Instance::Copy => {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            (cores.min(4), 4)
+        }
+        Instance::Parser => (1, 0),
+    };
+    let threads = std::ffi::CString::new(threads.to_string()).ok()?;
+    let async_threads = std::ffi::CString::new(async_threads.to_string()).ok()?;
     let mut config: ffi::duckdb_config = std::ptr::null_mut();
     // SAFETY: the handle is created here, and destroyed here when a setting fails
     unsafe {
@@ -728,6 +751,9 @@ pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_
             (c"duckdb_api", c"rust"),
             (c"autoinstall_known_extensions", c"false"),
             (c"autoload_known_extensions", c"false"),
+            (c"allow_community_extensions", c"false"),
+            (c"threads", threads.as_c_str()),
+            (c"async_threads", async_threads.as_c_str()),
         ];
         if !external_access {
             settings.push((c"enable_external_access", c"false"));
@@ -798,7 +824,7 @@ impl Duck {
             // DuckDB names the log of `a?b.db` `a.wal?b.db`, which the names it allows by itself do not cover: there
             // those names are allowed first, and the external access is turned off once the database is open
             let query = c_path.as_deref().and_then(|p| query_path(p.to_bytes()));
-            let config = closed_config(query.is_some())
+            let config = closed_config(Instance::Copy, query.is_some())
                 .ok_or_else(|| fail("DuckDB could not create a configuration".into()))?;
             let set = |k: &CStr, v: &CStr| ffi::duckdb_set_config(config, k.as_ptr(), v.as_ptr());
             let mut ok = true;
@@ -1079,6 +1105,47 @@ mod tests {
 
     fn duck() -> Duck {
         Duck::open(None, false).unwrap()
+    }
+
+    /// `threads`, `async_threads`, and whether DuckDB may install, load, or fetch an extension, or reach a file of
+    /// its own choosing, as DuckDB itself reports them.
+    fn settings(c: &duckdb::Connection) -> (i64, i64, [bool; 4]) {
+        let sql = "SELECT CAST(current_setting('threads') AS BIGINT), \
+                   CAST(current_setting('async_threads') AS BIGINT), \
+                   current_setting('autoinstall_known_extensions'), \
+                   current_setting('autoload_known_extensions'), \
+                   current_setting('allow_community_extensions'), \
+                   current_setting('enable_external_access')";
+        c.query_row(sql, [], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+            ))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_parser_database_runs_on_the_callers_thread() {
+        // SAFETY: each handle is created, used, and destroyed here, or moves into `conn`, which is dropped first
+        unsafe {
+            let mut config = closed_config(Instance::Parser, false).unwrap();
+            let mut db: ffi::duckdb_database = std::ptr::null_mut();
+            let opened =
+                ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
+            ffi::duckdb_destroy_config(&mut config);
+            assert_eq!(opened, ffi::DuckDBSuccess);
+            let db = RawDb(db);
+            let conn = duckdb::Connection::open_from_raw(db.0).unwrap();
+            assert_eq!(settings(&conn), (1, 0, [false; 4]));
+        }
+    }
+
+    #[test]
+    fn the_copy_runs_with_at_most_four_threads_and_fetches_nothing() {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(settings(&duck()), (cores.min(4) as i64, 4, [false; 4]));
     }
 
     /// The functions, as DuckDB runs them over several threads and chunks, against SQLite's own `sum` and `avg`.

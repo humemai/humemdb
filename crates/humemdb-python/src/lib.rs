@@ -1695,6 +1695,20 @@ impl Connection {
         Ok(())
     }
 
+    /// The engine that runs the read `sql` when the DuckDB copy is asked for, "duckdb" or "sqlite", and why. For the
+    /// tests of a wheel (#839), which fail when a wheel built with DuckDB never runs a read on it. Not part of the API.
+    fn _engine_on_copy(&self, py: Python<'_>, sql: &str) -> PyResult<(&'static str, String)> {
+        let routed = self.run(py, |target| match target {
+            Target::Db(db) => db.query_on(sql, &[], humemdb::Engine::DuckDb).map(Some),
+            Target::Tx(_) => Ok(None),
+        })?;
+        Ok(match routed {
+            Some(r) if r.engine == humemdb::Engine::DuckDb => ("duckdb", r.reason.into_owned()),
+            Some(r) => ("sqlite", r.reason.into_owned()),
+            None => ("sqlite", "inside a transaction block".into()),
+        })
+    }
+
     /// Whether a transaction block is open on this connection.
     #[getter]
     fn in_transaction(&self, py: Python<'_>) -> bool {

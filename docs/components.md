@@ -26,6 +26,7 @@ What to do when one goes red:
 Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
 - The pins of `docs-site/requirements.txt` (MkDocs Material and mike), as one group.
@@ -41,7 +42,7 @@ Pins that move together:
 | SQLite | 3.54.1 | public domain | the amalgamation inside `libsqlite3-sys` 0.40.0, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below |
 | `vec1` | bundled, from SQLite 3.54.1 | public domain | `crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite 3.54.1 source release (archive SHA-256 `387e7f6cad47`, file SHA-256 `a38c62274093`) with `vec1/underflow.patch` applied (#601, #606: upstream gives a vector whose float32 squared norm underflows, or two vectors whose squared norms multiply to an underflow, a wrong cosine distance; the patched file is `79b58a01def1`), all in `crates/humemdb/vec1/PIN`). `crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. The tests of `humemdb-conformance` load the extension that `crates/humemdb-conformance/tools/vec1.sh` builds from the SQLite 3.54.1 source release; this page fails to generate when either release differs from the bundled SQLite |
 | `cksumvfs` | bundled, from SQLite 3.54.1 | public domain | `crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite 3.54.1 source release (the same archive, file SHA-256 `8eb06cacc9ac`, in `crates/humemdb/vec1/PIN`). `crates/humemdb/build.rs` checks the file's SHA-256, compiles a copy of it in which the checksum function is replaced by one with the same result that runs four sums side by side (`cksumvfs/humem_cksum_fast.h`, #713; a test compares the stored checksums with SQLite's definition) and in which the write also puts the checksum on the pages that reach a new file before its page 1, as those of a large `VACUUM INTO` do (`cksumvfs/humem_cksum_late.h`, #836), into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again |
-| DuckDB, through the `duckdb` crate behind a feature | not in the tree |  | first needed: M5, the database layer (#22) |
+| DuckDB | 2.0.1 | MIT | `=1.20001.0` in `crates/humemdb/Cargo.toml` (normal; exact requirement; features `bundled`; default features off). Update rule: Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does not allow) to fetch a prebuilt library, and an embedded copy needs no network. Only with the `analytics` feature, see below. |
 | tiervec, through the vector contract | not in the tree |  | first needed: later (see humemai/tiervec#499, #500 and #479) |
 | `pyo3` | 0.30.1 | MIT OR Apache-2.0 | `=0.30.1` in `crates/humemdb-python/Cargo.toml` (normal; exact requirement; features `abi3-py311`). Update rule: Pinned exactly; the stable ABI of CPython 3.11 and later, one wheel per platform (decided 2026-12-01, docs/README.md). Dependabot proposes each new release; a bump keeps abi3-py311 unless the lowest Python moves. |
 | Rust toolchain | 1.100.1 |  | `rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` 1.94 in the workspace `Cargo.toml` is the floor for a build with another compiler |
@@ -168,3 +169,99 @@ Workspace members: `humemdb` 0.5.1, `humemdb-conformance` 0.5.1, `humemdb-crash`
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | `cba8a86aee14` | humemdb-python |
 | `zerocopy-derive` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | `f89bca3b96ce` | humemdb-python |
 | `zmij` | 1.0.23 | MIT | `29666d0abbfa` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev), humemdb-fuzz, humemdb-overhead, humemdb-python |
+
+## What the `analytics` feature adds: DuckDB
+
+Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB v2.0.1. Each library that those sources carry, with its licence text:
+
+| component | version | licence | text |
+|---|---|---|---|
+| DuckDB | 2.0.1 | MIT | [duckdb.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/duckdb.txt) |
+| brotli | 1.1.0 | MIT | [brotli.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/brotli.txt) |
+| concurrentqueue | as in DuckDB v2.0.1 | BSD-2-Clause or BSL-1.0, and Zlib | [concurrentqueue.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/concurrentqueue.txt) |
+| fast_float | as in DuckDB v2.0.1 | MIT | [fast_float.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/fast_float.txt) |
+| fastpforlib | as in DuckDB v2.0.1 | Apache-2.0 | [fastpforlib.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/fastpforlib.txt) |
+| fmt | 6.1.2 | MIT | [fmt.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/fmt.txt) |
+| fsst | as in DuckDB v2.0.1 | MIT | [fsst.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/fsst.txt) |
+| httplib | 0.53.1 | MIT | [httplib.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/httplib.txt) |
+| hyperloglog | as in DuckDB v2.0.1 | MIT and BSD-3-Clause | [hyperloglog.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/hyperloglog.txt) |
+| jaro_winkler | as in DuckDB v2.0.1 | MIT | [jaro_winkler.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/jaro_winkler.txt) |
+| lz4 | 1.9.4 | BSD-2-Clause | [lz4.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/lz4.txt) |
+| mbedtls | 3.6.7 | Apache-2.0 (offered as Apache-2.0 or GPL-2.0-or-later) | [mbedtls.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/mbedtls.txt) |
+| miniz | 10.0.3 | MIT | [miniz.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/miniz.txt) |
+| parquet | as in DuckDB v2.0.1 | Apache-2.0 | [parquet.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/parquet.txt) |
+| pcg | as in DuckDB v2.0.1 | MIT or Apache-2.0 | [pcg.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/pcg.txt) |
+| pdqsort | as in DuckDB v2.0.1 | Zlib | [pdqsort.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/pdqsort.txt) |
+| re2 | as in DuckDB v2.0.1 | BSD-3-Clause | [re2.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/re2.txt) |
+| ska_sort | as in DuckDB v2.0.1 | BSL-1.0 | [ska_sort.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/ska_sort.txt) |
+| skiplist | as in DuckDB v2.0.1 | MIT | [skiplist.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/skiplist.txt) |
+| snappy | 1.2.1 | BSD-3-Clause | [snappy.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/snappy.txt) |
+| tdigest | as in DuckDB v2.0.1 | Apache-2.0 | [tdigest.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/tdigest.txt) |
+| thrift | as in DuckDB v2.0.1 | Apache-2.0 | [thrift.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/thrift.txt) |
+| utf8proc | 2.9.0 | MIT and the Unicode data licence | [utf8proc.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/utf8proc.txt) |
+| vergesort | as in DuckDB v2.0.1 | MIT | [vergesort.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/vergesort.txt) |
+| yyjson | 0.9.0 | MIT | [yyjson.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/yyjson.txt) |
+| zstd | 1.5.6 | BSD-3-Clause (offered as BSD-3-Clause or GPL-2.0) | [zstd.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/zstd.txt) |
+| nanoarrow | as in DuckDB v2.0.1 | Apache-2.0 | [nanoarrow.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/nanoarrow.txt) |
+| ADBC | as in DuckDB v2.0.1 | Apache-2.0 | [adbc.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/adbc.txt) |
+| robin-hood-hashing | as in DuckDB v2.0.1 | MIT | [robin-hood-hashing.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/robin-hood-hashing.txt) |
+| merge sort tree (salesforce.com) | as in DuckDB v2.0.1 | MIT | [merge-sort-tree.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/merge-sort-tree.txt) |
+| MD5 (Colin Plumb) | as in DuckDB v2.0.1 | public domain | [md5.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/md5.txt) |
+
+The crates it adds, each pinned by its version and checksum in Cargo.lock:
+
+| package | version | licence | checksum |
+|---|---|---|---|
+| `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | `320119579fca` |
+| `aho-corasick` | 1.1.5 | Unlicense OR MIT | `c982642fa9e8` |
+| `arrow` | 60.2.0 | Apache-2.0 | `c5ae4998cf4c` |
+| `arrow-arith` | 60.2.0 | Apache-2.0 | `e5a50de298a7` |
+| `arrow-cast` | 60.2.0 | Apache-2.0 | `fcad6713dda3` |
+| `arrow-cmp` | 60.2.0 | Apache-2.0 | `c7e23e1092a6` |
+| `arrow-ord` | 60.2.0 | Apache-2.0 | `a3935eb956ae` |
+| `arrow-row` | 60.2.0 | Apache-2.0 | `79af8292302d` |
+| `arrow-select` | 60.2.0 | Apache-2.0 | `8d6a571e56e5` |
+| `arrow-string` | 60.2.0 | Apache-2.0 | `d9eb6c979ef0` |
+| `atoi` | 3.1.1 | MIT | `d12c37257553` |
+| `base64` | 0.23.1 | MIT OR Apache-2.0 | `ac07cdecf990` |
+| `block-buffer` | 0.12.2 | MIT OR Apache-2.0 | `b0f73270c90b` |
+| `cast` | 0.3.0 | MIT OR Apache-2.0 | `37b2a672a2cb` |
+| `comfy-table` | 8.0.1 | MIT | `b96a46ad395a` |
+| `const-oid` | 0.10.3 | Apache-2.0 OR MIT | `be95d4a88435` |
+| `cpufeatures` | 0.3.2 | MIT OR Apache-2.0 | `792875f53bfc` |
+| `crc32fast` | 1.5.6 | MIT OR Apache-2.0 | `fd9ae8fcb3ea` |
+| `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | `ce6e4c961d6c` |
+| `digest` | 0.11.3 | MIT OR Apache-2.0 | `f1dd6dbb5841` |
+| `duckdb` | 1.20001.0 | MIT | `eb19e64a2117` |
+| `errno` | 0.3.15 | MIT OR Apache-2.0 | `e35d6e78f4ce` |
+| `filetime` | 0.2.30 | MIT/Apache-2.0 | `e1255e7a9f19` |
+| `flate2` | 1.1.11 | MIT OR Apache-2.0 | `626d4928326b` |
+| `foldhash` | 0.1.5 | Zlib | `d9c4f5dac5e1` |
+| `hashbrown` | 0.15.5 | MIT OR Apache-2.0 | `9229cfe53dfd` |
+| `hashlink` | 0.10.0 | MIT OR Apache-2.0 | `7382cf626341` |
+| `hybrid-array` | 0.4.16 | MIT OR Apache-2.0 | `bddab54b28b8` |
+| `jobserver` | 0.1.35 | MIT OR Apache-2.0 | `1c00acbd29ea` |
+| `lexical-core` | 1.0.6 | MIT/Apache-2.0 | `7d8d125a277f` |
+| `lexical-parse-float` | 1.0.6 | MIT/Apache-2.0 | `52a9f232fbd6` |
+| `lexical-parse-integer` | 1.0.6 | MIT/Apache-2.0 | `9a7a039f8fb9` |
+| `lexical-util` | 1.0.7 | MIT/Apache-2.0 | `2604dd126bb1` |
+| `lexical-write-float` | 1.0.6 | MIT/Apache-2.0 | `50c438c87c01` |
+| `lexical-write-integer` | 1.0.6 | MIT/Apache-2.0 | `409851a61847` |
+| `libduckdb-sys` | 1.20001.0 | MIT | `d1c27e11ec48` |
+| `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `32a66949e030` |
+| `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 | `b63fbc4a5086` |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | `9807af0e638c` |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | `41d60ef07df4` |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | `d902046e6a28` |
+| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | `e5e76742e529` |
+| `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | `9774ba4a74de` |
+| `sha2` | 0.11.3 | MIT OR Apache-2.0 | `820083d430c5` |
+| `simd-adler32` | 0.3.10 | MIT | `3a219298ac11` |
+| `strum` | 0.27.2 | MIT | `af23d6f6c1a2` |
+| `strum_macros` | 0.27.2 | MIT | `7695ce3845ea` |
+| `tar` | 0.4.46 | MIT OR Apache-2.0 | `3f6221d9a600` |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 | `b6f5e870be6c` |
+| `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | `8d309bcbf7a8` |
+| `unicode-width` | 0.2.3 | MIT OR Apache-2.0 | `ca7184718769` |
+| `xattr` | 1.7.0 | MIT OR Apache-2.0 | `963d6fab92d5` |
+| `zlib-rs` | 0.6.9 | Zlib | `aa76918995d7` |

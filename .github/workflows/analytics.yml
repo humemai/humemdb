@@ -33,6 +33,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Both jobs must build the same `duckdb-sys` (#851). By default cargo gives a crate that the build script and
+  # the library both use debug info in `cargo test` but not in `cargo clippy`, so the build script gets a new
+  # hash and clippy compiles the C++ again. A fixed value makes the two builds the same.
+  CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "false"
+
 concurrency:
   group: analytics-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

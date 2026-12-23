@@ -818,8 +818,12 @@ fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
 fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
     use rusqlite::functions::FunctionFlags;
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    // the two functions of a scan's score, which read nothing here
-    for (name, args) in [("vec1_cos_distance", 2), ("humemdb_vector_blob", 2)] {
+    // the functions of a scan's score and the checked addition, which read nothing here
+    for (name, args) in [
+        ("vec1_cos_distance", 2),
+        ("humemdb_vector_blob", 2),
+        ("humemdb_add", 2),
+    ] {
         db.create_scalar_function(name, args, FunctionFlags::SQLITE_DETERMINISTIC, |_| Ok(0.0))
             .unwrap();
     }
@@ -855,6 +859,11 @@ fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
         ("m.v >= $lo AND m.v < $hi", vec![int(10), int(20)]),
         ("m.v < $hi AND m.v >= $lo", vec![int(10), int(20)]),
         ("m.v > $lo AND m.v <= $hi", vec![int(10), int(20)]),
+        // a term that can raise, between the two bounds
+        (
+            "m.v >= $lo AND m.v + 1 < 1000 AND m.v < $hi",
+            vec![int(10), int(20)],
+        ),
         ("m.v > -0.5 AND m.v < $hi", vec![int(20)]),
         ("m.v < -0.5", vec![]),
     ] {

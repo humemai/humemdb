@@ -17,17 +17,17 @@ fn the_copy_adds_no_more_threads_than_it_asks_for() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Database::open(dir.join("t.db")).unwrap();
-    let insert = |from: i64| {
+    let insert = |from: i64, rows: i64| {
         db.execute(
-            "WITH RECURSIVE c(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM c WHERE i < ?1 + 199999) \
+            "WITH RECURSIVE c(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM c WHERE i < ?1 + ?2 - 1) \
              INSERT INTO t SELECT i, i % 100, 'text ' || i FROM c",
-            &[Value::Integer(from)],
+            &[Value::Integer(from), Value::Integer(rows)],
         )
         .unwrap();
     };
     db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, body TEXT)")
         .unwrap();
-    insert(1);
+    insert(1, 200_000);
 
     let stop = Arc::new(AtomicBool::new(false));
     let peak = Arc::new(AtomicUsize::new(0));
@@ -47,7 +47,7 @@ fn the_copy_adds_no_more_threads_than_it_asks_for() {
         peak.fetch_max(threads(), SeqCst);
     };
     read(); // builds the copy
-    insert(200_001);
+    insert(200_001, 1_000); // few enough that a catch-up costs less than a rebuild
     read(); // catches it up
     stop.store(true, SeqCst);
     sampler.join().unwrap();

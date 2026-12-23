@@ -31,8 +31,8 @@ use std::time::Instant;
 const K: i64 = 10;
 const BUCKETS: i64 = 1000;
 /// Shares of the rows that pass the filter. At 99,000 rows: 99, 495, 990, 1,980, 4,950, 9,900, and
-/// 49,500 rows, so the default threshold of 1,000 sits between the third and the fourth.
-const SHARES: [f64; 7] = [0.001, 0.005, 0.01, 0.02, 0.05, 0.10, 0.50];
+/// 49,500, and 99,000 rows, so the default threshold of 1,000 sits between the third and the fourth.
+const SHARES: [f64; 8] = [0.001, 0.005, 0.01, 0.02, 0.05, 0.10, 0.50, 1.0];
 const ROUNDS: [&str; 4] = ["scan", "index", "index", "scan"];
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -149,6 +149,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
 
     // rounds: per round and share, the median of the per-query times, in microseconds
     let mut rounds: Vec<(String, Vec<f64>)> = Vec::new();
+    let mut scored = 0usize; // timed calls that returned rows: a run that reads nothing shows here
     for plan in ROUNDS {
         let db = open(plan);
         for l in &limits {
@@ -164,7 +165,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
                     let t0 = Instant::now();
                     let got = call(&db, q, *l);
                     let us = t0.elapsed().as_secs_f64() * 1e6;
-                    std::hint::black_box(got);
+                    scored += usize::from(!std::hint::black_box(got).is_empty());
                     us
                 })
                 .collect();
@@ -176,7 +177,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
 
     let mut out = String::from("{\n");
     out += &format!(
-        "  \"rows\": {n}, \"queries\": {nq}, \"dim\": {DIM}, \"k\": {K}, \"timed\": {timed},\n  \"shares\": {:?},\n  \"rows_passing\": {:?},\n  \"rounds\": [\n",
+        "  \"rows\": {n}, \"queries\": {nq}, \"dim\": {DIM}, \"k\": {K}, \"timed\": {timed}, \"scored\": {scored},\n  \"shares\": {:?},\n  \"rows_passing\": {:?},\n  \"rounds\": [\n",
         SHARES, passing
     );
     for (i, (plan, t)) in rounds.iter().enumerate() {

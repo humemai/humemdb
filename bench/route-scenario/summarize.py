@@ -67,8 +67,9 @@ def size(rows):
 
 # the states in which each arm must have small reads and write transactions (humemdb#748)
 NEEDED_STATES = {"sqlite": ["none"], "router": ["present", "running"]}
-# Below these sizes a run can lack a row for a reason of its size, not a fault: `series` has no lookup before 1,000
-# points, and background work may never start, or end before the next operation.
+# Below these sizes a run can lack a row for a reason of its size, not a fault: a `series` trace has no lookup before
+# 1,000 points (so its small reads are asked for from READS_FROM rows), and background work may never start, or end
+# before the next operation.
 READS_FROM = 10_000
 RUNNING_FROM = 1_000_000
 
@@ -100,7 +101,7 @@ def small_ops(files):
             if state == "running" and meta[1] < RUNNING_FROM:
                 continue
             for op in ("small read", "write transaction"):
-                if op == "small read" and meta[1] < READS_FROM:
+                if op == "small read" and meta[0].startswith("series") and meta[1] < READS_FROM:
                     continue
                 if (op, "all", state) not in seen:
                     missing.append(f"{path}: no {op} in the state `{state}`")
@@ -178,7 +179,7 @@ def main():
         samerows = len({d["rows_done"] for d in done.values()}) <= 1
         ref = {(h["cp"], h["class"]): h["sum"] for h in (A["sqlite"] or {}).get("heavy", [])}
         wrong = []
-        for a in ("duckdb", "router"):
+        for a in ("duckdb", "router") if same and samerows else ():
             for h in (A[a] or {}).get("heavy", []):
                 if (h["cp"], h["class"]) in ref and ref[(h["cp"], h["class"])] != h["sum"]:
                     wrong.append(f"{a}:{h['class']}")
@@ -325,9 +326,9 @@ def main():
     p("| model | pays on DuckDB | wrong answers | reaches DuckDB today | numbers |")
     p("|---|---|---|---|---|")
     sizes = sorted({r for (_, r) in groups})
-    traces = sorted({t for (t, _) in groups})
+    traces = ["held", "tune"]  # a trace with no file at all is a missing run
     for m in MODELS:
-        notes, pays, known = [], True, bool(groups)
+        notes, pays, known = [], True, True
         for r in sorted({*sizes, *BARS}):
             for t in traces:
                 x = totals.get((t, r, m))
@@ -345,14 +346,14 @@ def main():
                 x = totals.get((t, r, m))
                 if x and x[3] is not None and x[0] > x[2]:
                     reach.append((x[3] - x[2]) / (x[0] - x[2]) <= ROUTER_GAP)
-        if not known or incomplete:
-            verdict = "NOT DECIDED (a run is missing or incomplete)"
-        elif wrong:
+        if wrong:
             verdict = "NO (wrong answers)"
+        elif not known or incomplete:
+            verdict = "NOT DECIDED (a run is missing or incomplete)"
         else:
             verdict = "yes" if pays else "NO"
         p(
-            f"| {m} | {verdict} | {wrong} | {'NOT DECIDED' if incomplete else 'yes' if reach and all(reach) else 'no' if reach else 'n/a'} | duckdb/sqlite: {'; '.join(notes)} |"
+            f"| {m} | {verdict} | {wrong} | {'NOT DECIDED' if incomplete or not known else 'yes' if reach and all(reach) else 'no' if reach else 'n/a'} | duckdb/sqlite: {'; '.join(notes)} |"
         )
 
     if series_groups:
@@ -411,7 +412,7 @@ def main():
                 ok = ok and ratio <= BARS[r]
             notes.append(f"{size(r)} {ratio:.2f}" + ("" if r in BARS else " (information)"))
         p(
-            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('NO (wrong answers)' if wrong_series else ('yes' if ok else 'NO'))} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
+            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NO (wrong answers)' if wrong_series else 'NOT DECIDED' if not known or incomplete else 'yes' if ok else 'NO'} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
         )
 
     p("\n## Router against always-SQLite on lookups\n")

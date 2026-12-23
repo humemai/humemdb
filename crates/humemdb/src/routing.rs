@@ -1007,7 +1007,7 @@ impl Database {
                 Some(e) => (e, false),
                 None => (
                     self.snapshot(|c| worth::estimate(c, sql, params, facts))
-                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))??,
                     true,
                 ),
             };
@@ -1112,7 +1112,7 @@ impl Database {
                     Some(e) => e,
                     None => self
                         .snapshot(|c| worth::estimate(c, sql, params, facts))
-                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))?,
+                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))??,
                 };
                 let mut plans = crate::lock(&facts.plans);
                 if plans.len() >= 1024 {

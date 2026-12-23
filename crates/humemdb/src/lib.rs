@@ -1983,6 +1983,11 @@ fn open_sqlite_at(
     Ok(conn)
 }
 
+/// No limit on the size of the log file, SQLite's own default: for the connections that write while the copy is set
+/// up (#849).
+#[cfg(feature = "analytics")]
+const KEEP_LOG: &str = "PRAGMA journal_size_limit = -1";
+
 /// The error of opening a file that SQLite cannot write beside: a WAL database is read through
 /// its `-wal` and `-shm` files, which SQLite creates next to it, so a folder that cannot be
 /// written holds a database that cannot be read either, unless both files are there already
@@ -2377,6 +2382,9 @@ struct Connection {
     progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
     foreign_keys: Cell<bool>,
+    /// Whether this connection's `journal_size_limit` is -1 for the copy's sake (#849).
+    #[cfg(feature = "analytics")]
+    keeps_log: Cell<bool>,
     /// A write runs in a transaction of its own, which no later statement can add to.
     own_write: Cell<bool>,
     /// The text of the last program-cache key made here, kept so that a call makes its key in
@@ -2433,6 +2441,9 @@ struct Seen {
     writing: AtomicBool,
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
+    /// The caller set `journal_size_limit` on the writer: it stays as they set it.
+    #[cfg(feature = "analytics")]
+    log_limit: AtomicBool,
     /// The fix for the statement that the authorizer refused.
     refused: Mutex<Option<String>>,
     /// SQLite is preparing the caller's SQL inside a transaction block ([`CallerSql`]).
@@ -2510,6 +2521,10 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
             }
             if pragma_name.eq_ignore_ascii_case("foreign_keys") {
                 seen.foreign_keys.store(true, Ordering::Relaxed);
+            }
+            #[cfg(feature = "analytics")]
+            if pragma_name.eq_ignore_ascii_case("journal_size_limit") {
+                seen.log_limit.store(true, Ordering::Relaxed);
             }
         }
         A::Transaction { .. } | A::Savepoint { .. }
@@ -2620,6 +2635,8 @@ impl Connection {
         // a new connection has no temp objects or attached databases
         seen.local.store(false, Ordering::Relaxed);
         seen.recheck.store(false, Ordering::Relaxed);
+        #[cfg(feature = "analytics")]
+        seen.log_limit.store(false, Ordering::Relaxed);
         let hook = seen.clone();
         conn.authorizer(Some(move |ctx: AuthContext<'_>| {
             authorize(&hook, writer, file, ctx)
@@ -2640,6 +2657,8 @@ impl Connection {
             writer,
             progress: progress.cloned(),
             foreign_keys: Cell::new(true),
+            #[cfg(feature = "analytics")]
+            keeps_log: Cell::new(false),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             #[cfg(feature = "analytics")]
@@ -2721,7 +2740,8 @@ impl Connection {
         Ok(())
     }
 
-    /// Take the settings that every connection of the `Database` shares: `foreign_keys`.
+    /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
+    /// size limit, which depends on the copy.
     fn take_settings(&self, sh: &Shared) -> Result<()> {
         let on = sh.foreign_keys.load(Ordering::Relaxed);
         if self.foreign_keys.get() != on {
@@ -2731,6 +2751,23 @@ impl Connection {
                 "PRAGMA foreign_keys = OFF"
             })?;
             self.foreign_keys.set(on);
+        }
+        // The commit that restarts the log cuts its file back to the limit, and the time grows with the file: after a
+        // background build of the copy that was one write of 0.2 s or more (#849). While the copy is set up, nothing
+        // is cut.
+        #[cfg(feature = "analytics")]
+        if self.writer && !self.seen.log_limit.load(Ordering::Relaxed) {
+            let keep = sh.analytics.keeps_log();
+            if self.keeps_log.get() != keep {
+                self.conn.execute_batch(if keep {
+                    KEEP_LOG
+                } else {
+                    "PRAGMA journal_size_limit = 67108864"
+                })?;
+                self.keeps_log.set(keep);
+                // the authorizer saw this one too
+                self.seen.log_limit.store(false, Ordering::Relaxed);
+            }
         }
         Ok(())
     }

@@ -1,0 +1,14 @@
+CREATE TABLE t (a, b, c, d, e, f, j);
+INSERT INTO t VALUES (NULL, 1, 2, 3, 4, 5, '{"a":{"b":1}}');
+INSERT INTO t VALUES (1, NULL, 1.5, '1', 'abc', 0, '{"a":1}');
+INSERT INTO t VALUES (0, 0, NULL, '05', 'ABC', -1, '[1,2]');
+INSERT INTO t VALUES (1.0, 2, '2', 5, 5.0, '5', NULL);
+INSERT INTO t VALUES (9223372036854775807, -9223372036854775808, 9007199254740993, 1e16, -0.5, 1, '"s"');
+INSERT INTO t VALUES ('a', 'A', 'a%', 'a ', '!', 'true', '{}');
+INSERT INTO t VALUES (-1, -2, -3, 2, 1, 1, 'null');
+INSERT INTO t VALUES (3, 3, 3, 3, 3, 3, '3');
+CREATE INDEX ta ON t (a);
+CREATE TABLE u (id INTEGER PRIMARY KEY, x TEXT COLLATE NOCASE);
+INSERT INTO u VALUES (1, 'abc'), (2, 'ABD'), (3, NULL), (4, '5');
+CREATE TABLE kw (a, key, match, "offset", row, action, plan, query, window, over, filter, first, last, current, do, "end", no, of, temp, view, rows, range, partition, following, nulls, replace, rename, vacuum, "like", glob, regexp, "left", "right", "outer", "inner", "cross", "natural", "full", without, strict, generated, always, stored, raise, "cast", within, ordered, "if", "exists");
+INSERT INTO kw (a, key, match, "offset", row, first, "cast", "if", "exists") VALUES (1, 2, 3, 4, 5, 6, 7, 8, 9);

@@ -1,0 +1,20 @@
+[package]
+name = "typed-routing-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled", "hooks"] }
+sqlite3-parser = "=0.17.0"
+sqlparser = { version = "=0.64.0", features = ["visitor"] }
+syntaqlite-syntax = "=0.14.0"
+bumpalo = "3"
+fallible-iterator = "0.3"
+serde_json = "1"
+
+# sqlite3-parser's tree is immutable, so full parentheses come from a patched printer (see prepare.sh).
+[patch.crates-io]
+sqlite3-parser = { path = "vendor/sqlite3-parser" }

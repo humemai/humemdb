@@ -1,0 +1,16 @@
+{
+ "sql-extras": {
+  "statements": 1197,
+  "distinct": 312
+ },
+ "routing.rs": {
+  "statements": 149,
+  "distinct": 131,
+  "templates_left_out": 3
+ },
+ "differential.rs": {
+  "statements": 553,
+  "distinct": 534,
+  "templates_left_out": 110
+ }
+}

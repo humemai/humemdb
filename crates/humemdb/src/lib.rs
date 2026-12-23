@@ -423,6 +423,9 @@ struct Shared {
     judged: routing::Memo,
     /// A database in memory lives while a connection to it is open: this one.
     _keep: Option<Mutex<rusqlite::Connection>>,
+    /// What [`Database::keep_until_closed`] was given. The last field, so that it is dropped after every
+    /// connection above is closed.
+    held: OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 impl std::fmt::Debug for Database {
@@ -743,6 +746,7 @@ impl Database {
                 #[cfg(feature = "analytics")]
                 judged: routing::Memo::default(),
                 _keep: keep.map(Mutex::new),
+                held: OnceLock::new(),
             }),
         }
     }
@@ -1005,6 +1009,15 @@ impl Database {
     #[doc(hidden)]
     pub fn analytical_internal(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         self.analytical(sql, params)
+    }
+
+    /// Keep `tag` until this database is closed for good: after the last clone is gone (a statement, a
+    /// transaction, and a background copy build each hold one) and its SQLite connections are closed. The
+    /// Python binding counts the holders of the tag to tell which files a forked child must not open
+    /// (#880). Only the first call counts.
+    #[doc(hidden)]
+    pub fn keep_until_closed(&self, tag: Arc<dyn std::any::Any + Send + Sync>) {
+        let _ = self.shared.held.set(tag);
     }
 
     /// The engine that runs the read `sql` when the DuckDB copy is asked for, "duckdb" or "sqlite", and why: for the

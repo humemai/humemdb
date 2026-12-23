@@ -378,6 +378,49 @@ def test_an_earlier_fork_handler_may_use_humemdb(tmp_path, when, what):
     assert done.stdout.strip() == "ok", done.stderr
 
 
+STILL_HELD_AT_A_FORK = """
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+path = sys.argv[1]
+db = humemdb.connect(path)
+db.execute("CREATE TABLE t(a)")
+slow = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 20000000) SELECT count(*) FROM r"
+rows = []
+worker = threading.Thread(target=lambda: rows.append(db.execute(slow).fetchone()[0]))
+worker.start()
+time.sleep(0.3)
+db.close()
+assert worker.is_alive(), "the statement ended before the fork"
+pid = os.fork()
+if pid == 0:
+    try:
+        humemdb.connect(path)
+        os._exit(1)
+    except humemdb.InterfaceError:
+        os._exit(0)
+_, status = os.waitpid(pid, 0)
+worker.join()
+# once the statement is over the file is closed for good, and a child may open it
+pid = os.fork()
+if pid == 0:
+    try:
+        humemdb.connect(path).execute("SELECT count(*) FROM t")
+        os._exit(0)
+    except BaseException:
+        os._exit(1)
+_, later = os.waitpid(pid, 0)
+print(status, later, rows, flush=True)
+"""
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_closed_file_that_a_statement_still_holds_counts_as_open_in_a_child(tmp_path):
+    done = run_script(STILL_HELD_AT_A_FORK, tmp_path / "a.db", timeout=600)
+    assert done.stdout.strip() == "0 0 [20000000]", done.stderr
+
+
 TWO_THREADS_FORK = """
 import os, sys, threading, time, warnings
 warnings.simplefilter("ignore")

@@ -459,7 +459,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[doc(hidden)]
 pub struct ForkLocks {
     #[cfg(feature = "analytics")]
-    _copy_threads: MutexGuard<'static, Vec<std::sync::Arc<copy_life::Live>>>,
+    _copy_threads: copy_life::ListLock,
 }
 
 /// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and

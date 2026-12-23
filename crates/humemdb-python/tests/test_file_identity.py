@@ -11,6 +11,7 @@ import time
 import pytest
 
 import humemdb
+from test_duckdb_wheel import built_with_duckdb
 
 HAS_FORK = hasattr(os, "fork")
 
@@ -312,12 +313,47 @@ os._exit(0)
 """
 
 
-# the end of each statement takes a lock of the whole process in a build with DuckDB inside (#839): many
-# forks beside two threads that do nothing else meet it
+# In a build with DuckDB inside, the fork handlers hold the process-wide list of the copy's threads (#839): many forks
+# beside two threads that only end statements met it locked. A build without DuckDB has no such lock, so this is
+# skipped there; the published wheel runs it once it holds DuckDB.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
 def test_a_child_forked_while_statements_end_never_hangs():
     done = run_script(FORK_WHILE_STATEMENTS_END, timeout=600)
     assert done.stdout.strip() == "hung 0", done.stderr
+
+
+FORK_HANDLERS_OF_ANOTHER_LIBRARY = """
+import os, warnings
+warnings.simplefilter("ignore")
+ran = []
+conns = []
+
+def hook(name):
+    def run():
+        conns[0].execute("SELECT count(*) FROM t").fetchone()
+        ran.append(name)
+    return run
+
+# registered before humemdb's own, so they run while humemdb holds its locks for the fork
+os.register_at_fork(before=hook("before"), after_in_parent=hook("parent"), after_in_child=hook("child"))
+import humemdb
+conns.append(humemdb.connect(":memory:"))
+conns[0].execute("CREATE TABLE t(a)")
+pid = os.fork()
+if pid == 0:
+    os._exit(0 if ran == ["before", "child"] else 1)
+_, status = os.waitpid(pid, 0)
+print(ran == ["before", "parent"], status, flush=True)
+"""
+
+
+# A database in memory: in such a handler, an open, a close, or a statement on a file waits for ever for locks that
+# humemdb holds for the fork.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_statement_in_an_earlier_fork_handler_does_not_hang():
+    done = run_script(FORK_HANDLERS_OF_ANOTHER_LIBRARY, timeout=60)
+    assert done.stdout.strip() == "True 0", done.stderr
 
 
 SPAWN = """

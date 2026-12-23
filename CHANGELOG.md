@@ -1,7 +1,7 @@
 # Unreleased
 
 - With the `analytics` feature, one write after a background build or catch-up of the DuckDB copy could take much longer than any other (up to 0.9 s at 10,000,000 rows): it copied the whole write-ahead log that had grown while the copy was read back into the database file. The background thread now does most of that itself, with `PASSIVE` checkpoints, when it ends its read ([#846](https://github.com/humemai/humemdb/issues/846)). Durability does not change.
-- With the `analytics` feature, one write after a large background build still took 0.2 s or more, because it cut the write-ahead log file back to 64 MiB. While the copy is set up, the file is no longer cut back: it keeps its peak size until the last connection closes, unless you set `PRAGMA journal_size_limit` yourself. The change log of the copy is also trimmed in small batches, so that other writes get in between ([#849](https://github.com/humemai/humemdb/issues/849)).
+- With the `analytics` feature, one write after a large background build still took 0.2 s or more, because it cut the write-ahead log file back to 64 MiB. A `Database` that uses the copy no longer cuts it back while the copy is set up: it keeps its peak size until the last connection closes, unless you set `PRAGMA journal_size_limit` yourself, which stays on the writer. The change log of the copy is also trimmed in small batches, so that other writes get in between ([#849](https://github.com/humemai/humemdb/issues/849)).
 
 # Changes in 0.5.1
 

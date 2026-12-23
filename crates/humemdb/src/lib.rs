@@ -2764,14 +2764,15 @@ impl Connection {
         if self.writer && !self.seen.log_limit.load(Ordering::Relaxed) {
             let keep = sh.analytics.keeps_log();
             if self.keeps_log.get() != keep {
-                self.conn.execute_batch(if keep {
+                let set = self.conn.execute_batch(if keep {
                     KEEP_LOG
                 } else {
                     "PRAGMA journal_size_limit = 67108864"
-                })?;
-                self.keeps_log.set(keep);
-                // the authorizer saw this one too
+                });
+                // the authorizer saw this one too, also when it then failed (a stop by `Progress`)
                 self.seen.log_limit.store(false, Ordering::Relaxed);
+                set?;
+                self.keeps_log.set(keep);
             }
         }
         Ok(())

@@ -1380,7 +1380,7 @@ fn a_used_copy_far_behind_loses_its_log_at_the_first_read_of_a_new_handle() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-// 80 MB of free pages: counted, they would price the build of a 10,000-row table at about 122 ms instead of 84.
+// 80 MB of free pages, and a build priced by what the copy holds: one table of 10,000 rows, whatever the file's size.
 #[test]
 fn free_pages_do_not_raise_the_price_of_a_build() {
     let (db, dir) = unbuilt("free-pages", 10_000);
@@ -1400,7 +1400,7 @@ fn free_pages_do_not_raise_the_price_of_a_build() {
     db.set_route_observing(false);
     let got = db.query_routed(AGG, &[]).unwrap();
     assert!(
-        got.reason.contains("predicted build 83.52 ms"),
+        got.reason.contains("predicted build 92.87 ms"),
         "{}",
         got.reason
     );

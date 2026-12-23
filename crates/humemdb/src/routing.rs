@@ -278,12 +278,6 @@ impl Database {
     }
 }
 
-/// A rough count of rows per page in use, to size a build (which copies every table) when the pages are all that is
-/// known; free pages are not counted. It can be too high for wide rows (a 1,536-dimension vector needs more than one page),
-/// and the pages of indexes and of tables that the copy leaves out count too. A size that is too high starts every build
-/// later, the first one included.
-const ROWS_PER_PAGE: i64 = 4;
-
 const NO_READER_NO_BUILD: &str = "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it";
 
 fn last_work_failed(why: &str) -> String {
@@ -1090,11 +1084,11 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild, copy_pages, useless_log, position) = match self
+        let (pending, signal, rebuild, useless_log, position) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None, 0, false, high),
+            CopyState::Ready { pending, high } => (pending, high >> 10, None, false, high),
             CopyState::Rebuild {
                 version,
                 pages,
@@ -1104,7 +1098,6 @@ impl Database {
                 // negative: never equal to a signal of the ready state
                 -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
                 Some(version),
-                pages.max(0),
                 logged,
                 -1,
             ),
@@ -1205,10 +1198,22 @@ impl Database {
                 Ok((verdict.reason, est, None))
             }
             Some(version) => {
-                // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
-                // rows (`ROWS_PER_PAGE`), which sets how late every build starts, the first included
-                let price =
-                    worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
+                // a build copies every table, not the ones of this statement: it is priced by what the copy would hold
+                let size = |fresh: bool| {
+                    self.snapshot(|c| crate::analytics::copy_size(c, &self.shared.analytics, fresh))
+                        .map(|s| worth::cost::build_ns(s.tables, s.rows, s.bytes))
+                        .map_err(|e| {
+                            format!("SQLite: the tables of the copy could not be sized: {e}")
+                        })
+                };
+                let mut price = size(false)?;
+                if (verdict.saving > price || worth::due(verdict.saving, missed, price, debt))
+                    && self.shared.readers.max > 0
+                    && self.build_failure(version, None).is_none()
+                {
+                    // about to build: sized again, since a table can have grown inside the same pages of the file
+                    price = size(true)?;
+                }
                 if verdict.saving > price {
                     // this read alone saves more than the rebuild costs, so it waits for it, as a read waits for a
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,

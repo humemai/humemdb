@@ -90,6 +90,8 @@ const FORMAT: &str = "4";
 /// The DuckDB schema of the bookkeeping, and the table of rowids to delete: names no user table takes.
 const META: &str = "humemdb_analytics.meta";
 const RIDS: &str = "humemdb_analytics_rids";
+/// Log entries deleted while the writer is held once: a few ms (#849).
+const TRIM_BATCH: i64 = 5_000;
 /// Rows read from SQLite and appended to DuckDB at a time.
 const PAGE: i64 = 50_000;
 
@@ -156,7 +158,20 @@ pub(crate) struct State(
     /// The schema version and the position of the log that the last `step` read in its snapshot, `(-1, -1)` when it
     /// read none: where a catch-up that failed was tried (#823).
     Mutex<(i64, i64)>,
+    /// Whether the copy is set up on the database, as last seen: then no writer cuts the log file back (#849). Set
+    /// under the copy's lock, from a snapshot or a drop.
+    std::sync::atomic::AtomicBool,
 );
+
+impl State {
+    pub(crate) fn keeps_log(&self) -> bool {
+        self.7.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn set_keeps_log(&self, keep: bool) {
+        self.7.store(keep, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// What the builds of one database did, for the tests: `checks` counts the page starts of the
 /// background build (each asks whether to go on, so more than one means a page was copied), and
@@ -1080,6 +1095,7 @@ impl Database {
         if !dropped {
             return Ok(false);
         }
+        self.shared.analytics.set_keeps_log(false);
         *slot = None;
         // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
         // and only a file that shows itself to be a copy of this code: any other is left where it is
@@ -1166,6 +1182,7 @@ impl Database {
     fn copy_pending_in(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<CopyState> {
         self.snapshot(|c| {
             let read = read_copy(c)?;
+            self.shared.analytics.set_keeps_log(read.present);
             let rebuild = || -> Result<CopyState> {
                 let pages: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
                 Ok(CopyState::Rebuild {
@@ -1246,14 +1263,7 @@ impl Database {
     /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
     /// which gives the copy up for this call instead.
     fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
-        let sh = &*self.shared;
-        let conn = crate::open_sqlite(
-            &sh.target,
-            true,
-            false,
-            sh.writer.checksums,
-            sh.writer.durability,
-        )?;
+        let conn = self.open_beside_writer()?;
         if !wait {
             conn.busy_timeout(std::time::Duration::ZERO)?;
         }
@@ -1276,14 +1286,10 @@ impl Database {
         Ok(token)
     }
 
-    /// Delete the log entries below `watermark`; the entry at it stays, so that the position cannot go back
-    /// (`POSITION`). The writer's lease is held, so no write runs
-    /// beside it, but the DELETE runs on a connection of its own: `changes()` and
-    /// `total_changes()` are counted per connection, and the caller reads them on the writer's.
-    fn trim_log(&self, watermark: i64) -> Result<()> {
+    /// A connection of its own for a write beside the writer's, with the writer's limit on the log file: any
+    /// connection that commits may be the one that restarts the log.
+    fn open_beside_writer(&self) -> Result<rusqlite::Connection> {
         let sh = &*self.shared;
-        let _lease = self.writer()?;
-        crate::failpoints::hit("log.mid_truncate")?;
         let conn = crate::open_sqlite(
             &sh.target,
             true,
@@ -1291,10 +1297,51 @@ impl Database {
             sh.writer.checksums,
             sh.writer.durability,
         )?;
-        conn.execute(
-            &format!("DELETE FROM main.{LOG} WHERE seq < ?1"),
-            [watermark],
-        )?;
+        if sh.analytics.keeps_log() {
+            conn.execute_batch(crate::KEEP_LOG)?;
+        }
+        Ok(conn)
+    }
+
+    /// Delete the log entries below `watermark`; the entry at it stays, so that the position cannot go back
+    /// (`POSITION`). In batches from the oldest entry, so that the writer is held for a few ms at a time, and a trim
+    /// that stops part way leaves every entry a copy at or above the last deleted one still needs; the next call takes
+    /// the rest.
+    fn trim_log(&self, watermark: i64) -> Result<()> {
+        // a moment for a write that waits, here or in another process, to get in
+        self.trim_log_between(watermark, &|| {
+            std::thread::sleep(std::time::Duration::from_millis(1))
+        })
+    }
+
+    /// [`Database::trim_log`], with what runs between two batches, when the writer is free.
+    fn trim_log_between(&self, watermark: i64, between: &dyn Fn()) -> Result<()> {
+        crate::failpoints::hit("log.mid_truncate")?;
+        // not the writer's connection: `changes()` and `total_changes()` are counted per connection, and the caller
+        // reads them on the writer's
+        let conn = self.open_beside_writer()?;
+        let delete = format!(
+            "DELETE FROM main.{LOG} WHERE seq < min(?1, (SELECT min(seq) FROM main.{LOG}) + {TRIM_BATCH})"
+        );
+        loop {
+            // the writer's lease, so that no write of this database runs beside the DELETE
+            let lease = self.writer()?;
+            let gone = conn.execute(&delete, [watermark])?;
+            drop(lease);
+            // a gap in the numbers can make a batch short, so the count does not say whether any are left
+            if gone == 0 || crate::copy_life::stopping() {
+                break;
+            }
+            let left: bool = conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM main.{LOG} WHERE seq < ?1)"),
+                [watermark],
+                |r| r.get(0),
+            )?;
+            if !left {
+                break;
+            }
+            between();
+        }
         crate::failpoints::hit("log.after_truncate")?;
         Ok(())
     }
@@ -1617,6 +1664,8 @@ fn step(
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
     let read = read_copy(c)?;
+    // before the copy's long read: the first write after it must not cut the log
+    state.set_keeps_log(read.present);
     let schema_version = read.version;
     if !read.present || read.triggers.as_deref() != Some(&schema_version.to_string()) {
         return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
@@ -2339,8 +2388,8 @@ fn civil(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyState, Gated, civil, statement_count, surely_one_statement};
-    use crate::Database;
+    use super::{CopyState, Gated, LOG, TRIM_BATCH, civil, statement_count, surely_one_statement};
+    use crate::{Database, Value};
     use std::cell::RefCell;
     use std::path::Path;
 
@@ -2727,6 +2776,54 @@ mod tests {
             .to_values();
         assert_eq!(copy.len(), sqlite.len(), "the number of rows");
         assert_eq!(copy, sqlite);
+    }
+
+    // The trim of the change log deletes in batches, with the writer free between two (#849).
+    #[test]
+    fn a_trim_deletes_in_batches_and_writes_get_in_between() {
+        let (db, dir, _) = guarded("trim-batches");
+        db.analytical_internal("SELECT count(*) FROM t", &[])
+            .unwrap();
+        let n = 3 * TRIM_BATCH + 100;
+        db.execute(
+            &format!(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < {n}) \
+                 INSERT INTO t (x) SELECT n FROM c"
+            ),
+            &[],
+        )
+        .unwrap();
+        // on SQLite by name: a routed read could start a background job that drops the log under the test
+        let log = |sql: &str| match db
+            .query_on(sql, &[], crate::routing::Engine::Sqlite)
+            .unwrap()
+            .rows
+            .to_values()[0][0]
+        {
+            Value::Integer(v) => v,
+            ref other => panic!("{other:?}"),
+        };
+        let below = |w: i64| log(&format!("SELECT count(*) FROM {LOG} WHERE seq < {w}"));
+        // ten entries stay above the watermark, which the trim keeps too
+        let watermark = log(&format!("SELECT max(seq) FROM {LOG}")) - 10;
+        let left = RefCell::new(Vec::new());
+        db.trim_log_between(watermark, &|| {
+            // the writer is free: a write on this very thread goes through
+            db.execute("UPDATE t SET x = x + 1 WHERE id = 1", &[])
+                .unwrap();
+            left.borrow_mut().push(below(watermark));
+        })
+        .unwrap();
+        let all = watermark - 1;
+        assert_eq!(
+            *left.borrow(),
+            [1, 2, 3].map(|batch| all - batch * TRIM_BATCH)
+        );
+        assert_eq!(below(watermark), 0);
+        // the entry at the watermark, the ten above it, and the three writes made meanwhile
+        assert_eq!(log(&format!("SELECT count(*) FROM {LOG}")), 14);
+        assert_eq!(log(&format!("SELECT min(seq) FROM {LOG}")), watermark);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

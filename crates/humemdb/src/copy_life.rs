@@ -311,6 +311,8 @@ impl Drop for Database {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::TryLockError;
+
     use super::*;
 
     // Another library's fork handler may run a statement on the thread that holds the list: none of the paths that
@@ -331,11 +333,34 @@ mod tests {
             let started = db.start_build(0);
             drop(held);
             drop(listed);
+            // closed before the folder goes
+            drop(db);
             done.send(matches!(started, crate::analytics::Started::Forking))
                 .unwrap();
         });
         let refused = wait.recv_timeout(Duration::from_secs(20));
         assert_eq!(refused, Ok(true), "the list was locked a second time");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // What a forked child needs: no other thread is inside the list while the locks for a fork are held.
+    #[test]
+    fn the_locks_for_a_fork_hold_the_list_until_they_are_dropped() {
+        let free_elsewhere = || {
+            std::thread::spawn(|| !matches!(LIVE.try_lock(), Err(TryLockError::WouldBlock)))
+                .join()
+                .unwrap()
+        };
+        let held = crate::lock_for_fork();
+        assert!(!free_elsewhere(), "the list is not held");
+        drop(held);
+        // other tests of this process take the list for a moment: wait for it, with a limit
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(lock(&LIVE));
+            done.send(()).unwrap();
+        });
+        let taken = wait.recv_timeout(Duration::from_secs(20));
+        assert_eq!(taken, Ok(()), "the list is still held");
     }
 }

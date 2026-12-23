@@ -11,7 +11,7 @@ import time
 import pytest
 
 import humemdb
-from test_duckdb_wheel import built_with_duckdb
+from test_duckdb_wheel import PYPROJECT, built_with_duckdb
 
 HAS_FORK = hasattr(os, "fork")
 
@@ -313,8 +313,9 @@ os._exit(0)
 """
 
 
-# In a build with DuckDB inside, the fork handlers hold the process-wide list of the copy's threads (#839): many forks
-# beside two threads that only end statements met it locked. A build without DuckDB has no such lock, so this is
+# In a build with DuckDB inside, the end of a statement locked the process-wide list of the copy's threads (#839): many
+# forks beside two threads that only end statements met it locked. It no longer does so while no copy thread is listed,
+# so this does not notice a fork handler that leaves the list alone. A build without DuckDB has no list, so this is
 # skipped there; the published wheel runs it once it holds DuckDB.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
 @pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
@@ -354,6 +355,14 @@ print(ran == ["before", "parent"], status, flush=True)
 def test_a_statement_in_an_earlier_fork_handler_does_not_hang():
     done = run_script(FORK_HANDLERS_OF_ANOTHER_LIBRARY, timeout=60)
     assert done.stdout.strip() == "True 0", done.stderr
+
+
+# That the handler before a fork takes the library's locks is read from the source: no test can see it from Python
+# without a copy thread listed at the moment of the fork. What the locks hold is tested in copy_life.rs.
+def test_the_handler_before_a_fork_takes_the_library_locks():
+    source = (PYPROJECT.parent / "src" / "lib.rs").read_text(encoding="utf-8")
+    body = source.split("\nfn _before_fork() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert "humemdb::lock_for_fork()" in body
 
 
 SPAWN = """

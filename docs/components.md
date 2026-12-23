@@ -263,5 +263,6 @@ The crates it adds, each pinned by its version and checksum in Cargo.lock:
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | `b6f5e870be6c` |
 | `unicode-segmentation` | 1.14.0 | MIT OR Apache-2.0 | `8d309bcbf7a8` |
 | `unicode-width` | 0.2.3 | MIT OR Apache-2.0 | `ca7184718769` |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | `ae137229bcbd` |
 | `xattr` | 1.7.0 | MIT OR Apache-2.0 | `963d6fab92d5` |
 | `zlib-rs` | 0.6.9 | Zlib | `aa76918995d7` |

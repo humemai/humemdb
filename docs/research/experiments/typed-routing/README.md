@@ -1,5 +1,7 @@
 # Which parser should the router read SQLite statements with?
 
+Step 1 of the typed routing, the typed verdict beside today's over the same texts, is in [`step1.md`](step1.md).
+
 **Decided: `sqlite3-parser` 0.17.0** (part 1 of #857), with the two depth rules below: parse only
 what SQLite has prepared, and stop the router's own walk at 200 levels. It is a translation of
 SQLite's own grammar into Rust, it keeps the quotes of names, it does not crash while parsing, and

@@ -315,7 +315,7 @@ os._exit(0)
 
 # In a build with DuckDB inside, the end of a statement locked the process-wide list of the copy's threads (#839): many
 # forks beside two threads that only end statements met it locked. It no longer does so while no copy thread is listed,
-# so this does not notice a fork handler that leaves the list alone. A build without DuckDB has no list, so this is
+# so this does not notice fork handlers that leave the list alone. A build without DuckDB has no list, so this is
 # skipped there; the published wheel runs it once it holds DuckDB.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
 @pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
@@ -325,43 +325,329 @@ def test_a_child_forked_while_statements_end_never_hangs():
 
 
 FORK_HANDLERS_OF_ANOTHER_LIBRARY = """
-import os, warnings
+import os, sys, warnings
 warnings.simplefilter("ignore")
+when, what, folder = sys.argv[1:]
+state = {}
 ran = []
-conns = []
 
 def hook(name):
     def run():
-        conns[0].execute("SELECT count(*) FROM t").fetchone()
-        ran.append(name)
+        if name == when:
+            state["do"]()
+            # Python only prints what a fork handler raises: a call that raised must not count as run
+            ran.append(name)
     return run
 
-# registered before humemdb's own, so they run while humemdb holds its locks for the fork
+# registered before humemdb is imported: the order that made a handler wait for humemdb's own locks (#868)
 os.register_at_fork(before=hook("before"), after_in_parent=hook("parent"), after_in_child=hook("child"))
 import humemdb
-conns.append(humemdb.connect(":memory:"))
-conns[0].execute("CREATE TABLE t(a)")
+
+kept = humemdb.connect(os.path.join(folder, "kept.db"))
+kept.execute("CREATE TABLE t(a)")
+memory = humemdb.connect(":memory:")
+
+def inherited():
+    # in the child this handler sees the child: a connection that was open at the fork refuses
+    try:
+        kept.close() if what == "close" else kept.execute("SELECT count(*) FROM t")
+    except humemdb.InterfaceError:
+        return
+    raise AssertionError("the child used the parent's connection")
+
+state["do"] = {
+    "statement": inherited if when == "child" else lambda: kept.execute("SELECT count(*) FROM t").fetchone(),
+    "write": inherited if when == "child" else lambda: kept.execute("INSERT INTO t VALUES (1)"),
+    "connect": lambda: humemdb.connect(os.path.join(folder, "new.db")).close(),
+    "memory": lambda: humemdb.connect(":memory:").execute("SELECT 1"),
+    "close": inherited if when == "child" else lambda: (kept.close(), memory.close()),
+}[what]
 pid = os.fork()
 if pid == 0:
-    os._exit(0 if ran == ["before", "child"] else 1)
+    os._exit(0 if when != "child" or ran == ["child"] else 1)
 _, status = os.waitpid(pid, 0)
-print(ran == ["before", "parent"], status, flush=True)
+print("ok" if status == 0 and (when == "child" or ran == [when]) else f"{status} {ran}", flush=True)
 """
 
 
-# A database in memory: in such a handler, an open, a close, or a statement on a file waits for ever for locks that
-# humemdb holds for the fork.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
-def test_a_statement_in_an_earlier_fork_handler_does_not_hang():
-    done = run_script(FORK_HANDLERS_OF_ANOTHER_LIBRARY, timeout=60)
-    assert done.stdout.strip() == "True 0", done.stderr
+@pytest.mark.parametrize("what", ["statement", "write", "connect", "memory", "close"])
+@pytest.mark.parametrize("when", ["before", "parent", "child"])
+def test_an_earlier_fork_handler_may_use_humemdb(tmp_path, when, what):
+    done = run_script(FORK_HANDLERS_OF_ANOTHER_LIBRARY, when, what, tmp_path, timeout=60)
+    assert done.stdout.strip() == "ok", done.stderr
+
+
+FORK_DURING_THE_FIRST_USE = """
+import os, signal, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+folder, delay = sys.argv[1], float(sys.argv[2])
+
+def make(name):
+    db = humemdb.connect(os.path.join(folder, name))
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)")
+    db.executemany("INSERT INTO t (g) VALUES (?)", [(n % 3,) for n in range(3000)])
+    return db
+
+def build(db):
+    engine, reason = db._engine_on_copy("SELECT g, count(*) FROM t GROUP BY g")
+    assert engine == "duckdb", reason
+
+db = make("parent.db")
+# the first use of DuckDB in this process
+failed = []
+
+def build_first():
+    try:
+        build(db)
+    except BaseException as e:
+        failed.append(repr(e))
+
+first = threading.Thread(target=build_first)
+first.start()
+time.sleep(delay)
+pid = os.fork()
+if pid == 0:
+    try:
+        build(make("child.db"))
+        os._exit(0)
+    except BaseException as e:
+        print(type(e).__name__, e, file=sys.stderr, flush=True)
+        os._exit(1)
+end = time.monotonic() + 30
+done, status = os.waitpid(pid, os.WNOHANG)
+while not done and time.monotonic() < end:
+    time.sleep(0.01)
+    done, status = os.waitpid(pid, os.WNOHANG)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+first.join()
+print("ok" if done and not status and not failed else f"hung or failed: {done} {status} {failed}", flush=True)
+"""
+
+
+# DuckDB makes some of what it keeps for the process on first use, and a child forked at that moment waited for
+# it for ever (#885). One fork in each of 30 processes, at moments spread over the first use. The moment that
+# matters is short and depends on the machine, so without the fix this fails only now and then.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
+def test_a_child_forked_during_the_first_use_of_duckdb_may_use_it(tmp_path):
+    for i in range(30):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        done = run_script(FORK_DURING_THE_FIRST_USE, folder, i * 0.004, timeout=120)
+        assert done.stdout.strip() == "ok", (i, done.stdout, done.stderr)
+
+
+FORK_WHILE_THE_COPY_BUILDS = """
+import os, signal, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+# every read also runs on the copy and raises when DuckDB's answer differs from SQLite's
+os.environ["HUMEMDB_SHADOW"] = "1"
+import humemdb
+
+folder = sys.argv[1]
+Q = "SELECT g, count(*) FROM t GROUP BY g ORDER BY g"
+want = [(0, 1000), (1, 1000), (2, 1000)]
+
+def make(name):
+    db = humemdb.connect(os.path.join(folder, name))
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)")
+    db.executemany("INSERT INTO t (g) VALUES (?)", [(n % 3,) for n in range(3000)])
+    return db
+
+def read(db):
+    engine, reason = db._engine_on_copy(Q)
+    assert engine == "duckdb", reason
+    assert [tuple(r) for r in db.execute(Q).fetchall()] == want
+
+db = make("parent.db")
+read(db)
+building, stop = threading.Event(), threading.Event()
+failed = []
+
+def rebuild():
+    n = 0
+    try:
+        while not stop.is_set():
+            # a schema change: the copy is built again
+            db.execute(f"CREATE TABLE d{n} (x)")
+            n += 1
+            building.set()
+            db._engine_on_copy(Q)
+            building.clear()
+    except BaseException as e:
+        failed.append(repr(e))
+
+builder = threading.Thread(target=rebuild)
+builder.start()
+bad = 0
+for i in range(10):
+    assert building.wait(30)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            read(make(f"child{i}.db"))
+            os._exit(0)
+        except BaseException as e:
+            print(type(e).__name__, e, file=sys.stderr, flush=True)
+            os._exit(1)
+    end = time.monotonic() + 60
+    done, status = os.waitpid(pid, os.WNOHANG)
+    while not done and time.monotonic() < end:
+        time.sleep(0.01)
+        done, status = os.waitpid(pid, os.WNOHANG)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    if not done or status:
+        bad += 1
+        break
+stop.set()
+builder.join()
+print("bad", bad, failed, flush=True)
+"""
+
+
+# DuckDB has locks of its own, which no fork handler takes. A child that uses DuckDB after a fork beside a
+# running build has to get its own answer; a few forks, so this finds only what hangs or fails often.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
+def test_a_child_forked_while_the_copy_builds_may_use_duckdb(tmp_path):
+    done = run_script(FORK_WHILE_THE_COPY_BUILDS, tmp_path, timeout=300)
+    assert done.stdout.strip() == "bad 0 []", done.stderr
+
+
+STILL_HELD_AT_A_FORK = """
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+path = sys.argv[1]
+db = humemdb.connect(path)
+db.execute("CREATE TABLE t(a)")
+slow = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 20000000) SELECT count(*) FROM r"
+rows = []
+worker = threading.Thread(target=lambda: rows.append(db.execute(slow).fetchone()[0]))
+worker.start()
+time.sleep(0.3)
+db.close()
+assert worker.is_alive(), "the statement ended before the fork"
+pid = os.fork()
+if pid == 0:
+    try:
+        humemdb.connect(path)
+        os._exit(1)
+    except humemdb.InterfaceError:
+        os._exit(0)
+_, status = os.waitpid(pid, 0)
+worker.join()
+# once the statement is over the file is closed for good, and a child may open it
+pid = os.fork()
+if pid == 0:
+    try:
+        humemdb.connect(path).execute("SELECT count(*) FROM t")
+        os._exit(0)
+    except BaseException:
+        os._exit(1)
+_, later = os.waitpid(pid, 0)
+print(status, later, rows, flush=True)
+"""
+
+
+RENAMED_WHILE_HELD = """
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+old, new = sys.argv[1], sys.argv[2]
+db = humemdb.connect(old)
+db.execute("CREATE TABLE t(a)")
+slow = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 20000000) SELECT count(*) FROM r"
+rows = []
+worker = threading.Thread(target=lambda: rows.append(db.execute(slow).fetchone()[0]))
+worker.start()
+time.sleep(0.3)
+db.close()
+for suffix in ("", "-wal", "-shm"):
+    os.rename(old + suffix, new + suffix)
+# another database under the old name, while the first still has connections to what is now `new`
+other = humemdb.connect(old)
+assert worker.is_alive(), "the statement ended before the fork"
+pid = os.fork()
+if pid == 0:
+    opened = 0
+    for bit, path in ((1, old), (2, new)):
+        try:
+            humemdb.connect(path)
+            opened |= bit
+        except humemdb.InterfaceError:
+            pass
+    os._exit(opened)
+_, status = os.waitpid(pid, 0)
+worker.join()
+print("opened", os.waitstatus_to_exitcode(status), rows, flush=True)
+"""
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_renamed_file_stays_counted_when_its_old_name_is_opened_again(tmp_path):
+    done = run_script(RENAMED_WHILE_HELD, tmp_path / "a.db", tmp_path / "b.db", timeout=600)
+    assert done.stdout.strip() == "opened 0 [20000000]", done.stderr
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_closed_file_that_a_statement_still_holds_counts_as_open_in_a_child(tmp_path):
+    done = run_script(STILL_HELD_AT_A_FORK, tmp_path / "a.db", timeout=600)
+    assert done.stdout.strip() == "0 0 [20000000]", done.stderr
+
+
+TWO_THREADS_FORK = """
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+state = {}
+
+def handler():
+    time.sleep(0.01)  # lets go of the interpreter lock, as any blocking call does
+    if "conn" in state:
+        state["conn"].execute("SELECT 1").fetchone()
+
+os.register_at_fork(before=handler)  # registered before humemdb is imported
+import humemdb
+
+state["conn"] = humemdb.connect(":memory:")
+statuses = []
+
+def fork():
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    statuses.append(os.waitpid(pid, 0)[1])
+
+for _ in range(20):
+    threads = [threading.Thread(target=fork) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+print("ok" if statuses == [0] * 40 else statuses, flush=True)
+"""
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_two_threads_that_fork_at_once_do_not_hang():
+    done = run_script(TWO_THREADS_FORK, timeout=60)
+    assert done.stdout.strip() == "ok", done.stderr
 
 
 # That the handler before a fork takes the library's locks is read from the source: no test can see it from Python
 # without a copy thread listed at the moment of the fork. What the locks hold is tested in copy_life.rs.
 def test_the_handler_before_a_fork_takes_the_library_locks():
     source = (PYPROJECT.parent / "src" / "lib.rs").read_text(encoding="utf-8")
-    body = source.split("\nfn _before_fork() {\n", 1)[1].split("\n}\n", 1)[0]
+    body = source.split('extern "C" fn prepare() {\n', 1)[1].split("\n    }\n", 1)[0]
     assert "humemdb::lock_for_fork()" in body
 
 

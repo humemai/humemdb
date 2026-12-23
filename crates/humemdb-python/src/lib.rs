@@ -172,7 +172,8 @@ enum ConnectError {
 
 /// What `connect` says of a file that was open when the process was forked.
 const FORKED_FILE: &str = "{} was open when this process was forked from its parent: close \
-    every connection before os.fork(), or start the child with the `spawn` start method \
+    every connection before os.fork() and let the statements and transactions on the file end, \
+    or start the child with the `spawn` start method \
     (multiprocessing.set_start_method(\"spawn\")); a child can open another file, or :memory:";
 
 /// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
@@ -191,7 +192,7 @@ struct Registry {
     inherited: Vec<(PathBuf, Option<FileId>)>,
     /// The registry of a child of `os.fork()`. The fork may copy `files` locked by a thread that
     /// was inside `connect()` and that the child does not have, so a child never locks it and
-    /// takes a registry of its own (#201). Only [`_after_fork_in_child`] sets this, while the
+    /// takes a registry of its own (#201). Only the child's fork handler ([`fork`]) sets this, while the
     /// child has one thread, so no fork copies it half set.
     child: OnceLock<Box<Registry>>,
 }
@@ -200,6 +201,28 @@ struct Registry {
 #[derive(Default)]
 struct Entry {
     opened: Mutex<Weak<Opened>>,
+    /// The databases opened under this name that may still have connections, which can be long
+    /// after the last `Connection` let go of them (#880): the identity of each one's file, and
+    /// the tag that the database holds until its connections are closed.
+    held: Mutex<Vec<(Option<FileId>, Weak<()>)>>,
+}
+
+impl Entry {
+    /// Keep the file of a database just opened listed until its connections are closed.
+    fn keep(&self, db: &Database, file: Option<FileId>) {
+        let tag = Arc::new(());
+        let mut held = lock(&self.held);
+        held.retain(|(_, t)| t.strong_count() > 0);
+        held.push((file, Arc::downgrade(&tag)));
+        db.keep_until_closed(tag);
+    }
+
+    /// Whether a database opened under this name still has connections.
+    fn is_held(&self) -> bool {
+        self.held
+            .try_lock()
+            .map_or(true, |h| h.iter().any(|(_, t)| t.strong_count() > 0))
+    }
 }
 
 impl Registry {
@@ -1450,16 +1473,26 @@ fn connect(
             return Err(ConnectError::Forked(FORKED_FILE.replace("{}", &key.display().to_string())));
         }
         // the map is locked only to find the entry of the name and to look for another name of
-        // the same file (a hard link); the open below holds the entry alone
+        // the same file (a hard link); the open below holds the entry alone. A database that the search
+        // looked at and passed over is dropped after the map is unlocked: its handle may be the last by then,
+        // and a close may wait for a thread that wants the interpreter lock, which a fork holds while it waits
+        // for the map ([`fork`])
+        let mut passed = Vec::new();
         let entry = {
             let mut files = lock(&registry.files);
             files.retain(|_, e| {
-                Arc::strong_count(e) > 1 || e.opened.try_lock().map_or(true, |w| w.strong_count() > 0)
+                Arc::strong_count(e) > 1
+                    || e.is_held()
+                    || e.opened.try_lock().map_or(true, |w| w.strong_count() > 0)
             });
             let linked = id.and_then(|id| {
                 files.iter().filter(|(k, _)| **k != key).find_map(|(_, e)| {
                     let o = e.opened.try_lock().ok()?.upgrade()?;
-                    (o.file == Some(id)).then_some(o)
+                    if o.file == Some(id) {
+                        return Some(o);
+                    }
+                    passed.push(o);
+                    None
                 })
             });
             match linked {
@@ -1467,6 +1500,7 @@ fn connect(
                 None => Ok(files.entry(key.clone()).or_default().clone()),
             }
         };
+        drop(passed);
         let (found, mut slot) = match &entry {
             Err(o) => (Some(o.clone()), None),
             Ok(e) => {
@@ -1500,6 +1534,9 @@ fn connect(
         }
         let db = Database::open_with(&database, options.clone()).map_err(ConnectError::Db)?;
         let file = db.file_id();
+        if let Ok(e) = &entry {
+            e.keep(&db, file);
+        }
         let opened = Arc::new(new(db, file));
         if let Some(slot) = slot.as_mut() {
             **slot = Arc::downgrade(&opened);
@@ -2636,133 +2673,186 @@ impl CypherResult {
     }
 }
 
-/// The map of a [`Registry`], locked.
-type Files<'a> = MutexGuard<'a, BTreeMap<PathBuf, Arc<Entry>>>;
+/// What holds over a fork, so that a forked child never meets a lock that a thread it does not have was holding.
+///
+/// The handlers are `pthread_atfork`'s, not `os.register_at_fork`'s: they run inside `fork()`, after every `before`
+/// handler of Python and before every `after_in_*` one, so no Python code and no garbage collection runs on the
+/// forking thread while the locks are held. They also run for a `fork()` that C code makes (`subprocess` with a
+/// `preexec_fn`), and not for `vfork` or `posix_spawn`.
+///
+/// The forking thread may hold the interpreter lock while it waits here, so whoever holds one of these locks must
+/// never wait for the interpreter. The order is the registry's map, then HumemDB's process-wide locks, then SQLite's
+/// static mutexes; nothing else holds two of them at once.
+#[cfg(unix)]
+mod fork {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::ffi::c_int;
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-thread_local! {
-    /// The registry's map, locked by the thread that is forking, from [`_before_fork`] to the end
-    /// of the fork on both sides: no other thread can be inside `connect()` at that moment, and
-    /// the child never meets a lock that a thread it does not have was holding.
-    static FORKING: std::cell::RefCell<Option<Files<'static>>> =
-        const { std::cell::RefCell::new(None) };
-    /// HumemDB's process-wide locks, held by the forking thread over the same time.
-    static LIBRARY_LOCKS: std::cell::RefCell<Option<humemdb::ForkLocks>> =
-        const { std::cell::RefCell::new(None) };
-}
+    use super::{Entry, FORKS, Registry, lock};
 
-/// SQLite's own global mutexes (its static ids: main, memory, prng, the page cache's, and the
-/// VFS's). A thread of the parent that is inside the engine at the fork holds some of them, and
-/// the child, which does not have that thread, would wait for them for ever in its first
-/// `connect()`.
-const SQLITE_STATIC_MUTEXES: [std::ffi::c_int; 9] = [2, 3, 4, 5, 6, 7, 11, 12, 13];
+    /// The map of a [`Registry`], locked.
+    type Files<'a> = MutexGuard<'a, BTreeMap<PathBuf, Arc<Entry>>>;
 
-thread_local! {
-    /// The SQLite mutexes that [`_before_fork`] holds until the fork is over.
-    static SQLITE_HELD: std::cell::RefCell<Vec<*mut rusqlite::ffi::sqlite3_mutex>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
+    /// SQLite's own global mutexes (its static ids: main, memory, prng, the page cache's, and the
+    /// VFS's). A thread of the parent that is inside the engine at the fork holds some of them, and
+    /// the child, which does not have that thread, would wait for them for ever in its first
+    /// `connect()`.
+    const SQLITE_STATIC_MUTEXES: [c_int; 9] = [2, 3, 4, 5, 6, 7, 11, 12, 13];
 
-/// Take all of SQLite's static mutexes, or none: a mutex that is busy sends back the ones taken
-/// so far, so that two threads that want them in another order cannot wait for each other. After
-/// 2 s without success the fork goes on without them.
-fn hold_sqlite_mutexes() {
-    use rusqlite::ffi;
-    // before the first open SQLite has not started: asking for a mutex would start it, too early
-    if !humemdb::sqlite_started() {
-        return;
+    /// What the forking thread holds from [`prepare`] to the end of the fork, on both sides.
+    struct Held {
+        files: Files<'static>,
+        library: humemdb::ForkLocks,
+        sqlite: Vec<*mut rusqlite::ffi::sqlite3_mutex>,
     }
-    for _ in 0..2000 {
-        let mut taken = Vec::new();
-        let mut all = true;
-        for id in SQLITE_STATIC_MUTEXES {
-            // SAFETY: a static mutex id is valid for the life of the process; a null result (a
-            // SQLite built without mutexes) means there is nothing to hold
-            let m = unsafe { ffi::sqlite3_mutex_alloc(id) };
-            if m.is_null() {
-                continue;
+
+    thread_local! {
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    }
+
+    /// Take all of SQLite's static mutexes, or none: a mutex that is busy sends back the ones taken
+    /// so far, so that two threads that want them in another order cannot wait for each other. After
+    /// 2 s without success the fork goes on without them.
+    fn hold_sqlite_mutexes() -> Vec<*mut rusqlite::ffi::sqlite3_mutex> {
+        use rusqlite::ffi;
+        // before the first open SQLite has not started: asking for a mutex would start it, too early
+        if !humemdb::sqlite_started() {
+            return Vec::new();
+        }
+        for _ in 0..2000 {
+            let mut taken = Vec::new();
+            let mut all = true;
+            for id in SQLITE_STATIC_MUTEXES {
+                // SAFETY: a static mutex id is valid for the life of the process; a null result (a
+                // SQLite built without mutexes) means there is nothing to hold
+                let m = unsafe { ffi::sqlite3_mutex_alloc(id) };
+                if m.is_null() {
+                    continue;
+                }
+                // SAFETY: `m` is a mutex of SQLite's, not held by this thread
+                if unsafe { ffi::sqlite3_mutex_try(m) } == ffi::SQLITE_OK {
+                    taken.push(m);
+                } else {
+                    all = false;
+                    break;
+                }
             }
-            // SAFETY: `m` is a mutex of SQLite's, not held by this thread
-            if unsafe { ffi::sqlite3_mutex_try(m) } == ffi::SQLITE_OK {
-                taken.push(m);
-            } else {
-                all = false;
-                break;
+            if all {
+                return taken;
             }
+            for m in taken.into_iter().rev() {
+                // SAFETY: taken just above by this thread
+                unsafe { ffi::sqlite3_mutex_leave(m) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        if all {
-            SQLITE_HELD.with(|h| *h.borrow_mut() = taken);
-            return;
-        }
-        for m in taken.into_iter().rev() {
-            // SAFETY: taken just above by this thread
-            unsafe { ffi::sqlite3_mutex_leave(m) };
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        Vec::new()
     }
-}
 
-/// Let go of the SQLite mutexes that [`_before_fork`] took, in the parent and in the child.
-fn release_sqlite_mutexes() {
-    let held = SQLITE_HELD.with(|h| std::mem::take(&mut *h.borrow_mut()));
-    for m in held.into_iter().rev() {
-        // SAFETY: taken by this thread in `hold_sqlite_mutexes`; the child's only thread is the
-        // one that forked
-        unsafe { rusqlite::ffi::sqlite3_mutex_leave(m) };
+    /// Let go of what [`prepare`] took, SQLite's mutexes first. The registry's map is returned still locked.
+    fn release(held: Held) -> Files<'static> {
+        // the library's locks go at the end of this function, after SQLite's
+        let Held {
+            files,
+            library: _library,
+            sqlite,
+        } = held;
+        for m in sqlite.into_iter().rev() {
+            // SAFETY: taken by this thread in `hold_sqlite_mutexes`; the child's only thread is the
+            // one that forked
+            unsafe { rusqlite::ffi::sqlite3_mutex_leave(m) };
+        }
+        files
     }
-}
 
-/// Before `os.fork()`: lock the registry's map, HumemDB's process-wide locks, and SQLite's static
-/// mutexes.
-#[pyfunction]
-fn _before_fork() {
-    let guard = lock(&Registry::current().files);
-    FORKING.with(|f| *f.borrow_mut() = Some(guard));
-    // after the map: a database that closes while the map is locked takes them
-    LIBRARY_LOCKS.with(|l| *l.borrow_mut() = Some(humemdb::lock_for_fork()));
-    hold_sqlite_mutexes();
-}
+    /// Before the fork: lock the registry's map, HumemDB's process-wide locks, and SQLite's static mutexes.
+    extern "C" fn prepare() {
+        // `try_with`: a fork while the thread ends finds its storage gone, and goes on without the locks
+        let _ = HELD.try_with(|h| {
+            let files = lock(&Registry::current().files);
+            // after the map: a database that closes while the map is locked takes them
+            let library = humemdb::lock_for_fork();
+            let sqlite = hold_sqlite_mutexes();
+            *h.borrow_mut() = Some(Held {
+                files,
+                library,
+                sqlite,
+            });
+        });
+    }
 
-/// In the parent after `os.fork()`: unlock them.
-#[pyfunction]
-fn _after_fork_in_parent() {
-    release_sqlite_mutexes();
-    LIBRARY_LOCKS.with(|l| l.borrow_mut().take());
-    FORKING.with(|f| f.borrow_mut().take());
-}
+    /// In the parent after the fork: unlock them.
+    extern "C" fn parent() {
+        let _ = HELD.try_with(|h| h.borrow_mut().take().map(release));
+    }
 
-/// In a child after `os.fork()`: bumps [`FORKS`] and starts a [`Registry`] of its own that
-/// remembers the files that were open, so that `connect` refuses them.
-#[pyfunction]
-fn _after_fork_in_child() {
-    release_sqlite_mutexes();
-    LIBRARY_LOCKS.with(|l| l.borrow_mut().take());
-    FORKS.fetch_add(1, Ordering::Relaxed);
-    let parent = Registry::current();
-    let held = FORKING.with(|f| f.borrow_mut().take());
-    let mut inherited = parent.inherited.clone();
-    if let Some(files) = &held {
-        for (name, entry) in files.iter() {
-            // an entry that another thread was opening at the fork is locked for ever in the
-            // child: its file counts as open as well, by name only
-            match entry.opened.try_lock() {
-                Ok(slot) => {
-                    if let Some(o) = slot.upgrade() {
-                        inherited.push((name.clone(), o.file));
+    /// In the child after the fork: unlock them, bump [`FORKS`], and start a [`Registry`] of its own that
+    /// remembers the files that were open, so that `connect` refuses them. No Python here: the interpreter is
+    /// not ready until `fork()` has returned. It allocates, which glibc, musl, and macOS allow in this handler.
+    extern "C" fn child() {
+        FORKS.fetch_add(1, Ordering::Relaxed);
+        let held = HELD
+            .try_with(|h| h.borrow_mut().take())
+            .ok()
+            .flatten()
+            .map(release);
+        let parent = Registry::current();
+        let mut inherited = parent.inherited.clone();
+        // a fork from a thread whose storage is already gone holds no lock: the map is read if it is free
+        let unheld = match held {
+            Some(_) => None,
+            None => parent.files.try_lock().ok(),
+        };
+        if let Some(files) = held.as_ref().or(unheld.as_ref()) {
+            for (name, entry) in files.iter() {
+                if let Ok(held) = entry.held.try_lock() {
+                    for (file, tag) in held.iter() {
+                        if tag.strong_count() > 0 {
+                            inherited.push((name.clone(), *file));
+                        }
                     }
                 }
-                Err(_) => inherited.push((name.clone(), None)),
+                if entry.opened.try_lock().is_err() {
+                    // another thread was opening it at the fork: it counts as open, by name only
+                    inherited.push((name.clone(), None));
+                }
             }
         }
+        std::mem::forget(unheld);
+        // the guard belongs to the parent's registry, which the child never locks again
+        std::mem::forget(held);
+        parent.child.get_or_init(|| {
+            Box::new(Registry {
+                files: Mutex::new(BTreeMap::new()),
+                inherited,
+                child: OnceLock::new(),
+            })
+        });
     }
-    // the guard belongs to the parent's registry, which the child never locks again
-    std::mem::forget(held);
-    parent.child.get_or_init(|| {
-        Box::new(Registry {
-            files: Mutex::new(BTreeMap::new()),
-            inherited,
-            child: OnceLock::new(),
-        })
-    });
+
+    /// Register the handlers, once in the life of the process however often the module is made.
+    pub(super) fn register() -> std::io::Result<()> {
+        unsafe extern "C" {
+            fn pthread_atfork(
+                prepare: Option<extern "C" fn()>,
+                parent: Option<extern "C" fn()>,
+                child: Option<extern "C" fn()>,
+            ) -> c_int;
+        }
+        static REGISTERED: OnceLock<c_int> = OnceLock::new();
+        // SAFETY: the three are plain functions with the C ABI in a module that the interpreter never unloads
+        let rc = *REGISTERED
+            .get_or_init(|| unsafe { pthread_atfork(Some(prepare), Some(parent), Some(child)) });
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(rc))
+        }
+    }
 }
 
 #[pymodule]
@@ -2775,9 +2865,6 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
-    m.add_function(wrap_pyfunction!(_before_fork, m)?)?;
-    m.add_function(wrap_pyfunction!(_after_fork_in_parent, m)?)?;
-    m.add_function(wrap_pyfunction!(_after_fork_in_child, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;
     m.add_class::<Transaction>()?;
@@ -2799,13 +2886,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         m.add(name, ty)?;
     }
-    let os = py.import("os")?;
-    if os.hasattr("register_at_fork")? {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("before", m.getattr("_before_fork")?)?;
-        kwargs.set_item("after_in_parent", m.getattr("_after_fork_in_parent")?)?;
-        kwargs.set_item("after_in_child", m.getattr("_after_fork_in_child")?)?;
-        os.call_method("register_at_fork", (), Some(&kwargs))?;
-    }
+    #[cfg(unix)]
+    fork::register()?;
     Ok(())
 }

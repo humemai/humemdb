@@ -85,6 +85,7 @@
 
 use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::PoisonError;
 
 use duckdb::ffi;
 
@@ -553,6 +554,140 @@ unsafe fn register_all(con: ffi::duckdb_connection) -> Result<(), String> {
     }
 }
 
+// A forked child unlocks what the fork held. Where the standard library's `RwLock` is a futex (and on Windows,
+// which has no fork) that is safe. Elsewhere (macOS) it queues the waiting threads and wakes them when it is
+// unlocked, and the child has none of those threads: there the lock is a `Mutex`, and opens take turns.
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
+use std::sync::{RwLock as EntryLock, RwLockReadGuard as Shared, RwLockWriteGuard as Alone};
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+)))]
+use in_turns::{Guard as Shared, Guard as Alone, Lock as EntryLock};
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+)))]
+mod in_turns {
+    use std::sync::{LockResult, Mutex, MutexGuard};
+
+    pub(super) struct Lock<T>(Mutex<T>);
+    pub(super) type Guard<'a, T> = MutexGuard<'a, T>;
+
+    impl<T> Lock<T> {
+        pub(super) const fn new(value: T) -> Self {
+            Lock(Mutex::new(value))
+        }
+        pub(super) fn read(&self) -> LockResult<Guard<'_, T>> {
+            self.0.lock()
+        }
+        pub(super) fn write(&self) -> LockResult<Guard<'_, T>> {
+            self.0.lock()
+        }
+    }
+}
+
+/// Held shared while DuckDB is opened, from its configuration to its first statements, and alone by the first
+/// [`warm_up`] and by a thread that forks ([`crate::lock_for_fork`]). `true` once [`warm_up`] ran in this process.
+///
+/// DuckDB makes some of what it keeps for the process on first use, such as the grammar of its parser and its
+/// keyword list, behind the guard C++ puts around a function-local static. A child forked while a thread is
+/// inside such a guard waits for it for ever (#885). So the first open runs [`warm_up`] under this lock, and a
+/// fork waits for it, and for the opens that run.
+///
+/// Lock order at a fork: the Python binding's map of files, the list of the copy's threads, this lock, then
+/// SQLite's static mutexes. A thread that holds this lock takes none of the others, and only calls DuckDB, so
+/// the thread that forks cannot wait for a thread that waits for it. No thread takes it twice: a second shared
+/// lock could wait for a fork that waits for the first.
+static ENTRY: EntryLock<bool> = EntryLock::new(false);
+
+/// What a thread holds over a fork.
+pub(crate) type ForkEntry = Alone<'static, bool>;
+
+/// The lock alone: for a fork.
+pub(crate) fn fork_entry() -> ForkEntry {
+    ENTRY.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The lock shared, with DuckDB warmed up: what every open of DuckDB holds.
+pub(crate) fn open_entry() -> Shared<'static, bool> {
+    let warm = *ENTRY.read().unwrap_or_else(PoisonError::into_inner);
+    if !warm {
+        let mut warm = fork_entry();
+        if !*warm {
+            // one that fails is tried again by the next open, and what made it fail shows in the open that follows
+            *warm = warm_up().is_ok();
+        }
+    }
+    ENTRY.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Do once, in a database in memory with one thread, what a build, a catch-up, and a read of the copy do, with
+/// a column of each type the copy has, so that DuckDB makes what it keeps for the process now and not while
+/// another thread may fork. What only some other function or type makes is still made on its first use.
+fn warm_up() -> Result<(), duckdb::Error> {
+    use duckdb::types::Value as D;
+    let fail = || duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), None);
+    // SAFETY: each handle is created, used and, unless it moves into `_db`, destroyed here
+    let (_db, conn) = unsafe {
+        let mut config = closed_config(Instance::Parser, false).ok_or_else(fail)?;
+        let mut db: ffi::duckdb_database = std::ptr::null_mut();
+        let opened = ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
+        ffi::duckdb_destroy_config(&mut config);
+        if opened != ffi::DuckDBSuccess {
+            return Err(fail());
+        }
+        let guard = RawDb(db);
+        let mut con: ffi::duckdb_connection = std::ptr::null_mut();
+        if ffi::duckdb_connect(db, &mut con) != ffi::DuckDBSuccess {
+            return Err(fail());
+        }
+        let registered = register_all(con);
+        ffi::duckdb_disconnect(&mut con);
+        registered.map_err(|_| fail())?;
+        let conn = duckdb::Connection::open_from_raw(db)?;
+        (guard, conn)
+    };
+    conn.execute_batch(
+        "CREATE SCHEMA w; CREATE TABLE w.\"t\" (\"rowid\" BIGINT, \"i\" BIGINT, \"r\" DOUBLE, \"d\" DATE, \
+         \"s\" VARCHAR, \"b\" BLOB); CREATE VIEW \"t\" AS SELECT \"i\", \"r\", \"d\", \"s\", \"b\" FROM w.\"t\"; \
+         CREATE OR REPLACE TEMP MACRO humemdb_nan_null(x) AS CASE WHEN isnan(x) THEN NULL ELSE x END; BEGIN",
+    )?;
+    {
+        let mut rows = conn.appender_to_db("t", "w")?;
+        rows.append_row(duckdb::appender_params_from_iter([
+            D::BigInt(1),
+            D::BigInt(2),
+            D::Double(3.0),
+            D::Date32(0),
+            D::Text("a".into()),
+            D::Blob(vec![0]),
+        ]))?;
+        rows.flush()?;
+    }
+    let mut read = conn.prepare(
+        "SELECT s, count(*), sum(i), min(r), max(d), avg(r), humemdb_sum_int(i), humemdb_sum_real(r), \
+         humemdb_nan_null(r + 1) FROM t WHERE s = ? GROUP BY ALL ORDER BY s LIMIT 10",
+    )?;
+    let mut found = read.query([D::Text("a".into())])?;
+    while found.next()?.is_some() {}
+    conn.execute_batch("DELETE FROM w.\"t\" WHERE \"rowid\" IN (1); COMMIT")
+}
+
 /// A DuckDB database opened with the functions above registered. Dereferences to the connection. The
 /// database handle is closed after the connection (field order), because the `duckdb` crate's connection
 /// made from a raw database does not close it.
@@ -573,15 +708,38 @@ impl Drop for RawDb {
     }
 }
 
-/// The configuration of every DuckDB database that this crate opens: no extension is installed or loaded, and,
-/// unless `external_access`, no address or file is reached but the database's own and its temporary ones (#839): a
-/// library inside another program downloads nothing by itself. The external access cannot be turned on again while
-/// the database runs. The caller destroys the configuration.
+/// What a DuckDB database that this crate opens is for, which sets its threads (#839).
+#[derive(Clone, Copy)]
+pub(crate) enum Instance {
+    /// The copy of a database: at most four `threads` (the caller's own thread is one of them), so that a program
+    /// that embeds HumemDB keeps its cores, and four `async_threads`. DuckDB's own are one per core and many more.
+    Copy,
+    /// A database in memory that only parses a statement: the caller's thread is enough.
+    Parser,
+}
+
+/// The configuration of every DuckDB database that this crate opens, given at the open so that no other thread
+/// starts first: the threads of `instance`; no extension installed or loaded, and none from the community store;
+/// and, unless `external_access`, no address or file reached but the database's own and its temporary ones (#839):
+/// a library inside another program downloads nothing by itself. The external access cannot be turned on again
+/// while the database runs. No memory limit is set, so DuckDB's own holds. The caller destroys the configuration.
 ///
 /// # Safety
 ///
 /// Calls DuckDB's C API; the handle returned is destroyed once, with `duckdb_destroy_config`.
-pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_config> {
+pub(crate) unsafe fn closed_config(
+    instance: Instance,
+    external_access: bool,
+) -> Option<ffi::duckdb_config> {
+    let (threads, async_threads) = match instance {
+        Instance::Copy => {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            (cores.min(4), 4)
+        }
+        Instance::Parser => (1, 0),
+    };
+    let threads = std::ffi::CString::new(threads.to_string()).ok()?;
+    let async_threads = std::ffi::CString::new(async_threads.to_string()).ok()?;
     let mut config: ffi::duckdb_config = std::ptr::null_mut();
     // SAFETY: the handle is created here, and destroyed here when a setting fails
     unsafe {
@@ -592,6 +750,9 @@ pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_
             (c"duckdb_api", c"rust"),
             (c"autoinstall_known_extensions", c"false"),
             (c"autoload_known_extensions", c"false"),
+            (c"allow_community_extensions", c"false"),
+            (c"threads", threads.as_c_str()),
+            (c"async_threads", async_threads.as_c_str()),
         ];
         if !external_access {
             settings.push((c"enable_external_access", c"false"));
@@ -656,12 +817,13 @@ impl Duck {
             ),
             None => None,
         };
+        let entry = open_entry();
         // SAFETY: each handle is created, used and, unless it moves into the result, destroyed here
         unsafe {
             // DuckDB names the log of `a?b.db` `a.wal?b.db`, which the names it allows by itself do not cover: there
             // those names are allowed first, and the external access is turned off once the database is open
             let query = c_path.as_deref().and_then(|p| query_path(p.to_bytes()));
-            let config = closed_config(query.is_some())
+            let config = closed_config(Instance::Copy, query.is_some())
                 .ok_or_else(|| fail("DuckDB could not create a configuration".into()))?;
             let set = |k: &CStr, v: &CStr| ffi::duckdb_set_config(config, k.as_ptr(), v.as_ptr());
             let mut ok = true;
@@ -716,6 +878,8 @@ impl Duck {
             conn.execute_batch(
                 "CREATE OR REPLACE TEMP MACRO humemdb_nan_null(x) AS CASE WHEN isnan(x) THEN NULL ELSE x END",
             )?;
+            // it takes the list of the copy's threads, which comes before this lock
+            drop(entry);
             // a background thread of the copy interrupts it when the process ends or the database closes (#777)
             crate::copy_life::duck_opened(conn.interrupt_handle());
             Ok(Duck { conn, _db: guard })
@@ -725,6 +889,26 @@ impl Duck {
 
 #[cfg(test)]
 mod tests {
+    /// A failed warm-up is silent, and the fix for #885 is then off: a DuckDB that refuses one of its
+    /// statements must fail here.
+    #[test]
+    fn the_warm_up_runs() {
+        super::warm_up().unwrap();
+    }
+
+    /// A fork holds the lock that every open of DuckDB takes (#885): an open waits until the fork is over.
+    #[test]
+    fn an_open_of_duckdb_waits_for_a_fork() {
+        // warmed up before the locks are taken, so that only the lock explains the wait below
+        drop(super::Duck::open(None, false).unwrap());
+        let locks = crate::lock_for_fork();
+        let open = std::thread::spawn(|| drop(super::Duck::open(None, false).unwrap()));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!open.is_finished(), "the open did not wait");
+        drop(locks);
+        open.join().unwrap();
+    }
+
     use super::*;
 
     /// xorshift64*, a fixed generator so that a failure repeats.
@@ -920,6 +1104,47 @@ mod tests {
 
     fn duck() -> Duck {
         Duck::open(None, false).unwrap()
+    }
+
+    /// `threads`, `async_threads`, and whether DuckDB may install, load, or fetch an extension, or reach a file of
+    /// its own choosing, as DuckDB itself reports them.
+    fn settings(c: &duckdb::Connection) -> (i64, i64, [bool; 4]) {
+        let sql = "SELECT CAST(current_setting('threads') AS BIGINT), \
+                   CAST(current_setting('async_threads') AS BIGINT), \
+                   current_setting('autoinstall_known_extensions'), \
+                   current_setting('autoload_known_extensions'), \
+                   current_setting('allow_community_extensions'), \
+                   current_setting('enable_external_access')";
+        c.query_row(sql, [], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+            ))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_parser_database_runs_on_the_callers_thread() {
+        // SAFETY: each handle is created, used, and destroyed here, or moves into `conn`, which is dropped first
+        unsafe {
+            let mut config = closed_config(Instance::Parser, false).unwrap();
+            let mut db: ffi::duckdb_database = std::ptr::null_mut();
+            let opened =
+                ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
+            ffi::duckdb_destroy_config(&mut config);
+            assert_eq!(opened, ffi::DuckDBSuccess);
+            let db = RawDb(db);
+            let conn = duckdb::Connection::open_from_raw(db.0).unwrap();
+            assert_eq!(settings(&conn), (1, 0, [false; 4]));
+        }
+    }
+
+    #[test]
+    fn the_copy_runs_with_at_most_four_threads_and_fetches_nothing() {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(settings(&duck()), (cores.min(4) as i64, 4, [false; 4]));
     }
 
     /// The functions, as DuckDB runs them over several threads and chunks, against SQLite's own `sum` and `avg`.

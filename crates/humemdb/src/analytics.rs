@@ -293,10 +293,6 @@ enum Build {
     Failed(i64, i64, String),
 }
 
-/// Why a read in a fork handler starts no build.
-pub(crate) const FORKING: &str =
-    "SQLite: this thread is inside a fork, so no build of the copy starts";
-
 /// What asking for a background build did.
 pub(crate) enum Started {
     /// A build runs now (this call started it, or an earlier one is still running).
@@ -305,8 +301,6 @@ pub(crate) enum Started {
     Failed(String),
     /// The pool has no reader connection (`Options.readers` is 0) for the build to use.
     NoReader,
-    /// This thread is inside a fork, and the list of the threads is locked ([`crate::copy_life::forking`]).
-    Forking,
 }
 
 struct Sidecar {
@@ -451,7 +445,7 @@ fn open_duck(path: &Path) -> std::result::Result<Duck, duckdb::Error> {
 }
 
 /// Whether `sql` is one statement by its text alone: only `;` ends a statement, and DuckDB splits only a `PIVOT` by
-/// itself. It saves [`statement_count`], which opens a DuckDB database of its own, with its threads: several
+/// itself. It saves [`statement_count`], which opens a DuckDB database of its own: several
 /// milliseconds, more than the rest of a small read (#695).
 fn surely_one_statement(sql: &str) -> bool {
     let word = b"pivot";
@@ -471,8 +465,10 @@ fn statement_count(sql: &str) -> Result<usize> {
         .map_err(|_| Error::Misuse("an analytical query has no NUL character".into()))?;
     // SAFETY: each handle is created, used, and destroyed here, in this order, and not shared
     unsafe {
+        let entry = crate::exact_sum::open_entry();
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
-        let Some(mut config) = crate::exact_sum::closed_config(false) else {
+        let parser = crate::exact_sum::Instance::Parser;
+        let Some(mut config) = crate::exact_sum::closed_config(parser, false) else {
             return Err(analytics_error("DuckDB could not create a configuration"));
         };
         let opened = ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
@@ -483,7 +479,9 @@ fn statement_count(sql: &str) -> Result<usize> {
             ));
         }
         let mut con: ffi::duckdb_connection = std::ptr::null_mut();
-        let out = if ffi::duckdb_connect(db, &mut con) != ffi::DuckDBSuccess {
+        let connected = ffi::duckdb_connect(db, &mut con);
+        drop(entry);
+        let out = if connected != ffi::DuckDBSuccess {
             Err(analytics_error(
                 "DuckDB could not connect to a database in memory",
             ))
@@ -921,7 +919,6 @@ impl Database {
             Started::NoReader => {
                 return Err("SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".into());
             }
-            Started::Forking => return Err(FORKING.into()),
             Started::Failed(why) => {
                 return Err(format!(
                     "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
@@ -995,9 +992,6 @@ impl Database {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
-        }
-        if crate::copy_life::forking() {
-            return Started::Forking;
         }
         let mut build = lock(&self.shared.analytics.2);
         match &*build {
@@ -2464,7 +2458,7 @@ mod tests {
         };
         let statements = [
             "SELECT * FROM read_parquet('none.parquet')",
-            "SELECT json_valid('{}')",
+            "SELECT excel_text(1, '0.00')",
         ];
         let error = |c: &duckdb::Connection, sql: &str| {
             c.execute_batch(sql)
@@ -2487,9 +2481,13 @@ mod tests {
         statements.into_iter().for_each(refused);
         // no directory for an extension was made
         assert!(!dir.join("copy").exists());
-        ["INSTALL parquet", "LOAD parquet"]
-            .into_iter()
-            .for_each(refused);
+        [
+            "INSTALL parquet",
+            "LOAD parquet",
+            "INSTALL h3 FROM community",
+        ]
+        .into_iter()
+        .for_each(refused);
         // files that exist, outside the copy: DuckDB as compiled reads, attaches and writes them, the copy does not
         let outside = dir.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -2515,8 +2513,7 @@ mod tests {
             assert_eq!(error(&plain, sql), "", "{sql}");
         }
         // a sort that does not fit in memory still writes its temporary files beside the copy
-        copy.execute_batch("SET threads = 1; SET memory_limit = '64MB'")
-            .unwrap();
+        copy.execute_batch("SET memory_limit = '64MB'").unwrap();
         let spilled: i64 = copy
             .query_row(
                 "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(i)) AS n FROM range(4000000) t(i))",
@@ -2529,6 +2526,84 @@ mod tests {
             dir.join("copy.duckdb.tmp").exists(),
             "the sort wrote no temporary files"
         );
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The JSON functions are compiled into the copy's DuckDB (#872), so they are there although it installs and
+    /// loads nothing. The extension also brings readers and writers of files: the copy refuses each, while DuckDB
+    /// with its external access on runs the same statements.
+    #[test]
+    fn the_copy_has_json_functions_and_reads_no_json_file() {
+        let dir = std::env::temp_dir().join(format!("humemdb-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).display().to_string();
+        std::fs::write(file("in.json"), "{\"x\":1}\n").unwrap();
+        let copy = super::open_duck(&dir.join("copy.duckdb")).unwrap();
+        let none = |c: &duckdb::Connection| {
+            c.execute_batch(&format!(
+                "SET extension_directory = '{}'; CREATE TEMP TABLE t (x BIGINT)",
+                file("extensions")
+            ))
+            .unwrap();
+        };
+        none(&copy);
+        let got: (String, String) = copy
+            .query_row(
+                "SELECT json_extract_string(body, '$.kind'), body ->> '$.kind'
+                 FROM (SELECT '{\"kind\":\"fact\"}' AS body)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(got, ("fact".to_string(), "fact".to_string()));
+        let input = file("in.json");
+        let mut reach: Vec<String> = [
+            "read_json",
+            "read_json_auto",
+            "read_json_objects",
+            "read_ndjson",
+        ]
+        .iter()
+        .map(|f| format!("SELECT * FROM {f}('{input}')"))
+        .collect();
+        reach.push(format!("SELECT * FROM '{input}'"));
+        reach.push(format!("COPY t FROM '{input}' (FORMAT json)"));
+        reach.push(format!(
+            "COPY (SELECT 1 AS x) TO '{}' (FORMAT json)",
+            file("out.json")
+        ));
+        // the extension also runs a statement given as JSON: it has no more access than the one that carries it
+        reach.push(format!(
+            "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM read_json(''{input}'')'))"
+        ));
+        let run = |c: &duckdb::Connection, sql: &str| {
+            c.execute_batch(sql)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        };
+        for sql in &reach {
+            let e = run(&copy, sql);
+            assert!(e.contains("Permission Error"), "{sql}: {e}");
+        }
+        assert!(!dir.join("out.json").exists());
+        assert!(!dir.join("extensions").exists());
+        let plain = duckdb::Connection::open_in_memory().unwrap();
+        none(&plain);
+        // part of the build, not a file that was loaded (the copy may not list its extensions: that reads a directory)
+        let how: String = plain
+            .query_row(
+                "SELECT install_mode FROM duckdb_extensions() WHERE extension_name = 'json' AND loaded",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(how, "STATICALLY_LINKED");
+        for sql in &reach {
+            assert_eq!(run(&plain, sql), "", "{sql}");
+        }
         drop(copy);
         std::fs::remove_dir_all(&dir).unwrap();
     }

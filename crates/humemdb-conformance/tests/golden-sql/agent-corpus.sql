@@ -46,7 +46,7 @@ SELECT "m48"."c9" AS "c49" FROM (SELECT "n13"."id" AS "c4", "n14"."content" AS "
 
 -- case agent.important (fixture agent)
 -- query, binds ?1=$min
-SELECT "m10"."c8" AS "c11", "m10"."c6" AS "c12" FROM (SELECT "n9"."importance" AS "c6", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE (("m10"."c6" >= ?1) AND ("m10"."c6" < '')) ORDER BY CASE WHEN ("c12" < CAST('' AS BLOB)) THEN ("c12" < '') END DESC NULLS FIRST, "c12" DESC NULLS FIRST;
+SELECT "m10"."c8" AS "c11", "m10"."c6" AS "c12" FROM (SELECT "n9"."importance" AS "c6", "n9"."text" AS "c8" FROM "memory" AS "n9") AS "m10" WHERE (("m10"."c6" >= ?1) AND ((+ "m10"."c6") < '')) ORDER BY CASE WHEN ("c12" < CAST('' AS BLOB)) THEN ("c12" < '') END DESC NULLS FIRST, "c12" DESC NULLS FIRST;
 
 -- case agent.topics_without_memories (fixture agent)
 -- query
@@ -78,7 +78,7 @@ SELECT "m6"."c3" AS "c7", coalesce("m6"."c4", 'unknown') AS "c8" FROM (SELECT "n
 
 -- case agent.active_topics (fixture agent)
 -- query
-SELECT "w22"."c20" AS "c23", "w22"."c21" AS "c24" FROM (SELECT "m17"."c11" AS "c18", "m17"."c12" AS "c19", "m17"."c13" AS "c20", count("m17"."c1") AS "c21" FROM (SELECT "r16"."_from" AS "c1", "n15"."_key" AS "c11", '["Topic"]' AS "c12", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c11", "m17"."c12", "m17"."c13") AS "w22" WHERE (("w22"."c21" >= 2) AND ("w22"."c21" < ''));
+SELECT "w22"."c20" AS "c23", "w22"."c21" AS "c24" FROM (SELECT "m17"."c11" AS "c18", "m17"."c12" AS "c19", "m17"."c13" AS "c20", count("m17"."c1") AS "c21" FROM (SELECT "r16"."_from" AS "c1", "n15"."_key" AS "c11", '["Topic"]' AS "c12", "n15"."name" AS "c13" FROM "topic" AS "n15" JOIN "about" AS "r16" WHERE (("r16"."_from" IS NOT NULL) AND ("r16"."_to" = "n15"."_key"))) AS "m17" GROUP BY "m17"."c11", "m17"."c12", "m17"."c13") AS "w22" WHERE (("w22"."c21" >= 2) AND ((+ "w22"."c21") < ''));
 
 -- case agent.mentions_between (fixture agent)
 -- query
@@ -653,7 +653,7 @@ SELECT DISTINCT "m39"."c3" AS "c40" FROM (SELECT "n30"."name" AS "c3", "n32"."na
 
 -- case langchain.module.15-24 (fixture langchain)
 -- query
-SELECT "w27"."c25" AS "c28" FROM (SELECT "m22"."c1" AS "c23", "m22"."c2" AS "c24", "m22"."c3" AS "c25", count(DISTINCT "m22"."c14") AS "c26" FROM (SELECT "n17"."_key" AS "c1", '["Person"]' AS "c2", "n17"."name" AS "c3", "n19"."_key" AS "c14", "n19"."name" AS "c16" FROM "person" AS "n17" JOIN "person" AS "n19" JOIN "directed" AS "r20" JOIN "acted_in" AS "r21" WHERE (((("r20"."_from" = "n17"."_key") AND ("r20"."_to" IS NOT NULL)) AND ("r21"."_from" = "n19"."_key")) AND ("r21"."_to" = "r20"."_to"))) AS "m22" WHERE (substr("m22"."c16", 1, length('John')) = 'John') GROUP BY "m22"."c1", "m22"."c2", "m22"."c3") AS "w27" WHERE (("w27"."c26" >= 3) AND ("w27"."c26" < ''));
+SELECT "w27"."c25" AS "c28" FROM (SELECT "m22"."c1" AS "c23", "m22"."c2" AS "c24", "m22"."c3" AS "c25", count(DISTINCT "m22"."c14") AS "c26" FROM (SELECT "n17"."_key" AS "c1", '["Person"]' AS "c2", "n17"."name" AS "c3", "n19"."_key" AS "c14", "n19"."name" AS "c16" FROM "person" AS "n17" JOIN "person" AS "n19" JOIN "directed" AS "r20" JOIN "acted_in" AS "r21" WHERE (((("r20"."_from" = "n17"."_key") AND ("r20"."_to" IS NOT NULL)) AND ("r21"."_from" = "n19"."_key")) AND ("r21"."_to" = "r20"."_to"))) AS "m22" WHERE (substr("m22"."c16", 1, length('John')) = 'John') GROUP BY "m22"."c1", "m22"."c2", "m22"."c3") AS "w27" WHERE (("w27"."c26" >= 3) AND ((+ "w27"."c26") < ''));
 
 -- case langchain.module.15-28 (fixture langchain)
 -- query

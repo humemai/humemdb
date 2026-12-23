@@ -360,18 +360,22 @@ fn rowid_alias(
     Ok(alias)
 }
 
-/// The plan of `sql` read as a cost estimate, or why it cannot be (the statement then stays on
-/// SQLite).
+/// Why a read whose facts are older than the schema it would run on stays on SQLite. A background build of the copy
+/// changes the schema when it starts (its change log and triggers), so a read at that moment can meet it.
+pub(crate) const SCHEMA_MOVED: &str = "SQLite: the schema changed while the statement was checked";
+
+/// The plan of `sql` read as a cost estimate, `None` when it names something that cannot be sized, or
+/// [`SCHEMA_MOVED`]: says nothing about the statement, so it is not remembered. SQLite runs the read in both cases.
 pub(crate) fn estimate(
     c: &Connection,
     sql: &str,
     params: &[Value],
     facts: &crate::routing::Facts,
-) -> Result<Option<Estimate>> {
-    // the facts are read before this snapshot: a schema that changed since is not sized from them (the read stays on SQLite)
+) -> Result<std::result::Result<Option<Estimate>, &'static str>> {
+    // the facts are read before this snapshot: a schema that changed since is not sized from them
     let version: i64 = crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
     if version != facts.version {
-        return Ok(None);
+        return Ok(Err(SCHEMA_MOVED));
     }
     let tables = &facts.tables;
 
@@ -424,19 +428,19 @@ pub(crate) fn estimate(
     let mut est = Estimate::default();
     let mut read: HashSet<String> = HashSet::new();
     if groups.is_empty() {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
             let Some(table) = resolve(&s.name, tables, &words) else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             let n = match table_rows.get(&table) {
                 Some(n) => *n,
                 None => match rowid_alias(c, &table, facts)? {
                     // every alias shadowed by a column: no cheap count
-                    None => return Ok(None),
+                    None => return Ok(Ok(None)),
                     Some(alias) => match crate::analytics::row_cached(
                         c,
                         &format!(
@@ -448,7 +452,7 @@ pub(crate) fn estimate(
                     ) {
                         Ok(n) => n as f64,
                         // a WITHOUT ROWID table has no cheap count
-                        Err(_) => return Ok(None),
+                        Err(_) => return Ok(Ok(None)),
                     },
                 },
             };
@@ -486,7 +490,7 @@ pub(crate) fn estimate(
             }
         }
     }
-    Ok(Some(est))
+    Ok(Ok(Some(est)))
 }
 
 #[cfg(test)]
@@ -510,6 +514,7 @@ mod tests {
             let (_, facts) = db.facts().unwrap();
             db.snapshot(|c| estimate(c, "SELECT z FROM t WHERE y = 5", &[], &facts))
                 .unwrap()
+                .expect("the facts are of this schema")
                 .expect("the read can be sized")
                 .touched
         };
@@ -521,6 +526,11 @@ mod tests {
         assert_eq!(touched(), search);
         db.execute_batch("DROP INDEX i").unwrap();
         assert_eq!(touched(), scan);
+        // facts read before the schema changed say nothing about whether the statement can be sized
+        let (_, old) = db.facts().unwrap();
+        db.execute_batch("CREATE TABLE other (x)").unwrap();
+        let late = db.snapshot(|c| estimate(c, "SELECT z FROM t WHERE y = 5", &[], &old));
+        assert_eq!(late.unwrap().err(), Some(SCHEMA_MOVED));
         let _ = std::fs::remove_dir_all(dir);
     }
 

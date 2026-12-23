@@ -25,8 +25,9 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 # Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes
 # measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the
 # default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does
-# not allow) to fetch a prebuilt library, and an embedded copy needs no network.
-duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"], optional = true }
+# not allow) to fetch a prebuilt library, and an embedded copy needs no network. `json` compiles DuckDB's
+# own JSON extension in (#872): the copy installs and loads none, so what is not compiled in is not there.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "json"], optional = true }
 
 # The target condition under which rusqlite uses libsqlite3-sys (wasm32-unknown-unknown uses
 # sqlite-wasm-rs instead). A direct dependency, so that build.rs gets the bundled header
@@ -63,6 +64,10 @@ name = "exact_sum_cost"
 required-features = ["analytics"]
 
 [dev-dependencies]
+# The parser of the typed routing (#857), in tests only until it replaces the token rules. Pinned: the
+# rules name its tree's nodes.
+fallible-iterator = "0.3"
+sqlite3-parser = "=0.17.0"
 humemdb-conformance = { path = "../humemdb-conformance" }
 serde_json = "1.0.157"
 

@@ -293,10 +293,6 @@ enum Build {
     Failed(i64, i64, String),
 }
 
-/// Why a read in a fork handler starts no build.
-pub(crate) const FORKING: &str =
-    "SQLite: this thread is inside a fork, so no build of the copy starts";
-
 /// What asking for a background build did.
 pub(crate) enum Started {
     /// A build runs now (this call started it, or an earlier one is still running).
@@ -305,8 +301,6 @@ pub(crate) enum Started {
     Failed(String),
     /// The pool has no reader connection (`Options.readers` is 0) for the build to use.
     NoReader,
-    /// This thread is inside a fork, and the list of the threads is locked ([`crate::copy_life::forking`]).
-    Forking,
 }
 
 struct Sidecar {
@@ -922,7 +916,6 @@ impl Database {
             Started::NoReader => {
                 return Err("SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".into());
             }
-            Started::Forking => return Err(FORKING.into()),
             Started::Failed(why) => {
                 return Err(format!(
                     "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
@@ -996,9 +989,6 @@ impl Database {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
-        }
-        if crate::copy_life::forking() {
-            return Started::Forking;
         }
         let mut build = lock(&self.shared.analytics.2);
         match &*build {

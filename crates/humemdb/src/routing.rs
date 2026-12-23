@@ -1160,7 +1160,6 @@ impl Database {
             return Err(match started {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
-                Started::Forking => crate::analytics::FORKING.to_string(),
                 Started::Failed(why) => last_work_failed(&why),
             });
         }
@@ -1264,7 +1263,6 @@ impl Database {
                         verdict.reason
                     ),
                     Started::NoReader => NO_READER_NO_BUILD.to_string(),
-                    Started::Forking => crate::analytics::FORKING.to_string(),
                     Started::Failed(why) => last_work_failed(&why),
                 })
             }

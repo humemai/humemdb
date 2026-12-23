@@ -1,8 +1,10 @@
 # Step 2: the typed verdict replaces the token rules
 
-`Database::query` now asks `crates/humemdb/src/routing/walk.rs`, and the token rules are gone. The counts, costs, and coverage below were measured at commit `9901fb11` of the pull request, where both verdicts were still in the tree (`routing/compare.rs`). After it came the removal of the old rules, `min(x)` and `max(x)` before `IS NULL` (no longer held to be decided from statistics), and the refusals that a review asked for, listed below.
+`Database::query` now asks `crates/humemdb/src/routing/walk.rs`, and the token rules are gone. The counts of old against new and the costs below were measured at commit `9901fb11` of the pull request, where both verdicts were still in the tree (`routing/compare.rs`). After it came the removal of the old rules, `min(x)` and `max(x)` before `IS NULL` (no longer held to be decided from statistics), and the refusals that a review asked for, listed below.
 
 ## Which statements may use the copy
+
+The coverage of agents' statements and the size were measured again at `fd9286fb`, with those refusals in; the counts of allowed statements did not change.
 
 | texts | compared | old rules allow | typed verdict allows | only typed | only old |
 |---|---:|---:|---:|---:|---:|
@@ -67,7 +69,7 @@ The verdict alone, 312 distinct statements without parameters, release build on 
 | typed, first time | 6.79 | 10.44 | 16.46 |
 | typed, kept by the text | 0.11 | 0.14 | 0.15 |
 
-A release program that uses the library with `analytics`, stripped, went from 61,532,472 to 61,684,792 bytes: 152 kB more, with the parser added and the token rules removed.
+A release program that uses the library with `analytics`, stripped, went from 61,532,472 to 61,696,696 bytes: 164 kB more, with the parser added and the token rules removed.
 
 ## Still open
 

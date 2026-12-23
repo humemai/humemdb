@@ -73,32 +73,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: uv
-        id: uv
         run: |
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Neo4j still gives the recorded answers
-        id: record
         run: >-
           uv run --no-project --with neo4j==6.4.1 --with apsw python -I
           crates/humemdb-conformance/tools/record_neo4j.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" "$NEO4J_IMAGE" --check
       - name: Neo4j still gives the recorded answers of the search cases (#244)
-        id: search
-        if: ${{ !cancelled() && steps.uv.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: >-
           uv run --no-project --with neo4j==6.4.1 python -I
           crates/humemdb-conformance/tools/record_search.py bolt://127.0.0.1:7687 "$NEO4J_PASSWORD" --check
       - name: Toolchain, the release pinned in rust-toolchain.toml
-        id: toolchain
         if: ${{ !cancelled() }}
         run: rustup toolchain install && rustc --version
       - name: vec1, the SQLite extension that the vector search cases load (#85)
-        id: vec1
         if: ${{ !cancelled() }}
         run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: Cases on the compiler
-        id: cases
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && steps.vec1.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         run: cargo run -p humemdb-conformance --locked | tee -a "$GITHUB_STEP_SUMMARY"
       # a failed run on main or on the schedule opens one issue "slow CI: conformance-neo4j failed" (a later failure
       # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
@@ -106,16 +100,14 @@ jobs:
         if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RECORD: ${{ steps.record.outcome }}
-          SEARCH: ${{ steps.search.outcome }}
-          CASES: ${{ steps.cases.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$RECORD" = failure ] || [ "$SEARCH" = failure ] || [ "$CASES" = failure ]; then
+          if [ "$JOB_STATUS" = failure ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: conformance-neo4j failed" "$body" bug area:testing
-          elif [ "$RECORD" = success ] && [ "$SEARCH" = success ] && [ "$CASES" = success ]; then
+          elif [ "$JOB_STATUS" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: conformance-neo4j failed" "$body"
           fi

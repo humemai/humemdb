@@ -51,8 +51,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      failed: ${{ (steps.tests.outcome == 'failure' || steps.smoke.outcome == 'failure') && 'true' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -64,7 +62,6 @@ jobs:
           shared-key: analytics
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests
-        id: tests
         # every test file that needs the feature, found by its first attribute: a new file runs without a change here;
         # and database.rs and cypher_allocations.rs, because with the feature a read goes through the router first (#724,
         # #719: the router once allocated for every read, which only the second of them sees)
@@ -77,7 +74,6 @@ jobs:
           echo "${targets[@]}"
           cargo test -p humemdb --features analytics --locked --no-fail-fast "${targets[@]}" --lib
       - name: Smoke, the entry point against DuckDB alone
-        id: smoke
         run: |
           cargo run -p humemdb --features analytics --locked --example analytics_smoke | tee smoke.txt
           { echo '```text'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -85,8 +81,6 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      failed: ${{ steps.clippy.outcome == 'failure' && 'true' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -97,7 +91,6 @@ jobs:
           shared-key: analytics
           save-if: false
       - name: Lint with the feature
-        id: clippy
         run: cargo clippy -p humemdb --features analytics --all-targets --locked -- -D warnings
 
   # a failed run on main or on the schedule opens one issue "slow CI: analytics failed" (a later failure
@@ -119,11 +112,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TEST: ${{ needs.test.result }}
           LINT: ${{ needs.lint.result }}
-          FAILED: ${{ needs.test.outputs.failed || needs.lint.outputs.failed }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$FAILED" = true ]; then
+          if [ "$TEST" = failure ] || [ "$LINT" = failure ]; then
             printf 'The run failed (test: %s, lint: %s): %s\n\nEvent: %s, commit %s.\n' "$TEST" "$LINT" "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: analytics failed" "$body" bug area:testing
           elif [ "$TEST" = success ] && [ "$LINT" = success ]; then

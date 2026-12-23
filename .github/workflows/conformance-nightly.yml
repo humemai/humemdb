@@ -59,7 +59,6 @@ jobs:
       - name: vec1, the SQLite extension that the vector search cases load (#85)
         run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: TCK scenarios, with the report
-        id: tck
         run: |
           cargo run -p humemdb-conformance --locked -- --tck-report "$RUNNER_TEMP/tck-report.json" \
             --tck-baseline crates/humemdb-conformance/tests/tck-outcomes.tsv | tee -a "$GITHUB_STEP_SUMMARY"
@@ -76,14 +75,14 @@ jobs:
         if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TCK: ${{ steps.tck.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$TCK" = failure ]; then
+          if [ "$JOB_STATUS" = failure ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: conformance-nightly tck failed" "$body" bug area:testing
-          elif [ "$TCK" = success ]; then
+          elif [ "$JOB_STATUS" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: conformance-nightly tck failed" "$body"
           fi
@@ -103,7 +102,6 @@ jobs:
         run: rustup toolchain install && rustc --version
       # fresh seeds, made from the clock and printed at the top of the log
       - name: Random graphs and queries against the evaluator, fresh seeds
-        id: differential
         run: |
           HUMEMDB_DIFF_FRESH=150 HUMEMDB_DIFF_QUERIES=400 \
             cargo test --release -p humemdb-conformance --test random_differential --locked -- --nocapture \
@@ -119,14 +117,14 @@ jobs:
         if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
         env:
           GH_TOKEN: ${{ github.token }}
-          DIFFERENTIAL: ${{ steps.differential.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$DIFFERENTIAL" = failure ]; then
+          if [ "$JOB_STATUS" = failure ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s. The log in the artifact `differential-log` has the seed of each failure.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: conformance-nightly differential failed" "$body" bug area:testing
-          elif [ "$DIFFERENTIAL" = success ]; then
+          elif [ "$JOB_STATUS" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: conformance-nightly differential failed" "$body"
           fi

@@ -59,12 +59,10 @@ jobs:
         run: bash crates/humemdb-conformance/tools/vec1.sh
       # the self test: a planted panic (FUZZ_CANARY) must be found and minimized, or the run proves nothing
       - name: Self test, a planted panic must be found and minimized
-        id: selftest
         run: |
           if FUZZ_CANARY=1 bench/coverage-fuzz/run.sh 1 "$RUNNER_TEMP/canary"; then echo "the planted panic was not found"; exit 1; fi
           ls "$RUNNER_TEMP"/canary/crashes/minimized-from-*
       - name: Fuzz, then minimize each crash
-        id: fuzz
         env:
           MINUTES: ${{ inputs.minutes || '10' }}
         run: bench/coverage-fuzz/run.sh "$MINUTES" "$RUNNER_TEMP/fuzz-coverage"
@@ -87,15 +85,14 @@ jobs:
         if: ${{ always() && github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          SELFTEST: ${{ steps.selftest.outcome }}
-          FUZZ: ${{ steps.fuzz.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$SELFTEST" = failure ] || [ "$FUZZ" = failure ]; then
+          if [ "$JOB_STATUS" = failure ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s. The artifact `fuzz-coverage` has the crashing inputs (`minimized-from-*` is the minimized one).\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: fuzz-coverage failed" "$body" bug area:testing
-          elif [ "$SELFTEST" = success ] && [ "$FUZZ" = success ]; then
+          elif [ "$JOB_STATUS" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: fuzz-coverage failed" "$body"
           fi

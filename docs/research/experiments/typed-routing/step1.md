@@ -68,6 +68,8 @@ SELECT max(other) FROM renamed
 
 ## How to repeat it
 
+`compare.rs` was removed in step 2; it is in the tree up to commit `9901fb11` of that pull request.
+
 ```sh
 W=/some/scratch/dir
 (cd types && uv run --no-project python statements.py $W)

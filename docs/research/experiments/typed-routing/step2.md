@@ -1,0 +1,74 @@
+# Step 2: the typed verdict replaces the token rules
+
+`Database::query` now asks `crates/humemdb/src/routing/walk.rs`, and the token rules are gone. The counts, costs, and coverage below were measured at commit `9901fb11` of the pull request, where both verdicts were still in the tree (`routing/compare.rs`). Two changes came after it: `min(x)` and `max(x)` before `IS NULL` no longer count as decidable from statistics, and code that only removes the old rules.
+
+## Which statements may use the copy
+
+| texts | compared | old rules allow | typed verdict allows | only typed | only old |
+|---|---:|---:|---:|---:|---:|
+| `sql-extras` | 1,197 | 281 | 390 | 109 | 0 |
+| `differential.rs` | 552 | 142 | 145 | 8 | 5 |
+| `routing.rs` | 120 | 48 | 55 | 8 | 1 |
+
+Counts include repeats. The same 1,200 agent-written statements on a database (`route-coverage/`, forced to DuckDB):
+
+| database | ran on SQLite | allowed before | allowed now | answers of the allowed |
+|---|---:|---:|---:|---|
+| the task's tables | 1,197 | 281 (23.5%) | 390 (32.6%) | 390 of 390 identical |
+| all 12 tables | 1,197 | 214 (17.9%) | 390 (32.6%) | 390 of 390 identical |
+
+## What only the typed verdict allows, and how it is checked
+
+| the old rules' reason | statements |
+|---|---:|
+| a result name that is also a numeric column | 53 |
+| a comparison compares a number with something that may be text | 50 |
+| IN of a subquery compares a number with something that may be text | 20 |
+| a REAL written as text has another form in DuckDB | 1 |
+| a REAL column or value beside an INTEGER is compared exactly in SQLite and as DOUBLE in DuckDB | 1 |
+
+Each shape that types allow is generated with random columns, operators, and values over tables with `NULL`, `-0.0`, integers past 2^53, number-like and empty text, BLOBs, and one column name in several tables with several types, and run forced on DuckDB and on SQLite (`the_classes_that_types_allow_answer_as_sqlite_does` in `tests/differential.rs`; the same shapes are part of the seeded random comparison). No routed statement differed.
+
+| class | statements | run on the copy | rows compared | kept on SQLite | refused by both |
+|---|---:|---:|---:|---:|---:|
+| sum and avg of a column of a subquery | 300 | 197 | 753 | 74 | 29 |
+| a type known per table, not by name | 300 | 241 | 9,596 | 59 | 0 |
+| an aggregate or a subquery in a comparison | 300 | 94 | 511 | 165 | 41 |
+| a column of a subquery in a comparison | 300 | 220 | 1,424 | 80 | 0 |
+| a result name that is also a column | 300 | 299 | 3,474 | 1 | 0 |
+| integer division of typed values | 300 | 227 | 1,823 | 35 | 38 |
+| a number as a condition | 300 | 275 | 3,889 | 25 | 0 |
+| written in a way the token rules did not read | 300 | 275 | 3,205 | 25 | 0 |
+| a BLOB or DATE column of another table | 300 | 232 | 857 | 68 | 0 |
+| min and max of typed values | 300 | 287 | 287 | 13 | 0 |
+
+SQLite stores an infinity and no `NaN` (it keeps `NULL`), so the tables hold infinities only; an expression of `+ - *` that would make a `NaN` on the copy is wrapped to give `NULL` (#737).
+
+## What only the old rules allowed
+
+- Three reads of a view (`SELECT avg(w) FROM v`, two over `renamed`). The copy has no views, so DuckDB failed on each and SQLite answered: no read lost the copy. The exception is a view named like one of DuckDB's system views, which was answered from DuckDB's catalog ([#902](https://github.com/humemai/humemdb/issues/902)).
+- `SELECT sum(j) FROM e HAVING max(r) IS NULL` and two like it. The old answer was right, and the typed verdict allows them too.
+
+## Found while replacing them
+
+- A double-quoted name that no source declares, and a view named like a DuckDB system view, gave other answers on the copy under the old rules (#902).
+- `HAVING max(r) > 1000000` beside a sum of integers: DuckDB knows `max(r)` from the table's statistics, drops the groups, and never adds the sum, where SQLite raises on an overflow. The old rules refused the comparison for another reason; the typed verdict refuses `min` and `max` in such a `HAVING`.
+- `IS` and `IS NOT` with a value that is not `NULL` are refused: DuckDB does not read them.
+
+## Cost
+
+The verdict alone, 312 distinct statements without parameters, release build on an efficiency core of a shared server, best of 20 runs of each:
+
+| microseconds | median | 90th percentile | largest |
+|---|---:|---:|---:|
+| old rules | 5.38 | 9.72 | 21.92 |
+| typed, first time | 6.79 | 10.44 | 16.46 |
+| typed, kept by the text | 0.11 | 0.14 | 0.15 |
+
+A release program that uses the library with `analytics`, stripped, went from 61,532,472 to 61,684,792 bytes: 152 kB more, with the parser added and the token rules removed.
+
+## Still open
+
+- `WITH` is still refused, so the hole of a CTE that names a later CTE stays closed; typing `WITH` needs all its names bound first.
+- `FILTER`, `OVER`, `WITH`, `round`, the set operations, `CAST`, `LIKE`, `substr`, and `group_concat` are now the largest refusals of agents' statements (#857).
+- `LIMIT a, b` is refused from the tokens until `sqlite3-parser` releases its fix.

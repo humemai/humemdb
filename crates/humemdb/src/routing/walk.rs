@@ -626,7 +626,7 @@ impl Walk<'_> {
             Expr::Literal(Literal::Numeric(n)) if !n.contains(['.', 'e', 'E']) => {
                 return Ok(rules::number(n)?.1);
             }
-            Expr::Variable(v) if v.is_empty() => {
+            Expr::Variable("") => {
                 let k = self.next_param;
                 self.next_param += 1;
                 if let Some(Value::Integer(_)) = self.params.get(k) {
@@ -1012,7 +1012,13 @@ impl Walk<'_> {
         clause: Clause,
         depth: usize,
     ) -> R<Node> {
+        let extreme = self.seen.extreme;
+        // whether `min(x)` or `max(x)` is NULL is not in the statistics: DuckDB reads the rows (probed, #857)
+        let of_extreme = matches!(unbracketed(x), Expr::FunctionCall { name, .. } if matches!(name_of(name.0).as_str(), "min" | "max"));
         let x = self.expr(x, scope, clause, depth)?;
+        if of_extreme {
+            self.seen.extreme = extreme;
+        }
         Ok(Node {
             ex: Ex::CONDITION,
             sql: format!("({} IS {}NULL)", x.sql, if not { "NOT " } else { "" }),

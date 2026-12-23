@@ -1928,12 +1928,20 @@ fn a_name_the_statement_defines_takes_no_type_from_a_column_of_that_name() {
         .query_on("SELECT avg(w) FROM m", &[], Engine::DuckDb)
         .unwrap();
     assert_eq!(plain.engine, Engine::DuckDb);
+    // #648, #857: a column of a subquery has the type of what it holds, so its sum is asked for by that type
     for sql in [
-        // #648: the alias carries INTEGER values
         "SELECT avg(w) FROM (SELECT hits AS w FROM m) s",
         "SELECT avg(w) FROM (SELECT hits w FROM m) s",
         "SELECT avg(w) FROM (SELECT hits AS \"w\" FROM m) s",
         "SELECT avg(w) FROM (SELECT w FROM (SELECT hits AS w FROM m) a) b",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    for sql in [
+        // the alias carries INTEGER values through a join, and the copy has no views
         "SELECT avg(w) FROM (SELECT hits AS w FROM m) a JOIN (SELECT 1 AS k) b",
         "SELECT avg(w) FROM v",
         // #649: the alias carries text, compared as a number
@@ -1978,6 +1986,7 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         "SELECT agent, avg(score) AS score FROM t WHERE score > 1 GROUP BY agent ORDER BY score DESC, agent LIMIT 2",
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
+        "SELECT (SELECT avg(score) AS score FROM t) AS q, score FROM t",
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
@@ -1989,7 +1998,6 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent HAVING hits > 1 ORDER BY agent",
         "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
         "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
-        "SELECT (SELECT avg(score) AS score FROM t) AS q, score FROM t",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
         // the alias is text, and a table may not hold the column: the name may point at the alias
         "SELECT agent AS hits FROM t WHERE hits = 5",
@@ -2000,10 +2008,12 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         assert_eq!(got.engine, Engine::Sqlite, "{sql}");
         same(sql, &want, &got.rows);
     }
-    // a subquery that defines the name keeps the outer use on SQLite
+    // the outer use of a subquery's alias has the type of what the subquery holds (#857)
     let sql = "SELECT avg(score) FROM (SELECT avg(score) AS score FROM t) s";
+    let want = db.query(sql, &[]).unwrap();
     let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-    assert_eq!(got.engine, Engine::Sqlite, "{sql}");
+    assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+    same(sql, &want, &got.rows);
     let _ = std::fs::remove_dir_all(dir);
 }
 

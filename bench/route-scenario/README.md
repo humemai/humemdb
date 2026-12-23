@@ -21,7 +21,7 @@ Seeded and built on the fly (`src/main.rs`), never stored: the same seed gives t
 
 | model | table | share of rows | what the agent does with it |
 |---|---|---|---|
-| table | `facts` (35%), `topics` (5,000 rows) | facts logged with agent, topic, kind, importance, hits | recall of recent context by agent, a fact by id; heavy: `table_agg`, `table_join`, `table_intsum` (counts, averages, a join with `topics`, an integer `sum`) |
+| table | `facts` (35%), `topics` (1 per 200 rows, at most 5,000) | facts logged with agent, topic, kind, importance, hits | recall of recent context by agent, a fact by id; heavy: `table_agg`, `table_join`, `table_intsum` (counts, averages, a join with `topics`, an integer `sum`) |
 | time series | `readings` (rowid table) and `readings_wr` (`WITHOUT ROWID`, the layout of #430), 25% (the second table repeats the points and is not counted) | one reading per row, 1,000 series, one point per series every 20 s | a short range of one series; heavy: `ts_hourly` (averages per hour over the last 40% of time, all series), `ts_series` (average per series), each on both tables |
 | document | `docs` with an expression index on `$.kind`, 15% | JSON documents with kind, amount, tags, text | a document by id; heavy: `doc_total` (totals over a JSON field of every document, by kind), `doc_avg` |
 | key-value | `kv` (`WITHOUT ROWID`), 5% | 100-byte values | lookups only; none expected to reach DuckDB, reported to show it |
@@ -122,7 +122,7 @@ Not a member of the workspace (the bundled DuckDB takes minutes to compile).
 
 ## Claims, sizes, and where the estimates come from
 
-A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. Timed: run them through the Tower on a host the Tower assigns, never on the laptop; they may share the host with other jobs (see "Side by side").
+A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. The size is `1k`, `10k`, `100k`, `1m`, or `10m`; `topics` holds one row per 200 rows, at most 5,000. The verdict rules above are written for 1M and 10M: `summarize.py` applies the 10M bar to the largest size it is given, so read the small sizes beside at least one of those. Timed: run them through the Tower on a host the Tower assigns, never on the laptop; they may share the host with other jobs (see "Side by side").
 
 | claims (r1) | CPUs | memory | disk | hours each (10M / 1M) | count |
 |---|---|---|---|---|---|

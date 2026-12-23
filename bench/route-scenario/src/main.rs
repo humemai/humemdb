@@ -77,7 +77,11 @@ fn trace(name: &str) -> R<Trace> {
 }
 
 const T0: i64 = 1_700_000_000;
-const TOPICS: i64 = 5000;
+/// Rows of `topics`: one per 200 rows of the trace and at most 5,000, so that a small size is not mostly topics (the
+/// same 5,000 as before from 1M rows up).
+fn topics(total_rows: u64) -> i64 {
+    (total_rows / 200).clamp(1, 5000) as i64
+}
 /// Shares of the rows: facts, readings, documents, key-values, graph (persons and their relationships).
 const SHARE: [f64; 5] = [0.35, 0.25, 0.15, 0.05, 0.20];
 const KINDS: [&str; 4] = ["fact", "plan", "chat", "note"];
@@ -612,7 +616,7 @@ fn ins(db: &Database, sql: &str, p: Vec<Value>) -> R<()> {
 }
 
 /// Insert rows `from..to` of model `m` in one transaction.
-fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64) -> R<()> {
+fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64, topics: i64) -> R<()> {
     db.transaction(|tx| {
         for i in from..to {
             let x = mix(i, seed + m as u64);
@@ -620,7 +624,7 @@ fn write(db: &Database, m: usize, from: u64, to: u64, seed: u64) -> R<()> {
                 0 => {
                     tx.execute("INSERT INTO facts (agent, topic, kind, importance, hits, ts) VALUES (?, ?, ?, ?, ?, ?)", &[
                         Value::Integer((x % 200) as i64),
-                        Value::Integer(1 + (mix(x, 1) % TOPICS as u64) as i64),
+                        Value::Integer(1 + (mix(x, 1) % topics as u64) as i64),
                         Value::from(KINDS[(mix(x, 2) % 4) as usize]),
                         Value::Real((mix(x, 3) % 2000) as f64 / 8.0),
                         Value::Integer((mix(x, 4) % 50) as i64),
@@ -724,7 +728,7 @@ fn main() -> R<()> {
     );
     let db = Database::open(path)?;
     db.execute_batch(&if series { series_schema() } else { schema() })?;
-    for t in 1..=TOPICS {
+    for t in 1..=topics(total_rows) {
         if series {
             break;
         }
@@ -809,7 +813,7 @@ fn main() -> R<()> {
         if series {
             write_points(&db, done[1], done[1] + n, tr.seed)?;
         } else {
-            write(&db, m, done[m], done[m] + n, tr.seed)?;
+            write(&db, m, done[m], done[m] + n, tr.seed, topics(total_rows))?;
         }
         let ns = t.elapsed().as_nanos() as u64;
         let dec = total(&done) * 10 / total_rows;

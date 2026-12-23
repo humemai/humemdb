@@ -925,3 +925,50 @@ fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
         }
     }
 }
+
+/// A comparison of a long sum carries one number test per column, one inside the other, and no
+/// test can move past the checked addition. Each level is decided once: a second walk of each
+/// doubled the work per column, and 30 columns did not finish compiling (#882). The compile runs
+/// in its own thread, so that a return of that fault fails here instead of hanging.
+#[test]
+fn a_long_sum_in_a_range_filter_compiles_in_time() {
+    const REFS: usize = 60;
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+    let columns: Vec<String> = (0..REFS).map(|i| format!("c{i}")).collect();
+    let sum = columns
+        .iter()
+        .map(|c| format!("m.{c}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    for (what, statement) in [
+        (
+            "MATCH",
+            format!("MATCH (m:memory) WHERE {sum} > 0 RETURN m.id"),
+        ),
+        ("SEARCH", search_where(&format!("{sum} > 0"))),
+    ] {
+        let table = format!(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, {} INTEGER, embedding BLOB)",
+            columns.join(" INTEGER, ")
+        );
+        let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let db = Database::open_in_memory().unwrap();
+            db.execute(&table, &[]).unwrap();
+            db.cypher(
+                "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+                 {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+                &[],
+            )
+            .unwrap();
+            let start = std::time::Instant::now();
+            db.explain(&statement, &[("q", q)]).unwrap();
+            let _ = send.send(start.elapsed());
+        });
+        let took = done
+            .recv_timeout(LIMIT)
+            .unwrap_or_else(|e| panic!("{what}, {REFS} columns: not compiled in {LIMIT:?}: {e}"));
+        println!("{what}, {REFS} columns: compiled in {took:?}");
+    }
+}

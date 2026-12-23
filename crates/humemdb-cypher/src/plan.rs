@@ -5484,12 +5484,7 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
             Box::new(for_where(a, over_union)),
             Box::new(for_where(b, over_union)),
         ),
-        SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
-            SqlOp::Or,
-            Box::new(for_where(a, over_union)),
-            Box::new(for_where(b, over_union)),
-        ),
-        SExpr::Binary(SqlOp::And, ..) | SExpr::NumberGuard(..) if has_guard(e) => {
+        SExpr::Binary(SqlOp::And, ..) | SExpr::NumberGuard(..) => {
             let mut terms = Vec::new();
             conjunction(e, over_union, &mut terms);
             // every comparison of the conjunction before every test: SQLite bounds an index
@@ -5546,17 +5541,29 @@ fn conjunction(e: &SExpr, over_union: bool, terms: &mut Vec<(SExpr, bool)>) {
             conjunction(b, over_union, terms);
         }
         SExpr::NumberGuard(guard, then) => {
-            let start = terms.len();
-            conjunction(then, over_union, terms);
-            if cannot_fail(guard) && terms[start..].iter().all(|(t, _)| cannot_fail(t)) {
+            // decided before the walk, so that each subtree is walked into terms once: trying
+            // and then walking again doubled the work at every nested test
+            if cannot_fail(guard) && cannot_fail_as_where(then) {
+                conjunction(then, over_union, terms);
                 terms.push(((**guard).clone(), true));
             } else {
-                terms.truncate(start);
                 let then = for_where(then, over_union);
                 terms.push((SExpr::NumberGuard(guard.clone(), Box::new(then)), false));
             }
         }
         e => terms.push((for_where(e, over_union), false)),
+    }
+}
+
+/// Whether [`for_where`] of `e` [`cannot_fail`], without building it: it rewrites every
+/// `NumberGuard` under `AND` and `OR` whose test and comparison cannot fail, and no other.
+fn cannot_fail_as_where(e: &SExpr) -> bool {
+    match e {
+        SExpr::Binary(SqlOp::And | SqlOp::Or, a, b) => {
+            cannot_fail_as_where(a) && cannot_fail_as_where(b)
+        }
+        SExpr::NumberGuard(guard, then) => cannot_fail(guard) && cannot_fail_as_where(then),
+        e => cannot_fail(e),
     }
 }
 

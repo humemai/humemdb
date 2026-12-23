@@ -2645,6 +2645,9 @@ thread_local! {
     /// the child never meets a lock that a thread it does not have was holding.
     static FORKING: std::cell::RefCell<Option<Files<'static>>> =
         const { std::cell::RefCell::new(None) };
+    /// HumemDB's process-wide locks, held by the forking thread over the same time.
+    static LIBRARY_LOCKS: std::cell::RefCell<Option<humemdb::ForkLocks>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// SQLite's own global mutexes (its static ids: main, memory, prng, the page cache's, and the
@@ -2708,11 +2711,14 @@ fn release_sqlite_mutexes() {
     }
 }
 
-/// Before `os.fork()`: lock the registry's map and SQLite's static mutexes.
+/// Before `os.fork()`: lock the registry's map, HumemDB's process-wide locks, and SQLite's static
+/// mutexes.
 #[pyfunction]
 fn _before_fork() {
     let guard = lock(&Registry::current().files);
     FORKING.with(|f| *f.borrow_mut() = Some(guard));
+    // after the map: a database that closes while the map is locked takes them
+    LIBRARY_LOCKS.with(|l| *l.borrow_mut() = Some(humemdb::lock_for_fork()));
     hold_sqlite_mutexes();
 }
 
@@ -2720,6 +2726,7 @@ fn _before_fork() {
 #[pyfunction]
 fn _after_fork_in_parent() {
     release_sqlite_mutexes();
+    LIBRARY_LOCKS.with(|l| l.borrow_mut().take());
     FORKING.with(|f| f.borrow_mut().take());
 }
 
@@ -2728,6 +2735,7 @@ fn _after_fork_in_parent() {
 #[pyfunction]
 fn _after_fork_in_child() {
     release_sqlite_mutexes();
+    LIBRARY_LOCKS.with(|l| l.borrow_mut().take());
     FORKS.fetch_add(1, Ordering::Relaxed);
     let parent = Registry::current();
     let held = FORKING.with(|f| f.borrow_mut().take());

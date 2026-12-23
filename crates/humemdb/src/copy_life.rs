@@ -29,7 +29,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::{Database, lock};
@@ -183,6 +183,12 @@ impl Drop for Guard {
         lock(&LIVE).retain(|l| !Arc::ptr_eq(l, &self.0));
         GONE.notify_all();
     }
+}
+
+/// The list, locked: what [`crate::lock_for_fork`] holds. A database that closes locks it too, so a forked child
+/// that inherits it locked waits for ever.
+pub(crate) fn lock_list() -> MutexGuard<'static, Vec<Arc<Live>>> {
+    lock(&LIVE)
 }
 
 /// Whether this is a background thread of the copy.

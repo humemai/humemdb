@@ -268,6 +268,58 @@ def test_a_child_forked_while_threads_connect_never_hangs(tmp_path, mode):
     assert done.stdout.strip() == "hung 0", done.stderr
 
 
+FORK_WHILE_STATEMENTS_END = """
+import os, signal, threading, time, warnings
+import humemdb
+warnings.simplefilter("ignore")
+conns = [humemdb.connect(":memory:") for _ in range(2)]
+stop = False
+
+def loop(c):
+    while not stop:
+        c.execute("SELECT 1")
+
+for c in conns:
+    threading.Thread(target=loop, args=(c,), daemon=True).start()
+time.sleep(0.2)
+hung = 0
+for k in range(10000):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            humemdb.connect(":memory:").execute("SELECT 1")
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    t0 = time.monotonic()
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            if status != 0:
+                hung += 1000
+            break
+        if time.monotonic() - t0 > 20:
+            hung += 1
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            break
+        time.sleep(0.001)
+    if hung:
+        break
+stop = True
+print("hung", hung, flush=True)
+os._exit(0)
+"""
+
+
+# the end of each statement takes a lock of the whole process in a build with DuckDB inside (#839): many
+# forks beside two threads that do nothing else meet it
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_child_forked_while_statements_end_never_hangs():
+    done = run_script(FORK_WHILE_STATEMENTS_END, timeout=600)
+    assert done.stdout.strip() == "hung 0", done.stderr
+
+
 SPAWN = """
 import multiprocessing, sys
 import humemdb

@@ -1,66 +1,106 @@
-//! Names, per `SELECT`: the sources of its `FROM`, the names of its result columns, and the scope
-//! around it.
+//! Names, per `SELECT`: the sources of its `FROM`, the names of its result columns, and the scope around
+//! it. A column's type is its own table's declaration, as far as the copy enforces it.
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension as _};
-
-use super::types::{Ex, column};
+use super::types::{Ex, T};
 use crate::analytics::Ty;
 
 #[derive(Debug, Clone)]
 pub struct Source {
-    /// The alias, or the table's name; `None` for a subquery without one.
-    pub name: Option<String>,
+    /// The alias, the table's name, or the name generated for a subquery without one.
+    pub name: String,
     pub cols: Vec<Col>,
-    /// A source whose columns are not known (a table function, a name that is no table).
-    pub open: bool,
 }
 
+/// What one part of the statement holds, for the rules on integer sums (#738, #768) and products (#823).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Seen {
+    /// A `sum` of integers.
+    pub int_sum: bool,
+    /// A call of an aggregate.
+    pub aggregate: bool,
+    /// `AND`, `OR`, `BETWEEN`, a NULL operand, or a divisor that may be zero: DuckDB may decide the
+    /// expression without its other parts.
+    pub folds: bool,
+    /// A `*` of two operands.
+    pub product: bool,
+    /// A `min` or `max`, which DuckDB may know from the table's statistics without reading a row.
+    pub extreme: bool,
+    /// A `+`, `-`, or `*` of two operands, or a subquery.
+    pub arithmetic: bool,
+    /// A name that stands for arithmetic: a result name, or a column of a subquery.
+    pub named: bool,
+}
+
+impl Seen {
+    pub fn add(&mut self, other: Seen) {
+        self.int_sum |= other.int_sum;
+        self.aggregate |= other.aggregate;
+        self.folds |= other.folds;
+        self.product |= other.product;
+        self.extreme |= other.extreme;
+        self.arithmetic |= other.arithmetic;
+        self.named |= other.named;
+    }
+}
+
+/// A result column with a name of its own, as a later clause of the same `SELECT` may use it.
 #[derive(Debug, Clone)]
 pub struct Alias {
     pub name: String,
     pub ex: Ex,
-    /// The item is one call of `count`, `sum`, or `avg`.
-    pub counts: bool,
-    /// The item is the column of the same name (`SELECT age AS age`).
-    pub same: bool,
+    /// The text of its expression, which is what a use of the name becomes.
+    pub sql: String,
+    pub seen: Seen,
+    /// The column number, from 1: what `ORDER BY name` and `GROUP BY name` become.
+    pub position: usize,
+    /// Whether the text may be written a second time: not with a `?`, which is positional, nor when it is
+    /// a constant integer, which the rules on products read from the tree.
+    pub copies: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Scope<'a> {
     pub sources: Vec<Source>,
     pub aliases: Vec<Alias>,
+    /// The result names of this `SELECT` while `FROM` and the result columns are typed, before `aliases` is filled.
+    pub pending: Vec<String>,
     pub parent: Option<&'a Scope<'a>>,
+    /// While an `ON` condition is typed: the sources that are joined by then.
+    pub joined: Option<std::ops::Range<usize>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Clause {
-    Select,
-    From,
-    Where,
-    Group,
-    Having,
-    /// A term of `ORDER BY` that is one name.
-    OrderTerm,
-    /// A name inside a larger `ORDER BY` expression.
-    OrderExpr,
-}
-
-impl<'a> Scope<'a> {
-    pub fn column(&self, table: Option<&str>, name: &str) -> Option<&Col> {
+impl Scope<'_> {
+    /// The columns called `name`, in the sources called `table` when one is given.
+    pub fn columns<'s>(
+        &'s self,
+        table: Option<&'s str>,
+        name: &'s str,
+    ) -> impl Iterator<Item = (&'s Source, &'s Col)> {
         self.sources
             .iter()
-            .filter(|s| table.is_none() || s.name.as_deref() == table)
-            .find_map(|s| s.cols.iter().find(|c| c.name == name))
+            .filter(move |s| table.is_none_or(|t| s.name == t))
+            .flat_map(move |s| {
+                s.cols
+                    .iter()
+                    .filter(move |c| c.name == name)
+                    .map(move |c| (s, c))
+            })
     }
 
-    /// Whether some source of this scope, or of one around it, may hold names that are not known.
-    pub fn open(&self) -> bool {
-        self.sources.iter().any(|s| s.open) || self.parent.is_some_and(Scope::open)
+    /// Whether a source that an `ON` condition cannot see yet has a column of that name: SQLite reads it,
+    /// DuckDB does not and may find the name further out.
+    pub fn joined_later(&self, table: Option<&str>, name: &str) -> bool {
+        self.joined.as_ref().is_some_and(|joined| {
+            self.sources.iter().enumerate().any(|(i, s)| {
+                !joined.contains(&i)
+                    && table.is_none_or(|t| s.name == t)
+                    && s.cols.iter().any(|c| c.name == name)
+            })
+        })
     }
 }
 
-/// The tables of a schema, each with its own columns.
 #[derive(Debug, Clone)]
 pub struct Col {
     /// Lowercase.
@@ -68,39 +108,34 @@ pub struct Col {
     pub ex: Ex,
     /// The copy holds the values as SQLite does (`Ty::faithful`); true for a computed column.
     pub faithful: bool,
+    /// What a column of a subquery holds; nothing for a column of a table.
+    pub seen: Seen,
 }
 
+/// The tables of a schema, each with its own columns.
 #[derive(Debug, Default)]
 pub struct Catalog {
     pub tables: HashMap<String, Vec<Col>>,
-    pub collation: bool,
 }
 
 impl Catalog {
-    pub fn read(c: &Connection) -> rusqlite::Result<Catalog> {
-        let collation = c
-            .query_row(
-                "SELECT 1 FROM main.sqlite_schema WHERE instr(lower(sql), 'collate') > 0 LIMIT 1",
-                [],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        let mut tables: HashMap<String, Vec<Col>> = HashMap::new();
-        let mut st = c.prepare(
-            "SELECT lower(s.name), lower(p.name), coalesce(p.type, '') FROM main.sqlite_schema s \
-             JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-             AND p.hidden IN (0, 2, 3)",
-        )?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            let declared: String = r.get(2)?;
-            tables.entry(r.get(0)?).or_default().push(Col {
-                name: r.get(1)?,
-                ex: column(&declared),
-                faithful: Ty::faithful(&declared),
-            });
-        }
-        Ok(Catalog { tables, collation })
+    /// Add a column of a table; the names are lowercase.
+    pub fn add(&mut self, table: String, name: String, declared: &str) {
+        let faithful = Ty::faithful(declared);
+        // what `analytics.rs` (`convert`) accepts when it builds or catches up the copy
+        let t = match Ty::of(declared) {
+            _ if !faithful => T::Unknown,
+            Ty::Int => T::Integer,
+            Ty::Real => T::Real,
+            Ty::Text => T::Text,
+            Ty::Blob => T::Blob,
+            Ty::Date => T::Unknown,
+        };
+        self.tables.entry(table).or_default().push(Col {
+            name,
+            ex: Ex::new(t),
+            faithful,
+            seen: Seen::default(),
+        });
     }
 }

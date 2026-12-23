@@ -1,44 +1,80 @@
-//! The walk over the tree. It carries its depth and gives up at `MAX_DEPTH`.
-use std::collections::BTreeSet;
-
+//! The walk over the tree of one `SELECT`: it resolves each name, types each expression, refuses what is
+//! not shown to mean the same in DuckDB, and writes the text that DuckDB gets. One pass does all of it, so
+//! a rewrite takes its types from the same place as the rule that allows it. A node without a rule here
+//! means SQLite. It carries its depth and gives up at [`MAX_DEPTH`].
+//!
+//! What DuckDB gets: the statement written again from the tree, every operator in brackets (so that DuckDB
+//! groups it as SQLite did), and these forms written so that they keep SQLite's meaning:
+//!
+//! * `sum(x)` and `avg(x)` of one bare column become the aggregates of `exact_sum.rs`, which return SQLite's
+//!   bits or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
+//! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
+//!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
+//! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
+//! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
+//!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
+//!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Expr, FromClause, FunctionCallOrder, FunctionTail, JoinConstraint, JoinOperator, JoinType,
-    Literal, OneSelect, Over, ResultColumn, Select, SelectTable, UnaryOperator,
+    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, Literal, Name,
+    NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator,
 };
 
 use super::{
-    rules::{self, Arg, Operand},
-    scope::{Alias, Catalog, Clause, Col, Scope, Source},
+    rules::{self, Operand},
+    scope::{Alias, Catalog, Col, Scope, Seen, Source},
     types::{Ex, T},
 };
 use crate::Value;
 
-/// Deeper than this, the statement stays on SQLite (part 1's limit).
+/// Deeper than this, the statement stays on SQLite (#857: the walk is recursive, the parser is not).
 pub const MAX_DEPTH: usize = 200;
-const TOO_DEEP: &str = "nested too deeply to type";
+const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
-#[derive(Debug, Default)]
-pub struct Typed {
-    /// The result columns.
-    pub columns: Vec<Col>,
-    /// The expressions typed.
-    pub expressions: usize,
-    /// Why some expression has no type: one entry for each cause, where the unknown begins.
-    pub unknowns: BTreeSet<String>,
-    pub refusals: Vec<String>,
-    /// Names of the columns under a `sum` that are INTEGER (for the token rules on integer sums).
-    pub int_sums: BTreeSet<String>,
-    pub deepest: usize,
-}
+/// The start of the names that the walk makes up. A statement that holds it is not walked (`parse.rs`).
+pub const GENERATED: &str = "_hdb_src";
 
-/// The CTEs in sight; `None` while its own body is walked (a recursive reference).
-type Ctes = Vec<(String, Option<Vec<Col>>)>;
 type R<T> = Result<T, String>;
 
-pub struct Walk<'c> {
+/// A typed expression and the text that DuckDB gets for it.
+struct Node {
+    ex: Ex,
+    sql: String,
+}
+
+struct Walk<'c> {
     catalog: &'c Catalog,
     params: &'c [Value],
-    out: Typed,
+    /// The subqueries without a name that have been given one.
+    generated: usize,
+    /// The position of the next `?` in the order of the text.
+    next_param: usize,
+    seen: Seen,
+    /// The number of `SELECT`s around the one being walked.
+    nested: usize,
+    /// Some `HAVING` that DuckDB may decide without the groups.
+    decided_having: bool,
+    /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
+    chain: bool,
+}
+
+/// The text DuckDB gets for one `SELECT`, or why it stays on SQLite.
+pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<String> {
+    let mut walk = Walk {
+        catalog,
+        params,
+        generated: 0,
+        next_param: 0,
+        seen: Seen::default(),
+        nested: 0,
+        decided_having: false,
+        chain: false,
+    };
+    let (_, sql) = walk.select(s, None, false, 0)?;
+    // `HAVING` that DuckDB can decide without the groups drops the sums of integers with them (#738, #768)
+    if walk.seen.int_sum && walk.decided_having {
+        return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
+    }
+    Ok(sql)
 }
 
 /// The name without its quotes, lowercase.
@@ -55,14 +91,43 @@ fn name_of(raw: &str) -> String {
     inner.to_ascii_lowercase()
 }
 
-fn quoted(raw: &str) -> bool {
-    raw.starts_with(['"', '`', '[', '\''])
+/// A name of the statement as DuckDB gets it: always in double quotes, so that no word means anything else.
+fn ident(raw: &str) -> R<String> {
+    if raw.starts_with('\'') {
+        return Err("a name written as a string literal is not read".into());
+    }
+    let lower = name_of(raw);
+    if lower.starts_with("sqlite_") {
+        return Err(format!(
+            "`{lower}` is a SQLite system table, which the copy does not mirror"
+        ));
+    }
+    let inner = match (raw.as_bytes().first(), raw.len()) {
+        (Some(b'"'), 2..) => raw[1..raw.len() - 1].replace("\"\"", "\""),
+        (Some(b'`'), 2..) => raw[1..raw.len() - 1].replace("``", "`"),
+        (Some(b'['), 2..) => raw[1..raw.len() - 1].to_string(),
+        _ => raw.to_string(),
+    };
+    Ok(quoted(&inner))
 }
 
-fn alias_of(a: &Option<As<'_>>) -> Option<String> {
-    a.as_ref().map(|a| match a {
-        As::As(n) | As::Elided(n) => name_of(n.0),
-    })
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The name of an expression that is one bare name, in brackets or not.
+fn lone_name(e: &Expr<'_>) -> Option<String> {
+    match unbracketed(e) {
+        Expr::Id(i) => Some(name_of(i.0)),
+        Expr::Name(n) => Some(name_of(n.0)),
+        _ => None,
+    }
+}
+
+fn alias_name<'a, 'b>(a: &'a As<'b>) -> &'a Name<'b> {
+    match a {
+        As::As(n) | As::Elided(n) => n,
+    }
 }
 
 /// The expression without brackets around it.
@@ -99,338 +164,537 @@ fn operand(e: &Expr<'_>, ex: Ex) -> Operand {
 
 fn parameter(p: &Value) -> Ex {
     match p {
-        Value::Integer(_) => Ex::new(T::Integer, false),
-        Value::Boolean(_) => Ex {
-            cond: true,
-            ..Ex::new(T::Integer, false)
-        },
-        Value::Real(_) => Ex::new(T::Real, false),
-        Value::Text(_) | Value::Date(_) | Value::DateTime(_) => Ex::new(T::Text, false),
-        Value::Blob(_) => Ex::new(T::Blob, false),
-        Value::Null => Ex::new(T::Null, true),
+        Value::Integer(_) => Ex::new(T::Integer),
+        Value::Boolean(_) => Ex::CONDITION,
+        Value::Real(_) => Ex::new(T::Real),
+        Value::Text(_) | Value::Date(_) | Value::DateTime(_) => Ex::new(T::Text),
+        Value::Blob(_) => Ex::new(T::Blob),
+        Value::Null => Ex::new(T::Null),
         // no SQL value: the statement cannot be bound
         Value::List(_) | Value::Map(_) | Value::Entity(_) => Ex::UNKNOWN,
     }
 }
 
-impl<'c> Walk<'c> {
-    pub fn new(catalog: &'c Catalog, params: &'c [Value]) -> Self {
-        Walk {
-            catalog,
-            params,
-            out: Typed::default(),
+/// Integer literals, parameters, `+ - *`, signs, and brackets.
+fn constant(e: &Expr<'_>) -> bool {
+    match e {
+        Expr::Literal(Literal::Numeric(n)) => !n.contains(['.', 'e', 'E']),
+        Expr::Variable(_) => true,
+        Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, x) => constant(x),
+        Expr::Parenthesized(v) => v.len() == 1 && constant(&v[0]),
+        Expr::Binary(l, Operator::Add | Operator::Subtract | Operator::Multiply, r) => {
+            constant(l) && constant(r)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the expression holds a `+`, `-`, or `*` of two operands (inside brackets, calls, and subqueries too).
+fn has_arithmetic(e: &Expr<'_>) -> bool {
+    match e {
+        Expr::Binary(_, Operator::Add | Operator::Subtract | Operator::Multiply, _) => true,
+        Expr::Binary(l, _, r) => has_arithmetic(l) || has_arithmetic(r),
+        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) => has_arithmetic(x),
+        Expr::Parenthesized(v) => v.iter().any(has_arithmetic),
+        Expr::FunctionCall { args, .. } => args.iter().flat_map(|a| a.iter()).any(has_arithmetic),
+        Expr::Between {
+            lhs, start, end, ..
+        } => has_arithmetic(lhs) || has_arithmetic(start) || has_arithmetic(end),
+        Expr::InList { lhs, rhs, .. } => {
+            has_arithmetic(lhs) || rhs.iter().flat_map(|r| r.iter()).any(has_arithmetic)
+        }
+        // whatever a subquery computes may overflow
+        Expr::InSelect { .. } | Expr::Exists(_) | Expr::Subquery(_) => true,
+        _ => false,
+    }
+}
+
+/// The factors of a product, counted as constants and others: brackets that hold only a product are opened.
+fn factors(e: &Expr<'_>, constants: &mut usize, others: &mut usize) {
+    let mut x = e;
+    while let Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, inner) = x {
+        x = inner;
+    }
+    if constant(x) {
+        *constants += 1;
+        return;
+    }
+    match unbracketed(x) {
+        Expr::Binary(l, Operator::Multiply, r) => {
+            factors(l, constants, others);
+            factors(r, constants, others);
+        }
+        _ => *others += 1,
+    }
+}
+
+/// The number of `?` in an expression, in the order of the text.
+fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
+    if depth > MAX_DEPTH {
+        return Err(TOO_DEEP.into());
+    }
+    let d = depth + 1;
+    let all =
+        |v: &[Expr<'_>]| -> R<usize> { v.iter().try_fold(0, |n, e| Ok(n + params_in(e, d)?)) };
+    Ok(match e {
+        Expr::Variable(_) => 1,
+        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) => params_in(x, d)?,
+        Expr::Binary(l, _, r) => params_in(l, d)? + params_in(r, d)?,
+        Expr::Parenthesized(v) => all(v)?,
+        Expr::Between {
+            lhs, start, end, ..
+        } => params_in(lhs, d)? + params_in(start, d)? + params_in(end, d)?,
+        Expr::InList { lhs, rhs, .. } => params_in(lhs, d)? + all(rhs.unwrap_or_default())?,
+        Expr::InSelect { lhs, rhs, .. } => params_in(lhs, d)? + params_in_select(rhs, d)?,
+        Expr::Exists(s) | Expr::Subquery(s) => params_in_select(s, d)?,
+        Expr::FunctionCall { args, .. } => all(args.unwrap_or_default())?,
+        // the other nodes have no rule: the walk refuses the statement
+        _ => 0,
+    })
+}
+
+fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
+    let mut n = 0;
+    if let OneSelect::Select {
+        columns,
+        from,
+        where_clause,
+        group_by,
+        having,
+        ..
+    } = &s.body.select
+    {
+        for c in columns.iter() {
+            if let ResultColumn::Expr(e, _) = c {
+                n += params_in(e, depth)?;
+            }
+        }
+        if let Some(from) = from {
+            n += params_in_from(from, depth)?;
+        }
+        if let Some(e) = where_clause {
+            n += params_in(e, depth)?;
+        }
+        for e in group_by.iter().flat_map(|g| g.iter()) {
+            n += params_in(e, depth)?;
+        }
+        if let Some(e) = having {
+            n += params_in(e, depth)?;
         }
     }
-
-    pub fn statement(mut self, s: &Select<'_>) -> R<Typed> {
-        self.out.columns = self.select(s, None, &Vec::new(), 0)?;
-        Ok(self.out)
+    for t in s.order_by.iter().flat_map(|o| o.iter()) {
+        n += params_in(&t.expr, depth)?;
     }
+    if let Some(l) = s.limit {
+        n += params_in(&l.expr, depth)?;
+        if let Some(o) = &l.offset {
+            n += params_in(o, depth)?;
+        }
+    }
+    Ok(n)
+}
 
-    fn enter(&mut self, depth: usize) -> R<usize> {
+fn params_in_from(from: &FromClause<'_>, depth: usize) -> R<usize> {
+    if depth > MAX_DEPTH {
+        return Err(TOO_DEEP.into());
+    }
+    let table = |t: &SelectTable<'_>| -> R<usize> {
+        match t {
+            SelectTable::Select(s, _) => params_in_select(s, depth + 1),
+            SelectTable::Sub(f, _) => params_in_from(f, depth + 1),
+            _ => Ok(0),
+        }
+    };
+    let mut n = 0;
+    if let Some(t) = from.select {
+        n += table(t)?;
+    }
+    for join in from.joins.iter().flatten() {
+        n += table(&join.table)?;
+        if let Some(JoinConstraint::On(e)) = &join.constraint {
+            n += params_in(e, depth)?;
+        }
+    }
+    Ok(n)
+}
+
+/// An `ON` condition, typed once all sources of its `FROM` are known.
+struct On<'e, 'b> {
+    expr: &'e Expr<'b>,
+    first_param: usize,
+    /// The place in the text of `FROM` where the text of the condition goes.
+    at: usize,
+    /// The sources that are joined where the condition stands.
+    joined: std::ops::Range<usize>,
+}
+
+impl Walk<'_> {
+    fn enter(&self, depth: usize) -> R<usize> {
         let d = depth + 1;
         if d > MAX_DEPTH {
             return Err(TOO_DEEP.into());
         }
-        self.out.deepest = self.out.deepest.max(d);
         Ok(d)
     }
 
-    fn unknown(&mut self, why: impl Into<String>) -> Ex {
-        self.out.unknowns.insert(why.into());
-        Ex::UNKNOWN
+    /// Run `f` and give back what its part of the statement holds, which the parts around it hold too.
+    fn part<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<(T, Seen)> {
+        let outer = std::mem::take(&mut self.seen);
+        let out = f(self);
+        let inner = self.seen;
+        self.seen = outer;
+        self.seen.add(inner);
+        Ok((out?, inner))
     }
 
     fn select(
         &mut self,
         s: &Select<'_>,
         outer: Option<&Scope<'_>>,
-        ctes: &Ctes,
+        exists: bool,
         depth: usize,
-    ) -> R<Vec<Col>> {
-        self.query(s, outer, ctes, depth, None)
+    ) -> R<(Vec<Col>, String)> {
+        let depth = self.enter(depth)?;
+        let top = self.nested == 0;
+        self.nested += 1;
+        let aggregate = self.seen.aggregate;
+        let (out, seen) = self.part(|w| w.core(s, outer, top, exists, depth))?;
+        self.nested -= 1;
+        // an aggregate inside a subquery does not group the `SELECT` around it
+        if !top {
+            self.seen.aggregate = aggregate;
+        }
+        // a sum in a subquery, a derived table among them, may never be evaluated (#738)
+        if !top && seen.int_sum {
+            return Err("a sum of integers in a subquery: DuckDB may never evaluate it, where SQLite adds it and raises on an overflow".into());
+        }
+        Ok(out)
     }
 
-    /// `own` is set for the body of a CTE, with the CTE's column names: the last of `ctes` is then
-    /// the CTE itself, and the arms after the first read the types of the first.
-    fn query(
+    fn core(
         &mut self,
         s: &Select<'_>,
         outer: Option<&Scope<'_>>,
-        ctes: &Ctes,
+        top: bool,
+        exists: bool,
         depth: usize,
-        own: Option<Option<&[String]>>,
-    ) -> R<Vec<Col>> {
-        let depth = self.enter(depth)?;
-        let own_at = ctes.len().saturating_sub(1);
-        let mut ctes = ctes.clone();
-        if let Some(with) = &s.with {
-            for cte in with.ctes {
-                let name = name_of(cte.tbl_name.0);
-                let names: Option<Vec<String>> = cte
-                    .columns
-                    .map(|c| c.iter().map(|c| name_of(c.col_name.0)).collect());
-                ctes.push((name, None));
-                let mut cols =
-                    self.query(cte.select, outer, &ctes, depth, Some(names.as_deref()))?;
-                if let Some(names) = &names {
-                    for (c, n) in cols.iter_mut().zip(names) {
-                        c.name.clone_from(n);
-                    }
-                }
-                ctes.last_mut().expect("just pushed").1 = Some(cols);
-            }
+    ) -> R<(Vec<Col>, String)> {
+        if s.with.is_some() {
+            return Err("`WITH` does not mean the same in DuckDB".into());
         }
-        let compound = s.body.compounds.is_some();
-        // with a compound select, ORDER BY names result columns, not the sources of one arm
-        let order = (!compound).then_some(s);
-        let (mut cols, _) = self.one(&s.body.select, outer, &ctes, depth, order)?;
-        if let Some(names) = own
-            && compound
-            && !cols.is_empty()
-        {
-            let mut first = cols.clone();
-            for (c, n) in first.iter_mut().zip(names.into_iter().flatten()) {
-                c.name.clone_from(n);
-            }
-            ctes[own_at].1 = Some(first);
+        if s.body.compounds.is_some() {
+            return Err("`UNION`, `EXCEPT`, and `INTERSECT` do not mean the same in DuckDB".into());
         }
-        for c in s.body.compounds.iter().flatten() {
-            let (arm, _) = self.one(&c.select, outer, &ctes, depth, None)?;
-            for (a, b) in cols.iter_mut().zip(&arm) {
-                let joined = a.ex.join(b.ex);
-                if joined.t == T::Unknown && a.ex.t != T::Unknown && b.ex.t != T::Unknown {
-                    self.unknown("arms of a compound select with different types");
-                }
-                a.ex = joined;
-            }
-        }
-        if compound {
-            // ORDER BY of a compound select names result columns
-            let aliases = cols
-                .iter()
-                .map(|c| Alias {
-                    name: c.name.clone(),
-                    ex: c.ex,
-                    counts: false,
-                    same: false,
-                })
-                .collect();
-            let scope = Scope {
-                aliases,
-                parent: outer,
-                ..Scope::default()
-            };
-            for term in s.order_by.into_iter().flatten() {
-                let clause = match &term.expr {
-                    Expr::Id(_) => Clause::OrderTerm,
-                    _ => Clause::OrderExpr,
-                };
-                self.expr(&term.expr, &scope, &ctes, clause, depth)?;
-            }
-        }
-        if let Some(limit) = s.limit {
-            let scope = Scope {
-                parent: outer,
-                ..Scope::default()
-            };
-            self.expr(&limit.expr, &scope, &ctes, Clause::Select, depth)?;
-            if let Some(o) = &limit.offset {
-                self.expr(o, &scope, &ctes, Clause::Select, depth)?;
-            }
-        }
-        Ok(cols)
-    }
-
-    /// One `SELECT` core, with the `ORDER BY` of `order` when it belongs to it.
-    fn one(
-        &mut self,
-        s: &OneSelect<'_>,
-        outer: Option<&Scope<'_>>,
-        ctes: &Ctes,
-        depth: usize,
-        order: Option<&Select<'_>>,
-    ) -> R<(Vec<Col>, ())> {
-        let depth = self.enter(depth)?;
-        let (columns, from, where_clause, group_by, having, window_clause) = match s {
-            OneSelect::Select {
-                columns,
-                from,
-                where_clause,
-                group_by,
-                having,
-                window_clause,
-                ..
-            } => (columns, from, where_clause, group_by, having, window_clause),
-            OneSelect::Values(rows) => {
-                let scope = Scope {
-                    parent: outer,
-                    ..Scope::default()
-                };
-                let mut cols: Vec<Col> = Vec::new();
-                for row in rows.iter() {
-                    for (i, e) in row.iter().enumerate() {
-                        let ex = self.expr(e, &scope, ctes, Clause::Select, depth)?;
-                        match cols.get_mut(i) {
-                            Some(c) => c.ex = c.ex.join(ex),
-                            None => cols.push(Col {
-                                name: format!("column{}", i + 1),
-                                ex,
-                                faithful: true,
-                            }),
-                        }
-                    }
-                }
-                return Ok((cols, ()));
-            }
+        let OneSelect::Select {
+            distinctness,
+            columns,
+            from,
+            where_clause,
+            group_by,
+            having,
+            window_clause,
+        } = &s.body.select
+        else {
+            return Err("`VALUES` does not mean the same in DuckDB".into());
         };
+        if window_clause.is_some() {
+            return Err("`WINDOW` does not mean the same in DuckDB".into());
+        }
+
+        // the parameters of the result columns come first in the text, and FROM is typed first
+        let first_column_param = self.next_param;
+        if !self.params.is_empty() {
+            for c in columns.iter() {
+                if let ResultColumn::Expr(e, _) = c {
+                    self.next_param += params_in(e, depth)?;
+                }
+            }
+        }
+        // SQLite sees the result names in no `ON` and no result column of its own `SELECT`, and a name that
+        // is only found among them there is refused
         let mut scope = Scope {
             parent: outer,
+            pending: columns
+                .iter()
+                .filter_map(|c| match c {
+                    ResultColumn::Expr(_, Some(a)) => Some(name_of(alias_name(a).0)),
+                    _ => None,
+                })
+                .collect(),
             ..Scope::default()
         };
-        let mut on = Vec::new();
+        let mut from_sql = String::new();
         if let Some(from) = from {
-            self.from(from, outer, ctes, depth, &mut scope.sources, &mut on)?;
+            let mut on = Vec::new();
+            self.from(
+                from,
+                outer,
+                depth,
+                &mut scope.sources,
+                &mut from_sql,
+                &mut on,
+            )?;
+            let after = self.next_param;
+            let mut written = 0;
+            for c in on {
+                self.next_param = c.first_param;
+                scope.joined = Some(c.joined);
+                let node = self.expr(c.expr, &scope, depth)?;
+                rules::condition(node.ex)?;
+                from_sql.insert_str(c.at + written, &node.sql);
+                written += node.sql.len();
+            }
+            self.next_param = after;
+            scope.joined = None;
         }
-        for e in on {
-            let ex = self.expr(e, &scope, ctes, Clause::From, depth)?;
-            rules::condition(ex, &mut self.out.refusals);
-        }
+        let after_from = self.next_param;
+
+        self.next_param = first_column_param;
         let mut cols = Vec::new();
-        for column in columns.iter() {
-            match column {
-                ResultColumn::Star | ResultColumn::TableStar(_) => {
-                    let only = match column {
-                        ResultColumn::TableStar(n) => Some(name_of(n.0)),
-                        _ => None,
-                    };
-                    for source in &scope.sources {
-                        if only.is_some() && source.name != only {
-                            continue;
-                        }
-                        if source.open {
-                            self.unknown("`*` of a source whose columns are not known");
-                            self.out.refusals.push("`*` of unknown columns".into());
-                        }
-                        for c in &source.cols {
-                            if !c.faithful {
-                                self.out.refusals.push(
-                                    "`*` includes a column of another type in the copy".into(),
-                                );
+        let mut items = Vec::new();
+        let mut aliases = Vec::new();
+        let (_, selected) = self.part(|w| {
+            for column in columns.iter() {
+                match column {
+                    ResultColumn::Star => {
+                        star(None, &scope, top, exists, &mut cols)?;
+                        items.push("*".to_string());
+                    }
+                    ResultColumn::TableStar(n) => {
+                        nameable(&name_of(n.0), &scope, &scope)?;
+                        star(Some(&name_of(n.0)), &scope, top, false, &mut cols)?;
+                        items.push(format!("{}.*", ident(n.0)?));
+                    }
+                    ResultColumn::Expr(e, alias) => {
+                        // a BLOB column may leave the statement only as it is, under its own name
+                        let plain = top
+                            && alias.is_none()
+                            && matches!(e, Expr::Id(_) | Expr::Qualified(..));
+                        let (node, seen) = w.part(|w| {
+                            if plain {
+                                w.plain_column(e, &scope, depth)
+                            } else {
+                                w.expr(e, &scope, depth)
                             }
-                            if c.ex.t == T::Unknown {
-                                self.unknown(if c.faithful {
-                                    "a column of a subquery or CTE that is unknown inside it"
-                                } else {
-                                    "a column without a faithful declared type (none, DATE, NUMERIC, BOOLEAN)"
+                        })?;
+                        let column = match unbracketed(e) {
+                            Expr::Id(i) => Some(name_of(i.0)),
+                            Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => {
+                                Some(name_of(n.0))
+                            }
+                            _ => None,
+                        };
+                        let mut item = node.sql;
+                        let name = match alias.as_ref().map(alias_name) {
+                            Some(a) => {
+                                let name = name_of(a.0);
+                                aliases.push(Alias {
+                                    name: name.clone(),
+                                    ex: node.ex,
+                                    sql: item.clone(),
+                                    seen,
+                                    position: cols.len() + 1,
+                                    copies: !constant(e) && params_in(e, depth)? == 0,
                                 });
+                                item = format!("{item} AS {}", ident(a.0)?);
+                                name
                             }
-                            self.out.expressions += 1;
-                            cols.push(c.clone());
-                        }
+                            // no statement can write this name
+                            None => column.unwrap_or_else(|| "\0".into()),
+                        };
+                        items.push(item);
+                        cols.push(Col {
+                            name,
+                            ex: node.ex,
+                            faithful: true,
+                            seen,
+                        });
                     }
                 }
-                ResultColumn::Expr(e, alias) => {
-                    let ex = self.expr(e, &scope, ctes, Clause::Select, depth)?;
-                    let column = match unbracketed(e) {
-                        Expr::Id(i) => Some(name_of(i.0)),
-                        Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => {
-                            Some(name_of(n.0))
-                        }
-                        _ => None,
-                    };
-                    let name = match alias_of(alias) {
-                        Some(a) => {
-                            let counts = matches!(e, Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. }
-                                if matches!(name_of(name.0).as_str(), "count" | "sum" | "avg"));
-                            let same = column.as_deref() == Some(a.as_str());
-                            scope.aliases.push(Alias {
-                                name: a.clone(),
-                                ex,
-                                counts,
-                                same,
-                            });
-                            a
-                        }
-                        None => column.unwrap_or_else(|| "?".into()),
-                    };
-                    cols.push(Col {
-                        name,
-                        ex,
-                        faithful: true,
-                    });
-                }
             }
+            Ok(())
+        })?;
+        self.next_param = after_from;
+        scope.aliases = aliases;
+        scope.pending.clear();
+
+        let mut sql = String::from("SELECT ");
+        match distinctness {
+            Some(Distinctness::Distinct) => sql.push_str("DISTINCT "),
+            Some(Distinctness::All) => sql.push_str("ALL "),
+            None => {}
+        }
+        sql.push_str(&items.join(", "));
+        if from.is_some() {
+            sql.push_str(" FROM ");
+            sql.push_str(&from_sql);
         }
         if let Some(e) = where_clause {
-            let ex = self.expr(e, &scope, ctes, Clause::Where, depth)?;
-            rules::condition(ex, &mut self.out.refusals);
+            let node = self.expr(e, &scope, depth)?;
+            rules::condition(node.ex)?;
+            sql.push_str(" WHERE ");
+            sql.push_str(&node.sql);
         }
-        for e in group_by.iter().flat_map(|g| g.iter()) {
-            self.expr(e, &scope, ctes, Clause::Group, depth)?;
+        if let Some(group) = group_by {
+            let mut terms = Vec::new();
+            for e in group.iter() {
+                rules::sort_term(e)?;
+                // a lone name that is no column is the result column of that name
+                let alias = lone_name(e)
+                    .filter(|n| scope.columns(None, n).next().is_none())
+                    .and_then(|n| scope.aliases.iter().find(|a| a.name == n));
+                terms.push(match alias {
+                    Some(a) => {
+                        self.seen.add(a.seen);
+                        a.position.to_string()
+                    }
+                    None => self.expr(e, &scope, depth)?.sql,
+                });
+            }
+            sql.push_str(" GROUP BY ");
+            sql.push_str(&terms.join(", "));
         }
+        let mut in_having = Seen::default();
         if let Some(e) = having {
-            let ex = self.expr(e, &scope, ctes, Clause::Having, depth)?;
-            rules::condition(ex, &mut self.out.refusals);
+            let (node, seen) = self.part(|w| w.expr(e, &scope, depth))?;
+            rules::condition(node.ex)?;
+            in_having = seen;
+            self.decided_having |= !seen.aggregate || seen.folds || seen.product || seen.extreme;
+            sql.push_str(" HAVING ");
+            sql.push_str(&node.sql);
         }
-        for w in window_clause.iter().flat_map(|w| w.iter()) {
-            for e in w.window.partition_by.iter().flat_map(|p| p.iter()) {
-                self.expr(e, &scope, ctes, Clause::Select, depth)?;
+        let mut in_order = Seen::default();
+        if let Some(order) = s.order_by {
+            let (terms, seen) = self.part(|w| {
+                let mut terms = Vec::new();
+                for t in order {
+                    rules::sort_term(&t.expr)?;
+                    // `ORDER BY` takes a lone name as the result column of that name first
+                    let alias =
+                        lone_name(&t.expr).and_then(|n| scope.aliases.iter().find(|a| a.name == n));
+                    let mut term = match alias {
+                        Some(a) => {
+                            w.seen.add(a.seen);
+                            a.position.to_string()
+                        }
+                        None => w.expr(&t.expr, &scope, depth)?.sql,
+                    };
+                    match t.order {
+                        Some(SortOrder::Asc) => term.push_str(" ASC"),
+                        Some(SortOrder::Desc) => term.push_str(" DESC"),
+                        None => {}
+                    }
+                    match t.nulls {
+                        Some(NullsOrder::First) => term.push_str(" NULLS FIRST"),
+                        Some(NullsOrder::Last) => term.push_str(" NULLS LAST"),
+                        None => {}
+                    }
+                    terms.push(term);
+                }
+                Ok(terms)
+            })?;
+            in_order = seen;
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&terms.join(", "));
+        }
+        if let Some(limit) = s.limit {
+            sql.push_str(" LIMIT ");
+            sql.push_str(&self.count(&limit.expr, "limit")?);
+            if let Some(o) = &limit.offset {
+                sql.push_str(" OFFSET ");
+                sql.push_str(&self.count(o, "offset")?);
             }
-            for t in w.window.order_by.iter().flat_map(|p| p.iter()) {
-                self.expr(&t.expr, &scope, ctes, Clause::Select, depth)?;
-            }
         }
-        for term in order.and_then(|s| s.order_by).into_iter().flatten() {
-            let clause = match &term.expr {
-                Expr::Id(_) => Clause::OrderTerm,
-                _ => Clause::OrderExpr,
-            };
-            self.expr(&term.expr, &scope, ctes, clause, depth)?;
+        // an `AND`, `OR`, or NULL beside a sum of integers can decide the expression without the sum (#768)
+        if [selected, in_having, in_order]
+            .iter()
+            .any(|p| p.int_sum && p.folds)
+        {
+            return Err("a sum of integers beside AND, OR or a NULL operand: DuckDB may decide the expression without the sum".into());
         }
-        Ok((cols, ()))
+        Ok((cols, sql))
     }
 
-    /// The sources of a `FROM` clause, and its `ON` conditions, which are typed once all sources are in.
+    /// `LIMIT` and `OFFSET`: SQLite raises a datatype error for a NULL, text, REAL, or computed count, where DuckDB
+    /// answers, so only an integer literal or an integer parameter (#651).
+    fn count(&mut self, e: &Expr<'_>, word: &str) -> R<String> {
+        match e {
+            Expr::Literal(Literal::Numeric(n)) if !n.contains(['.', 'e', 'E']) => {
+                return Ok(rules::number(n)?.1);
+            }
+            Expr::Variable("") => {
+                let k = self.next_param;
+                self.next_param += 1;
+                if let Some(Value::Integer(_)) = self.params.get(k) {
+                    return Ok("?".into());
+                }
+            }
+            _ => {}
+        }
+        Err(format!(
+            "`{word}` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not"
+        ))
+    }
+
+    /// The sources of a `FROM` clause and its text, without the text of the `ON` conditions.
     fn from<'e, 'b>(
         &mut self,
         from: &'e FromClause<'b>,
         outer: Option<&Scope<'_>>,
-        ctes: &Ctes,
         depth: usize,
         sources: &mut Vec<Source>,
-        on: &mut Vec<&'e Expr<'b>>,
+        sql: &mut String,
+        on: &mut Vec<On<'e, 'b>>,
     ) -> R<()> {
         let depth = self.enter(depth)?;
-        let start = sources.len();
+        // the first source that an `ON` condition from here on sees: a comma starts anew in DuckDB
+        let mut first = sources.len();
+        let mut comma = false;
         if let Some(t) = from.select {
-            self.table(t, outer, ctes, depth, sources, on)?;
+            self.table(t, outer, depth, sources, sql, on)?;
         }
         for join in from.joins.iter().flatten() {
-            let before = sources.len();
-            self.table(&join.table, outer, ctes, depth, sources, on)?;
-            let kind = match join.operator {
-                JoinOperator::TypedJoin(Some(k)) => k,
-                _ => JoinType::empty(),
-            };
-            let nullable = |s: &mut [Source]| {
-                for c in s.iter_mut().flat_map(|s| s.cols.iter_mut()) {
-                    c.ex.null = true;
+            match join.operator {
+                JoinOperator::Comma => sql.push_str(", "),
+                JoinOperator::TypedJoin(None) => sql.push_str(" JOIN "),
+                JoinOperator::TypedJoin(Some(k)) => {
+                    if k.contains(JoinType::NATURAL) {
+                        return Err("`NATURAL` does not mean the same in DuckDB".into());
+                    }
+                    let (left, right) = (k.contains(JoinType::LEFT), k.contains(JoinType::RIGHT));
+                    if right && comma {
+                        return Err("`RIGHT` or `FULL JOIN` after a comma: SQLite joins from left to right, DuckDB joins what follows the comma first".into());
+                    }
+                    sql.push_str(match (left, right) {
+                        (true, true) => " FULL JOIN ",
+                        (true, false) => " LEFT JOIN ",
+                        (false, true) => " RIGHT JOIN ",
+                        (false, false) if k.contains(JoinType::CROSS) => " CROSS JOIN ",
+                        (false, false) => " JOIN ",
+                    });
                 }
-            };
-            if kind.contains(JoinType::LEFT) {
-                nullable(&mut sources[before..]);
             }
-            if kind.contains(JoinType::RIGHT) {
-                nullable(&mut sources[start..before]);
+            if join.operator == JoinOperator::Comma {
+                first = sources.len();
+                comma = true;
             }
+            self.table(&join.table, outer, depth, sources, sql, on)?;
             match &join.constraint {
-                Some(JoinConstraint::On(e)) => on.push(e),
-                // a node without a rule means SQLite
+                Some(JoinConstraint::On(e)) => {
+                    sql.push_str(" ON ");
+                    let first_param = self.next_param;
+                    if !self.params.is_empty() {
+                        self.next_param += params_in(e, depth)?;
+                    }
+                    on.push(On {
+                        expr: e,
+                        first_param,
+                        at: sql.len(),
+                        joined: first..sources.len(),
+                    });
+                }
                 Some(JoinConstraint::Using(_)) => {
-                    self.out
-                        .refusals
-                        .push("`JOIN ... USING` has no rule".into());
+                    return Err("`JOIN ... USING` is not checked".into());
                 }
                 None => {}
             }
@@ -442,433 +706,645 @@ impl<'c> Walk<'c> {
         &mut self,
         t: &'e SelectTable<'b>,
         outer: Option<&Scope<'_>>,
-        ctes: &Ctes,
         depth: usize,
         sources: &mut Vec<Source>,
-        on: &mut Vec<&'e Expr<'b>>,
+        sql: &mut String,
+        on: &mut Vec<On<'e, 'b>>,
     ) -> R<()> {
+        let alias_sql = |a: &Option<As<'_>>| -> R<String> {
+            match a {
+                Some(a) => Ok(format!(" AS {}", ident(alias_name(a).0)?)),
+                None => Ok(String::new()),
+            }
+        };
+        let alias_lower = |a: &Option<As<'_>>| a.as_ref().map(|a| name_of(alias_name(a).0));
         match t {
-            SelectTable::Table(q, alias, _) => {
-                let table = name_of(q.name.0);
-                let cte = q
-                    .db_name
-                    .is_none()
-                    .then(|| ctes.iter().rev().find(|c| c.0 == table))
-                    .flatten();
-                let found = match cte {
-                    Some(c) => c.1.clone(),
-                    None => self.catalog.tables.get(&table).cloned(),
-                };
-                let open = found.is_none();
-                if open {
-                    self.unknown(if cte.is_some() {
-                        "a recursive CTE's reference to itself"
-                    } else {
-                        "a name that is no table of the schema (a view, a virtual table)"
-                    });
+            SelectTable::Table(q, alias, indexed) => {
+                if indexed.is_some() {
+                    return Err("`INDEXED BY` does not mean the same in DuckDB".into());
                 }
+                let table = name_of(q.name.0);
+                if let Some(db) = &q.db_name {
+                    sql.push_str(&ident(db.0)?);
+                    sql.push('.');
+                }
+                sql.push_str(&ident(q.name.0)?);
+                sql.push_str(&alias_sql(alias)?);
+                let Some(cols) = self.catalog.tables.get(&table) else {
+                    return Err(format!(
+                        "`{table}` is no table of the schema, which the copy does not mirror"
+                    ));
+                };
                 sources.push(Source {
-                    name: Some(alias_of(alias).unwrap_or(table)),
-                    cols: found.unwrap_or_default(),
-                    open,
+                    name: alias_lower(alias).unwrap_or(table),
+                    cols: cols.clone(),
                 });
             }
-            SelectTable::TableCall(q, args, alias) => {
-                let scope = Scope {
-                    parent: outer,
-                    sources: sources.clone(),
-                    ..Scope::default()
-                };
-                for e in args.iter().flat_map(|a| a.iter()) {
-                    self.expr(e, &scope, ctes, Clause::From, depth)?;
-                }
-                let name = name_of(q.name.0);
-                self.unknown(format!("the table function `{name}`"));
-                sources.push(Source {
-                    name: Some(alias_of(alias).unwrap_or(name)),
-                    cols: Vec::new(),
-                    open: true,
-                });
+            SelectTable::TableCall(q, ..) => {
+                return Err(format!(
+                    "function `{}` is not on the list that keep SQLite's meaning",
+                    name_of(q.name.0)
+                ));
             }
             SelectTable::Select(s, alias) => {
-                let cols = self.select(s, outer, ctes, depth)?;
-                sources.push(Source {
-                    name: alias_of(alias),
-                    cols,
-                    open: false,
-                });
+                sql.push('(');
+                // one level more: the frames of a subquery are the largest
+                let depth = self.enter(depth)?;
+                // SQLite shows it no source beside it, and DuckDB does: their names are taken there, so that
+                // a name of one around them is refused
+                let beside = Scope {
+                    sources: sources
+                        .iter()
+                        .map(|s| Source {
+                            name: s.name.clone(),
+                            cols: Vec::new(),
+                        })
+                        .collect(),
+                    parent: outer,
+                    ..Scope::default()
+                };
+                let (cols, inner) = self.select(s, Some(&beside), false, depth)?;
+                sql.push_str(&inner);
+                sql.push(')');
+                let name = match alias_lower(alias) {
+                    Some(name) => {
+                        sql.push_str(&alias_sql(alias)?);
+                        name
+                    }
+                    None => {
+                        self.generated += 1;
+                        let name = format!("{GENERATED}{}", self.generated);
+                        sql.push_str(&format!(" AS {}", quoted(&name)));
+                        name
+                    }
+                };
+                sources.push(Source { name, cols });
             }
-            SelectTable::Sub(from, _) => self.from(from, outer, ctes, depth, sources, on)?,
+            SelectTable::Sub(from, alias) => {
+                if alias.is_some() {
+                    return Err("an alias of a bracketed join is not checked".into());
+                }
+                sql.push('(');
+                // the places of the `ON` conditions inside are places of `sql`
+                self.from(from, outer, depth, sources, sql, on)?;
+                sql.push(')');
+            }
         }
         Ok(())
     }
 
-    fn column(&mut self, table: Option<&str>, raw: &str, scope: &Scope<'_>, clause: Clause) -> Ex {
+    /// A result column of the outer `SELECT` that is one column name: the only place for a BLOB column.
+    fn plain_column(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        self.enter(depth)?;
+        match e {
+            Expr::Qualified(t, n) => self.column(Some(&name_of(t.0)), n.0, scope, true),
+            Expr::Id(i) => self.column(None, i.0, scope, true),
+            _ => Err("not a column name".into()),
+        }
+    }
+
+    /// What a name means in SQLite: a column of this `SELECT`, then a result name of it, then the same in each
+    /// `SELECT` around it. It is written so that DuckDB has nothing to resolve: a column as its source and
+    /// name, a result name as its expression.
+    fn column(
+        &mut self,
+        table: Option<&str>,
+        raw: &str,
+        scope: &Scope<'_>,
+        blob_as_it_is: bool,
+    ) -> R<Node> {
         let name = name_of(raw);
+        if matches!(name.as_str(), "rowid" | "_rowid_" | "oid") {
+            return Err(format!("`{name}` does not mean the same in DuckDB"));
+        }
+        ident(raw)?;
         let mut at = Some(scope);
         let mut inner = true;
         while let Some(s) = at {
-            let found = s.column(table, &name).cloned();
-            let alias = table
-                .is_none()
-                .then(|| s.aliases.iter().find(|a| a.name == name))
-                .flatten()
-                .cloned();
-            // ORDER BY takes a lone name as the result column first
-            if clause == Clause::OrderTerm
-                && inner
-                && let Some(a) = &alias
-            {
-                return a.ex;
+            if s.joined_later(table, &name) {
+                return Err(format!(
+                    "`{name}` in ON is a column of a source that is joined later, which DuckDB does not see there"
+                ));
             }
-            if let Some(c) = found {
+            let mut found = s.columns(table, &name);
+            if let Some((source, c)) = found.next() {
+                // SQLite takes the first of two columns of one name in one source
+                if found.next().is_some() {
+                    return Err(format!("`{name}` names two columns"));
+                }
                 if !c.faithful {
-                    self.out.refusals.push(format!(
-                        "column `{name}` is held in the copy with another type"
+                    return Err(format!(
+                        "column `{name}` is held in the copy with another type than SQLite's"
                     ));
-                    return self.unknown(
-                        "a column without a faithful declared type (none, DATE, NUMERIC, BOOLEAN)",
-                    );
                 }
-                // a numeric column that is also a result name: where the two engines could differ
-                if let Some(a) = alias
-                    && !a.same
-                    && c.ex.number()
-                    && clause != Clause::Select
-                    && !(a.counts && clause == Clause::Where && inner)
-                {
-                    self.out
-                        .refusals
-                        .push(format!("`{name}` is both a result name and a column"));
+                if c.ex.t == T::Blob && !blob_as_it_is {
+                    return Err(format!(
+                        "BLOB column `{name}` is used as more than a plain result column"
+                    ));
                 }
-                if c.ex.t == T::Unknown {
-                    return self.unknown("a column of a subquery or CTE that is unknown inside it");
-                }
-                return c.ex;
+                nameable(&source.name, scope, s)?;
+                self.seen.int_sum |= c.seen.int_sum;
+                self.seen.arithmetic |= c.seen.arithmetic;
+                self.seen.named |= c.seen.arithmetic;
+                return Ok(Node {
+                    ex: c.ex,
+                    sql: format!("{}.{}", quoted(&source.name), quoted(&name)),
+                });
             }
-            if let Some(a) = alias
-                && clause != Clause::Select
-            {
-                return a.ex;
-            }
-            // a source whose columns are not known may hold the name, before any scope around it
-            if s.sources.iter().any(|source| source.open) {
-                return Ex::UNKNOWN;
+            if table.is_none() {
+                if s.pending.contains(&name) {
+                    return Err(format!(
+                        "`{name}` is a result name used in ON or among the result columns"
+                    ));
+                }
+                if let Some(a) = s.aliases.iter().find(|a| a.name == name) {
+                    if !inner {
+                        return Err(format!(
+                            "`{name}` is a result name of a SELECT around this one"
+                        ));
+                    }
+                    if !a.copies {
+                        return Err(format!(
+                            "`{name}` names a constant or an expression with a parameter, which is not written twice"
+                        ));
+                    }
+                    self.seen.add(a.seen);
+                    self.seen.named |= a.seen.arithmetic;
+                    return Ok(Node {
+                        ex: a.ex,
+                        sql: format!("({})", a.sql),
+                    });
+                }
             }
             at = s.parent;
             inner = false;
         }
-        // a subquery's column without a name of its own (`?`) may be the one that is meant
-        let unnamed = scope
-            .sources
-            .iter()
-            .any(|s| s.cols.iter().any(|c| c.name == "?"));
-        if table.is_none() && raw.starts_with('"') && !scope.open() && !unnamed {
-            // SQLite reads an unknown double-quoted name as a string
-            return Ex::new(T::Text, false);
-        }
-        if table.is_none() && (name == "true" || name == "false") {
-            return Ex {
-                cond: true,
-                ..Ex::new(T::Integer, false)
-            };
-        }
-        if matches!(name.as_str(), "rowid" | "_rowid_" | "oid") {
-            return Ex::new(T::Integer, true);
-        }
-        if scope.open() {
-            // the source that is not known is already counted
-            return Ex::UNKNOWN;
-        }
-        self.unknown("a name that no source declares")
+        // an unknown double-quoted name is a string in SQLite
+        Err(format!("`{name}` is a name that no source declares"))
     }
 
-    fn list(
-        &mut self,
-        items: &[Expr<'_>],
-        scope: &Scope<'_>,
-        ctes: &Ctes,
-        clause: Clause,
-        depth: usize,
-    ) -> R<Vec<Ex>> {
-        items
-            .iter()
-            .map(|e| self.expr(e, scope, ctes, clause, depth))
-            .collect()
-    }
-
-    fn tail(
-        &mut self,
-        t: &FunctionTail<'_>,
-        scope: &Scope<'_>,
-        ctes: &Ctes,
-        clause: Clause,
-        depth: usize,
-    ) -> R<()> {
-        if let Some(e) = t.filter_clause {
-            let ex = self.expr(e, scope, ctes, clause, depth)?;
-            rules::condition(ex, &mut self.out.refusals);
-        }
-        if let Some(Over::Window(w)) = t.over_clause {
-            for e in w.partition_by.iter().flat_map(|p| p.iter()) {
-                self.expr(e, scope, ctes, clause, depth)?;
-            }
-            for s in w.order_by.iter().flat_map(|p| p.iter()) {
-                self.expr(&s.expr, scope, ctes, clause, depth)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn expr(
-        &mut self,
-        e: &Expr<'_>,
-        scope: &Scope<'_>,
-        ctes: &Ctes,
-        clause: Clause,
-        depth: usize,
-    ) -> R<Ex> {
+    // `expr` and `binary` recurse once for each level of the tree, up to `MAX_DEPTH` of them, on a stack that may
+    // be 2 MiB. Keep their locals few: what needs more goes into a function of its own.
+    fn expr(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
         let depth = self.enter(depth)?;
-        // a name inside a larger ORDER BY expression is not a lone term
-        let inner = if clause == Clause::OrderTerm {
-            Clause::OrderExpr
-        } else {
-            clause
-        };
-        macro_rules! typed {
-            ($e:expr) => {
-                self.expr($e, scope, ctes, inner, depth)?
-            };
-        }
-        let ex = match e {
-            Expr::Id(i) => self.column(None, i.0, scope, clause),
-            Expr::Name(n) => self.column(None, n.0, scope, clause),
-            Expr::Qualified(t, n) => self.column(Some(&name_of(t.0)), n.0, scope, inner),
-            Expr::DoublyQualified(_, t, n) => self.column(Some(&name_of(t.0)), n.0, scope, inner),
-            Expr::Literal(l) => match l {
-                Literal::Numeric(n) if n.contains(['.', 'e', 'E']) && !n.starts_with("0x") => {
-                    Ex::new(T::Real, false)
-                }
-                Literal::Numeric(n) if n.parse::<i64>().is_ok() || n.starts_with("0x") => {
-                    Ex::new(T::Integer, false)
-                }
-                Literal::Numeric(_) => Ex::new(T::Real, false),
-                Literal::String(_) | Literal::Keyword(_) => Ex::new(T::Text, false),
-                Literal::Blob(_) => Ex::new(T::Blob, false),
-                Literal::Null => Ex::new(T::Null, true),
-                Literal::CurrentDate | Literal::CurrentTime | Literal::CurrentTimestamp => {
-                    Ex::new(T::Text, false)
-                }
-            },
-            Expr::Variable(_) => {
-                // the tree has no positions, and the walk is not in the order of the text: a `?` has a
-                // type only when all parameters have the same one
-                let all: Vec<Ex> = self.params.iter().map(parameter).collect();
-                match all.first() {
-                    Some(first) if all.iter().all(|p| p.t == first.t && p.cond == first.cond) => {
-                        all.into_iter().reduce(Ex::join).expect("one at least")
-                    }
-                    _ => self.unknown("parameters of different types, or without a value"),
-                }
+        // only brackets and signs pass it on
+        let chain = std::mem::take(&mut self.chain);
+        match e {
+            Expr::Binary(l, op @ (Operator::Is | Operator::IsNot), r)
+                if matches!(unbracketed(r), Expr::Literal(Literal::Null)) =>
+            {
+                // `x IS NULL`, which the tree holds as a comparison with `NULL`
+                self.is_null(l, *op == Operator::IsNot, scope, depth)
             }
-            Expr::Parenthesized(v) => {
-                let all = self.list(v, scope, ctes, inner, depth)?;
-                if all.len() == 1 {
-                    all[0]
-                } else {
-                    self.unknown("a row value")
-                }
+            Expr::Binary(l, op, r) => self.binary((l, *op, r), scope, chain, depth),
+            Expr::IsNull(x) => self.is_null(x, false, scope, depth),
+            Expr::NotNull(x) => self.is_null(x, true, scope, depth),
+            Expr::Parenthesized(v) if v.len() == 1 => {
+                self.chain = chain;
+                self.parenthesized(&v[0], scope, depth)
             }
             Expr::Unary(op, x) => {
-                let x = typed!(x);
-                let ex = rules::unary(*op, x, &mut self.out.refusals);
-                if ex.t == T::Unknown && x.t != T::Unknown {
-                    self.unknown("a sign before a text or a blob");
-                }
-                ex
+                self.chain = chain && *op != UnaryOperator::Not;
+                self.unary(*op, x, scope, depth)
             }
-            Expr::Binary(l, op, r) => {
-                let a = typed!(l);
-                let b = typed!(r);
-                let ex = rules::binary(*op, operand(l, a), operand(r, b), &mut self.out.refusals);
-                if ex.t == T::Unknown && a.t != T::Unknown && b.t != T::Unknown {
-                    self.unknown("arithmetic on a text or a blob, or `->>`");
-                }
-                ex
+            Expr::Between { .. } => self.between(e, scope, depth),
+            Expr::InList { .. } => self.in_list(e, scope, depth),
+            Expr::InSelect { .. } => self.in_select(e, scope, depth),
+            Expr::Exists(s) => self.exists(s, scope, depth),
+            Expr::Subquery(s) => self.subquery(s, scope, depth),
+            Expr::FunctionCall { .. } => self.call(e, scope, depth),
+            _ => self.leaf(e, scope),
+        }
+    }
+
+    fn parenthesized(&mut self, x: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let mut node = self.expr(x, scope, depth)?;
+        node.sql.insert(0, '(');
+        node.sql.push(')');
+        Ok(node)
+    }
+
+    /// A node that holds no expression.
+    fn leaf(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<Node> {
+        Ok(match e {
+            Expr::Id(i) => self.column(None, i.0, scope, false)?,
+            Expr::Name(n) => self.column(None, n.0, scope, false)?,
+            Expr::Qualified(t, n) | Expr::DoublyQualified(_, t, n) => {
+                self.column(Some(&name_of(t.0)), n.0, scope, false)?
             }
-            Expr::Between {
-                lhs, start, end, ..
-            } => {
-                let parts = [
-                    operand(lhs, typed!(lhs)),
-                    operand(start, typed!(start)),
-                    operand(end, typed!(end)),
-                ];
-                rules::between(parts, &mut self.out.refusals);
-                Ex::condition(parts.iter().any(|p| p.ex.null))
-            }
-            Expr::InList { lhs, rhs, .. } => {
-                let l = typed!(lhs);
-                let mut items = Vec::new();
-                let mut columns = false;
-                for i in rhs.iter().flat_map(|r| r.iter()) {
-                    let ex = typed!(i);
-                    columns |= matches!(
-                        bare(i),
-                        Expr::Id(_) | Expr::Qualified(..) | Expr::DoublyQualified(..)
-                    );
-                    items.push(operand(i, ex));
-                }
-                rules::in_list(operand(lhs, l), &items, columns, &mut self.out.refusals);
-                Ex::condition(l.null || items.iter().any(|i| i.ex.null))
-            }
-            Expr::InSelect { lhs, rhs, .. } => {
-                let l = typed!(lhs);
-                let cols = self.select(rhs, Some(scope), ctes, depth)?;
-                let r = cols.first().map_or(Ex::UNKNOWN, |c| c.ex);
-                if cols.len() == 1 {
-                    rules::comparison(
-                        operand(lhs, l),
-                        Operand {
-                            ex: r,
-                            exact: false,
-                        },
-                        &mut self.out.refusals,
-                    );
-                } else {
-                    self.out
-                        .refusals
-                        .push("IN of a subquery of several columns".into());
-                }
-                Ex::condition(l.null || r.null)
-            }
-            Expr::InTable { lhs, args, .. } => {
-                typed!(lhs);
-                for a in args.iter().flat_map(|a| a.iter()) {
-                    typed!(a);
-                }
-                self.out.refusals.push("IN of a table".into());
-                Ex::condition(true)
-            }
-            Expr::Exists(s) => {
-                self.select(s, Some(scope), ctes, depth)?;
-                Ex::condition(false)
-            }
-            Expr::Subquery(s) => {
-                let cols = self.select(s, Some(scope), ctes, depth)?;
-                match cols.as_slice() {
-                    // no row gives NULL
-                    [c] => Ex { null: true, ..c.ex },
-                    _ => self.unknown("a row value"),
-                }
-            }
-            Expr::IsNull(x) | Expr::NotNull(x) => {
-                typed!(x);
-                Ex::condition(false)
-            }
-            Expr::Like {
-                lhs, rhs, escape, ..
-            } => {
-                let a = typed!(lhs);
-                let b = typed!(rhs);
-                if let Some(x) = escape {
-                    typed!(x);
-                }
-                Ex::condition(a.null || b.null)
-            }
-            Expr::Case {
-                base,
-                when_then_pairs,
-                else_expr,
-            } => {
-                if let Some(x) = base {
-                    typed!(x);
-                }
-                let mut arms: Option<Ex> = None;
-                for (when, then) in when_then_pairs.iter() {
-                    typed!(when);
-                    let t = typed!(then);
-                    arms = Some(arms.map_or(t, |a| a.join(t)));
-                }
-                let other = match else_expr {
-                    Some(x) => typed!(x),
-                    None => Ex::new(T::Null, true),
-                };
-                let ex = arms.map_or(other, |a| a.join(other));
-                if ex.t == T::Unknown {
-                    self.unknown("`CASE` with arms of different types");
-                }
-                ex
-            }
-            Expr::Cast { expr, type_name } => {
-                let x = typed!(expr);
-                let t = type_name.as_ref().map(|t| super::types::column(t.name).t);
-                match t {
-                    Some(t @ (T::Integer | T::Real | T::Text | T::Blob)) => Ex::new(t, x.null),
-                    _ => self.unknown("`CAST` to a type that is not INTEGER, REAL, TEXT, or BLOB"),
-                }
-            }
-            Expr::Collate(x, _) => typed!(x),
-            Expr::Raise(..) => self.unknown("`RAISE`"),
-            Expr::FunctionCallStar { name, filter_over } => {
-                if let Some(t) = filter_over {
-                    self.tail(t, scope, ctes, inner, depth)?;
-                }
-                rules::function(&name_of(name.0), &[])
-            }
-            Expr::FunctionCall {
-                name,
-                distinctness,
-                args,
-                order_by,
-                filter_over,
-            } => {
-                let name = name_of(name.0);
-                let mut typed_args = Vec::new();
-                for a in args.iter().flat_map(|a| a.iter()) {
-                    let ex = typed!(a);
-                    // `exact_form` and the integer-sum rules see only a name without quotes
-                    typed_args.push(Arg {
-                        ex,
-                        bare_column: matches!(a, Expr::Id(i) if !quoted(i.0)),
-                    });
-                }
-                if let Some(FunctionCallOrder::SortList(s)) = order_by {
-                    for s in s.iter() {
-                        typed!(&s.expr);
+            Expr::Literal(l) => match l {
+                Literal::Numeric(n) => {
+                    let (t, sql) = rules::number(n)?;
+                    Node {
+                        ex: Ex::new(t),
+                        sql,
                     }
                 }
-                if let Some(t) = filter_over {
-                    self.tail(t, scope, ctes, inner, depth)?;
+                Literal::String(s) => Node {
+                    ex: Ex::new(T::Text),
+                    sql: (*s).to_string(),
+                },
+                Literal::Null => {
+                    self.seen.folds = true;
+                    Node {
+                        ex: Ex::new(T::Null),
+                        sql: "NULL".into(),
+                    }
                 }
-                if name == "sum"
-                    && let Some([Expr::Id(i)]) = args
-                    && typed_args[0].bare_column
-                    && typed_args[0].ex.number()
-                    && typed_args[0].ex.t == T::Integer
-                {
-                    self.out.int_sums.insert(name_of(i.0));
+                Literal::Blob(_) => return Err("a blob literal".into()),
+                Literal::Keyword(_)
+                | Literal::CurrentDate
+                | Literal::CurrentTime
+                | Literal::CurrentTimestamp => {
+                    return Err("a keyword value does not mean the same in DuckDB".into());
                 }
-                rules::aggregate(
-                    &name,
-                    &typed_args,
-                    distinctness.is_some(),
-                    &mut self.out.refusals,
-                );
-                let ex = rules::function(&name, &typed_args);
-                if ex.t == T::Unknown && typed_args.iter().all(|a| a.ex.t != T::Unknown) {
-                    let mixes =
-                        matches!(name.as_str(), "coalesce" | "ifnull" | "iif" | "min" | "max");
-                    self.unknown(if mixes {
-                        format!("`{name}` of values of different types")
-                    } else {
-                        format!("the function `{name}`")
-                    });
+            },
+            Expr::Variable(v) => {
+                if !v.is_empty() {
+                    return Err("a named or numbered parameter".into());
                 }
-                ex
+                let k = self.next_param;
+                self.next_param += 1;
+                let Some(p) = self.params.get(k) else {
+                    return Err("a parameter without a value".into());
+                };
+                if matches!(p, Value::Null) {
+                    self.seen.folds = true;
+                }
+                Node {
+                    ex: parameter(p),
+                    sql: "?".into(),
+                }
             }
-        };
-        self.out.expressions += 1;
-        Ok(ex)
+            Expr::Parenthesized(_) => return Err("a row value is not checked".into()),
+            Expr::FunctionCallStar { name, filter_over } => {
+                if filter_over.is_some() {
+                    return Err("`FILTER` and `OVER` do not mean the same in DuckDB".into());
+                }
+                let f = rules::aggregate_name(name.0)?;
+                if f != "count" {
+                    return Err(format!("`{f}(*)` is not checked"));
+                }
+                self.seen.aggregate = true;
+                Node {
+                    ex: Ex::new(T::Integer),
+                    sql: format!("{}(*)", name.0),
+                }
+            }
+            Expr::Like { .. } => {
+                return Err(
+                    "`LIKE`, `GLOB`, `REGEXP`, and `MATCH` do not mean the same in DuckDB".into(),
+                );
+            }
+            Expr::Case { .. } => return Err("`CASE` does not mean the same in DuckDB".into()),
+            Expr::Cast { .. } => return Err("`CAST` does not mean the same in DuckDB".into()),
+            Expr::Collate(..) => return Err("`COLLATE` does not mean the same in DuckDB".into()),
+            Expr::InTable { .. } => {
+                return Err("`IN` with a table name reads a column of that name in DuckDB".into());
+            }
+            Expr::Raise(..) => return Err("`RAISE` is not checked".into()),
+            _ => return Err("an expression that has no rule".into()),
+        })
     }
+
+    fn is_null(&mut self, x: &Expr<'_>, not: bool, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let extreme = self.seen.extreme;
+        // whether `min(x)` or `max(x)` is NULL is not in the statistics: DuckDB reads the rows (probed, #857)
+        let of_extreme = matches!(unbracketed(x), Expr::FunctionCall { name, .. } if matches!(name_of(name.0).as_str(), "min" | "max"));
+        let x = self.expr(x, scope, depth)?;
+        if of_extreme {
+            self.seen.extreme = extreme;
+        }
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!("({} IS {}NULL)", x.sql, if not { "NOT " } else { "" }),
+        })
+    }
+
+    fn unary(
+        &mut self,
+        op: UnaryOperator,
+        x: &Expr<'_>,
+        scope: &Scope<'_>,
+        depth: usize,
+    ) -> R<Node> {
+        let x = self.expr(x, scope, depth)?;
+        let sign = match op {
+            UnaryOperator::Not => "NOT",
+            UnaryOperator::Negative => "-",
+            UnaryOperator::Positive => "+",
+            UnaryOperator::BitwiseNot => return Err("the operator `~`".into()),
+        };
+        Ok(Node {
+            ex: rules::unary(op, x.ex)?,
+            sql: format!("({sign} {})", x.sql),
+        })
+    }
+
+    fn between(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::Between {
+            lhs,
+            not,
+            start,
+            end,
+        } = e
+        else {
+            return Err("an expression that has no rule".into());
+        };
+        self.seen.folds = true;
+        let a = self.expr(lhs, scope, depth)?;
+        let b = self.expr(start, scope, depth)?;
+        let c = self.expr(end, scope, depth)?;
+        rules::between([operand(lhs, a.ex), operand(start, b.ex), operand(end, c.ex)])?;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!(
+                "({} {}BETWEEN {} AND {})",
+                a.sql,
+                if *not { "NOT " } else { "" },
+                b.sql,
+                c.sql
+            ),
+        })
+    }
+
+    fn in_list(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::InList { lhs, not, rhs } = e else {
+            return Err("an expression that has no rule".into());
+        };
+        let l = self.expr(lhs, scope, depth)?;
+        let mut items = Vec::new();
+        let mut texts = Vec::new();
+        for i in rhs.unwrap_or_default() {
+            let node = self.expr(i, scope, depth)?;
+            if matches!(
+                bare(i),
+                Expr::Id(_) | Expr::Qualified(..) | Expr::DoublyQualified(..)
+            ) {
+                return Err("an IN list that holds a column compares a number with something that may be text".into());
+            }
+            items.push(operand(i, node.ex));
+            texts.push(node.sql);
+        }
+        rules::in_list(operand(lhs, l.ex), &items)?;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!(
+                "({} {}IN ({}))",
+                l.sql,
+                if *not { "NOT " } else { "" },
+                texts.join(", ")
+            ),
+        })
+    }
+
+    fn in_select(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::InSelect { lhs, not, rhs } = e else {
+            return Err("an expression that has no rule".into());
+        };
+        let l = self.expr(lhs, scope, depth)?;
+        self.seen.arithmetic = true;
+        let (cols, sql) = self.select(rhs, Some(scope), false, depth)?;
+        let [r] = cols.as_slice() else {
+            return Err("IN of a subquery of several columns".into());
+        };
+        rules::comparison(
+            operand(lhs, l.ex),
+            Operand {
+                ex: r.ex,
+                exact: false,
+            },
+        )
+        .map_err(|why| format!("IN of a subquery: {why}"))?;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!("({} {}IN ({sql}))", l.sql, if *not { "NOT " } else { "" }),
+        })
+    }
+
+    fn exists(&mut self, s: &Select<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        self.seen.arithmetic = true;
+        let (_, sql) = self.select(s, Some(scope), true, depth)?;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!("EXISTS ({sql})"),
+        })
+    }
+
+    fn subquery(&mut self, s: &Select<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        self.seen.arithmetic = true;
+        let (cols, sql) = self.select(s, Some(scope), false, depth)?;
+        let [c] = cols.as_slice() else {
+            return Err("a row value is not checked".into());
+        };
+        Ok(Node {
+            ex: c.ex,
+            sql: format!("({sql})"),
+        })
+    }
+
+    fn call(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::FunctionCall {
+            name,
+            distinctness,
+            args,
+            order_by,
+            filter_over,
+        } = e
+        else {
+            return Err("an expression that has no rule".into());
+        };
+        if filter_over.is_some() {
+            return Err("`FILTER` and `OVER` do not mean the same in DuckDB".into());
+        }
+        if order_by.is_some() {
+            return Err("`ORDER BY` inside a function is not checked".into());
+        }
+        let f = rules::aggregate_name(name.0)?;
+        self.seen.aggregate = true;
+        self.seen.extreme |= matches!(f, "min" | "max");
+        let args = args.unwrap_or_default();
+        let mut types = Vec::new();
+        let mut texts = Vec::new();
+        for a in args {
+            let node = self.expr(a, scope, depth)?;
+            types.push(node.ex);
+            texts.push(node.sql);
+        }
+        // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column
+        let column = matches!(args, [Expr::Id(i)] if !i.0.starts_with(['"', '`', '[', '\'']));
+        let distinct = *distinctness == Some(Distinctness::Distinct);
+        let ex = rules::aggregate(f, &types, column, distinct)?;
+        let call = match (f, types.first().map(|a| a.t)) {
+            ("sum", Some(T::Integer)) => {
+                self.seen.int_sum = true;
+                "humemdb_sum_int"
+            }
+            ("sum", _) => "humemdb_sum_real",
+            ("avg", Some(T::Integer)) => "humemdb_avg_int",
+            ("avg", _) => "humemdb_avg_real",
+            _ => name.0,
+        };
+        Ok(Node {
+            ex,
+            sql: format!(
+                "{call}({}{})",
+                if distinct { "DISTINCT " } else { "" },
+                texts.join(", ")
+            ),
+        })
+    }
+
+    fn binary(
+        &mut self,
+        (l, op, r): (&Expr<'_>, Operator, &Expr<'_>),
+        scope: &Scope<'_>,
+        chain: bool,
+        depth: usize,
+    ) -> R<Node> {
+        let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
+        // what each side holds, apart, and then both as part of what is around
+        let outer = std::mem::take(&mut self.seen);
+        self.chain = arithmetic;
+        let a = self.expr(l, scope, depth)?;
+        let left = std::mem::take(&mut self.seen);
+        self.chain = arithmetic;
+        let b = self.expr(r, scope, depth)?;
+        let right = std::mem::replace(&mut self.seen, outer);
+        self.seen.add(left);
+        self.seen.add(right);
+        self.seen.arithmetic |= arithmetic;
+        self.joined((l, op, r), (a, b), (left, right), chain)
+    }
+
+    /// The rules of one operator over its two checked sides, and its text.
+    fn joined(
+        &mut self,
+        (l, op, r): (&Expr<'_>, Operator, &Expr<'_>),
+        (a, b): (Node, Node),
+        (left, right): (Seen, Seen),
+        chain: bool,
+    ) -> R<Node> {
+        let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
+        let ex = rules::binary(op, operand(l, a.ex), operand(r, b.ex))?;
+        // a divisor that DuckDB may know to be zero makes the quotient a NULL that it folds, as it does `NULL`
+        if op == Operator::Divide && !never_folds_as_divisor(r) {
+            self.seen.folds = true;
+        }
+        if matches!(op, Operator::And | Operator::Or) {
+            self.seen.folds = true;
+        }
+        if op == Operator::Multiply {
+            self.seen.product = true;
+            // DuckDB's optimizer decides `c * x = d` and `0 * x` without the value of `x`, so a sum is never added
+            // and nothing raises; it folds such a product of an integer that may overflow, where SQLite makes a
+            // REAL; and it regroups the factors of a product, the constants first (#738, #810, #823)
+            if (left.int_sum && constant(r)) || (right.int_sum && constant(l)) {
+                return Err("a sum of integers times a constant: DuckDB may decide the comparison without adding the sum, where SQLite raises on an overflow".into());
+            }
+            let folded =
+                |x: &Expr<'_>, seen: Seen| !constant(x) && (has_arithmetic(x) || seen.arithmetic);
+            if (folded(l, left) && constant(r)) || (folded(r, right) && constant(l)) {
+                return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
+            }
+            // the factors behind a name are not counted below, and DuckDB sees them all
+            if ex.t == T::Integer && (left.named || right.named) {
+                return Err("an integer product with a name that stands for arithmetic: DuckDB may regroup the factors, where SQLite turns an overflow into a REAL".into());
+            }
+            let (mut constants, mut others) = (0, 0);
+            factors(l, &mut constants, &mut others);
+            factors(r, &mut constants, &mut others);
+            if constants >= 1 && others >= 2 {
+                return Err("an integer product with a constant among two or more other factors: DuckDB regroups the factors, where SQLite turns an overflow into a REAL".into());
+            }
+        }
+        let text = match op {
+            Operator::And => "AND",
+            Operator::Or => "OR",
+            Operator::Equals => "=",
+            Operator::NotEquals => "<>",
+            Operator::Less => "<",
+            Operator::LessEquals => "<=",
+            Operator::Greater => ">",
+            Operator::GreaterEquals => ">=",
+            Operator::Add => "+",
+            Operator::Subtract => "-",
+            Operator::Multiply => "*",
+            Operator::Divide => "//",
+            Operator::Concat => "||",
+            _ => return Err("a bit operator, `%`, or `->`".into()),
+        };
+        // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises
+        let sql = if op == Operator::Divide {
+            format!("({} // NULLIF({}, 0))", a.sql, b.sql)
+        } else {
+            format!("({} {text} {})", a.sql, b.sql)
+        };
+        // a REAL with no value: the whole chain is wrapped once (#737)
+        let sql = if arithmetic && !chain && ex.t == T::Real {
+            format!("humemdb_nan_null{sql}")
+        } else {
+            sql
+        };
+        Ok(Node { ex, sql })
+    }
+}
+
+/// A nonzero integer, or `count`, `sum`, or `avg`, of which DuckDB knows nothing before it reads the rows.
+fn never_folds_as_divisor(e: &Expr<'_>) -> bool {
+    match bare(e) {
+        Expr::Literal(Literal::Numeric(n)) => n.bytes().any(|b| matches!(b, b'1'..=b'9')),
+        Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
+            matches!(name_of(name.0).as_str(), "count" | "sum" | "avg")
+        }
+        _ => false,
+    }
+}
+
+/// Whether DuckDB finds the source `name` of the scope `of` when it is written in the scope `from`: no source in
+/// between has that name, and no second source of `of`.
+fn nameable(name: &str, from: &Scope<'_>, of: &Scope<'_>) -> R<()> {
+    let mut at = Some(from);
+    while let Some(s) = at {
+        let called = s.sources.iter().filter(|x| x.name == name).count();
+        let same = std::ptr::eq(s, of);
+        if called > usize::from(same) {
+            return Err(format!(
+                "`{name}` names two sources, and DuckDB would not know which is meant"
+            ));
+        }
+        if same {
+            break;
+        }
+        at = s.parent;
+    }
+    Ok(())
+}
+
+/// The columns that `*` (or `name.*`) stands for.
+fn star(
+    only: Option<&str>,
+    scope: &Scope<'_>,
+    top: bool,
+    exists: bool,
+    cols: &mut Vec<Col>,
+) -> R<()> {
+    for source in &scope.sources {
+        if only.is_some_and(|t| source.name != t) {
+            continue;
+        }
+        for c in &source.cols {
+            if !c.faithful {
+                return Err(
+                    "`*` would include a column that the copy holds with another type".into(),
+                );
+            }
+            // `EXISTS (SELECT * ...)` hands no value out
+            if c.ex.t == T::Blob && !top && !exists {
+                return Err("`*` in a subquery can hand a BLOB column to an expression".into());
+            }
+            cols.push(c.clone());
+        }
+    }
+    Ok(())
 }

@@ -1,19 +1,19 @@
-//! One rule per operator and function: the type of the result, and why the statement stays on SQLite.
-//! The rules are today's (`meaning_kept`), asked of expression types instead of name sets.
-use sqlite3_parser::ast::{Operator, UnaryOperator};
+//! One rule per operator, function, and literal: the type of the result, or why the statement stays on
+//! SQLite.
+use sqlite3_parser::ast::{Expr, Operator, UnaryOperator};
 
 use super::types::{Ex, T};
+
+type R<T> = Result<T, String>;
 
 /// What is known of an operand beyond its type.
 #[derive(Debug, Clone, Copy)]
 pub struct Operand {
     pub ex: Ex,
-    /// A literal, a parameter, or a `count`, alone or with a sign: below 2^53 (the lexer and
-    /// `decimals_ok` see to it), so a `REAL` beside an `INTEGER` is then no difference.
+    /// A literal, a parameter, or a `count`, alone or with a sign: below 2^53 ([`number`] and the check of
+    /// the parameters see to it), so a `REAL` beside an `INTEGER` is then no difference.
     pub exact: bool,
 }
-
-pub type Refusals = Vec<String>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -32,232 +32,271 @@ fn kind(e: Ex) -> Kind {
     }
 }
 
-/// `=`, `<>`, `<`, `>`, `<=`, `>=`, `IN (SELECT ...)`.
-pub fn comparison(l: Operand, r: Operand, out: &mut Refusals) {
+/// The type of a number literal and its text for DuckDB.
+pub fn number(lit: &str) -> R<(T, String)> {
+    if lit.contains(['x', 'X', '_']) {
+        return Err("a hex or underscored number".into());
+    }
+    if lit.contains(['.', 'e', 'E']) {
+        // a REAL in SQLite and an exact DECIMAL in DuckDB (`0.1 + 0.2 = 0.3`): DuckDB is asked for a DOUBLE
+        if !safe_decimal(lit) {
+            return Err(format!(
+                "the decimal literal `{lit}` may be read as another double by one of the engines"
+            ));
+        }
+        return Ok((T::Real, format!("CAST('{lit}' AS DOUBLE)")));
+    }
+    // from 16 digits an integer may pass 2^53: beside a REAL column SQLite compares it exactly and DuckDB as
+    // DOUBLE, and from 19 it may not fit 64 bits
+    if lit.len() >= 16 {
+        return Err("an integer literal that may pass 2^53 is compared exactly beside a REAL in SQLite and as DOUBLE in DuckDB".into());
+    }
+    Ok((T::Integer, lit.to_string()))
+}
+
+/// A decimal literal that both engines read as the same double: at most 15 significant digits and a net
+/// power of ten within 22 (the digits are exact in a double, and so is the power, so the one multiplication
+/// or division that reads the number rounds once, in SQLite and in DuckDB's cast of the text).
+fn safe_decimal(lit: &str) -> bool {
+    let lit = lit.to_ascii_lowercase();
+    let (mant, exp) = match lit.split_once('e') {
+        Some((m, e)) => match e.parse::<i32>() {
+            Ok(x) => (m, x),
+            Err(_) => return false,
+        },
+        None => (lit.as_str(), 0),
+    };
+    let (whole, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    if whole.is_empty() && frac.is_empty()
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let digits: String = whole.chars().chain(frac.chars()).collect();
+    let digits = digits.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    let dropped = (digits.len() - trimmed.len()) as i32;
+    if trimmed.len() > 15 {
+        return false;
+    }
+    let power = i64::from(exp) - frac.len() as i64 + i64::from(dropped);
+    // below 10^15, so below 2^53: an INTEGER beside the literal then compares alike as a DOUBLE and exactly
+    trimmed.is_empty() || ((-22..=22).contains(&power) && trimmed.len() as i64 + power <= 15)
+}
+
+/// `=`, `<>`, `<`, `>`, `<=`, `>=`, `IN (SELECT ...)`. SQLite compares text with a number by affinity (and a
+/// number is below any text); DuckDB casts the text to the number. So both sides are numbers or both are text.
+pub fn comparison(l: Operand, r: Operand) -> R<()> {
     if kind(l.ex) == Kind::Unsure || kind(l.ex) != kind(r.ex) {
-        out.push("a comparison of a number with something that may be text".into());
-    } else if !l.exact
+        return Err("a comparison compares a number with something that may be text, which SQLite and DuckDB do differently".into());
+    }
+    if !l.exact
         && !r.exact
         && matches!(
             (l.ex.t, r.ex.t),
             (T::Real, T::Integer) | (T::Integer, T::Real)
         )
     {
-        out.push("a REAL beside an INTEGER in a comparison".into());
+        return Err("a REAL column or value beside an INTEGER is compared exactly in SQLite and as DOUBLE in DuckDB".into());
     }
+    Ok(())
 }
 
-/// `IN (a, b, ...)`. `columns`: the list names a column.
-pub fn in_list(l: Operand, items: &[Operand], columns: bool, out: &mut Refusals) {
+/// `IN (a, b, ...)`, a list without columns.
+pub fn in_list(l: Operand, items: &[Operand]) -> R<()> {
     let k = kind(l.ex);
-    if columns {
-        out.push("an IN list that holds a column".into());
-    } else if items
+    if items.is_empty() {
+        return Err("an empty IN list".into());
+    }
+    if items
         .iter()
         .any(|i| kind(i.ex) != k || kind(i.ex) == Kind::Unsure)
     {
-        out.push("an IN list of mixed or unknown types".into());
-    } else {
-        let numbers = items.iter().any(|i| i.ex.number());
-        let reals = items.iter().any(|i| i.ex.t == T::Real);
-        if (numbers && l.ex.t == T::Real) || (reals && l.ex.t == T::Integer) {
-            out.push("a REAL beside an INTEGER in an IN list".into());
-        }
+        return Err("an IN list compares a number with something that may be text, which SQLite and DuckDB do differently".into());
     }
+    let numbers = items.iter().any(|i| i.ex.number());
+    let reals = items.iter().any(|i| i.ex.t == T::Real);
+    if (numbers && l.ex.t == T::Real) || (reals && l.ex.t == T::Integer) {
+        return Err("a REAL column against an IN list of numbers: SQLite compares an integer exactly, DuckDB as DOUBLE".into());
+    }
+    Ok(())
 }
 
-pub fn between(parts: [Operand; 3], out: &mut Refusals) {
+pub fn between(parts: [Operand; 3]) -> R<()> {
     let k = kind(parts[0].ex);
     if k == Kind::Unsure || parts.iter().any(|p| kind(p.ex) != k) {
-        out.push("BETWEEN of mixed or unknown types".into());
-    } else if parts.iter().any(|p| p.ex.t == T::Real)
+        return Err("BETWEEN compares a number with something that may be text, which SQLite and DuckDB do differently".into());
+    }
+    if parts.iter().any(|p| p.ex.t == T::Real)
         && parts.iter().any(|p| p.ex.t == T::Integer && !p.exact)
     {
-        out.push("BETWEEN of an INTEGER and a REAL".into());
+        return Err("BETWEEN of an INTEGER and a REAL is compared as DOUBLE in DuckDB".into());
+    }
+    Ok(())
+}
+
+/// The operand of `WHERE`, `ON`, `HAVING`, `AND`, `OR`, `NOT`: SQLite reads a text by the number it starts
+/// with (`'true'` is 0), DuckDB casts it to BOOLEAN.
+pub fn condition(e: Ex) -> R<()> {
+    if e.cond || e.number() {
+        Ok(())
+    } else {
+        Err("a text or another value that is no number used as a condition is read differently in SQLite and DuckDB".into())
     }
 }
 
-/// The operand of `WHERE`, `ON`, `HAVING`, `AND`, `OR`, `NOT`.
-pub fn condition(e: Ex, out: &mut Refusals) {
-    if !e.cond && !e.number() {
-        out.push("a value that may be no number used as a condition".into());
+/// A term of `ORDER BY` or `GROUP BY` that starts with a sign before a number: SQLite takes it for the
+/// column of that number, DuckDB for a constant that sorts nothing (#823).
+pub fn sort_term(e: &Expr<'_>) -> R<()> {
+    // SQLite looks through brackets and signs to a column number
+    let (mut x, mut signed) = (e, false);
+    loop {
+        x = match x {
+            Expr::Binary(l, ..) => l,
+            Expr::Between { lhs, .. } | Expr::InList { lhs, .. } | Expr::InSelect { lhs, .. } => {
+                lhs
+            }
+            Expr::IsNull(l) | Expr::NotNull(l) => l,
+            Expr::Parenthesized(v) if v.len() == 1 => &v[0],
+            Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, n) => {
+                signed = true;
+                n
+            }
+            Expr::Literal(sqlite3_parser::ast::Literal::Numeric(_)) if signed => {
+                return Err("a signed number in ORDER BY or GROUP BY is a column number in SQLite and a constant in DuckDB".into());
+            }
+            _ => return Ok(()),
+        };
     }
 }
 
-fn arithmetic_operand(e: Ex, out: &mut Refusals) {
+fn arithmetic_operand(e: Ex) -> R<()> {
+    // arithmetic on text reads the number in it differently (`? - '5.0'` is REAL in SQLite)
     if matches!(e.t, T::Text | T::Blob | T::Unknown) {
-        out.push("arithmetic on a value that is not known to be a number".into());
+        return Err("arithmetic on a value that is not known to be a number".into());
     }
+    // DuckDB holds a condition as a BOOLEAN, which has no `+`
+    if e.cond {
+        return Err("arithmetic on a condition".into());
+    }
+    Ok(())
 }
 
-pub fn unary(op: UnaryOperator, e: Ex, out: &mut Refusals) -> Ex {
+pub fn unary(op: UnaryOperator, e: Ex) -> R<Ex> {
     match op {
         UnaryOperator::Not => {
-            condition(e, out);
-            Ex::condition(e.null)
+            condition(e)?;
+            Ok(Ex::CONDITION)
         }
         UnaryOperator::Negative => {
-            arithmetic_operand(e, out);
-            match e.t {
-                T::Integer | T::Real | T::Null => Ex::new(e.t, e.null),
-                _ => Ex::UNKNOWN,
-            }
+            arithmetic_operand(e)?;
+            Ok(Ex::new(e.t))
         }
-        UnaryOperator::Positive => e,
-        UnaryOperator::BitwiseNot => Ex::new(T::Integer, e.null),
+        // `+'05'` is text in SQLite, and DuckDB has no `+` of a text
+        UnaryOperator::Positive => {
+            arithmetic_operand(e)?;
+            Ok(e)
+        }
+        UnaryOperator::BitwiseNot => Err("the operator `~`".into()),
     }
 }
 
-pub fn binary(op: Operator, l: Operand, r: Operand, out: &mut Refusals) -> Ex {
+pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
     use Operator as O;
     let (a, b) = (l.ex, r.ex);
-    let null = a.null || b.null;
     match op {
         O::And | O::Or => {
-            condition(a, out);
-            condition(b, out);
-            Ex::condition(null)
+            condition(a)?;
+            condition(b)?;
+            Ok(Ex::CONDITION)
         }
         O::Equals | O::NotEquals | O::Less | O::LessEquals | O::Greater | O::GreaterEquals => {
-            comparison(l, r, out);
-            Ex::condition(null)
+            comparison(l, r)?;
+            Ok(Ex::CONDITION)
         }
-        // as today, no check of `IS`, but for a BLOB beside another type
+        // DuckDB reads `IS` before a written `NULL` only, which the walk takes apart before it comes here (the
+        // tree holds `IS NOT DISTINCT FROM` as `IS`)
         O::Is | O::IsNot => {
-            let blob = |x: Ex, y: Ex| x.t == T::Blob && !matches!(y.t, T::Blob | T::Null);
-            if blob(a, b) || blob(b, a) {
-                out.push("a BLOB beside `IS`".into());
-            }
-            Ex::condition(false)
+            Err("DuckDB does not read `IS` or `IS NOT` with anything but NULL".into())
         }
-        O::Add | O::Subtract | O::Multiply | O::Divide | O::Modulus => {
-            arithmetic_operand(a, out);
-            arithmetic_operand(b, out);
-            if op == O::Divide && !(a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond) {
-                out.push("a `/` of anything but integers".into());
-            }
-            let t = match (a.t, b.t) {
-                (T::Null, T::Integer | T::Real | T::Null) | (T::Integer | T::Real, T::Null) => {
-                    T::Null
-                }
+        O::Add | O::Subtract | O::Multiply => {
+            arithmetic_operand(a)?;
+            arithmetic_operand(b)?;
+            Ok(Ex::new(match (a.t, b.t) {
                 (T::Integer, T::Integer) => T::Integer,
-                (T::Integer | T::Real, T::Integer | T::Real) => T::Real,
-                _ => T::Unknown,
-            };
-            // a zero divisor is NULL, and so is a REAL result that is not a number
-            Ex::new(
-                t,
-                null || matches!(op, O::Divide | O::Modulus) || t == T::Real,
-            )
+                (T::Null, _) | (_, T::Null) => T::Null,
+                _ => T::Real,
+            }))
         }
+        O::Divide => {
+            if !(a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond) {
+                return Err("a `/` of anything but integers is another division in DuckDB (REAL, text, a condition)".into());
+            }
+            Ok(Ex::new(T::Integer))
+        }
+        O::Modulus => Err("`%` does not mean the same in DuckDB".into()),
         O::Concat => {
+            // SQLite has no Boolean: `(hits > 2) || ''` is '0' or '1', DuckDB writes 'false' or 'true'
             if a.cond || b.cond {
-                out.push("a condition beside `||`".into());
+                return Err(
+                    "a condition beside `||` is the text 'false' or 'true' in DuckDB".into(),
+                );
             }
             if matches!(a.t, T::Real | T::Unknown) || matches!(b.t, T::Real | T::Unknown) {
-                out.push("a REAL or unknown value written as text".into());
+                return Err("a REAL written as text has another form in DuckDB".into());
             }
             // SQLite makes text of a blob; DuckDB keeps a blob, or writes its bytes as `\xFF` (#888)
             if a.t == T::Blob || b.t == T::Blob {
-                out.push("a BLOB beside `||`".into());
+                return Err("a BLOB beside `||`".into());
             }
-            Ex::new(T::Text, null)
+            Ok(Ex::new(T::Text))
         }
-        O::BitwiseAnd | O::BitwiseOr | O::LeftShift | O::RightShift => Ex::new(T::Integer, null),
-        O::ArrowRight => Ex::new(T::Text, true),
-        O::ArrowRightShift => Ex::UNKNOWN,
+        O::BitwiseAnd | O::BitwiseOr | O::LeftShift | O::RightShift => {
+            Err("a bit operator does not mean the same in DuckDB".into())
+        }
+        O::ArrowRight | O::ArrowRightShift => Err("the operators `->` and `->>`".into()),
     }
 }
 
-/// An argument of a function, and whether it is a column written without a qualifier.
-#[derive(Debug, Clone, Copy)]
-pub struct Arg {
-    pub ex: Ex,
-    pub bare_column: bool,
-}
+/// The only functions: aggregates that mean the same in both engines.
+const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
 
-/// The type of a call. A function that is not named here has an unknown result. Which functions may
-/// run on the copy is `aggregate` below; the others are typed so that a list that grows has types.
-pub fn function(name: &str, args: &[Arg]) -> Ex {
-    let ex = |i: usize| args.get(i).map_or(Ex::UNKNOWN, |a| a.ex);
-    let joined = |from: usize| {
-        args.iter()
-            .skip(from)
-            .map(|a| a.ex)
-            .reduce(Ex::join)
-            .unwrap_or(Ex::UNKNOWN)
-    };
-    let any_null = args.iter().any(|a| a.ex.null);
-    let nullable = |e: Ex| Ex { null: true, ..e };
-    match (name, args.len()) {
-        ("count", _) => Ex::new(T::Integer, false),
-        ("sum", 1) => match ex(0).t {
-            T::Integer => Ex::new(T::Integer, true),
-            T::Real => Ex::new(T::Real, true),
-            _ => Ex::UNKNOWN,
-        },
-        ("total", 1) => Ex::new(T::Real, false),
-        ("avg" | "julianday", _) => Ex::new(T::Real, true),
-        ("min" | "max", 1) => nullable(ex(0)),
-        ("min" | "max", _) => Ex {
-            null: any_null,
-            ..joined(0)
-        },
-        ("length" | "instr" | "unicode" | "unixepoch" | "sign" | "json_array_length", _) => {
-            Ex::new(T::Integer, true)
-        }
-        ("json_valid", _) => Ex::new(T::Integer, true),
-        ("json_type", _) => Ex::new(T::Text, true),
-        ("row_number" | "rank" | "dense_rank" | "ntile", _) => Ex::new(T::Integer, false),
-        (
-            "lower" | "upper" | "trim" | "ltrim" | "rtrim" | "replace" | "hex" | "quote" | "typeof",
-            _,
-        ) => Ex::new(T::Text, any_null),
-        ("substr" | "substring", _) => match ex(0).t {
-            T::Text | T::Blob => Ex::new(ex(0).t, true),
-            _ => Ex::UNKNOWN,
-        },
-        (
-            "date" | "time" | "datetime" | "strftime" | "group_concat" | "string_agg" | "printf"
-            | "format",
-            _,
-        ) => Ex::new(T::Text, true),
-        ("abs", 1) => match ex(0).t {
-            T::Integer | T::Real => ex(0),
-            _ => Ex::UNKNOWN,
-        },
-        ("round", _) => Ex::new(T::Real, any_null),
-        ("coalesce" | "ifnull", _) => Ex {
-            null: args.iter().all(|a| a.ex.null),
-            ..joined(0)
-        },
-        ("iif", 3) => joined(1),
-        ("nullif", 2) => nullable(ex(0)),
-        ("lag" | "lead" | "first_value" | "last_value" | "nth_value", _) => nullable(ex(0)),
-        _ => Ex::UNKNOWN,
+pub fn aggregate_name(raw: &str) -> R<&'static str> {
+    if raw.starts_with(['"', '`', '[', '\'']) {
+        return Err(format!(
+            "`{raw}(` is a quoted function name, which is not checked against the list"
+        ));
     }
+    let name = raw.to_ascii_lowercase();
+    FUNCTIONS
+        .into_iter()
+        .find(|f| *f == name)
+        .ok_or_else(|| format!("function `{name}` is not on the list that keep SQLite's meaning"))
 }
 
-/// Today's rules for a call. The names are checked by the token rules (`count`, `sum`, `avg`, `min`,
-/// `max`); here the arguments are.
-pub fn aggregate(name: &str, args: &[Arg], distinct: bool, out: &mut Refusals) {
-    match name {
-        "sum" | "avg" => {
-            // the shape that `exact_form` can rewrite
-            let routed = !distinct && matches!(args, [a] if a.bare_column && a.ex.number());
-            if !routed {
-                out.push(format!(
-                    "`{name}` of anything but one INTEGER or REAL column"
-                ));
-            }
+/// The type of a call of one of [`FUNCTIONS`] with arguments of these types. `column`: the one argument is a
+/// column name without a qualifier or quotes.
+pub fn aggregate(name: &str, args: &[Ex], column: bool, distinct: bool) -> R<Ex> {
+    match (name, args) {
+        ("count", _) => Ok(Ex::new(T::Integer)),
+        // the shape that the exact aggregates are asked for; anything else differs in the last digits or in
+        // overflow (#678, #627)
+        ("sum" | "avg", [a]) if column && !distinct && a.number() => {
+            Ok(Ex::new(if name == "sum" { a.t } else { T::Real }))
         }
-        "min" | "max" => {
-            if args.len() != 1 {
-                out.push(format!("`{name}` with several arguments"));
-            } else if matches!(args[0].ex.t, T::Unknown | T::Blob) {
-                out.push(format!("`{name}` of an unknown value or a BLOB"));
-            }
+        ("sum" | "avg", _) => Err(format!(
+            "`{name}` of anything but one INTEGER or REAL column differs from SQLite's in the last digits or in overflow"
+        )),
+        // with two arguments `min` and `max` are scalar functions in SQLite
+        (_, [a]) if matches!(a.t, T::Unknown | T::Blob) => {
+            Err(format!("`{name}` of an unknown value or a BLOB"))
         }
-        _ => {}
+        (_, [a]) => Ok(*a),
+        _ => Err(format!(
+            "`{name}` with several arguments is a scalar function in SQLite"
+        )),
     }
 }

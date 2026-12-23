@@ -11,6 +11,7 @@ import time
 import pytest
 
 import humemdb
+from test_duckdb_wheel import PYPROJECT, built_with_duckdb
 
 HAS_FORK = hasattr(os, "fork")
 
@@ -266,6 +267,102 @@ os._exit(0)
 def test_a_child_forked_while_threads_connect_never_hangs(tmp_path, mode):
     done = run_script(FORK_WHILE_THREADS, tmp_path, mode, timeout=600)
     assert done.stdout.strip() == "hung 0", done.stderr
+
+
+FORK_WHILE_STATEMENTS_END = """
+import os, signal, threading, time, warnings
+import humemdb
+warnings.simplefilter("ignore")
+conns = [humemdb.connect(":memory:") for _ in range(2)]
+stop = False
+
+def loop(c):
+    while not stop:
+        c.execute("SELECT 1")
+
+for c in conns:
+    threading.Thread(target=loop, args=(c,), daemon=True).start()
+time.sleep(0.2)
+hung = 0
+for k in range(10000):
+    pid = os.fork()
+    if pid == 0:
+        try:
+            humemdb.connect(":memory:").execute("SELECT 1")
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    t0 = time.monotonic()
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            if status != 0:
+                hung += 1000
+            break
+        if time.monotonic() - t0 > 20:
+            hung += 1
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            break
+        time.sleep(0.001)
+    if hung:
+        break
+stop = True
+print("hung", hung, flush=True)
+os._exit(0)
+"""
+
+
+# In a build with DuckDB inside, the end of a statement locked the process-wide list of the copy's threads (#839): many
+# forks beside two threads that only end statements met it locked. It no longer does so while no copy thread is listed,
+# so this does not notice a fork handler that leaves the list alone. A build without DuckDB has no list, so this is
+# skipped there; the published wheel runs it once it holds DuckDB.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
+def test_a_child_forked_while_statements_end_never_hangs():
+    done = run_script(FORK_WHILE_STATEMENTS_END, timeout=600)
+    assert done.stdout.strip() == "hung 0", done.stderr
+
+
+FORK_HANDLERS_OF_ANOTHER_LIBRARY = """
+import os, warnings
+warnings.simplefilter("ignore")
+ran = []
+conns = []
+
+def hook(name):
+    def run():
+        conns[0].execute("SELECT count(*) FROM t").fetchone()
+        ran.append(name)
+    return run
+
+# registered before humemdb's own, so they run while humemdb holds its locks for the fork
+os.register_at_fork(before=hook("before"), after_in_parent=hook("parent"), after_in_child=hook("child"))
+import humemdb
+conns.append(humemdb.connect(":memory:"))
+conns[0].execute("CREATE TABLE t(a)")
+pid = os.fork()
+if pid == 0:
+    os._exit(0 if ran == ["before", "child"] else 1)
+_, status = os.waitpid(pid, 0)
+print(ran == ["before", "parent"], status, flush=True)
+"""
+
+
+# A database in memory: in such a handler, an open, a close, or a statement on a file waits for ever for locks that
+# humemdb holds for the fork.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_statement_in_an_earlier_fork_handler_does_not_hang():
+    done = run_script(FORK_HANDLERS_OF_ANOTHER_LIBRARY, timeout=60)
+    assert done.stdout.strip() == "True 0", done.stderr
+
+
+# That the handler before a fork takes the library's locks is read from the source: no test can see it from Python
+# without a copy thread listed at the moment of the fork. What the locks hold is tested in copy_life.rs.
+def test_the_handler_before_a_fork_takes_the_library_locks():
+    source = (PYPROJECT.parent / "src" / "lib.rs").read_text(encoding="utf-8")
+    body = source.split("\nfn _before_fork() {\n", 1)[1].split("\n}\n", 1)[0]
+    assert "humemdb::lock_for_fork()" in body
 
 
 SPAWN = """

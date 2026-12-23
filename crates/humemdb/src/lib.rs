@@ -455,6 +455,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The locks of this library that all databases of the process share, from [`lock_for_fork`].
+#[doc(hidden)]
+pub struct ForkLocks {
+    #[cfg(feature = "analytics")]
+    _copy_threads: copy_life::ListLock,
+}
+
+/// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and
+/// in the child. A child that inherits one locked by a thread it does not have waits for it for ever.
+#[doc(hidden)]
+pub fn lock_for_fork() -> ForkLocks {
+    ForkLocks {
+        #[cfg(feature = "analytics")]
+        _copy_threads: copy_life::lock_list(),
+    }
+}
+
 static CONFIGURED: std::sync::Once = std::sync::Once::new();
 
 /// Whether this library has set SQLite up, which is when a first database was opened: before

@@ -589,6 +589,9 @@ impl Database {
             let lease = db.writer_lease()?;
             lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
         }
+        // another handle can grow the log before the caller's first call, which measures it again (#849)
+        #[cfg(feature = "analytics")]
+        db.writer_lease()?.log_limit.set(NOT_MEASURED);
         Ok(db)
     }
 
@@ -2013,6 +2016,12 @@ const LOG_LIMIT: i64 = 64 << 20;
 #[cfg(feature = "analytics")]
 const LOG_CUT: i64 = 128 << 20;
 
+/// `Connection::log_limit` of a writer that has not measured the log file yet: no limit that `log_limit` returns,
+/// so the first `take_settings` computes one. The file can be large from the start, left by a crash or grown
+/// through another handle (#849).
+#[cfg(feature = "analytics")]
+const NOT_MEASURED: i64 = 0;
+
 /// The `journal_size_limit` for a connection that writes: none (-1, SQLite's own default) while the copy is set up,
 /// and after that at most `LOG_CUT` under the size of the log file, down to `LOG_LIMIT` (#849).
 #[cfg(feature = "analytics")]
@@ -2021,8 +2030,10 @@ fn log_limit(conn: &rusqlite::Connection, keeps_log: bool) -> i64 {
         return -1;
     }
     // SQLite's own name of the file, with symbolic links resolved, as the log is named after it
+    // an empty name (a temporary database) has no log file: "-wal" would be a file of the current folder
     let bytes = conn
         .path()
+        .filter(|file| !file.is_empty())
         .and_then(|file| std::fs::metadata(format!("{file}-wal")).ok())
         .map_or(0, |m| m.len() as i64);
     (bytes - LOG_CUT).max(LOG_LIMIT)
@@ -2423,7 +2434,7 @@ struct Connection {
     /// This connection's `foreign_keys` setting.
     foreign_keys: Cell<bool>,
     /// The `journal_size_limit` that HumemDB last set here: -1 while the copy is set up, then steps down to
-    /// `LOG_LIMIT` (#849).
+    /// `LOG_LIMIT`; `NOT_MEASURED` on a file's connection until the first `take_settings` (#849).
     #[cfg(feature = "analytics")]
     log_limit: Cell<i64>,
     /// A write runs in a transaction of its own, which no later statement can add to.
@@ -2704,7 +2715,7 @@ impl Connection {
             progress: progress.cloned(),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
-            log_limit: Cell::new(LOG_LIMIT),
+            log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             #[cfg(feature = "analytics")]

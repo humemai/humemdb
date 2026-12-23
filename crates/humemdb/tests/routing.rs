@@ -829,13 +829,11 @@ fn journal_size_limit(db: &Database) -> i64 {
 // The commit that restarts the log cuts its file back to the limit, which took the first write after a build as long
 // as the file was large (#849). With the copy set up nothing is cut; once it is given up, the file goes back to 64 MiB
 // in steps, one for each restart of the log.
-#[test]
-fn the_log_file_is_kept_while_the_copy_is_set_up_and_then_cut_back_in_steps() {
-    let (db, dir) = unbuilt("log-kept", 200_000);
+/// The log of `db` grown to 400 MiB behind a build of the copy, which has ended.
+fn grow_the_log(db: &Database, dir: &std::path::Path) {
     db.execute_batch("CREATE TABLE scratch (id INTEGER PRIMARY KEY, x BLOB)")
         .unwrap();
     let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
-    assert_eq!(journal_size_limit(&db), 67_108_864);
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
     assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
@@ -853,6 +851,33 @@ fn the_log_file_is_kept_while_the_copy_is_set_up_and_then_cut_back_in_steps() {
     while db.copy_is_building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// What `writes` writes through `db` cut off the log, each followed by a checkpoint so that the next one can start
+/// the log anew.
+fn log_cuts(db: &Database, dir: &std::path::Path, writes: usize) -> Vec<u64> {
+    let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
+    let mut cuts = Vec::new();
+    let mut before = wal();
+    for _ in 0..writes {
+        db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
+            .unwrap();
+        let now = wal();
+        if now < before {
+            cuts.push(before - now);
+        }
+        before = now;
+        db.query("PRAGMA wal_checkpoint(PASSIVE)", &[]).unwrap();
+    }
+    cuts
+}
+
+#[test]
+fn the_log_file_is_kept_while_the_copy_is_set_up_and_then_cut_back_in_steps() {
+    let (db, dir) = unbuilt("log-kept", 200_000);
+    let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
+    assert_eq!(journal_size_limit(&db), 67_108_864);
+    grow_the_log(&db, &dir);
     let grown = wal();
     for _ in 0..3 {
         db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
@@ -865,22 +890,31 @@ fn the_log_file_is_kept_while_the_copy_is_set_up_and_then_cut_back_in_steps() {
         .unwrap();
     db.give_up_copy_capture().unwrap();
     // and each restart of the log then cuts a part of it
-    let mut cuts = Vec::new();
-    let mut before = wal();
-    for _ in 0..20 {
-        db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
-            .unwrap();
-        let now = wal();
-        if now < before {
-            cuts.push(before - now);
-        }
-        before = now;
-        db.query("PRAGMA wal_checkpoint(PASSIVE)", &[]).unwrap();
-    }
+    let cuts = log_cuts(&db, &dir, 20);
     assert!(wal() <= 64 << 20, "{}", wal());
     assert!(cuts.len() >= 3, "{cuts:?}");
     assert!(cuts.iter().all(|&c| c <= 128 << 20), "{cuts:?}");
     assert_eq!(journal_size_limit(&db), 67_108_864);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// A handle that never kept the log measures the file too, whether it was opened before the log grew or after the
+// give-up: else its first restart of the log cuts everything at once (#849).
+#[test]
+fn another_handle_cuts_a_grown_log_back_in_steps() {
+    let (db, dir) = unbuilt("log-second", 200_000);
+    let early = Database::open(dir.join("u.db")).unwrap();
+    grow_the_log(&db, &dir);
+    db.give_up_copy_capture().unwrap();
+    let first = log_cuts(&early, &dir, 2);
+    let late = Database::open(dir.join("u.db")).unwrap();
+    let second = log_cuts(&late, &dir, 20);
+    for cuts in [&first, &second] {
+        assert!(!cuts.is_empty(), "{first:?} {second:?}");
+        assert!(cuts.iter().all(|&c| c <= 128 << 20), "{first:?} {second:?}");
+    }
+    let left = std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
+    assert!(left <= 64 << 20, "{left}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -712,13 +712,8 @@ fn query_plan(db: &Database, sql: &str, params: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The three statements of a filtered search with a range inside it: the count that picks the
-/// plan and the exact scan search the column's index; the index plan reads `vec1` first and each
-/// hit by its key, so no filter can turn the join around (#882).
-#[test]
-fn a_range_filter_searches_the_index_of_its_column() {
-    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-    let blob = vec1_blob(&query_vector());
+/// The mapping of [`mixed`]'s table and vector index, to compile a statement outside it.
+fn range_mapping() -> humemdb_cypher::mapping::Mapping {
     let mut mapping = adapt(&serde_json::json!({"nodes": [{
         "labels": ["memory"], "table": "memory", "key": ["id"],
         "properties": [
@@ -738,6 +733,17 @@ fn a_range_filter_searches_the_index_of_its_column() {
         node_column: Some("embedding".into()),
         tokenizer: None,
     });
+    mapping
+}
+
+/// The three statements of a filtered search with a range inside it: the count that picks the
+/// plan and the exact scan search the column's index; the index plan reads `vec1` first and each
+/// hit by its key, so no filter can turn the join around (#882).
+#[test]
+fn a_range_filter_searches_the_index_of_its_column() {
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    let blob = vec1_blob(&query_vector());
+    let mapping = range_mapping();
     for (op, sql_op) in [("<", "<"), ("<=", "<"), (">", ">"), (">=", ">")] {
         let statement = search_where(&format!("m.v {op} $b"));
         let program = compile(
@@ -805,4 +811,117 @@ fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
         at("SCAN v VIRTUAL TABLE") < at("SEARCH f1 USING INTEGER PRIMARY KEY"),
         "{plan:?}"
     );
+}
+
+/// The instructions SQLite runs for `sql`, on a table of `rows` rows with `v` = `id` and an
+/// index on `v`. The statement's `?1` is a query vector and the rest are `bounds`.
+fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
+    use rusqlite::functions::FunctionFlags;
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    // the two functions of a scan's score, which read nothing here
+    for (name, args) in [("vec1_cos_distance", 2), ("humemdb_vector_blob", 2)] {
+        db.create_scalar_function(name, args, FunctionFlags::SQLITE_DETERMINISTIC, |_| Ok(0.0))
+            .unwrap();
+    }
+    db.execute_batch(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, v INTEGER, tag INTEGER, embedding BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+         INSERT INTO memory SELECT i, i, 0, zeroblob(16) FROM n;
+         CREATE INDEX memory_v ON memory(v);",
+    )
+    .unwrap();
+    let mut statement = db.prepare(sql).unwrap();
+    let count = statement.parameter_count();
+    let mut params: Vec<rusqlite::types::Value> = bounds.to_vec();
+    if count > params.len() {
+        params.insert(0, rusqlite::types::Value::Blob(vec![0; 16]));
+    }
+    let mut found = statement.query(rusqlite::params_from_iter(params)).unwrap();
+    while found.next().unwrap().is_some() {}
+    drop(found);
+    statement.get_status(rusqlite::StatementStatus::VmStep)
+}
+
+/// A range with two bounds reads the rows between them, in whichever order they are written, and
+/// so does a bound that is a negative float: counted in SQLite's instructions, since its plan
+/// reads the same when the number test is the upper bound of the search (#882).
+#[test]
+fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
+    let mapping = range_mapping();
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    let db = mixed(i64::MAX);
+    let int = |i: i64| (Value::Integer(i), rusqlite::types::Value::Integer(i));
+    for (filter, bounds) in [
+        ("m.v >= $lo AND m.v < $hi", vec![int(10), int(20)]),
+        ("m.v < $hi AND m.v >= $lo", vec![int(10), int(20)]),
+        ("m.v > $lo AND m.v <= $hi", vec![int(10), int(20)]),
+        ("m.v > -0.5 AND m.v < $hi", vec![int(20)]),
+        ("m.v < -0.5", vec![]),
+    ] {
+        let named: Vec<(&str, Value)> = match bounds.len() {
+            2 => vec![("lo", bounds[0].0.clone()), ("hi", bounds[1].0.clone())],
+            1 => vec![("hi", bounds[0].0.clone())],
+            _ => vec![],
+        };
+        // the statement's parameters in the order its SQL numbers them
+        let in_order = |binds: &[humemdb_cypher::plan::Bind]| -> Vec<rusqlite::types::Value> {
+            binds
+                .iter()
+                .filter_map(|b| named.iter().position(|(n, _)| *n == b.parameter))
+                .map(|i| bounds[i].1.clone())
+                .collect()
+        };
+        let search = search_where(filter);
+        let program = compile(
+            &search,
+            &mapping,
+            Dialect::Sqlite,
+            &humemdb_cypher::Options::default(),
+        )
+        .unwrap();
+        let choice = program
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Choose(c) => Some(c),
+                _ => None,
+            })
+            .expect("a choose step");
+        let match_program = compile(
+            &format!("MATCH (m:memory) WHERE {filter} RETURN m.id"),
+            &mapping,
+            Dialect::Sqlite,
+            &humemdb_cypher::Options::default(),
+        )
+        .unwrap();
+        let (match_sql, match_binds) = match_program
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Query { sql, binds } => Some((sql, binds)),
+                _ => None,
+            })
+            .expect("a query step");
+        let mut params = named.clone();
+        params.push(("q", q.clone()));
+        let explained = db.explain(&search, &params).unwrap();
+        let scan = explained
+            .steps
+            .iter()
+            .find(|s| s.kind == "choose")
+            .and_then(|s| s.sql.clone())
+            .unwrap();
+        for (what, sql, binds) in [
+            ("count", &choice.probe, &choice.probe_binds),
+            ("scan", &scan, &choice.scan_binds),
+            ("match", match_sql, match_binds),
+        ] {
+            let steps = work(sql, &in_order(binds));
+            // ten rows or twenty of 20,000: a read of the whole table is over 100,000
+            assert!(
+                steps < 2_000,
+                "{filter}, {what}: {steps} instructions\n{sql}"
+            );
+        }
+    }
 }

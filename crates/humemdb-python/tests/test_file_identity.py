@@ -11,7 +11,7 @@ import time
 import pytest
 
 import humemdb
-from test_duckdb_wheel import PYPROJECT, built_with_duckdb
+from test_duckdb_wheel import PYPROJECT
 
 HAS_FORK = hasattr(os, "fork")
 
@@ -315,10 +315,8 @@ os._exit(0)
 
 # In a build with DuckDB inside, the end of a statement locked the process-wide list of the copy's threads (#839): many
 # forks beside two threads that only end statements met it locked. It no longer does so while no copy thread is listed,
-# so this does not notice fork handlers that leave the list alone. A build without DuckDB has no list, so this is
-# skipped there; the published wheel runs it once it holds DuckDB.
+# so this does not notice a fork handler that leaves the list alone.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
-@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
 def test_a_child_forked_while_statements_end_never_hangs():
     done = run_script(FORK_WHILE_STATEMENTS_END, timeout=600)
     assert done.stdout.strip() == "hung 0", done.stderr
@@ -433,7 +431,6 @@ print("ok" if done and not status and not failed else f"hung or failed: {done} {
 # it for ever (#885). One fork in each of 30 processes, at moments spread over the first use. The moment that
 # matters is short and depends on the machine, so without the fix this fails only now and then.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
-@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
 def test_a_child_forked_during_the_first_use_of_duckdb_may_use_it(tmp_path):
     for i in range(30):
         folder = tmp_path / str(i)
@@ -515,7 +512,6 @@ print("bad", bad, failed, flush=True)
 # DuckDB has locks of its own, which no fork handler takes. A child that uses DuckDB after a fork beside a
 # running build has to get its own answer; a few forks, so this finds only what hangs or fails often.
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
-@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
 def test_a_child_forked_while_the_copy_builds_may_use_duckdb(tmp_path):
     done = run_script(FORK_WHILE_THE_COPY_BUILDS, tmp_path, timeout=300)
     assert done.stdout.strip() == "bad 0 []", done.stderr

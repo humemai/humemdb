@@ -366,6 +366,14 @@ fn run(path: &str, rows: i64) {
         }
     }
 
+    // the rows that the load of the last catch-up changed, so that no query below pays for them
+    if built {
+        let drained = db.work_on_copy();
+        let mut row = Map::new();
+        row.insert("error".into(), json!(drained.err().map(|e| e.to_string())));
+        out.line("drain", row);
+    }
+
     for (name, sql) in QUERIES {
         let watch = Watch::start();
         let (mut ms, mut answer) = (Vec::new(), Map::new());

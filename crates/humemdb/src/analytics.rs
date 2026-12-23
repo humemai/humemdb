@@ -1302,9 +1302,8 @@ impl Database {
             sh.writer.checksums,
             sh.writer.durability,
         )?;
-        if sh.analytics.keeps_log() {
-            conn.execute_batch(crate::KEEP_LOG)?;
-        }
+        let limit = crate::log_limit(&conn, sh.analytics.keeps_log());
+        conn.execute_batch(&format!("PRAGMA journal_size_limit = {limit}"))?;
         Ok(conn)
     }
 

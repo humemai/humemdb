@@ -589,6 +589,9 @@ impl Database {
             let lease = db.writer_lease()?;
             lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
         }
+        // another handle can grow the log before the caller's first call, which measures it again (#849)
+        #[cfg(feature = "analytics")]
+        db.writer_lease()?.log_limit.set(NOT_MEASURED);
         Ok(db)
     }
 
@@ -1994,19 +1997,47 @@ fn open_sqlite_at(
         // depends on how it was built
         conn.execute_batch(durability.pragmas())?;
         // The settings of other SQLite users in WAL mode (`docs/research/concurrency-and-durability.md`,
-        // "Defaults of other SQLite users"): the log file is cut back to 64 MiB after a
+        // "Defaults of other SQLite users"): the log file is cut back to 64 MiB (`LOG_LIMIT`) after a
         // checkpoint, and a page cache of 32 MiB per connection (SQLite's own is 2 MiB). Neither
         // changes an answer. Memory-mapped reads stay off: the checksum VFS refuses them anyway
         // (`cksmFetch`), and an I/O error under mmap is a signal that ends the process.
-        conn.execute_batch("PRAGMA journal_size_limit = 67108864; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0")?;
+        conn.execute_batch(&format!(
+            "PRAGMA journal_size_limit = {LOG_LIMIT}; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0"
+        ))?;
     }
     Ok(conn)
 }
 
-/// No limit on the size of the log file, SQLite's own default: for the connections that write while the copy is set
-/// up (#849).
+/// The size that SQLite cuts the log file back to when the log restarts.
+const LOG_LIMIT: i64 = 64 << 20;
+
+/// The most that one restart of the log cuts off a file that grew while the copy was set up (#849). The write that
+/// restarts the log pays for the cut, and the time grows with the bytes cut.
 #[cfg(feature = "analytics")]
-const KEEP_LOG: &str = "PRAGMA journal_size_limit = -1";
+const LOG_CUT: i64 = 128 << 20;
+
+/// `Connection::log_limit` of a writer that has not measured the log file yet: no limit that `log_limit` returns,
+/// so the first `take_settings` computes one. The file can be large from the start, left by a crash or grown
+/// through another handle (#849).
+#[cfg(feature = "analytics")]
+const NOT_MEASURED: i64 = 0;
+
+/// The `journal_size_limit` for a connection that writes: none (-1, SQLite's own default) while the copy is set up,
+/// and after that at most `LOG_CUT` under the size of the log file, down to `LOG_LIMIT` (#849).
+#[cfg(feature = "analytics")]
+fn log_limit(conn: &rusqlite::Connection, keeps_log: bool) -> i64 {
+    if keeps_log {
+        return -1;
+    }
+    // SQLite's own name of the file, with symbolic links resolved, as the log is named after it
+    // an empty name (a temporary database) has no log file: "-wal" would be a file of the current folder
+    let bytes = conn
+        .path()
+        .filter(|file| !file.is_empty())
+        .and_then(|file| std::fs::metadata(format!("{file}-wal")).ok())
+        .map_or(0, |m| m.len() as i64);
+    (bytes - LOG_CUT).max(LOG_LIMIT)
+}
 
 /// The error of opening a file that SQLite cannot write beside: a WAL database is read through
 /// its `-wal` and `-shm` files, which SQLite creates next to it, so a folder that cannot be
@@ -2402,9 +2433,10 @@ struct Connection {
     progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
     foreign_keys: Cell<bool>,
-    /// Whether this connection's `journal_size_limit` is -1 for the copy's sake (#849).
+    /// The `journal_size_limit` that HumemDB last set here: -1 while the copy is set up, then steps down to
+    /// `LOG_LIMIT`; `NOT_MEASURED` on a file's connection until the first `take_settings` (#849).
     #[cfg(feature = "analytics")]
-    keeps_log: Cell<bool>,
+    log_limit: Cell<i64>,
     /// A write runs in a transaction of its own, which no later statement can add to.
     own_write: Cell<bool>,
     /// The text of the last program-cache key made here, kept so that a call makes its key in
@@ -2683,7 +2715,7 @@ impl Connection {
             progress: progress.cloned(),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
-            keeps_log: Cell::new(false),
+            log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
             own_write: Cell::new(false),
             key_buf: RefCell::new(String::new()),
             #[cfg(feature = "analytics")]
@@ -2777,22 +2809,26 @@ impl Connection {
             })?;
             self.foreign_keys.set(on);
         }
-        // The commit that restarts the log cuts its file back to the limit, and the time grows with the file: after a
-        // background build of the copy that was one write of 0.2 s or more (#849). While the copy is set up, nothing
-        // is cut.
+        // The commit that restarts the log cuts its file back to the limit, and the time grows with the bytes cut: after
+        // a background build of the copy that was one write of 0.2 s or more (#849). While the copy is set up, nothing
+        // is cut. After it is given up, the limit follows the file down, so that each restart of the log cuts
+        // `LOG_CUT` at most.
         #[cfg(feature = "analytics")]
         if self.writer && !self.seen.log_limit.load(Ordering::Relaxed) {
-            let keep = sh.analytics.keeps_log();
-            if self.keeps_log.get() != keep {
-                let set = self.conn.execute_batch(if keep {
-                    KEEP_LOG
-                } else {
-                    "PRAGMA journal_size_limit = 67108864"
-                });
+            let keeps = sh.analytics.keeps_log();
+            let limit = if keeps || self.log_limit.get() != LOG_LIMIT {
+                log_limit(&self.conn, keeps)
+            } else {
+                LOG_LIMIT
+            };
+            if self.log_limit.get() != limit {
+                let set = self
+                    .conn
+                    .execute_batch(&format!("PRAGMA journal_size_limit = {limit}"));
                 // the authorizer saw this one too, also when it then failed (a stop by `Progress`)
                 self.seen.log_limit.store(false, Ordering::Relaxed);
                 set?;
-                self.keeps_log.set(keep);
+                self.log_limit.set(limit);
             }
         }
         Ok(())

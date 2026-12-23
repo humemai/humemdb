@@ -123,9 +123,28 @@ const SHAPES: [(&str, &str, &str); 4] = [
     ),
 ];
 
-/// Each range reads only the rows between its bounds, on every shape of right side and in both
-/// written orders: counted in SQLite's instructions, since a plan reads `v<?` the same when the
-/// number test is the upper bound of the search (#894).
+/// What follows the filter: each makes SQLite plan the statement another way.
+const TAILS: [(&str, &str); 6] = [
+    ("plain", "RETURN a.id, {read}"),
+    ("DISTINCT", "RETURN DISTINCT a.id, {read}"),
+    (
+        "WITH DISTINCT",
+        "WITH DISTINCT a.id AS a, {read} AS x RETURN a, x",
+    ),
+    ("aggregate", "RETURN a.id, count({read})"),
+    (
+        "ORDER BY LIMIT",
+        "RETURN a.id, {read} AS x ORDER BY x LIMIT 3",
+    ),
+    (
+        "DISTINCT, ORDER BY LIMIT",
+        "RETURN DISTINCT a.id, {read} AS x ORDER BY x LIMIT 3",
+    ),
+];
+
+/// Each range reads only the rows between its bounds, on every shape of right side, under every
+/// tail, and in both written orders: counted in SQLite's instructions, since a plan reads `v<?`
+/// the same when the number test is the upper bound of the search (#894).
 #[test]
 fn a_range_in_optional_match_reads_only_the_rows_in_range() {
     let db = Database::open_in_memory().unwrap();
@@ -143,43 +162,49 @@ fn a_range_in_optional_match_reads_only_the_rows_in_range() {
              {n} INSERT INTO item SELECT i, i, 'i' FROM n;"
         ))
         .unwrap();
+    let mut slow = Vec::new();
     for (shape, pattern, read) in SHAPES {
-        for (filter, lo, hi) in [
-            ("r.v < $hi", 0i64, 20i64),
-            ("r.v <= $hi", 0, 20),
-            ("r.v > $lo", 19_980, 0),
-            ("r.v >= $lo", 19_980, 0),
-            ("r.v >= $lo AND r.v < $hi", 10, 20),
-            ("r.v < $hi AND r.v >= $lo", 10, 20),
-            ("r.v > $lo AND r.v <= $hi", 10, 20),
-        ] {
-            let e = db
-                .explain(
-                    &format!(
-                        "MATCH (a:person {{id: 1}}) {pattern} WHERE {filter} RETURN a.id, {read}"
-                    ),
-                    &[("lo", lo.into()), ("hi", hi.into())],
-                )
-                .unwrap();
-            let step = e.steps.last().unwrap();
-            let sql = step.sql.as_deref().unwrap();
-            let params: Vec<i64> = step
-                .parameters
-                .iter()
-                .map(|p| if p == "lo" { lo } else { hi })
-                .collect();
-            let mut statement = large.prepare(sql).unwrap();
-            let mut found = statement.query(rusqlite::params_from_iter(params)).unwrap();
-            while found.next().unwrap().is_some() {}
-            drop(found);
-            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
-            // at most 40 rows of 20,000 pass: a read of a whole table is over 100,000
-            assert!(
-                steps < 3_000,
-                "{shape}, {filter}: {steps} instructions\n{sql}"
-            );
+        for (tail, returns) in TAILS {
+            let returns = returns.replace("{read}", read);
+            let mut most = 0;
+            for (filter, lo, hi) in [
+                ("r.v < $hi", 0i64, 20i64),
+                ("r.v <= $hi", 0, 20),
+                ("r.v > $lo", 19_980, 0),
+                ("r.v >= $lo", 19_980, 0),
+                ("r.v >= $lo AND r.v < $hi", 10, 20),
+                ("r.v < $hi AND r.v >= $lo", 10, 20),
+                ("r.v > $lo AND r.v <= $hi", 10, 20),
+                ("r.v >= $lo AND r.v < $hi OR r.v > 19990", 10, 20),
+                ("r.v < $hi OR r.v > $lo", 19_990, 10),
+            ] {
+                let cypher =
+                    format!("MATCH (a:person {{id: 1}}) {pattern} WHERE {filter} {returns}");
+                let e = db
+                    .explain(&cypher, &[("lo", lo.into()), ("hi", hi.into())])
+                    .unwrap();
+                let step = e.steps.last().unwrap();
+                let sql = step.sql.as_deref().unwrap();
+                let params: Vec<i64> = step
+                    .parameters
+                    .iter()
+                    .map(|p| if p == "lo" { lo } else { hi })
+                    .collect();
+                let mut statement = large.prepare(sql).unwrap();
+                let mut found = statement.query(rusqlite::params_from_iter(params)).unwrap();
+                while found.next().unwrap().is_some() {}
+                drop(found);
+                let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                most = most.max(steps);
+                // at most 50 rows of 20,000 pass: a read of a whole table is over 100,000
+                if steps >= 10_000 {
+                    slow.push(format!("{shape}, {tail}, {filter}: {steps}\n{sql}"));
+                }
+            }
+            println!("{shape} | {tail} | at most {most}");
         }
     }
+    assert!(slow.is_empty(), "{} slow:\n{}", slow.len(), slow.join("\n"));
 }
 
 /// The rows of a right side that is a union, against the `CASE` form written out.

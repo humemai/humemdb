@@ -92,6 +92,7 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
         | SExpr::Exists(_) => Vec::new(),
         SExpr::Not(x)
         | SExpr::Neg(x)
+        | SExpr::Unindexed(x)
         | SExpr::IsNull(_, x)
         | SExpr::Exact(x, _)
         | SExpr::Collate(x, _) => vec![x.as_mut()],

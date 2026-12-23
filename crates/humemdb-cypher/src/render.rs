@@ -391,16 +391,6 @@ impl Renderer {
                 let l = self.from(left, wheres);
                 let mut inner = Vec::new();
                 let r = self.from(right, &mut inner);
-                // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
-                // row, so it takes the form of one, which an index can serve. The shape of the
-                // right side is read here, after pruning has dropped the joins nothing reads (#894)
-                let written;
-                let cond = if *outer {
-                    written = crate::plan::for_where(cond, !crate::plan::flattens(right));
-                    &written
-                } else {
-                    cond
-                };
                 let r = if inner.is_empty() {
                     r
                 } else {
@@ -808,6 +798,11 @@ impl Renderer {
             SExpr::Param(i) => format!("?{}", i + 1),
             SExpr::Not(x) => format!("(NOT {})", self.expr(x)),
             SExpr::Neg(x) => format!("(- {})", self.expr(x)),
+            // the copy has no indexes of ours to keep off, and DuckDB converts by another rule
+            SExpr::Unindexed(x) => match self.dialect {
+                Dialect::Sqlite => format!("(+ {})", self.expr(x)),
+                Dialect::DuckDb => self.expr(x),
+            },
             // SQLite's % casts its operands to integers
             SExpr::Binary(SqlOp::Mod, a, b) => {
                 format!("{}({}, {})", functions::MOD, self.expr(a), self.expr(b))

@@ -36,7 +36,7 @@ CREATE INDEX IF NOT EXISTS main."knows_since" ON "knows__user__person" ("since")
 -- refused: schema.index.create
 
 -- case schema.constraint_duplicates (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -45,7 +45,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 
 -- case schema.constraint_nulls (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'person' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('person', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'role' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'person' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('person', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'role' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -54,7 +54,7 @@ INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similar
 CREATE UNIQUE INDEX IF NOT EXISTS main."person_role" ON "person" ("role");
 
 -- case schema.constraint_composite (fixture agent)
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 2 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 1) = 'importance' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 2 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'kind' AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 1) = 'importance' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -64,14 +64,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS main."memory_kind_importance" ON "memory" ("ki
 
 -- case schema.constraint_twice (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
 INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id', 'UNIQUENESS', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id', 'CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id');
 -- execute
 CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -81,7 +81,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 
 -- case schema.constraint_then_index (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NU
 INSERT OR IGNORE INTO humemdb_objects (name, kind, entity, tbl, columns, similarity, dimensions, tokenizer, type, object, sql) SELECT 'memory_id_index', 'RANGE', 'Memory', 'memory', '["id"]', NULL, NULL, NULL, 'index', 'memory_id_index', 'CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id")' WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'memory_id_index');
 -- execute
 CREATE INDEX IF NOT EXISTS main."memory_id_index" ON "memory" ("id");
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -141,7 +141,7 @@ CREATE INDEX IF NOT EXISTS main."memory_kind" ON "memory" ("kind");
 
 -- case schema.drop_constraint (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute
@@ -160,7 +160,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS main."memory_id" ON "memory" ("id");
 
 -- case schema.drop_index_of_constraint (fixture agent)
 -- setup 1
--- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
+-- step Check { sql: "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an index ' || l.name || ' on these keys of ' || 'memory' || '; a constraint cannot be created until the index has been dropped' AS message FROM pragma_index_list('memory', 'main') AS l WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' ESCAPE '!' AND (SELECT count(*) FROM pragma_index_info(l.name, 'main')) = 1 AND (SELECT name FROM pragma_index_info(l.name, 'main') WHERE seqno = 0) = 'id' LIMIT 1", binds: [] }
 -- execute
 CREATE TABLE IF NOT EXISTS humemdb_objects (name TEXT NOT NULL, kind TEXT NOT NULL, entity TEXT NOT NULL, tbl TEXT NOT NULL, columns TEXT NOT NULL, similarity TEXT, dimensions INTEGER, tokenizer TEXT, type TEXT NOT NULL, object TEXT NOT NULL, sql TEXT NOT NULL, PRIMARY KEY (name, object));
 -- execute

@@ -67,7 +67,10 @@ fn syntaqlite(sql: &str) -> Result<String, String> {
                         tree::render(&st, sql, root),
                         &sql[r.end.as_usize()..]
                     ),
-                    None => sql.to_string(),
+                    None => {
+                        SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+                        sql.to_string()
+                    }
                 };
                 out.push(printed);
             }
@@ -77,6 +80,9 @@ fn syntaqlite(sql: &str) -> Result<String, String> {
     }
     one(out)
 }
+
+/// Set when syntaqlite's renderer left a part of a statement as it was written.
+pub static SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// syntaqlite has no printer. Operators are written again from their fields in the tree (operator,
 /// negation, operands); every other node keeps its source text with its children replaced.
@@ -102,6 +108,8 @@ mod tree {
         let mut at = start;
         for (a, b, k) in kids {
             if a < at || b > end {
+                // this child keeps its source text: a part that is not checked
+                super::SKIPPED.store(true, std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
             out.push_str(&src[at..a]);

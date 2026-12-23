@@ -3,7 +3,7 @@
 # around every expression. Only the printer changes, never the parser.
 set -euo pipefail
 cd "$(dirname "$0")"
-src=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name sqlite3-parser-0.17.0 | head -1)
+src=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name sqlite3-parser-0.17.0 2>/dev/null | head -1 || true)
 if [ -z "$src" ]; then
   echo "sqlite3-parser-0.17.0 is not in the cargo registry: run 'cargo fetch' in parser-cost/s3p first" >&2
   exit 1

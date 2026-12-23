@@ -43,6 +43,12 @@
       "src": "differential.rs"
     },
     {
+      "kind": "partly-checked",
+      "n": 178,
+      "parser": "syntaqlite",
+      "src": "differential.rs"
+    },
+    {
       "kind": "printed-text-fails",
       "n": 1,
       "parser": "syntaqlite",
@@ -133,6 +139,12 @@
       "src": "flat-expressions"
     },
     {
+      "kind": "partly-checked",
+      "n": 6444,
+      "parser": "syntaqlite",
+      "src": "flat-expressions"
+    },
+    {
       "kind": "same",
       "n": 79363,
       "parser": "syntaqlite",
@@ -201,6 +213,12 @@
     {
       "kind": "both-refuse",
       "n": 30,
+      "parser": "syntaqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "partly-checked",
+      "n": 17982,
       "parser": "syntaqlite",
       "src": "generator"
     },
@@ -295,6 +313,12 @@
       "src": "mutants"
     },
     {
+      "kind": "partly-checked",
+      "n": 4353,
+      "parser": "syntaqlite",
+      "src": "mutants"
+    },
+    {
       "kind": "same",
       "n": 4844,
       "parser": "syntaqlite",
@@ -373,6 +397,12 @@
       "src": "operator-pairs"
     },
     {
+      "kind": "partly-checked",
+      "n": 89,
+      "parser": "syntaqlite",
+      "src": "operator-pairs"
+    },
+    {
       "kind": "same",
       "n": 2218,
       "parser": "syntaqlite",
@@ -433,6 +463,12 @@
       "src": "routing.rs"
     },
     {
+      "kind": "partly-checked",
+      "n": 46,
+      "parser": "syntaqlite",
+      "src": "routing.rs"
+    },
+    {
       "kind": "same",
       "n": 122,
       "parser": "syntaqlite",
@@ -454,6 +490,12 @@
       "kind": "same",
       "n": 312,
       "parser": "sqlparser",
+      "src": "sql-extras"
+    },
+    {
+      "kind": "partly-checked",
+      "n": 283,
+      "parser": "syntaqlite",
       "src": "sql-extras"
     },
     {
@@ -543,6 +585,12 @@
     {
       "kind": "both-refuse",
       "n": 5,
+      "parser": "syntaqlite",
+      "src": "traps"
+    },
+    {
+      "kind": "partly-checked",
+      "n": 61,
       "parser": "syntaqlite",
       "src": "traps"
     },

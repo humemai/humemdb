@@ -56,8 +56,8 @@ fn cell(v: ValueRef<'_>) -> String {
     }
 }
 
-/// The rows of `sql`, with an error in SQLite's words as the last one.
-fn rows(c: &Connection, sql: &str, params: &[Sql], skip_last: bool) -> Vec<String> {
+/// The first `cap` rows of `sql`, with an error in SQLite's words as the last one.
+fn rows(c: &Connection, sql: &str, params: &[Sql], skip_last: bool, cap: usize) -> Vec<String> {
     let mut out = Vec::new();
     let run = || -> rusqlite::Result<()> {
         let mut s = c.prepare(sql)?;
@@ -74,7 +74,7 @@ fn rows(c: &Connection, sql: &str, params: &[Sql], skip_last: bool) -> Vec<Strin
                     .collect::<Vec<_>>()
                     .join("|"),
             );
-            if out.len() > 5000 {
+            if out.len() > cap {
                 break;
             }
         }
@@ -90,7 +90,8 @@ fn rows(c: &Connection, sql: &str, params: &[Sql], skip_last: bool) -> Vec<Strin
 
 /// The program SQLite compiles: opcode and operands of each instruction, without the comment.
 fn program(c: &Connection, sql: &str) -> Vec<String> {
-    let mut out = rows(c, &format!("EXPLAIN {sql}"), &[], true);
+    // the whole program: a difference may be near its end
+    let mut out = rows(c, &format!("EXPLAIN {sql}"), &[], true, usize::MAX);
     for line in &mut out {
         // the first column is the address
         if let Some((_, rest)) = line.split_once('|') {
@@ -193,6 +194,14 @@ impl Run {
             PARSING.store(true, Relaxed);
             let parsed = catch_unwind(AssertUnwindSafe(|| parsers::print(parser, &i.sql)));
             PARSING.store(false, Relaxed);
+            // counted beside the outcome: the texts that the syntaqlite check saw only in part
+            if parsers::SKIPPED.swap(false, Relaxed) {
+                *self
+                    .totals
+                    .counts
+                    .entry((i.src.clone(), parser.into(), "partly-checked".into()))
+                    .or_default() += 1;
+            }
             let parsed = match parsed {
                 Ok(p) => p,
                 Err(_) => {
@@ -232,8 +241,8 @@ impl Run {
             }
             let (mut a, mut b) = if *readonly {
                 (
-                    rows(c, &i.sql, &i.params, false),
-                    rows(c, &printed, &i.params, false),
+                    rows(c, &i.sql, &i.params, false, 5000),
+                    rows(c, &printed, &i.params, false, 5000),
                 )
             } else {
                 (Vec::new(), Vec::new())

@@ -45,10 +45,8 @@ def cost(crates_dir):
         out[name] = {
             "commits_since_2025_12_23": len(authors),
             "commits_by_top_author": Counter(authors).most_common(1)[0][1],
-            "version": d["crate"]["max_stable_version"],
-            "released": next(
-                v["created_at"][:10] for v in d["versions"] if v["num"] == d["crate"]["max_stable_version"]
-            ),
+            "version": deps[name][0],  # the version that was built, not the newest
+            "released": next(v["created_at"][:10] for v in d["versions"] if v["num"] == deps[name][0]),
             "first_release": d["crate"]["created_at"][:10],
             "downloads_90d": d["crate"]["recent_downloads"],
             "releases_since_2025_12_23": sum(v["created_at"] >= "2025-12-23" for v in d["versions"]),
@@ -172,12 +170,14 @@ def compare():
         ],
         ["texts of people and tests with a different tree"] + [f"{wrong(p, real):,}" for p in PARSERS],
         ["all texts with a different tree"] + [f"{wrong(p):,}" for p in PARSERS],
+        ["texts checked only in part (see below)"] + [f"{count(p, ('partly-checked',)):,}" for p in PARSERS],
         ["refuses what SQLite compiles"] + [f"{count(p, ('refuses-what-sqlite-accepts',)):,}" for p in PARSERS],
         ["accepts what SQLite calls a syntax error"]
         + [f"{count(p, ('accepts-what-sqlite-refuses',)):,}" for p in PARSERS],
         ["depth: parse and drop (2 MiB stack)"] + [shallowest(p, "parse") for p in PARSERS],
         ["depth: `{:?}` of the tree (2 MiB stack)"] + [shallowest(p, "debug") for p in PARSERS],
-        ["depth: print the tree (2 MiB stack)"] + [shallowest(p, "print") for p in PARSERS],
+        ["depth: print the tree (2 MiB stack; `sqlite3-parser` with the harness's bracket printer)"]
+        + [shallowest(p, "print") for p in PARSERS],
     ]
     readme = HERE / "README.md"
     text = readme.read_text()
@@ -292,6 +292,8 @@ def tables():
                     return "200,000+" if r["then"] == "no-limit-found" else f"{r['max']:,} {r['then']}"
 
                 out.append(f"### {action}, {stack // 1024} MiB stack\n")
+                if action == "print":
+                    out.append("`sqlite3-parser` here is the harness's bracket printer, not the released crate.\n")
                 out.append(
                     table(["shape"] + ps, [[sh] + [show(by[p, action, stack, sh]) for p in ps] for sh in shapes])
                 )

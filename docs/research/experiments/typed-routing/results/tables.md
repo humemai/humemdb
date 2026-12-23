@@ -213,6 +213,8 @@ The largest nesting count that works; the word says what happens one step furthe
 
 ### print, 2 MiB stack
 
+`sqlite3-parser` here is the harness's bracket printer, not the released crate.
+
 | shape | sqlite3-parser | sqlparser |
 |---|---|---|
 | brackets | 14,514 died | 46 refused |
@@ -228,6 +230,8 @@ The largest nesting count that works; the word says what happens one step furthe
 | union-chain | 200,000+ | 65,319 died |
 
 ### print, 8 MiB stack
+
+`sqlite3-parser` here is the harness's bracket printer, not the released crate.
 
 | shape | sqlite3-parser | sqlparser |
 |---|---|---|
@@ -313,6 +317,8 @@ The largest nesting count that works; the word says what happens one step furthe
 
 ### print, 2 MiB stack
 
+`sqlite3-parser` here is the harness's bracket printer, not the released crate.
+
 | shape | sqlite3-parser | sqlparser |
 |---|---|---|
 | brackets | 2,605 died | 46 refused |
@@ -328,6 +334,8 @@ The largest nesting count that works; the word says what happens one step furthe
 | union-chain | 200,000+ | 26,080 died |
 
 ### print, 8 MiB stack
+
+`sqlite3-parser` here is the harness's bracket printer, not the released crate.
 
 | shape | sqlite3-parser | sqlparser |
 |---|---|---|

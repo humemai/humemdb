@@ -9,7 +9,8 @@ refusal stays until a release holds the upstream fix
 ([gwenn/lemon-rs `8c187b87e`](https://github.com/gwenn/lemon-rs/commit/8c187b87e), 2026-10-24, in no
 release when this was measured).
 
-`syntaqlite-syntax` had no different tree at all and is smaller, but its tree drops the quotes of
+`syntaqlite-syntax` had no different tree in what the check saw (less than for the others, below)
+and is smaller, but its tree drops the quotes of
 names, so the router cannot see `"x"` (a string when no column is called `x`) without reading the
 source text again. It also calls itself an internal crate. `sqlparser` is not usable: it builds other
 trees than SQLite for ordinary expressions, such as `a || b * c` and `a ISNULL`.
@@ -29,11 +30,12 @@ trees than SQLite for ordinary expressions, such as `a || b * c` and `a ISNULL`.
 | a refusal is reported as | error with line and column | message with line and column | message with offset and length, sometimes a partial tree |
 | texts of people and tests with a different tree | 2 | 11 | 1 |
 | all texts with a different tree | 6 | 14,024 | 1 |
+| texts checked only in part (see below) | 0 | 0 | 29,436 |
 | refuses what SQLite compiles | 1 | 11,512 | 0 |
 | accepts what SQLite calls a syntax error | 0 | 5,342 | 0 |
 | depth: parse and drop (2 MiB stack) | 200,000+ | refuses after 23 (scalar-subquery), dies after 32,660 (concat-chain) | 200,000+ |
 | depth: `{:?}` of the tree (2 MiB stack) | dies after 1,134 (from-subquery) | refuses after 23 (scalar-subquery), dies after 4,658 (concat-chain) | 200,000+ |
-| depth: print the tree (2 MiB stack) | dies after 6,531 (scalar-subquery) | refuses after 23 (scalar-subquery), dies after 32,660 (concat-chain) | no such function |
+| depth: print the tree (2 MiB stack; `sqlite3-parser` with the harness's bracket printer) | dies after 6,531 (scalar-subquery) | refuses after 23 (scalar-subquery), dies after 32,660 (concat-chain) | no such function |
 <!-- /compare -->
 
 A "different tree" means that the tree, printed with brackets around every expression, does not
@@ -61,6 +63,10 @@ the tree alone.
 ### syntaqlite-syntax 0.14.0
 
 No different tree. The one failure is the same column name case as above.
+
+**The check is weaker for this parser.** In 568 of the 1,048 texts of people and tests that SQLite
+compiles (283 of the 312 of sql-extras) the renderer left some part as it was written, because
+the node ranges overlap or reach outside their parent. So "no different tree" says little about those.
 
 It has no printer, so the harness wrote operators again from the tree's fields and kept the source text
 for the rest of the statement. That checks how expressions are grouped, not how the rest of a
@@ -127,7 +133,9 @@ For each text, and for each parser:
    nothing to SQLite's own tree. `sqlparser`'s tree gets a bracket node around each expression.
    `sqlite3-parser`'s tree cannot be changed, so a patch adds the brackets in its printer
    ([`harness/s3p-parens.patch`](harness/s3p-parens.patch)); the parser is not patched.
-3. `EXPLAIN` of both texts must give the same instructions. If not, the rows of both are compared.
+3. `EXPLAIN` of both texts must give the same instructions. If not, the rows of both are compared,
+   sorted (the first 5,000), so a difference in order alone counts as "same rows". It still counts
+   as a different tree.
 
 The tables hold edge values: NULL, integers and reals mixed, text that looks like a number, and
 integers at the limits.
@@ -144,6 +152,9 @@ The texts:
 | flat-expressions | 100,000 random expressions without brackets |
 | mutants | the first four sources with one or two tokens changed; most are not valid SQL |
 
+The mutants are joined again with blanks from a simple tokenizer, which also splits `?1`, `.5`,
+`x'41'`, and a doubled quote. Many are not valid SQL for that reason alone.
+
 ## How to repeat it
 
 From this folder:
@@ -151,7 +162,7 @@ From this folder:
 ```sh
 W=/some/scratch/dir
 # cost: build time and size. Save each run as results/measure-N.log.
-BUILD_DIR=/some/build/dir bash parser-cost/measure.sh > results/measure-1.log
+BUILD_DIR=/some/build/dir bash parser-cost/measure.sh > results/measure-N.log   # N: the next free number
 mkdir -p $W && for c in sqlite3-parser sqlparser syntaqlite-syntax; do
   curl -s -A research-script https://crates.io/api/v1/crates/$c > $W/crate-$c.json; done
 for p in sqlite3-parser:gwenn/lemon-rs sqlparser:apache/datafusion-sqlparser-rs \
@@ -181,6 +192,10 @@ The depth run keeps what `results/depth-*.json` already holds. Delete those file
 - SQL with HumemDB's extras, and NUL bytes or invalid UTF-8 in a statement.
 - Parse time on large statements, memory use, and fuzzing for panics beyond these texts.
 - Security review of the crates' code, including `unsafe` and the C code of `syntaqlite-syntax`.
+- The program that measures the size of `syntaqlite-syntax` prints the root node only and does not
+  walk the tree, unlike the other two, so its size may be understated.
+- The print depth of `sqlite3-parser` is that of the harness's bracket printer, not of the released
+  crate. The router does not print trees.
 - Build time was measured once, with the machine busy (load 14 to 18 on 16 threads). The sizes do
   not depend on load.
 - Builds for other targets (Windows, macOS, musl, wasm).

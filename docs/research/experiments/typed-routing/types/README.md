@@ -133,24 +133,34 @@ routing/
   parse.rs      the only caller of sqlite3-parser; after SQLite has prepared the text
   scope.rs      names per SELECT, column types per table (from Facts)
   types.rs      T and Ex; what a column can be comes from one function beside `convert`
-  walk.rs       the depth-limited walk: a refusal, or the list of rewrites
-  rules/        compare, arithmetic, concat, condition, aggregate, limit
-  rewrite.rs    what `exact_form` does, from the walk's types
+  walk.rs       the depth-limited walk: a refusal, or the typed tree
+  rules/        one rule per node kind and function: operand types accepted, DuckDB text
+  print.rs      the DuckDB text, printed from the typed tree
 ```
 
 The shipped code has one rule set at every step:
 
 1. Add parse, scope, types, and walk under `#[cfg(test)]`, with the parser as a dev-dependency, and a
    test that compares both verdicts over the test texts. Each difference is written down.
-2. Add the rules, still under test. Each class of newly allowed text gets a differential test that
-   compares answers on DuckDB, or a rule that refuses it.
-3. Add the rewrite from the tree, under test, checked by answers.
+2. Add the rules, still under test. Each class of newly allowed text is proven by a test that compares
+   answers on DuckDB, with edge values, and by the random comparison.
+3. Add the printer and its rules, under test, checked by answers.
 4. One change swaps: the parser becomes a dependency, `try_copy` calls the walk, and `meaning_kept`,
    `exact_form`, `lex`, and the name sets are deleted.
 
-One decision is open for step 3: the tree has no source positions, so a rewrite either builds new
-tree nodes and prints them, or finds the places with a lexer. Part 1 checked the printer only with its
-bracket patch, so the released printer needs its own check first.
+## Decided (2026-12-23)
+
+The DuckDB text is printed from the typed tree by HumemDB's own printer. The source text is not
+rewritten, and the parser's printer is not used.
+
+- Every node kind and every function has one explicit rule that names the operand types it accepts
+  and prints the DuckDB text. A node without a rule means SQLite.
+- No source positions and no lexer are needed. Parameters are printed with their numbers (`?1`), so a
+  `?` takes the type of its own position.
+- What `exact_form` does moves into those rules and takes its types from the same walk. That removes
+  the wrong `sum` and `avg` cases above.
+- A test that asserts SQLite for a class changes only with the proof of step 2. The swap allows what
+  is allowed today plus the classes proven by then, nothing on reading alone.
 
 ## How to repeat it
 

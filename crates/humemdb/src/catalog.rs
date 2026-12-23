@@ -303,17 +303,30 @@ fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
     Ok(rows)
 }
 
+/// `None` when SQLite answers with its plain error (`SQLITE_ERROR`: no such column, a module that is not loaded), so
+/// that the mapping says nothing about what was asked. Every other failure (an interrupt, a lock, I/O) is the caller's:
+/// a mapping read in part would be kept as if it were whole.
+fn if_there<T>(read: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::Unknown => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The type a table declares a column with, for its affinity.
-fn declared_type(db: &Connection, table: &str, column: &str) -> Option<String> {
-    let (declared, ..) = db.column_metadata(Some("main"), table, column).ok()?;
-    declared.map(|c| c.to_string_lossy().into_owned())
+fn declared_type(db: &Connection, table: &str, column: &str) -> rusqlite::Result<Option<String>> {
+    Ok(if_there(db.column_metadata(Some("main"), table, column))?
+        .and_then(|(declared, ..)| declared.map(|c| c.to_string_lossy().into_owned())))
 }
 
 /// The collation a table declares a column with. SQLite gives none for a column of a view (nor
 /// for a table or column that is not there, which the statement itself then reports).
-fn collation(db: &Connection, table: &str, column: &str) -> Option<String> {
-    let (_, collation, ..) = db.column_metadata(Some("main"), table, column).ok()?;
-    collation.map(|c| c.to_string_lossy().into_owned())
+fn collation(db: &Connection, table: &str, column: &str) -> rusqlite::Result<Option<String>> {
+    Ok(if_there(db.column_metadata(Some("main"), table, column))?
+        .and_then(|(_, collation, ..)| collation.map(|c| c.to_string_lossy().into_owned())))
 }
 
 /// What a write has to know of one table. A table that cannot be read (a view over a table
@@ -583,14 +596,14 @@ pub(crate) fn mapping(
         .collect();
     mapping.know_schema(schema_facts(db)?);
     for table in tables {
-        if let Ok(rows) = facts(db, &table) {
+        if let Some(rows) = if_there(facts(db, &table))? {
             mapping.describe(&table, rows);
         }
     }
     for (table, column) in mapping.compared_columns() {
-        let name = collation(db, &table, &column);
+        let name = collation(db, &table, &column)?;
         mapping.collate(&table, &column, name.as_deref());
-        if let Some(d) = declared_type(db, &table, &column) {
+        if let Some(d) = declared_type(db, &table, &column)? {
             mapping.declare(&table, &column, Some(&d));
         }
     }
@@ -631,15 +644,18 @@ pub(crate) fn read_indexes(db: &Connection, catalog: &Catalog) -> Result<Vec<Ind
             }
             // a lookup by the column compares it by the column's own collation: an index that
             // orders it by another serves no such lookup
-            let compatible = |c: &str| {
-                let own = collation(db, &t.name, c).unwrap_or_else(|| "BINARY".to_owned());
-                coll.as_deref()
-                    .unwrap_or("BINARY")
-                    .eq_ignore_ascii_case(&own)
+            let compatible = match &column {
+                Some(c) if !broken => {
+                    let own = collation(db, &t.name, c)?.unwrap_or_else(|| "BINARY".to_owned());
+                    coll.as_deref()
+                        .unwrap_or("BINARY")
+                        .eq_ignore_ascii_case(&own)
+                }
+                _ => false,
             };
             let last_index = out.last_mut().expect("pushed above");
             match column {
-                Some(c) if !broken && compatible(&c) => last_index.columns.push(c),
+                Some(c) if compatible => last_index.columns.push(c),
                 // an index on an expression or another collation serves no lookup by a column
                 // that follows it, and the columns before it are no longer a unique key
                 _ => {

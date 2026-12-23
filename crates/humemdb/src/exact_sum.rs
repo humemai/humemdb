@@ -644,12 +644,11 @@ fn warm_up() -> Result<(), duckdb::Error> {
     let fail = || duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), None);
     // SAFETY: each handle is created, used and, unless it moves into `_db`, destroyed here
     let (_db, conn) = unsafe {
-        let mut config = closed_config(false).ok_or_else(fail)?;
-        let one = ffi::duckdb_set_config(config, c"threads".as_ptr(), c"1".as_ptr());
+        let mut config = closed_config(Instance::Parser, false).ok_or_else(fail)?;
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
         let opened = ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
         ffi::duckdb_destroy_config(&mut config);
-        if one != ffi::DuckDBSuccess || opened != ffi::DuckDBSuccess {
+        if opened != ffi::DuckDBSuccess {
             return Err(fail());
         }
         let guard = RawDb(db);

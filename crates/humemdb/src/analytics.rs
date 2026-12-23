@@ -1609,11 +1609,39 @@ pub(crate) struct Size {
     pub bytes: f64,
 }
 
-/// A table of at most this many rows is read whole; of a larger one, this many runs of rows are read, spread
-/// evenly between its smallest and its largest rowid.
+/// A table of at most this many rows is read whole. A larger one has its range of rowids split at the middle of
+/// its widest interval, this many times, with a run of this many rows read from each side of the middle.
 const SAMPLE_ROWS: usize = 64;
-const SAMPLE_RUNS: i64 = 16;
-const SAMPLE_RUN: usize = SAMPLE_ROWS / SAMPLE_RUNS as usize;
+const SAMPLE_SPLITS: usize = 16;
+const SAMPLE_RUN: usize = 8;
+
+/// Rowids between two that exist, with the rowids of a run read from each end, the end itself first. A run
+/// stays inside the interval.
+struct Interval {
+    low: i64,
+    high: i64,
+    from_low: Vec<i64>,
+    from_high: Vec<i64>,
+}
+
+impl Interval {
+    fn width(&self) -> i128 {
+        i128::from(self.high) - i128::from(self.low)
+    }
+
+    /// The share of the rowids that are taken as both runs show it, times the width, and the row at the end.
+    fn rows(&self) -> f64 {
+        let (mut steps, mut span) = (0usize, 0.0);
+        for run in [&self.from_low, &self.from_high] {
+            if let (Some(&first), Some(&last)) = (run.first(), run.last()) {
+                steps += run.len() - 1;
+                span += i128::from(last).abs_diff(i128::from(first)) as f64;
+            }
+        }
+        let taken = if span > 0.0 { steps as f64 / span } else { 0.0 };
+        1.0 + self.width() as f64 * taken
+    }
+}
 
 /// The size of what a build would copy now, on the caller's snapshot. It is kept for the schema version and
 /// until the pages in use of the file grow or shrink by about a tenth; `fresh` takes it again, for the moment
@@ -1642,10 +1670,14 @@ pub(crate) fn copy_size(c: &Connection, state: &State, fresh: bool) -> Result<Si
     Ok(size)
 }
 
-/// The rows and bytes of one table, from a few seeks by rowid. The rows are the range of its rowids times the
-/// share of it that the runs read show to be taken, so gaps are measured and not counted; the bytes are the
-/// rows times the average of the rows read. Where the rowids fall in clusters far apart the runs see only
-/// the clusters, and the rows are then too many: never more than `file` bytes could hold.
+/// The rows and bytes of one table, from a few seeks by rowid. The range of rowids is split again and again at
+/// the middle of its widest interval: what lies between the last rowid below the middle and the first one above
+/// it drops out, so a gap is measured and not counted. Each interval holds as many rows as the share of rowids
+/// taken in the runs at its ends says; the bytes are the rows times the average of the rows read, each once.
+///
+/// It can be wrong where the rowids fall in more clusters than there are splits: an interval that still spans a
+/// gap counts it as rows, up to what `file` bytes could hold. Where rows differ in size between parts of the
+/// table, the average is of the rows read, not of all of them.
 fn table_size(c: &Connection, t: &Table, file: f64) -> Result<Size> {
     // in groups, so that a table of many columns stays within SQLite's depth of an expression
     let length = t
@@ -1666,22 +1698,29 @@ fn table_size(c: &Connection, t: &Table, file: f64) -> Result<Size> {
         length
     };
     let (key, table) = (t.key, quote(&t.name));
-    let mut run = c.conn.prepare(&format!(
-        "SELECT {key}, {length} FROM main.{table} WHERE {key} >= ?1 ORDER BY {key} LIMIT ?2"
-    ))?;
-    let mut read = |from: i64, limit: usize| -> Result<Vec<(i64, i64)>> {
+    let run = |order: &str| {
+        c.conn.prepare(&format!(
+            "SELECT {key}, {length} FROM main.{table} WHERE {key} >= ?1 AND {key} <= ?2 ORDER BY {key} {order} \
+             LIMIT ?3"
+        ))
+    };
+    let (mut up, mut down) = (run("ASC")?, run("DESC")?);
+    let read = |run: &mut rusqlite::Statement<'_>,
+                low: i64,
+                high: i64,
+                limit: usize|
+     -> Result<Vec<(i64, i64)>> {
         let rows = run
-            .query_map([from, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([low, high, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     };
-    let head = read(i64::MIN, SAMPLE_ROWS + 1)?;
-    let bytes_of = |rows: &[(i64, i64)]| rows.iter().map(|r| r.1 as f64).sum::<f64>();
+    let head = read(&mut up, i64::MIN, i64::MAX, SAMPLE_ROWS + 1)?;
     if head.len() <= SAMPLE_ROWS {
         return Ok(Size {
             tables: 1.0,
             rows: head.len() as f64,
-            bytes: bytes_of(&head),
+            bytes: head.iter().map(|r| r.1 as f64).sum(),
         });
     }
     let low = head[0].0;
@@ -1690,24 +1729,55 @@ fn table_size(c: &Connection, t: &Table, file: f64) -> Result<Size> {
         .query_row(&format!("SELECT max({key}) FROM main.{table}"), [], |r| {
             r.get(0)
         })?;
-    let width = i128::from(high) - i128::from(low);
-    let (mut seen, mut bytes, mut steps, mut span) = (0usize, 0.0, 0usize, 0.0);
-    for i in 0..SAMPLE_RUNS {
-        let at = i128::from(low) + width * i128::from(2 * i + 1) / i128::from(2 * SAMPLE_RUNS);
-        // between `low` and `high`, so it is a rowid's number
-        let rows = read(at as i64, SAMPLE_RUN)?;
-        seen += rows.len();
-        bytes += bytes_of(&rows);
-        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
-            steps += rows.len() - 1;
-            span += (i128::from(last.0) - i128::from(first.0)) as f64;
+    // the length of each row read, by its rowid
+    let mut seen = std::collections::BTreeMap::new();
+    let mut keys = |rows: Vec<(i64, i64)>| -> Vec<i64> {
+        rows.into_iter()
+            .map(|(at, length)| {
+                seen.insert(at, length);
+                at
+            })
+            .collect()
+    };
+    let mut intervals = vec![Interval {
+        low,
+        high,
+        from_low: keys(read(&mut up, low, high, SAMPLE_RUN)?),
+        from_high: keys(read(&mut down, low, high, SAMPLE_RUN)?),
+    }];
+    for _ in 0..SAMPLE_SPLITS {
+        let Some(widest) = intervals.iter_mut().max_by_key(|i| i.width()) else {
+            break;
+        };
+        if widest.width() == 0 {
+            break;
         }
+        // below `high`, since the width is not zero
+        let middle = (i128::from(widest.low) + widest.width() / 2) as i64;
+        let below = keys(read(&mut down, widest.low, middle, SAMPLE_RUN)?);
+        let above = keys(read(&mut up, middle + 1, widest.high, SAMPLE_RUN)?);
+        let (Some(&before), Some(&after)) = (below.first(), above.first()) else {
+            break;
+        };
+        let mut upper = Interval {
+            low: after,
+            high: widest.high,
+            from_low: above,
+            from_high: std::mem::take(&mut widest.from_high),
+        };
+        upper.from_high.retain(|&at| at >= after);
+        widest.high = before;
+        widest.from_low.retain(|&at| at <= before);
+        widest.from_high = below;
+        intervals.push(upper);
     }
-    let average = bytes / seen.max(1) as f64;
-    let taken = if span > 0.0 { steps as f64 / span } else { 0.0 };
+    let average = seen.values().map(|&v| v as f64).sum::<f64>() / seen.len().max(1) as f64;
     // a row takes a few bytes of its own beside its values; the length of a number is of its text, up to three
     // times what is stored of it
-    let rows = (1.0 + width as f64 * taken)
+    let rows = intervals
+        .iter()
+        .map(Interval::rows)
+        .sum::<f64>()
         .min(file / (average / 3.0 + 4.0))
         .max(SAMPLE_ROWS as f64 + 1.0);
     Ok(Size {
@@ -1724,8 +1794,12 @@ fn far_behind(c: &Connection, state: &State, rows: i64, pending: i64) -> Result<
     if !rebuild_is_cheaper(0.0, rows, 0.0, pending) {
         return Ok(false);
     }
-    let size = copy_size(c, state, false)?;
-    Ok(rebuild_is_cheaper(size.tables, rows, size.bytes, pending))
+    let cheaper = |fresh: bool| -> Result<bool> {
+        let size = copy_size(c, state, fresh)?;
+        Ok(rebuild_is_cheaper(size.tables, rows, size.bytes, pending))
+    };
+    // sized again before the answer is yes: a size kept from before must not throw away a copy to catch up
+    Ok(cheaper(false)? && cheaper(true)?)
 }
 
 /// What the copy's log and state say, read in the caller's snapshot with statements that stay prepared (#616): the
@@ -3345,30 +3419,49 @@ mod tests {
 
     #[test]
     fn gaps_in_the_rowid_are_not_counted_as_rows() {
-        let rows = |name: &str, key: &str| {
-            sizes(
+        let far = 1_000_000_000_000i64;
+        // 10,000 rows, or 10,001 with a row added
+        for (name, key, more) in [
+            ("plain", "n".to_string(), None),
+            ("every-tenth", "n * 10".into(), None),
+            ("spread", "n * 100000000000 + n % 7".into(), None),
+            ("negative", "n - 5000".into(), None),
+            ("high-outlier", "n".into(), Some(999_999_999)),
+            ("low-outlier", format!("{far} + n"), Some(0)),
+            (
+                "two-blocks",
+                format!("CASE WHEN n <= 5000 THEN n ELSE n + {far} END"),
+                None,
+            ),
+            (
+                "unequal-blocks",
+                format!("CASE WHEN n <= 9000 THEN n ELSE n + {far} END"),
+                None,
+            ),
+            // rowids all over the range, as a hash of the row gives them
+            (
+                "scattered",
+                "(((n * 2654435761) % 4294967296 | (n * 2654435761) % 4294967296 >> 16) \
+                  - ((n * 2654435761) % 4294967296 & (n * 2654435761) % 4294967296 >> 16)) \
+                 * 2246822519 % 4294967296"
+                    .into(),
+                None,
+            ),
+        ] {
+            let add = more.map_or(String::new(), |at| {
+                format!("; INSERT INTO t VALUES ({at}, 1)")
+            });
+            let got = sizes(
                 name,
                 &format!(
                     "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER); {TEN_THOUSAND} \
-                     INSERT INTO t SELECT {key}, 1 FROM c"
+                     INSERT INTO t SELECT {key}, 1 FROM c{add}"
                 ),
             )
-            .rows
-        };
-        for (name, key) in [
-            ("every-tenth", "n * 10"),
-            ("spread", "n * 100000000000 + n % 7"),
-            ("negative", "n - 5000"),
-        ] {
-            let got = rows(name, key);
-            assert!((got / 10_000.0 - 1.0).abs() < 0.2, "{name}: {got}");
+            .rows;
+            let real = if more.is_some() { 10_001.0 } else { 10_000.0 };
+            assert!((got / real - 1.0).abs() < 0.2, "{name}: {got}");
         }
-        // two clusters far apart are counted as too many rows, and no more than the file could hold
-        let got = rows(
-            "clusters",
-            "CASE WHEN n <= 5000 THEN n ELSE n + 1000000000000 END",
-        );
-        assert!((10_000.0..200_000.0).contains(&got), "clusters: {got}");
     }
 
     #[test]

@@ -415,6 +415,47 @@ print(status, later, rows, flush=True)
 """
 
 
+RENAMED_WHILE_HELD = """
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+old, new = sys.argv[1], sys.argv[2]
+db = humemdb.connect(old)
+db.execute("CREATE TABLE t(a)")
+slow = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 20000000) SELECT count(*) FROM r"
+rows = []
+worker = threading.Thread(target=lambda: rows.append(db.execute(slow).fetchone()[0]))
+worker.start()
+time.sleep(0.3)
+db.close()
+for suffix in ("", "-wal", "-shm"):
+    os.rename(old + suffix, new + suffix)
+# another database under the old name, while the first still has connections to what is now `new`
+other = humemdb.connect(old)
+assert worker.is_alive(), "the statement ended before the fork"
+pid = os.fork()
+if pid == 0:
+    opened = 0
+    for bit, path in ((1, old), (2, new)):
+        try:
+            humemdb.connect(path)
+            opened |= bit
+        except humemdb.InterfaceError:
+            pass
+    os._exit(opened)
+_, status = os.waitpid(pid, 0)
+worker.join()
+print("opened", os.waitstatus_to_exitcode(status), rows, flush=True)
+"""
+
+
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_renamed_file_stays_counted_when_its_old_name_is_opened_again(tmp_path):
+    done = run_script(RENAMED_WHILE_HELD, tmp_path / "a.db", tmp_path / "b.db", timeout=600)
+    assert done.stdout.strip() == "opened 0 [20000000]", done.stderr
+
+
 @pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
 def test_a_closed_file_that_a_statement_still_holds_counts_as_open_in_a_child(tmp_path):
     done = run_script(STILL_HELD_AT_A_FORK, tmp_path / "a.db", timeout=600)

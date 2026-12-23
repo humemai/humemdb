@@ -172,7 +172,8 @@ enum ConnectError {
 
 /// What `connect` says of a file that was open when the process was forked.
 const FORKED_FILE: &str = "{} was open when this process was forked from its parent: close \
-    every connection before os.fork(), or start the child with the `spawn` start method \
+    every connection before os.fork() and let the statements and transactions on the file end, \
+    or start the child with the `spawn` start method \
     (multiprocessing.set_start_method(\"spawn\")); a child can open another file, or :memory:";
 
 /// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
@@ -200,18 +201,27 @@ struct Registry {
 #[derive(Default)]
 struct Entry {
     opened: Mutex<Weak<Opened>>,
-    /// Also held by each database opened under this name until its SQLite connections are closed,
-    /// which can be long after the last `Connection` let go of it (#880).
-    held: Arc<Held>,
+    /// The databases opened under this name that may still have connections, which can be long
+    /// after the last `Connection` let go of them (#880): the identity of each one's file, and
+    /// the tag that the database holds until its connections are closed.
+    held: Mutex<Vec<(Option<FileId>, Weak<()>)>>,
 }
 
-/// The identity of the file of the database last opened under a name.
-type Held = Mutex<Option<FileId>>;
-
 impl Entry {
+    /// Keep the file of a database just opened listed until its connections are closed.
+    fn keep(&self, db: &Database, file: Option<FileId>) {
+        let tag = Arc::new(());
+        let mut held = lock(&self.held);
+        held.retain(|(_, t)| t.strong_count() > 0);
+        held.push((file, Arc::downgrade(&tag)));
+        db.keep_until_closed(tag);
+    }
+
     /// Whether a database opened under this name still has connections.
     fn is_held(&self) -> bool {
-        Arc::strong_count(&self.held) > 1
+        self.held
+            .try_lock()
+            .map_or(true, |h| h.iter().any(|(_, t)| t.strong_count() > 0))
     }
 }
 
@@ -1525,8 +1535,7 @@ fn connect(
         let db = Database::open_with(&database, options.clone()).map_err(ConnectError::Db)?;
         let file = db.file_id();
         if let Ok(e) = &entry {
-            *lock(&e.held) = file;
-            db.keep_until_closed(e.held.clone());
+            e.keep(&db, file);
         }
         let opened = Arc::new(new(db, file));
         if let Some(slot) = slot.as_mut() {
@@ -2800,10 +2809,14 @@ mod fork {
         };
         if let Some(files) = held.as_ref().or(unheld.as_ref()) {
             for (name, entry) in files.iter() {
-                if entry.is_held() {
-                    let file = entry.held.try_lock().ok().and_then(|f| *f);
-                    inherited.push((name.clone(), file));
-                } else if entry.opened.try_lock().is_err() {
+                if let Ok(held) = entry.held.try_lock() {
+                    for (file, tag) in held.iter() {
+                        if tag.strong_count() > 0 {
+                            inherited.push((name.clone(), *file));
+                        }
+                    }
+                }
+                if entry.opened.try_lock().is_err() {
                     // another thread was opening it at the fork: it counts as open, by name only
                     inherited.push((name.clone(), None));
                 }

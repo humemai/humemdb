@@ -445,7 +445,7 @@ fn open_duck(path: &Path) -> std::result::Result<Duck, duckdb::Error> {
 }
 
 /// Whether `sql` is one statement by its text alone: only `;` ends a statement, and DuckDB splits only a `PIVOT` by
-/// itself. It saves [`statement_count`], which opens a DuckDB database of its own, with its threads: several
+/// itself. It saves [`statement_count`], which opens a DuckDB database of its own: several
 /// milliseconds, more than the rest of a small read (#695).
 fn surely_one_statement(sql: &str) -> bool {
     let word = b"pivot";
@@ -466,7 +466,8 @@ fn statement_count(sql: &str) -> Result<usize> {
     // SAFETY: each handle is created, used, and destroyed here, in this order, and not shared
     unsafe {
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
-        let Some(mut config) = crate::exact_sum::closed_config(false) else {
+        let parser = crate::exact_sum::Instance::Parser;
+        let Some(mut config) = crate::exact_sum::closed_config(parser, false) else {
             return Err(analytics_error("DuckDB could not create a configuration"));
         };
         let opened = ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
@@ -2477,9 +2478,13 @@ mod tests {
         statements.into_iter().for_each(refused);
         // no directory for an extension was made
         assert!(!dir.join("copy").exists());
-        ["INSTALL parquet", "LOAD parquet"]
-            .into_iter()
-            .for_each(refused);
+        [
+            "INSTALL parquet",
+            "LOAD parquet",
+            "INSTALL h3 FROM community",
+        ]
+        .into_iter()
+        .for_each(refused);
         // files that exist, outside the copy: DuckDB as compiled reads, attaches and writes them, the copy does not
         let outside = dir.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -2505,8 +2510,7 @@ mod tests {
             assert_eq!(error(&plain, sql), "", "{sql}");
         }
         // a sort that does not fit in memory still writes its temporary files beside the copy
-        copy.execute_batch("SET threads = 1; SET memory_limit = '64MB'")
-            .unwrap();
+        copy.execute_batch("SET memory_limit = '64MB'").unwrap();
         let spilled: i64 = copy
             .query_row(
                 "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(i)) AS n FROM range(4000000) t(i))",

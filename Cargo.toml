@@ -37,6 +37,14 @@ debug-assertions = true
 overflow-checks = true
 
 # The bundled DuckDB of the `analytics` feature (#22), at -O2 in a dev build: at -O0 an analytical
-# query is several times slower, and the tests and the CI smoke run dev builds.
+# query is several times slower, and the tests and the CI smoke run dev builds. Without debug information: with it,
+# the objects take gigabytes, and each test binary links them again.
 [profile.dev.package.libduckdb-sys]
 opt-level = 2
+debug = false
+
+# Both `cargo test` and `cargo clippy` must build the same `duckdb-sys` (#851). By default cargo gives a crate that a
+# build script and the library both use debug info in `cargo test` but not in `cargo clippy`, so the build script gets
+# a new hash and clippy compiles the C++ again. A fixed value makes the two builds the same.
+[profile.dev.build-override]
+debug = false

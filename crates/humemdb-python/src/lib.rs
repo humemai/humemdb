@@ -172,7 +172,8 @@ enum ConnectError {
 
 /// What `connect` says of a file that was open when the process was forked.
 const FORKED_FILE: &str = "{} was open when this process was forked from its parent: close \
-    every connection before os.fork(), or start the child with the `spawn` start method \
+    every connection before os.fork() and let the statements and transactions on the file end, \
+    or start the child with the `spawn` start method \
     (multiprocessing.set_start_method(\"spawn\")); a child can open another file, or :memory:";
 
 /// The `os.fork()` calls this process has seen in a child: a handle opened before one refuses
@@ -200,6 +201,28 @@ struct Registry {
 #[derive(Default)]
 struct Entry {
     opened: Mutex<Weak<Opened>>,
+    /// The databases opened under this name that may still have connections, which can be long
+    /// after the last `Connection` let go of them (#880): the identity of each one's file, and
+    /// the tag that the database holds until its connections are closed.
+    held: Mutex<Vec<(Option<FileId>, Weak<()>)>>,
+}
+
+impl Entry {
+    /// Keep the file of a database just opened listed until its connections are closed.
+    fn keep(&self, db: &Database, file: Option<FileId>) {
+        let tag = Arc::new(());
+        let mut held = lock(&self.held);
+        held.retain(|(_, t)| t.strong_count() > 0);
+        held.push((file, Arc::downgrade(&tag)));
+        db.keep_until_closed(tag);
+    }
+
+    /// Whether a database opened under this name still has connections.
+    fn is_held(&self) -> bool {
+        self.held
+            .try_lock()
+            .map_or(true, |h| h.iter().any(|(_, t)| t.strong_count() > 0))
+    }
 }
 
 impl Registry {
@@ -1458,7 +1481,9 @@ fn connect(
         let entry = {
             let mut files = lock(&registry.files);
             files.retain(|_, e| {
-                Arc::strong_count(e) > 1 || e.opened.try_lock().map_or(true, |w| w.strong_count() > 0)
+                Arc::strong_count(e) > 1
+                    || e.is_held()
+                    || e.opened.try_lock().map_or(true, |w| w.strong_count() > 0)
             });
             let linked = id.and_then(|id| {
                 files.iter().filter(|(k, _)| **k != key).find_map(|(_, e)| {
@@ -1509,6 +1534,9 @@ fn connect(
         }
         let db = Database::open_with(&database, options.clone()).map_err(ConnectError::Db)?;
         let file = db.file_id();
+        if let Ok(e) = &entry {
+            e.keep(&db, file);
+        }
         let opened = Arc::new(new(db, file));
         if let Some(slot) = slot.as_mut() {
             **slot = Arc::downgrade(&opened);
@@ -2774,20 +2802,27 @@ mod fork {
             .map(release);
         let parent = Registry::current();
         let mut inherited = parent.inherited.clone();
-        if let Some(files) = &held {
+        // a fork from a thread whose storage is already gone holds no lock: the map is read if it is free
+        let unheld = match held {
+            Some(_) => None,
+            None => parent.files.try_lock().ok(),
+        };
+        if let Some(files) = held.as_ref().or(unheld.as_ref()) {
             for (name, entry) in files.iter() {
-                // an entry that another thread was opening at the fork is locked for ever in the
-                // child: its file counts as open as well, by name only
-                match entry.opened.try_lock() {
-                    Ok(slot) => {
-                        if let Some(o) = slot.upgrade() {
-                            inherited.push((name.clone(), o.file));
+                if let Ok(held) = entry.held.try_lock() {
+                    for (file, tag) in held.iter() {
+                        if tag.strong_count() > 0 {
+                            inherited.push((name.clone(), *file));
                         }
                     }
-                    Err(_) => inherited.push((name.clone(), None)),
+                }
+                if entry.opened.try_lock().is_err() {
+                    // another thread was opening it at the fork: it counts as open, by name only
+                    inherited.push((name.clone(), None));
                 }
             }
         }
+        std::mem::forget(unheld);
         // the guard belongs to the parent's registry, which the child never locks again
         std::mem::forget(held);
         parent.child.get_or_init(|| {

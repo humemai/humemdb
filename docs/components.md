@@ -26,6 +26,7 @@ What to do when one goes red:
 Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
 - `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
@@ -69,7 +70,7 @@ Set by the build script of `libsqlite3-sys` 0.40.0 for every bundled build (more
 
 ## Every package in Cargo.lock
 
-Workspace members: `humemdb` 0.5.1, `humemdb-conformance` 0.5.1, `humemdb-crash` 0.5.1, `humemdb-cypher` 0.5.1, `humemdb-fuzz` 0.5.1, `humemdb-overhead` 0.5.1, `humemdb-python` 0.5.1. The other packages, each pinned by its version and checksum in Cargo.lock:
+Workspace members: `humemdb` 0.5.1, `humemdb-conformance` 0.5.1, `humemdb-crash` 0.5.1, `humemdb-cypher` 0.5.1, `humemdb-fuzz` 0.5.1, `humemdb-overhead` 0.5.1, `humemdb-python` 0.5.1. The other packages, each pinned by its version and checksum in Cargo.lock. The licence texts and copyright notices of those compiled into the Python package ship in it, in [`rust-crates.txt`](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/rust-crates.txt):
 
 | package | version | licence | checksum | used by |
 |---|---|---|---|---|

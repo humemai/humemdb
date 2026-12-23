@@ -643,6 +643,9 @@ pub(crate) struct Facts {
     real: HashSet<String>,
     /// Names that are REAL in at least one table (`real` keeps only those REAL in every table).
     maybe_real: HashSet<String>,
+    /// Lowercase names of columns that are declared BLOB in at least one table: the only ones that can
+    /// hand a blob to an expression.
+    blob: HashSet<String>,
     /// Lowercase names of every column of every table: a name the statement defines and that is none of these
     /// cannot be taken for a schema column (#627).
     columns: HashSet<String>,
@@ -1335,6 +1338,7 @@ impl Database {
             let (mut text, mut not_text) = (HashSet::new(), HashSet::new());
             let (mut real, mut not_real) = (HashSet::new(), HashSet::new());
             let mut maybe_real = HashSet::new();
+            let mut blob = HashSet::new();
             let mut columns = HashSet::new();
             let mut st = c.conn.prepare(
                 "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
@@ -1353,6 +1357,9 @@ impl Database {
                     maybe_real.insert(name.clone());
                 } else {
                     not_real.insert(name.clone());
+                }
+                if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Blob {
+                    blob.insert(name.clone());
                 }
                 if Ty::faithful(&declared) && Ty::of(&declared) == Ty::Text {
                     text.insert(name.clone());
@@ -1376,6 +1383,7 @@ impl Database {
                 text,
                 real,
                 maybe_real,
+                blob,
                 columns,
                 plans: Default::default(),
                 names: Default::default(),
@@ -1563,7 +1571,10 @@ const REFUSED: [&str; 28] = [
 /// * no `LIKE`, `GLOB`, `COLLATE`, `CAST`, window functions, `WITH`, `VALUES`, `NATURAL`, `true` or
 ///   `false`, `rowid`, current date words (names, case, types, or hidden columns that differ);
 /// * functions only `count`, `sum`, `avg`, `min`, `max` (one argument for the last two);
-/// * `LIMIT a, b` is refused (SQLite's first number is the offset).
+/// * `LIMIT a, b` is refused (SQLite's first number is the offset);
+/// * `IN` takes a parenthesized list only: `x IN name` reads the table `name` in SQLite and a column of
+///   that name in DuckDB;
+/// * no blob parameter, and a BLOB column only as a plain result column (`blobs_only_selected`).
 pub(crate) fn meaning_kept(
     sql: &str,
     params: &[Value],
@@ -1577,6 +1588,10 @@ pub(crate) fn meaning_kept(
         return Err(
             "a parameter is NaN or infinite, which SQLite binds as NULL or differently".into(),
         );
+    }
+    // SQLite makes text of a blob that it concatenates; DuckDB keeps a blob, or writes its bytes as `\xFF`
+    if params.iter().any(|p| matches!(p, Value::Blob(_))) {
+        return Err("a parameter is a blob, which SQLite and DuckDB do not treat alike".into());
     }
     let toks = tokens(sql)?;
     // a name the statement itself defines (an alias) is no column of the schema, whatever its spelling:
@@ -1626,6 +1641,11 @@ pub(crate) fn meaning_kept(
                     return Err(format!(
                         "column `{w}` is held in the copy with another type than SQLite's"
                     ));
+                }
+                if w == "in" && !next_is_paren {
+                    return Err(
+                        "`IN` with a table name reads a column of that name in DuckDB".into(),
+                    );
                 }
                 if next_is_paren && !SYNTAX.contains(&w.as_str()) {
                     if !FUNCTIONS.contains(&w.as_str()) {
@@ -1717,6 +1737,7 @@ pub(crate) fn meaning_kept(
         numeric.contains(&eff(c)) && !maybe_real.contains(&eff(c))
     })?;
     concat_ok(&toks, params)?;
+    blobs_only_selected(&toks, &facts.blob)?;
     // arithmetic on text: SQLite reads the number in it (`? - '5.0'` is REAL), DuckDB casts to another type (#651)
     let mut k = 0;
     for (i, t) in toks.iter().enumerate() {
@@ -2402,6 +2423,85 @@ fn alias_names(toks: &[Tok]) -> Vec<(usize, String)> {
         }
     }
     out
+}
+
+/// A BLOB column is routed only as a plain result column of the outermost `SELECT` (`b`, `t.b`, or
+/// inside `*`). In an expression the engines differ: SQLite's `b || b` is text where DuckDB's is a
+/// blob, and DuckDB writes a blob that it casts to text as `\xFF`. An alias, a subquery, or any other
+/// use of the name is refused too, so that the blob cannot come back under another name; so is a `*`
+/// inside parentheses, which can hand a blob to the expression around it without naming it.
+fn blobs_only_selected(toks: &[Tok], blob: &HashSet<String>) -> std::result::Result<(), String> {
+    if blob.is_empty() {
+        return Ok(());
+    }
+    let name = |t: &Tok| matches!(t, Tok::Word(_) | Tok::Quoted(_));
+    // the token positions that are a whole item of the outermost select list
+    let mut plain = HashSet::new();
+    let quantified = matches!(toks.get(1), Some(Tok::Word(w)) if w == "distinct" || w == "all");
+    let first = 1 + usize::from(quantified);
+    let (mut depth, mut start) = (0i32, first);
+    for i in first..=toks.len() {
+        let t = toks.get(i);
+        match t {
+            Some(Tok::Punct("(")) => depth += 1,
+            Some(Tok::Punct(")")) => depth -= 1,
+            _ => {}
+        }
+        let end = depth == 0
+            && match t {
+                None | Some(Tok::Punct(";")) => true,
+                Some(Tok::Word(w)) => w == "from",
+                _ => false,
+            };
+        if end || (depth == 0 && t == Some(&Tok::Punct(","))) {
+            match &toks[start..i] {
+                [c] if name(c) => {
+                    plain.insert(i - 1);
+                }
+                [q, Tok::Punct("."), c] if name(q) && name(c) => {
+                    plain.insert(i - 1);
+                }
+                _ => {}
+            }
+            start = i + 1;
+        }
+        if end {
+            break;
+        }
+    }
+    let mut depth = 0i32;
+    for (i, t) in toks.iter().enumerate() {
+        let column = match t {
+            Tok::Punct("(") => {
+                depth += 1;
+                continue;
+            }
+            Tok::Punct(")") => {
+                depth -= 1;
+                continue;
+            }
+            Tok::Punct("*") if depth > 0 => {
+                let star = match i.checked_sub(1).map(|j| &toks[j]) {
+                    Some(Tok::Word(w)) => w == "select" || w == "distinct" || w == "all",
+                    Some(Tok::Punct("," | ".")) => true,
+                    _ => false,
+                };
+                if star {
+                    return Err("`*` in a subquery can hand a BLOB column to an expression".into());
+                }
+                continue;
+            }
+            Tok::Word(w) => w.to_lowercase(),
+            Tok::Quoted(q) => q.to_lowercase(),
+            _ => continue,
+        };
+        if blob.contains(&column) && !plain.contains(&i) {
+            return Err(format!(
+                "BLOB column `{column}` is used as more than a plain result column"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// SQLite has no Boolean type: `(hits > 2) || ''` is the text `'0'` or `'1'`, where DuckDB's
@@ -4134,6 +4234,7 @@ mod tests {
             .collect(),
             real: Default::default(),
             maybe_real: Default::default(),
+            blob: Default::default(),
             columns: Default::default(),
             plans: Default::default(),
             names: Default::default(),

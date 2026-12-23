@@ -56,6 +56,9 @@ pub fn facts(c: &Connection) -> rusqlite::Result<Facts> {
         } else {
             not_real.insert(name.clone());
         }
+        if faithful && Ty::of(&declared) == Ty::Blob {
+            f.blob.insert(name.clone());
+        }
         if faithful && Ty::of(&declared) == Ty::Text {
             f.text.insert(name.clone());
         } else {

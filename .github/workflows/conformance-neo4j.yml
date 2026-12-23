@@ -20,6 +20,7 @@ on:
     branches: [main]
     paths:
       - "crates/**"
+      - "scripts/install-uv.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -72,7 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: uv
-        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | sh
+        run: |
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
+          echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Neo4j still gives the recorded answers
         run: >-
           uv run --no-project --with neo4j==6.4.1 --with apsw python -I

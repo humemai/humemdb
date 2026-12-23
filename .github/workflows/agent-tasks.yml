@@ -6,9 +6,9 @@ name: agent-tasks
 on:
   push:
     branches: [main]
-    paths: ["bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
+    paths: ["scripts/install-uv.sh", "bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
   pull_request:
-    paths: ["bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
+    paths: ["scripts/install-uv.sh", "bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
   workflow_dispatch:
 
 permissions:
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: uv
-        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+        run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
       - name: The documentation commit that the prompts pin
         run: git fetch --quiet --no-tags --depth=1 origin "$(jq -r .commit bench/agent-tasks/docs_pin.json)"
       - name: pyflakes

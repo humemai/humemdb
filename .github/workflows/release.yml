@@ -88,17 +88,23 @@ jobs:
           sdist=$(ls dist/humemdb-*.tar.gz)
           ls -l "$sdist"
           python3 - "$sdist" <<'PY'
-          import sys, tarfile
+          import pathlib, sys, tarfile
           t = tarfile.open(sys.argv[1])
           names = t.getnames()
           root = names[0].split("/")[0]
           need = ["Cargo.lock", "Cargo.toml", "pyproject.toml", "LICENSE", "PKG-INFO", "crates/humemdb/vec1/vec1.c",
                   "crates/humemdb/build.rs", "python/humemdb/__init__.py"]
+          # the licence texts of DuckDB and the code inside it (#839): in the archive and named in PKG-INFO
+          folder = pathlib.Path("crates/humemdb-python/third-party-licenses/duckdb")
+          licences = sorted(f"third-party-licenses/duckdb/{p.name}" for p in (*folder.glob("*.txt"), folder / "README.md"))
+          assert len(licences) > 1, "no licence texts in the checkout"
+          need += licences
           missing = [n for n in need if f"{root}/{n}" not in names]
           assert not missing, f"the source distribution lacks {missing}"
           info = t.extractfile(f"{root}/PKG-INFO").read().decode()
-          for line in ("Name: humemdb", "License-Expression: Apache-2.0", "License-File: LICENSE", "Requires-Python: >=3.11"):
-              assert line in info, f"PKG-INFO lacks {line!r}"
+          lines = ["Name: humemdb", "License-Expression: Apache-2.0", "License-File: LICENSE", "Requires-Python: >=3.11"]
+          for line in lines + [f"License-File: {n}" for n in licences]:
+              assert line in info.splitlines(), f"PKG-INFO lacks {line!r}"
           print(f"ok: {len(names)} files, {root}")
           PY
       - name: A wheel built from the source distribution, in a clean build environment

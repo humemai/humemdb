@@ -981,6 +981,26 @@ impl Database {
         self.analytical(sql, params)
     }
 
+    /// The engine that runs the read `sql` when the DuckDB copy is asked for, "duckdb" or "sqlite", and why: for the
+    /// tests of a Python wheel (#839), which is built with or without the feature `analytics`. Not part of the API.
+    #[doc(hidden)]
+    pub fn engine_on_copy(&self, sql: &str) -> Result<(&'static str, String)> {
+        #[cfg(feature = "analytics")]
+        {
+            let routed = self.query_on(sql, &[], Engine::DuckDb)?;
+            let engine = match routed.engine {
+                Engine::DuckDb => "duckdb",
+                Engine::Sqlite => "sqlite",
+            };
+            Ok((engine, routed.reason.into_owned()))
+        }
+        #[cfg(not(feature = "analytics"))]
+        {
+            let _ = sql;
+            Ok(("sqlite", "this build has no DuckDB".into()))
+        }
+    }
+
     /// The counts of the program cache, shared by every clone of the handle.
     pub fn cache_stats(&self) -> CacheStats {
         lock(&self.shared.programs).stats()

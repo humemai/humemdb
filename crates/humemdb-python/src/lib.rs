@@ -1695,6 +1695,15 @@ impl Connection {
         Ok(())
     }
 
+    /// The engine that runs the read `sql` when the DuckDB copy is asked for, "duckdb" or "sqlite", and why. For the
+    /// tests of a wheel (#839), which fail when a wheel built with DuckDB never runs a read on it. Not part of the API.
+    fn _engine_on_copy(&self, py: Python<'_>, sql: &str) -> PyResult<(&'static str, String)> {
+        self.run(py, |target| match target {
+            Target::Db(db) => db.engine_on_copy(sql),
+            Target::Tx(_) => Ok(("sqlite", "inside a transaction block".into())),
+        })
+    }
+
     /// Whether a transaction block is open on this connection.
     #[getter]
     fn in_transaction(&self, py: Python<'_>) -> bool {

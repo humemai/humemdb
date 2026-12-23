@@ -9,19 +9,34 @@ licences come from cargo, the SQLite version from the amalgamation that libsqlit
 its compile options from that crate's build script, and the update rule from the comment above
 each requirement in the crate's Cargo.toml. CI runs --check, so a dependency change without
 the regenerated page fails.
+
+The page also lists what the `analytics` feature adds (#839): its crates, DuckDB, and the libraries
+inside DuckDB, whose licence texts are in LICENCES. components.toml there names them; this script
+checks it against the sources in libduckdb-sys (the same DuckDB release, a text for every directory
+of third_party/ and for every file of src/ and extension/ with a copyright notice of its own, and the
+same source file behind each text taken from one; libduckdb-sys has no licence files to compare) and
+writes the README.md beside the texts, which goes into the wheel.
 """
 
 import difflib
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "docs", "components.md")
 VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
+LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
+ANALYTICS = "humemdb/analytics"
+NOTICE = re.compile(
+    rb"(?i:copyright\s*(?:\(c\)|(?:19|20)\d\d)|\(c\)\s*(?:19|20)\d\d|SPDX-License-Identifier|licensed to the apache|public domain)"
+    rb"|\xc2\xa9|[Cc]opyright (?:by )?[A-Z]"
+)
 
 # The update rule (#129). The script enforces its checkable parts: every component requirement is
 # exact, the toolchain is an exact release, and vec1 is built from the bundled SQLite release.
@@ -54,6 +69,7 @@ What to do when one goes red:
 Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
 - The pins of `docs-site/requirements.txt` (MkDocs Material and mike), as one group.
@@ -61,16 +77,16 @@ Pins that move together:
 
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
 PLANNED = {
-    "duckdb": ("DuckDB, through the `duckdb` crate behind a feature", "M5, the database layer", "#22"),
     "tiervec": ("tiervec, through the vector contract", "later", "see humemai/tiervec#499, #500 and #479"),
     "pyo3": ("the Python glue: the binding crate (`pyo3`) and its build tool", "M2 bindings", "#51"),
 }
 
 
-def cargo_metadata():
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout
+def cargo_metadata(*features):
+    command = ["cargo", "metadata", "--format-version", "1", "--locked"]
+    if features:
+        command += ["--features", ",".join(features)]
+    out = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout
     return json.loads(out)
 
 
@@ -122,6 +138,130 @@ def vec1_pin():
     )
     n = int(pin["version"])
     return pin, f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
+
+
+def duckdb_sources(tarball):
+    """The DuckDB release in libduckdb-sys, its third_party directories, the version files, and the files with a notice."""
+    index = tomllib.load(open(os.path.join(LICENCES, "components.toml"), "rb"))
+    wanted = {c["version_file"] for c in index["component"] if "version_file" in c}
+    wanted |= {path for c in index["component"] for path in c["from"]}
+    release, third, files, noticed = "", set(), {}, []
+    names, hashes = set(), {}
+    with tarfile.open(tarball) as tar:
+        for member in tar:
+            name = member.name.removeprefix("./").removeprefix("duckdb/")
+            if not member.isfile():
+                continue
+            parts = name.split("/")
+            if parts[0] == "third_party":
+                third.add(parts[1])
+            names.add(name)
+            if name not in wanted and parts[0] not in ("src", "extension"):
+                continue
+            data = tar.extractfile(member).read()
+            if name in wanted:
+                files[name] = data.decode("utf-8", errors="replace")
+                hashes[name] = hashlib.sha256(data).hexdigest()
+            if parts[0] in ("src", "extension") and NOTICE.search(data):
+                noticed.append(name)
+            if name == "src/function/table/version/pragma_version.cpp":
+                release = re.search(rb'#define DUCKDB_VERSION "([^"]+)"', data).group(1).decode()
+    return index, release, third, files, noticed, names, hashes
+
+
+def duckdb_components(tarball):
+    """The rows (name, version, licence, text, sources) of components.toml; every gap between it and DuckDB stops."""
+    index, release, third, files, noticed, names, hashes = duckdb_sources(tarball)
+    tag, entries = index["tag"], index["component"]
+    wrong = []
+    if release != tag:
+        wrong.append(f"libduckdb-sys holds DuckDB {release}, the licence texts are of {tag}")
+    listed = {c["dir"] for c in entries if "dir" in c}
+    wrong += [f"third_party/{d} has no licence text" for d in sorted(third - listed)]
+    wrong += [f"third_party/{d} is listed and DuckDB does not have it" for d in sorted(listed - third)]
+    covered = [prefix for c in entries for prefix in c.get("covers", [])]
+    wrong += [f"{n} has a notice and no licence text" for n in noticed if not n.startswith(tuple(covered))]
+    wrong += [
+        f"{p} is under `covers` and DuckDB does not have it" for p in covered if not any(n.startswith(p) for n in names)
+    ]
+    # a text taken from a source file is compared through that file's hash; libduckdb-sys holds no LICENSE or
+    # NOTICES file, so a text from one of those is only as new as the tag
+    for c in entries:
+        for path in c["from"]:
+            if os.path.basename(path) in ("LICENSE", "NOTICES"):
+                continue
+            if path not in names:
+                wrong.append(f"{c['text']} is from {path}, which DuckDB does not have")
+            elif hashes[path] != c.get("sha256", {}).get(path):
+                wrong.append(
+                    f"{path} is not the file {c['text']} was taken from: check the text, then record {hashes[path]}"
+                )
+    texts = {c["text"] for c in entries}
+    present = {f for f in os.listdir(LICENCES) if f.endswith(".txt")}
+    wrong += [f"{t} is missing" for t in sorted(texts - present)]
+    wrong += [f"{t} is in no entry of components.toml" for t in sorted(present - texts)]
+    wrong += [f"{t} is empty" for t in sorted(texts & present) if not os.path.getsize(os.path.join(LICENCES, t))]
+    rows = []
+    for c in entries:
+        version = tag.lstrip("v") if c["name"] == "DuckDB" else "as in DuckDB " + tag
+        if "version_file" in c:
+            found = re.search(c["version_pattern"], files.get(c["version_file"], ""), re.S)
+            if found:
+                version = ".".join(str(int(g)) for g in found.groups())
+            else:
+                wrong.append(f"no version of {c['name']} in {c['version_file']}")
+        rows.append((c["name"], version, c["licence"], c["text"], c["from"]))
+    if wrong:
+        sys.exit(f"{rel(LICENCES)}: " + "; ".join(wrong))
+    return tag, rows
+
+
+def source_links(tag, sources):
+    return ", ".join(f"[{s}](https://github.com/duckdb/duckdb/blob/{tag}/{s})" for s in sources)
+
+
+def licence_readme(tag, rows):
+    lines = [
+        "# DuckDB and the libraries inside it",
+        "",
+        "<!-- Generated by scripts/components.py from components.toml. Do not edit by hand. -->",
+        "",
+        f"These licences apply to a build of HumemDB with DuckDB inside (the `analytics` feature): DuckDB {tag} and the code of others that its sources carry. A build without the feature holds none of it. The texts are taken from DuckDB's repository at that tag.",
+        "",
+        "| component | version | licence | text | from |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [f"| {n} | {v} | {lic} | `{t}` | {source_links(tag, s)} |" for n, v, lic, t, s in rows]
+    return "\n".join(lines) + "\n"
+
+
+def analytics_section(meta, checksum, default_names):
+    """The page's section on the feature, and the README of the licence texts."""
+    extra = [p for p in meta["packages"] if (p["name"], p["version"]) not in default_names]
+    sys_crate = next(p for p in extra if p["name"] == "libduckdb-sys")
+    tag, rows = duckdb_components(os.path.join(os.path.dirname(sys_crate["manifest_path"]), "duckdb.tar.gz"))
+    folder = "https://github.com/humemai/humemdb/blob/main/" + rel(LICENCES)
+    lines = [
+        "",
+        "## What the `analytics` feature adds: DuckDB",
+        "",
+        f"Off by default. DuckDB is compiled from the sources inside `libduckdb-sys`, which are those of DuckDB {tag}. Each library that those sources carry, with its licence text. The check knows each of them from the sources and compares the source files that a text was taken from; `libduckdb-sys` holds no `LICENSE` or `NOTICES` file, so the texts taken from those are not compared and are taken again from DuckDB's repository with a new release:",
+        "",
+        "| component | version | licence | text |",
+        "|---|---|---|---|",
+    ]
+    lines += [f"| {n} | {v} | {lic} | [{t}]({folder}/{t}) |" for n, v, lic, t, _ in rows]
+    lines += [
+        "",
+        "The crates it adds, each pinned by its version and checksum in Cargo.lock:",
+        "",
+        "| package | version | licence | checksum |",
+        "|---|---|---|---|",
+    ]
+    for p in sorted(extra, key=lambda p: (p["name"], p["version"])):
+        sum_ = checksum.get((p["name"], p["version"]), "")[:12]
+        lines.append(f"| `{p['name']}` | {p['version']} | {p.get('license') or ''} | `{sum_}` |")
+    return tag.lstrip("v"), lines, licence_readme(tag, rows)
 
 
 def main():
@@ -216,6 +356,9 @@ def main():
         return ps[0] if len(ps) == 1 else None
 
     rows = []
+    # DuckDB and its crates are in the tree only with the feature
+    default_names = {(p["name"], p["version"]) for p in pkgs.values()}
+    duckdb_version, analytics, readme = analytics_section(cargo_metadata(ANALYTICS), checksum, default_names)
     # arrow-array: the Arrow arrays and C stream interface inside the Python wheel (#19)
     for name in ("decypher", "rusqlite", "libsqlite3-sys", "arrow-array"):
         p = one(name)
@@ -266,6 +409,14 @@ def main():
             "public domain",
             f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (the same archive, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(VEC1_PIN)}`). "
             "`crates/humemdb/build.rs` checks the file's SHA-256, compiles a copy of it in which the checksum function is replaced by one with the same result that runs four sums side by side (`cksumvfs/humem_cksum_fast.h`, #713; a test compares the stored checksums with SQLite's definition) and in which the write also puts the checksum on the pages that reach a new file before its page 1, as those of a large `VACUUM INTO` do (`cksumvfs/humem_cksum_late.h`, #836), into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again",
+        ]
+    )
+    rows.append(
+        [
+            "DuckDB",
+            duckdb_version,
+            "MIT",
+            pin_text("duckdb") + " Only with the `analytics` feature, see below.",
         ]
     )
     for name, (what, when, issue) in PLANNED.items():
@@ -330,9 +481,13 @@ def main():
         lines.append(
             f"| `{p['name']}` | {p['version']} | {p.get('license') or ''} | `{checksum.get((p['name'], p['version']), '')[:12]}` | {', '.join(sorted(used.get(p['id'], [])))} |"
         )
+    lines += analytics
     text = "\n".join(lines) + "\n"
 
+    readme_path = os.path.join(LICENCES, "README.md")
     if check:
+        if not os.path.exists(readme_path) or open(readme_path, encoding="utf-8").read() != readme:
+            sys.exit(f"{rel(readme_path)} is out of date: run uv run --no-project python scripts/components.py")
         old = open(PAGE, encoding="utf-8").read() if os.path.exists(PAGE) else ""
         if old != text:
             sys.stdout.writelines(
@@ -342,6 +497,7 @@ def main():
         print("docs/components.md matches Cargo.lock and cargo metadata")
     else:
         open(PAGE, "w", encoding="utf-8").write(text)
+        open(readme_path, "w", encoding="utf-8").write(readme)
 
 
 if __name__ == "__main__":

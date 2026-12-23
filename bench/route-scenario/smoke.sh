@@ -30,6 +30,8 @@ for trace in tune held series series400; do
 done
 for f in "$WORK"/smoke/*.jsonl; do
   classes="table_agg table_join table_intsum ts_hourly ts_series ts_hourly_wr ts_series_wr doc_total doc_avg graph_triangles graph_paths"
+  # below 20,000 rows there is no ts_hourly (HOURLY_FROM_ROWS in main.rs)
+  [ "$ROWS" -ge 20000 ] || classes="table_agg table_join table_intsum ts_series ts_series_wr doc_total doc_avg graph_triangles graph_paths"
   case "$f" in */series*) classes="series_bucket_one series_bucket_one_wr series_bucket_many series_bucket_many_wr" ;; esac
   for class in $classes; do
     grep -q "\"k\":\"heavy\".*\"class\":\"$class\"" "$f" || { echo "smoke: no scored read of $class in $f" >&2; exit 1; }
@@ -41,7 +43,11 @@ for f in "$WORK"/smoke/*.jsonl; do
   # every write of a run is counted under the state of the copy it found (#783): a run without writes in its state is no smoke
   case "$f" in */*-sqlite.jsonl) st=none ;; *) st=present ;; esac
   grep -q "\"k\":\"write_state\".*\"state\":\"$st\",\"burst\":false,\"n\":[1-9]" "$f" || { echo "smoke: no steady write in the state $st in $f" >&2; exit 1; }
-  grep -q "\"k\":\"read_state\".*\"state\":\"$st\",\"class\":\"all\",\"n\":[1-9]" "$f" || { echo "smoke: no small read in the state $st in $f" >&2; exit 1; }
+  # a `series` trace has its first small read at 1,000 points, so below 10,000 rows it may have none; `tune` and `held`
+  # must have them at every size
+  reads=1
+  case "$f" in */series*) [ "$ROWS" -ge 10000 ] || reads=0 ;; esac
+  [ "$reads" = 0 ] || grep -q "\"k\":\"read_state\".*\"state\":\"$st\",\"class\":\"all\",\"n\":[1-9]" "$f" || { echo "smoke: no small read in the state $st in $f" >&2; exit 1; }
   grep -q '"k":"done".*"heavy_reads":[1-9]' "$f" || { echo "smoke: $f did not finish" >&2; exit 1; }
 done
 uv run --no-project python -I -B "$HERE/summarize.py" "$WORK/smoke" --threads 2 --strict | tee "$WORK/smoke/summary.md"

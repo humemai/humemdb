@@ -2,7 +2,7 @@
 # The scenario study of the DuckDB path (humemai/humemdb#651), one claim per run. The Worker starts it as `bash ./run_ab.sh` with OUT=<claim>:
 #   build                          cargo build --release --locked of src/bench/route-scenario twice: with DuckDB, and without it for the sqlite arm (untimed)
 #   smoke                          20,000 rows, every trace and arm, one thread count; every model must print scored reads, no answer may differ (untimed, not a result)
-#   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series, series400; size: 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
+#   <trace>-<size>-<arm>[-t<N>]-r<k>   a timed claim. trace: tune, held, series, series400; size: 1k, 10k, 100k, 1m, 10m; arm: sqlite (no thread suffix), duckdb or router (-t1, -t2 or -t4); run k: 1 to 3
 #   smoke-states                   the smoke, then series400 at 1,000,000 rows: the states without a copy and with one must hold writes, the give-up is reported (untimed)
 #   summary-r<k>                   the tables and verdicts of run k from the counted result files (untimed)
 #   small-ops                      small reads and write transactions by state, the runs of each cell pooled, from all counted result files (untimed, humemdb#748)
@@ -51,7 +51,7 @@ case "$OUT" in
     uv run --no-project python -I -B src/bench/route-scenario/summarize.py --small-ops "$SCEN_ROOT/results" | tee "$OUT/small-ops.md"
     exit 0 ;;
 esac
-[[ "$OUT" =~ ^(tune|held|series|series400)-(1m|10m)-(sqlite|duckdb|router)(-t(1|2|4))?-r([1-3])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
+[[ "$OUT" =~ ^(tune|held|series|series400)-(1k|10k|100k|1m|10m)-(sqlite|duckdb|router)(-t(1|2|4))?-r([1-3])$ ]] || { echo "unknown claim OUT=$OUT" >&2; exit 2; }
 TRACE="${BASH_REMATCH[1]}"; SIZE="${BASH_REMATCH[2]}"; ARM="${BASH_REMATCH[3]}"; THREADS="${BASH_REMATCH[5]:-}"; RUN="${BASH_REMATCH[6]}"
 if [ "$ARM" = sqlite ]; then
   [ -z "$THREADS" ] || { echo "the sqlite arm has no thread count" >&2; exit 2; }
@@ -61,7 +61,7 @@ else
 fi
 { [[ "$TRACE" != series* ]] || [ "$THREADS" = 4 ] || [ "$ARM" = sqlite ]; } || { echo "the series trace runs at 4 threads only" >&2; exit 2; }
 { [ "$TRACE" = tune ] || [ "$ARM" = sqlite ] || [ "$THREADS" = 4 ]; } || { echo "thread counts other than 4 are claims of the tune trace only" >&2; exit 2; }
-ROWS=1000000; [ "$SIZE" = 10m ] && ROWS=10000000
+case "$SIZE" in 1k) ROWS=1000 ;; 10k) ROWS=10000 ;; 100k) ROWS=100000 ;; 1m) ROWS=1000000 ;; 10m) ROWS=10000000 ;; esac
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] || { echo "the Worker did not give HUMEMOPS_RUN_SAMPLES (a timed claim never starts without a heat check)" >&2; exit 2; }
 need_bin
 [[ "$OUT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "OUT is not a plain claim name" >&2; exit 2; }

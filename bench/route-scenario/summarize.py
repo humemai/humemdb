@@ -17,8 +17,9 @@ import statistics
 import sys
 
 # README.md, "Reading rule per model"
-PAYS_AT_10M = 0.5  # DuckDB heavy-read time over SQLite's, at the large size, on both traces
-PAYS_AT_1M = 1.0  # and not slower at the small size, on both traces
+# The sizes (rows) with a written bar for DuckDB's heavy-read time over SQLite's, on both traces: not slower at 1M, half
+# at 10M. Every other size is information about speed. A wrong answer counts at any size.
+BARS = {1_000_000: 1.0, 10_000_000: 0.5}
 ROUTER_P99 = 1.1  # router lookup p99 over always-SQLite's
 ROUTER_GAP = 0.10  # the router leaves at most this share of the oracle's gain over SQLite untaken (heavy reads)
 
@@ -56,8 +57,21 @@ def secs(ns):
     return ns / 1e9
 
 
+def size(rows):
+    """1k, 10k, 100k, 1M, 10M."""
+    for unit, letter in ((1_000_000, "M"), (1_000, "k")):
+        if rows >= unit and rows % unit == 0:
+            return f"{rows // unit}{letter}"
+    return str(rows)
+
+
 # the states in which each arm must have small reads and write transactions (humemdb#748)
 NEEDED_STATES = {"sqlite": ["none"], "router": ["present", "running"]}
+# Below these sizes a run can lack a row for a reason of its size, not a fault: a `series` trace has no lookup before
+# 1,000 points (so its small reads are asked for from READS_FROM rows), and background work may never start, or end
+# before the next operation.
+READS_FROM = 10_000
+RUNNING_FROM = 1_000_000
 
 
 def small_ops(files):
@@ -84,7 +98,11 @@ def small_ops(files):
             missing.append(f"{path}: no rows at all")
             continue
         for state in NEEDED_STATES.get(meta[2], []):
+            if state == "running" and meta[1] < RUNNING_FROM:
+                continue
             for op in ("small read", "write transaction"):
+                if op == "small read" and meta[0].startswith("series") and meta[1] < READS_FROM:
+                    continue
                 if (op, "all", state) not in seen:
                     missing.append(f"{path}: no {op} in the state `{state}`")
     out = [
@@ -161,7 +179,7 @@ def main():
         samerows = len({d["rows_done"] for d in done.values()}) <= 1
         ref = {(h["cp"], h["class"]): h["sum"] for h in (A["sqlite"] or {}).get("heavy", [])}
         wrong = []
-        for a in ("duckdb", "router"):
+        for a in ("duckdb", "router") if same and samerows else ():
             for h in (A[a] or {}).get("heavy", []):
                 if (h["cp"], h["class"]) in ref and ref[(h["cp"], h["class"])] != h["sum"]:
                     wrong.append(f"{a}:{h['class']}")
@@ -170,21 +188,21 @@ def main():
         for a in ("sqlite", "duckdb", "router"):
             if not A[a]:
                 problems.append(f"{t} {r}: the {a} arm is missing")
-                incomplete = True
+                incomplete |= r in BARS
             elif not A[a]["done"]:
                 problems.append(f"{t} {r}: the {a} arm has no done record (a truncated run)")
-                incomplete = True
+                incomplete |= r in BARS
             elif a != "sqlite" and A["sqlite"] and reads.get(a) != reads.get("sqlite"):
                 problems.append(f"{t} {r}: the {a} arm did not run the same heavy reads as sqlite")
-                incomplete = True
+                incomplete |= r in BARS
         if not same or not samerows:
-            incomplete = True
+            incomplete |= r in BARS
             problems.append(f"{t} {r}: the arms did not replay the same trace")
         if wrong:
             problems.append(f"{t} {r}: {len(wrong)} answers differ from SQLite's: {sorted(set(wrong))}")
         # the sqlite arm must be SQLite alone: a copy on disk means that DuckDB ran in it, and its times and memory are void
         if done.get("sqlite", {}).get("duckdb_bytes", 0) > 0:
-            incomplete = True
+            incomplete |= r in BARS
             problems.append(f"{t} {r}: the sqlite arm has a DuckDB copy, so it is not SQLite alone")
         unavail = sum(d["unavailable"] for d in done.values())
         heavy = max((d["heavy_reads"] for d in done.values()), default=0)
@@ -193,7 +211,7 @@ def main():
         )
 
     if problems:
-        p("\nProblems (nothing below is decided while a run is missing or incomplete):\n")
+        p("\nProblems (nothing below is decided while a run at 1M or 10M is missing or incomplete):\n")
         for x in problems:
             p(f"* {x}")
 
@@ -303,40 +321,39 @@ def main():
 
     p("\n## Verdict per model (the reading rule of README.md)\n")
     p(
-        f"Pays: DuckDB heavy-read time at most {PAYS_AT_10M} of SQLite's at the largest size on every trace, at most {PAYS_AT_1M} at the smallest, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken.\n"
+        f"Pays: DuckDB heavy-read time at most {BARS[10_000_000]} of SQLite's at 10M on every trace, at most {BARS[1_000_000]} at 1M, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: at those sizes the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken. The speed at other sizes is information and decides nothing.\n"
     )
     p("| model | pays on DuckDB | wrong answers | reaches DuckDB today | numbers |")
     p("|---|---|---|---|---|")
     sizes = sorted({r for (_, r) in groups})
-    traces = sorted({t for (t, _) in groups})
+    traces = ["held", "tune"]  # a trace with no file at all is a missing run
     for m in MODELS:
-        notes, pays, known = [], True, bool(groups)
-        for r in sizes:
+        notes, pays, known = [], True, True
+        for r in sorted({*sizes, *BARS}):
             for t in traces:
                 x = totals.get((t, r, m))
                 if not x:
-                    known = False
+                    known = known and r not in BARS
                     continue
                 ratio = x[1] / x[0]
-                lim = PAYS_AT_10M if r == sizes[-1] else PAYS_AT_1M
-                if ratio > lim:
+                if r in BARS and ratio > BARS[r]:
                     pays = False
-                notes.append(f"{t} {r // 1000000}M {ratio:.2f}")
-        wrong = sum(v for (t, r, mm), v in wrong_by.items() if mm == m)
+                notes.append(f"{t} {size(r)} {ratio:.2f}" + ("" if r in BARS else " (information)"))
+        wrong = sum(v for (_, _, mm), v in wrong_by.items() if mm == m)
         reach = []
-        for r in sizes:
+        for r in BARS:
             for t in traces:
                 x = totals.get((t, r, m))
                 if x and x[3] is not None and x[0] > x[2]:
                     reach.append((x[3] - x[2]) / (x[0] - x[2]) <= ROUTER_GAP)
-        if not known or incomplete:
-            verdict = "NOT DECIDED (a run is missing or incomplete)"
-        elif wrong:
+        if wrong:
             verdict = "NO (wrong answers)"
+        elif not known or incomplete:
+            verdict = "NOT DECIDED (a run is missing or incomplete)"
         else:
             verdict = "yes" if pays else "NO"
         p(
-            f"| {m} | {verdict} | {wrong} | {'NOT DECIDED' if incomplete else 'yes' if reach and all(reach) else 'no' if reach else 'n/a'} | duckdb/sqlite: {'; '.join(notes)} |"
+            f"| {m} | {verdict} | {wrong} | {'NOT DECIDED' if incomplete or not known else 'yes' if reach and all(reach) else 'no' if reach else 'n/a'} | duckdb/sqlite: {'; '.join(notes)} |"
         )
 
     if series_groups:
@@ -378,24 +395,24 @@ def main():
             "\nWrite cost with the change log on, and disk with and without the copy, are in the two tables above for the trace `series`.\n"
         )
         p(
-            f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {PAYS_AT_10M} of `series_bucket_many_wr` on SQLite at the largest size and at most {PAYS_AT_1M} at the smallest.\n"
+            f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {BARS[10_000_000]} of `series_bucket_many_wr` on SQLite at 10M and at most {BARS[1_000_000]} at 1M, with no wrong answer on any run. The speed at other sizes is information.\n"
         )
         sizes_s = sorted({r for (_, r) in series_groups})
-        notes, ok, known, wrong_series = [], True, True, False
-        for r in sizes_s:
+        notes, ok, known = [], True, True
+        wrong_series = any(mm == "series" for _, _, mm in wrong_by)
+        for r in sorted({*sizes_s, *BARS}):
             A = arms("series", r)
             if not (A["sqlite"] and A["duckdb"]):
-                known = False
+                known = known and r not in BARS
                 continue
             sq = sum(h["ns"] for h in A["sqlite"]["heavy"] if h["class"] == "series_bucket_many_wr")
             dk = sum(h["ns"] for h in A["duckdb"]["heavy"] if h["class"] == "series_bucket_many")
             ratio = dk / sq if sq else float("inf")
-            ok = ok and ratio <= (PAYS_AT_10M if r == sizes_s[-1] else PAYS_AT_1M)
-            if wrong_by.get(("series", r, "series")):
-                wrong_series = True
-            notes.append(f"{r // 1000000}M {ratio:.2f}")
+            if r in BARS:
+                ok = ok and ratio <= BARS[r]
+            notes.append(f"{size(r)} {ratio:.2f}" + ("" if r in BARS else " (information)"))
         p(
-            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('NO (wrong answers)' if wrong_series else ('yes' if ok else 'NO'))} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
+            f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NO (wrong answers)' if wrong_series else 'NOT DECIDED' if not known or incomplete else 'yes' if ok else 'NO'} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"
         )
 
     p("\n## Router against always-SQLite on lookups\n")
@@ -404,9 +421,12 @@ def main():
     for t, r in all_groups:
         a, b = look.get((t, r, "router")), look.get((t, r, "sqlite"))
         if a and b and b[0]:
-            p(
-                f"| {t} | {r:,} | {a[0] / b[0]:.2f} | {'NOT DECIDED' if incomplete else 'yes' if a[0] / b[0] <= ROUTER_P99 else 'NO'} |"
-            )
+            within = "yes" if a[0] / b[0] <= ROUTER_P99 else "NO"
+            if r not in BARS:
+                within = "information only"
+            elif incomplete:
+                within = "NOT DECIDED"
+            p(f"| {t} | {r:,} | {a[0] / b[0]:.2f} | {within} |")
     print("\n".join(out))
     if "--strict" in sys.argv and problems:
         print("\n".join(problems), file=sys.stderr)

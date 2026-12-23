@@ -21,7 +21,7 @@ Seeded and built on the fly (`src/main.rs`), never stored: the same seed gives t
 
 | model | table | share of rows | what the agent does with it |
 |---|---|---|---|
-| table | `facts` (35%), `topics` (5,000 rows) | facts logged with agent, topic, kind, importance, hits | recall of recent context by agent, a fact by id; heavy: `table_agg`, `table_join`, `table_intsum` (counts, averages, a join with `topics`, an integer `sum`) |
+| table | `facts` (35%), `topics` (1 per 200 rows, at most 5,000) | facts logged with agent, topic, kind, importance, hits | recall of recent context by agent, a fact by id; heavy: `table_agg`, `table_join`, `table_intsum` (counts, averages, a join with `topics`, an integer `sum`) |
 | time series | `readings` (rowid table) and `readings_wr` (`WITHOUT ROWID`, the layout of #430), 25% (the second table repeats the points and is not counted) | one reading per row, 1,000 series, one point per series every 20 s | a short range of one series; heavy: `ts_hourly` (averages per hour over the last 40% of time, all series), `ts_series` (average per series), each on both tables |
 | document | `docs` with an expression index on `$.kind`, 15% | JSON documents with kind, amount, tags, text | a document by id; heavy: `doc_total` (totals over a JSON field of every document, by kind), `doc_avg` |
 | key-value | `kv` (`WITHOUT ROWID`), 5% | 100-byte values | lookups only; none expected to reach DuckDB, reported to show it |
@@ -77,7 +77,9 @@ Fixed here, before any run; `summarize.py` is this rule and nothing else. Heavy-
 | time series (the `series` trace) | `series_bucket_many` on the rowid table, sync included, over `series_bucket_many_wr` on SQLite: at most 0.5 at 10M, at most 1.0 at 1M |
 | key-value | not expected; only lookups, never a verdict |
 
-Router rules, read separately from "pays": the router reaches the model when its heavy-read time is within 10% of the oracle's gain of the model (`router gap` at most 0.10) on every trace and size; lookups pass when the router's worst class p99 is at most 1.1 times the `sqlite` arm's.
+Router rules, read separately from "pays": the router reaches the model when its heavy-read time is within 10% of the oracle's gain of the model (`router gap` at most 0.10) on `tune` and `held` at 1M and 10M; lookups pass when the router's worst class p99 is at most 1.1 times the `sqlite` arm's.
+
+Amended 2026-12-23, before any new timed run: `bench/route-scenario` can now run at 1k, 10k, and 100k rows (#874), so the reading rule says what each size decides, and `summarize.py` follows it. Only 1M and 10M decide a verdict about speed (pays, reaches DuckDB today, and the router's lookups); the other sizes are information. A wrong answer at any size makes the verdict "no", also while a run is still missing. A verdict needs `tune` and `held` at both 1M and 10M: before, `summarize.py` took the 10M bar for the largest size it was given, so it judged a set of 1M runs by the 10M bar. The router rule read "on every trace and size" and now reads 1M and 10M. When the arms of a trace and size did not replay the same trace, their answers are not compared, and at 1M or 10M the verdict is not decided. Below 20,000 rows there is no `ts_hourly` read.
 
 ### Writes by the state of the copy, and the `series400` trace (humemdb#783)
 
@@ -122,7 +124,7 @@ Not a member of the workspace (the bundled DuckDB takes minutes to compile).
 
 ## Claims, sizes, and where the estimates come from
 
-A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. Timed: run them through the Tower on a host the Tower assigns, never on the laptop; they may share the host with other jobs (see "Side by side").
+A claim is one run of the binary: `<trace>-<size>-<arm>[-t<N>]-r<k>`, for example `held-10m-duckdb-t4-r1`. The size is `1k`, `10k`, `100k`, `1m`, or `10m`; `topics` holds one row per 200 rows, at most 5,000. The verdict rules above are written for 1M and 10M, and only those sizes decide a verdict about speed in `summarize.py`; it lists the speed of the others as information, while a wrong answer at any size makes the verdict NO. Sizes below 100k are untimed information: a run there can end between two samples of the heat check. Below 20,000 rows there is no `ts_hourly` read (the timestamps are too few for "the last 40% of time"), and at 1k `series_bucket_many` reads every point. `--small-ops` asks a `series` trace for small reads from 10k rows, and asks for the state `running` from 1M. Timed: run them through the Tower on a host the Tower assigns, never on the laptop; they may share the host with other jobs (see "Side by side").
 
 | claims (r1) | CPUs | memory | disk | hours each (10M / 1M) | count |
 |---|---|---|---|---|---|

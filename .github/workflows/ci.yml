@@ -84,6 +84,8 @@ jobs:
             cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/warm-1/$part.jsonl" --warm 1
           done
           "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
+      - name: Verdicts of the route scenario summary (made-up result rows)
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --with pytest==9.2.0 python -m pytest -q bench/route-scenario/test_summarize.py'
       # the TCK report has PASS, FAIL, or SKIP with its reason for each scenario; the run fails on a
       # scenario that passes in tests/tck-outcomes.tsv and does not pass now (#107)
       - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer), and the TCK report

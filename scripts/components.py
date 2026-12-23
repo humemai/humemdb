@@ -332,13 +332,18 @@ def taken_texts():
     """
     with open(os.path.join(ROOT, "Cargo.lock"), "rb") as lock:
         locked = {f"{p['name']}-{p['version']}": (p["name"], p["version"]) for p in tomllib.load(lock)["package"]}
-    folders = sorted(os.listdir(TAKEN_TEXTS))
+    folders = []
+    if os.path.isdir(TAKEN_TEXTS):
+        folders = sorted(f for f in os.listdir(TAKEN_TEXTS) if os.path.isdir(os.path.join(TAKEN_TEXTS, f)))
     stale = [f for f in folders if f not in locked]
     if stale:
         sys.exit(
             f"{rel(TAKEN_TEXTS)}: Cargo.lock holds no {', '.join(stale)}; take the text again from the crate's repository "
             "at the tag of the new version, or delete the folder when the crate is gone or ships its own"
         )
+    empty = [f for f in folders if not licence_files(os.path.join(TAKEN_TEXTS, f))]
+    if empty:
+        sys.exit(f"{rel(TAKEN_TEXTS)}: no licence file in {', '.join(empty)}")
     return {locked[f]: os.path.join(TAKEN_TEXTS, f) for f in folders}
 
 
@@ -375,6 +380,17 @@ def crate_texts():
     licences = {}
     for name, version in crates:
         licences.setdefault(name, set()).add(pkgs[name, version].get("license") or "")
+    not_here = "The Rust standard library is not covered (https://github.com/humemai/humemdb/issues/860)"
+    if ANALYTICS in features:
+        coverage = [
+            f"(sboms/). {not_here}. The licences of DuckDB",
+            "and of the libraries inside it are in the folder duckdb beside this file.",
+        ]
+    else:
+        coverage = [
+            f"(sboms/). {not_here}, nor are the crates that",
+            "a build with DuckDB (the `analytics` feature) adds.",
+        ]
     lines = [
         "Third-party Rust crates compiled into HumemDB",
         "",
@@ -382,8 +398,7 @@ def crate_texts():
         "",
         "The licence texts and copyright notices of every crate of Cargo.lock that is compiled into the published",
         "package, on any platform it is published for. The exact versions are in the package's list of components",
-        "(sboms/). The Rust standard library is not covered (https://github.com/humemai/humemdb/issues/860), nor are the crates that",
-        "a build with DuckDB (the `analytics` feature) adds.",
+        *coverage,
         "",
         "SQLite, which libsqlite3-sys carries, and its extensions vec1 and cksumvfs are in the public domain:",
         "their authors disclaim copyright, and no licence text applies.",

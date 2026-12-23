@@ -10,9 +10,12 @@ name: wheels
 # hours run every platform, so that a change of a runner image is seen without a code change; a
 # docs-only push builds no wheel.
 #
-# Every build goes through sccache on the repository's GitHub Actions cache: DuckDB is C++ that takes up
-# to 28 minutes to compile on a runner with an empty cache and about 3 with a warm one (#839). sccache
-# keeps one entry per compiled file, so a run writes only what changed.
+# Pull requests, pushes to main, and the schedule build through sccache on the repository's GitHub Actions
+# cache: DuckDB is C++ that takes up to 28 minutes to compile on a runner with an empty cache and about 3
+# with a warm one (#839). sccache keeps one entry per compiled file, so a run writes only what changed, and
+# the runs on main keep it warm for pull requests. A run started by hand uses no cache: release.yml
+# publishes only the wheels of such a run, so that no published wheel holds an object that another job
+# could have written to the shared cache. The measurement (`analytics`, not publishable) does use it.
 #
 # Started by hand with `analytics` on, every platform builds its wheel with the DuckDB feature, runs the
 # same tests on it, builds the normal
@@ -115,7 +118,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist ${{ inputs.analytics && '--features humemdb/analytics' || '' }}
-          sccache: true
+          sccache: ${{ github.event_name != 'workflow_dispatch' || inputs.analytics }}
       - name: Wait before the second try
         if: steps.build.outcome == 'failure'
         run: sleep 30
@@ -263,7 +266,7 @@ jobs:
           maturin-version: v1.16.0
           manylinux: 'off'
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist -i ${{ env.FT_PYTHON }}
-          sccache: true
+          sccache: ${{ github.event_name != 'workflow_dispatch' }}
       - name: The tests (the GIL must stay off), 4 reader threads included
         run: |
           wheel=$(ls dist/humemdb-*-cp314t-*.whl)

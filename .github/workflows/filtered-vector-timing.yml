@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "scripts/install-uv.sh"
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "scripts/install-uv.sh"
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"

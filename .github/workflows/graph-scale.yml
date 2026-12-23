@@ -10,10 +10,12 @@ on:
     branches: [main]
     paths:
       - "bench/graph-scale/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/graph-scale.yml"
   pull_request:
     paths:
       - "bench/graph-scale/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/graph-scale.yml"
   workflow_dispatch:
 

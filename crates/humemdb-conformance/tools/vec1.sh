@@ -27,7 +27,7 @@ cd "$out/dl"
 fetch() {
   try=1
   while [ "$try" -le 5 ]; do
-    if curl -fsSL --connect-timeout 20 --max-time 300 -o "$1.part" "https://sqlite.org/$year/$1"; then
+    if curl -fsSL --connect-timeout 20 --max-time 60 -o "$1.part" "https://sqlite.org/$year/$1"; then
       mv "$1.part" "$1"
       return 0
     fi

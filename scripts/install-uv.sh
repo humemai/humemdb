@@ -7,6 +7,7 @@
 #   sh scripts/install-uv.sh DIR
 set -eu
 
+# The Windows twin is scripts/install-uv.ps1; the version is pinned in both files, change both.
 uv_version=0.13.4
 url="https://astral.sh/uv/$uv_version/install.sh"
 

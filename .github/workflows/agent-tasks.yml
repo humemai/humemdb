@@ -6,9 +6,9 @@ name: agent-tasks
 on:
   push:
     branches: [main]
-    paths: ["bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
+    paths: ["scripts/install-uv.sh", "bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
   pull_request:
-    paths: ["bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
+    paths: ["scripts/install-uv.sh", "bench/agent-tasks/**", ".github/workflows/agent-tasks.yml"]
   workflow_dispatch:
 
 permissions:

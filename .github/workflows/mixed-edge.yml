@@ -9,10 +9,12 @@ on:
     branches: [main]
     paths:
       - "docs/research/experiments/mixed-edge/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/mixed-edge.yml"
   pull_request:
     paths:
       - "docs/research/experiments/mixed-edge/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/mixed-edge.yml"
   workflow_dispatch:
 

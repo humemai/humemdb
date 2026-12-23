@@ -14,10 +14,12 @@ on:
     branches: [main]
     paths:
       - "bench/duckdb-rebuild/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/duckdb-rebuild.yml"
   pull_request:
     paths:
       - "bench/duckdb-rebuild/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/duckdb-rebuild.yml"
   workflow_dispatch:
 

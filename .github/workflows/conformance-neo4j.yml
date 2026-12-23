@@ -20,6 +20,7 @@ on:
     branches: [main]
     paths:
       - "crates/**"
+      - "scripts/install-uv.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

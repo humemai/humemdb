@@ -20,6 +20,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/canary.yml"
+      - "scripts/install-uv.sh"
 
 permissions:
   contents: read

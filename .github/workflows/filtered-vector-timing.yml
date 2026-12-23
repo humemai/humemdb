@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "scripts/install-uv.sh"
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - "crates/humemdb/tests/filtered_vector_timing.rs"
+      - "scripts/install-uv.sh"
       - "crates/humemdb/tests/filtered_vector/**"
       - "bench/filtered-vector-timing/**"
       - ".github/workflows/filtered-vector-timing.yml"
@@ -47,7 +49,7 @@ jobs:
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: uv
-        run: curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+        run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
       - name: Smoke run
         env:
           HUMEMDB_FVT_ROWS: "2000"

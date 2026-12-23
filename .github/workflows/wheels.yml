@@ -28,6 +28,8 @@ on:
     branches: [main]
     paths:
       - "crates/**"
+      - "scripts/install-uv.sh"
+      - "scripts/install-uv.ps1"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -35,6 +37,8 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "scripts/install-uv.sh"
+      - "scripts/install-uv.ps1"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -147,15 +151,14 @@ jobs:
       - name: uv (Linux and macOS)
         if: runner.os != 'Windows' && matrix.manylinux != 'musllinux_1_2'
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: uv (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $env:UV_INSTALL_DIR = "$env:RUNNER_TEMP\uv"
-          $env:UV_NO_MODIFY_PATH = "1"
-          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/0.13.4/install.ps1 | iex"
+          powershell -ExecutionPolicy ByPass -File scripts/install-uv.ps1 "$env:RUNNER_TEMP\uv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "$env:RUNNER_TEMP\uv" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Tests and the example on Python 3.11 and 3.15
         if: matrix.manylinux != 'musllinux_1_2'
@@ -189,7 +192,7 @@ jobs:
         run: |
           docker run --rm -e HUMEMDB_EXPECT_DUCKDB -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache curl >/dev/null
-            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            sh /io/scripts/install-uv.sh /opt/uv
             wheel=$(ls dist/humemdb-*.whl)
             for py in 3.11 3.15; do
               /opt/uv/uv run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
@@ -212,7 +215,7 @@ jobs:
         run: |
           docker run --rm -e HUMEMDB_SHADOW=1 -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache curl >/dev/null
-            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            sh /io/scripts/install-uv.sh /opt/uv
             wheel=$(ls dist/humemdb-*.whl)
             /opt/uv/uv run --no-project --python 3.12 --with "$wheel" --with pytest==9.2.0 \
               pytest -p no:cacheprovider crates/humemdb-python/tests'
@@ -225,7 +228,7 @@ jobs:
           docker run --rm -e GITHUB_STEP_SUMMARY -v "$GITHUB_STEP_SUMMARY:$GITHUB_STEP_SUMMARY" -v "$PWD:/io" -w /io \
             alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache curl >/dev/null
-            curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh
+            sh /io/scripts/install-uv.sh /opt/uv
             export PATH="/opt/uv:$PATH"
             uv run --no-project python scripts/measure-wheel.py dist-base/humemdb-*.whl dist/humemdb-*.whl'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -252,7 +255,7 @@ jobs:
         run: rustup toolchain install && rustc --version
       - name: uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: CPython 3.14t
         run: |

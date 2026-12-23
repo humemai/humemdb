@@ -21,8 +21,27 @@ if [ -f "$out/vec1.so" ] && [ "$(cat "$out/version" 2>/dev/null)" = "$version" ]
 fi
 mkdir -p "$out/dl"
 cd "$out/dl"
+# A download goes to a .part file that is renamed when it is complete, so an interrupted download
+# never keeps the final name. Five tries with a wait, as scripts/install-uv.sh does; the loop is
+# here because curl older than 7.71 has no --retry-all-errors and this script runs on developers' machines.
+fetch() {
+  try=1
+  while [ "$try" -le 5 ]; do
+    if curl -fsSL --connect-timeout 20 --max-time 60 -o "$1.part" "https://sqlite.org/$year/$1"; then
+      mv "$1.part" "$1"
+      return 0
+    fi
+    rm -f "$1.part"
+    if [ "$try" -lt 5 ]; then
+      sleep $((try * 5))
+    fi
+    try=$((try + 1))
+  done
+  echo "vec1.sh: could not download $1 after 5 tries" >&2
+  return 1
+}
 for f in "sqlite-src-$version.zip" "sqlite-amalgamation-$version.zip"; do
-  [ -f "$f" ] || curl -fsSLO "https://sqlite.org/$year/$f"
+  [ -f "$f" ] || fetch "$f"
 done
 printf '%s  %s\n%s  %s\n' \
   "$src_sha" "sqlite-src-$version.zip" \

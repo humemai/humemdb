@@ -9,10 +9,12 @@ on:
     branches: [main]
     paths:
       - "docs/research/experiments/mixed-edge/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/mixed-edge.yml"
   pull_request:
     paths:
       - "docs/research/experiments/mixed-edge/**"
+      - "scripts/install-uv.sh"
       - ".github/workflows/mixed-edge.yml"
   workflow_dispatch:
 
@@ -35,7 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: uv
         run: |
-          curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Lint
         run: |

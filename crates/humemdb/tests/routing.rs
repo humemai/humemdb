@@ -773,6 +773,48 @@ fn sqlite_rows(db: &Database) -> humemdb::Rows {
     db.query_on(AGG, &[], Engine::Sqlite).unwrap().rows
 }
 
+/// Frames in SQLite's write-ahead log that are not in the database file yet. `NOOP` only counts them.
+fn wal_backlog(db: &Database) -> i64 {
+    let row = db
+        .query("PRAGMA wal_checkpoint(NOOP)", &[])
+        .unwrap()
+        .to_values();
+    match (&row[0][1], &row[0][2]) {
+        (Value::Integer(log), Value::Integer(done)) => log - done,
+        other => panic!("{other:?}"),
+    }
+}
+
+// The build reads one snapshot of SQLite, and no checkpoint passes it, so the log of the commits made meanwhile
+// stays. The build's thread copies it into the file when it ends its read; otherwise the next commit does all of it,
+// and that one write takes as long as the whole backlog (#846).
+#[test]
+fn a_build_leaves_no_write_ahead_log_backlog_to_the_next_write() {
+    // the first build: no log to trim after it, whose commit would checkpoint by the way
+    let (db, dir) = unbuilt("build-backlog", 200_000);
+    db.execute_batch("CREATE TABLE scratch (x BLOB)").unwrap();
+    let probe = db.copy_build_probe();
+    probe.hold_at_second_page();
+    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    probe.wait_parked();
+    // about 3,000 pages, three times SQLite's automatic checkpoint
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000) \
+         INSERT INTO scratch (x) SELECT zeroblob(4000) FROM c",
+        &[],
+    )
+    .unwrap();
+    let held = wal_backlog(&db);
+    assert!(held > 3000, "the build's snapshot holds the log: {held}");
+    probe.release();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let left = wal_backlog(&db);
+    assert!(left < 100, "{left} frames left for the next write");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_copy_far_behind_is_rebuilt_in_the_background_and_writes_during_the_build_are_kept() {
     // the share at 600,000 rows is about 82,000 changes

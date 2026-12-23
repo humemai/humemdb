@@ -39,6 +39,9 @@
 //!   than the read saves. When the savings it missed pass the price, the thread of the background build
 //!   (`start_build`, one at a time, the same failure rule, abandoned at its start when the database is closed)
 //!   runs the same catch-up, and the reads meanwhile run on SQLite.
+//! * The write-ahead log (#846): that thread's read transaction keeps every checkpoint behind its snapshot, so
+//!   after each one the thread runs `PASSIVE` checkpoints (`checkpoint_after_read`), so that no later write copies
+//!   the whole backlog.
 //! * Wait for a rebuild that this one read repays (#748, `build_and_wait`): as for a catch-up, a read that saves more than
 //!   the rebuild costs waits for it, for no longer than it saves. Done in the background only, the rebuild would end after
 //!   SQLite's answer, and the next large batch of writes would make the copy stale before any read used it.
@@ -1307,6 +1310,9 @@ impl Database {
                 .conn
                 .prepare_cached("ROLLBACK")
                 .and_then(|mut st| st.execute([]));
+            if crate::copy_life::on_worker() {
+                checkpoint_after_read(c);
+            }
             out
         };
         match self.reader()? {
@@ -1406,6 +1412,29 @@ impl Database {
                 let _ = c.conn.execute_batch("ROLLBACK");
                 Err(e)
             }
+        }
+    }
+}
+
+/// No checkpoint passes a snapshot, so the log of the commits made while the copy's thread read is still there, and
+/// the next commit to checkpoint would copy all of it (#846). The thread does it instead. `PASSIVE` blocks no writer
+/// and no reader. A writer's automatic checkpoint holds the checkpoint lock for part of the time while the log is long,
+/// and the answer is then busy: ask again at once, so that the thread has the lock before the next commit ends. Any
+/// failure leaves the log to SQLite's own automatic checkpoint.
+fn checkpoint_after_read(c: &Connection) {
+    let deadline = std::time::Instant::now() + crate::BUSY_TIMEOUT;
+    // two passes: what grew while the copy was read, then what was committed while the first pass ran
+    let mut passes = 2;
+    while passes > 0 && !crate::copy_life::stopping() && std::time::Instant::now() < deadline {
+        // the first column is 1 when another connection holds the checkpoint lock
+        match c
+            .conn
+            .prepare_cached("PRAGMA wal_checkpoint(PASSIVE)")
+            .and_then(|mut st| st.query_row([], |r| r.get::<_, i64>(0)))
+        {
+            Ok(0) => passes -= 1,
+            Ok(_) => std::thread::yield_now(),
+            Err(_) => break,
         }
     }
 }

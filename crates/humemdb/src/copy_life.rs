@@ -185,6 +185,11 @@ impl Drop for Guard {
     }
 }
 
+/// Whether this is a background thread of the copy.
+pub(crate) fn on_worker() -> bool {
+    current().is_some()
+}
+
 /// Whether this is a background thread that was asked to stop.
 pub(crate) fn stopping() -> bool {
     current().is_some_and(|l| l.stop.load(Ordering::Relaxed))

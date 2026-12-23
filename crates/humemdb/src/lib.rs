@@ -459,11 +459,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[doc(hidden)]
 pub struct ForkLocks {
     #[cfg(feature = "analytics")]
-    _copy_threads: copy_life::ListLock,
+    _copy_threads: MutexGuard<'static, Vec<std::sync::Arc<copy_life::Live>>>,
 }
 
 /// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and
-/// in the child. A child that inherits one locked by a thread it does not have waits for it for ever.
+/// in the child, with no other call of this library on the thread in between (from `pthread_atfork`'s handlers,
+/// say). A child that inherits one locked by a thread it does not have waits for it for ever.
 #[doc(hidden)]
 pub fn lock_for_fork() -> ForkLocks {
     ForkLocks {

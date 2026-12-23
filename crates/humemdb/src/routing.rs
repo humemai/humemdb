@@ -19,9 +19,9 @@
 //! * the schema declares a collation, or the statement names a column whose values the copy does not
 //!   hold as SQLite does (no declared type, NUMERIC affinity);
 //! * the copy cannot be brought up to date, or DuckDB fails on the statement;
-//! * (automatic choice only) the copy is missing or due for a rebuild, which a read never waits for: it
-//!   runs on SQLite, and when DuckDB would pay if the copy were ready, one background build starts,
-//!   or the predicted saving does not exceed the predicted catch-up wait;
+//! * (automatic choice only) the copy is missing or due for a rebuild: the read runs on SQLite, and one
+//!   background build starts when the savings missed, with this read, pass the build's price
+//!   (`worth::due`, #861). Only a read that alone saves more than the price waits for the build;
 //! * (automatic choice only) the copy is behind and a catch-up would wait longer than this read saves (#748):
 //!   the read never waits for it. It runs on SQLite and adds its saving to the sum of missed savings; when
 //!   that sum passes the wait, the catch-up starts on the thread of the background build, the sum starts again,
@@ -976,7 +976,8 @@ impl Database {
 
     /// W2 for one statement: `Ok(reason)` when DuckDB pays and the copy is ready, `Err(reason)` when
     /// SQLite runs it. When DuckDB would pay if the copy were fresh and the copy is missing or due for
-    /// a rebuild, SQLite runs the read and one background build of the copy starts (#616).
+    /// a rebuild, SQLite runs the read, and one background build of the copy starts once the savings missed pass its
+    /// price (#616, #861).
     fn worth(
         &self,
         sql: &str,
@@ -1134,7 +1135,7 @@ impl Database {
         let debt = self.shared.judged.backoff();
         let missed = self.shared.missed.get();
         let wait = worth::cost::catchup_ns(est.duck_rows, pending);
-        let held_back = verdict.catch_up && verdict.saving + missed <= wait * (1.0 + debt);
+        let held_back = verdict.catch_up && !worth::due(verdict.saving, missed, wait, debt);
         if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
@@ -1218,20 +1219,24 @@ impl Database {
                         }
                     };
                 }
-                if debt > 0.0 && verdict.saving + missed <= price * debt {
-                    // a copy that is rebuilt and not used is not rebuilt again for one read: this read adds to the sum, and
-                    // the writes until then log nothing
+                if !worth::due(verdict.saving, missed, price, debt) {
+                    // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes
+                    // until then log nothing
                     if useless_log {
                         self.start_log_drop(version);
                     }
-                    if verdict.saving > 0.0 {
-                        note(Some(Note::Miss {
-                            duck: est.duck_ns(),
-                            lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
-                        }));
-                    }
+                    note(Some(Note::Miss {
+                        duck: est.duck_ns(),
+                        lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
+                    }));
+                    let why = if debt > 0.0 {
+                        "the last background work of the copy has not answered a read yet"
+                    } else {
+                        "the savings that reads missed have not passed its price"
+                    };
                     return Err(format!(
-                        "SQLite: the rebuild of the copy is held back, the last background work of the copy has not answered a read yet. If it were ready: {}",
+                        "SQLite: the build of the copy is held back, {why} (predicted build {:.2} ms). If it were ready: {}",
+                        price / 1e6,
                         verdict.reason
                     ));
                 }

@@ -795,7 +795,7 @@ fn a_build_leaves_no_write_ahead_log_backlog_to_the_next_write() {
     db.execute_batch("CREATE TABLE scratch (x BLOB)").unwrap();
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    until_build_starts(&db, AGG);
     probe.wait_parked();
     // about 3,000 pages, three times SQLite's automatic checkpoint
     db.execute(
@@ -836,7 +836,7 @@ fn grow_the_log(db: &Database, dir: &std::path::Path) {
     let wal = || std::fs::metadata(dir.join("u.db-wal")).unwrap().len();
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    until_build_starts(&db, AGG);
     probe.wait_parked();
     // the build's snapshot holds the log, which grows past the limit
     while wal() < 400 << 20 {
@@ -937,7 +937,7 @@ fn a_copy_far_behind_is_rebuilt_in_the_background_and_writes_during_the_build_ar
     let (db, dir) = behind("far-behind", 100_000);
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    let first = db.query_routed(AGG, &[]).unwrap();
+    let (first, _) = until_build_starts(&db, AGG);
     assert_eq!(first.engine, Engine::Sqlite);
     assert!(first.reason.contains("copy building"), "{}", first.reason);
     // parked at its second page: it copies pages, so it is a rebuild (a catch-up never reaches this check)
@@ -969,13 +969,12 @@ fn a_copy_far_behind_is_rebuilt_in_the_background_and_writes_during_the_build_ar
 
 // Background work that nobody used is not started again at the next read (#748). An append-only trace with one read
 // between the batches finds the copy stale at each read, and started a rebuild at each: 15 rebuilds of 0.5 to 2.6 s
-// in 40 reads. The first start is as before; the next must be paid for by the savings the reads missed.
+// in 40 reads. Every start is paid for by the savings the reads missed (#861), and one after unused work twice over.
 #[test]
 fn a_rebuild_that_no_read_used_is_not_started_again_at_the_next_read() {
     let (db, dir) = behind("backoff-held", 100_000);
     db.set_route_observing(false);
-    let first = db.query_routed(AGG, &[]).unwrap();
-    assert_eq!(first.engine, Engine::Sqlite);
+    let (first, paid_first) = until_build_starts(&db, AGG);
     assert!(first.reason.contains("copy building"), "{}", first.reason);
     assert_eq!(db.copy_builds_started(), 1);
     // a forced read waits for the build and uses the copy: no automatic read has answered from it
@@ -995,15 +994,13 @@ fn a_rebuild_that_no_read_used_is_not_started_again_at_the_next_read() {
         "a second build started at once"
     );
     same(AGG, &sqlite_rows(&db), &held.rows);
-    // what the reads miss adds up, and pays for the next build after a few of them
-    let mut reads = 1;
-    while db.copy_builds_started() == 1 {
-        assert!(reads < 6, "no build started after {reads} reads");
-        let r = db.query_routed(AGG, &[]).unwrap();
-        same(AGG, &sqlite_rows(&db), &r.rows);
-        reads += 1;
-    }
-    assert!(reads >= 2, "the sum of one read paid for the build");
+    // no copy answered a read since the last build, so the next one costs twice the price
+    let (_, paid) = until_build_starts(&db, AGG);
+    // `held` above added to the sum too
+    assert!(
+        paid + 1 > paid_first,
+        "{paid} more reads against {paid_first} for the first build"
+    );
     until_duckdb(&db, AGG);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1050,17 +1047,17 @@ fn a_catch_up_that_no_read_used_is_not_started_again_at_the_next_read() {
 }
 
 #[test]
-fn a_rebuild_that_a_read_used_is_started_again_at_once() {
+fn a_rebuild_that_a_read_used_is_paid_for_once_again() {
     let (db, dir) = behind("backoff-repaid", 100_000);
     db.set_route_observing(false);
-    let first = db.query_routed(AGG, &[]).unwrap();
-    assert!(first.reason.contains("copy building"), "{}", first.reason);
+    let (_, paid_first) = until_build_starts(&db, AGG);
     // an automatic read is answered by the copy: the build was repaid
     until_duckdb(&db, AGG);
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100000", &[])
         .unwrap();
-    let again = db.query_routed(AGG, &[]).unwrap();
-    assert!(again.reason.contains("copy building"), "{}", again.reason);
+    // the price once, as for the first build, not twice as after unused work
+    let (_, paid) = until_build_starts(&db, AGG);
+    assert_eq!(paid, paid_first);
     assert_eq!(db.copy_builds_started(), 2);
     until_duckdb(&db, AGG);
     let _ = std::fs::remove_dir_all(dir);
@@ -1100,6 +1097,10 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
         .unwrap();
     db.execute("INSERT INTO tx (s) VALUES (x'6162')", &[])
         .unwrap();
+    // a read that saves more than the rebuild costs waits for it at once: a read that only added to the sum would drop
+    // the log, and the old copy with it
+    db.set_route_observing(false);
+    db.set_route_observed(AGG, Some(60e9), None);
     let mut why = String::new();
     for _ in 0..600 {
         why = db.query_routed(AGG, &[]).unwrap().reason.to_string();
@@ -1132,7 +1133,7 @@ fn a_build_that_met_a_long_write_is_started_again_by_a_later_read() {
     let (db, dir) = behind("busy-build", 100_000);
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
+    until_build_starts(&db, AGG);
     probe.wait_parked();
     let other = Database::open(dir.join("a.db")).unwrap();
     let (locked, is_locked) = std::sync::mpsc::channel::<()>();
@@ -1190,6 +1191,29 @@ fn unbuilt(name: &str, n: i64) -> (Database, PathBuf) {
     (db, dir)
 }
 
+/// Reads until the savings that the reads missed pay for a build of the copy, and one starts (#861). Gives the read that
+/// started it and how many reads added to the sum, that one included (a read during the drop of a log adds nothing).
+/// The clock is switched off: a slow read in a debug build would be worth more than the build, and wait for it.
+fn until_build_starts(db: &Database, sql: &str) -> (humemdb::Routed, u32) {
+    db.set_route_observing(false);
+    let before = db.copy_builds_started();
+    let mut paid = 0;
+    for _ in 0..600 {
+        let got = db.query_routed(sql, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+        if db.copy_builds_started() > before {
+            return (got, paid + 1);
+        }
+        if got.reason.contains("held back") {
+            paid += 1;
+            assert!(paid < 40, "no build after {paid} reads: {}", got.reason);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    panic!("no build started for {sql}");
+}
+
 fn until_duckdb(db: &Database, sql: &str) -> humemdb::Routed {
     for _ in 0..600 {
         let got = db.query_routed(sql, &[]).unwrap();
@@ -1205,7 +1229,7 @@ fn until_duckdb(db: &Database, sql: &str) -> humemdb::Routed {
 fn a_read_that_wins_on_duckdb_with_no_copy_runs_on_sqlite_and_starts_one_build() {
     let (db, dir) = unbuilt("auto-build-one", 200_000);
     assert_eq!(db.copy_builds_started(), 0);
-    let first = db.query_routed(AGG, &[]).unwrap();
+    let (first, _) = until_build_starts(&db, AGG);
     assert_eq!(first.engine, Engine::Sqlite);
     assert!(first.reason.contains("copy building"), "{}", first.reason);
     // more reads while it builds run on SQLite and start nothing
@@ -1243,10 +1267,47 @@ fn a_point_lookup_never_starts_a_build() {
             .query_routed("SELECT amount FROM big WHERE id = ?", &[Value::Integer(i)])
             .unwrap();
         assert_eq!(got.engine, Engine::Sqlite);
-        assert!(!got.reason.contains("copy building"), "{}", got.reason);
+        assert!(!got.reason.contains("If it were ready"), "{}", got.reason);
     }
     assert_eq!(db.copy_builds_started(), 0);
     assert!(!dir.join("u.db-duckdb").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// The first build is paid for as a catch-up is (#861): one grouped read of a small table starts nothing, and the reads
+// after it add up until they pass the price of the build. The clock is off, so the figures are the estimate's own: at
+// 10,000 rows a read saves about 3.9 ms and a build costs about 84 ms.
+#[test]
+fn a_first_build_waits_until_the_missed_savings_pass_its_price() {
+    let (db, dir) = unbuilt("auto-build-paid", 10_000);
+    db.set_route_observing(false);
+    let first = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(first.engine, Engine::Sqlite, "{}", first.reason);
+    assert!(
+        first
+            .reason
+            .contains("the savings that reads missed have not passed its price"),
+        "{}",
+        first.reason
+    );
+    assert_eq!(db.copy_builds_started(), 0);
+    assert_eq!(capture_objects(&db), 0, "no triggers and no log");
+    assert!(!dir.join("u.db-duckdb").exists());
+    let mut reads = 1;
+    while db.copy_builds_started() == 0 {
+        assert!(reads < 40, "no build started after {reads} reads");
+        let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+        same(AGG, &first.rows, &got.rows);
+        reads += 1;
+    }
+    assert!(
+        (15..=30).contains(&reads),
+        "the build started at read {reads}"
+    );
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &first.rows, &after.rows);
+    assert_eq!(db.copy_builds_started(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1254,7 +1315,7 @@ fn a_point_lookup_never_starts_a_build() {
 // The clock is set by hand: every time the choice sees is given by the test (the machine's own is off), the reads run
 // for their answers and their reasons only.
 #[test]
-fn one_slow_read_of_a_lookup_starts_no_build_but_several_in_a_row_do() {
+fn one_slow_read_of_a_lookup_counts_for_nothing_but_several_in_a_row_do() {
     const Q: &str = "SELECT amount FROM big WHERE id = ?";
     let (db, dir) = unbuilt("auto-build-slow-once", 200_000);
     let ask = |i: i64| db.query_routed(Q, &[Value::Integer(i)]).unwrap();
@@ -1270,7 +1331,7 @@ fn one_slow_read_of_a_lookup_starts_no_build_but_several_in_a_row_do() {
             db.observe_route_read(Q, 2e4);
             let got = ask(round * 20 + i);
             assert_eq!(got.engine, Engine::Sqlite);
-            assert!(!got.reason.contains("copy building"), "{}", got.reason);
+            assert!(!got.reason.contains("If it were ready"), "{}", got.reason);
         }
     }
     assert_eq!(db.copy_builds_started(), 0);
@@ -1279,8 +1340,9 @@ fn one_slow_read_of_a_lookup_starts_no_build_but_several_in_a_row_do() {
     db.observe_route_read(Q, 2.3e6);
     db.observe_route_read(Q, 2.3e6);
     let got = ask(7);
-    assert!(got.reason.contains("copy building"), "{}", got.reason);
-    assert_eq!(db.copy_builds_started(), 1);
+    assert!(got.reason.contains("If it were ready"), "{}", got.reason);
+    // it now adds to the sum that pays for a build, and alone does not pass the price (#861)
+    assert!(got.reason.contains("held back"), "{}", got.reason);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1289,7 +1351,7 @@ fn closing_during_a_build_neither_hangs_nor_leaks() {
     let (db, dir) = unbuilt("auto-build-close", 600_000);
     let probe = db.copy_build_probe();
     probe.hold_at_second_page();
-    let first = db.query_routed(AGG, &[]).unwrap();
+    let (first, _) = until_build_starts(&db, AGG);
     assert!(first.reason.contains("copy building"), "{}", first.reason);
     // the worker parks at its second page start: a page is copied and the build is still running
     probe.wait_parked();
@@ -1505,7 +1567,14 @@ fn a_pool_without_readers_starts_no_background_build_a_forced_read_still_builds(
         &[],
     )
     .unwrap();
-    let got = db.query_routed(AGG, &[]).unwrap();
+    // the reads add up to the price of a build first (#861)
+    let mut got = db.query_routed(AGG, &[]).unwrap();
+    for _ in 0..40 {
+        if !got.reason.contains("held back") {
+            break;
+        }
+        got = db.query_routed(AGG, &[]).unwrap();
+    }
     assert_eq!(got.engine, Engine::Sqlite);
     assert!(got.reason.contains("no reader"), "{}", got.reason);
     assert_eq!(db.copy_builds_started(), 0);
@@ -1634,7 +1703,7 @@ fn a_table_that_grew_without_a_copy_is_sized_again_and_starts_one_build() {
         &[],
     )
     .unwrap();
-    let grown = db.query_routed(AGG, &[]).unwrap();
+    let (grown, _) = until_build_starts(&db, AGG);
     assert!(grown.reason.contains("copy building"), "{}", grown.reason);
     assert_eq!(db.copy_builds_started(), 1);
     until_duckdb(&db, AGG);
@@ -2152,7 +2221,7 @@ fn a_log_that_only_a_rebuild_could_replace_is_dropped_while_no_rebuild_pays() {
     let r = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(r.engine, Engine::Sqlite, "{}", r.reason);
     assert!(
-        r.reason.contains("rebuild of the copy is held back"),
+        r.reason.contains("build of the copy is held back"),
         "{}",
         r.reason
     );
@@ -2216,13 +2285,12 @@ fn a_read_that_saves_more_than_the_rebuild_waits_for_it() {
         assert_eq!(db.copy_builds_started(), started + 1, "round {round}");
         assert!(capture_objects(&db) > 0);
     }
-    // the rebuild was used, so the next one is not held back: a read that saves a little starts it at once
+    // the rebuild was used, so the next one costs its price once: reads that save a little pay for it in a few
     db.execute(half, &[]).unwrap();
     db.set_route_observing(false);
-    let started = db.copy_builds_started();
-    let r = db.query_routed(AGG, &[]).unwrap();
-    assert!(!r.reason.contains("held back"), "{}", r.reason);
-    assert_eq!(db.copy_builds_started(), started + 1, "{}", r.reason);
+    db.set_route_observed(AGG, None, None);
+    let (_, paid) = until_build_starts(&db, AGG);
+    assert!((2..=5).contains(&paid), "{paid} reads paid for the rebuild");
     let _ = std::fs::remove_dir_all(dir);
 }
 

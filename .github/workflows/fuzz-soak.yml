@@ -86,6 +86,8 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      failed: ${{ (steps.build.outcome == 'failure' || steps.selftest.outcome == 'failure') && 'true' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -93,8 +95,10 @@ jobs:
       - name: vec1, the SQLite extension that the vector search cases load (#85)
         run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: Build, the fuzz profile
+        id: build
         run: cargo build --profile fuzz --locked -p humemdb-fuzz
       - name: The self test, a planted panic and a planted hang must be found
+        id: selftest
         run: |
           FUZZ_CANARY=1 ./target/fuzz/humemdb-fuzz --out "$RUNNER_TEMP/canary" --seed 5 --iters 3000 --timeout-ms 1500 || true
           grep -q '"kind":"panic"' "$RUNNER_TEMP/canary/findings.jsonl"
@@ -110,6 +114,8 @@ jobs:
     needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 50
+    outputs:
+      failed: ${{ steps.fuzz.outcome == 'failure' && 'true' || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -121,6 +127,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: mkdir -p target && tar -C target -xf "$RUNNER_TEMP/fuzz-bin.tar"
       - name: Fuzz
+        id: fuzz
         env:
           MINUTES: ${{ needs.plan.outputs.minutes }}
           SEED: ${{ needs.plan.outputs.seed }}
@@ -143,7 +150,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    needs: [plan, shard]
+    needs: [plan, build, shard]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -187,13 +194,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHARD_RESULT: ${{ needs.shard.result }}
+          FAILED: ${{ needs.build.outputs.failed || needs.shard.outputs.failed }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
           if [ "$SHARD_RESULT" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: fuzz-soak failed" "$body"
-          else
+          elif [ "$FAILED" = true ]; then
             { printf 'The run found something or failed: %s\n\nEvent: %s, commit %s.\n\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA"; cat "$RUNNER_TEMP/table-keep.md" "$RUNNER_TEMP/found.md"; } > "$body"
             scripts/open-check-issue.sh "slow CI: fuzz-soak failed" "$body" bug area:conformance
           fi

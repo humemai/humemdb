@@ -46,6 +46,8 @@ jobs:
     name: install (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    outputs:
+      failed: ${{ (steps.install.outcome == 'failure' || steps.alpine.outcome == 'failure') && 'true' || '' }}
     strategy:
       fail-fast: false
       max-parallel: 5
@@ -78,11 +80,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "$env:RUNNER_TEMP\uv" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: A clean project, the install, the quickstart, and the docs snippets
+        id: install
         if: ${{ !matrix.alpine }}
         env:
           TARGET: ${{ matrix.name }}
         run: scripts/install-from-index.sh uv "$RUNNER_TEMP/probe" "$VERSION"
       - name: The same in Alpine (musl), which has no compiler
+        id: alpine
         if: ${{ matrix.alpine }}
         env:
           TARGET: ${{ matrix.name }}
@@ -111,10 +115,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.install.result }}
+          FAILED: ${{ needs.install.outputs.failed }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$RESULT" = failure ]; then
+          if [ "$FAILED" = true ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: install-from-index failed" "$body" bug area:packaging
           elif [ "$RESULT" = success ]; then

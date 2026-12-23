@@ -55,6 +55,8 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      failed: ${{ (steps.build.outcome == 'failure' || steps.kill.outcome == 'failure' || steps.power.outcome == 'failure' || steps.points.outcome == 'failure' || steps.torn.outcome == 'failure') && 'true' || '' }}
     permissions:
       contents: read
       issues: write
@@ -63,8 +65,10 @@ jobs:
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: Build
+        id: build
         run: cargo build --release --locked -p humemdb-crash
       - name: Kill and check
+        id: kill
         env:
           KILLS: ${{ inputs.kills || '3000' }}
           SEED: ${{ inputs.seed }}
@@ -80,6 +84,7 @@ jobs:
           path: ${{ runner.temp }}/crash
           if-no-files-found: ignore
       - name: Power cuts, I/O errors, and check
+        id: power
         env:
           CUTS: ${{ inputs.kills || '3000' }}
           SEED: ${{ inputs.seed }}
@@ -98,6 +103,7 @@ jobs:
           path: ${{ runner.temp }}/power
           if-no-files-found: ignore
       - name: Named points inside the crate, a new seed, 60 blocks per run (#158)
+        id: points
         env:
           SEED: ${{ inputs.seed }}
           HUMEMDB_POINTS_ATTEMPTS: "60"
@@ -113,6 +119,7 @@ jobs:
           path: ${{ runner.temp }}/points
           if-no-files-found: ignore
       - name: Torn, lost, and stale writes at random places, a new seed, 3000 cases (#158)
+        id: torn
         env:
           SEED: ${{ inputs.seed }}
           HUMEMDB_TORN_CASES: "3000"
@@ -137,6 +144,8 @@ jobs:
       && (github.event_name == 'workflow_dispatch' || github.repository == 'humemai/humemdb')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      failed: ${{ (steps.clippy.outcome == 'failure' || steps.faults.outcome == 'failure') && 'true' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -148,8 +157,10 @@ jobs:
           # evicted the caches of the pull-request checks; a cold build here is within the 60 minutes
           save-if: false
       - name: Lint with the feature
+        id: clippy
         run: cargo clippy -p humemdb-crash --features analytics --all-targets --locked -- -D warnings
       - name: The copy under kills, errors, and damaged files
+        id: faults
         env:
           HUMEMDB_COPY_KEEP: ${{ runner.temp }}/copy
         run: |
@@ -179,10 +190,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LONG: ${{ needs.long.result }}
           COPY: ${{ needs.copy.result }}
+          FAILED: ${{ needs.long.outputs.failed || needs.copy.outputs.failed }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$LONG" = failure ] || [ "$COPY" = failure ]; then
+          if [ "$FAILED" = true ]; then
             printf 'The run failed (long: %s, copy: %s): %s\n\nEvent: %s, commit %s.\n' "$LONG" "$COPY" "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: crash failed" "$body" bug area:durability
           elif [ "$LONG" = success ] && [ "$COPY" = success ]; then

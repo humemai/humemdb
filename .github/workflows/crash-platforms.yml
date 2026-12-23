@@ -49,15 +49,19 @@ jobs:
         os: [ubuntu-latest, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    outputs:
+      failed: ${{ (steps.tests.outcome == 'failure' || steps.points.outcome == 'failure') && 'true' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: The tests of bench/crash
+        id: tests
         env:
           TMPDIR: ${{ runner.temp }}
         run: cargo test --release --locked -p humemdb-crash -- --nocapture --test-threads 1 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Named points inside the crate (feature failpoints)
+        id: points
         env:
           TMPDIR: ${{ runner.temp }}
         run: cargo test --release --locked -p humemdb-crash --features failpoints --test points -- --nocapture 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
@@ -75,10 +79,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.test.result }}
+          FAILED: ${{ needs.test.outputs.failed }}
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$RESULT" = failure ]; then
+          if [ "$FAILED" = true ]; then
             printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: crash-platforms failed" "$body" bug area:durability
           elif [ "$RESULT" = success ]; then

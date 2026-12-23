@@ -20,8 +20,10 @@ writes the README.md beside the texts, which goes into the wheel.
 It also writes CRATE_TEXTS, the licence texts and copyright notices of the Rust crates compiled into the
 wheel (#855): the normal dependencies, without procedural macros, of humemdb-python with the wheel's
 features on every target of wheels.yml. The Rust standard library is not in Cargo.lock and not covered (#860). The file names no versions, so a new release of a crate changes
-it only when its texts do. A crate without a licence file fails; which licences are accepted is in
-deny.toml.
+it only when its texts do. For a crate that ships no licence file, the text is taken from the crate's own
+repository at the tag of that version and committed in TAKEN_TEXTS/<name>-<version>/. A crate without
+either fails, and so does a folder there whose version Cargo.lock no longer holds. Which licences are
+accepted is in deny.toml.
 """
 
 import difflib
@@ -40,6 +42,7 @@ VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
 LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
 ANALYTICS = "humemdb/analytics"
 CRATE_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "rust-crates.txt")
+TAKEN_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "crates")
 PYPROJECT = os.path.join(ROOT, "crates", "humemdb-python", "pyproject.toml")
 WHEELS = os.path.join(ROOT, ".github", "workflows", "wheels.yml")
 LICENCE_FILE = re.compile(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)")
@@ -84,6 +87,7 @@ Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
 - A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
+- A crate that ships no licence file and its folder in `crates/humemdb-python/third-party-licenses/crates/`: the folder is named after the crate and its version, and holds the text from the crate's repository at that version's tag. A new version means taking the text again, or the components check fails.
 - `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
@@ -321,8 +325,30 @@ def source_notices(folder):
     return out
 
 
+def taken_texts():
+    """The folder of TAKEN_TEXTS of each (name, version); one for a version that Cargo.lock does not hold stops.
+
+    This reads Cargo.lock and not the wheel's crates, so that it also fails for a crate of a feature that is off.
+    """
+    with open(os.path.join(ROOT, "Cargo.lock"), "rb") as lock:
+        locked = {f"{p['name']}-{p['version']}": (p["name"], p["version"]) for p in tomllib.load(lock)["package"]}
+    folders = sorted(os.listdir(TAKEN_TEXTS))
+    stale = [f for f in folders if f not in locked]
+    if stale:
+        sys.exit(
+            f"{rel(TAKEN_TEXTS)}: Cargo.lock holds no {', '.join(stale)}; take the text again from the crate's repository "
+            "at the tag of the new version, or delete the folder when the crate is gone or ships its own"
+        )
+    return {locked[f]: os.path.join(TAKEN_TEXTS, f) for f in folders}
+
+
+def licence_files(folder):
+    return sorted(f for f in os.listdir(folder) if LICENCE_FILE.match(f) and os.path.isfile(os.path.join(folder, f)))
+
+
 def crate_texts():
     """The content of CRATE_TEXTS."""
+    taken = taken_texts()
     features = tomllib.load(open(PYPROJECT, "rb"))["tool"]["maturin"].get("features", [])
     meta = cargo_metadata(*features)
     pkgs = {(p["name"], p["version"]): p for p in meta["packages"] if p["id"] not in meta["workspace_members"]}
@@ -335,18 +361,16 @@ def crate_texts():
 
     for name, version in crates:
         folder = os.path.dirname(pkgs[name, version]["manifest_path"])
-        files = sorted(
-            f for f in os.listdir(folder) if LICENCE_FILE.match(f) and os.path.isfile(os.path.join(folder, f))
-        )
-        if not files:
+        texts_in = folder if licence_files(folder) else taken.get((name, version))
+        if not texts_in:
             bare.append(f"{name} {version}")
-        for f in files:
-            add(clean(open(os.path.join(folder, f), encoding="utf-8-sig").read()), f"{name} ({f})")
+        for f in licence_files(texts_in) if texts_in else []:
+            add(clean(open(os.path.join(texts_in, f), encoding="utf-8-sig").read()), f"{name} ({f})")
         for notice in source_notices(folder):
             add(notice, f"{name} (notice in its sources)")
     if bare:
         sys.exit(
-            f"no licence file in: {', '.join(bare)}; the wheel needs its text, so crate_texts() has to get it from the crate's repository"
+            f"no licence file in: {', '.join(bare)}; the wheel needs its text: commit it from the crate's repository, at the tag of this version, in {rel(TAKEN_TEXTS)}/<name>-<version>/"
         )
     licences = {}
     for name, version in crates:

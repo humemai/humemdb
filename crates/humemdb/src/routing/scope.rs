@@ -1,10 +1,8 @@
-//! Names, per `SELECT`: the sources of its `FROM`, the names of its result columns, and the scope
-//! around it.
+//! Names, per `SELECT`: the sources of its `FROM`, the names of its result columns, and the scope around
+//! it. A column's type is its own table's declaration, as far as the copy enforces it.
 use std::collections::HashMap;
 
-use rusqlite::{Connection, OptionalExtension as _};
-
-use super::types::{Ex, column};
+use super::types::{Ex, T};
 use crate::analytics::Ty;
 
 #[derive(Debug, Clone)]
@@ -12,8 +10,6 @@ pub struct Source {
     /// The alias, or the table's name; `None` for a subquery without one.
     pub name: Option<String>,
     pub cols: Vec<Col>,
-    /// A source whose columns are not known (a table function, a name that is no table).
-    pub open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -46,21 +42,31 @@ pub enum Clause {
     OrderExpr,
 }
 
-impl<'a> Scope<'a> {
-    pub fn column(&self, table: Option<&str>, name: &str) -> Option<&Col> {
+impl Scope<'_> {
+    /// The columns called `name`, in the sources called `table` when one is given.
+    pub fn columns<'s>(
+        &'s self,
+        table: Option<&'s str>,
+        name: &'s str,
+    ) -> impl Iterator<Item = (&'s Source, &'s Col)> {
         self.sources
             .iter()
-            .filter(|s| table.is_none() || s.name.as_deref() == table)
-            .find_map(|s| s.cols.iter().find(|c| c.name == name))
+            .filter(move |s| table.is_none() || s.name.as_deref() == table)
+            .flat_map(move |s| {
+                s.cols
+                    .iter()
+                    .filter(move |c| c.name == name)
+                    .map(move |c| (s, c))
+            })
     }
 
-    /// Whether some source of this scope, or of one around it, may hold names that are not known.
-    pub fn open(&self) -> bool {
-        self.sources.iter().any(|s| s.open) || self.parent.is_some_and(Scope::open)
+    /// Whether some scope around this one has a column of that name.
+    pub fn outside_has(&self, name: &str) -> bool {
+        self.parent
+            .is_some_and(|p| p.columns(None, name).next().is_some() || p.outside_has(name))
     }
 }
 
-/// The tables of a schema, each with its own columns.
 #[derive(Debug, Clone)]
 pub struct Col {
     /// Lowercase.
@@ -70,37 +76,29 @@ pub struct Col {
     pub faithful: bool,
 }
 
+/// The tables of a schema, each with its own columns.
 #[derive(Debug, Default)]
 pub struct Catalog {
     pub tables: HashMap<String, Vec<Col>>,
-    pub collation: bool,
 }
 
 impl Catalog {
-    pub fn read(c: &Connection) -> rusqlite::Result<Catalog> {
-        let collation = c
-            .query_row(
-                "SELECT 1 FROM main.sqlite_schema WHERE instr(lower(sql), 'collate') > 0 LIMIT 1",
-                [],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        let mut tables: HashMap<String, Vec<Col>> = HashMap::new();
-        let mut st = c.prepare(
-            "SELECT lower(s.name), lower(p.name), coalesce(p.type, '') FROM main.sqlite_schema s \
-             JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-             AND p.hidden IN (0, 2, 3)",
-        )?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            let declared: String = r.get(2)?;
-            tables.entry(r.get(0)?).or_default().push(Col {
-                name: r.get(1)?,
-                ex: column(&declared),
-                faithful: Ty::faithful(&declared),
-            });
-        }
-        Ok(Catalog { tables, collation })
+    /// Add a column of a table; the names are lowercase.
+    pub fn add(&mut self, table: String, name: String, declared: &str) {
+        let faithful = Ty::faithful(declared);
+        // what `analytics.rs` (`convert`) accepts when it builds or catches up the copy
+        let t = match Ty::of(declared) {
+            _ if !faithful => T::Unknown,
+            Ty::Int => T::Integer,
+            Ty::Real => T::Real,
+            Ty::Text => T::Text,
+            Ty::Blob => T::Blob,
+            Ty::Date => T::Unknown,
+        };
+        self.tables.entry(table).or_default().push(Col {
+            name,
+            ex: Ex::new(t),
+            faithful,
+        });
     }
 }

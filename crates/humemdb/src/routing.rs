@@ -4,20 +4,21 @@
 //! for tests and benchmarks. HumemDB runs a statement on DuckDB only when it can show that the answer
 //! is the one SQLite gives, and otherwise runs it on SQLite and says why.
 //!
-//! There is no translator. A statement goes to the copy when every token of it means the same in
-//! DuckDB, and the database holds nothing that changes the meaning of a name; a few forms are
-//! rewritten first so that they keep SQLite's meaning (see [`exact_form`]). The list of what keeps its
-//! meaning is short and closed: anything not on it stays on SQLite. #857 is the plan to widen it; each
-//! widening is checked by running the statement on both engines in `tests/routing.rs`.
+//! The statement is read as a tree, each name is resolved in its own scope, and each expression gets a
+//! type from the declaration of its own table (`parse`, `scope`, `types`, #857). Each operator, function,
+//! and literal has one rule (`rules`), and `walk` writes the text DuckDB gets from the tree as it checks
+//! it. A node without a rule, an unknown type, or an unknown name stays on SQLite, so a refusal costs
+//! speed and never an answer. Each widening is checked by running the statement on both engines
+//! (`tests/routing.rs`, `tests/differential.rs`).
 //!
 //! The hard rules, each one a reason in [`Routed::reason`]:
 //!
 //! * the database is in memory, or the thread holds a transaction block (the copy holds committed data);
 //! * the connection has temp objects or attached databases (the copy does not see them);
 //! * SQLite does not accept the statement as one read (the error then comes from SQLite);
-//! * the statement uses a token outside the closed list (see [`meaning_kept`]);
+//! * a part of the statement is not shown to mean the same in DuckDB (the rules of `walk` and `rules`);
 //! * the schema declares a collation, or the statement names a column whose values the copy does not
-//!   hold as SQLite does (no declared type, NUMERIC affinity);
+//!   hold as SQLite does (no declared type, NUMERIC affinity, DATE);
 //! * the copy cannot be brought up to date, or DuckDB fails on the statement;
 //! * (automatic choice only) the copy is missing or due for a rebuild: the read runs on SQLite, and one
 //!   background build starts when the savings missed, with this read, pass the build's price
@@ -27,18 +28,12 @@
 //!   that sum passes the wait, the catch-up starts on the thread of the background build, the sum starts again,
 //!   and the reads after it find the copy fresh.
 
-// Step 1 of #857: the typed tree that will replace the token rules. Only tests build it.
 #[cfg(test)]
 mod compare;
-#[cfg(test)]
 mod parse;
-#[cfg(test)]
 mod rules;
-#[cfg(test)]
 mod scope;
-#[cfg(test)]
 mod types;
-#[cfg(test)]
 mod walk;
 
 use std::borrow::Cow;
@@ -78,8 +73,8 @@ pub(crate) struct Memo {
     any_gave_up: std::sync::atomic::AtomicBool,
     /// How many times the long path of the choice ran (the tests read it).
     pub(crate) long_paths: std::sync::atomic::AtomicUsize,
-    /// The time the last automatic choice spent deciding, ns, in three parts (#616): the facts, the closed list and the
-    /// column names; the estimate and the first break-even check; the form written for DuckDB and the gate
+    /// The time the last automatic choice spent deciding, ns, in three parts (#616): the facts, the column names and the
+    /// check that writes the text for DuckDB; the estimate and the first break-even check; the gate
     /// (the second check). The first count of the changes waiting is in the second part; the second count belongs to
     /// the catch-up, and the catch-up and the read itself are not in it. The bench reads it.
     pub(crate) decision_ns: [std::sync::atomic::AtomicU64; 3],
@@ -685,6 +680,11 @@ pub(crate) struct Facts {
     /// the text and the schema alone, so they live as long as the facts do, and are asked of SQLite once, not on every
     /// choice. Cleared at `NAMES_MAX` texts, as `plans` is.
     names: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<String>>>>,
+    /// Each table with its own columns and their types.
+    catalog: scope::Catalog,
+    /// The verdict on a text, by the classes of its bound values: it follows from those and the schema, so the
+    /// parser runs once. Cleared at `NAMES_MAX` texts, as `plans` is.
+    verdicts: std::sync::Mutex<Verdicts>,
     /// The schema version these facts were read at.
     pub(crate) version: i64,
     /// Lowercase names of the tables (not SQLite's own), for the estimate.
@@ -694,6 +694,10 @@ pub(crate) struct Facts {
     pub(crate) rowid_alias:
         std::sync::Mutex<std::collections::HashMap<String, Option<&'static str>>>,
 }
+
+/// For each text, the verdicts by the classes of the bound values: the text DuckDB gets, or the reason.
+type Verdicts = HashMap<String, Vec<(Box<[u8]>, Verdict)>>;
+type Verdict = std::result::Result<Arc<str>, Arc<str>>;
 
 /// The most texts whose column names a schema version's facts keep (and the most estimates, as `plans` clears at the same size).
 const NAMES_MAX: usize = 1024;
@@ -851,12 +855,13 @@ impl Database {
             if facts.collation {
                 return Err("the schema declares a collation, which DuckDB does not share".into());
             }
-            meaning_kept(sql, params, &facts)?;
-            // SQLite names the columns and says whether it takes the statement as one read
+            // SQLite names the columns and says whether it takes the statement as one read; only what it has
+            // prepared is parsed
             let names = self
                 .sqlite_columns(sql, &facts)
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
+            let duck_sql = verdict(sql, params, &facts)?;
             if let (Some(t), Some(at)) = (timer, facts_at) {
                 t.add(0, at);
             }
@@ -911,13 +916,6 @@ impl Database {
                 }
                 out
             };
-            // the forms that DuckDB reads differently are written for it (`exact_form`: #678, #627); `sum` and `avg`
-            // of one column go to the aggregates of `exact_sum.rs`, which return SQLite's bits or raise
-            let form_at = timer.map(|_| std::time::Instant::now());
-            let duck_sql = exact_form(sql, &facts);
-            if let (Some(t), Some(at)) = (timer, form_at) {
-                t.add(2, at);
-            }
             // a read that was asked to stop does not go on to run on DuckDB
             if peek_note() == Some(Note::Stopped) {
                 return Err("SQLite: the caller stopped the read".into());
@@ -1367,14 +1365,19 @@ impl Database {
             let mut maybe_real = HashSet::new();
             let mut blob = HashSet::new();
             let mut columns = HashSet::new();
+            let mut catalog = scope::Catalog::default();
             let mut st = c.conn.prepare(
-                "SELECT p.name, coalesce(p.type, '') FROM main.sqlite_schema s \
+                "SELECT lower(s.name), lower(p.name), coalesce(p.type, ''), p.hidden FROM main.sqlite_schema s \
                  JOIN pragma_table_xinfo(s.name) p WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
             )?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {
-                let (name, declared): (String, String) = (r.get(0)?, r.get(1)?);
-                let name = name.to_lowercase();
+                let (table, name, declared): (String, String, String) =
+                    (r.get(0)?, r.get(1)?, r.get(2)?);
+                // a hidden column of a virtual table is no column of `*`
+                if r.get::<_, i64>(3)? != 1 {
+                    catalog.add(table, name.clone(), &declared);
+                }
                 columns.insert(name.clone());
                 if !Ty::faithful(&declared) {
                     unfaithful.insert(name.clone());
@@ -1414,6 +1417,8 @@ impl Database {
                 columns,
                 plans: Default::default(),
                 names: Default::default(),
+                catalog,
+                verdicts: Default::default(),
                 version,
                 tables,
                 rowid_alias: Default::default(),
@@ -1422,6 +1427,67 @@ impl Database {
             Ok((version, facts))
         })
     }
+}
+
+/// The text DuckDB gets for a statement that means the same there, or the reason that it runs on SQLite
+/// (`walk.rs`, after the checks of the bound values here). Remembered in `facts` by the text and the class of
+/// each bound value, which is all of a value that the rules read.
+fn verdict(
+    sql: &str,
+    params: &[Value],
+    facts: &Facts,
+) -> std::result::Result<Arc<str>, Cow<'static, str>> {
+    let class = |p: &Value| match p {
+        Value::Null => 0u8,
+        Value::Integer(v) if v.unsigned_abs() > (1u64 << 53) => 1,
+        Value::Integer(_) => 2,
+        Value::Real(f) if f.is_finite() => 3,
+        Value::Real(_) => 4,
+        Value::Text(_) | Value::Date(_) | Value::DateTime(_) => 5,
+        Value::Blob(_) => 6,
+        Value::Boolean(_) => 7,
+        Value::List(_) | Value::Map(_) | Value::Entity(_) => 8,
+    };
+    let known = |v: &Verdict| v.clone().map_err(|why| Cow::from(why.to_string()));
+    if let Some(all) = lock(&facts.verdicts).get(sql)
+        && let Some((_, v)) = all
+            .iter()
+            .find(|(c, _)| c.iter().copied().eq(params.iter().map(class)))
+    {
+        return known(v);
+    }
+    let made: Verdict = params_kept(params)
+        .and_then(|()| parse::rewritten(sql, params, &facts.catalog))
+        .map(Arc::from)
+        .map_err(Arc::from);
+    let out = known(&made);
+    let mut all = lock(&facts.verdicts);
+    if all.len() >= NAMES_MAX {
+        all.clear();
+    }
+    let of_text = all.entry(sql.to_string()).or_default();
+    // a text is bound with few classes of values; more than this is not worth keeping
+    if of_text.len() < 8 {
+        of_text.push((params.iter().map(class).collect(), made));
+    }
+    out
+}
+
+/// The bound values that no statement may have on the copy.
+fn params_kept(params: &[Value]) -> std::result::Result<(), String> {
+    if params
+        .iter()
+        .any(|p| matches!(p, Value::Real(f) if !f.is_finite()))
+    {
+        return Err(
+            "a parameter is NaN or infinite, which SQLite binds as NULL or differently".into(),
+        );
+    }
+    // SQLite makes text of a blob that it concatenates; DuckDB keeps a blob, or writes its bytes as `\xFF`
+    if params.iter().any(|p| matches!(p, Value::Blob(_))) {
+        return Err("a parameter is a blob, which SQLite and DuckDB do not treat alike".into());
+    }
+    decimals_ok(params)
 }
 
 /// Shadow mode, for CI (#651): `HUMEMDB_SHADOW=1` makes `Database::query` try the copy for every read
@@ -4256,22 +4322,26 @@ mod tests {
 
     use super::*;
 
-    fn facts(unfaithful: &[&str], numeric: &[&str]) -> Facts {
+    /// The facts of a schema in which each of the tables `t`, `u`, `facts`, and `big` has all these columns.
+    fn schema(columns: &[(&str, &str)]) -> Facts {
+        let mut catalog = scope::Catalog::default();
+        for table in ["t", "u", "facts", "big"] {
+            for (name, declared) in columns {
+                catalog.add(table.into(), name.to_string(), declared);
+            }
+        }
         Facts {
             collation: false,
             by_binding: false,
-            unfaithful: unfaithful.iter().map(|s| s.to_string()).collect(),
-            numeric: numeric.iter().map(|s| s.to_string()).collect(),
-            text: [
-                "s", "t", "code", "name", "title", "body", "kind", "label", "email", "note",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            unfaithful: Default::default(),
+            numeric: Default::default(),
+            text: Default::default(),
             real: Default::default(),
             maybe_real: Default::default(),
             blob: Default::default(),
             columns: Default::default(),
+            catalog,
+            verdicts: Default::default(),
             plans: Default::default(),
             names: Default::default(),
             version: 0,
@@ -4280,61 +4350,111 @@ mod tests {
         }
     }
 
+    /// `numeric` columns are INTEGER and `unfaithful` ones have no declared type; some TEXT columns are there too.
+    fn facts(unfaithful: &[&str], numeric: &[&str]) -> Facts {
+        let text = [
+            "s", "t", "code", "name", "title", "body", "kind", "label", "email", "note", "agent",
+            "active", "date", "e", "a b", "a", "b",
+        ];
+        let mut columns: Vec<(&str, &str)> = text
+            .iter()
+            .filter(|c| !unfaithful.contains(c) && !numeric.contains(c))
+            .map(|c| (*c, "TEXT"))
+            .collect();
+        columns.extend(numeric.iter().map(|c| (*c, "INTEGER")));
+        columns.extend(unfaithful.iter().map(|c| (*c, "")));
+        schema(&columns)
+    }
+
+    fn duck(sql: &str, params: &[Value], facts: &Facts) -> std::result::Result<String, String> {
+        verdict(sql, params, facts)
+            .map(|d| d.to_string())
+            .map_err(|why| why.into_owned())
+    }
+
+    fn typed_columns() -> Facts {
+        schema(&[
+            ("g", "TEXT"),
+            ("i", "INTEGER"),
+            ("j", "INTEGER"),
+            ("r", "REAL"),
+            ("s", "REAL"),
+        ])
+    }
+
     #[test]
     fn only_sum_and_avg_of_one_bare_column_are_rewritten() {
-        let set =
-            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
-        let mut f = facts(&[], &["i", "r", "m"]);
-        f.real = set(&["r"]);
-        f.maybe_real = set(&["r", "m"]);
-        let form = |sql: &str| exact_form(sql, &f);
+        let f = typed_columns();
         assert_eq!(
-            form(
-                "SELECT g, AVG( i ) AS a, sum(r), avg(r), count(*) FROM t GROUP BY g HAVING avg(i) > 1"
-            ),
-            "SELECT g, humemdb_avg_int( i ) AS a, humemdb_sum_real(r), humemdb_avg_real(r), count(*) FROM t GROUP BY g HAVING humemdb_avg_int(i) > 1"
+            duck(
+                "SELECT g, AVG( i ) AS a, sum(r), avg(r), count(*) FROM t GROUP BY g HAVING avg(i) > 1",
+                &[],
+                &f
+            )
+            .unwrap(),
+            "SELECT g, humemdb_avg_int(i) AS a, humemdb_sum_real(r), humemdb_avg_real(r), count(*) FROM t GROUP BY g HAVING (humemdb_avg_int(i) > 1)"
+        );
+        // a column of a subquery has the type of what it holds, not of a column elsewhere that has its name
+        assert_eq!(
+            duck(
+                "SELECT sum(r), avg(r) FROM (SELECT i AS r FROM t) q",
+                &[],
+                &f
+            )
+            .unwrap(),
+            "SELECT humemdb_sum_int(r), humemdb_avg_int(r) FROM (SELECT i AS r FROM t) AS q"
         );
         assert_eq!(
-            form("SELECT sum(i), sum( i ) FROM t"),
-            "SELECT humemdb_sum_int(i), humemdb_sum_int( i ) FROM t"
+            duck(
+                "SELECT sum(x) FROM (SELECT r * 1000 AS x FROM t) q",
+                &[],
+                &f
+            )
+            .unwrap(),
+            "SELECT humemdb_sum_real(x) FROM (SELECT humemdb_nan_null(r * 1000) AS x FROM t) AS q"
         );
-        for same in [
+        for no in [
             "SELECT avg(DISTINCT r) FROM t",
-            "SELECT avg(DISTINCT i) FROM t",
-            "SELECT sum(DISTINCT r) FROM t",
+            "SELECT sum(DISTINCT i) FROM t",
             "SELECT avg(t.i) FROM t",
-            "SELECT sum(t.r) FROM t",
-            "SELECT sum(m), avg(m) FROM t",
-            "SELECT 1",
+            "SELECT sum(\"r\") FROM t",
+            "SELECT sum(i + 1) FROM t",
+            "SELECT sum(g) FROM t",
+            "SELECT sum(c) FROM (SELECT i = 1 AS c FROM t) q",
         ] {
-            assert_eq!(form(same), same);
+            assert!(duck(no, &[], &f).is_err(), "{no}");
         }
     }
 
     #[test]
     fn a_real_expression_of_plus_minus_times_is_wrapped_once_for_nan() {
-        let set =
-            |names: &[&str]| -> HashSet<String> { names.iter().map(|s| s.to_string()).collect() };
-        let mut f = facts(&[], &["i", "j", "r", "s", "m"]);
-        f.real = set(&["r", "s"]);
-        f.maybe_real = set(&["r", "s", "m"]);
-        let form = |sql: &str| exact_form(sql, &f);
+        let f = typed_columns();
         let w = |e: &str| format!("humemdb_nan_null({e})");
         // one wrap around the chain, not around each operation, and a bracketed operand is not wrapped again
         assert_eq!(
-            form("SELECT s * (i * r), -r FROM t WHERE r - s > 1 ORDER BY r + 1, i * 2"),
+            duck(
+                "SELECT s * (i * r), -r FROM t WHERE r - s > 1 ORDER BY r + 1, i * 2",
+                &[],
+                &f
+            )
+            .unwrap(),
             format!(
-                "SELECT {}, -r FROM t WHERE {} > 1 ORDER BY {}, i * 2",
-                w("s * (i * r)"),
+                "SELECT {}, (- r) FROM t WHERE ({} > 1) ORDER BY {}, (i * 2)",
+                w("s * ((i * r))"),
                 w("r - s"),
                 w("r + 1")
             ),
         );
         // a chain inside a call or a subquery is its own, and so is one inside brackets that no chain holds
         assert_eq!(
-            form("SELECT max(r * s), (SELECT min(r - s) FROM t) FROM t WHERE -(r * s) < 0"),
+            duck(
+                "SELECT max(r * s), (SELECT min(r - s) FROM t) FROM t WHERE -(r * s) < 0",
+                &[],
+                &f
+            )
+            .unwrap(),
             format!(
-                "SELECT max({}), (SELECT min({}) FROM t) FROM t WHERE -({}) < 0",
+                "SELECT max({}), (SELECT min({}) FROM t) FROM t WHERE ((- ({})) < 0)",
                 w("r * s"),
                 w("r - s"),
                 w("r * s")
@@ -4342,12 +4462,12 @@ mod tests {
         );
         // a sign belongs to its operand, also in the middle of a chain
         assert_eq!(
-            form("SELECT r * -s + 1, s - -r FROM t"),
-            format!("SELECT {}, {} FROM t", w("r * -s + 1"), w("s - -r"))
+            duck("SELECT r * -s + 1, s - -r FROM t", &[], &f).unwrap(),
+            format!("SELECT {}, {} FROM t", w("(r * (- s)) + 1"), w("s - (- r)"))
         );
         // a literal chain may overflow too (1e14 * 1e14 ... * 0): it is wrapped, and DuckDB folds it
         assert_eq!(
-            form("SELECT 0.5 * 2"),
+            duck("SELECT 0.5 * 2", &[], &f).unwrap(),
             format!("SELECT {}", w("CAST('0.5' AS DOUBLE) * 2"))
         );
         // integers, a sign and `count(*)` have no NaN
@@ -4356,23 +4476,95 @@ mod tests {
             "SELECT * FROM t",
             "SELECT r, -s FROM t ORDER BY r",
         ] {
-            assert_eq!(form(same), same);
+            assert!(!duck(same, &[], &f).unwrap().contains("nan"), "{same}");
         }
-        // a chain beside `||` is refused (the wrap would change the operand of `||`)
+        // `||` of a REAL is refused, so no wrap lands beside one
+        assert!(duck("SELECT r * 2 || 'a' FROM t", &[], &f).is_err());
+    }
+
+    /// The tree says `LIMIT a, b` as `LIMIT a OFFSET b`, the wrong way round: the tokens refuse it.
+    #[test]
+    fn a_limit_with_a_comma_is_refused_wherever_it_stands() {
+        let f = typed_columns();
+        for no in [
+            "SELECT i FROM t ORDER BY i LIMIT 2, 3",
+            "SELECT i FROM t ORDER BY i limit 2 /* , */ , 3",
+            "SELECT i FROM (SELECT i FROM t LIMIT 2, 3) q",
+            "SELECT i FROM t WHERE i IN (SELECT i FROM t LIMIT 2, 3) LIMIT 1",
+        ] {
+            assert!(duck(no, &[], &f).unwrap_err().contains("LIMIT"), "{no}");
+        }
+        for yes in [
+            "SELECT i, j FROM t LIMIT 2 OFFSET 3",
+            "SELECT i FROM (SELECT i, j FROM t LIMIT 2) q",
+            "SELECT i FROM t WHERE g IN ('limit', ',') LIMIT 2",
+        ] {
+            assert!(
+                duck(yes, &[], &f).is_ok(),
+                "{yes}: {:?}",
+                duck(yes, &[], &f)
+            );
+        }
+    }
+
+    /// Each `?` takes the type of its own place in the text, also where the walk reads `FROM` first.
+    #[test]
+    fn each_parameter_takes_the_type_of_its_own_place() {
+        let f = facts(&[], &["a", "b"]);
+        let q = "SELECT ? || 'x', a FROM (SELECT a FROM t WHERE s = ? ) q JOIN u ON u.a = ? AND u.s = ? WHERE q.a > ? LIMIT ?";
+        let good = [
+            Value::from("p"),
+            Value::from("p"),
+            Value::Integer(1),
+            Value::from("p"),
+            Value::Integer(1),
+            Value::Integer(1),
+        ];
+        assert!(duck(q, &good, &f).is_ok(), "{:?}", duck(q, &good, &f));
+        for k in 1..good.len() {
+            let mut bad = good.clone();
+            bad[k] = match bad[k] {
+                Value::Integer(_) => Value::from("p"),
+                _ => Value::Integer(1),
+            };
+            assert!(duck(q, &bad, &f).is_err(), "parameter {k}");
+        }
         assert!(
-            real_chains(
-                &tokens("SELECT r * 2 || 'a' FROM t").unwrap(),
-                &f,
-                &HashSet::new()
+            duck(q, &good[..5], &f).is_err(),
+            "a parameter without a value"
+        );
+    }
+
+    /// A walk to the limit of the depth fits the stack of a test thread, and deeper statements are refused.
+    #[test]
+    fn the_depth_of_the_walk_is_bounded() {
+        let f = facts(&[], &["a"]);
+        for deep in [
+            format!("SELECT a{} FROM t", " + 1".repeat(5000)),
+            format!("SELECT a FROM t WHERE {}a = 1", "NOT ".repeat(5000)),
+            format!("SELECT a{} FROM t", " || 'x'".repeat(199)),
+        ] {
+            assert!(duck(&deep, &[], &f).unwrap_err().contains("deeply"));
+        }
+        let mut from = "SELECT a FROM t".to_string();
+        for n in 0..80 {
+            from = format!("SELECT a FROM ({from}) q{n}");
+        }
+        assert!(duck(&from, &[], &f).unwrap_err().contains("deeply"));
+        assert!(
+            duck(
+                &format!("SELECT a{} FROM t", " || 'x'".repeat(190)),
+                &[],
+                &f
             )
-            .is_err()
+            .is_ok()
         );
     }
 
     #[test]
     fn an_integer_that_may_overflow_times_a_constant_stays_on_sqlite() {
         let numeric = ["i", "j", "id"];
-        let ok = |sql: &str| meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok();
+        let ok = |sql: &str| duck(sql, &[], &facts(&[], &numeric)).is_ok();
         for no in [
             "SELECT id FROM t WHERE 4 * (SELECT sum(i) FROM t) = 3",
             "SELECT id FROM t WHERE (SELECT sum(i) FROM t) * 4 <> 3",
@@ -4400,9 +4592,9 @@ mod tests {
             "SELECT i * j, 3 * i, (2 + 3) * 0, i + j * 0 FROM t",
         ] {
             assert!(
-                meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),
+                duck(yes, &[], &facts(&[], &numeric)).is_ok(),
                 "{yes}: {:?}",
-                meaning_kept(yes, &[], &facts(&[], &numeric))
+                duck(yes, &[], &facts(&[], &numeric))
             );
         }
     }
@@ -4410,7 +4602,7 @@ mod tests {
     #[test]
     fn an_integer_sum_that_duckdb_may_skip_stays_on_sqlite() {
         let numeric = ["i", "j", "id", "g"];
-        let ok = |sql: &str| meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok();
+        let ok = |sql: &str| duck(sql, &[], &facts(&[], &numeric)).is_ok();
         for no in [
             "SELECT DISTINCT r FROM t WHERE ((SELECT sum(j) FROM t) IS NULL AND r BETWEEN 5.0 AND 2) ORDER BY 1",
             "SELECT id FROM t WHERE id IN (SELECT sum(j) FROM t)",
@@ -4439,9 +4631,9 @@ mod tests {
             "SELECT g, sum(i) FROM t GROUP BY g HAVING count(*) > 5",
         ] {
             assert!(
-                meaning_kept(yes, &[], &facts(&[], &numeric)).is_ok(),
+                duck(yes, &[], &facts(&[], &numeric)).is_ok(),
                 "{yes}: {:?}",
-                meaning_kept(yes, &[], &facts(&[], &numeric))
+                duck(yes, &[], &facts(&[], &numeric))
             );
         }
     }
@@ -4451,13 +4643,13 @@ mod tests {
         let numeric = ["i", "j", "id"];
         let f = facts(&[], &numeric);
         let sql = "SELECT ? + sum(j) FROM t";
-        assert!(meaning_kept(sql, &[Value::Null], &f).is_err());
-        assert!(meaning_kept(sql, &[Value::Integer(1)], &f).is_ok());
+        assert!(duck(sql, &[Value::Null], &f).is_err());
+        assert!(duck(sql, &[Value::Integer(1)], &f).is_ok());
     }
 
     fn kept(sql: &str) -> bool {
         let numeric = ["a", "b", "c", "x", "id", "hits"];
-        meaning_kept(sql, &[], &facts(&[], &numeric)).is_ok()
+        duck(sql, &[], &facts(&[], &numeric)).is_ok()
     }
 
     /// #821: the functions that a Cypher read compiles to (`humemdb_json_equal`, `humemdb_to_integer`, and the rest of
@@ -4506,7 +4698,7 @@ mod tests {
             "grp",
             "amount",
         ];
-        let run = |sql: &str, params: &[Value]| meaning_kept(sql, params, &facts(&[], &numeric));
+        let run = |sql: &str, params: &[Value]| duck(sql, params, &facts(&[], &numeric));
         for no in [
             // a text, or anything that is no number, as a condition
             "SELECT count(*) FROM t WHERE active",
@@ -4585,6 +4777,10 @@ mod tests {
             "SELECT 0.1 + 0.2 = 0.3",
             "SELECT sum(a) FROM t",
             "SELECT a FROM t WHERE 0.5 < a",
+            // written again from the tree, so a comment and another spelling are gone
+            "SELECT a FROM t -- note",
+            "SELECT a FROM t WHERE a == 1",
+            "SELECT `a`, [b] FROM t",
         ] {
             assert!(kept(ok), "{ok}");
         }
@@ -4598,7 +4794,6 @@ mod tests {
             "SELECT min(a, b) FROM t",
             "SELECT a FROM t WHERE tag LIKE 'w%'",
             "SELECT a FROM t ORDER BY a COLLATE NOCASE",
-            "SELECT a FROM t -- note",
             "SELECT 1; SELECT 2",
             "SELECT lower(a) FROM t",
             "SELECT total(a) FROM t",
@@ -4615,7 +4810,6 @@ mod tests {
             "SELECT a FROM t WHERE a = 0.1 * 3",
             "SELECT 0x10",
             "SELECT x'00'",
-            "SELECT a FROM t WHERE a == 1",
             "SELECT a & 1 FROM t",
             "SELECT CAST(a AS TEXT) FROM t",
             "WITH c AS (SELECT 1) SELECT * FROM c",
@@ -4628,8 +4822,8 @@ mod tests {
 
     #[test]
     fn an_alias_takes_no_type_from_a_column_of_its_name() {
-        let f = facts(&[], &["hits", "importance", "offset"]);
-        let run = |sql: &str| meaning_kept(sql, &[], &f).is_ok();
+        let f = facts(&[], &["a", "hits", "importance", "offset"]);
+        let run = |sql: &str| duck(sql, &[], &f).is_ok();
         assert!(run("SELECT avg(importance) FROM t"));
         assert!(run("SELECT a FROM t WHERE hits > 2"));
         // defined in the select list of the outermost SELECT: the select list, WHERE, ON and a bare
@@ -4639,6 +4833,15 @@ mod tests {
             "SELECT a, avg(importance) importance FROM t GROUP BY a ORDER BY 2 DESC, importance NULLS LAST LIMIT 3",
             "SELECT a, count(*) AS \"hits\" FROM t WHERE hits > 1 GROUP BY a ORDER BY hits DESC LIMIT 2",
             "SELECT (SELECT avg(importance) AS importance FROM t) AS q",
+            // the name in the other scope is the column of that scope in both engines
+            "SELECT count(*) AS hits FROM t WHERE a > (SELECT count(hits) FROM t)",
+            "SELECT (SELECT avg(importance) AS importance FROM t) AS q, importance FROM t",
+            // a column of a subquery has the type of what it holds
+            "SELECT avg(importance) FROM (SELECT hits AS importance FROM t) s",
+            "SELECT avg(importance) FROM (SELECT hits importance FROM t) s",
+            "SELECT avg(importance) FROM (SELECT 1 \"importance\") s",
+            "SELECT avg(importance) FROM (SELECT importance FROM (SELECT a AS importance FROM t) u) s",
+            "SELECT avg(importance) FROM t importance",
         ] {
             assert!(run(sql), "{sql}");
         }
@@ -4651,17 +4854,6 @@ mod tests {
             "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
             "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
             "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY -importance",
-            "SELECT count(*) AS hits FROM t WHERE a > (SELECT avg(hits) FROM t)",
-            "SELECT (SELECT avg(importance) AS importance FROM t) AS q, importance FROM t",
-        ] {
-            assert!(!run(sql), "{sql}");
-        }
-        for sql in [
-            "SELECT avg(importance) FROM (SELECT hits AS importance FROM t) s",
-            "SELECT avg(importance) FROM (SELECT hits importance FROM t) s",
-            "SELECT avg(importance) FROM (SELECT 1 \"importance\") s",
-            "SELECT avg(importance) FROM (SELECT importance FROM (SELECT a AS importance FROM t) u) s",
-            "SELECT avg(importance) FROM t importance",
             "SELECT a FROM (SELECT b AS hits FROM t) s WHERE hits > 2",
             "SELECT a FROM (SELECT b hits FROM t) s WHERE 2 < hits",
             "SELECT a FROM (SELECT b AS offset FROM t) s WHERE offset > 2",
@@ -4674,7 +4866,7 @@ mod tests {
     #[test]
     fn a_number_against_text() {
         let f = facts(&[], &["hits", "importance"]);
-        let run = |sql: &str, p: &[Value]| meaning_kept(sql, p, &f).is_ok();
+        let run = |sql: &str, p: &[Value]| duck(sql, p, &f).is_ok();
         // numeric columns, aggregates, and numbers on both sides
         assert!(run(
             "SELECT a FROM t WHERE hits > 2 AND importance <= 5 AND -3 < hits AND 1 = 1",
@@ -4704,12 +4896,12 @@ mod tests {
 
     #[test]
     fn unfaithful_columns() {
-        let u = facts(&["body"], &[]);
-        assert!(meaning_kept("SELECT count(body) FROM t", &[], &u).is_err());
-        assert!(meaning_kept("SELECT \"Body\" FROM t", &[], &u).is_err());
-        assert!(meaning_kept("SELECT * FROM t", &[], &u).is_err());
-        assert!(meaning_kept("SELECT t.* FROM t", &[], &u).is_err());
-        assert!(meaning_kept("SELECT count(*), a * 2 FROM t", &[], &u).is_ok());
+        let u = facts(&["body"], &["a"]);
+        assert!(duck("SELECT count(body) FROM t", &[], &u).is_err());
+        assert!(duck("SELECT \"Body\" FROM t", &[], &u).is_err());
+        assert!(duck("SELECT * FROM t", &[], &u).is_err());
+        assert!(duck("SELECT t.* FROM t", &[], &u).is_err());
+        assert!(duck("SELECT count(*), a * 2 FROM t", &[], &u).is_ok());
     }
 
     #[test]

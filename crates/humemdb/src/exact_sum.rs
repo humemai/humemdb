@@ -711,7 +711,7 @@ impl Duck {
                 ))?;
             }
             // `0 * inf` and `inf - inf` have no value: NULL in SQLite, NaN in DuckDB, where NaN is a value that
-            // sorts last and equals itself (#737). `exact_form` wraps each REAL expression of `+ - *` in this,
+            // sorts last and equals itself (#737). the router wraps each REAL expression of `+ - *` in this,
             // which keeps the type of its argument
             conn.execute_batch(
                 "CREATE OR REPLACE TEMP MACRO humemdb_nan_null(x) AS CASE WHEN isnan(x) THEN NULL ELSE x END",

@@ -334,8 +334,9 @@ ran = []
 def hook(name):
     def run():
         if name == when:
-            ran.append(name)
             state["do"]()
+            # Python only prints what a fork handler raises: a call that raised must not count as run
+            ran.append(name)
     return run
 
 # registered before humemdb is imported: the order that made a handler wait for humemdb's own locks (#868)
@@ -349,7 +350,7 @@ memory = humemdb.connect(":memory:")
 def inherited():
     # in the child this handler sees the child: a connection that was open at the fork refuses
     try:
-        kept.execute("SELECT count(*) FROM t")
+        kept.close() if what == "close" else kept.execute("SELECT count(*) FROM t")
     except humemdb.InterfaceError:
         return
     raise AssertionError("the child used the parent's connection")
@@ -359,7 +360,7 @@ state["do"] = {
     "write": inherited if when == "child" else lambda: kept.execute("INSERT INTO t VALUES (1)"),
     "connect": lambda: humemdb.connect(os.path.join(folder, "new.db")).close(),
     "memory": lambda: humemdb.connect(":memory:").execute("SELECT 1"),
-    "close": lambda: (kept.close(), memory.close()),
+    "close": inherited if when == "child" else lambda: (kept.close(), memory.close()),
 }[what]
 pid = os.fork()
 if pid == 0:

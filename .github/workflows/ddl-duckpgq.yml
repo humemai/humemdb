@@ -5,8 +5,8 @@ name: ddl-duckpgq
 # scripts/check-ddl-duckpgq.py on the pinned DuckDB (2.0.1), which installs the DuckPGQ extension from
 # the network: that is why it is not on the pull-request check list. About one minute.
 #
-# A red run opens an issue (or comments on the open one) through scripts/open-check-issue.sh and a
-# green run closes it. By hand: `uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py`.
+# A failed check opens an issue (or comments on the open one) through scripts/open-check-issue.sh and a
+# run in which it passed closes it. By hand: `uv run --no-project --with duckdb==2.0.1 python scripts/check-ddl-duckpgq.py`.
 # The schedule runs in humemai/humemdb only; anyone can run the workflow by hand.
 
 # Slow tier (#384): never on the pull-request check list. It runs on a push to main that touches the
@@ -97,7 +97,7 @@ jobs:
               scripts/open-check-issue.sh "slow CI: ddl-duckpgq failed" "$body" bug area:testing
             fi
             exit 1
-          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+          elif [ "$OUTCOME" = success ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "The DuckPGQ check is green again: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "$body"
             scripts/open-check-issue.sh --resolve "slow CI: ddl-duckpgq failed" "$body"
           fi

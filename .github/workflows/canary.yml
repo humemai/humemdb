@@ -9,7 +9,7 @@ name: canary
 # and an issue, so that a breaking release is known before Dependabot's pull request for it is read
 # (docs/components.md, "How versions are kept current").
 #
-# A red run opens an issue (or comments on the open one) with what moved and the last lines of each
+# A failed check opens an issue (or comments on the open one) with what moved and the last lines of each
 # failing step, through scripts/open-check-issue.sh and not through a model, and a green run closes
 # it. The schedule runs in humemai/humemdb only; anyone can run it by hand.
 
@@ -105,6 +105,7 @@ jobs:
           body="$RUNNER_TEMP/body.md"
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           failed=0
+          passed=1
           {
             echo "The daily canary failed: $url"
             echo
@@ -114,6 +115,7 @@ jobs:
           for pair in $OUTCOMES; do
             name=${pair%%=*}
             outcome=${pair#*=}
+            [ "$outcome" = success ] || passed=0
             if [ "$outcome" = failure ]; then
               failed=1
               {
@@ -140,7 +142,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             if [ "$failed" = 1 ]; then
               scripts/open-check-issue.sh "slow CI: canary failed" "$body" bug area:testing
-            else
+            elif [ "$passed" = 1 ]; then
               echo "The canary is green again: $url" > "$body"
               scripts/open-check-issue.sh --resolve "slow CI: canary failed" "$body"
             fi

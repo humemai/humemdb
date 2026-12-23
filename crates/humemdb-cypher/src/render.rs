@@ -434,10 +434,7 @@ impl Renderer {
             }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
-                let over_union = matches!(
-                    &**input,
-                    Plan::Derived { input: inner, .. } if matches!(**inner, Plan::Union { .. })
-                );
+                let over_union = crate::plan::over_union(input);
                 wheres.push(self.expr(&crate::plan::for_where(predicate, over_union)));
                 f
             }
@@ -730,15 +727,17 @@ impl Renderer {
                 "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
             ),
             // every row of the `vec1` table, nearest first, scored from the node row, and the
-            // first `k` rows that pass
+            // first `k` rows that pass. `CROSS JOIN` keeps the `vec1` table outermost: were the
+            // node table read first, its filter or key would have SQLite rank every vector once
+            // for each of its rows
             SearchMethod::Index => {
                 let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
                 format!(
-                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
+                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}CROSS JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
                     join = match keys {
                         None => String::new(),
                         Some(kt) => format!(
-                            "JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
+                            "CROSS JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
                             ktab = quote(&kt.table)
                         ),
                     },
@@ -799,6 +798,11 @@ impl Renderer {
             SExpr::Param(i) => format!("?{}", i + 1),
             SExpr::Not(x) => format!("(NOT {})", self.expr(x)),
             SExpr::Neg(x) => format!("(- {})", self.expr(x)),
+            // the copy has no indexes of ours to keep off, and DuckDB converts by another rule
+            SExpr::Unindexed(x) => match self.dialect {
+                Dialect::Sqlite => format!("(+ {})", self.expr(x)),
+                Dialect::DuckDb => self.expr(x),
+            },
             // SQLite's % casts its operands to integers
             SExpr::Binary(SqlOp::Mod, a, b) => {
                 format!("{}({}, {})", functions::MOD, self.expr(a), self.expr(b))

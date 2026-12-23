@@ -99,6 +99,15 @@ pub fn token_rules(
         }
     }
     decimals_ok(params)?;
+    if params.iter().any(|p| matches!(p, Value::Blob(_))) {
+        return Err("a parameter is a blob".into());
+    }
+    if toks
+        .windows(2)
+        .any(|w| w[0] == Tok::Punct(".") && w[1] == Tok::Text)
+    {
+        return Err("a column name written as a string literal is not read".into());
+    }
     if !matches!(toks.first(), Some(Tok::Word(w)) if w == "select") {
         return Err("the statement does not begin with SELECT".into());
     }

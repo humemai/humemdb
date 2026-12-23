@@ -1,0 +1,89 @@
+{
+  "all_expressions_typed": 1130,
+  "analytic": 877,
+  "analytic_all_typed": 870,
+  "both_allow": 281,
+  "deepest": 14,
+  "expressions": 17927,
+  "microseconds": {
+    "parse_types_rules": {
+      "max": 12.949,
+      "median": 5.107,
+      "p99": 12.397
+    },
+    "todays_rules": {
+      "max": 16.479,
+      "median": 5.063,
+      "p99": 12.029
+    },
+    "typed_verdict": {
+      "max": 18.706,
+      "median": 8.321,
+      "p99": 18.29
+    }
+  },
+  "not_walked": {},
+  "statements": 1197,
+  "test_texts": {
+    "differential.rs": [
+      474,
+      124,
+      14,
+      0
+    ],
+    "routing.rs": [
+      108,
+      43,
+      8,
+      1
+    ],
+    "traps": [
+      113,
+      0,
+      0,
+      0
+    ]
+  },
+  "today_allows": 281,
+  "typed_allows": 390,
+  "unknown_causes": {
+    "`CASE` with arms of different types": [
+      2,
+      0,
+      0
+    ],
+    "`coalesce` of values of different types": [
+      7,
+      7,
+      7
+    ],
+    "`max` of values of different types": [
+      16,
+      0,
+      0
+    ],
+    "`min` of values of different types": [
+      2,
+      0,
+      0
+    ],
+    "the function `json_extract`": [
+      20,
+      0,
+      0
+    ],
+    "the table function `json_each`": [
+      20,
+      0,
+      0
+    ]
+  },
+  "unknown_examples": {
+    "`CASE` with arms of different types": "SELECT ts,\n       CASE\n         WHEN value < 10 THEN 10\n         WHEN value > 90 THEN 90\n         ELSE value\n       END AS limited\nFROM readings\nWHERE sensor_id = 1\nORDER BY ts",
+    "`coalesce` of values of different types": "SELECT\n  s.site,\n  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'temp' THEN r.value END), 0), 2) AS temp,\n  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'humidity' THEN r.value END), 0), 2) AS humidity,\n  ROUND(COALESCE(SUM(CASE WHEN s.kind = 'pressure' THEN r.value END), 0), 2) AS pressure\nFROM sensors s\nLEFT JOIN readings r ON r.sensor_id = s.id\nGROUP BY s.site\nORDER BY s.site",
+    "`max` of values of different types": "SELECT ts, MIN(MAX(value, 10), 90) AS limited FROM readings WHERE sensor_id = 1 ORDER BY ts",
+    "`min` of values of different types": "SELECT ts, MAX(10, MIN(90, value)) AS limited FROM readings WHERE sensor_id = 1 ORDER BY ts",
+    "the function `json_extract`": "SELECT id\nFROM events\nWHERE json_extract(props, '$.source') = 'mobile'\nORDER BY id",
+    "the table function `json_each`": "SELECT m.id AS id, j.value AS tag\nFROM memories m, json_each(m.tags) j\nWHERE m.tags IS NOT NULL\nORDER BY m.id, j.value"
+  }
+}

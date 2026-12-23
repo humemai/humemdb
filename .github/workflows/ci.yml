@@ -28,6 +28,19 @@ jobs:
         run: rustup toolchain install && rustc --version
       - name: vec1, the SQLite extension that the vector search cases load (#85)
         run: bash crates/humemdb-conformance/tools/vec1.sh
+      # a stand-alone crate (bench/, docs/research/experiments/) has its own lock file, which a change of the
+      # library's dependencies or version leaves behind (#848); this only resolves, with no download of sources.
+      # Left out: the typed-routing harness, whose patched crate is made by its prepare.sh and is not committed
+      - name: Lock files of the stand-alone crates are current
+        run: |
+          stale=0
+          for lock in $(git ls-files -- '*/Cargo.lock' ':(exclude)docs/research/experiments/typed-routing/harness/Cargo.lock'); do
+            cargo update --workspace --locked --quiet --manifest-path "${lock%lock}toml" || {
+              echo "::error::$lock does not resolve with --locked, see the cargo error above; if it is stale, run cargo update --workspace --manifest-path ${lock%lock}toml"
+              stale=1
+            }
+          done
+          exit $stale
       - name: Format
         run: cargo fmt --all --check
       - name: Lints

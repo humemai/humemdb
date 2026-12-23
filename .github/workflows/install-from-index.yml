@@ -17,6 +17,7 @@ on:
     paths:
       - ".github/workflows/install-from-index.yml"
       - "scripts/install-from-index.sh"
+      - "scripts/install-uv.sh"
   workflow_dispatch:
     inputs:
       version:
@@ -66,7 +67,7 @@ jobs:
       - name: uv (Linux and macOS)
         if: runner.os != 'Windows' && !matrix.alpine
         run: |
-          curl -LsSf --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/0.13.4/install.sh && env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh "$RUNNER_TEMP/uv-install.sh"
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: uv (Windows)
         if: runner.os == 'Windows'
@@ -74,7 +75,9 @@ jobs:
         run: |
           $env:UV_INSTALL_DIR = "$env:RUNNER_TEMP\uv"
           $env:UV_NO_MODIFY_PATH = "1"
-          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/0.13.4/install.ps1 | iex"
+          $installer = Join-Path $env:RUNNER_TEMP "uv-install.ps1"
+          Invoke-WebRequest -Uri "https://astral.sh/uv/0.13.4/install.ps1" -OutFile $installer -MaximumRetryCount 5 -RetryIntervalSec 5 -ErrorAction Stop
+          powershell -ExecutionPolicy ByPass -File $installer
           "$env:RUNNER_TEMP\uv" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: A clean project, the install, the quickstart, and the docs snippets
         if: ${{ !matrix.alpine }}
@@ -89,7 +92,7 @@ jobs:
           docker run --rm -e VERSION -e TARGET -e GITHUB_STEP_SUMMARY -v "$GITHUB_STEP_SUMMARY:$GITHUB_STEP_SUMMARY" \
             -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache bash curl git tar >/dev/null
-            curl -LsSf --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o /tmp/uv-install.sh https://astral.sh/uv/0.13.4/install.sh && env UV_INSTALL_DIR=/opt/uv UV_NO_MODIFY_PATH=1 sh /tmp/uv-install.sh
+            sh /io/scripts/install-uv.sh /opt/uv
             scripts/install-from-index.sh /opt/uv/uv /tmp/probe "$VERSION"'
 
   # a failed run on the schedule opens one issue "slow CI: install-from-index failed" (a later failure

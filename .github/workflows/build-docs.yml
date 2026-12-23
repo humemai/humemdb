@@ -39,7 +39,7 @@ jobs:
       - name: Check the vendored design system copy
         run: bash docs/brand/verify.sh
       - name: uv
-        run: curl -LsSf --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/0.13.4/install.sh && env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh "$RUNNER_TEMP/uv-install.sh"
+        run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
       - name: Build docs
         run: '"$RUNNER_TEMP/uv/uv" run --no-project --python 3.12 --with-requirements docs-site/requirements.txt mkdocs build --strict'
       - name: Check the banner is on every page
@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - name: uv
         run: |
-          curl -LsSf --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/0.13.4/install.sh && env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh "$RUNNER_TEMP/uv-install.sh"
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Run the shell blocks of the pages
         run: uv run --no-project --python 3.12 docs-site/run_snippets.py bash

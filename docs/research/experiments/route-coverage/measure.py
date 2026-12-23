@@ -7,10 +7,11 @@
 The statements are the 1,200 of ../sql-extras (no model is called here). `measure` copies probe.rs
 into crates/humemdb/examples/, runs it, and removes it. Set CARGO_TARGET_DIR to reuse a build.
 
-`rules` needs a throwaway patch of `meaning_kept` (crates/humemdb/src/routing.rs) that is not
-committed: instead of returning at the first failed rule it records every failed rule, and returns
-their messages joined by U+001F as the reason. results/rules.jsonl is what it wrote for the commit named in
-results/outcomes.jsonl; `tables` reads it as data.
+`rules` needs all-reasons.patch (`git apply` it at the commit named in results/outcomes.jsonl, and do
+not commit the result). It changes `meaning_kept` in crates/humemdb/src/routing.rs: instead of returning
+at the first failed rule it records every failed rule, and returns their messages joined by U+001F as the
+reason. results/rules.jsonl is what it wrote for the commit named in results/outcomes.jsonl; `tables`
+reads it as data.
 """
 
 import json
@@ -92,9 +93,16 @@ def probe():
             with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
                 tmp = Path(tmp)
                 build_db(tmp / "data.db", schema if layout == "own" else None)
-                (tmp / "in.jsonl").write_text("".join(json.dumps({"key": i, "sql": q}) + "\n" for i, q in enumerate(sqls)))
+                (tmp / "in.jsonl").write_text(
+                    "".join(json.dumps({"key": i, "sql": q}) + "\n" for i, q in enumerate(sqls))
+                )
                 subprocess.run(
-                    [target / "debug/examples/route_coverage_probe", tmp / "data.db", tmp / "in.jsonl", tmp / "out.jsonl"],
+                    [
+                        target / "debug/examples/route_coverage_probe",
+                        tmp / "data.db",
+                        tmp / "in.jsonl",
+                        tmp / "out.jsonl",
+                    ],
                     check=True,
                 )
                 out = [json.loads(line) for line in (tmp / "out.jsonl").read_text().splitlines()]
@@ -160,8 +168,11 @@ def compare(want, got):
         return "same value"
     if sorted(map(repr, a)) == sorted(map(repr, b)):
         return "order"
+
     # an integer and the equal real must still sort alike
-    norm = lambda rows: sorted(repr([float(x) if isinstance(x, int) else x for x in r]) for r in rows)
+    def norm(rows):
+        return sorted(repr([float(x) if isinstance(x, int) else x for x in r]) for r in rows)
+
     return "order" if norm(a) == norm(b) else "different"
 
 
@@ -178,7 +189,9 @@ def judged(want, got, sql):
 def measure():
     found = probe()
     plain_duck = duck(list(dict.fromkeys(q for (_, _, q), o in found.items() if "sqlite" in o)))
-    commit = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    commit = subprocess.run(
+        ["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.strip()
     with open(RES / "outcomes.jsonl", "w") as f:
         for s in statements():
             both = {layout: found[layout, SCHEMA_OF[s["task"]], s["sql"]] for layout in LAYOUTS}

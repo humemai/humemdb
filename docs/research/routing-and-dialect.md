@@ -86,7 +86,7 @@ Measured on `origin/main` at `2216c049`: 1200 statements for 60 tasks, 312 disti
 
 <!-- route-coverage: end -->
 
-The ranking of the rules that refuse, the constructs behind them, and the per-task results are in [`results/tables.md`](experiments/route-coverage/results/tables.md).
+What follows from this is in #857. The ranking of the rules that refuse, the constructs behind them, and the per-task results are in [`results/tables.md`](experiments/route-coverage/results/tables.md).
 
 Limits:
 
@@ -96,7 +96,7 @@ Limits:
 - The plain DuckDB run uses the statement as written. The copy rewrites some forms first (`exact_form`: integer `/`, decimal literals, `sum`, `avg`), so it is not what a wider list would give; that was not measured.
 - A check looks up a column's type by name across all tables, so a name that is text in one table and an integer in another has no known type. The two layouts show the size of that effect.
 - "Allowed if only this rule were lifted" counts the checks of `meaning_kept` alone. It assumes nothing about what the later gates or DuckDB would do, and a rule that is lifted in real code needs its own rewrite or type information.
-- Counting every failed rule needs a throwaway patch of `meaning_kept` that is not committed; its output is [`results/rules.jsonl`](experiments/route-coverage/results/rules.jsonl). Reproduce the rest with `uv run --no-project --with duckdb==2.0.1 python measure.py measure`, then `... measure.py tables`, in `experiments/route-coverage/`.
+- Counting every failed rule needs [`all-reasons.patch`](experiments/route-coverage/all-reasons.patch), which is applied for the count only; its output is [`results/rules.jsonl`](experiments/route-coverage/results/rules.jsonl). Reproduce the rest with `uv run --no-project --with duckdb==2.0.1 python measure.py measure`, then `... measure.py tables`, in `experiments/route-coverage/`.
 
 ## Test
 

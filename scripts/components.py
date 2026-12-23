@@ -16,6 +16,12 @@ checks it against the sources in libduckdb-sys (the same DuckDB release, a text 
 of third_party/ and for every file of src/ and extension/ with a copyright notice of its own, and the
 same source file behind each text taken from one; libduckdb-sys has no licence files to compare) and
 writes the README.md beside the texts, which goes into the wheel.
+
+It also writes CRATE_TEXTS, the licence texts and copyright notices of the Rust crates compiled into the
+wheel (#855): the normal dependencies, without procedural macros, of humemdb-python with the wheel's
+features on every target of wheels.yml. The file names no versions, so a new release of a crate changes
+it only when its texts do. A crate without a licence file fails; which licences are accepted is in
+deny.toml.
 """
 
 import difflib
@@ -33,6 +39,12 @@ PAGE = os.path.join(ROOT, "docs", "components.md")
 VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
 LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
 ANALYTICS = "humemdb/analytics"
+CRATE_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "rust-crates.txt")
+PYPROJECT = os.path.join(ROOT, "crates", "humemdb-python", "pyproject.toml")
+WHEELS = os.path.join(ROOT, ".github", "workflows", "wheels.yml")
+LICENCE_FILE = re.compile(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)")
+# a comment in a source file that carries its own terms or another holder than the crate's licence files
+SOURCE_NOTICE = re.compile(r"(?i)copyright \(c\)|permission is hereby granted|redistributions in binary|freely granted")
 NOTICE = re.compile(
     rb"(?i:copyright\s*(?:\(c\)|(?:19|20)\d\d)|\(c\)\s*(?:19|20)\d\d|SPDX-License-Identifier|licensed to the apache|public domain)"
     rb"|\xc2\xa9|[Cc]opyright (?:by )?[A-Z]"
@@ -69,6 +81,7 @@ What to do when one goes red:
 Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
 - `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.
@@ -262,6 +275,98 @@ def analytics_section(meta, checksum, default_names):
         sum_ = checksum.get((p["name"], p["version"]), "")[:12]
         lines.append(f"| `{p['name']}` | {p['version']} | {p.get('license') or ''} | `{sum_}` |")
     return tag.lstrip("v"), lines, licence_readme(tag, rows)
+
+
+def linked_crates(features):
+    """(name, version) of every crate compiled into the wheel, workspace members included."""
+    targets = sorted(set(re.findall(r'"target": "([a-z0-9_-]+)"', open(WHEELS, encoding="utf-8").read())))
+    if not targets:
+        sys.exit(f"no target found in {rel(WHEELS)}")
+    found = set()
+    for target in targets:
+        command = ["cargo", "tree", "--locked", "-p", "humemdb-python", "-e", "normal,no-proc-macro"]
+        command += ["--target", target, "--prefix", "none", "-f", "{p}"]
+        if features:
+            command += ["--features", ",".join(features)]
+        out = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        found |= {(line.split()[0], line.split()[1].removeprefix("v")) for line in out.splitlines() if line}
+    return found
+
+
+def clean(text):
+    return "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
+
+
+def source_notices(folder):
+    """The comment blocks in a crate's sources that SOURCE_NOTICE matches, from the holder's line on."""
+    out = []
+    for base, dirs, names in os.walk(os.path.join(folder, "src")):
+        dirs.sort()
+        for name in sorted(n for n in names if n.endswith(".rs")):
+            block = []
+            for line in [*open(os.path.join(base, name), encoding="utf-8").read().splitlines(), ""]:
+                mark = re.match(r"\s*(//[/!]?|/\*|\*/?)", line)
+                if mark:
+                    block.append(line[mark.end() :].removeprefix(" ").replace("*/", ""))
+                    continue
+                if SOURCE_NOTICE.search("\n".join(block)):
+                    # what stands above the holder's line says which file this is, not whose or on what terms
+                    start = next((i for i, b in enumerate(block) if re.search(r"(?i)copyright|permission", b)), 0)
+                    # nor, after the line of = that closes the terms of the msun files, what is said below it
+                    end = next((i for i in range(start, len(block)) if block[i].startswith("====")), len(block))
+                    out.append(clean("\n".join(block[start:end])))
+                block = []
+    return out
+
+
+def crate_texts():
+    """The content of CRATE_TEXTS."""
+    features = tomllib.load(open(PYPROJECT, "rb"))["tool"]["maturin"].get("features", [])
+    meta = cargo_metadata(*features)
+    pkgs = {(p["name"], p["version"]): p for p in meta["packages"] if p["id"] not in meta["workspace_members"]}
+    crates = sorted(linked_crates(features) & pkgs.keys())
+    texts = {}  # text without its line breaks and spacing -> (text, the crates and files that hold it)
+    bare = []
+
+    def add(text, source):
+        texts.setdefault(" ".join(text.split()), (text, set()))[1].add(source)
+
+    for name, version in crates:
+        folder = os.path.dirname(pkgs[name, version]["manifest_path"])
+        files = sorted(
+            f for f in os.listdir(folder) if LICENCE_FILE.match(f) and os.path.isfile(os.path.join(folder, f))
+        )
+        if not files:
+            bare.append(f"{name} {version}")
+        for f in files:
+            add(clean(open(os.path.join(folder, f), encoding="utf-8-sig").read()), f"{name} ({f})")
+        for notice in source_notices(folder):
+            add(notice, f"{name} (notice in its sources)")
+    if bare:
+        sys.exit(
+            f"no licence file in: {', '.join(bare)}; the wheel needs its text, so crate_texts() has to get it from the crate's repository"
+        )
+    licences = {}
+    for name, version in crates:
+        licences.setdefault(name, set()).add(pkgs[name, version].get("license") or "")
+    lines = [
+        "Third-party Rust crates compiled into HumemDB",
+        "",
+        "Generated by scripts/components.py from Cargo.lock. Do not edit by hand.",
+        "",
+        "The licence texts and copyright notices of every crate compiled into the package, on any platform it",
+        "is published for. The exact versions are in the package's list of components (sboms/).",
+        "",
+        "SQLite, which libsqlite3-sys carries, and its extensions vec1 and cksumvfs are in the public domain:",
+        "their authors disclaim copyright, and no licence text applies.",
+        "",
+        "Crates and the licences they declare:",
+        "",
+    ]
+    lines += [f"  {name}: {' and '.join(sorted(expr))}" for name, expr in sorted(licences.items())]
+    for text, sources in sorted(texts.values(), key=lambda t: (sorted(t[1]), t[0])):
+        lines += ["", "=" * 100, *sorted(sources), "=" * 100, "", text]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -472,7 +577,8 @@ def main():
         "",
         "Workspace members: "
         + ", ".join(f"`{m['name']}` {m['version']}" for m in members)
-        + ". The other packages, each pinned by its version and checksum in Cargo.lock:",
+        + ". The other packages, each pinned by its version and checksum in Cargo.lock. The licence texts and copyright notices "
+        + f"of those compiled into the Python package ship in it, in [`rust-crates.txt`](https://github.com/humemai/humemdb/blob/main/{rel(CRATE_TEXTS)}):",
         "",
         "| package | version | licence | checksum | used by |",
         "|---|---|---|---|---|",
@@ -485,7 +591,10 @@ def main():
     text = "\n".join(lines) + "\n"
 
     readme_path = os.path.join(LICENCES, "README.md")
+    crates = crate_texts()
     if check:
+        if not os.path.exists(CRATE_TEXTS) or open(CRATE_TEXTS, encoding="utf-8").read() != crates:
+            sys.exit(f"{rel(CRATE_TEXTS)} is out of date: run uv run --no-project python scripts/components.py")
         if not os.path.exists(readme_path) or open(readme_path, encoding="utf-8").read() != readme:
             sys.exit(f"{rel(readme_path)} is out of date: run uv run --no-project python scripts/components.py")
         old = open(PAGE, encoding="utf-8").read() if os.path.exists(PAGE) else ""
@@ -498,6 +607,7 @@ def main():
     else:
         open(PAGE, "w", encoding="utf-8").write(text)
         open(readme_path, "w", encoding="utf-8").write(readme)
+        open(CRATE_TEXTS, "w", encoding="utf-8").write(crates)
 
 
 if __name__ == "__main__":

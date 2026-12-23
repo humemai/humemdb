@@ -12,10 +12,12 @@ description = "An embedded database for agent memory: one SQLite file, SQL and C
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-# The third-party texts are of DuckDB and the code inside it, for a wheel built with the `analytics` feature (#839);
+# rust-crates.txt holds the texts of the Rust crates compiled into the wheel (#855); scripts/components.py writes it.
+# The other third-party texts are of DuckDB and the code inside it, for a wheel built with the `analytics` feature (#839);
 # their README.md says so, so they are correct in a wheel without it too. scripts/components.py checks them.
 license-files = [
     "LICENSE",
+    "third-party-licenses/rust-crates.txt",
     "third-party-licenses/duckdb/*.txt",
     "third-party-licenses/duckdb/README.md",
 ]

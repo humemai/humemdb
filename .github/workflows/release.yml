@@ -94,10 +94,12 @@ jobs:
           root = names[0].split("/")[0]
           need = ["Cargo.lock", "Cargo.toml", "pyproject.toml", "LICENSE", "PKG-INFO", "crates/humemdb/vec1/vec1.c",
                   "crates/humemdb/build.rs", "python/humemdb/__init__.py"]
-          # the licence texts of DuckDB and the code inside it (#839): in the archive and named in PKG-INFO
+          # the licence texts of the Rust crates (#855) and of DuckDB and the code inside it (#839): in the
+          # archive and named in PKG-INFO
           folder = pathlib.Path("crates/humemdb-python/third-party-licenses/duckdb")
           licences = sorted(f"third-party-licenses/duckdb/{p.name}" for p in (*folder.glob("*.txt"), folder / "README.md"))
           assert len(licences) > 1, "no licence texts in the checkout"
+          licences.append("third-party-licenses/rust-crates.txt")
           need += licences
           missing = [n for n in need if f"{root}/{n}" not in names]
           assert not missing, f"the source distribution lacks {missing}"

@@ -301,6 +301,8 @@ pub enum SExpr {
     Param(usize),
     Not(Box<SExpr>),
     Neg(Box<SExpr>),
+    /// A value that no index is searched by: SQLite's unary `+` (`for_where`).
+    Unindexed(Box<SExpr>),
     Binary(SqlOp, Box<SExpr>, Box<SExpr>),
     IsNull(bool, Box<SExpr>),
     Call(SqlFn, Vec<SExpr>),
@@ -317,7 +319,8 @@ pub enum SExpr {
     },
     /// `CASE WHEN guard THEN then END`, where `guard` is the test of the stored type that
     /// `is_number` builds (#316). Only this node may become `then AND guard` in a `WHERE`
-    /// (`for_where`): a user's `CASE` keeps its lazy evaluation.
+    /// (`for_where`), in a `WHERE` or in the `ON` of an `OPTIONAL MATCH`: a user's `CASE` keeps
+    /// its lazy evaluation.
     NumberGuard(Box<SExpr>, Box<SExpr>),
     /// The left side is an element of the JSON list on the right.
     /// `x IN` the elements of a JSON list, only those whose JSON type is one of the third
@@ -1877,7 +1880,9 @@ impl Planner<'_> {
             tests.push(self.value(f)?);
         }
         let endpoints_only = filter.is_none();
-        let filter = and(tests);
+        // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
+        // form of one, which an index of the filtered column can serve (#882)
+        let filter = for_where(&and(tests), false);
         let Some(column) = self.m.search[s.index].node_column.clone() else {
             return Err(self.refuse(
                 "search.vector.node_column",
@@ -1996,7 +2001,9 @@ impl Planner<'_> {
         }
         let f = filter.map(|f| self.value(f)).transpose()?;
         Ok(if optional {
-            on.extend(f);
+            // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
+            // row, so the filter takes the form of one, which an index can serve (#894)
+            on.extend(f.map(|f| for_where(&f, over_union(&m))));
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -5466,15 +5473,22 @@ fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }
 
-/// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test
-/// and its comparison are both true and null or false otherwise, which `comparison AND test` is
-/// too. The comparison comes first and fails for most rows, which skips the test, and a column
-/// that has an index can be searched by it (#432). Only when the comparison cannot raise
-/// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
-/// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
-/// false differ. Any other node, a user's `CASE` too, is left as it is. Over a `UNION ALL`
-/// subquery (`over_union`) the test is written first, since SQLite runs the terms in reverse
-/// order in the arms (#432).
+/// Whether a filter over `p` reads a `UNION ALL` subquery, which changes the order in which
+/// [`for_where`] writes its terms.
+pub(crate) fn over_union(p: &Plan) -> bool {
+    matches!(p, Plan::Derived { input, .. } if matches!(**input, Plan::Union { .. }))
+}
+
+/// A predicate where only "true" keeps a row (a `WHERE`, or the `ON` of an `OPTIONAL MATCH`): a
+/// `NumberGuard` is true when its test and its comparison are both true and null or false
+/// otherwise, which `comparison AND test` is too. A column that has an index can then be searched
+/// by the comparison (#432), and never by the test `v < ''`: SQLite takes the first upper bound
+/// it reads for an index range, in an order that depends on how it rewrites the statement, so the
+/// test reads `+v`, which no index serves (#882). The truth is the same, since no value is
+/// converted to compare with `''`. Only when the comparison cannot raise (`cannot_fail`): `AND`
+/// does not promise an order, and a checked division or a function that raises must stay behind
+/// its test. Only through `AND` and `OR`: under `NOT`, a null and a false differ. Any other node,
+/// a user's `CASE` too, is left as it is.
 pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
     match e {
         SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => SExpr::Binary(
@@ -5485,14 +5499,15 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
         SExpr::NumberGuard(guard, then) => {
             let then = for_where(then, over_union);
             if cannot_fail(&then) && cannot_fail(guard) {
+                let test = Box::new(unindexed(guard));
                 // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in
                 // reverse order and keeps the original in the outer query, so the test written
-                // last runs first on every row of an arm: the guard goes first here, and the
+                // last runs first on every row of an arm: the test goes first here, and the
                 // comparison runs first in the arms (#432)
                 let (first, second) = if over_union {
-                    (guard.clone(), Box::new(then))
+                    (test, Box::new(then))
                 } else {
-                    (Box::new(then), guard.clone())
+                    (Box::new(then), test)
                 };
                 SExpr::Binary(SqlOp::And, first, second)
             } else {
@@ -5500,6 +5515,20 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
             }
         }
         e => e.clone(),
+    }
+}
+
+/// The test of the stored type, `v < ''`, as `+v < ''`. Another guard is left as it is.
+fn unindexed(guard: &SExpr) -> SExpr {
+    match guard {
+        SExpr::Binary(SqlOp::Lt, v, text) if matches!(&**text, SExpr::Str(t) if t.is_empty()) => {
+            SExpr::Binary(
+                SqlOp::Lt,
+                Box::new(SExpr::Unindexed(v.clone())),
+                text.clone(),
+            )
+        }
+        guard => guard.clone(),
     }
 }
 
@@ -5511,7 +5540,8 @@ fn cannot_fail(e: &SExpr) -> bool {
             true
         }
         SExpr::Bool(_) | SExpr::Param(_) => true,
-        SExpr::Not(x) | SExpr::IsNull(_, x) => cannot_fail(x),
+        // `Neg` is the minus of a float, which cannot overflow; an integer's is checked
+        SExpr::Not(x) | SExpr::Neg(x) | SExpr::Unindexed(x) | SExpr::IsNull(_, x) => cannot_fail(x),
         SExpr::Binary(
             SqlOp::And
             | SqlOp::Or

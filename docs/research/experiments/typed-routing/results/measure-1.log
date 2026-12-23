@@ -1,0 +1,12 @@
+ 14:11:51 up 6 days, 14:56,  1 user,  load average: 13.79, 13.51, 13.41
+TIME base 3.862060623
+SIZE base 366536 stripped 293448
+ 14:11:55 up 6 days, 14:56,  1 user,  load average: 15.73, 13.92, 13.54
+TIME s3p 13.433401026
+SIZE s3p 775832 stripped 633248
+ 14:12:09 up 6 days, 14:57,  1 user,  load average: 18.39, 14.60, 13.77
+TIME sqlp 68.788540418
+SIZE sqlp 4510904 stripped 3893384
+ 14:13:18 up 6 days, 14:58,  1 user,  load average: 14.51, 14.40, 13.77
+TIME syql 9.233251943
+SIZE syql 630496 stripped 534296

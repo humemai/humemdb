@@ -150,7 +150,7 @@ SELECT json_array_length(json_group_array("m7"."c5") FILTER (WHERE ("m7"."c5" IS
 
 -- case hunt.chained_comparison (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (((26 < "m7"."c5") AND ("m7"."c5" < '')) AND (("m7"."c5" < 40) AND ("m7"."c5" < '')));
+SELECT "m7"."c3" AS "c8" FROM (SELECT "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ((((26 < "m7"."c5") AND ("m7"."c5" < 40)) AND ("m7"."c5" < '')) AND ("m7"."c5" < ''));
 
 -- case hunt2.undirected_self_loop (fixture toy)
 -- query

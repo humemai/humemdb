@@ -1877,7 +1877,9 @@ impl Planner<'_> {
             tests.push(self.value(f)?);
         }
         let endpoints_only = filter.is_none();
-        let filter = and(tests);
+        // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
+        // form of one, which an index of the filtered column can serve (#882)
+        let filter = for_where(&and(tests), false);
         let Some(column) = self.m.search[s.index].node_column.clone() else {
             return Err(self.refuse(
                 "search.vector.node_column",
@@ -5476,38 +5478,100 @@ pub(crate) fn over_union(p: &Plan) -> bool {
 
 /// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test
 /// and its comparison are both true and null or false otherwise, which `comparison AND test` is
-/// too. The comparison comes first and fails for most rows, which skips the test, and a column
-/// that has an index can be searched by it (#432). Only when the comparison cannot raise
+/// too. The comparisons come first and fail for most rows, which skips the tests, and a column
+/// that has an index can be searched by them (#432). Only when the comparison cannot raise
 /// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
 /// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
 /// false differ. Any other node, a user's `CASE` too, is left as it is. Over a `UNION ALL`
-/// subquery (`over_union`) the test is written first, since SQLite runs the terms in reverse
+/// subquery (`over_union`) the tests are written first, since SQLite runs the terms in reverse
 /// order in the arms (#432).
 pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
     match e {
-        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => SExpr::Binary(
+        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) if !has_guard(e) => SExpr::Binary(
             *op,
             Box::new(for_where(a, over_union)),
             Box::new(for_where(b, over_union)),
         ),
-        SExpr::NumberGuard(guard, then) => {
-            let then = for_where(then, over_union);
-            if cannot_fail(&then) && cannot_fail(guard) {
-                // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in
-                // reverse order and keeps the original in the outer query, so the test written
-                // last runs first on every row of an arm: the guard goes first here, and the
-                // comparison runs first in the arms (#432)
-                let (first, second) = if over_union {
-                    (guard.clone(), Box::new(then))
-                } else {
-                    (Box::new(then), guard.clone())
+        SExpr::Binary(SqlOp::And, ..) | SExpr::NumberGuard(..) => {
+            let mut terms = Vec::new();
+            conjunction(e, over_union, &mut terms);
+            // every comparison of the conjunction before every test: SQLite bounds an index
+            // range by the first upper bound it reads, and a test `v < ''` written before
+            // `v < $hi` would be that bound, so the search would read every number above the
+            // lower bound (#882). A test never moves past a term that can raise.
+            let mut ordered = Vec::new();
+            let (mut plain, mut tests) = (Vec::new(), Vec::new());
+            let flush =
+                |ordered: &mut Vec<SExpr>, plain: &mut Vec<SExpr>, tests: &mut Vec<SExpr>| {
+                    if over_union {
+                        ordered.append(tests);
+                        ordered.append(plain);
+                    } else {
+                        ordered.append(plain);
+                        ordered.append(tests);
+                    }
                 };
-                SExpr::Binary(SqlOp::And, first, second)
-            } else {
-                SExpr::NumberGuard(guard.clone(), Box::new(then))
+            for (term, test) in terms {
+                if test {
+                    tests.push(term);
+                } else if cannot_fail(&term) {
+                    plain.push(term);
+                } else {
+                    flush(&mut ordered, &mut plain, &mut tests);
+                    ordered.push(term);
+                }
             }
+            flush(&mut ordered, &mut plain, &mut tests);
+            // `and` nests a long conjunction as a balanced tree, which SQLite's depth limit and
+            // the renderer's stack need (#231)
+            and(ordered)
         }
         e => e.clone(),
+    }
+}
+
+/// Whether a conjunction holds the test of a `NumberGuard` among its terms; one that does not
+/// keeps its shape.
+fn has_guard(e: &SExpr) -> bool {
+    match e {
+        SExpr::NumberGuard(..) => true,
+        SExpr::Binary(SqlOp::And, a, b) => has_guard(a) || has_guard(b),
+        _ => false,
+    }
+}
+
+/// The terms of a conjunction for [`for_where`], in the order written, each with whether it is
+/// the test of a `NumberGuard`, which `for_where` may move behind the comparisons.
+fn conjunction(e: &SExpr, over_union: bool, terms: &mut Vec<(SExpr, bool)>) {
+    match e {
+        SExpr::Binary(SqlOp::And, a, b) => {
+            conjunction(a, over_union, terms);
+            conjunction(b, over_union, terms);
+        }
+        SExpr::NumberGuard(guard, then) => {
+            // decided before the walk, so that each subtree is walked into terms once: trying
+            // and then walking again doubled the work at every nested test
+            if cannot_fail(guard) && cannot_fail_as_where(then) {
+                conjunction(then, over_union, terms);
+                terms.push(((**guard).clone(), true));
+            } else {
+                let then = for_where(then, over_union);
+                terms.push((SExpr::NumberGuard(guard.clone(), Box::new(then)), false));
+            }
+        }
+        e => terms.push((for_where(e, over_union), false)),
+    }
+}
+
+/// Whether [`for_where`] of `e` [`cannot_fail`], without building it: it rewrites every
+/// `NumberGuard` under `AND` and `OR` whose test and comparison cannot fail, and no other.
+fn cannot_fail_as_where(e: &SExpr) -> bool {
+    match e {
+        SExpr::Binary(SqlOp::And | SqlOp::Or, a, b) => {
+            cannot_fail_as_where(a) && cannot_fail_as_where(b)
+        }
+        SExpr::NumberGuard(guard, then) => cannot_fail(guard) && cannot_fail_as_where(then),
+        e => cannot_fail(e),
     }
 }
 
@@ -5519,7 +5583,8 @@ fn cannot_fail(e: &SExpr) -> bool {
             true
         }
         SExpr::Bool(_) | SExpr::Param(_) => true,
-        SExpr::Not(x) | SExpr::IsNull(_, x) => cannot_fail(x),
+        // `Neg` is the minus of a float, which cannot overflow; an integer's is checked
+        SExpr::Not(x) | SExpr::Neg(x) | SExpr::IsNull(_, x) => cannot_fail(x),
         SExpr::Binary(
             SqlOp::And
             | SqlOp::Or

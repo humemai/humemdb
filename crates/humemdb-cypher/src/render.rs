@@ -727,15 +727,17 @@ impl Renderer {
                 "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
             ),
             // every row of the `vec1` table, nearest first, scored from the node row, and the
-            // first `k` rows that pass
+            // first `k` rows that pass. `CROSS JOIN` keeps the `vec1` table outermost: were the
+            // node table read first, its filter or key would have SQLite rank every vector once
+            // for each of its rows
             SearchMethod::Index => {
                 let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
                 format!(
-                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
+                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}CROSS JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
                     join = match keys {
                         None => String::new(),
                         Some(kt) => format!(
-                            "JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
+                            "CROSS JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
                             ktab = quote(&kt.table)
                         ),
                     },

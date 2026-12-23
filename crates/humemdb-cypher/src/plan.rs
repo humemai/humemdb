@@ -1996,7 +1996,9 @@ impl Planner<'_> {
         }
         let f = filter.map(|f| self.value(f)).transpose()?;
         Ok(if optional {
-            on.extend(f);
+            // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
+            // row, so the filter takes the form of one, which an index can serve (#894)
+            on.extend(f.map(|f| for_where(&f, over_union(&m))));
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -5464,6 +5466,12 @@ fn json_class(k: &SExpr) -> SExpr {
 /// values, for one operator in place of a call and a list (#432).
 fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
+}
+
+/// Whether a filter over `p` reads a `UNION ALL` subquery, which changes the order in which
+/// [`for_where`] writes its terms.
+pub(crate) fn over_union(p: &Plan) -> bool {
+    matches!(p, Plan::Derived { input, .. } if matches!(**input, Plan::Union { .. }))
 }
 
 /// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test

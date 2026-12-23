@@ -434,10 +434,7 @@ impl Renderer {
             }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
-                let over_union = matches!(
-                    &**input,
-                    Plan::Derived { input: inner, .. } if matches!(**inner, Plan::Union { .. })
-                );
+                let over_union = crate::plan::over_union(input);
                 wheres.push(self.expr(&crate::plan::for_where(predicate, over_union)));
                 f
             }

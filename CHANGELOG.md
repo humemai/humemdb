@@ -7,6 +7,7 @@
 - With the `analytics` feature, one write after a large background build still took 0.2 s or more, because it cut the write-ahead log file back to 64 MiB. A `Database` that uses the copy no longer cuts it back while the copy is set up: it keeps its peak size until the last connection closes, unless you set `PRAGMA journal_size_limit` yourself, which stays on the writer. When the copy is given up, the file goes back to 64 MiB in steps of 128 MiB at most, one each time SQLite starts the log anew, so that no single write pays for the whole cut. The change log of the copy is also trimmed in small batches, so that other writes get in between ([#849](https://github.com/humemai/humemdb/issues/849)).
 - The package now carries the licence texts and copyright notices of the Rust crates compiled into it, in `third-party-licenses/rust-crates.txt` ([#855](https://github.com/humemai/humemdb/issues/855)).
 - The package now carries the licence texts of DuckDB and of the libraries inside it, for a build with DuckDB (the `analytics` feature), in `third-party-licenses/duckdb` ([#839](https://github.com/humemai/humemdb/issues/839)). `docs/components.md` lists them and the crates the feature adds.
+- Cypher: a range filter (`<`, `<=`, `>`, `>=`) in the `WHERE` of an `OPTIONAL MATCH` now uses the index of the filtered column, as in a plain `MATCH`. It read the whole table before. The answers do not change ([#894](https://github.com/humemai/humemdb/issues/894)).
 
 # Changes in 0.5.1
 

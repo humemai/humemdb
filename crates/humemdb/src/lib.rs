@@ -2523,7 +2523,12 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
                 seen.foreign_keys.store(true, Ordering::Relaxed);
             }
             #[cfg(feature = "analytics")]
-            if pragma_name.eq_ignore_ascii_case("journal_size_limit") {
+            // `temp.` and an attached database have limits of their own
+            if pragma_name.eq_ignore_ascii_case("journal_size_limit")
+                && ctx
+                    .database_name
+                    .is_none_or(|d| d.eq_ignore_ascii_case("main"))
+            {
                 seen.log_limit.store(true, Ordering::Relaxed);
             }
         }

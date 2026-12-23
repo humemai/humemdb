@@ -859,6 +859,9 @@ fn the_log_file_is_not_cut_back_while_the_copy_is_set_up() {
         assert!(wal() >= grown, "cut from {grown} to {}", wal());
     }
     assert_eq!(journal_size_limit(&db), -1);
+    // another schema's limit is not the log's: it does not count as the caller's own
+    db.execute_batch("PRAGMA temp.journal_size_limit = 1048576")
+        .unwrap();
     db.give_up_copy_capture().unwrap();
     assert_eq!(journal_size_limit(&db), 67_108_864);
     // and the next restart of the log cuts it

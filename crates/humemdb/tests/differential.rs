@@ -4190,3 +4190,73 @@ fn a_table_named_like_something_of_duckdbs_answers_as_sqlite_does() {
     assert!(t.routed > 0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What a review of the typed verdict found (#857): each form answered otherwise on the copy, or is the
+/// neighbour of one that did.
+#[test]
+fn the_findings_of_the_review_of_857_answer_as_sqlite_does() {
+    let dir = scratch("review857");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (name TEXT, a TEXT, g TEXT, b TEXT);
+         INSERT INTO t VALUES ('x', 'a', 'p', 'z');
+         CREATE TABLE n (a INTEGER, b INTEGER);
+         INSERT INTO n VALUES (3, 1), (1, 3), (2, 2);
+         CREATE TABLE o (id INTEGER, x INTEGER);
+         INSERT INTO o VALUES (1, 1), (2, 2);
+         CREATE TABLE aa (id INTEGER);
+         INSERT INTO aa VALUES (1);
+         CREATE TABLE bb (id INTEGER);
+         INSERT INTO bb VALUES (1);
+         CREATE TABLE cc (id INTEGER, x INTEGER);
+         INSERT INTO cc VALUES (1, 2);
+         CREATE TABLE s (g INTEGER, i INTEGER);
+         INSERT INTO s VALUES (0, 9223372036854775807), (0, 9223372036854775807), (5, 1);
+         CREATE TABLE u (z INTEGER);
+         INSERT INTO u VALUES (1), (2);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT count(*) AS name FROM t HAVING name = '1'",
+        "SELECT max(b) AS a, g FROM t GROUP BY g HAVING a > 'm'",
+        "SELECT count(*) AS name, g FROM t GROUP BY g HAVING max(name) = '1'",
+        "SELECT count(*) AS name, g FROM t GROUP BY g, name HAVING name = '1'",
+        "SELECT count(*) AS name FROM t WHERE name = '1'",
+        "SELECT count(*) AS name, g FROM t GROUP BY name, g",
+        "SELECT count(*) AS name, g FROM t GROUP BY g ORDER BY max(name)",
+        "SELECT a, b FROM n ORDER BY (+2)",
+        "SELECT a, b FROM n ORDER BY + +2",
+        "SELECT a, b FROM n ORDER BY (2)",
+        "SELECT a, b FROM n ORDER BY ((-(2)))",
+        "SELECT a, count(*) FROM n GROUP BY (+1)",
+        "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM aa JOIN bb ON x = 1 JOIN cc ON cc.id = aa.id)",
+        "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM aa JOIN bb ON cc.x = 2 JOIN cc ON cc.id = aa.id)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > (SELECT count(*) FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > (SELECT max(z) FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g IN (SELECT count(*) + 3 FROM u)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g = 5",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING g > count(*)",
+        "SELECT g, sum(i) FROM s GROUP BY g HAVING EXISTS (SELECT count(*) FROM u WHERE z > g)",
+        "SELECT sum(i) / 0 FROM s",
+        "SELECT sum(i) / (1 - 1) FROM s",
+        "SELECT 0 / sum(i) FROM s",
+        "SELECT g, sum(i) / 0 FROM s GROUP BY g",
+        "SELECT g FROM s GROUP BY g HAVING sum(i) / 0 > 1",
+        "SELECT g, sum(i), 1 / 0 FROM s GROUP BY g",
+        "SELECT sum(i) + 1 / (1 - 1) FROM s",
+        "SELECT sum(i) / max(g - g) FROM s",
+        "SELECT sum(i) / count(*) FROM s WHERE g = 5",
+    ] {
+        // a statement that SQLite does not take is no read
+        if db
+            .query_on(sql, &[], Engine::Sqlite)
+            .is_err_and(|e| e.to_string().contains("out of range"))
+        {
+            continue;
+        }
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed > 0);
+    let _ = std::fs::remove_dir_all(dir);
+}

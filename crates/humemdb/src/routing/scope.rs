@@ -27,6 +27,8 @@ pub struct Scope<'a> {
     pub sources: Vec<Source>,
     pub aliases: Vec<Alias>,
     pub parent: Option<&'a Scope<'a>>,
+    /// While an `ON` condition is typed: the sources that are joined by then.
+    pub joined: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +60,18 @@ impl Scope<'_> {
                     .filter(move |c| c.name == name)
                     .map(move |c| (s, c))
             })
+    }
+
+    /// Whether a source that an `ON` condition cannot see yet has a column of that name: SQLite reads it,
+    /// DuckDB does not and may find the name further out.
+    pub fn joined_later(&self, table: Option<&str>, name: &str) -> bool {
+        self.joined.as_ref().is_some_and(|joined| {
+            self.sources.iter().enumerate().any(|(i, s)| {
+                !joined.contains(&i)
+                    && (table.is_none() || s.name.as_deref() == table)
+                    && s.cols.iter().any(|c| c.name == name)
+            })
+        })
     }
 
     /// Whether some scope around this one has a column of that name.

@@ -370,6 +370,8 @@ struct On<'e, 'b> {
     first_param: usize,
     /// The place in the text of `FROM` where the text of the condition goes.
     at: usize,
+    /// The sources that are joined where the condition stands.
+    joined: std::ops::Range<usize>,
 }
 
 impl Walk<'_> {
@@ -401,8 +403,13 @@ impl Walk<'_> {
         let depth = self.enter(depth)?;
         let top = self.nested == 0;
         self.nested += 1;
+        let aggregate = self.seen.aggregate;
         let (out, seen) = self.part(|w| w.core(s, outer, top, exists, depth))?;
         self.nested -= 1;
+        // an aggregate inside a subquery does not group the `SELECT` around it
+        if !top {
+            self.seen.aggregate = aggregate;
+        }
         // a sum in a subquery, a derived table among them, may never be evaluated (#738)
         if !top && seen.int_sum {
             return Err("a sum of integers in a subquery: DuckDB may never evaluate it, where SQLite adds it and raises on an overflow".into());
@@ -468,12 +475,14 @@ impl Walk<'_> {
             let mut written = 0;
             for c in on {
                 self.next_param = c.first_param;
+                scope.joined = Some(c.joined);
                 let node = self.expr(c.expr, &scope, Clause::From, depth)?;
                 rules::condition(node.ex)?;
                 from_sql.insert_str(c.at + written, &node.sql);
                 written += node.sql.len();
             }
             self.next_param = after;
+            scope.joined = None;
         }
         let after_from = self.next_param;
 
@@ -651,6 +660,8 @@ impl Walk<'_> {
         on: &mut Vec<On<'e, 'b>>,
     ) -> R<()> {
         let depth = self.enter(depth)?;
+        // the first source that an `ON` condition from here on sees: a comma starts anew in DuckDB
+        let mut first = sources.len();
         if let Some(t) = from.select {
             self.table(t, outer, depth, sources, sql, on)?;
         }
@@ -672,6 +683,9 @@ impl Walk<'_> {
                     });
                 }
             }
+            if join.operator == JoinOperator::Comma {
+                first = sources.len();
+            }
             self.table(&join.table, outer, depth, sources, sql, on)?;
             match &join.constraint {
                 Some(JoinConstraint::On(e)) => {
@@ -684,6 +698,7 @@ impl Walk<'_> {
                         expr: e,
                         first_param,
                         at: sql.len(),
+                        joined: first..sources.len(),
                     });
                 }
                 Some(JoinConstraint::Using(_)) => {
@@ -802,6 +817,11 @@ impl Walk<'_> {
         let mut at = Some(scope);
         let mut inner = true;
         while let Some(s) = at {
+            if s.joined_later(table, &name) {
+                return Err(format!(
+                    "`{name}` in ON is a column of a source that is joined later, which DuckDB does not see there"
+                ));
+            }
             let mut found = s.columns(table, &name);
             let first = found.next();
             let alias = table
@@ -830,12 +850,15 @@ impl Walk<'_> {
                         "BLOB column `{name}` is used as more than a plain result column"
                     ));
                 }
-                // a numeric column that is also a result name: where the two engines could differ
+                // a column that is also a result name: where the two engines could differ. In `HAVING` and inside
+                // an `ORDER BY` expression DuckDB takes the result name for a column that is not grouped
+                let a_count = alias.is_some_and(|a| a.counts);
+                let numeric = c.ex.number()
+                    && clause != Clause::Select
+                    && !(a_count && clause == Clause::Where && inner);
                 if let Some(a) = alias
                     && !a.same
-                    && c.ex.number()
-                    && clause != Clause::Select
-                    && !(a.counts && clause == Clause::Where && inner)
+                    && (numeric || matches!(clause, Clause::Having | Clause::OrderExpr))
                 {
                     return both();
                 }
@@ -1247,6 +1270,10 @@ impl Walk<'_> {
     ) -> R<Node> {
         let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
         let ex = rules::binary(op, operand(l, a.ex), operand(r, b.ex))?;
+        // a divisor that DuckDB may know to be zero makes the quotient a NULL that it folds, as it does `NULL`
+        if op == Operator::Divide && !never_folds_as_divisor(r) {
+            self.seen.folds = true;
+        }
         if matches!(op, Operator::And | Operator::Or) {
             self.seen.folds = true;
         }
@@ -1300,6 +1327,17 @@ impl Walk<'_> {
             sql
         };
         Ok(Node { ex, sql })
+    }
+}
+
+/// A nonzero integer, or `count`, `sum`, or `avg`, of which DuckDB knows nothing before it reads the rows.
+fn never_folds_as_divisor(e: &Expr<'_>) -> bool {
+    match bare(e) {
+        Expr::Literal(Literal::Numeric(n)) => n.bytes().any(|b| matches!(b, b'1'..=b'9')),
+        Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
+            matches!(name_of(name.0).as_str(), "count" | "sum" | "avg")
+        }
+        _ => false,
     }
 }
 

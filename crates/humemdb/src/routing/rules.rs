@@ -151,7 +151,8 @@ pub fn condition(e: Ex) -> R<()> {
 /// A term of `ORDER BY` or `GROUP BY` that starts with a sign before a number: SQLite takes it for the
 /// column of that number, DuckDB for a constant that sorts nothing (#823).
 pub fn sort_term(e: &Expr<'_>) -> R<()> {
-    let mut x = e;
+    // SQLite looks through brackets and signs to a column number
+    let (mut x, mut signed) = (e, false);
     loop {
         x = match x {
             Expr::Binary(l, ..) => l,
@@ -159,9 +160,12 @@ pub fn sort_term(e: &Expr<'_>) -> R<()> {
                 lhs
             }
             Expr::IsNull(l) | Expr::NotNull(l) => l,
-            Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, n)
-                if matches!(**n, Expr::Literal(sqlite3_parser::ast::Literal::Numeric(_))) =>
-            {
+            Expr::Parenthesized(v) if v.len() == 1 => &v[0],
+            Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, n) => {
+                signed = true;
+                n
+            }
+            Expr::Literal(sqlite3_parser::ast::Literal::Numeric(_)) if signed => {
                 return Err("a signed number in ORDER BY or GROUP BY is a column number in SQLite and a constant in DuckDB".into());
             }
             _ => return Ok(()),

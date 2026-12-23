@@ -1,6 +1,6 @@
 # Step 2: the typed verdict replaces the token rules
 
-`Database::query` now asks `crates/humemdb/src/routing/walk.rs`, and the token rules are gone. The counts, costs, and coverage below were measured at commit `9901fb11` of the pull request, where both verdicts were still in the tree (`routing/compare.rs`). Two changes came after it: `min(x)` and `max(x)` before `IS NULL` no longer count as decidable from statistics, and code that only removes the old rules.
+`Database::query` now asks `crates/humemdb/src/routing/walk.rs`, and the token rules are gone. The counts, costs, and coverage below were measured at commit `9901fb11` of the pull request, where both verdicts were still in the tree (`routing/compare.rs`). After it came the removal of the old rules, `min(x)` and `max(x)` before `IS NULL` (no longer held to be decided from statistics), and the refusals that a review asked for, listed below.
 
 ## Which statements may use the copy
 
@@ -54,6 +54,8 @@ SQLite stores an infinity and no `NaN` (it keeps `NULL`), so the tables hold inf
 - A double-quoted name that no source declares, and a view named like a DuckDB system view, gave other answers on the copy under the old rules (#902).
 - `HAVING max(r) > 1000000` beside a sum of integers: DuckDB knows `max(r)` from the table's statistics, drops the groups, and never adds the sum, where SQLite raises on an overflow. The old rules refused the comparison for another reason; the typed verdict refuses `min` and `max` in such a `HAVING`.
 - `IS` and `IS NOT` with a value that is not `NULL` are refused: DuckDB does not read them.
+- `ORDER BY (+2)` and `ORDER BY + +2` sort by column 2 in SQLite and not at all on DuckDB; an `ON` condition that names a column of a table joined later reads it in SQLite, and DuckDB takes a column of the outer query. Both were on the copy under the old rules (#904). Both are refused.
+- A review of the typed verdict found three more that only it had: in `HAVING`, DuckDB takes a result name for a text column that is not grouped; an aggregate inside a subquery in `HAVING` does not stop DuckDB from filtering the groups before a sum; and `sum(i) / 0` is folded to `NULL` without adding the sum. All are refused and pinned in `tests/differential.rs`.
 
 ## Cost
 

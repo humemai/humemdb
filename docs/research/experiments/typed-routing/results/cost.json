@@ -1,5 +1,7 @@
 {
  "sqlite3-parser": {
+  "commits_since_2025_12_23": 74,
+  "commits_by_top_author": 71,
   "version": "0.17.0",
   "released": "2026-06-30",
   "first_release": "2021-02-07",
@@ -55,6 +57,8 @@
   }
  },
  "sqlparser": {
+  "commits_since_2025_12_23": 535,
+  "commits_by_top_author": 278,
   "version": "0.64.0",
   "released": "2026-11-09",
   "first_release": "2018-09-03",
@@ -134,6 +138,8 @@
   }
  },
  "syntaqlite-syntax": {
+  "commits_since_2025_12_23": 1325,
+  "commits_by_top_author": 1316,
   "version": "0.14.0",
   "released": "2026-11-05",
   "first_release": "2026-03-14",

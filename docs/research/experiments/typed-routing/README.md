@@ -22,6 +22,8 @@ trees than SQLite for ordinary expressions, such as `a || b * c` and `a ISNULL`.
 | binary size added, stripped, MB | 0.34 | 3.60 | 0.24 |
 | downloads, 90 days | 995,744 | 24,849,589 | 9,818 |
 | first release; releases in 12 months | 2021-02-07; 2 | 2018-09-03; 4 | 2026-03-14; 83 |
+| commits in 12 months (by the busiest author) | 74 (71) | 535 (278) | 1,325 (1,316) |
+| a refusal is reported as | error with line and column | message with line and column | message with offset and length, sometimes a partial tree |
 | texts of people and tests with a different tree | 2 | 11 | 1 |
 | all texts with a different tree | 6 | 14,024 | 1 |
 | refuses what SQLite compiles | 1 | 11,512 | 0 |
@@ -76,7 +78,7 @@ The main causes, each with one example. All are wrong trees.
 | SQLite reads | sqlparser reads |
 |---|---|
 | `i * j \|\| 'x'` as `i * (j \|\| 'x')` | `(i * j) \|\| 'x'` |
-| `- a \|\| b` as `(- a) \|\| b` for one minus, `~ a \|\| b` as `(~ a) \|\| b` | `~ (a \|\| b)` |
+| `~ a \|\| b` as `(~ a) \|\| b`, `~ a * b` as `(~ a) * b` | `~ (a \|\| b)`, `~ (a * b)` |
 | `a + b -> c` as `a + (b -> c)` | `(a + b) -> c` |
 | `a -> b \|\| c` as `(a -> b) \|\| c` | `a -> (b \|\| c)` |
 | `a LIKE b = c` as `(a LIKE b) = c` | `a LIKE (b = c)` |
@@ -119,7 +121,9 @@ For each text, and for each parser:
 
 1. SQLite prepares the original (rusqlite 0.43.0 with its bundled SQLite, as HumemDB runs it).
 2. The parser parses it. The tree is printed with brackets around every expression. Brackets add
-   nothing to SQLite's own tree.
+   nothing to SQLite's own tree. `sqlparser`'s tree gets a bracket node around each expression.
+   `sqlite3-parser`'s tree cannot be changed, so a patch adds the brackets in its printer
+   ([`harness/s3p-parens.patch`](harness/s3p-parens.patch)); the parser is not patched.
 3. `EXPLAIN` of both texts must give the same instructions. If not, the rows of both are compared.
 
 The tables hold edge values: NULL, integers and reals mixed, text that looks like a number, and
@@ -129,7 +133,7 @@ The texts:
 
 | source | what it is |
 |---|---|
-| sql-extras | the 1,197 statements of [`../sql-extras`](../sql-extras) that run on SQLite |
+| sql-extras | the 1,197 statements of [`../sql-extras`](../sql-extras) that run on SQLite, 312 of them distinct |
 | routing.rs, differential.rs | the query literals of the two test files |
 | generator | 30,000 statements of the random generator of `differential.rs`, seeds 1 to 10 |
 | traps | [`harness/traps.sql`](harness/traps.sql), written for this check |
@@ -143,10 +147,14 @@ From this folder:
 
 ```sh
 W=/some/scratch/dir
-# cost: build time and size. Run it more than once, save each run as results/measure-N.log.
-bash parser-cost/measure.sh > results/measure-1.log
+# cost: build time and size. Save each run as results/measure-N.log.
+BUILD_DIR=/some/build/dir bash parser-cost/measure.sh > results/measure-1.log
 mkdir -p $W && for c in sqlite3-parser sqlparser syntaqlite-syntax; do
   curl -s -A research-script https://crates.io/api/v1/crates/$c > $W/crate-$c.json; done
+for p in sqlite3-parser:gwenn/lemon-rs sqlparser:apache/datafusion-sqlparser-rs \
+         syntaqlite-syntax:LalitMaganti/syntaqlite; do
+  gh api "repos/${p#*:}/commits?since=2025-12-23T00:00:00Z&per_page=100" --paginate \
+    --jq '.[].commit.author.name' > $W/commits-${p%:*}.txt; done
 uv run --no-project python report.py cost $W
 # trees
 uv run --no-project python harness/inputs.py $W
@@ -170,5 +178,7 @@ The depth run keeps what `results/depth-*.json` already holds. Delete those file
 - SQL with HumemDB's extras, and NUL bytes or invalid UTF-8 in a statement.
 - Parse time on large statements, memory use, and fuzzing for panics beyond these texts.
 - Security review of the crates' code, including `unsafe` and the C code of `syntaqlite-syntax`.
+- Build time was measured once, with the machine busy (load 14 to 18 on 16 threads). The sizes do
+  not depend on load.
 - Builds for other targets (Windows, macOS, musl, wasm).
 - Stacks under 2 MiB.

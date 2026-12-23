@@ -5,7 +5,8 @@
   uv run --no-project python report.py tables               # results/tables.md
   uv run --no-project python report.py compare              # the table in README.md
 
-CRATES_IO_DIR holds crate-<name>.json, the answers of https://crates.io/api/v1/crates/<name>.
+CRATES_IO_DIR holds crate-<name>.json, the answers of https://crates.io/api/v1/crates/<name>, and
+commits-<name>.txt, one commit author per line for the last 12 months of the crate's repository.
 """
 
 import json
@@ -14,7 +15,7 @@ import shutil
 import statistics
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,7 +41,10 @@ def cost(crates_dir):
             if crate != short:
                 deps[crate] = [version.lstrip("v"), lic]
         d = json.loads((Path(crates_dir) / f"crate-{name}.json").read_text())
+        authors = (Path(crates_dir) / f"commits-{name}.txt").read_text().splitlines()
         out[name] = {
+            "commits_since_2025_12_23": len(authors),
+            "commits_by_top_author": Counter(authors).most_common(1)[0][1],
             "version": d["crate"]["max_stable_version"],
             "released": next(
                 v["created_at"][:10] for v in d["versions"] if v["num"] == d["crate"]["max_stable_version"]
@@ -158,6 +162,14 @@ def compare():
         ["downloads, 90 days"] + [f"{c[p]['downloads_90d']:,}" for p in names],
         ["first release; releases in 12 months"]
         + [f"{c[p]['first_release']}; {c[p]['releases_since_2025_12_23']}" for p in names],
+        ["commits in 12 months (by the busiest author)"]
+        + [f"{c[p]['commits_since_2025_12_23']:,} ({c[p]['commits_by_top_author']:,})" for p in names],
+        [
+            "a refusal is reported as",
+            "error with line and column",
+            "message with line and column",
+            "message with offset and length, sometimes a partial tree",
+        ],
         ["texts of people and tests with a different tree"] + [f"{wrong(p, real):,}" for p in PARSERS],
         ["all texts with a different tree"] + [f"{wrong(p):,}" for p in PARSERS],
         ["refuses what SQLite compiles"] + [f"{count(p, ('refuses-what-sqlite-accepts',)):,}" for p in PARSERS],
@@ -199,7 +211,7 @@ def tables():
         )
     )
     out.append(
-        f"{runs} runs, release build with fat LTO and 2 jobs, minus an empty program. Load of the 16-thread machine during the runs: {min(loads):.0f} to {max(loads):.0f}.\n"
+        f"Runs: {runs}. Release build with fat LTO and 2 jobs, minus an empty program. Load of the 16-thread machine during the runs: {min(loads):.0f} to {max(loads):.0f}.\n"
     )
     out.append(
         "Dependencies (normal and build): "

@@ -12,7 +12,7 @@
 | binary size added, MB | 0.41 | 4.14 | 0.26 |
 | binary size added, stripped, MB | 0.34 | 3.60 | 0.24 |
 
-1 runs, release build with fat LTO and 2 jobs, minus an empty program. Load of the 16-thread machine during the runs: 14 to 18.
+Runs: 1. Release build with fat LTO and 2 jobs, minus an empty program. Load of the 16-thread machine during the runs: 14 to 18.
 
 Dependencies (normal and build): **sqlite3-parser**: bitflags 2.13.2, bumpalo 3.20.4, cc 1.15.0, equivalent 1.0.3, fallible-iterator 0.3.0, find-msvc-tools 0.1.18, hashbrown 0.17.2, indexmap 2.15.0, log 0.4.35, memchr 2.8.4, shlex 2.0.1; **sqlparser**: ar_archive_writer 0.5.5, cc 1.15.0, cfg-if 1.0.5, find-msvc-tools 0.1.18, libc 0.2.192, log 0.4.35, memchr 2.8.4, object 0.39.1, proc-macro2 1.0.107, psm 0.1.32, quote 1.0.47, recursive 0.1.1, recursive-proc-macro-impl 0.1.1, shlex 2.0.1, stacker 0.1.25, syn 2.0.119, unicode-ident 1.0.27; **syntaqlite-syntax**: cc 1.15.0, find-msvc-tools 0.1.18, shlex 2.0.1.
 

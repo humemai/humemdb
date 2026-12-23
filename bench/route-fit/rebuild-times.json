@@ -1,9 +1,0 @@
-{
- "kit": "humemdb-route-catchup-20261218",
- "commit": "e37438409aad09bc870c53252a28ad352c777ded",
- "what": "median seconds of a full rebuild of the copy (9 runs each), as printed by bench/route-calibration/summarize_catchup.py and quoted in humemdb#710",
- "rebuild": [
-  {"rows": 1000000, "median_s": 0.63},
-  {"rows": 10000000, "median_s": 5.6}
- ]
-}

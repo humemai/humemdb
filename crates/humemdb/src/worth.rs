@@ -80,20 +80,15 @@ pub(crate) mod cost {
     pub const CATCHUP_BASE_NS: f64 = 300_000.0;
     pub const CATCHUP_NS_PER_ROW: f64 = 2.3;
     pub const CATCHUP_NS_PER_CHANGE: f64 = 5_000.0;
-    /// What a rebuild costs where it is weighed against a catch-up: a base and a price for each row of all its
-    /// tables, the line
-    /// through the two medians of the kit (0.63 s at 1M rows and 5.6 s at 10M, 9 runs each, EX63).
-    /// `bench/route-fit/rebuild_share.py` derives both from the times, checks them, and prints the share of the
-    /// table above which a rebuild is the cheaper (#710).
-    pub const REBUILD_BASE_NS: f64 = 78_000_000.0;
-    pub const REBUILD_NS_PER_ROW: f64 = 552.0;
-    /// What the router expects a build of the copy to take, which decides when one starts (#877): the base, a price
-    /// for each row, and one for each page of the file, because a build costs by the bytes it stores far more than
-    /// by rows (186 to 3,785 ns per row measured, by the width of the table). Fitted on six tables of 25 MB to 1.1 GB
-    /// with 4 KiB pages and checked on three others, on efficiency cores of EX63: within a factor of 1.7 of each
-    /// (`bench/route-fit/build_price.py` checks it). A slower host takes longer than the price says.
-    pub const BUILD_NS_PER_ROW: f64 = 420.0;
-    pub const BUILD_NS_PER_PAGE: f64 = 16_000.0;
+    /// What a build of the copy takes, the first one or a rebuild: a base, and a price for each table, row, and
+    /// byte of values that the copy holds (`analytics::copy_size`). It decides when a
+    /// build starts (#877), and when a copy far behind is built again instead of caught up (#710). Fitted to the
+    /// builds of `bench/route-fit/build-times.json`; `bench/route-fit/build_price.py` checks that each is within
+    /// a factor of 2. Measured on efficiency cores: a slower host takes longer than the price says.
+    pub const BUILD_BASE_NS: f64 = 78_000_000.0;
+    pub const BUILD_NS_PER_TABLE: f64 = 10_000_000.0;
+    pub const BUILD_NS_PER_ROW: f64 = 450.0;
+    pub const BUILD_NS_PER_BYTE: f64 = 3.5;
 
     /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending.
     pub fn catchup_ns(rows: f64, pending: i64) -> f64 {
@@ -104,18 +99,20 @@ pub(crate) mod cost {
         }
     }
 
-    /// The price of building the copy of `rows` rows from a file of `pages` pages, ns.
-    pub fn build_ns(rows: f64, pages: i64) -> f64 {
-        REBUILD_BASE_NS + BUILD_NS_PER_ROW * rows.max(0.0) + BUILD_NS_PER_PAGE * pages.max(0) as f64
+    /// The price of building the copy of `tables` tables with `rows` rows and `bytes` of values in all, ns.
+    pub fn build_ns(tables: f64, rows: f64, bytes: f64) -> f64 {
+        BUILD_BASE_NS
+            + BUILD_NS_PER_TABLE * tables
+            + BUILD_NS_PER_ROW * rows.max(0.0)
+            + BUILD_NS_PER_BYTE * bytes.max(0.0)
     }
 
-    /// Whether building a new copy costs less than catching `pending` changes up on a copy of `rows` rows
-    /// in all (#710): the catch-up price above against the rebuild line. The same two numbers decide
-    /// in the state step and in the state the router reads, so the build that starts is the build that runs.
-    pub fn rebuild_is_cheaper(rows: i64, pending: i64) -> bool {
-        pending > 0
-            && catchup_ns(rows.max(0) as f64, pending)
-                > REBUILD_BASE_NS + REBUILD_NS_PER_ROW * rows.max(0) as f64
+    /// Whether building a new copy costs less than catching `pending` changes up on a copy of `tables` tables with
+    /// `rows` rows and `bytes` of values in all (#710): the catch-up price above against the build price. The state step and
+    /// the state the router reads decide with it, so the build that starts is the build that runs.
+    pub fn rebuild_is_cheaper(tables: f64, rows: i64, bytes: f64, pending: i64) -> bool {
+        let rows = rows.max(0) as f64;
+        pending > 0 && catchup_ns(rows, pending) > build_ns(tables, rows, bytes)
     }
 
     /// Rows SQLite finds by an equality on an index with no statistics (its own default guess), and

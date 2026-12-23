@@ -163,6 +163,8 @@ pub(crate) struct State(
     /// Whether the copy is set up on the database, as last seen: then no writer cuts the log file back (#849). Set
     /// under the copy's lock, from a snapshot or a drop.
     std::sync::atomic::AtomicBool,
+    /// The size of what a build copies, with the schema version and the step of the file's size it was taken at.
+    Mutex<Option<((i64, i64), Size)>>,
 );
 
 impl State {
@@ -1219,15 +1221,19 @@ impl Database {
             if slot.is_none() {
                 *slot = open_existing(path, false)?;
             }
+            // so far behind that a rebuild costs less: the router starts the background build
+            if let Some(s) = slot.as_ref()
+                && far_behind(c, &self.shared.analytics, s.rows, high - s.watermark)?
+            {
+                return rebuild();
+            }
             slot.as_ref()
                 .and_then(|s| {
                     (s.epoch == epoch
                         && token_ok(&s.token, read.token.as_deref(), read.prev.as_deref())
                         && s.schema_version == read.version
                         && s.watermark <= high
-                        && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1))
-                    // so far behind that a rebuild costs less: the router starts the background build
-                    && !crate::worth::cost::rebuild_is_cheaper(s.rows, high - s.watermark))
+                        && (s.watermark == high || low.is_some_and(|l| l <= s.watermark + 1)))
                     .then_some(CopyState::Ready {
                         pending: high - s.watermark,
                         high,
@@ -1593,6 +1599,134 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
     Ok(out)
 }
 
+/// What a build copies: the rows of the tables of [`tables`], and the bytes of their values. Indexes, free
+/// pages, and the tables that the copy leaves out (`WITHOUT ROWID`, the shadow tables of search and of vec1,
+/// HumemDB's own) are not in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Size {
+    pub(crate) tables: f64,
+    pub rows: f64,
+    pub bytes: f64,
+}
+
+/// A table of at most this many rows is read whole; of a larger one, this many runs of rows are read, spread
+/// evenly between its smallest and its largest rowid.
+const SAMPLE_ROWS: usize = 64;
+const SAMPLE_RUNS: i64 = 16;
+const SAMPLE_RUN: usize = SAMPLE_ROWS / SAMPLE_RUNS as usize;
+
+/// The size of what a build would copy now, on the caller's snapshot. It is kept for the schema version and
+/// until the pages in use of the file grow or shrink by about a tenth; `fresh` takes it again, for the moment
+/// before a build starts, since a small table can grow a lot inside a large file.
+pub(crate) fn copy_size(c: &Connection, state: &State, fresh: bool) -> Result<Size> {
+    let version: i64 = row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
+    let all: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+    let free: i64 = row_cached(c, "PRAGMA freelist_count", [], |r| r.get(0))?;
+    let page: i64 = row_cached(c, "PRAGMA page_size", [], |r| r.get(0))?;
+    let used = (all - free).max(0) as f64 * page as f64;
+    let key = (version, (used.max(1.0).log2() * 8.0) as i64);
+    if !fresh
+        && let Some((at, size)) = *lock(&state.8)
+        && at == key
+    {
+        return Ok(size);
+    }
+    let mut size = Size::default();
+    for t in tables(c)? {
+        let one = table_size(c, &t, used)?;
+        size.tables += 1.0;
+        size.rows += one.rows;
+        size.bytes += one.bytes;
+    }
+    *lock(&state.8) = Some((key, size));
+    Ok(size)
+}
+
+/// The rows and bytes of one table, from a few seeks by rowid. The rows are the range of its rowids times the
+/// share of it that the runs read show to be taken, so gaps are measured and not counted; the bytes are the
+/// rows times the average of the rows read. Where the rowids fall in clusters far apart the runs see only
+/// the clusters, and the rows are then too many: never more than `file` bytes could hold.
+fn table_size(c: &Connection, t: &Table, file: f64) -> Result<Size> {
+    // in groups, so that a table of many columns stays within SQLite's depth of an expression
+    let length = t
+        .columns
+        .chunks(50)
+        .map(|group| {
+            let each: Vec<String> = group
+                .iter()
+                .map(|(name, _)| format!("coalesce(octet_length({}), 0)", quote(name)))
+                .collect();
+            format!("({})", each.join(" + "))
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let length = if length.is_empty() {
+        "0".to_string()
+    } else {
+        length
+    };
+    let (key, table) = (t.key, quote(&t.name));
+    let mut run = c.conn.prepare(&format!(
+        "SELECT {key}, {length} FROM main.{table} WHERE {key} >= ?1 ORDER BY {key} LIMIT ?2"
+    ))?;
+    let mut read = |from: i64, limit: usize| -> Result<Vec<(i64, i64)>> {
+        let rows = run
+            .query_map([from, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    };
+    let head = read(i64::MIN, SAMPLE_ROWS + 1)?;
+    let bytes_of = |rows: &[(i64, i64)]| rows.iter().map(|r| r.1 as f64).sum::<f64>();
+    if head.len() <= SAMPLE_ROWS {
+        return Ok(Size {
+            tables: 1.0,
+            rows: head.len() as f64,
+            bytes: bytes_of(&head),
+        });
+    }
+    let low = head[0].0;
+    let high: i64 = c
+        .conn
+        .query_row(&format!("SELECT max({key}) FROM main.{table}"), [], |r| {
+            r.get(0)
+        })?;
+    let width = i128::from(high) - i128::from(low);
+    let (mut seen, mut bytes, mut steps, mut span) = (0usize, 0.0, 0usize, 0.0);
+    for i in 0..SAMPLE_RUNS {
+        let at = i128::from(low) + width * i128::from(2 * i + 1) / i128::from(2 * SAMPLE_RUNS);
+        // between `low` and `high`, so it is a rowid's number
+        let rows = read(at as i64, SAMPLE_RUN)?;
+        seen += rows.len();
+        bytes += bytes_of(&rows);
+        if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+            steps += rows.len() - 1;
+            span += (i128::from(last.0) - i128::from(first.0)) as f64;
+        }
+    }
+    let average = bytes / seen.max(1) as f64;
+    let taken = if span > 0.0 { steps as f64 / span } else { 0.0 };
+    // a row takes a few bytes of its own beside its values
+    let rows = (1.0 + width as f64 * taken)
+        .min(file / (average + 4.0))
+        .max(SAMPLE_ROWS as f64 + 1.0);
+    Ok(Size {
+        tables: 1.0,
+        rows,
+        bytes: rows * average,
+    })
+}
+
+/// Whether a copy of `rows` rows with `pending` changes to catch up is cheaper to build again (#710). The
+/// tables are sized only when the catch-up costs more than a build of the rows alone would.
+fn far_behind(c: &Connection, state: &State, rows: i64, pending: i64) -> Result<bool> {
+    use crate::worth::cost::rebuild_is_cheaper;
+    if !rebuild_is_cheaper(0.0, rows, 0.0, pending) {
+        return Ok(false);
+    }
+    let size = copy_size(c, state, false)?;
+    Ok(rebuild_is_cheaper(size.tables, rows, size.bytes, pending))
+}
+
 /// What the copy's log and state say, read in the caller's snapshot with statements that stay prepared (#616): the
 /// router reads it on every automatic choice, so one statement for the state rows, the last log position and the
 /// first one, and one for the schema version, instead of eight prepared again each time. A copy with no log or state
@@ -1712,10 +1846,10 @@ fn step(
     // gate and builds from this snapshot. The old copy and the log stay as they are until the new copy is
     // renamed over it, and the new copy starts at this snapshot's `high`: a change committed meanwhile is
     // in the log after it, and the next catch-up takes it.
-    let usable = usable
-        && slot
-            .as_ref()
-            .is_some_and(|s| !crate::worth::cost::rebuild_is_cheaper(s.rows, high - s.watermark));
+    let usable = match slot.as_ref() {
+        Some(s) if usable => !far_behind(c, state, s.rows, high - s.watermark)?,
+        _ => false,
+    };
     if let Some(gate) = gate {
         // the break-even rule on this snapshot: its count of pending changes, not the one the
         // routing read earlier
@@ -3126,17 +3260,111 @@ mod tests {
     #[test]
     fn the_share_is_where_the_two_prices_meet() {
         use crate::worth::cost::*;
-        // the kit's own sizes: about 125,000 changes at 1M rows and about 1.1M at 10M (#710)
+        // the table of the catch-up kit, about 24 bytes of values a row (#710)
         for (rows, lo, hi) in [
             (1_000_000, 120_000, 130_000),
-            (10_000_000, 1_090_000, 1_140_000),
+            (10_000_000, 1_050_000, 1_110_000),
         ] {
-            assert!(!rebuild_is_cheaper(rows, lo), "{rows} rows, {lo} changes");
-            assert!(rebuild_is_cheaper(rows, hi), "{rows} rows, {hi} changes");
+            assert!(
+                !rebuild_is_cheaper(1.0, rows, 24.0 * rows as f64, lo),
+                "{rows} rows, {lo} changes"
+            );
+            assert!(
+                rebuild_is_cheaper(1.0, rows, 24.0 * rows as f64, hi),
+                "{rows} rows, {hi} changes"
+            );
         }
-        assert!(!rebuild_is_cheaper(1_000_000, 0));
+        assert!(!rebuild_is_cheaper(1.0, 1_000_000, 0.0, 0));
         // a small table never pays the base of a rebuild for a handful of changes
-        assert!(!rebuild_is_cheaper(100, 5_000));
+        assert!(!rebuild_is_cheaper(1.0, 100, 0.0, 5_000));
+    }
+
+    fn sizes(name: &str, sql: &str) -> Size {
+        let dir = std::env::temp_dir().join(format!("humemdb-size-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("s.db")).unwrap();
+        db.execute_batch(sql).unwrap();
+        let size = db
+            .snapshot(|c| copy_size(c, &db.shared.analytics, true))
+            .unwrap();
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+        size
+    }
+
+    const TEN_THOUSAND: &str =
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10000) ";
+
+    #[test]
+    fn a_build_is_sized_by_what_it_copies_and_nothing_else() {
+        // a small table is read whole
+        let small = sizes(
+            "small",
+            "CREATE TABLE t (a TEXT, b BLOB); INSERT INTO t VALUES ('abc', x'0102'), (NULL, NULL)",
+        );
+        assert_eq!(
+            small,
+            Size {
+                tables: 1.0,
+                rows: 2.0,
+                bytes: 5.0
+            }
+        );
+        // 100 bytes a row, beside an index, a table without rowids, vectors, a text index, and free pages
+        let plain = format!(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT); {TEN_THOUSAND} \
+             INSERT INTO t SELECT n, printf('%0*d', 100, n) FROM c"
+        );
+        let alone = sizes("alone", &plain);
+        assert!((alone.rows - 10_000.0).abs() < 1.0, "{alone:?}");
+        assert!((alone.bytes / 1_040_000.0 - 1.0).abs() < 0.05, "{alone:?}");
+        let beside = sizes(
+            "beside",
+            &format!(
+                "{plain}; CREATE INDEX i ON t(s); CREATE TABLE w (k TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID; \
+                 INSERT INTO w VALUES ('a', zeroblob(100000)); CREATE VIRTUAL TABLE vecs USING vec1(vector); \
+                 {TEN_THOUSAND} INSERT INTO vecs(rowid, vector) SELECT n, zeroblob(512) FROM c; \
+                 CREATE TABLE gone (b BLOB); {TEN_THOUSAND} INSERT INTO gone SELECT zeroblob(500) FROM c; DROP TABLE gone"
+            ),
+        );
+        assert_eq!(alone, beside);
+        // a page size changes nothing
+        for page in [1024, 65536] {
+            let other = sizes(
+                &format!("page{page}"),
+                &format!("PRAGMA page_size = {page}; VACUUM; {plain}"),
+            );
+            assert_eq!(alone, other, "page size {page}");
+        }
+    }
+
+    #[test]
+    fn gaps_in_the_rowid_are_not_counted_as_rows() {
+        let rows = |name: &str, key: &str| {
+            sizes(
+                name,
+                &format!(
+                    "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER); {TEN_THOUSAND} \
+                     INSERT INTO t SELECT {key}, 1 FROM c"
+                ),
+            )
+            .rows
+        };
+        for (name, key) in [
+            ("every-tenth", "n * 10"),
+            ("spread", "n * 100000000000 + n % 7"),
+            ("negative", "n - 5000"),
+        ] {
+            let got = rows(name, key);
+            assert!((got / 10_000.0 - 1.0).abs() < 0.2, "{name}: {got}");
+        }
+        // two clusters far apart are counted as too many rows, and no more than the file could hold
+        let got = rows(
+            "clusters",
+            "CASE WHEN n <= 5000 THEN n ELSE n + 1000000000000 END",
+        );
+        assert!((10_000.0..200_000.0).contains(&got), "clusters: {got}");
     }
 
     #[test]

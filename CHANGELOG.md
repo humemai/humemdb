@@ -1,3 +1,7 @@
+# Unreleased
+
+- With the `analytics` feature, one write after a background build or catch-up of the DuckDB copy could take much longer than any other (up to 0.9 s at 10,000,000 rows): it copied the whole write-ahead log that had grown while the copy was read back into the database file. The background thread now does most of that itself, with `PASSIVE` checkpoints, when it ends its read ([#846](https://github.com/humemai/humemdb/issues/846)). Durability does not change.
+
 # Changes in 0.5.1
 
 0.5.1 repairs backups. Upgrade if you make backups with `VACUUM INTO`.

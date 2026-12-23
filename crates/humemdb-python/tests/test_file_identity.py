@@ -397,7 +397,15 @@ def build(db):
 
 db = make("parent.db")
 # the first use of DuckDB in this process
-first = threading.Thread(target=build, args=(db,))
+failed = []
+
+def build_first():
+    try:
+        build(db)
+    except BaseException as e:
+        failed.append(repr(e))
+
+first = threading.Thread(target=build_first)
 first.start()
 time.sleep(delay)
 pid = os.fork()
@@ -417,7 +425,7 @@ if not done:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
 first.join()
-print("ok" if done and not status else f"hung or failed: {done} {status}", flush=True)
+print("ok" if done and not status and not failed else f"hung or failed: {done} {status} {failed}", flush=True)
 """
 
 
@@ -459,16 +467,20 @@ def read(db):
 db = make("parent.db")
 read(db)
 building, stop = threading.Event(), threading.Event()
+failed = []
 
 def rebuild():
     n = 0
-    while not stop.is_set():
-        # a schema change: the copy is built again
-        db.execute(f"CREATE TABLE d{n} (x)")
-        n += 1
-        building.set()
-        db._engine_on_copy(Q)
-        building.clear()
+    try:
+        while not stop.is_set():
+            # a schema change: the copy is built again
+            db.execute(f"CREATE TABLE d{n} (x)")
+            n += 1
+            building.set()
+            db._engine_on_copy(Q)
+            building.clear()
+    except BaseException as e:
+        failed.append(repr(e))
 
 builder = threading.Thread(target=rebuild)
 builder.start()
@@ -496,7 +508,7 @@ for i in range(10):
         break
 stop.set()
 builder.join()
-print("bad", bad, flush=True)
+print("bad", bad, failed, flush=True)
 """
 
 
@@ -506,7 +518,7 @@ print("bad", bad, flush=True)
 @pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
 def test_a_child_forked_while_the_copy_builds_may_use_duckdb(tmp_path):
     done = run_script(FORK_WHILE_THE_COPY_BUILDS, tmp_path, timeout=300)
-    assert done.stdout.strip() == "bad 0", done.stderr
+    assert done.stdout.strip() == "bad 0 []", done.stderr
 
 
 TWO_THREADS_FORK = """

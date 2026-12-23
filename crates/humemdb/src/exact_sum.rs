@@ -85,7 +85,7 @@
 
 use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::PoisonError;
 
 use duckdb::ffi;
 
@@ -554,31 +554,86 @@ unsafe fn register_all(con: ffi::duckdb_connection) -> Result<(), String> {
     }
 }
 
-/// Held while DuckDB is opened, from its configuration to its first statements, and by a thread that forks
-/// ([`crate::lock_for_fork`]). `true` once DuckDB was warmed up in this process.
+// A forked child unlocks what the fork held. Where the standard library's `RwLock` is a futex (and on Windows,
+// which has no fork) that is safe. Elsewhere (macOS) it queues the waiting threads and wakes them when it is
+// unlocked, and the child has none of those threads: there the lock is a `Mutex`, and opens take turns.
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
+use std::sync::{RwLock as EntryLock, RwLockReadGuard as Shared, RwLockWriteGuard as Alone};
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+)))]
+use in_turns::{Guard as Shared, Guard as Alone, Lock as EntryLock};
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd"
+)))]
+mod in_turns {
+    use std::sync::{LockResult, Mutex, MutexGuard};
+
+    pub(super) struct Lock<T>(Mutex<T>);
+    pub(super) type Guard<'a, T> = MutexGuard<'a, T>;
+
+    impl<T> Lock<T> {
+        pub(super) const fn new(value: T) -> Self {
+            Lock(Mutex::new(value))
+        }
+        pub(super) fn read(&self) -> LockResult<Guard<'_, T>> {
+            self.0.lock()
+        }
+        pub(super) fn write(&self) -> LockResult<Guard<'_, T>> {
+            self.0.lock()
+        }
+    }
+}
+
+/// Held shared while DuckDB is opened, from its configuration to its first statements, and alone by the first
+/// [`warm_up`] and by a thread that forks ([`crate::lock_for_fork`]). `true` once [`warm_up`] ran in this process.
 ///
 /// DuckDB makes some of what it keeps for the process on first use, such as the grammar of its parser and its
 /// keyword list, behind the guard C++ puts around a function-local static. A child forked while a thread is
 /// inside such a guard waits for it for ever (#885). So the first open runs [`warm_up`] under this lock, and a
-/// fork waits for it.
+/// fork waits for it, and for the opens that run.
 ///
 /// Lock order at a fork: the Python binding's map of files, the list of the copy's threads, this lock, then
 /// SQLite's static mutexes. A thread that holds this lock takes none of the others, and only calls DuckDB, so
-/// the thread that forks cannot wait for a thread that waits for it.
-static ENTRY: Mutex<bool> = Mutex::new(false);
+/// the thread that forks cannot wait for a thread that waits for it. No thread takes it twice: a second shared
+/// lock could wait for a fork that waits for the first.
+static ENTRY: EntryLock<bool> = EntryLock::new(false);
 
-pub(crate) fn entry() -> MutexGuard<'static, bool> {
-    ENTRY.lock().unwrap_or_else(PoisonError::into_inner)
+/// What a thread holds over a fork.
+pub(crate) type ForkEntry = Alone<'static, bool>;
+
+/// The lock alone: for a fork.
+pub(crate) fn fork_entry() -> ForkEntry {
+    ENTRY.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// [`entry`], with DuckDB warmed up: what every open of DuckDB holds.
-pub(crate) fn warm_entry() -> MutexGuard<'static, bool> {
-    let mut warm = entry();
-    if !*warm {
-        // one that fails is tried again by the next open, and what made it fail shows in the open that follows
-        *warm = warm_up().is_ok();
+/// The lock shared, with DuckDB warmed up: what every open of DuckDB holds.
+pub(crate) fn open_entry() -> Shared<'static, bool> {
+    let warm = *ENTRY.read().unwrap_or_else(PoisonError::into_inner);
+    if !warm {
+        let mut warm = fork_entry();
+        if !*warm {
+            // one that fails is tried again by the next open, and what made it fail shows in the open that follows
+            *warm = warm_up().is_ok();
+        }
     }
-    warm
+    ENTRY.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Do once, in a database in memory with one thread, what a build, a catch-up, and a read of the copy do, with
@@ -588,7 +643,7 @@ fn warm_up() -> Result<(), duckdb::Error> {
     use duckdb::types::Value as D;
     let fail = || duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), None);
     // SAFETY: each handle is created, used and, unless it moves into `_db`, destroyed here
-    let (conn, _db) = unsafe {
+    let (_db, conn) = unsafe {
         let mut config = closed_config(false).ok_or_else(fail)?;
         let one = ffi::duckdb_set_config(config, c"threads".as_ptr(), c"1".as_ptr());
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
@@ -605,7 +660,8 @@ fn warm_up() -> Result<(), duckdb::Error> {
         let registered = register_all(con);
         ffi::duckdb_disconnect(&mut con);
         registered.map_err(|_| fail())?;
-        (duckdb::Connection::open_from_raw(db)?, guard)
+        let conn = duckdb::Connection::open_from_raw(db)?;
+        (guard, conn)
     };
     conn.execute_batch(
         "CREATE SCHEMA w; CREATE TABLE w.\"t\" (\"rowid\" BIGINT, \"i\" BIGINT, \"r\" DOUBLE, \"d\" DATE, \
@@ -736,7 +792,7 @@ impl Duck {
             ),
             None => None,
         };
-        let entry = warm_entry();
+        let entry = open_entry();
         // SAFETY: each handle is created, used and, unless it moves into the result, destroyed here
         unsafe {
             // DuckDB names the log of `a?b.db` `a.wal?b.db`, which the names it allows by itself do not cover: there
@@ -808,9 +864,18 @@ impl Duck {
 
 #[cfg(test)]
 mod tests {
+    /// A failed warm-up is silent, and the fix for #885 is then off: a DuckDB that refuses one of its
+    /// statements must fail here.
+    #[test]
+    fn the_warm_up_runs() {
+        super::warm_up().unwrap();
+    }
+
     /// A fork holds the lock that every open of DuckDB takes (#885): an open waits until the fork is over.
     #[test]
     fn an_open_of_duckdb_waits_for_a_fork() {
+        // warmed up before the locks are taken, so that only the lock explains the wait below
+        drop(super::Duck::open(None, false).unwrap());
         let locks = crate::lock_for_fork();
         let open = std::thread::spawn(|| drop(super::Duck::open(None, false).unwrap()));
         std::thread::sleep(std::time::Duration::from_millis(200));

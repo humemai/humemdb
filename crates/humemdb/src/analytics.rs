@@ -964,6 +964,41 @@ impl Database {
         }
     }
 
+    /// Test only (#839): build or catch up the copy on the background thread, as the automatic choice does, and wait for
+    /// that thread to end; the error says why it failed. A failure of an earlier call is forgotten first.
+    #[cfg(feature = "failpoints")]
+    #[doc(hidden)]
+    pub fn work_on_copy(&self) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let version: i64 = self.snapshot(|c| {
+            Ok(c.conn
+                .query_row("PRAGMA schema_version", [], |r| r.get(0))?)
+        })?;
+        {
+            let mut build = lock(&self.shared.analytics.2);
+            if matches!(*build, Build::Failed(..)) {
+                *build = Build::Idle;
+            }
+        }
+        self.shared.judged.unrepaid.store(0, Relaxed);
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        match self.start_work(version, Work::Build, Some(done)) {
+            Started::Building => {}
+            Started::NoReader => return Err(analytics_error("no reader connection")),
+            Started::Failed(why) => return Err(analytics_error(why)),
+        }
+        let generation = self.shared.judged.build_gen.load(Relaxed);
+        // nothing is sent: the end of the thread drops the sender
+        let _ = wait.recv();
+        if self.shared.judged.build_busy_gen.load(Relaxed) == generation {
+            return Err(analytics_error("a lock the build needs stayed busy"));
+        }
+        match self.build_failure(version, None) {
+            Some(why) => Err(analytics_error(why)),
+            None => Ok(()),
+        }
+    }
+
     /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
     /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
     /// write would pay for entries that nothing reads.

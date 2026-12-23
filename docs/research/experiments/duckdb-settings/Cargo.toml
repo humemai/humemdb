@@ -1,0 +1,26 @@
+[package]
+name = "humemdb-duckdb-settings"
+version = "0.5.1"
+description = "Resource settings of the DuckDB copy while it is built and caught up (issue #839); measurement harness, not published"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/humemai/humemdb"
+publish = false
+
+# Not a member of the workspace: the bundled DuckDB takes minutes to compile (the same as bench/route-calibration).
+[workspace]
+
+[dependencies]
+# `failpoints` carries the two test-only hooks: the settings from the environment and `Database::work_on_copy`
+humemdb = { path = "../../../../crates/humemdb", features = ["analytics", "failpoints"] }
+serde_json = "1.0.157"
+
+# The release profile of the workspace.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+# As the workspace: DuckDB at -O2 in a dev build (the kit's smoke on a small machine).
+[profile.dev.package.libduckdb-sys]
+opt-level = 2

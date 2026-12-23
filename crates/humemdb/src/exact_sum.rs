@@ -602,6 +602,22 @@ pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_
                 return None;
             }
         }
+        // Test only (#839), for docs/research/experiments/duckdb-settings: resource settings from the environment
+        #[cfg(feature = "failpoints")]
+        for (var, name) in [
+            ("HUMEMDB_TEST_DUCKDB_THREADS", c"threads"),
+            ("HUMEMDB_TEST_DUCKDB_MEMORY_LIMIT", c"memory_limit"),
+            ("HUMEMDB_TEST_DUCKDB_ASYNC_THREADS", c"async_threads"),
+        ] {
+            let Ok(value) = std::env::var(var) else {
+                continue;
+            };
+            let value = std::ffi::CString::new(value).ok()?;
+            if ffi::duckdb_set_config(config, name.as_ptr(), value.as_ptr()) != ffi::DuckDBSuccess {
+                ffi::duckdb_destroy_config(&mut config);
+                return None;
+            }
+        }
     }
     Some(config)
 }

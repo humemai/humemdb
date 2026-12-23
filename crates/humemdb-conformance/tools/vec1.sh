@@ -22,7 +22,7 @@ fi
 mkdir -p "$out/dl"
 cd "$out/dl"
 for f in "sqlite-src-$version.zip" "sqlite-amalgamation-$version.zip"; do
-  [ -f "$f" ] || curl -fsSLO "https://sqlite.org/$year/$f"
+  [ -f "$f" ] || curl -fsSLO --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 "https://sqlite.org/$year/$f"
 done
 printf '%s  %s\n%s  %s\n' \
   "$src_sha" "sqlite-src-$version.zip" \

@@ -553,11 +553,12 @@ fn large(
     Ok(())
 }
 
-/// The whole engine decision, on a file so small that the statement stays on SQLite (the cost rule says so): `query_routed`
-/// against `query_on(Sqlite)`, in pairs of alternating order, on texts the handle has not seen. Only spaces differ between
-/// texts (and between the two arms of a pair), so the remembered verdict never applies and both arms prepare a new text. The
-/// routed call walks the facts, `meaning_kept`, the column names and the estimate; the run fails when a call did not end
-/// at the cost rule's "SQLite is enough even with no changes waiting" (a refusal or a missing copy is a shorter path).
+/// The whole engine decision, on a file so small that the statement stays on SQLite (the cost rule says so):
+/// `query_routed` against `query_on(Sqlite)`, in pairs of alternating order, on texts the handle has not seen. Only
+/// spaces differ between texts (and between the two arms of a pair), so the remembered verdict never applies and both
+/// arms prepare a new text. The routed call reads the facts, the column names, the check that writes the text for
+/// DuckDB, and the estimate; the run fails when a call did not end at the cost rule's "SQLite is enough even with no
+/// changes waiting" (a refusal or a missing copy is a shorter path).
 #[cfg(feature = "analytics")]
 fn choice(db: &Database, rows: i64, rep: usize, texts: usize, out: &mut Out) -> R<()> {
     use humemdb::Engine;

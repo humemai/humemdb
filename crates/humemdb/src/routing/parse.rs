@@ -16,6 +16,13 @@ use crate::Value;
 
 /// Parse one statement and check it. `Ok` is the text DuckDB gets, `Err` the reason to stay on SQLite.
 pub fn rewritten(sql: &str, params: &[Value], catalog: &Catalog) -> Result<String, String> {
+    // the walk names a subquery without a name `_hdb_src1` and so on
+    if sql.to_ascii_lowercase().contains(walk::GENERATED) {
+        return Err(format!(
+            "a name that begins `{}` is the router's own",
+            walk::GENERATED
+        ));
+    }
     if limit_comma(sql)? {
         return Err("`LIMIT a, b` has its offset first in SQLite".into());
     }

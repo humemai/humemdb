@@ -7,7 +7,8 @@
 //! The statement is read as a tree, each name is resolved in its own scope, and each expression gets a
 //! type from the declaration of its own table (`parse`, `scope`, `types`, #857). Each operator, function,
 //! and literal has one rule (`rules`), and `walk` writes the text DuckDB gets from the tree as it checks
-//! it. A node without a rule, an unknown type, or an unknown name stays on SQLite, so a refusal costs
+//! it. DuckDB resolves no name: a column is written with its source, a result name as its expression or
+//! its column number. A node without a rule, an unknown type, or an unknown name stays on SQLite, so a refusal costs
 //! speed and never an answer. Each widening is checked by running the statement on both engines
 //! (`tests/routing.rs`, `tests/differential.rs`).
 //!
@@ -1783,7 +1784,7 @@ mod tests {
                 &f
             )
             .unwrap(),
-            "SELECT g, humemdb_avg_int(i) AS a, humemdb_sum_real(r), humemdb_avg_real(r), count(*) FROM t GROUP BY g HAVING (humemdb_avg_int(i) > 1)"
+            r#"SELECT "t"."g", humemdb_avg_int("t"."i") AS "a", humemdb_sum_real("t"."r"), humemdb_avg_real("t"."r"), count(*) FROM "t" GROUP BY "t"."g" HAVING (humemdb_avg_int("t"."i") > 1)"#
         );
         // a column of a subquery has the type of what it holds, not of a column elsewhere that has its name
         assert_eq!(
@@ -1793,7 +1794,7 @@ mod tests {
                 &f
             )
             .unwrap(),
-            "SELECT humemdb_sum_int(r), humemdb_avg_int(r) FROM (SELECT i AS r FROM t) AS q"
+            r#"SELECT humemdb_sum_int("q"."r"), humemdb_avg_int("q"."r") FROM (SELECT "t"."i" AS "r" FROM "t") AS "q""#
         );
         assert_eq!(
             duck(
@@ -1802,7 +1803,7 @@ mod tests {
                 &f
             )
             .unwrap(),
-            "SELECT humemdb_sum_real(x) FROM (SELECT humemdb_nan_null(r * 1000) AS x FROM t) AS q"
+            r#"SELECT humemdb_sum_real("q"."x") FROM (SELECT humemdb_nan_null("t"."r" * 1000) AS "x" FROM "t") AS "q""#
         );
         for no in [
             "SELECT avg(DISTINCT r) FROM t",
@@ -1830,10 +1831,10 @@ mod tests {
             )
             .unwrap(),
             format!(
-                "SELECT {}, (- r) FROM t WHERE ({} > 1) ORDER BY {}, (i * 2)",
-                w("s * ((i * r))"),
-                w("r - s"),
-                w("r + 1")
+                r#"SELECT {}, (- "t"."r") FROM "t" WHERE ({} > 1) ORDER BY {}, ("t"."i" * 2)"#,
+                w(r#""t"."s" * (("t"."i" * "t"."r"))"#),
+                w(r#""t"."r" - "t"."s""#),
+                w(r#""t"."r" + 1"#)
             ),
         );
         // a chain inside a call or a subquery is its own, and so is one inside brackets that no chain holds
@@ -1845,16 +1846,20 @@ mod tests {
             )
             .unwrap(),
             format!(
-                "SELECT max({}), (SELECT min({}) FROM t) FROM t WHERE ((- ({})) < 0)",
-                w("r * s"),
-                w("r - s"),
-                w("r * s")
+                r#"SELECT max({}), (SELECT min({}) FROM "t") FROM "t" WHERE ((- ({})) < 0)"#,
+                w(r#""t"."r" * "t"."s""#),
+                w(r#""t"."r" - "t"."s""#),
+                w(r#""t"."r" * "t"."s""#)
             ),
         );
         // a sign belongs to its operand, also in the middle of a chain
         assert_eq!(
             duck("SELECT r * -s + 1, s - -r FROM t", &[], &f).unwrap(),
-            format!("SELECT {}, {} FROM t", w("(r * (- s)) + 1"), w("s - (- r)"))
+            format!(
+                r#"SELECT {}, {} FROM "t""#,
+                w(r#"("t"."r" * (- "t"."s")) + 1"#),
+                w(r#""t"."s" - (- "t"."r")"#)
+            )
         );
         // a literal chain may overflow too (1e14 * 1e14 ... * 0): it is wrapped, and DuckDB folds it
         assert_eq!(
@@ -1902,7 +1907,7 @@ mod tests {
     #[test]
     fn each_parameter_takes_the_type_of_its_own_place() {
         let f = facts(&[], &["a", "b"]);
-        let q = "SELECT ? || 'x', a FROM (SELECT a FROM t WHERE s = ? ) q JOIN u ON u.a = ? AND u.s = ? WHERE q.a > ? LIMIT ?";
+        let q = "SELECT ? || 'x', q.a FROM (SELECT a FROM t WHERE s = ? ) q JOIN u ON u.a = ? AND u.s = ? WHERE q.a > ? LIMIT ?";
         let good = [
             Value::from("p"),
             Value::from("p"),
@@ -2240,15 +2245,34 @@ mod tests {
         ] {
             assert!(run(sql), "{sql}");
         }
-        // GROUP BY, HAVING, a larger ORDER BY term, a subquery use and the outer use of an inner alias
+        // GROUP BY, HAVING and a larger ORDER BY term take the column of the name, as SQLite does: it is
+        // written with its source, so DuckDB cannot take the result name (DuckDB refuses the bare column
+        // beside an aggregate, and SQLite answers)
+        for (sql, part) in [
+            (
+                "SELECT b AS hits FROM t WHERE hits = 5",
+                r#"("t"."hits" = 5)"#,
+            ),
+            (
+                "SELECT count(*) AS hits FROM t GROUP BY hits",
+                r#"GROUP BY "t"."hits""#,
+            ),
+            (
+                "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
+                r#"HAVING ("t"."importance" > 1)"#,
+            ),
+            (
+                "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
+                r#"ORDER BY ("t"."importance" + 1)"#,
+            ),
+        ] {
+            let got = duck(sql, &[], &f).unwrap();
+            assert!(got.contains(part), "{sql}: {got}");
+        }
+        // names that no source declares, and a string as a name
         for sql in [
-            "SELECT b AS hits FROM t WHERE hits = 5",
             "SELECT count(*) FROM (SELECT b AS hits WHERE hits > 1) s",
             "SELECT b AS hits FROM t ORDER BY 5 IN (0, hits, 2), b",
-            "SELECT count(*) AS hits FROM t GROUP BY hits",
-            "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
-            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
-            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY -importance",
             "SELECT a FROM (SELECT b AS hits FROM t) s WHERE hits > 2",
             "SELECT a FROM (SELECT b hits FROM t) s WHERE 2 < hits",
             "SELECT a FROM (SELECT b AS offset FROM t) s WHERE offset > 2",

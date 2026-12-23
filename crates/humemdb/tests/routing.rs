@@ -1987,6 +1987,9 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent ORDER BY hits DESC, agent",
         "SELECT t.agent, count(*) AS hits FROM t JOIN t u ON u.hits = t.hits GROUP BY t.agent ORDER BY hits DESC, t.agent",
         "SELECT (SELECT avg(score) AS score FROM t) AS q, score FROM t",
+        // the column of the name wins over the result name, in both engines: it is written with its table
+        "SELECT count(*) AS hits FROM t GROUP BY hits ORDER BY 1",
+        "SELECT agent AS hits FROM t WHERE hits = 5",
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
@@ -1994,13 +1997,11 @@ fn an_alias_in_the_outer_select_list_keeps_the_common_forms_on_duckdb() {
         same(sql, &want, &got.rows);
     }
     for sql in [
-        "SELECT count(*) AS hits FROM t GROUP BY hits",
         "SELECT agent, count(*) AS hits FROM t GROUP BY agent HAVING hits > 1 ORDER BY agent",
         "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY score + 1",
         "SELECT agent, avg(score) AS score FROM t GROUP BY agent ORDER BY -score, agent",
         "SELECT agent, count(*) AS hits FROM t WHERE hits > (SELECT avg(hits) FROM t) GROUP BY agent",
-        // the alias is text, and a table may not hold the column: the name may point at the alias
-        "SELECT agent AS hits FROM t WHERE hits = 5",
+        // a number in a list beside a column that may be text
         "SELECT agent AS hits FROM t ORDER BY 5 IN (0, hits, 2), agent",
     ] {
         let want = db.query(sql, &[]).unwrap();

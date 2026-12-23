@@ -191,7 +191,11 @@ pub fn unary(op: UnaryOperator, e: Ex) -> R<Ex> {
             arithmetic_operand(e)?;
             Ok(Ex::new(e.t))
         }
-        UnaryOperator::Positive => Ok(e),
+        // `+'05'` is text in SQLite, and DuckDB has no `+` of a text
+        UnaryOperator::Positive => {
+            arithmetic_operand(e)?;
+            Ok(e)
+        }
         UnaryOperator::BitwiseNot => Err("the operator `~`".into()),
     }
 }

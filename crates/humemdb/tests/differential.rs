@@ -4260,3 +4260,209 @@ fn the_findings_of_the_review_of_857_answer_as_sqlite_does() {
     assert!(t.routed > 0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The findings of the second review of #857: a name that DuckDB resolved by its own rules, and a sign on a text.
+#[test]
+fn names_that_duckdb_would_resolve_otherwise_answer_as_sqlite_does() {
+    let dir = scratch("names857");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT);
+         INSERT INTO t VALUES (1, 'b'), (2, 'duckdb'), (3, 'main');
+         CREATE TABLE p ("user" TEXT, "current_user" TEXT);
+         INSERT INTO p VALUES ('b', 'b'), ('zz', 'zz');
+         CREATE TABLE o (id INTEGER PRIMARY KEY, k INTEGER, x INTEGER);
+         INSERT INTO o VALUES (1, 1, -5), (2, 2, 7);
+         CREATE TABLE a (v INTEGER);
+         INSERT INTO a VALUES (2);
+         CREATE TABLE b (id INTEGER PRIMARY KEY);
+         INSERT INTO b VALUES (1), (2);
+         CREATE TABLE i (x INTEGER, g INTEGER);
+         INSERT INTO i VALUES (3, 1), (-3, 2);"#,
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT user FROM p WHERE EXISTS (SELECT 1 FROM t WHERE t.s = user)",
+        r#"SELECT "current_user" FROM p WHERE EXISTS (SELECT 1 FROM t WHERE t.s = current_user)"#,
+        "SELECT o.id, (SELECT b.id AS k FROM a JOIN b ON b.id = k ORDER BY b.id DESC LIMIT 1) FROM o ORDER BY o.id",
+        "SELECT (SELECT o.x AS x FROM i GROUP BY i.g HAVING x > 0 LIMIT 1) FROM o ORDER BY 1",
+        "SELECT +'05' FROM t",
+        "SELECT id FROM t WHERE s = +'b'",
+        // the names the caller sees are SQLite's
+        "SELECT * FROM (SELECT id, s FROM t) ORDER BY 1",
+        "SELECT q.*, o.* FROM (SELECT ID, S AS Label FROM t) q JOIN o ON o.id = q.id ORDER BY 1",
+        "SELECT t.ID, T.s, t.id + 1, -t.id, (t.id), o.K AS \"A B\" FROM t JOIN o ON o.id = t.id ORDER BY 1",
+        "SELECT ID, T.s, id + 1, -id, (id), o.K AS \"A B\" FROM t, o ORDER BY 1, 6",
+        "SELECT Label, label AS Other FROM (SELECT s AS LABEL FROM t) ORDER BY 1",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed >= 6, "only {} were routed", t.routed);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every clause, against every set of places where a name exists: a column of the first source, of a second
+/// source, a result name, a column or a result name of the `SELECT` around it. The names are an ordinary one and
+/// words that DuckDB reads as values. No statement may answer otherwise than SQLite does.
+#[test]
+fn a_name_answers_as_sqlite_does_in_every_clause_wherever_it_is_declared() {
+    const HERE: u8 = 1;
+    const SECOND: u8 = 2;
+    const RESULT: u8 = 4;
+    const OUTER: u8 = 8;
+    const OUTER_RESULT: u8 = 16;
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for word in ["k", "user", "current_user", "current_schema"] {
+        let dir = scratch(&format!("matrix-{word}"));
+        let db = Database::open(dir.join("m.db")).unwrap();
+        db.execute_batch(&format!(
+            r#"CREATE TABLE a1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, x INTEGER);
+             CREATE TABLE a0 (id INTEGER PRIMARY KEY, x INTEGER);
+             CREATE TABLE b1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, y INTEGER);
+             CREATE TABLE b0 (id INTEGER PRIMARY KEY, y INTEGER);
+             CREATE TABLE o1 (id INTEGER PRIMARY KEY, "{word}" INTEGER, z INTEGER);
+             CREATE TABLE o0 (id INTEGER PRIMARY KEY, z INTEGER);
+             INSERT INTO a1 VALUES (1, 1, -5), (2, -1, 7), (3, 4, 2);
+             INSERT INTO a0 VALUES (1, -5), (2, 7), (3, 2);
+             INSERT INTO b1 VALUES (1, -3, 1), (2, 6, 2), (3, 0, 3);
+             INSERT INTO b0 VALUES (1, 1), (2, 2), (3, 3);
+             INSERT INTO o1 VALUES (1, 9, -2), (2, -9, 3), (3, 0, 8);
+             INSERT INTO o0 VALUES (1, -2), (2, 3), (3, 8);"#
+        ))
+        .unwrap();
+        for n in [word.to_string(), format!("\"{word}\"")] {
+            for places in 0..32u8 {
+                let has = |p| places & p != 0;
+                let alias = if has(RESULT) {
+                    format!(" AS {n}")
+                } else {
+                    String::new()
+                };
+                let from = format!(
+                    "FROM a{} AS a JOIN b{} AS b ON a.id = b.id",
+                    u8::from(has(HERE)),
+                    u8::from(has(SECOND))
+                );
+                let inner = [
+                    format!("SELECT {n} + a.x{alias} {from} ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} AND {n} > 0 ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} WHERE {n} > 0 ORDER BY a.id LIMIT 2"),
+                    format!("SELECT a.id % 2{alias} {from} GROUP BY {n} ORDER BY 1 DESC LIMIT 2"),
+                    format!(
+                        "SELECT sum(a.x){alias} {from} GROUP BY a.id HAVING {n} > 0 ORDER BY 1 LIMIT 2"
+                    ),
+                    format!("SELECT a.x{alias} {from} ORDER BY {n}, a.id LIMIT 2"),
+                    format!("SELECT a.x{alias} {from} ORDER BY {n} + 0, a.id LIMIT 2"),
+                ];
+                let outer_table = format!("o{} AS o", u8::from(has(OUTER)));
+                let outer_alias = if has(OUTER_RESULT) {
+                    format!("o.z AS {n}")
+                } else {
+                    "o.z".into()
+                };
+                for q in &inner {
+                    let one = q.replace("LIMIT 2", "LIMIT 1");
+                    let mut statements = vec![
+                        format!("SELECT {outer_alias}, ({one}) FROM {outer_table} ORDER BY o.id"),
+                        format!(
+                            "SELECT {outer_alias} FROM {outer_table} WHERE EXISTS ({q}) ORDER BY o.id"
+                        ),
+                    ];
+                    // no SELECT around it
+                    if places & (OUTER | OUTER_RESULT) == 0 {
+                        statements.push(q.clone());
+                    }
+                    for sql in statements {
+                        tally(&db, &sql, &[], &mut t, &mut bad);
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(
+        bad.is_empty(),
+        "{} differ, among them:\n{}",
+        bad.len(),
+        bad[..bad.len().min(15)].join("\n")
+    );
+    println!(
+        "names: {} routed, {} kept, {} refused by both",
+        t.routed, t.kept, t.refused
+    );
+    assert!(t.routed > 1500, "only {} were routed", t.routed);
+}
+
+/// Words that SQLite takes as names and DuckDB reads otherwise when bare: the walk writes every name in
+/// quotes, so a column, a table, an alias and a result name may be called so. (`collate` is not here: a schema
+/// with that word anywhere keeps every read on SQLite.)
+#[test]
+fn a_column_a_table_and_an_alias_named_like_a_duckdb_word_answer_as_sqlite_does() {
+    const WORDS: [&str; 27] = [
+        "case",
+        "union",
+        "except",
+        "intersect",
+        "like",
+        "glob",
+        "regexp",
+        "match",
+        "escape",
+        "cast",
+        "over",
+        "filter",
+        "window",
+        "true",
+        "false",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "with",
+        "natural",
+        "indexed",
+        "values",
+        "returning",
+        "user",
+        "end",
+        "select",
+        "order",
+    ];
+    let dir = scratch("duckwords");
+    let db = Database::open(dir.join("d.db")).unwrap();
+    for (n, w) in WORDS.iter().enumerate() {
+        db.execute_batch(&format!(
+            r#"CREATE TABLE "{w}" (id INTEGER PRIMARY KEY, x INTEGER);
+             CREATE TABLE c{n} (id INTEGER PRIMARY KEY, "{w}" INTEGER);
+             INSERT INTO "{w}" VALUES (1, 4), (2, 6);
+             INSERT INTO c{n} VALUES (1, 7), (2, -3);"#
+        ))
+        .unwrap();
+    }
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for (n, w) in WORDS.iter().enumerate() {
+        for name in [format!("\"{w}\""), w.to_string()] {
+            for sql in [
+                format!("SELECT {name} FROM c{n} ORDER BY id"),
+                format!("SELECT c{n}.{name} FROM c{n} WHERE {name} > 0 ORDER BY {name}"),
+                format!("SELECT x FROM {name} ORDER BY id"),
+                format!("SELECT {name}.x FROM {name} ORDER BY {name}.id"),
+                format!("SELECT {name}.id FROM c{n} AS {name} ORDER BY 1"),
+                format!("SELECT id AS {name} FROM c{n} ORDER BY {name}"),
+                format!("SELECT id AS {name}, count(*) FROM c{n} GROUP BY 1 ORDER BY 1"),
+                format!("SELECT q.{name} FROM (SELECT {name} FROM c{n}) AS q ORDER BY 1"),
+            ] {
+                tally(&db, &sql, &[], &mut t, &mut bad);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    println!(
+        "duckdb words as names: {} routed, {} kept, {} refused by both",
+        t.routed, t.kept, t.refused
+    );
+    assert!(t.routed > 200, "only {} were routed", t.routed);
+    let _ = std::fs::remove_dir_all(dir);
+}

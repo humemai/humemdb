@@ -11,7 +11,9 @@ name: release
 #   1. the input `dry_run` set to false (the default is a dry run: everything is checked, `uv publish --dry-run`
 #      uploads nothing) and the input `confirm` equal to the tag;
 #   2. the tag equal to the version of crates/humemdb-python/pyproject.toml;
-#   3. a successful run of the `wheels` workflow on that very commit (its run id is an input), with the five wheels;
+#   3. a successful run of the `wheels` workflow on that very commit, started by hand (its run id is an input),
+#      with the five wheels: `gh workflow run wheels.yml --ref <tag>`. Such a run builds without the shared
+#      compiler cache; the runs of a push, a pull request, and the schedule use it and are refused;
 #   4. the environment `pypi`, which the owner configures with required reviewers (a reference to an
 #      environment that does not exist creates an unprotected one, so steps 1 to 3 do not depend on it);
 #   5. a trusted publisher registered on PyPI for this repository, this workflow, and that environment.
@@ -33,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       wheels_run_id:
-        description: "Id of the successful run of the wheels workflow on this tag's commit"
+        description: "Id of a successful run of the wheels workflow on this tag's commit, started by hand"
         required: true
       dry_run:
         description: "Check everything and upload nothing (set to false to upload)"
@@ -156,11 +158,12 @@ jobs:
         run: |
           curl -LsSf https://astral.sh/uv/0.13.4/install.sh | env UV_INSTALL_DIR="$RUNNER_TEMP/uv" UV_NO_MODIFY_PATH=1 sh
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
-      - name: The wheels run succeeded on this commit
+      # started by hand: only such a run builds without the shared compiler cache (wheels.yml)
+      - name: The wheels run was started by hand and succeeded on this commit
         run: |
-          read -r name sha conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, .conclusion] | @tsv')
-          [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] \
-            || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion', not wheels on $GITHUB_SHA with success"; exit 1; }
+          read -r name sha conclusion event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, (.conclusion // "unfinished"), .event] | @tsv')
+          [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] && [ "$event" = workflow_dispatch ] \
+            || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion' from '$event', not wheels on $GITHUB_SHA with success from 'workflow_dispatch'. Start one with: gh workflow run wheels.yml --ref $TAG"; exit 1; }
       - name: The five wheels of that run
         run: |
           gh run download "$WHEELS_RUN" --repo "$GITHUB_REPOSITORY" --dir wheels --pattern 'wheel-*'

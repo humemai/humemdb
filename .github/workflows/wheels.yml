@@ -10,8 +10,15 @@ name: wheels
 # hours run every platform, so that a change of a runner image is seen without a code change; a
 # docs-only push builds no wheel.
 #
-# Started by hand with `analytics` on, every platform builds its wheel with the DuckDB feature (with
-# sccache, so a second run shows the time with a cache), runs the same tests on it, builds the normal
+# Pull requests, pushes to main, and the schedule build through sccache on the repository's GitHub Actions
+# cache: DuckDB is C++ that takes up to 28 minutes to compile on a runner with an empty cache and about 3
+# with a warm one (#839). sccache keeps one entry per compiled file, so a run writes only what changed, and
+# the runs on main keep it warm for pull requests. A run started by hand uses no cache: release.yml
+# publishes only the wheels of such a run, so that no published wheel holds an object that another job
+# could have written to the shared cache. The measurement (`analytics`, not publishable) does use it.
+#
+# Started by hand with `analytics` on, every platform builds its wheel with the DuckDB feature, runs the
+# same tests on it, builds the normal
 # wheel too, and compares the two (scripts/measure-wheel.py). Those artifacts are named `measure-*`,
 # outside the `wheel-*` pattern that release.yml publishes. The organization is on GitHub Team (60 concurrent jobs, 5 on
 # macOS), so the legs run in parallel (#384).
@@ -88,7 +95,8 @@ jobs:
     needs: plan
     name: wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.analytics && 180 || 15 }}
+    # a build of DuckDB with an empty cache took 33 minutes for the whole job on musl (#839)
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +118,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist ${{ inputs.analytics && '--features humemdb/analytics' || '' }}
-          sccache: ${{ inputs.analytics == true }}
+          sccache: ${{ github.event_name != 'workflow_dispatch' || inputs.analytics }}
       - name: Wait before the second try
         if: steps.build.outcome == 'failure'
         run: sleep 30
@@ -236,7 +244,8 @@ jobs:
     if: ${{ !inputs.analytics && (github.event_name != 'schedule' || github.repository == 'humemai/humemdb') }}
     name: wheel (cp314t, free-threaded)
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # as above: with DuckDB and an empty cache the build alone takes over 15 minutes
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -257,6 +266,7 @@ jobs:
           maturin-version: v1.16.0
           manylinux: 'off'
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist -i ${{ env.FT_PYTHON }}
+          sccache: ${{ github.event_name != 'workflow_dispatch' }}
       - name: The tests (the GIL must stay off), 4 reader threads included
         run: |
           wheel=$(ls dist/humemdb-*-cp314t-*.whl)

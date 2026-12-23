@@ -27,6 +27,7 @@ Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
 - A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
+- A crate that ships no licence file and its folder in `crates/humemdb-python/third-party-licenses/crates/`: the folder is named after the crate and its version, and holds the text from the crate's repository at that version's tag. A new version means taking the text again, or the components check fails.
 - `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
 - `arrow-array` and `arrow-schema` (and `chrono`, which the binding reads Arrow dates with).
 - `pyo3` and the `maturin` pin in `crates/humemdb-python/pyproject.toml`. After a version bump of the binding, run `uv lock` in that directory.

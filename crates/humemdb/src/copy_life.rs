@@ -27,7 +27,7 @@
 //! with a wait, DuckDB's `duckdb_interrupt`, and the `atexit` shutdown of Abseil and Python's `Py_Finalize`): stop and
 //! join the background work before the process tears the library down, not after.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -66,8 +66,6 @@ static HOOKS: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     /// Set on a background thread.
     static CURRENT: RefCell<Option<Arc<Live>>> = const { RefCell::new(None) };
-    /// Set while this thread holds [`LIVE`] across a fork ([`lock_list`]): it must not lock it again.
-    static FORKING: Cell<bool> = const { Cell::new(false) };
 }
 
 unsafe extern "C" {
@@ -196,27 +194,8 @@ impl Drop for Guard {
 
 /// The list, locked: what [`crate::lock_for_fork`] holds. A database that closes while threads are listed locks it
 /// too, so a forked child that inherits it locked waits for ever.
-pub(crate) struct ListLock {
-    _list: MutexGuard<'static, Vec<Arc<Live>>>,
-}
-
-/// Lock the list and mark this thread. Another library's fork handler may run HumemDB on this thread while the list
-/// is held, and the lock is not reentrant: see [`forking`].
-pub(crate) fn lock_list() -> ListLock {
-    let list = lock(&LIVE);
-    FORKING.set(true);
-    ListLock { _list: list }
-}
-
-impl Drop for ListLock {
-    fn drop(&mut self) {
-        FORKING.set(false);
-    }
-}
-
-/// Whether this thread holds the list for a fork: then nothing is listed, stopped, or waited for on it.
-pub(crate) fn forking() -> bool {
-    FORKING.get()
+pub(crate) fn lock_list() -> MutexGuard<'static, Vec<Arc<Live>>> {
+    lock(&LIVE)
 }
 
 /// Whether this is a background thread of the copy.
@@ -259,10 +238,9 @@ pub(crate) fn lite_used(handle: rusqlite::InterruptHandle) {
 }
 
 /// Stop the threads of the database at `key` (all of them for `None`), and wait until they are gone or [`MAX_WAIT`]
-/// has passed. Does nothing on a background thread (it would wait for itself), nor on a thread that is forking
-/// ([`forking`]): a thread of a database closed then ends on its own, as it holds the last handle.
+/// has passed. Does nothing on a background thread (it would wait for itself).
 pub(crate) fn stop_all(key: Option<usize>) {
-    if current().is_some() || forking() {
+    if current().is_some() {
         return;
     }
     // With nothing listed there is nothing to stop. A thread of this database cannot be missed: the holder of a handle
@@ -314,34 +292,6 @@ mod tests {
     use std::sync::TryLockError;
 
     use super::*;
-
-    // Another library's fork handler may run a statement on the thread that holds the list: none of the paths that
-    // lock it may do so then. A second lock never returns, so the test waits with a limit.
-    #[test]
-    fn a_thread_that_holds_the_list_for_a_fork_does_not_lock_it_again() {
-        let dir = std::env::temp_dir().join(format!("humemdb-forking-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("x.db");
-        let (done, wait) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let db = Database::open(&file).unwrap();
-            // a thread of some other database: the list is not empty, so a close must look at it
-            let listed = Guard::enter(1);
-            let held = lock_list();
-            // as the end of a statement: a clone of the handle is dropped
-            drop(db.clone());
-            let started = db.start_build(0);
-            drop(held);
-            drop(listed);
-            // closed before the folder goes
-            drop(db);
-            done.send(matches!(started, crate::analytics::Started::Forking))
-                .unwrap();
-        });
-        let refused = wait.recv_timeout(Duration::from_secs(20));
-        assert_eq!(refused, Ok(true), "the list was locked a second time");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     // What a forked child needs: no other thread is inside the list while the locks for a fork are held.
     #[test]

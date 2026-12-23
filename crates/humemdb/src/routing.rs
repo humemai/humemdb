@@ -1190,7 +1190,7 @@ impl Database {
             }
             Some(version) => {
                 // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
-                // rows (`ROWS_PER_PAGE`), which only sets how late a rebuild that no read used starts
+                // rows (`ROWS_PER_PAGE`), which sets how late every build starts, the first included
                 let price =
                     worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
                 if verdict.saving > price {
@@ -1232,11 +1232,9 @@ impl Database {
                     return Err(last_work_failed(&why));
                 }
                 if !worth::due(verdict.saving, missed, price, debt) {
-                    // no build until what the reads missed pays for it (#861): this read adds to the sum. After background
-                    // work that no read used, the writes until then log nothing; a copy that reads used keeps its log until
-                    // the rebuild is paid for, and so does the capture that another handle's build has just set up (a
-                    // handle starts with no unused work)
-                    if useless_log && debt > 0.0 {
+                    // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until
+                    // then log nothing
+                    if useless_log {
                         self.start_log_drop(version);
                     }
                     note(Some(Note::Miss {

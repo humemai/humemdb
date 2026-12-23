@@ -996,9 +996,9 @@ fn a_rebuild_that_no_read_used_is_not_started_again_at_the_next_read() {
     same(AGG, &sqlite_rows(&db), &held.rows);
     // no copy answered a read since the last build, so the next one costs twice the price
     let (_, paid) = until_build_starts(&db, AGG);
-    // `held` above added to the sum too
+    // `held` above added to the sum too: about twice as many reads as for the first build
     assert!(
-        paid + 1 > paid_first,
+        paid + 1 >= 2 * paid_first - 1,
         "{paid} more reads against {paid_first} for the first build"
     );
     until_duckdb(&db, AGG);
@@ -1097,6 +1097,10 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
         .unwrap();
     db.execute("INSERT INTO tx (s) VALUES (x'6162')", &[])
         .unwrap();
+    // a read that saves more than the rebuild costs waits for it at once: a read that only added to the sum would drop
+    // the log, and the old copy with it
+    db.set_route_observing(false);
+    db.set_route_observed(AGG, Some(60e9), None);
     let mut why = String::new();
     for _ in 0..600 {
         why = db.query_routed(AGG, &[]).unwrap().reason.to_string();
@@ -1109,6 +1113,7 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
         why.contains("last build or catch-up of the copy failed"),
         "{why}"
     );
+    db.set_route_observed(AGG, None, None);
     // every read after it says so, not only one that would pay for another build
     for read in 1..6 {
         let got = db.query_routed(AGG, &[]).unwrap();
@@ -1342,9 +1347,13 @@ fn a_cheap_read_of_a_second_handle_leaves_a_running_build_alone() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// A copy that only a rebuild can help is useless, and so is its log, also when reads used it. A handle that starts now
+// has nothing missed and no unused work: its first read takes both away, and later reads that pay build the copy again.
 #[test]
-fn a_used_copy_far_behind_keeps_its_log_until_the_rebuild_is_paid_for() {
-    let (db, dir) = behind("used-keeps-log", 100_000);
+fn a_used_copy_far_behind_loses_its_log_at_the_first_read_of_a_new_handle() {
+    let (db, dir) = behind("used-loses-log", 100_000);
+    drop(db);
+    let db = Database::open(dir.join("a.db")).unwrap();
     db.set_route_observing(false);
     let got = db.query_routed(AGG, &[]).unwrap();
     assert!(
@@ -1355,9 +1364,13 @@ fn a_used_copy_far_behind_keeps_its_log_until_the_rebuild_is_paid_for() {
     while db.copy_is_building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(capture_objects(&db) > 0, "the triggers and the log stay");
-    assert!(dir.join("a.db-duckdb").exists(), "so does the copy");
+    assert_eq!(capture_objects(&db), 0, "the triggers and the log are gone");
+    assert!(!dir.join("a.db-duckdb").exists(), "so is the copy");
     assert_eq!(db.copy_builds_started(), 0);
+    until_build_starts(&db, AGG);
+    let after = until_duckdb(&db, AGG);
+    same(AGG, &sqlite_rows(&db), &after.rows);
+    assert!(capture_objects(&db) > 0);
     let _ = std::fs::remove_dir_all(dir);
 }
 

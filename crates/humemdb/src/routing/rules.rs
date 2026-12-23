@@ -122,8 +122,14 @@ pub fn binary(op: Operator, l: Operand, r: Operand, out: &mut Refusals) -> Ex {
             comparison(l, r, out);
             Ex::condition(null)
         }
-        // today's rules have no check of `IS`
-        O::Is | O::IsNot => Ex::condition(false),
+        // as today, no check of `IS`, but for a BLOB beside another type
+        O::Is | O::IsNot => {
+            let blob = |x: Ex, y: Ex| x.t == T::Blob && !matches!(y.t, T::Blob | T::Null);
+            if blob(a, b) || blob(b, a) {
+                out.push("a BLOB beside `IS`".into());
+            }
+            Ex::condition(false)
+        }
         O::Add | O::Subtract | O::Multiply | O::Divide | O::Modulus => {
             arithmetic_operand(a, out);
             arithmetic_operand(b, out);
@@ -248,8 +254,8 @@ pub fn aggregate(name: &str, args: &[Arg], distinct: bool, out: &mut Refusals) {
         "min" | "max" => {
             if args.len() != 1 {
                 out.push(format!("`{name}` with several arguments"));
-            } else if args[0].ex.t == T::Unknown {
-                out.push(format!("`{name}` of an unknown value"));
+            } else if matches!(args[0].ex.t, T::Unknown | T::Blob) {
+                out.push(format!("`{name}` of an unknown value or a BLOB"));
             }
         }
         _ => {}

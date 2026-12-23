@@ -93,6 +93,9 @@ fn token_rules(sql: &str, params: &[Value], int_col: &dyn Fn(&str) -> bool) -> R
         return Err("an alias written as a string literal is not read".into());
     }
     decimals_ok(params)?;
+    if params.iter().any(|p| matches!(p, Value::Blob(_))) {
+        return Err("a parameter is a blob".into());
+    }
     if !matches!(toks.first(), Some(Tok::Word(w)) if w == "select") {
         return Err("the statement does not begin with SELECT".into());
     }
@@ -261,6 +264,11 @@ fn what_the_typed_verdict_keeps_on_sqlite() {
         "SELECT s IN f FROM e",
         "SELECT b || b FROM e",
         "SELECT x || 'a' FROM (SELECT b AS x FROM e) q",
+        // found by the review of step 1
+        "SELECT \"max(r)\" || 'x' FROM (SELECT max(r) FROM e) q",
+        "SELECT count(*) FROM e a JOIN e b USING (i)",
+        "SELECT id FROM e WHERE b IS 'x'",
+        "SELECT max(b) FROM e",
     ] {
         assert!(schema.typed(sql, &[]).is_err(), "{sql}");
     }
@@ -268,6 +276,11 @@ fn what_the_typed_verdict_keeps_on_sqlite() {
     assert!(
         schema
             .typed("SELECT ? + 1 FROM e JOIN f ON f.name = ?", &mixed)
+            .is_err()
+    );
+    assert!(
+        schema
+            .typed("SELECT ? FROM e", &[Value::Blob(vec![0x61])])
             .is_err()
     );
     assert_eq!(schema.typed("SELECT sum(r) FROM e", &[]), Ok(()));

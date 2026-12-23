@@ -51,7 +51,8 @@ fn name_of(raw: &str) -> String {
         (Some(b'\''), 2..) => raw[1..raw.len() - 1].replace("''", "'"),
         _ => raw.to_string(),
     };
-    inner.to_lowercase()
+    // as SQLite matches names, and `lower()` in the catalog: ASCII only
+    inner.to_ascii_lowercase()
 }
 
 fn quoted(raw: &str) -> bool {
@@ -423,8 +424,15 @@ impl<'c> Walk<'c> {
             if kind.contains(JoinType::RIGHT) {
                 nullable(&mut sources[start..before]);
             }
-            if let Some(JoinConstraint::On(e)) = &join.constraint {
-                on.push(e);
+            match &join.constraint {
+                Some(JoinConstraint::On(e)) => on.push(e),
+                // a node without a rule means SQLite
+                Some(JoinConstraint::Using(_)) => {
+                    self.out
+                        .refusals
+                        .push("`JOIN ... USING` has no rule".into());
+                }
+                None => {}
             }
         }
         Ok(())
@@ -543,10 +551,19 @@ impl<'c> Walk<'c> {
             {
                 return a.ex;
             }
+            // a source whose columns are not known may hold the name, before any scope around it
+            if s.sources.iter().any(|source| source.open) {
+                return Ex::UNKNOWN;
+            }
             at = s.parent;
             inner = false;
         }
-        if table.is_none() && raw.starts_with('"') && !scope.open() {
+        // a subquery's column without a name of its own (`?`) may be the one that is meant
+        let unnamed = scope
+            .sources
+            .iter()
+            .any(|s| s.cols.iter().any(|c| c.name == "?"));
+        if table.is_none() && raw.starts_with('"') && !scope.open() && !unnamed {
             // SQLite reads an unknown double-quoted name as a string
             return Ex::new(T::Text, false);
         }

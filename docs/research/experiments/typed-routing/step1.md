@@ -35,7 +35,7 @@ Counts include repeats.
 |---|---:|
 | a REAL or unknown value written as text | 5 |
 | `avg` of anything but one INTEGER or REAL column | 1 |
-| `max` of an unknown value | 1 |
+| `max` of an unknown value or a BLOB | 1 |
 
 ## One statement for each reason that only today allows
 
@@ -51,11 +51,20 @@ SELECT grp, ? || 'x' FROM big GROUP BY grp ORDER BY grp
 SELECT avg(w) FROM v
 ```
 
-`max` of an unknown value (`differential.rs`):
+`max` of an unknown value or a BLOB (`differential.rs`):
 
 ```sql
 SELECT max(other) FROM renamed
 ```
+
+## Open before the typed verdict replaces today's
+
+- `sum` and `avg` over a computed column of a subquery (`SELECT sum(x) FROM (SELECT i * 1000 AS x FROM e) q`)
+  passes the typed verdict, but `exact_form` cannot rewrite it, so the copy would use DuckDB's own sum.
+  It closes when the work of `exact_form` moves into the rules.
+- A CTE that names a later CTE of the same `WITH` is typed from a table of that name. `WITH` is still
+  refused by the token rules; all names have to be bound before any body is walked.
+- Both sides compare verdicts only. Each newly allowed class needs a DuckDB answer test first.
 
 ## How to repeat it
 

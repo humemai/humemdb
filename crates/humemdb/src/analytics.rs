@@ -56,6 +56,8 @@
 //!   a new log that has grown past 900 again.
 //!   The triggers and the log also go when the copy is due for a rebuild and no read pays for one yet (#748): the rebuild
 //!   reads the tables and starts a new log, so nothing would ever read the entries that the writes pay for until then.
+//!   The stale copy goes with them. Nothing is dropped while another handle or process holds the copy's lock file: it is
+//!   building (#861).
 //! * A file at those paths that this code cannot show to be its own (it does not open as DuckDB, or
 //!   has no `humemdb_analytics.meta` with a format) is never changed or deleted: the call fails and
 //!   names the path.
@@ -1088,8 +1090,14 @@ impl Database {
     }
 
     /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there
-    /// was no capture.
+    /// was no capture. It holds the copy's lock file from before the first change: while another handle or process holds
+    /// it, that one is building, and nothing is touched (true: there is nothing left to do here).
     fn drop_capture(&self, path: &Path, slot: &mut Option<Sidecar>) -> Result<bool> {
+        let _lock = match lock_file(path) {
+            Ok(lock) => lock,
+            Err(Error::Busy(_)) => return Ok(true),
+            Err(e) => return Err(e),
+        };
         let dropped = self.on_writer(|c| {
             self.in_schema_change(c, |c| {
                 let held: i64 = c.conn.query_row(
@@ -1112,11 +1120,8 @@ impl Database {
         }
         self.shared.analytics.set_keeps_log(false);
         *slot = None;
-        // under the lock file, so that no process is publishing a copy now; one that is found missing is built again
-        // and only a file that shows itself to be a copy of this code: any other is left where it is
-        if let Ok(_lock) = lock_file(path)
-            && let Ok(Some(old)) = open_existing(path, true)
-        {
+        // only a file that shows itself to be a copy of this code: any other is left where it is
+        if let Ok(Some(old)) = open_existing(path, true) {
             drop(old);
             remove_copy(path);
         }
@@ -1199,7 +1204,10 @@ impl Database {
             let read = read_copy(c)?;
             self.shared.analytics.set_keeps_log(read.present);
             let rebuild = || -> Result<CopyState> {
-                let pages: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+                // the pages in use: a build copies no free page
+                let all: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+                let free: i64 = row_cached(c, "PRAGMA freelist_count", [], |r| r.get(0))?;
+                let pages = all - free;
                 Ok(CopyState::Rebuild {
                     version: read.version,
                     pages,

@@ -52,9 +52,10 @@ fn helper(case: &str) {
         assert_eq!(built.engine, Engine::DuckDb, "{}", built.reason);
         db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 55000", &[])
             .unwrap();
-        db.set_route_observing(false);
-        db.query_routed(AGG, &[]).unwrap();
     }
+    // the first read only adds to the sum, and the second starts the work (#861)
+    db.set_route_observing(false);
+    db.query_routed(AGG, &[]).unwrap();
     if case.contains("-late-") {
         db.copy_build_probe().hold_at_second_page();
     }

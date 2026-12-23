@@ -30,11 +30,16 @@
 //! that is really slow is believed on its second slow read, one read later than before. A statement the plan sizes
 //! wrongly (a join) runs slow every time and is not held back for longer than that.
 //!
+//! A build of the copy (the first one, or a rebuild) follows the same rule (`due`, #861): it starts when the savings
+//! missed, with this read, pass its price. Until then the reads run on SQLite and add to the sum, so a small database
+//! that asks one grouped question gets no copy and no triggers. A read that alone saves more than the build costs
+//! waits for it.
+//!
 //! This is the ski-rental rule. Renting is running on SQLite, and each rented read costs its saving;
-//! buying is the catch-up, paid in the background. Buying once the rent paid has reached the price costs at
-//! most the price twice plus one read (the rent paid, which is below the price plus the read that starts
-//! the catch-up, plus the price) where the best choice in hindsight costs the smaller of the two: never to
-//! catch up, or to catch up first.
+//! buying is the build or the catch-up, paid in the background. Buying once the rent paid has reached the price
+//! costs at most the price twice plus one read (the rent paid, which is below the price plus the read that starts
+//! the work, plus the price) where the best choice in hindsight costs the smaller of the two: never to buy, or
+//! to buy first.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,6 +205,13 @@ impl Missed {
     }
 }
 
+/// The one rule for background work on the copy (a build or a catch-up) that costs `price`, ns: it is due when the
+/// savings missed before a read, with that read's own, pass the price, and `debt` more prices when the last work went
+/// unused (`Memo::backoff`, #748).
+pub(crate) fn due(saving: f64, missed: f64, price: f64, debt: f64) -> bool {
+    saving + missed > price * (1.0 + debt)
+}
+
 /// W2. DuckDB answers when this read alone saves more than the wait to catch up (no read waits for a catch-up that
 /// it does not repay itself, #748). Otherwise SQLite answers; when the savings missed before it, with this one, pass
 /// the wait, the catch-up starts in the background (`catch_up`) and the reads after it find a fresh copy. A
@@ -210,7 +222,7 @@ pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
     let wait = cost::catchup_ns(e.duck_rows, pending);
     let duckdb = saving > 0.0 && saving > wait;
-    let catch_up = !duckdb && pending > 0 && saving > 0.0 && saving + missed > wait;
+    let catch_up = !duckdb && pending > 0 && saving > 0.0 && due(saving, missed, wait, 0.0);
     let ms = |ns: f64| ns / 1e6;
     let (head, tail) = if duckdb {
         ("DuckDB pays", "exceeds")

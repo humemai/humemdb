@@ -18,7 +18,7 @@ import sys
 
 # README.md, "Reading rule per model"
 # The sizes (rows) with a written bar for DuckDB's heavy-read time over SQLite's, on both traces: not slower at 1M, half
-# at 10M. Every other size is information: it decides no verdict.
+# at 10M. Every other size is information about speed. A wrong answer counts at any size.
 BARS = {1_000_000: 1.0, 10_000_000: 0.5}
 ROUTER_P99 = 1.1  # router lookup p99 over always-SQLite's
 ROUTER_GAP = 0.10  # the router leaves at most this share of the oracle's gain over SQLite untaken (heavy reads)
@@ -320,7 +320,7 @@ def main():
 
     p("\n## Verdict per model (the reading rule of README.md)\n")
     p(
-        f"Pays: DuckDB heavy-read time at most {BARS[10_000_000]} of SQLite's at 10M on every trace, at most {BARS[1_000_000]} at 1M, and no wrong answer on a run of the model's reads at those sizes. Not worth it: any of those fails. Reaches DuckDB today: at those sizes the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken. Other sizes are information and decide nothing.\n"
+        f"Pays: DuckDB heavy-read time at most {BARS[10_000_000]} of SQLite's at 10M on every trace, at most {BARS[1_000_000]} at 1M, and no wrong answer on any run of the model's reads. Not worth it: any of those fails. Reaches DuckDB today: at those sizes the router arm's heavy-read time for the model leaves at most {ROUTER_GAP:.0%} of the oracle's gain over SQLite untaken. The speed at other sizes is information and decides nothing.\n"
     )
     p("| model | pays on DuckDB | wrong answers | reaches DuckDB today | numbers |")
     p("|---|---|---|---|---|")
@@ -338,7 +338,7 @@ def main():
                 if r in BARS and ratio > BARS[r]:
                     pays = False
                 notes.append(f"{t} {size(r)} {ratio:.2f}" + ("" if r in BARS else " (information)"))
-        wrong = sum(v for (t, r, mm), v in wrong_by.items() if mm == m and r in BARS)
+        wrong = sum(v for (_, _, mm), v in wrong_by.items() if mm == m)
         reach = []
         for r in BARS:
             for t in traces:
@@ -394,10 +394,11 @@ def main():
             "\nWrite cost with the change log on, and disk with and without the copy, are in the two tables above for the trace `series`.\n"
         )
         p(
-            f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {BARS[10_000_000]} of `series_bucket_many_wr` on SQLite at 10M and at most {BARS[1_000_000]} at 1M. Other sizes are information.\n"
+            f"Series verdict (README.md): the time series pays on DuckDB when `series_bucket_many` on the rowid table, sync included, is at most {BARS[10_000_000]} of `series_bucket_many_wr` on SQLite at 10M and at most {BARS[1_000_000]} at 1M, with no wrong answer on any run. The speed at other sizes is information.\n"
         )
         sizes_s = sorted({r for (_, r) in series_groups})
-        notes, ok, known, wrong_series = [], True, True, False
+        notes, ok, known = [], True, True
+        wrong_series = any(mm == "series" for _, _, mm in wrong_by)
         for r in sorted({*sizes_s, *BARS}):
             A = arms("series", r)
             if not (A["sqlite"] and A["duckdb"]):
@@ -408,7 +409,6 @@ def main():
             ratio = dk / sq if sq else float("inf")
             if r in BARS:
                 ok = ok and ratio <= BARS[r]
-                wrong_series = wrong_series or bool(wrong_by.get(("series", r, "series")))
             notes.append(f"{size(r)} {ratio:.2f}" + ("" if r in BARS else " (information)"))
         p(
             f"| time series | pays on DuckDB | numbers |\n|---|---|---|\n| write in SQLite, read in DuckDB | {'NOT DECIDED' if not known or incomplete else ('NO (wrong answers)' if wrong_series else ('yes' if ok else 'NO'))} | duckdb(rowid)/sqlite(WITHOUT ROWID): {'; '.join(notes)} |"

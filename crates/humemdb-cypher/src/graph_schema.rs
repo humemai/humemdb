@@ -28,7 +28,7 @@ use crate::render::quote;
 use crate::schema;
 use crate::syntax::ast::{Schema, SchemaKind, SchemaTarget};
 use crate::syntax::{self, Span};
-use crate::traversal::{Traversal, ident};
+use crate::traversal::{Traversal, both_ends, ident};
 use crate::{Access, Error, Program, Step};
 
 /// The kind of the rows of `humemdb_objects` that hold a declared table.
@@ -1859,8 +1859,10 @@ fn create_rel(
         .map(|e| e.key.clone().unwrap_or_default())
         .collect();
     let mut steps = finish(q, w, m)?;
-    // the traversal indexes of #510, both ways: the identity of an edge leads neither end
-    for columns in ends {
+    // the traversal indexes of #510, both ways, each with both ends: the identity of an edge
+    // leads neither end
+    for (i, near) in ends.iter().enumerate() {
+        let columns = both_ends(near, &ends[1 - i]);
         let t = Traversal {
             table: name.to_owned(),
             columns,

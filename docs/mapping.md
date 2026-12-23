@@ -149,16 +149,17 @@ SQLite indexes neither a foreign-key column nor the second column of a composite
 |---|---|---|
 | a city's people: `person WHERE city_id = ?` | `SCAN person` | `SEARCH person USING INDEX humemdb_traversal_person_city_id (city_id=?)` |
 | outgoing `knows`: `knows WHERE src = ?` | `SEARCH knows USING INDEX sqlite_autoindex_knows_1 (src=?)` | the same, the index is used and not repeated |
-| incoming `knows`: `knows WHERE dst = ?` | `SCAN knows` | `SEARCH knows USING INDEX humemdb_traversal_knows_dst (dst=?)` |
+| incoming `knows`: `SELECT src FROM knows WHERE dst = ?` | `SCAN knows` | `SEARCH knows USING COVERING INDEX humemdb_traversal_knows_dst_src (dst=?)` |
 
 The getting-started path for a graph is two steps: create the tables, then run `CREATE PROPERTY GRAPH` once. The easiest statement is the one `conn.property_graph()` returns (it pins the mapping that inference made), as in the example above.
 
 | What | Rule |
 |---|---|
-| Which columns | every column that joins a node to a relationship, in both directions: the foreign-key columns of a table, and the two endpoint columns of an edge table. A column that an index of the table already leads with (the primary key, a unique constraint, an index of yours) is used and not indexed again. |
+| Which columns | every column that joins a node to a relationship, in both directions. On an edge table each index holds both endpoints, one of them first (`(src, dst)` and `(dst, src)`), so a hop reads the far node from the index, and a pattern that closes a cycle, such as a triangle, finds its edge by one search. On a foreign-key column of a node table, and on an edge table with an end that is a primary or unique key of it, the index holds that end alone, since one end reaches one row. An index of the table that already leads with those columns in that order (the primary key, a unique constraint, an index of yours) is used and not made again; an index of yours on one endpoint alone is left as it is, and the index on both is still made. A traversal index never stands in the way of a uniqueness constraint on the same columns. |
 | When | `CREATE PROPERTY GRAPH` makes them, in the transaction of the statement: in `executescript` and in a block they share the transaction of the caller, and when it rolls back neither the graph nor the indexes remain. |
 | Where they are recorded | in `humemdb_objects`, with the kind `TRAVERSAL`, as HumemDB's own, under the names `humemdb_traversal_<table>_<columns>`. `DROP PROPERTY GRAPH` and `CREATE OR REPLACE` drop them, and an index of yours is never touched. `SHOW INDEXES` is not built yet; it will list the record. |
-| Inference alone | makes none. The first Cypher statement over an inferred mapping that lacks some gets one notice (once for that mapping) that names the columns and the fix: run the statement `conn.property_graph()` returns. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
+| Databases from 0.5 and earlier | keep their one-column indexes on edge tables and work as before; opening a file changes nothing. To get the indexes on both endpoints, run the statement `conn.property_graph()` returns, written as `CREATE OR REPLACE PROPERTY GRAPH` if the database already has a stored graph. |
+| Inference alone | makes none. The first Cypher statement over an inferred mapping that has a column with no index at all gets one notice (once for that mapping) that names the columns and the fix: run the statement `conn.property_graph()` returns. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
 | Plain SQL tables | get no index. Property indexes (`WHERE p.name = $x`) depend on the workload and cost writes, so they stay yours: `CREATE INDEX` in Cypher or SQL. |
 
 The cost is a write: the indexes are kept on every insert of an edge.

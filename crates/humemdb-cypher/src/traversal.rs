@@ -1,9 +1,11 @@
 //! The traversal indexes (#510): the columns that join a node to a relationship, in both
 //! directions, follow from the mapping alone. SQLite indexes neither a foreign-key column nor the
 //! second column of a composite key, so a traversal that runs one way by an index runs the other
-//! way by a scan. `CREATE PROPERTY GRAPH` makes the missing ones, and an inferred mapping gets one
-//! notice that names them. This module does no I/O: the caller reads the indexes of its tables
-//! and runs the statements it is handed.
+//! way by a scan. An index of an edge table holds both ends, one end first: a hop then reads the
+//! far end from the index, and a pattern that closes a cycle finds its edge by one search.
+//! `CREATE PROPERTY GRAPH` makes the missing ones, and an inferred mapping gets one notice that
+//! names the columns with no index at all. This module does no I/O: the caller reads the indexes
+//! of its tables and runs the statements it is handed.
 
 use std::collections::BTreeSet;
 
@@ -24,7 +26,8 @@ pub struct IndexInfo {
     pub unique: bool,
 }
 
-/// An index to make: `columns` of `table` hold the reference of a relationship.
+/// An index to make on `table`: `columns` start with the reference of a relationship, and on an
+/// edge table go on with the reference of its other end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Traversal {
     pub table: String,
@@ -136,6 +139,9 @@ impl UnkeyedKey {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Gap {
     pub missing: Vec<Traversal>,
+    /// The references, as `table(columns)`, that no index leads with, so a traversal over them
+    /// scans the table.
+    pub unindexed: BTreeSet<String>,
     pub unkeyed: Vec<UnkeyedKey>,
 }
 
@@ -147,19 +153,53 @@ fn same_columns(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
 }
 
-/// The columns that hold the references of a relationship, in the table that holds them: the
-/// edge table, or for a foreign key the table of the node that carries it (whose start is its own
-/// key, which is indexed already).
-fn reference_columns(r: &RelationshipSource) -> [(&str, &[String]); 2] {
-    let table = match &r.origin {
-        RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
-            table.as_str()
+/// The columns of the index of one end of an edge table: that end, then the columns of the other
+/// end that are not among them (two composite keys can share a column).
+pub(crate) fn both_ends(near: &[String], far: &[String]) -> Vec<String> {
+    let mut columns = near.to_vec();
+    for c in far {
+        if !columns.iter().any(|x| same(x, c)) {
+            columns.push(c.clone());
         }
-    };
-    [
-        (table, r.from.columns.as_slice()),
-        (table, r.to.columns.as_slice()),
-    ]
+    }
+    columns
+}
+
+/// The columns of a reference, and the columns that its index must lead with.
+type Reference<'a> = (&'a [String], Vec<String>);
+
+/// The table that holds the references of a relationship (the edge table, or for a foreign key
+/// the table of the node that carries it), and for each end the columns of its reference and the
+/// columns its index must lead with. On an edge table those are both ends. A foreign key needs no
+/// more than the reference, and neither does an edge table with an end that is a key of its own:
+/// that end reaches one row.
+fn reference_columns<'a>(
+    r: &'a RelationshipSource,
+    indexes: &[IndexInfo],
+) -> (&'a str, [Reference<'a>; 2]) {
+    let (from, to) = (r.from.columns.as_slice(), r.to.columns.as_slice());
+    let alone = (from, from.to_vec());
+    let other = (to, to.to_vec());
+    match &r.origin {
+        RelationshipOrigin::Table { table, .. } => {
+            let key = |end: &[String]| {
+                indexes.iter().any(|i| {
+                    i.unique
+                        && same(&i.table, table)
+                        && i.columns.iter().all(|c| end.iter().any(|x| same(x, c)))
+                })
+            };
+            if key(from) || key(to) {
+                (table, [alone, other])
+            } else {
+                (
+                    table,
+                    [(from, both_ends(from, to)), (to, both_ends(to, from))],
+                )
+            }
+        }
+        RelationshipOrigin::ForeignKey { table } => (table, [alone, other]),
+    }
 }
 
 /// What `mapping` lacks over `indexes`: the traversal indexes to make, and the referenced keys
@@ -175,17 +215,22 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
         })
     };
     for r in &mapping.relationships {
-        for (table, columns) in reference_columns(r) {
-            if columns.is_empty()
-                || !tables.iter().any(|t| same(t, table))
-                || covered(table, columns)
-            {
+        let (table, ends) = reference_columns(r, indexes);
+        for (reference, columns) in ends {
+            if reference.is_empty() || !tables.iter().any(|t| same(t, table)) {
+                continue;
+            }
+            if !covered(table, reference) {
+                out.unindexed
+                    .insert(format!("{table}({})", reference.join(", ")));
+            }
+            if covered(table, &columns) {
                 continue;
             }
             match out
                 .missing
                 .iter_mut()
-                .find(|m| same(&m.table, table) && same_columns(&m.columns, columns))
+                .find(|m| same(&m.table, table) && same_columns(&m.columns, &columns))
             {
                 Some(m) => {
                     if !m.rel_types.contains(&r.rel_type) {
@@ -194,7 +239,7 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
                 }
                 None => out.missing.push(Traversal {
                     table: table.to_owned(),
-                    columns: columns.to_vec(),
+                    columns,
                     rel_types: vec![r.rel_type.clone()],
                 }),
             }
@@ -241,24 +286,21 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
 }
 
 /// The one notice of an inferred mapping, or `None` when nothing is lacking: which traversal
-/// columns have no index, and the one step that makes them all.
+/// columns have no index, and the one step that makes them all. An index on one end alone, as
+/// an older HumemDB or the user made it, gets no notice: no traversal scans by it.
 pub fn notice(gap: &Gap) -> Option<String> {
-    if gap.missing.is_empty() && gap.unkeyed.is_empty() {
+    if gap.unindexed.is_empty() && gap.unkeyed.is_empty() {
         return None;
     }
     let mut text = String::new();
-    if !gap.missing.is_empty() {
-        let list: BTreeSet<String> = gap
-            .missing
-            .iter()
-            .map(|m| format!("{}({})", m.table, m.columns.join(", ")))
-            .collect();
+    if !gap.unindexed.is_empty() {
+        let list: Vec<&str> = gap.unindexed.iter().map(String::as_str).collect();
         text.push_str(&format!(
             "the columns that join a node to a relationship have no index, so a traversal over \
              them scans the table: {}; run the statement that conn.property_graph() returns \
              (Database::property_graph in Rust): CREATE PROPERTY GRAPH pins this mapping and \
              makes these indexes",
-            list.into_iter().collect::<Vec<_>>().join(", ")
+            list.join(", ")
         ));
     }
     if !gap.unkeyed.is_empty() {
@@ -345,7 +387,10 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(made, [("knows", vec!["dst"]), ("person", vec!["city_id"])]);
+        assert_eq!(
+            made,
+            [("knows", vec!["dst", "src"]), ("person", vec!["city_id"])]
+        );
         assert!(g.unkeyed.is_empty());
         // an index on the leading column that the user made is used, not repeated
         let mut have = indexes.to_vec();
@@ -354,7 +399,15 @@ mod tests {
             columns: vec!["city_id".into(), "id".into()],
             unique: false,
         });
-        have.push(pk("knows", &["dst"]));
+        have.push(IndexInfo {
+            unique: false,
+            ..pk("knows", &["dst"])
+        });
+        // one end alone serves a traversal, so nothing is told, but the index of both ends is made
+        let one = gap(&m, &names, &have);
+        assert_eq!(one.missing.len(), 1);
+        assert!(notice(&one).is_none());
+        have.push(pk("knows", &["dst", "src"]));
         assert_eq!(gap(&m, &names, &have), Gap::default());
         assert!(notice(&Gap::default()).is_none());
     }

@@ -24,7 +24,7 @@ fn name(table: &str, columns: &[&str]) -> String {
 }
 
 fn knows_dst() -> String {
-    name("knows", &["dst"])
+    name("knows", &["dst", "src"])
 }
 
 fn person_city() -> String {
@@ -101,8 +101,8 @@ fn create_property_graph_makes_exactly_the_missing_traversal_indexes() {
     let db = database();
     assert!(made(&db).is_empty(), "a plain table gets no index");
     pin(&db);
-    // the foreign key, and the second column of the composite key; the key's first column, the
-    // primary keys, and the referenced keys are indexed already
+    // the foreign key, and the second column of the composite key with the first after it; the
+    // key itself leads with both ends, and the primary and referenced keys are indexed already
     assert_eq!(made(&db), traversals());
     assert_eq!(recorded(&db), traversals());
     // CREATE OR REPLACE makes none twice
@@ -134,6 +134,103 @@ fn an_index_the_user_has_on_the_column_is_used_not_repeated() {
         ),
         ["knows_by_dst"]
     );
+}
+
+#[test]
+fn an_index_on_one_end_of_an_edge_table_does_not_stand_for_both() {
+    let db = database();
+    db.execute_batch("CREATE INDEX knows_by_dst ON knows(dst)")
+        .unwrap();
+    pin(&db);
+    assert_eq!(made(&db), traversals());
+}
+
+#[test]
+fn create_or_replace_renews_the_one_column_indexes_of_an_older_version() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE likes(src INTEGER NOT NULL REFERENCES person(id),
+                            dst INTEGER NOT NULL REFERENCES person(id));",
+    )
+    .unwrap();
+    pin(&db);
+    let new = made(&db);
+    // the database as 0.5 left it: one column each, recorded as HumemDB's own
+    for index in &new {
+        db.execute_batch(&format!("DROP INDEX \"{index}\""))
+            .unwrap();
+    }
+    db.execute_batch("DELETE FROM humemdb_objects WHERE kind = 'TRAVERSAL'")
+        .unwrap();
+    for column in ["src", "dst"] {
+        let old = name("likes", &[column]);
+        db.execute_batch(&format!(
+            "CREATE INDEX \"{old}\" ON likes({column});
+             INSERT INTO humemdb_objects (name, kind, entity, tbl, columns, type, object, sql)
+             VALUES ('{old}', 'TRAVERSAL', 'likes', 'likes', '[\"{column}\"]', 'index', '{old}', '')"
+        ))
+        .unwrap();
+    }
+    let statement = db.property_graph().unwrap();
+    db.execute(
+        &statement.replace("CREATE PROPERTY", "CREATE OR REPLACE PROPERTY"),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(made(&db), new);
+    assert_eq!(recorded(&db), new);
+}
+
+#[test]
+fn a_pattern_that_closes_a_cycle_searches_by_both_ends() {
+    let db = database();
+    pin(&db);
+    for q in [
+        "SELECT dst FROM knows WHERE src = 1 AND dst = 2",
+        "SELECT src FROM knows WHERE dst = 2",
+    ] {
+        let p = plan(&db, q);
+        assert!(p.contains("USING COVERING INDEX"), "{q}: {p}");
+    }
+}
+
+#[test]
+fn a_traversal_index_does_not_stand_in_the_way_of_a_constraint_on_the_same_columns() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE student(id INTEGER PRIMARY KEY);
+         CREATE TABLE course(id INTEGER PRIMARY KEY);
+         CREATE TABLE enrollment(id INTEGER PRIMARY KEY, student_id INTEGER REFERENCES student(id),
+                                 course_id INTEGER REFERENCES course(id));
+         CREATE PROPERTY GRAPH g
+           VERTEX TABLES (student, course, enrollment)
+           EDGE TABLES (enrollment AS took
+             SOURCE KEY (student_id) REFERENCES student (id)
+             DESTINATION KEY (course_id) REFERENCES course (id));",
+    )
+    .unwrap();
+    assert!(made(&db).contains(&name("enrollment", &["student_id", "course_id"])));
+    db.cypher(
+        "CREATE CONSTRAINT once FOR (e:enrollment) REQUIRE (e.student_id, e.course_id) IS UNIQUE",
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_edge_table_whose_end_is_its_own_key_gets_no_index_of_both_ends() {
+    let db = database();
+    db.execute_batch(
+        "CREATE PROPERTY GRAPH g
+           VERTEX TABLES (city, person)
+           EDGE TABLES (person AS lives_in
+             SOURCE KEY (id) REFERENCES person (id)
+             DESTINATION KEY (city_id) REFERENCES city (id));",
+    )
+    .unwrap();
+    // `lives_in` needs `person(city_id)` alone; `knows` is inferred as before
+    assert_eq!(made(&db), traversals());
 }
 
 #[test]
@@ -184,7 +281,12 @@ fn the_statement_of_a_refusal_creates_the_relationship_table_with_its_indexes() 
     let statement = statement.split_once(") ").map_or(statement, |(s, _)| s);
     assert_eq!(statement, "CREATE REL TABLE likes(FROM person TO person");
     db.execute_batch(&format!("{statement})")).unwrap();
-    assert_eq!(made(&db).len(), 2, "{:?}", made(&db));
+    let mut both = vec![
+        name("likes", &["dst", "src"]),
+        name("likes", &["src", "dst"]),
+    ];
+    both.sort();
+    assert_eq!(made(&db), both);
     let created = db
         .cypher(
             "MATCH (a:person {id: 1}), (b:person {id: 2}) CREATE (a)-[:likes]->(b)",

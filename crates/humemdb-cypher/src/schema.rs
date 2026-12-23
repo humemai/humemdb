@@ -143,6 +143,7 @@ fn fail(code: &str, message: &str) -> Step {
 /// of `table` has exactly `columns`, in order. Neo4j 2026.10.2 refuses the constraint then, even
 /// with `IF NOT EXISTS` (`Neo.ClientError.Schema.IndexAlreadyExists`, recorded in the `schema`
 /// suite of the conformance cases).
+/// A traversal index (#510) is not an index that the user made: it never stands in the way.
 fn index_check(table: &str, columns: &[String]) -> String {
     let mut keys = format!(
         "(SELECT count(*) FROM pragma_index_info(l.name, 'main')) = {}",
@@ -158,7 +159,8 @@ fn index_check(table: &str, columns: &[String]) -> String {
         "SELECT 'Neo.ClientError.Schema.IndexAlreadyExists' AS code, 'There already exists an \
          index ' || l.name || ' on these keys of ' || {table} || '; a constraint cannot be \
          created until the index has been dropped' AS message FROM pragma_index_list({table}, 'main') AS l \
-         WHERE l.\"unique\" = 0 AND l.partial = 0 AND {keys} LIMIT 1",
+         WHERE l.\"unique\" = 0 AND l.partial = 0 AND l.name NOT LIKE 'humemdb!_traversal!_%' \
+         ESCAPE '!' AND {keys} LIMIT 1",
         table = literal(table)
     )
 }

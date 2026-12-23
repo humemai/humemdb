@@ -69,6 +69,35 @@ Users never name an engine (decided 2026-12-15, #616; it replaces the engine arg
 
 Built with #616 behind the feature `analytics`: a published list of constructs that are verified equal in both engines, with a differential test in CI; anything outside the list stays in SQLite. It always reports the engine used.
 
+## How much of agents' SQL the closed list routes (2026-12-23)
+
+The 1,200 statements of the [SQL extras count](sql-extras-agents.md) were run through `query_on` with the engine forced to DuckDB, which answers from the copy only when the closed list allows the statement. No model was called. Every statement the list refused was also run unchanged on a plain DuckDB database with the same rows, to see what routing it as written would give. `heavy` statements aggregate, use a window, or join or correlate over a whole table; `lookup` statements filter, project, or start from one given entity (the split is by task, listed in [`measure.py`](experiments/route-coverage/measure.py)). `own tables` means the database holds only the task's tables; `12 tables` means the four schemas of the study are in one database.
+
+<!-- route-coverage: written by experiments/route-coverage/report.py -->
+
+| statements | run on SQLite | allowed on the copy | refused, plain DuckDB gives SQLite's answer | refused, plain DuckDB differs without an error | refused, plain DuckDB raises |
+|---|---:|---:|---:|---:|---:|
+| heavy, own tables | 877 | 236 (26.9%) | 552 (62.9%) | 54 (6.2%) | 35 (4.0%) |
+| lookup, own tables | 320 | 45 (14.1%) | 205 (64.1%) | 32 (10.0%) | 38 (11.9%) |
+| all, own tables | 1197 | 281 (23.5%) | 757 (63.2%) | 86 (7.2%) | 73 (6.1%) |
+| all, 12 tables | 1197 | 214 (17.9%) | 824 (68.8%) | 86 (7.2%) | 73 (6.1%) |
+
+Measured on `origin/main` at `2216c049`: 1200 statements for 60 tasks, 312 distinct texts. Of the allowed runs in both layouts, 495 of 495 gave SQLite's rows, identical in type and value.
+
+<!-- route-coverage: end -->
+
+What follows from this is in #857. The ranking of the rules that refuse, the constructs behind them, and the per-task results are in [`results/tables.md`](experiments/route-coverage/results/tables.md).
+
+Limits:
+
+- The statements are answers of two Claude models to a fixed set of tasks, many of them near copies of each other. They are not traffic, and a share of statements here is not a share of real reads.
+- The tables are tiny. `heavy` describes the shape of a statement, not its cost: this says what may run on DuckDB, not what would be faster there. Speed was not measured.
+- The same answer on these rows does not prove the same meaning. A statement that agrees here can differ on other data (ties, `NULL`, letter case, overflow, mixed types). Rows of a statement without `ORDER BY` were compared as a multiset, and "the same answer" allows an integer for an equal real and differences past the sixth decimal.
+- The plain DuckDB run uses the statement as written. The copy rewrites some forms first (`exact_form`: integer `/`, decimal literals, `sum`, `avg`), so it is not what a wider list would give; that was not measured.
+- A check looks up a column's type by name across all tables, so a name that is text in one table and an integer in another has no known type. The two layouts show the size of that effect.
+- "Allowed if only this rule were lifted" counts the checks of `meaning_kept` alone. It assumes nothing about what the later gates or DuckDB would do, and a rule that is lifted in real code needs its own rewrite or type information.
+- Counting every failed rule needs [`all-reasons.patch`](experiments/route-coverage/all-reasons.patch), which is applied for the count only; its output is [`results/rules.jsonl`](experiments/route-coverage/results/rules.jsonl). Reproduce the rest with `uv run --no-project --with duckdb==2.0.1 python measure.py measure`, then `... measure.py tables`, in `experiments/route-coverage/`.
+
 ## Test
 
 A table of example statements with the expected engine and expected error, run in CI: every row of the decision table, plus each differing case above asserting that SQLite's answer comes back whichever engine `query` chose.

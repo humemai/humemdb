@@ -4,11 +4,11 @@
 //! for tests and benchmarks. HumemDB runs a statement on DuckDB only when it can show that the answer
 //! is the one SQLite gives, and otherwise runs it on SQLite and says why.
 //!
-//! No SQL is translated in this slice. A statement goes to the copy as it is written (SQLite's
-//! dialect) when every token of it means the same in DuckDB, and the database holds nothing that
-//! changes the meaning of a name. The list of what keeps its meaning is short and closed: anything
-//! not on it stays on SQLite. The translation of #49 widens the list later; each widening is checked
-//! by running the statement on both engines in `tests/routing.rs`.
+//! There is no translator. A statement goes to the copy when every token of it means the same in
+//! DuckDB, and the database holds nothing that changes the meaning of a name; a few forms are
+//! rewritten first so that they keep SQLite's meaning (see [`exact_form`]). The list of what keeps its
+//! meaning is short and closed: anything not on it stays on SQLite. #857 is the plan to widen it; each
+//! widening is checked by running the statement on both engines in `tests/routing.rs`.
 //!
 //! The hard rules, each one a reason in [`Routed::reason`]:
 //!
@@ -1557,7 +1557,7 @@ const REFUSED: [&str; 28] = [
 /// The list, with the reason for each exclusion:
 ///
 /// * one `SELECT`, no comments, no named parameter (`?` only), no hex, blob or backtick or bracket quoting;
-/// * no `/` or `%` (integer division and remainder differ), no bit operators, no `==`, no `->`;
+/// * no `%`, no bit operators, no `==`, no `->`, and `/` only between integers (`exact_form` rewrites it);
 /// * no `LIKE`, `GLOB`, `COLLATE`, `CAST`, window functions, `WITH`, `VALUES`, `NATURAL`, `true` or
 ///   `false`, `rowid`, current date words (names, case, types, or hidden columns that differ);
 /// * functions only `count`, `sum`, `avg`, `min`, `max` (one argument for the last two);

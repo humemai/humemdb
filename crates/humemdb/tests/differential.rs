@@ -681,6 +681,12 @@ fn a_name_that_no_source_declares_stays_on_sqlite() {
                 format!("SELECT i AS zz, {name} FROM t ORDER BY id"),
                 format!("SELECT i AS zz FROM t WHERE {name} IS NOT NULL ORDER BY id"),
             ] {
+                // bare, these are the clock: only the last statement gives the same rows a second later
+                if ["current_time", "current_timestamp", "current_date"].contains(&name.as_str())
+                    && !sql.contains("IS NOT NULL")
+                {
+                    continue;
+                }
                 diff(&db, &sql, &[], &mut t);
             }
         }
@@ -4446,6 +4452,10 @@ fn a_column_a_table_and_an_alias_named_like_a_duckdb_word_answer_as_sqlite_does(
     let mut bad = Vec::new();
     for (n, w) in WORDS.iter().enumerate() {
         for name in [format!("\"{w}\""), w.to_string()] {
+            // bare, these are the clock and not the column: two runs a second apart differ on SQLite alone
+            if name.starts_with("current_") {
+                continue;
+            }
             for sql in [
                 format!("SELECT {name} FROM c{n} ORDER BY id"),
                 format!("SELECT c{n}.{name} FROM c{n} WHERE {name} > 0 ORDER BY {name}"),

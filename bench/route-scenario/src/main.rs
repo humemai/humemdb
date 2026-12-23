@@ -274,7 +274,11 @@ fn trails_sql(k: usize) -> String {
     format!("SELECT sum(n) FROM ({})", parts.join(" UNION ALL "))
 }
 
-fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
+/// The smallest size with `ts_hourly`. A point comes every 20 s for each of 1,000 series, so a smaller database has so
+/// few timestamps that "the last 40% of time" is all of them (1k) or a fifth (10k).
+const HOURLY_FROM_ROWS: u64 = 20_000;
+
+fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64, hourly_reads: bool) -> Vec<Q> {
     let span = ((done[1] / 1000) as i64) * 20;
     let ts_now = T0 + span + 1;
     let ts_from = T0 + span * 6 / 10;
@@ -363,6 +367,9 @@ fn heavy(done: &[u64; 5], persons: i64, seed: u64, cp: u64) -> Vec<Q> {
                 vec![("id", Value::Integer(id))],
             )),
         });
+    }
+    if !hourly_reads {
+        out.retain(|op| !op.class.starts_with("ts_hourly"));
     }
     out
 }
@@ -849,7 +856,13 @@ fn main() -> R<()> {
             for op in if series {
                 series_heavy(done[1], cp, tr.seed)
             } else {
-                heavy(&done, done[4] as i64, tr.seed, cp)
+                heavy(
+                    &done,
+                    done[4] as i64,
+                    tr.seed,
+                    cp,
+                    total_rows >= HOURLY_FROM_ROWS,
+                )
             } {
                 heavy_n += 1;
                 fnv(&mut digest, &format!("h{}:{:?};", op.class, op.params));

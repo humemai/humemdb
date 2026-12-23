@@ -1,0 +1,16 @@
+{
+ "host": "EX63, efficiency cores, load 8 to 12",
+ "commit": "916e625e for the tables that were fitted, 1c2e53fd for those held out",
+ "what": "median seconds of 5 first builds of the DuckDB copy (the fill of main), with the bytes of the SQLite file",
+ "builds": [
+  {"table": "narrow", "rows": 1000000, "file_bytes": 25513984, "median_s": 0.407, "use": "fit"},
+  {"table": "ten", "rows": 1000000, "file_bytes": 108490752, "median_s": 1.543, "use": "fit"},
+  {"table": "long", "rows": 200000, "file_bytes": 207478784, "median_s": 0.757, "use": "fit"},
+  {"table": "narrow", "rows": 10000000, "file_bytes": 265097216, "median_s": 3.156, "use": "fit"},
+  {"table": "ten", "rows": 10000000, "file_bytes": 1116008448, "median_s": 13.084, "use": "fit"},
+  {"table": "long", "rows": 1000000, "file_bytes": 1037479936, "median_s": 2.718, "use": "fit"},
+  {"table": "tenwords", "rows": 1000000, "file_bytes": 157143040, "median_s": 1.686, "use": "held out"},
+  {"table": "midwords", "rows": 1000000, "file_bytes": 247648256, "median_s": 1.697, "use": "held out"},
+  {"table": "longwords", "rows": 200000, "file_bytes": 207486976, "median_s": 1.311, "use": "held out"}
+ ]
+}

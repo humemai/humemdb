@@ -80,12 +80,20 @@ pub(crate) mod cost {
     pub const CATCHUP_BASE_NS: f64 = 300_000.0;
     pub const CATCHUP_NS_PER_ROW: f64 = 2.3;
     pub const CATCHUP_NS_PER_CHANGE: f64 = 5_000.0;
-    /// What a rebuild of the whole copy costs: a base and a price for each row of all its tables, the line
+    /// What a rebuild costs where it is weighed against a catch-up: a base and a price for each row of all its
+    /// tables, the line
     /// through the two medians of the kit (0.63 s at 1M rows and 5.6 s at 10M, 9 runs each, EX63).
     /// `bench/route-fit/rebuild_share.py` derives both from the times, checks them, and prints the share of the
     /// table above which a rebuild is the cheaper (#710).
     pub const REBUILD_BASE_NS: f64 = 78_000_000.0;
     pub const REBUILD_NS_PER_ROW: f64 = 552.0;
+    /// What the router expects a build of the copy to take, which decides when one starts (#877): the base, a price
+    /// for each row, and one for each page of the file, because a build costs by the bytes it stores far more than
+    /// by rows (186 to 3,785 ns per row measured, by the width of the table). Fitted on six tables of 25 MB to 1.1 GB
+    /// with 4 KiB pages and checked on three others, on efficiency cores of EX63: within a factor of 1.7 of each
+    /// (`bench/route-fit/build_price.py` checks it). A slower host takes longer than the price says.
+    pub const BUILD_NS_PER_ROW: f64 = 420.0;
+    pub const BUILD_NS_PER_PAGE: f64 = 16_000.0;
 
     /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending.
     pub fn catchup_ns(rows: f64, pending: i64) -> f64 {
@@ -96,9 +104,9 @@ pub(crate) mod cost {
         }
     }
 
-    /// The price of rebuilding the copy of `rows` rows, ns.
-    pub fn rebuild_ns(rows: f64) -> f64 {
-        REBUILD_BASE_NS + REBUILD_NS_PER_ROW * rows.max(0.0)
+    /// The price of building the copy of `rows` rows from a file of `pages` pages, ns.
+    pub fn build_ns(rows: f64, pages: i64) -> f64 {
+        REBUILD_BASE_NS + BUILD_NS_PER_ROW * rows.max(0.0) + BUILD_NS_PER_PAGE * pages.max(0) as f64
     }
 
     /// Whether building a new copy costs less than catching `pending` changes up on a copy of `rows` rows

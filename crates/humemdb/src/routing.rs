@@ -1193,8 +1193,10 @@ impl Database {
             Some(version) => {
                 // a rebuild copies every table, not the ones of this statement: the pages of the file give a rough count of
                 // rows (`ROWS_PER_PAGE`), which sets how late every build starts, the first included
-                let price =
-                    worth::cost::rebuild_ns(est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64));
+                let price = worth::cost::build_ns(
+                    est.duck_rows.max((copy_pages * ROWS_PER_PAGE) as f64),
+                    copy_pages,
+                );
                 if verdict.saving > price {
                     // this read alone saves more than the rebuild costs, so it waits for it, as a read waits for a
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,

@@ -1247,7 +1247,13 @@ fn a_read_that_wins_on_duckdb_with_no_copy_runs_on_sqlite_and_starts_one_build()
     for _ in 0..5 {
         let more = db.query_routed(AGG, &[]).unwrap();
         if more.engine == Engine::Sqlite {
-            assert!(more.reason.contains("copy building"), "{}", more.reason);
+            // the build adds its change log and triggers as it starts: a read at that moment sees the schema change
+            let known = ["copy building", "the schema changed"];
+            assert!(
+                known.iter().any(|k| more.reason.contains(k)),
+                "{}",
+                more.reason
+            );
         }
     }
     until_duckdb(&db, AGG);

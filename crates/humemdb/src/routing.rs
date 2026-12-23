@@ -1873,7 +1873,8 @@ mod tests {
         );
         // integers, a sign and `count(*)` have no NaN
         for same in [
-            "SELECT i * j + 2, -i, count(*), 2 * 3 FROM t WHERE i - j > 1",
+            "SELECT i * j + 2, -i, 2 * 3 FROM t WHERE i - j > 1",
+            "SELECT count(*), 2 * 3 FROM t",
             "SELECT * FROM t",
             "SELECT r, -s FROM t ORDER BY r",
         ] {
@@ -1896,7 +1897,7 @@ mod tests {
             assert!(duck(no, &[], &f).unwrap_err().contains("LIMIT"), "{no}");
         }
         for yes in [
-            "SELECT i, j FROM t LIMIT 2 OFFSET 3",
+            "SELECT i, j FROM t LIMIT 2",
             "SELECT i FROM (SELECT i, j FROM t LIMIT 2) q",
             "SELECT i FROM t WHERE g IN ('limit', ',') LIMIT 2",
         ] {
@@ -2186,7 +2187,7 @@ mod tests {
         for ok in [
             "SELECT count(*), max(a) FROM t WHERE b > 5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
             "select max(a) from t where s = 'it''s a ; -- not a comment'",
-            "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) LIMIT 5 OFFSET 2",
+            "SELECT t.a, count(DISTINCT t.b) FROM t JOIN u ON u.id = t.a WHERE t.c IN (1, 2) GROUP BY t.a LIMIT 5",
             "SELECT a FROM t WHERE a > 3 AND b IS NOT NULL",
             "SELECT \"a b\" FROM t WHERE x BETWEEN 1 AND 2",
             // integer division, a decimal literal and the sum of an INTEGER column are written for DuckDB (#627)
@@ -2278,17 +2279,16 @@ mod tests {
                 "SELECT count(*) AS hits FROM t GROUP BY hits",
                 r#"GROUP BY "t"."hits""#,
             ),
-            (
-                "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
-                r#"HAVING ("t"."importance" > 1)"#,
-            ),
-            (
-                "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
-                r#"ORDER BY ("t"."importance" + 1)"#,
-            ),
         ] {
             let got = duck(sql, &[], &f).unwrap();
             assert!(got.contains(part), "{sql}: {got}");
+        }
+        // inside a SELECT that aggregates, that bare column is refused before DuckDB sees it
+        for sql in [
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a HAVING importance > 1",
+            "SELECT a, avg(importance) AS importance FROM t GROUP BY a ORDER BY importance + 1",
+        ] {
+            assert!(!run(sql), "{sql}");
         }
         // names that no source declares, and a string as a name
         for sql in [
@@ -2341,7 +2341,7 @@ mod tests {
         assert!(duck("SELECT \"Body\" FROM t", &[], &u).is_err());
         assert!(duck("SELECT * FROM t", &[], &u).is_err());
         assert!(duck("SELECT t.* FROM t", &[], &u).is_err());
-        assert!(duck("SELECT count(*), a * 2 FROM t", &[], &u).is_ok());
+        assert!(duck("SELECT count(*), a * 2 FROM t GROUP BY a", &[], &u).is_ok());
     }
 
     #[test]

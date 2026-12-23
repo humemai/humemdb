@@ -1,3 +1,7 @@
+# Unreleased
+
+- With the `analytics` feature, more shapes of statement that could give another answer on the DuckDB copy than on SQLite now stay on SQLite: `ORDER BY` a result name that `*` gives too, an aggregate of an outer query's column, a column that is neither grouped nor inside an aggregate, an aggregate in `ORDER BY` alone, an outer join inside a subquery, a sum of integers that stands only in `ORDER BY`, and any `OFFSET` ([#651](https://github.com/humemai/humemdb/issues/651)).
+
 # Changes in 0.5.2
 
 0.5.2 makes two kinds of query much faster: graph patterns that close a cycle, such as a triangle count, and vector searches with a range filter. It also fixes hangs at `os.fork()` in Python. No code that ran on 0.5.1 has to change, and a file made by 0.5.1 opens with no migration.

@@ -30,6 +30,8 @@ pub struct Seen {
     pub arithmetic: bool,
     /// A name that stands for arithmetic: a result name, or a column of a subquery.
     pub named: bool,
+    /// A column of a `SELECT` around the one that names it.
+    pub outer: bool,
 }
 
 impl Seen {
@@ -41,6 +43,7 @@ impl Seen {
         self.extreme |= other.extreme;
         self.arithmetic |= other.arithmetic;
         self.named |= other.named;
+        self.outer |= other.outer;
     }
 }
 

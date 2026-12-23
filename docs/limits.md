@@ -5,6 +5,7 @@
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
 - The Python package is on PyPI as `humemdb` `0.5.1` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
 - Everything runs on SQLite. The DuckDB copy and the routing of reads to it exist only behind the `analytics` build feature, off by default and not in the published wheel, until the routing answers equal SQLite's ([#627](https://github.com/humemai/humemdb/issues/627), [#648](https://github.com/humemai/humemdb/issues/648)) and the agent-memory scenario shows the routing pays for itself ([#651](https://github.com/humemai/humemdb/issues/651)). tiervec is not built in.
+- The DuckDB of the copy installs and loads no extension and reaches no network and no file but the copy and its temporary files, so a function that needs an extension is an error there, and such a read runs on SQLite ([#839](https://github.com/humemai/humemdb/issues/839)).
 
 ## What a write costs while the DuckDB copy exists
 

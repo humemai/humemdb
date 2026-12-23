@@ -573,6 +573,56 @@ impl Drop for RawDb {
     }
 }
 
+/// The configuration of every DuckDB database that this crate opens: no extension is installed or loaded, and,
+/// unless `external_access`, no address or file is reached but the database's own and its temporary ones (#839): a
+/// library inside another program downloads nothing by itself. The external access cannot be turned on again while
+/// the database runs. The caller destroys the configuration.
+///
+/// # Safety
+///
+/// Calls DuckDB's C API; the handle returned is destroyed once, with `duckdb_destroy_config`.
+pub(crate) unsafe fn closed_config(external_access: bool) -> Option<ffi::duckdb_config> {
+    let mut config: ffi::duckdb_config = std::ptr::null_mut();
+    // SAFETY: the handle is created here, and destroyed here when a setting fails
+    unsafe {
+        if ffi::duckdb_create_config(&mut config) != ffi::DuckDBSuccess {
+            return None;
+        }
+        let mut settings = vec![
+            (c"duckdb_api", c"rust"),
+            (c"autoinstall_known_extensions", c"false"),
+            (c"autoload_known_extensions", c"false"),
+        ];
+        if !external_access {
+            settings.push((c"enable_external_access", c"false"));
+        }
+        for (name, value) in settings {
+            if ffi::duckdb_set_config(config, name.as_ptr(), value.as_ptr()) != ffi::DuckDBSuccess {
+                ffi::duckdb_destroy_config(&mut config);
+                return None;
+            }
+        }
+    }
+    Some(config)
+}
+
+/// For a path with a `?`, the names DuckDB gives its logs (the suffix goes before the first `?`, as in a URL; not
+/// for a Windows path that starts with `\\?\`), as a list of SQL texts.
+fn query_path(path: &[u8]) -> Option<String> {
+    let path = std::str::from_utf8(path).ok()?;
+    if path.starts_with(r"\\?\") {
+        return None;
+    }
+    let (before, after) = path.split_at(path.find('?')?);
+    let logs = [".wal", ".wal.checkpoint", ".wal.recovery"].map(|suffix| {
+        format!(
+            "'{}'",
+            format!("{before}{suffix}{after}").replace('\'', "''")
+        )
+    });
+    Some(logs.join(", "))
+}
+
 impl std::ops::Deref for Duck {
     type Target = duckdb::Connection;
     fn deref(&self) -> &duckdb::Connection {
@@ -608,12 +658,13 @@ impl Duck {
         };
         // SAFETY: each handle is created, used and, unless it moves into the result, destroyed here
         unsafe {
-            let mut config: ffi::duckdb_config = std::ptr::null_mut();
-            if ffi::duckdb_create_config(&mut config) != ffi::DuckDBSuccess {
-                return Err(fail("DuckDB could not create a configuration".into()));
-            }
+            // DuckDB names the log of `a?b.db` `a.wal?b.db`, which the names it allows by itself do not cover: there
+            // those names are allowed first, and the external access is turned off once the database is open
+            let query = c_path.as_deref().and_then(|p| query_path(p.to_bytes()));
+            let config = closed_config(query.is_some())
+                .ok_or_else(|| fail("DuckDB could not create a configuration".into()))?;
             let set = |k: &CStr, v: &CStr| ffi::duckdb_set_config(config, k.as_ptr(), v.as_ptr());
-            let mut ok = set(c"duckdb_api", c"rust") == ffi::DuckDBSuccess;
+            let mut ok = true;
             if read_only {
                 ok = ok && set(c"access_mode", c"READ_ONLY") == ffi::DuckDBSuccess;
             }
@@ -629,6 +680,7 @@ impl Duck {
             } else {
                 ffi::DuckDBError
             };
+            let mut config = config;
             ffi::duckdb_destroy_config(&mut config);
             if state != ffi::DuckDBSuccess {
                 let text = if c_err.is_null() {
@@ -653,6 +705,11 @@ impl Duck {
                 registered.map_err(fail)?;
             }
             let conn = duckdb::Connection::open_from_raw(db)?;
+            if let Some(logs) = query {
+                conn.execute_batch(&format!(
+                    "SET allowed_paths = [{logs}]; SET enable_external_access = false"
+                ))?;
+            }
             // `0 * inf` and `inf - inf` have no value: NULL in SQLite, NaN in DuckDB, where NaN is a value that
             // sorts last and equals itself (#737). `exact_form` wraps each REAL expression of `+ - *` in this,
             // which keeps the type of its argument

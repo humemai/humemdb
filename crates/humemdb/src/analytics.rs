@@ -464,7 +464,12 @@ fn statement_count(sql: &str) -> Result<usize> {
     // SAFETY: each handle is created, used, and destroyed here, in this order, and not shared
     unsafe {
         let mut db: ffi::duckdb_database = std::ptr::null_mut();
-        if ffi::duckdb_open(std::ptr::null(), &mut db) != ffi::DuckDBSuccess {
+        let Some(mut config) = crate::exact_sum::closed_config(false) else {
+            return Err(analytics_error("DuckDB could not create a configuration"));
+        };
+        let opened = ffi::duckdb_open_ext(std::ptr::null(), &mut db, config, std::ptr::null_mut());
+        ffi::duckdb_destroy_config(&mut config);
+        if opened != ffi::DuckDBSuccess {
             return Err(analytics_error(
                 "DuckDB could not open a database in memory",
             ));
@@ -2424,6 +2429,136 @@ mod tests {
         // two statements with nothing between them are a syntax error, not a batch
         assert!(surely_one_statement("SELECT 1 SELECT 2"));
         assert!(statement_count("SELECT 1 SELECT 2").is_err());
+    }
+
+    /// The copy's DuckDB neither installs nor loads an extension, and reaches no other file or address (#839). The
+    /// first connection is DuckDB as this crate compiles it: there the same statements try a download, which is sent
+    /// to a port that nothing serves.
+    #[test]
+    fn the_copy_never_installs_or_loads_an_extension() {
+        let dir = std::env::temp_dir().join(format!("humemdb-no-extension-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let away = |extensions: &str| {
+            format!(
+                "SET extension_directory = '{}'; SET custom_extension_repository = 'http://127.0.0.1:1'",
+                dir.join(extensions).display()
+            )
+        };
+        let statements = [
+            "SELECT * FROM read_parquet('none.parquet')",
+            "SELECT json_valid('{}')",
+        ];
+        let error = |c: &duckdb::Connection, sql: &str| {
+            c.execute_batch(sql)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        };
+        let plain = duckdb::Connection::open_in_memory().unwrap();
+        plain.execute_batch(&away("plain")).unwrap();
+        for sql in statements {
+            let e = error(&plain, sql);
+            assert!(e.contains("127.0.0.1:1"), "{sql}: {e}");
+        }
+        let copy = super::open_duck(&dir.join("copy.duckdb")).unwrap();
+        copy.execute_batch(&away("copy")).unwrap();
+        let refused = |sql: &str| {
+            let e = error(&copy, sql);
+            assert!(!e.is_empty() && !e.contains("127.0.0.1"), "{sql}: {e}");
+        };
+        statements.into_iter().for_each(refused);
+        // no directory for an extension was made
+        assert!(!dir.join("copy").exists());
+        ["INSTALL parquet", "LOAD parquet"]
+            .into_iter()
+            .for_each(refused);
+        // files that exist, outside the copy: DuckDB as compiled reads, attaches and writes them, the copy does not
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("t.csv"), "x\n1\n").unwrap();
+        drop(duckdb::Connection::open(outside.join("other.duckdb")).unwrap());
+        let reach = [
+            format!(
+                "SELECT * FROM read_csv('{}')",
+                outside.join("t.csv").display()
+            ),
+            format!(
+                "ATTACH '{}' AS other",
+                outside.join("other.duckdb").display()
+            ),
+            format!("COPY (SELECT 1) TO '{}'", outside.join("out.csv").display()),
+        ];
+        for sql in &reach {
+            let e = error(&copy, sql);
+            assert!(e.contains("Permission Error"), "{sql}: {e}");
+        }
+        assert!(!outside.join("out.csv").exists());
+        for sql in &reach {
+            assert_eq!(error(&plain, sql), "", "{sql}");
+        }
+        // a sort that does not fit in memory still writes its temporary files beside the copy
+        copy.execute_batch("SET threads = 1; SET memory_limit = '64MB'")
+            .unwrap();
+        let spilled: i64 = copy
+            .query_row(
+                "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(i)) AS n FROM range(4000000) t(i))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(spilled, 4_000_000);
+        assert!(
+            dir.join("copy.duckdb.tmp").exists(),
+            "the sort wrote no temporary files"
+        );
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// DuckDB names the log of a database with a `?` in its name another way: the copy of one is still built,
+    /// caught up, and opened again.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_mark_in_the_file_name_keeps_the_copy_working() {
+        let dir =
+            std::env::temp_dir().join(format!("humemdb-question-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a?'b.db");
+        let sum = |db: &crate::Database| {
+            let rows = db
+                .analytical_internal("SELECT sum(x) FROM t", &[])
+                .expect("the copy answers");
+            format!("{rows:?}")
+        };
+        let db = crate::Database::open(&path).unwrap();
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER)", &[])
+            .unwrap();
+        db.execute("INSERT INTO t VALUES (1, 10)", &[]).unwrap();
+        assert!(sum(&db).contains("Integer(10)"));
+        for id in 2..20 {
+            db.execute(&format!("INSERT INTO t VALUES ({id}, 1)"), &[])
+                .unwrap();
+            assert!(sum(&db).contains(&format!("Integer({})", 9 + id)), "{id}");
+        }
+        drop(db);
+        let db = crate::Database::open(&path).unwrap();
+        db.execute("INSERT INTO t VALUES (20, 1)", &[]).unwrap();
+        assert!(sum(&db).contains("Integer(29)"));
+        drop(db);
+        // and the access to other files is off there too
+        let copy = super::open_duck(&dir.join("c?d.duckdb")).unwrap();
+        let open: bool = copy
+            .query_row(
+                "SELECT current_setting('enable_external_access')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!open);
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Runs once, on the thread that set it, where `open_existing` has seen a copy with another

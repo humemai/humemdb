@@ -1,0 +1,48 @@
+--- a/src/parser/ast/fmt.rs	2026-12-23 14:13:31.150170125 +0200
++++ b/src/parser/ast/fmt.rs	2026-12-23 14:38:16.428056690 +0200
+@@ -530,6 +530,14 @@
+ 
+ impl ToTokens for Expr<'_> {
+     fn to_tokens<S: TokenStream>(&self, s: &mut S) -> Result<(), S::Error> {
++        s.append(TK_LP, None)?;
++        self.bare_tokens(s)?;
++        s.append(TK_RP, None)
++    }
++}
++
++impl Expr<'_> {
++    fn bare_tokens<S: TokenStream>(&self, s: &mut S) -> Result<(), S::Error> {
+         match self {
+             Self::Between {
+                 lhs,
+@@ -1836,16 +1844,27 @@
+ impl ToTokens for TypeSize<'_> {
+     fn to_tokens<S: TokenStream>(&self, s: &mut S) -> Result<(), S::Error> {
+         match self {
+-            Self::MaxSize(size) => size.to_tokens(s),
++            Self::MaxSize(size) => signed_number(size, s),
+             Self::TypeSize(size1, size2) => {
+-                size1.to_tokens(s)?;
++                signed_number(size1, s)?;
+                 s.append(TK_COMMA, None)?;
+-                size2.to_tokens(s)
++                signed_number(size2, s)
+             }
+         }
+     }
+ }
+ 
++/// The sizes of a type name are signed numbers, not expressions: no brackets.
++fn signed_number<S: TokenStream>(e: &Expr<'_>, s: &mut S) -> Result<(), S::Error> {
++    match e {
++        Expr::Unary(op, inner) => {
++            op.to_tokens(s)?;
++            inner.bare_tokens(s)
++        }
++        _ => e.bare_tokens(s),
++    }
++}
++
+ impl ToTokens for TransactionType {
+     fn to_tokens<S: TokenStream>(&self, s: &mut S) -> Result<(), S::Error> {
+         s.append(

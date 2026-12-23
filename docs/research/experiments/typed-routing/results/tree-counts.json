@@ -1,0 +1,557 @@
+{
+  "counts": [
+    {
+      "kind": "ok",
+      "n": 498,
+      "parser": "sqlite",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "other",
+      "n": 36,
+      "parser": "sqlite",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 1,
+      "parser": "sqlite3-parser",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "same",
+      "n": 497,
+      "parser": "sqlite3-parser",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 2,
+      "parser": "sqlparser",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 1,
+      "parser": "sqlparser",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "same",
+      "n": 495,
+      "parser": "sqlparser",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 1,
+      "parser": "syntaqlite",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "same",
+      "n": 497,
+      "parser": "syntaqlite",
+      "src": "differential.rs"
+    },
+    {
+      "kind": "ok",
+      "n": 79363,
+      "parser": "sqlite",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "other",
+      "n": 14928,
+      "parser": "sqlite",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "syntax",
+      "n": 5709,
+      "parser": "sqlite",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 5709,
+      "parser": "sqlite3-parser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "same",
+      "n": 79363,
+      "parser": "sqlite3-parser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "accepts-what-sqlite-refuses",
+      "n": 60,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 5649,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 1009,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "program-differs-rows-same",
+      "n": 7049,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "refuses-what-sqlite-accepts",
+      "n": 11216,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 5282,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "same",
+      "n": 54807,
+      "parser": "sqlparser",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 5709,
+      "parser": "syntaqlite",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "same",
+      "n": 79363,
+      "parser": "syntaqlite",
+      "src": "flat-expressions"
+    },
+    {
+      "kind": "ok",
+      "n": 28373,
+      "parser": "sqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "other",
+      "n": 1597,
+      "parser": "sqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "syntax",
+      "n": 30,
+      "parser": "sqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 30,
+      "parser": "sqlite3-parser",
+      "src": "generator"
+    },
+    {
+      "kind": "same",
+      "n": 28373,
+      "parser": "sqlite3-parser",
+      "src": "generator"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 30,
+      "parser": "sqlparser",
+      "src": "generator"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 397,
+      "parser": "sqlparser",
+      "src": "generator"
+    },
+    {
+      "kind": "program-differs-rows-same",
+      "n": 1,
+      "parser": "sqlparser",
+      "src": "generator"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 16,
+      "parser": "sqlparser",
+      "src": "generator"
+    },
+    {
+      "kind": "same",
+      "n": 27959,
+      "parser": "sqlparser",
+      "src": "generator"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 30,
+      "parser": "syntaqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "same",
+      "n": 28373,
+      "parser": "syntaqlite",
+      "src": "generator"
+    },
+    {
+      "kind": "ok",
+      "n": 4844,
+      "parser": "sqlite",
+      "src": "mutants"
+    },
+    {
+      "kind": "other",
+      "n": 4408,
+      "parser": "sqlite",
+      "src": "mutants"
+    },
+    {
+      "kind": "syntax",
+      "n": 100648,
+      "parser": "sqlite",
+      "src": "mutants"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 100648,
+      "parser": "sqlite3-parser",
+      "src": "mutants"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 4,
+      "parser": "sqlite3-parser",
+      "src": "mutants"
+    },
+    {
+      "kind": "same",
+      "n": 4840,
+      "parser": "sqlite3-parser",
+      "src": "mutants"
+    },
+    {
+      "kind": "accepts-what-sqlite-refuses",
+      "n": 5279,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 95369,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 33,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "program-differs-rows-same",
+      "n": 11,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "refuses-what-sqlite-accepts",
+      "n": 146,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 37,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "same",
+      "n": 4617,
+      "parser": "sqlparser",
+      "src": "mutants"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 100648,
+      "parser": "syntaqlite",
+      "src": "mutants"
+    },
+    {
+      "kind": "same",
+      "n": 4844,
+      "parser": "syntaqlite",
+      "src": "mutants"
+    },
+    {
+      "kind": "ok",
+      "n": 2218,
+      "parser": "sqlite",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "other",
+      "n": 191,
+      "parser": "sqlite",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "syntax",
+      "n": 86,
+      "parser": "sqlite",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 86,
+      "parser": "sqlite3-parser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "same",
+      "n": 2218,
+      "parser": "sqlite3-parser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 86,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 44,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "program-differs-rows-same",
+      "n": 41,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "refuses-what-sqlite-accepts",
+      "n": 141,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 93,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "same",
+      "n": 1899,
+      "parser": "sqlparser",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 86,
+      "parser": "syntaqlite",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "same",
+      "n": 2218,
+      "parser": "syntaqlite",
+      "src": "operator-pairs"
+    },
+    {
+      "kind": "ok",
+      "n": 122,
+      "parser": "sqlite",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "other",
+      "n": 5,
+      "parser": "sqlite",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "syntax",
+      "n": 4,
+      "parser": "sqlite",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 4,
+      "parser": "sqlite3-parser",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 1,
+      "parser": "sqlite3-parser",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "same",
+      "n": 121,
+      "parser": "sqlite3-parser",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 4,
+      "parser": "sqlparser",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "same",
+      "n": 122,
+      "parser": "sqlparser",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 4,
+      "parser": "syntaqlite",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "same",
+      "n": 122,
+      "parser": "syntaqlite",
+      "src": "routing.rs"
+    },
+    {
+      "kind": "ok",
+      "n": 312,
+      "parser": "sqlite",
+      "src": "sql-extras"
+    },
+    {
+      "kind": "same",
+      "n": 312,
+      "parser": "sqlite3-parser",
+      "src": "sql-extras"
+    },
+    {
+      "kind": "same",
+      "n": 312,
+      "parser": "sqlparser",
+      "src": "sql-extras"
+    },
+    {
+      "kind": "same",
+      "n": 312,
+      "parser": "syntaqlite",
+      "src": "sql-extras"
+    },
+    {
+      "kind": "ok",
+      "n": 116,
+      "parser": "sqlite",
+      "src": "traps"
+    },
+    {
+      "kind": "other",
+      "n": 4,
+      "parser": "sqlite",
+      "src": "traps"
+    },
+    {
+      "kind": "syntax",
+      "n": 5,
+      "parser": "sqlite",
+      "src": "traps"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 5,
+      "parser": "sqlite3-parser",
+      "src": "traps"
+    },
+    {
+      "kind": "refuses-what-sqlite-accepts",
+      "n": 1,
+      "parser": "sqlite3-parser",
+      "src": "traps"
+    },
+    {
+      "kind": "same",
+      "n": 115,
+      "parser": "sqlite3-parser",
+      "src": "traps"
+    },
+    {
+      "kind": "accepts-what-sqlite-refuses",
+      "n": 3,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 2,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "printed-text-fails",
+      "n": 3,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "program-differs-rows-same",
+      "n": 2,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "refuses-what-sqlite-accepts",
+      "n": 9,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "rows-differ",
+      "n": 3,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "same",
+      "n": 99,
+      "parser": "sqlparser",
+      "src": "traps"
+    },
+    {
+      "kind": "both-refuse",
+      "n": 5,
+      "parser": "syntaqlite",
+      "src": "traps"
+    },
+    {
+      "kind": "same",
+      "n": 116,
+      "parser": "syntaqlite",
+      "src": "traps"
+    }
+  ],
+  "sqlite": "3.54.1"
+}

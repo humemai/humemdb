@@ -3691,6 +3691,7 @@ fn a_table_name_after_in_and_a_blob_in_an_expression_stay_on_sqlite() {
         "SELECT b AS c FROM v WHERE c || 'x' = 'ax'",
         "SELECT c || c FROM (SELECT b AS c, id FROM v) q ORDER BY id",
         "SELECT (SELECT * FROM bare) || 'x' FROM v ORDER BY id",
+        "SELECT v.'b' || '' FROM v ORDER BY id",
         "SELECT b || b FROM vb ORDER BY 1",
         // the copy has no views of the user's, so a view that renames a BLOB column is not in it
         "SELECT other || other FROM renamed ORDER BY 1",
@@ -3712,6 +3713,7 @@ fn a_table_name_after_in_and_a_blob_in_an_expression_stay_on_sqlite() {
         "SELECT DISTINCT b FROM v",
         "SELECT * FROM v ORDER BY id",
         "SELECT who FROM p WHERE who IN ('bob', 'eve') ORDER BY id",
+        "SELECT who FROM p WHERE EXISTS (SELECT * FROM names WHERE name = p.who) ORDER BY id",
     ] {
         want(sql, &[], true);
     }

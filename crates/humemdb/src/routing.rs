@@ -1699,6 +1699,10 @@ pub(crate) fn meaning_kept(
                     ));
                 }
             }
+            // SQLite takes `t.'x'` for the column `x`, and the tokens keep no text of a string
+            Tok::Text if i > 0 && toks[i - 1] == Tok::Punct(".") => {
+                return Err("a column name written as a string literal is not read".into());
+            }
             Tok::Quoted(name) if name.to_lowercase().starts_with("sqlite_") => {
                 return Err(format!(
                     "`{name}` is a SQLite system table, which the copy does not mirror"
@@ -2486,7 +2490,12 @@ fn blobs_only_selected(toks: &[Tok], blob: &HashSet<String>) -> std::result::Res
                     Some(Tok::Punct("," | ".")) => true,
                     _ => false,
                 };
-                if star {
+                // `EXISTS (SELECT * ...)` hands no value out
+                let exists = matches!(
+                    i.checked_sub(3).map(|j| &toks[j..i]),
+                    Some([Tok::Word(e), Tok::Punct("("), Tok::Word(s)]) if e == "exists" && s == "select"
+                );
+                if star && !exists {
                     return Err("`*` in a subquery can hand a BLOB column to an expression".into());
                 }
                 continue;

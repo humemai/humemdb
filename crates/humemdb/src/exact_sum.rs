@@ -614,6 +614,16 @@ impl Duck {
             }
             let set = |k: &CStr, v: &CStr| ffi::duckdb_set_config(config, k.as_ptr(), v.as_ptr());
             let mut ok = set(c"duckdb_api", c"rust") == ffi::DuckDBSuccess;
+            // no extension is installed or loaded, and no address or file is reached but the database's own and its
+            // temporary ones (#839): a library inside another program downloads nothing by itself. The last of the
+            // three cannot be turned on again while the database runs.
+            for off in [
+                c"autoinstall_known_extensions",
+                c"autoload_known_extensions",
+                c"enable_external_access",
+            ] {
+                ok = ok && set(off, c"false") == ffi::DuckDBSuccess;
+            }
             if read_only {
                 ok = ok && set(c"access_mode", c"READ_ONLY") == ffi::DuckDBSuccess;
             }

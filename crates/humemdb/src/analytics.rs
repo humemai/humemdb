@@ -2426,6 +2426,67 @@ mod tests {
         assert!(statement_count("SELECT 1 SELECT 2").is_err());
     }
 
+    /// The copy's DuckDB neither installs nor loads an extension, and reaches no other file or address (#839). The
+    /// first connection is DuckDB as this crate compiles it: there the same statements try a download, which is sent
+    /// to a port that nothing serves.
+    #[test]
+    fn the_copy_never_installs_or_loads_an_extension() {
+        let dir = std::env::temp_dir().join(format!("humemdb-no-extension-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let away = |extensions: &str| {
+            format!(
+                "SET extension_directory = '{}'; SET custom_extension_repository = 'http://127.0.0.1:1'",
+                dir.join(extensions).display()
+            )
+        };
+        let statements = [
+            "SELECT * FROM read_parquet('none.parquet')",
+            "SELECT json_valid('{}')",
+        ];
+        let error = |c: &duckdb::Connection, sql: &str| {
+            c.execute_batch(sql)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        };
+        let plain = duckdb::Connection::open_in_memory().unwrap();
+        plain.execute_batch(&away("plain")).unwrap();
+        for sql in statements {
+            let e = error(&plain, sql);
+            assert!(e.contains("127.0.0.1:1"), "{sql}: {e}");
+        }
+        let copy = super::open_duck(&dir.join("copy.duckdb")).unwrap();
+        copy.execute_batch(&away("copy")).unwrap();
+        let refused = |sql: &str| {
+            let e = error(&copy, sql);
+            assert!(!e.is_empty() && !e.contains("127.0.0.1"), "{sql}: {e}");
+        };
+        statements.into_iter().for_each(refused);
+        // no directory for an extension was made
+        assert!(!dir.join("copy").exists());
+        ["INSTALL parquet", "LOAD parquet"]
+            .into_iter()
+            .for_each(refused);
+        // a sort that does not fit in memory still writes its temporary files beside the copy
+        copy.execute_batch("SET threads = 1; SET memory_limit = '64MB'")
+            .unwrap();
+        let spilled: i64 = copy
+            .query_row(
+                "SELECT max(n) FROM (SELECT row_number() OVER (ORDER BY hash(i)) AS n FROM range(4000000) t(i))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(spilled, 4_000_000);
+        assert!(
+            dir.join("copy.duckdb.tmp").exists(),
+            "the sort wrote no temporary files"
+        );
+        drop(copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Runs once, on the thread that set it, where `open_existing` has seen a copy with another
     /// format and not yet taken the lock: the place where another process can publish the new copy.
     pub(super) fn before_stale_removal(path: &Path) {

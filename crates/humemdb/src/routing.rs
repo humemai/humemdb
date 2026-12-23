@@ -27,6 +27,20 @@
 //!   that sum passes the wait, the catch-up starts on the thread of the background build, the sum starts again,
 //!   and the reads after it find the copy fresh.
 
+// Step 1 of #857: the typed tree that will replace the token rules. Only tests build it.
+#[cfg(test)]
+mod compare;
+#[cfg(test)]
+mod parse;
+#[cfg(test)]
+mod rules;
+#[cfg(test)]
+mod scope;
+#[cfg(test)]
+mod types;
+#[cfg(test)]
+mod walk;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

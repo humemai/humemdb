@@ -1052,8 +1052,14 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
             )
         }
         4 => {
-            let (l, o) = (operand(g, 0, &mut p, ""), operand(g, 0, &mut p, ""));
-            format!("SELECT id FROM e ORDER BY id LIMIT {l} OFFSET {o}")
+            // every `OFFSET` is refused, so it stands in one statement of four: the rest try `LIMIT`
+            let l = operand(g, 0, &mut p, "");
+            let offset = if g.next(4) == 0 {
+                format!(" OFFSET {}", operand(g, 0, &mut p, ""))
+            } else {
+                String::new()
+            };
+            format!("SELECT id FROM e ORDER BY id LIMIT {l}{offset}")
         }
         5 => {
             let col = *g.pick(&["i", "j", "r", "s", "t", "d", "id"]);
@@ -1466,11 +1472,17 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
 #[test]
 fn statements_by_grammar_answer_as_sqlite_does() {
     let statements = 3 * env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    assert!(
+        statements > 0 && !seeds().is_empty(),
+        "no statements or no seeds: the test would prove nothing"
+    );
     let mut st = grammar::Stats::default();
     let mut bad = Vec::new();
     for seed in seeds() {
         grammar::batch(seed, statements, false, &mut st, &mut |f| {
-            bad.push(f.report.clone())
+            if !f.repeat {
+                bad.push(f.report.clone())
+            }
         });
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -2592,6 +2604,13 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
         ..Default::default()
     };
     grammar::batch(seed, statements, false, &mut g, &mut |f| {
+        if f.repeat {
+            println!(
+                "MISMATCH seed={seed} statement={} repeat-shape grammar",
+                f.statement
+            );
+            return;
+        }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -4633,6 +4652,9 @@ fn an_aggregate_of_an_outer_column_is_computed_where_sqlite_computes_it() {
         CLASS_SCHEMA,
         &[
             "SELECT (SELECT max(n) FROM none) FROM o",
+            // the column of the SELECT around is also a `GROUP BY` term
+            "SELECT (SELECT x FROM a GROUP BY x, o.id HAVING max(o.id) ORDER BY 1 LIMIT 1) FROM o",
+            "SELECT (SELECT n FROM a GROUP BY n HAVING max(n) = 5 ORDER BY 1 LIMIT 1) FROM o",
             "SELECT (SELECT max(o.n) FROM none) FROM o",
         ],
     );
@@ -4705,4 +4727,43 @@ fn a_sum_of_integers_only_in_order_by_is_added_as_in_sqlite() {
     );
     assert_eq!(t.routed, 0);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_star_beside_an_aggregate_stays_on_sqlite() {
+    stays_on_sqlite(
+        "star",
+        "CREATE TABLE e (i INTEGER, j INTEGER); INSERT INTO e VALUES (1, 2), (3, 4);",
+        &[
+            "SELECT *, count(*) FROM e",
+            "SELECT e.*, max(j) FROM e",
+            "SELECT 1 FROM e WHERE EXISTS (SELECT *, count(*) FROM e HAVING count(*) > 0)",
+            "SELECT (SELECT max(i) FROM (SELECT *, count(*) FROM e) AS d) FROM e",
+        ],
+    );
+}
+
+#[test]
+fn a_grouped_expression_used_again_is_answered_by_the_copy_as_by_sqlite() {
+    let dir = scratch("grouped");
+    let db = Database::open(dir.join("g.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (a INTEGER, b INTEGER); INSERT INTO t VALUES (1, 2), (1, 3), (5, 2), (NULL, 4);",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT a + 1, count(*) FROM t GROUP BY a + 1 ORDER BY a + 1",
+        "SELECT a + 1, count(*) FROM t GROUP BY a + 1 HAVING a + 1 > 2 ORDER BY 1",
+        "SELECT a / 2, count(*) FROM t GROUP BY a / 2 ORDER BY a / 2 DESC",
+        "SELECT *, count(*) FROM t GROUP BY 1, 2 ORDER BY 1, 2",
+        // the term in brackets is a column number in both engines; nothing here needs it resolved
+        "SELECT 7, count(*) FROM t GROUP BY (1)",
+        // the aggregate's subquery refers to the aggregate's own SELECT
+        "SELECT count((SELECT max(u.b) FROM t AS u WHERE u.a = t.a)) FROM t",
+    ] {
+        let sqlite = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+        let copy = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
+        assert_eq!(sqlite.rows.to_values(), copy.rows.to_values(), "{sql}");
+    }
 }

@@ -856,8 +856,16 @@ impl Gen<'_> {
                 if self.g.chance(7) {
                     q.group.push(self.position());
                 } else {
-                    let ty = some_type(self.g);
-                    let e = self.column(ty, &scopes);
+                    let mut ty = some_type(self.g);
+                    let e = if self.g.chance(20) {
+                        ty = Ty::Int;
+                        let a = self.column(ty, &scopes);
+                        let op = *self.g.pick(&["+", "-", "*", "/"]);
+                        let b = Expr::Lit((1 + self.g.next(3)).to_string());
+                        Expr::Bin(Box::new(a), op, Box::new(b))
+                    } else {
+                        self.column(ty, &scopes)
+                    };
                     keys.push((e.clone(), ty));
                     q.group.push(e);
                 }
@@ -867,7 +875,16 @@ impl Gen<'_> {
         // the result columns
         let mut columns = Vec::new();
         let star = !aggregate && sources > 0 && matches!(kind, Kind::Top | Kind::Derived);
-        if star && self.g.chance(7) {
+        let stars = sources > 0 && matches!(kind, Kind::Top | Kind::Derived | Kind::Exists);
+        if aggregate && stars && self.g.chance(4) {
+            q.items.push(Item::Star);
+            for (_, cols) in &scopes[scopes.len() - 1].sources {
+                columns.extend(cols.iter().cloned());
+            }
+            q.items
+                .push(Item::Expr(Expr::Call("count", None, false), None));
+            columns.push((String::new(), Ty::Int));
+        } else if star && self.g.chance(7) {
             q.items.push(Item::Star);
             for (_, cols) in &scopes[scopes.len() - 1].sources {
                 columns.extend(cols.iter().cloned());
@@ -952,6 +969,7 @@ impl Gen<'_> {
                             Expr::Col(None, written(self.g, &a, 20))
                         }
                     }
+                    _ if !keys.is_empty() && self.g.chance(60) => self.g.pick(&keys).0.clone(),
                     _ => {
                         let ty = some_type(self.g);
                         if aggregate && self.g.chance(50) {
@@ -1802,9 +1820,11 @@ pub struct Finding {
     /// The statement, both answers, and the schema with its rows.
     pub report: String,
     pub statement: u64,
+    /// The shape was found before: there is no report.
+    pub repeat: bool,
 }
 
-/// `statements` statements from `seed`, `found` for every difference of a new shape. With `keep_going`
+/// `statements` statements from `seed`, `found` for every difference. With `keep_going`
 /// false the batch stops at its first difference.
 pub fn batch(
     seed: u64,
@@ -1863,6 +1883,12 @@ fn report(
     let small = shrink_statement(db, q.clone());
     let shape = shape(&small.text().0);
     if !st.distinct.insert(shape.clone()) {
+        found(&Finding {
+            shape,
+            report: String::new(),
+            statement: at,
+            repeat: true,
+        });
         return;
     }
     // the rows as they are now, the writes of the run among them
@@ -1900,5 +1926,6 @@ fn report(
             q.text().0
         ),
         statement: at,
+        repeat: false,
     });
 }

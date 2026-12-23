@@ -171,17 +171,34 @@ type Reference<'a> = (&'a [String], Vec<String>);
 /// The table that holds the references of a relationship (the edge table, or for a foreign key
 /// the table of the node that carries it), and for each end the columns of its reference and the
 /// columns its index must lead with. On an edge table those are both ends. A foreign key needs no
-/// more than the reference: one end is the row's own key, which reaches one row.
-fn reference_columns(r: &RelationshipSource) -> (&str, [Reference<'_>; 2]) {
+/// more than the reference, and neither does an edge table with an end that is a key of its own:
+/// that end reaches one row.
+fn reference_columns<'a>(
+    r: &'a RelationshipSource,
+    indexes: &[IndexInfo],
+) -> (&'a str, [Reference<'a>; 2]) {
     let (from, to) = (r.from.columns.as_slice(), r.to.columns.as_slice());
+    let alone = (from, from.to_vec());
+    let other = (to, to.to_vec());
     match &r.origin {
-        RelationshipOrigin::Table { table, .. } => (
-            table,
-            [(from, both_ends(from, to)), (to, both_ends(to, from))],
-        ),
-        RelationshipOrigin::ForeignKey { table } => {
-            (table, [(from, from.to_vec()), (to, to.to_vec())])
+        RelationshipOrigin::Table { table, .. } => {
+            let key = |end: &[String]| {
+                indexes.iter().any(|i| {
+                    i.unique
+                        && same(&i.table, table)
+                        && i.columns.iter().all(|c| end.iter().any(|x| same(x, c)))
+                })
+            };
+            if key(from) || key(to) {
+                (table, [alone, other])
+            } else {
+                (
+                    table,
+                    [(from, both_ends(from, to)), (to, both_ends(to, from))],
+                )
+            }
         }
+        RelationshipOrigin::ForeignKey { table } => (table, [alone, other]),
     }
 }
 
@@ -198,7 +215,7 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
         })
     };
     for r in &mapping.relationships {
-        let (table, ends) = reference_columns(r);
+        let (table, ends) = reference_columns(r, indexes);
         for (reference, columns) in ends {
             if reference.is_empty() || !tables.iter().any(|t| same(t, table)) {
                 continue;
@@ -382,7 +399,10 @@ mod tests {
             columns: vec!["city_id".into(), "id".into()],
             unique: false,
         });
-        have.push(pk("knows", &["dst"]));
+        have.push(IndexInfo {
+            unique: false,
+            ..pk("knows", &["dst"])
+        });
         // one end alone serves a traversal, so nothing is told, but the index of both ends is made
         let one = gap(&m, &names, &have);
         assert_eq!(one.missing.len(), 1);

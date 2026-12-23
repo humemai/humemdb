@@ -827,9 +827,10 @@ fn journal_size_limit(db: &Database) -> i64 {
 }
 
 // The commit that restarts the log cuts its file back to the limit, which took the first write after a build as long
-// as the file was large (#849). With the copy set up nothing is cut; without it the 64 MiB limit is back.
+// as the file was large (#849). With the copy set up nothing is cut; once it is given up, the file goes back to 64 MiB
+// in steps, one for each restart of the log.
 #[test]
-fn the_log_file_is_not_cut_back_while_the_copy_is_set_up() {
+fn the_log_file_is_kept_while_the_copy_is_set_up_and_then_cut_back_in_steps() {
     let (db, dir) = unbuilt("log-kept", 200_000);
     db.execute_batch("CREATE TABLE scratch (id INTEGER PRIMARY KEY, x BLOB)")
         .unwrap();
@@ -840,7 +841,7 @@ fn the_log_file_is_not_cut_back_while_the_copy_is_set_up() {
     assert_eq!(db.query_routed(AGG, &[]).unwrap().engine, Engine::Sqlite);
     probe.wait_parked();
     // the build's snapshot holds the log, which grows past the limit
-    while wal() < 200 << 20 {
+    while wal() < 400 << 20 {
         db.execute(
             "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000) \
              INSERT OR REPLACE INTO scratch (id, x) SELECT x, zeroblob(4000) FROM c",
@@ -863,14 +864,23 @@ fn the_log_file_is_not_cut_back_while_the_copy_is_set_up() {
     db.execute_batch("PRAGMA temp.journal_size_limit = 1048576")
         .unwrap();
     db.give_up_copy_capture().unwrap();
-    assert_eq!(journal_size_limit(&db), 67_108_864);
-    // and the next restart of the log cuts it
-    for _ in 0..3 {
+    // and each restart of the log then cuts a part of it
+    let mut cuts = Vec::new();
+    let mut before = wal();
+    for _ in 0..20 {
         db.execute("INSERT INTO big (grp, amount) VALUES (1, 1.0)", &[])
             .unwrap();
+        let now = wal();
+        if now < before {
+            cuts.push(before - now);
+        }
+        before = now;
         db.query("PRAGMA wal_checkpoint(PASSIVE)", &[]).unwrap();
     }
     assert!(wal() <= 64 << 20, "{}", wal());
+    assert!(cuts.len() >= 3, "{cuts:?}");
+    assert!(cuts.iter().all(|&c| c <= 128 << 20), "{cuts:?}");
+    assert_eq!(journal_size_limit(&db), 67_108_864);
     let _ = std::fs::remove_dir_all(dir);
 }
 

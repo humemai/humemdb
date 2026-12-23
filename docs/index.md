@@ -23,7 +23,7 @@ The release is `0.5.2`, on PyPI: the API will change. `0.5.2` makes graph patter
 | Cypher commands that create and drop indexes and uniqueness constraints | works |
 | Keyword search (FTS5) and vector search (`vec1`), through procedures named as in Neo4j, and Neo4j's `SEARCH ... WHERE ... LIMIT k` for [a vector search with a filter inside it](cypher.md#a-filter-inside-a-vector-search) | works |
 | [Transactions](transactions.md) that SQL and Cypher share | works |
-| DuckDB for analytics: the maintained copy and and the automatic choice of the engine (`Database::query`, cargo feature `analytics`, off by default) run a read on DuckDB only when SQLite's answer is certain to be the same and the predicted saving beats the catch-up wait; `query_routed` says which engine ran it and why. Not built yet: the translation that keeps SQLite's meaning for more statements ([#49](https://github.com/humemai/humemdb/issues/49)), the Python call. tiervec | not built |
+| DuckDB for analytics: the maintained copy and the automatic choice of the engine (in the Python package from 0.6; in Rust `Database::query` with the cargo feature `analytics`, off by default) run a read on DuckDB only when SQLite's answer is certain to be the same and the predicted saving beats the catch-up wait; `query_routed` says which engine ran it and why. Not built yet: the translation that keeps SQLite's meaning for more statements ([#49](https://github.com/humemai/humemdb/issues/49)), the Python call. tiervec | not built |
 
 ## One file
 

@@ -1,6 +1,6 @@
 # HumemDB
 
-HumemDB is an embedded database for agent memory. One file, two languages (SQL and Cypher), and one engine so far: SQLite runs transactions and every query. DuckDB for analytics and routing each read to the right engine exist only behind the `analytics` build feature, off by default and not in the published wheel ([limits](docs/limits.md)). Keyword and vector search are built in.
+HumemDB is an embedded database for agent memory. One file, two languages (SQL and Cypher), and two engines: SQLite runs transactions and every write, and a read that pays for it can run on a DuckDB copy. From 0.6 the Python package has DuckDB inside; in Rust it is the `analytics` feature, off by default ([limits](docs/limits.md)). Keyword and vector search are built in.
 
 Documentation: <https://docs.humem.ai/humemdb/>, for what works today and how to build it from source.
 

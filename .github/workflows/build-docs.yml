@@ -61,7 +61,8 @@ jobs:
   commands:
     name: docs commands
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # the pages build the Python package, which compiles DuckDB (#839)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,4 +72,7 @@ jobs:
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Run the shell blocks of the pages
+        # one target directory for the builds of the pages, so that DuckDB is compiled once
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
         run: uv run --no-project --python 3.12 docs-site/run_snippets.py bash

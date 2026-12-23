@@ -120,15 +120,22 @@ jobs:
   # platforms are in wheels.yml; nothing is published.
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # the wheel has DuckDB inside (#839): with an empty cache its C++ alone takes over 15 minutes
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
       - name: uv
         run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
+      # sccache on the Actions cache, saved by the runs on main and read by pull requests
       - name: The abi3 wheel, built by maturin
-        run: '"$RUNNER_TEMP/uv/uvx" maturin==1.16.0 build --release --locked -m crates/humemdb-python/Cargo.toml --out dist'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          manylinux: 'off'
+          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
+          sccache: true
       - name: Wheel size
         run: |
           wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)

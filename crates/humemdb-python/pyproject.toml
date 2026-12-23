@@ -11,10 +11,11 @@ version = "0.5.2"
 description = "An embedded database for agent memory: one SQLite file, SQL and Cypher in the same transactions (pre-alpha, unstable API)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Apache-2.0"
+# HumemDB is Apache-2.0. The other terms are those of what is compiled into the package: the Rust crates
+# (third-party-licenses/rust-crates.txt), and DuckDB and the code inside it (third-party-licenses/duckdb).
+license = "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND Unicode-3.0 AND Unicode-DFS-2015 AND Zlib"
 # rust-crates.txt holds the texts of the Rust crates compiled into the wheel (#855); scripts/components.py writes it.
-# The other third-party texts are of DuckDB and the code inside it, for a wheel built with the `analytics` feature (#839);
-# their README.md says so, so they are correct in a wheel without it too. scripts/components.py checks them.
+# The other third-party texts are of DuckDB and the code inside it (#839); scripts/components.py checks them.
 license-files = [
     "LICENSE",
     "third-party-licenses/rust-crates.txt",
@@ -43,6 +44,9 @@ dev = [
 [tool.maturin]
 module-name = "humemdb._humemdb"
 python-source = "python"
+# DuckDB is compiled into every build of the Python package, wheels and source installs (#839). Not a
+# dependency feature in Cargo.toml: that would make every workspace build compile DuckDB.
+features = ["humemdb/analytics"]
 
 [tool.uv]
 # rebuild the extension when the Rust code changes, not only this file

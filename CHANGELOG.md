@@ -1,5 +1,6 @@
 # Unreleased
 
+- The Python package now has DuckDB inside: a read that pays for it runs on a DuckDB copy that HumemDB keeps beside your file ([limits](docs/limits.md)). The package is about 4 to 7 times larger (17.7 to 31.1 MB per platform, up from 3.6 to 4.3 MB), and a build from source needs a C++ compiler and takes minutes longer. Its `license` metadata now names the licences of what is compiled in ([#839](https://github.com/humemai/humemdb/issues/839)).
 - With the `analytics` feature, more shapes of statement that could give another answer on the DuckDB copy than on SQLite now stay on SQLite: `ORDER BY` a result name that `*` gives too, an aggregate of an outer query's column, a column that is neither grouped nor inside an aggregate, an aggregate in `ORDER BY` alone, an outer join inside a subquery, a sum of integers that stands only in `ORDER BY`, and any `OFFSET` ([#651](https://github.com/humemai/humemdb/issues/651)).
 
 # Changes in 0.5.2

@@ -1,6 +1,7 @@
 //! A range filter in the `WHERE` of an `OPTIONAL MATCH` is the `ON` of a left join (#894). It is
 //! written in the `WHERE` form there, which an index can serve. Checked here: the rows are those
-//! of the `CASE` form it replaces, on data with nulls and text, and the plan searches the index.
+//! of the `CASE` form it replaces, on data with nulls and text, and a range reads only the rows in
+//! it, counted in SQLite's instructions.
 
 use humemdb::{Database, Value};
 
@@ -87,32 +88,156 @@ fn the_rows_are_those_of_the_case_form() {
     }
 }
 
+/// Tables for a right side of each shape: one node table (`item`, which SQLite flattens into the
+/// join), and relationships over one and two tables, alone (end nodes that only give their keys
+/// are not joined) or joined to their end nodes (which SQLite keeps as a subquery).
+const TABLES: [&str; 7] = [
+    "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE likes(src INTEGER NOT NULL REFERENCES person(id), \
+     dst INTEGER NOT NULL REFERENCES person(id), v INTEGER, PRIMARY KEY (src, dst))",
+    "CREATE TABLE knows(src INTEGER NOT NULL REFERENCES person(id), \
+     dst INTEGER NOT NULL REFERENCES person(id), v INTEGER, PRIMARY KEY (src, dst))",
+    "CREATE INDEX likes_v ON likes(v)",
+    "CREATE INDEX knows_v ON knows(v)",
+    "CREATE TABLE item(id INTEGER PRIMARY KEY, v INTEGER, name TEXT)",
+    "CREATE INDEX item_v ON item(v)",
+];
+
+const SHAPES: [(&str, &str, &str); 4] = [
+    ("one table", "OPTIONAL MATCH (r:item)", "r.name"),
+    // the end nodes are only keys, so their tables are pruned from the statement
+    (
+        "a relationship alone",
+        "OPTIONAL MATCH (x:person)-[r:likes]->(y:person)",
+        "y.id",
+    ),
+    (
+        "a join",
+        "OPTIONAL MATCH (x:person)-[r:likes]->(y:person)",
+        "y.name",
+    ),
+    (
+        "a union",
+        "OPTIONAL MATCH (x:person)-[r:likes|knows]->(y:person)",
+        "y.name",
+    ),
+];
+
+/// Each range reads only the rows between its bounds, on every shape of right side and in both
+/// written orders: counted in SQLite's instructions, since a plan reads `v<?` the same when the
+/// number test is the upper bound of the search (#894).
 #[test]
-fn a_range_in_optional_match_searches_the_index() {
-    let db = items();
-    for (op, searched) in [("<", "v<"), ("<=", "v<"), (">", "v>"), (">=", "v>")] {
-        let e = db
-            .explain(
-                &format!(
-                    "MATCH (a:item {{id: 1}}) OPTIONAL MATCH (m:item) WHERE m.v {op} $b \
-                     RETURN a.id, m.id"
-                ),
-                &[("b", 5i64.into())],
-            )
+fn a_range_in_optional_match_reads_only_the_rows_in_range() {
+    let db = Database::open_in_memory().unwrap();
+    let large = rusqlite::Connection::open_in_memory().unwrap();
+    for ddl in TABLES {
+        db.execute(ddl, &[]).unwrap();
+        large.execute_batch(ddl).unwrap();
+    }
+    let n = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)";
+    large
+        .execute_batch(&format!(
+            "{n} INSERT INTO person SELECT i, 'p' FROM n;
+             {n} INSERT INTO likes SELECT i, i, i FROM n;
+             {n} INSERT INTO knows SELECT i, i, i FROM n;
+             {n} INSERT INTO item SELECT i, i, 'i' FROM n;"
+        ))
+        .unwrap();
+    for (shape, pattern, read) in SHAPES {
+        for (filter, lo, hi) in [
+            ("r.v < $hi", 0i64, 20i64),
+            ("r.v <= $hi", 0, 20),
+            ("r.v > $lo", 19_980, 0),
+            ("r.v >= $lo", 19_980, 0),
+            ("r.v >= $lo AND r.v < $hi", 10, 20),
+            ("r.v < $hi AND r.v >= $lo", 10, 20),
+            ("r.v > $lo AND r.v <= $hi", 10, 20),
+        ] {
+            let e = db
+                .explain(
+                    &format!(
+                        "MATCH (a:person {{id: 1}}) {pattern} WHERE {filter} RETURN a.id, {read}"
+                    ),
+                    &[("lo", lo.into()), ("hi", hi.into())],
+                )
+                .unwrap();
+            let step = e.steps.last().unwrap();
+            let sql = step.sql.as_deref().unwrap();
+            let params: Vec<i64> = step
+                .parameters
+                .iter()
+                .map(|p| if p == "lo" { lo } else { hi })
+                .collect();
+            let mut statement = large.prepare(sql).unwrap();
+            let mut found = statement.query(rusqlite::params_from_iter(params)).unwrap();
+            while found.next().unwrap().is_some() {}
+            drop(found);
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            // at most 40 rows of 20,000 pass: a read of a whole table is over 100,000
+            assert!(
+                steps < 3_000,
+                "{shape}, {filter}: {steps} instructions\n{sql}"
+            );
+        }
+    }
+}
+
+/// The rows of a right side that is a union, against the `CASE` form written out.
+#[test]
+fn the_rows_of_a_union_right_side_are_those_of_the_case_form() {
+    let db = Database::open_in_memory().unwrap();
+    for ddl in TABLES {
+        db.execute(ddl, &[]).unwrap();
+    }
+    for id in 1..=30i64 {
+        db.execute("INSERT INTO person VALUES (?1, 'p')", &[id.into()])
             .unwrap();
-        let sql = e.steps.last().unwrap().sql.clone().unwrap();
-        let plan: Vec<Value> = db
-            .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[5i64.into()])
-            .unwrap()
-            .to_values()
-            .into_iter()
-            .map(|r| r[3].clone())
-            .collect();
-        let want = format!("INDEX item_v ({searched}");
-        assert!(
-            plan.iter()
-                .any(|l| matches!(l, Value::Text(t) if t.contains(&want))),
-            "{op}: {plan:?}\n{sql}"
-        );
+        let v = match id % 6 {
+            0 => Value::Null,
+            1 => "seven".into(),
+            2 => Value::Real((id % 11) as f64 + 0.5),
+            _ => (id % 11).into(),
+        };
+        let table = if id % 2 == 0 { "likes" } else { "knows" };
+        db.execute(
+            &format!("INSERT INTO {table} VALUES (?1, ?1, ?2)"),
+            &[id.into(), v],
+        )
+        .unwrap();
+    }
+    let guarded = |c: &str| format!("CASE WHEN r.v < '' THEN {c} END");
+    let (lt, ge) = (guarded("r.v < ?2"), guarded("r.v >= ?1"));
+    for (filter, on) in [
+        ("r.v < $hi", lt.clone()),
+        ("r.v >= $lo AND r.v < $hi", format!("({ge}) AND ({lt})")),
+        ("NOT r.v < $hi", format!("NOT ({lt})")),
+        ("r.v < $hi OR r.v = 9", format!("({lt}) OR r.v = 9")),
+        ("r.v >= $lo XOR r.v < $hi", format!("({ge}) <> ({lt})")),
+        ("(r.v < $hi) IS NULL", format!("({lt}) IS NULL")),
+    ] {
+        // bounds that some rows pass, and bounds that none does
+        for (lo, hi) in [(3i64, 8i64), (100, -1)] {
+            let mut got = db
+                .cypher(
+                    &format!(
+                        "MATCH (a:person {{id: 1}}) \
+                         OPTIONAL MATCH (x:person)-[r:likes|knows]->(y:person) WHERE {filter} \
+                         RETURN a.id, y.id, r.v"
+                    ),
+                    &[("lo", lo.into()), ("hi", hi.into())],
+                )
+                .unwrap_or_else(|e| panic!("{filter}: {e}"))
+                .to_values();
+            let sql = format!(
+                "SELECT 1, r.dst, r.v FROM (SELECT 1) LEFT JOIN \
+                 (SELECT dst, v FROM likes UNION ALL SELECT dst, v FROM knows) AS r ON {on} \
+                 WHERE ?1 IS NOT NULL AND ?2 IS NOT NULL"
+            );
+            let mut want = db.query(&sql, &[lo.into(), hi.into()]).unwrap().to_values();
+            got.sort_by_key(|r| format!("{r:?}"));
+            want.sort_by_key(|r| format!("{r:?}"));
+            assert_eq!(got, want, "{filter}, {lo} to {hi}");
+            assert!(!want.is_empty(), "{filter}: the left row stays");
+        }
     }
 }

@@ -317,7 +317,8 @@ pub enum SExpr {
     },
     /// `CASE WHEN guard THEN then END`, where `guard` is the test of the stored type that
     /// `is_number` builds (#316). Only this node may become `then AND guard` in a `WHERE`
-    /// (`for_where`): a user's `CASE` keeps its lazy evaluation.
+    /// (`for_where`), or in the `ON` of an `OPTIONAL MATCH`, which keeps a pair as a `WHERE` keeps
+    /// a row: a user's `CASE` keeps its lazy evaluation.
     NumberGuard(Box<SExpr>, Box<SExpr>),
     /// The left side is an element of the JSON list on the right.
     /// `x IN` the elements of a JSON list, only those whose JSON type is one of the third
@@ -1998,9 +1999,8 @@ impl Planner<'_> {
         }
         let f = filter.map(|f| self.value(f)).transpose()?;
         Ok(if optional {
-            // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
-            // row, so the filter takes the form of one, which an index can serve (#894)
-            on.extend(f.map(|f| for_where(&f, over_union(&m))));
+            // the filter is written as in a `WHERE` when the join is rendered (`for_where`)
+            on.extend(f);
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -5470,31 +5470,54 @@ fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }
 
+/// Whether SQLite flattens `p`, the right side of a left join, into the join: it does for a
+/// subquery over one table. It keeps a union or a join of tables as a subquery, and copies the
+/// terms of the `ON` into it, where they run in reverse order, as over a `UNION ALL` (#894).
+pub(crate) fn flattens(p: &Plan) -> bool {
+    fn one_table(p: &Plan) -> bool {
+        match p {
+            Plan::Scan { .. } => true,
+            Plan::Filter { input, .. }
+            | Plan::Project {
+                input,
+                distinct: false,
+                ..
+            } => one_table(input),
+            _ => false,
+        }
+    }
+    match p {
+        Plan::Derived { input, .. } => one_table(input),
+        p => one_table(p),
+    }
+}
+
 /// Whether a filter over `p` reads a `UNION ALL` subquery, which changes the order in which
 /// [`for_where`] writes its terms.
 pub(crate) fn over_union(p: &Plan) -> bool {
     matches!(p, Plan::Derived { input, .. } if matches!(**input, Plan::Union { .. }))
 }
 
-/// A predicate where only "true" keeps a row (a `WHERE`): a `NumberGuard` is true when its test
+/// A predicate where only "true" keeps a row (a `WHERE`, or the `ON` of an `OPTIONAL MATCH`): a `NumberGuard` is true when its test
 /// and its comparison are both true and null or false otherwise, which `comparison AND test` is
 /// too. The comparisons come first and fail for most rows, which skips the tests, and a column
 /// that has an index can be searched by them (#432). Only when the comparison cannot raise
 /// (`cannot_fail`): `AND` does not promise an order, and a checked division or a function that
 /// raises must stay behind its test. Only through `AND` and `OR`: under `NOT`, a null and a
 /// false differ. Any other node, a user's `CASE` too, is left as it is. Over a `UNION ALL`
-/// subquery (`over_union`) the tests are written first, since SQLite runs the terms in reverse
-/// order in the arms (#432).
-pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
+/// subquery (`reversed`, from [`over_union`]) the tests are written first, since SQLite runs the terms in reverse
+/// order in the arms (#432). The `ON` of a left join whose right side SQLite does not flatten is
+/// pushed into that side the same way ([`flattens`], #894).
+pub(crate) fn for_where(e: &SExpr, reversed: bool) -> SExpr {
     match e {
         SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) if !has_guard(e) => SExpr::Binary(
             *op,
-            Box::new(for_where(a, over_union)),
-            Box::new(for_where(b, over_union)),
+            Box::new(for_where(a, reversed)),
+            Box::new(for_where(b, reversed)),
         ),
         SExpr::Binary(SqlOp::And, ..) | SExpr::NumberGuard(..) => {
             let mut terms = Vec::new();
-            conjunction(e, over_union, &mut terms);
+            conjunction(e, reversed, &mut terms);
             // every comparison of the conjunction before every test: SQLite bounds an index
             // range by the first upper bound it reads, and a test `v < ''` written before
             // `v < $hi` would be that bound, so the search would read every number above the
@@ -5503,7 +5526,7 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
             let (mut plain, mut tests) = (Vec::new(), Vec::new());
             let flush =
                 |ordered: &mut Vec<SExpr>, plain: &mut Vec<SExpr>, tests: &mut Vec<SExpr>| {
-                    if over_union {
+                    if reversed {
                         ordered.append(tests);
                         ordered.append(plain);
                     } else {
@@ -5542,24 +5565,24 @@ fn has_guard(e: &SExpr) -> bool {
 
 /// The terms of a conjunction for [`for_where`], in the order written, each with whether it is
 /// the test of a `NumberGuard`, which `for_where` may move behind the comparisons.
-fn conjunction(e: &SExpr, over_union: bool, terms: &mut Vec<(SExpr, bool)>) {
+fn conjunction(e: &SExpr, reversed: bool, terms: &mut Vec<(SExpr, bool)>) {
     match e {
         SExpr::Binary(SqlOp::And, a, b) => {
-            conjunction(a, over_union, terms);
-            conjunction(b, over_union, terms);
+            conjunction(a, reversed, terms);
+            conjunction(b, reversed, terms);
         }
         SExpr::NumberGuard(guard, then) => {
             // decided before the walk, so that each subtree is walked into terms once: trying
             // and then walking again doubled the work at every nested test
             if cannot_fail(guard) && cannot_fail_as_where(then) {
-                conjunction(then, over_union, terms);
+                conjunction(then, reversed, terms);
                 terms.push(((**guard).clone(), true));
             } else {
-                let then = for_where(then, over_union);
+                let then = for_where(then, reversed);
                 terms.push((SExpr::NumberGuard(guard.clone(), Box::new(then)), false));
             }
         }
-        e => terms.push((for_where(e, over_union), false)),
+        e => terms.push((for_where(e, reversed), false)),
     }
 }
 

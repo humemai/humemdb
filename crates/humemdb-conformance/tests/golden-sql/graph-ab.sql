@@ -49,7 +49,7 @@ SELECT "m7"."c3" AS "c33", "m32"."c19" AS "c34", "m32"."c26" AS "c35" FROM (SELE
 
 -- case opt.where (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c36", "m35"."c29" AS "c37" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "r34"."a" AS "c8", "r34"."since" AS "c16", "r34"."b" AS "c29" FROM "knows" AS "r34" WHERE (("r34"."a" IS NOT NULL) AND ("r34"."b" IS NOT NULL))) AS "m35" ON (("m7"."c1" = "m35"."c8") AND (("m35"."c16" > 2020) AND ("m35"."c16" < '')));
+SELECT "m7"."c3" AS "c36", "m35"."c29" AS "c37" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "r34"."a" AS "c8", "r34"."since" AS "c16", "r34"."b" AS "c29" FROM "knows" AS "r34" WHERE (("r34"."a" IS NOT NULL) AND ("r34"."b" IS NOT NULL))) AS "m35" ON ((("m7"."c1" = "m35"."c8") AND ("m35"."c16" > 2020)) AND ("m35"."c16" < ''));
 
 -- case opt.count (fixture toy)
 -- query
@@ -296,7 +296,7 @@ SELECT "m14"."c9" AS "c15" FROM (SELECT "n13"."city_id" AS "c3", "n13"."id" AS "
 
 -- case hunt2.optional_where_outer (fixture toy)
 -- query
-SELECT "m7"."c3" AS "c22", "m21"."c18" AS "c23" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "n19"."id" AS "c8", "n20"."name" AS "c18" FROM "person" AS "n19" JOIN "city" AS "n20" WHERE ("n19"."city_id" = "n20"."id")) AS "m21" ON (("m7"."c1" = "m21"."c8") AND (("m7"."c5" > 30) AND ("m7"."c5" < '')));
+SELECT "m7"."c3" AS "c22", "m21"."c18" AS "c23" FROM (SELECT "n6"."id" AS "c1", "n6"."id" AS "c3", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" LEFT JOIN (SELECT "n19"."id" AS "c8", "n20"."name" AS "c18" FROM "person" AS "n19" JOIN "city" AS "n20" WHERE ("n19"."city_id" = "n20"."id")) AS "m21" ON ((("m7"."c5" < '') AND ("m7"."c1" = "m21"."c8")) AND ("m7"."c5" > 30));
 
 -- case hunt2.with_agg_order_limit (fixture toy)
 -- query

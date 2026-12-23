@@ -28,6 +28,8 @@ pub struct Seen {
     pub extreme: bool,
     /// A `+`, `-`, or `*` of two operands, or a subquery.
     pub arithmetic: bool,
+    /// A name that stands for arithmetic: a result name, or a column of a subquery.
+    pub named: bool,
 }
 
 impl Seen {
@@ -38,6 +40,7 @@ impl Seen {
         self.product |= other.product;
         self.extreme |= other.extreme;
         self.arithmetic |= other.arithmetic;
+        self.named |= other.named;
     }
 }
 
@@ -105,6 +108,8 @@ pub struct Col {
     pub ex: Ex,
     /// The copy holds the values as SQLite does (`Ty::faithful`); true for a computed column.
     pub faithful: bool,
+    /// What a column of a subquery holds; nothing for a column of a table.
+    pub seen: Seen,
 }
 
 /// The tables of a schema, each with its own columns.
@@ -130,6 +135,7 @@ impl Catalog {
             name,
             ex: Ex::new(t),
             faithful,
+            seen: Seen::default(),
         });
     }
 }

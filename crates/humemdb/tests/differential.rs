@@ -4468,3 +4468,55 @@ fn a_column_a_table_and_an_alias_named_like_a_duckdb_word_answer_as_sqlite_does(
     assert!(t.routed > 200, "only {} were routed", t.routed);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The findings of the third review of #857, which `main` has too: a `RIGHT` or `FULL JOIN` after a comma, a
+/// product through a name that stands for arithmetic, and a subquery in `FROM` beside a source that has the name
+/// of one around it.
+#[test]
+fn joins_after_a_comma_names_in_products_and_sources_beside_a_subquery_answer_as_sqlite_does() {
+    let dir = scratch("review3");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE a (x INTEGER); INSERT INTO a VALUES (1), (2);
+         CREATE TABLE b (id INTEGER); INSERT INTO b VALUES (1);
+         CREATE TABLE c (id INTEGER); INSERT INTO c VALUES (2);
+         CREATE TABLE r (a INTEGER, b INTEGER); INSERT INTO r VALUES (6000000000000000000, 0);
+         CREATE TABLE t (id INTEGER, k INTEGER); INSERT INTO t VALUES (1, 10), (2, 20);
+         CREATE TABLE u (id INTEGER, k INTEGER); INSERT INTO u VALUES (1, 30), (2, 20);
+         CREATE TABLE v (id INTEGER, k INTEGER); INSERT INTO v VALUES (1, 10), (2, 20), (3, 30), (4, 30);",
+    )
+    .unwrap();
+    // answered on SQLite
+    for sql in [
+        "SELECT count(*) FROM a, b RIGHT JOIN c ON b.id = c.id",
+        "SELECT count(*) FROM a, b FULL JOIN c ON b.id = c.id",
+        "SELECT count(*) FROM a JOIN b ON a.x = b.id, b AS d RIGHT JOIN c ON d.id = c.id",
+        // DuckDB would not see `a` in this `ON`
+        "SELECT a.x, b.id, c.id FROM a, b LEFT JOIN c ON a.x = c.id ORDER BY 1, 2",
+        "SELECT a * 2 AS x FROM r WHERE x * b = 0",
+        "SELECT a * 2 AS x FROM r ORDER BY x * b",
+        "SELECT d.a FROM (SELECT a, a * 2 AS x, b FROM r) d WHERE d.x * d.b = 0",
+        "SELECT d.x * d.b FROM (SELECT a * 2 AS x, b FROM r) d",
+        "SELECT d.x * 0 FROM (SELECT a * b AS x FROM r) d",
+        "SELECT e.y * e.b FROM (SELECT d.x AS y, d.b FROM (SELECT a * 2 AS x, b FROM r) d) e",
+        "SELECT d.x * d.b FROM (SELECT * FROM (SELECT a * 2 AS x, b FROM r)) d",
+        "SELECT o.id, (SELECT count(*) FROM u AS o, (SELECT v.id FROM v WHERE v.k = o.k) d) FROM t AS o ORDER BY o.id",
+        "SELECT o.id, (SELECT count(*) FROM u AS o, (SELECT e.id FROM (SELECT v.id FROM v WHERE v.k = o.k) e) d) FROM t AS o ORDER BY o.id",
+    ] {
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        assert_eq!((t.kept, t.routed), (1, 0), "{sql}");
+    }
+    // and their neighbours on the copy
+    for sql in [
+        "SELECT a.x, b.id, c.id FROM a, b LEFT JOIN c ON b.id = c.id ORDER BY 1, 2",
+        "SELECT count(*) FROM a JOIN b ON a.x = b.id RIGHT JOIN c ON b.id = c.id",
+        "SELECT d.a FROM (SELECT a, b FROM r) d WHERE d.a * d.b = 0",
+        "SELECT o.id, (SELECT count(*) FROM u, (SELECT v.id FROM v WHERE v.k = o.k) d) FROM t AS o ORDER BY o.id",
+    ] {
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        assert_eq!(t.routed, 1, "{sql}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

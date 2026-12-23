@@ -178,6 +178,10 @@ fn arithmetic_operand(e: Ex) -> R<()> {
     if matches!(e.t, T::Text | T::Blob | T::Unknown) {
         return Err("arithmetic on a value that is not known to be a number".into());
     }
+    // DuckDB holds a condition as a BOOLEAN, which has no `+`
+    if e.cond {
+        return Err("arithmetic on a condition".into());
+    }
     Ok(())
 }
 
@@ -213,12 +217,10 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
             comparison(l, r)?;
             Ok(Ex::CONDITION)
         }
-        // DuckDB reads `IS` before `NULL` only (the tree holds `IS NOT DISTINCT FROM` as `IS`)
+        // DuckDB reads `IS` before a written `NULL` only, which the walk takes apart before it comes here (the
+        // tree holds `IS NOT DISTINCT FROM` as `IS`)
         O::Is | O::IsNot => {
-            if b.t != T::Null {
-                return Err("DuckDB does not read `IS` or `IS NOT` with anything but NULL".into());
-            }
-            Ok(Ex::CONDITION)
+            Err("DuckDB does not read `IS` or `IS NOT` with anything but NULL".into())
         }
         O::Add | O::Subtract | O::Multiply => {
             arithmetic_operand(a)?;

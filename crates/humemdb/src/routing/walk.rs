@@ -507,6 +507,7 @@ impl Walk<'_> {
                             name,
                             ex: node.ex,
                             faithful: true,
+                            seen,
                         });
                     }
                 }
@@ -648,6 +649,7 @@ impl Walk<'_> {
         let depth = self.enter(depth)?;
         // the first source that an `ON` condition from here on sees: a comma starts anew in DuckDB
         let mut first = sources.len();
+        let mut comma = false;
         if let Some(t) = from.select {
             self.table(t, outer, depth, sources, sql, on)?;
         }
@@ -660,6 +662,9 @@ impl Walk<'_> {
                         return Err("`NATURAL` does not mean the same in DuckDB".into());
                     }
                     let (left, right) = (k.contains(JoinType::LEFT), k.contains(JoinType::RIGHT));
+                    if right && comma {
+                        return Err("`RIGHT` or `FULL JOIN` after a comma: SQLite joins from left to right, DuckDB joins what follows the comma first".into());
+                    }
                     sql.push_str(match (left, right) {
                         (true, true) => " FULL JOIN ",
                         (true, false) => " LEFT JOIN ",
@@ -671,6 +676,7 @@ impl Walk<'_> {
             }
             if join.operator == JoinOperator::Comma {
                 first = sources.len();
+                comma = true;
             }
             self.table(&join.table, outer, depth, sources, sql, on)?;
             match &join.constraint {
@@ -744,7 +750,20 @@ impl Walk<'_> {
                 sql.push('(');
                 // one level more: the frames of a subquery are the largest
                 let depth = self.enter(depth)?;
-                let (cols, inner) = self.select(s, outer, false, depth)?;
+                // SQLite shows it no source beside it, and DuckDB does: their names are taken there, so that
+                // a name of one around them is refused
+                let beside = Scope {
+                    sources: sources
+                        .iter()
+                        .map(|s| Source {
+                            name: s.name.clone(),
+                            cols: Vec::new(),
+                        })
+                        .collect(),
+                    parent: outer,
+                    ..Scope::default()
+                };
+                let (cols, inner) = self.select(s, Some(&beside), false, depth)?;
                 sql.push_str(&inner);
                 sql.push(')');
                 let name = match alias_lower(alias) {
@@ -824,6 +843,9 @@ impl Walk<'_> {
                     ));
                 }
                 nameable(&source.name, scope, s)?;
+                self.seen.int_sum |= c.seen.int_sum;
+                self.seen.arithmetic |= c.seen.arithmetic;
+                self.seen.named |= c.seen.arithmetic;
                 return Ok(Node {
                     ex: c.ex,
                     sql: format!("{}.{}", quoted(&source.name), quoted(&name)),
@@ -847,6 +869,7 @@ impl Walk<'_> {
                         ));
                     }
                     self.seen.add(a.seen);
+                    self.seen.named |= a.seen.arithmetic;
                     return Ok(Node {
                         ex: a.ex,
                         sql: format!("({})", a.sql),
@@ -1224,6 +1247,10 @@ impl Walk<'_> {
             if (folded(l, left) && constant(r)) || (folded(r, right) && constant(l)) {
                 return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
             }
+            // the factors behind a name are not counted below, and DuckDB sees them all
+            if ex.t == T::Integer && (left.named || right.named) {
+                return Err("an integer product with a name that stands for arithmetic: DuckDB may regroup the factors, where SQLite turns an overflow into a REAL".into());
+            }
             let (mut constants, mut others) = (0, 0);
             factors(l, &mut constants, &mut others);
             factors(r, &mut constants, &mut others);
@@ -1240,8 +1267,6 @@ impl Walk<'_> {
             Operator::LessEquals => "<=",
             Operator::Greater => ">",
             Operator::GreaterEquals => ">=",
-            Operator::Is => "IS",
-            Operator::IsNot => "IS NOT",
             Operator::Add => "+",
             Operator::Subtract => "-",
             Operator::Multiply => "*",

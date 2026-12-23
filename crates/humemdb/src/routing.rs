@@ -1,5 +1,5 @@
 //! Routing a read to the analytical copy (#22, #11, #616). `Database::query` chooses the engine
-//! itself (the caller never names one): safety first (the closed list below), then whether the
+//! itself (the caller never names one): safety first (the typed check below), then whether the
 //! statement is worth it (`worth.rs`, the W2 break-even rule). `Database::query_on` forces an engine
 //! for tests and benchmarks. HumemDB runs a statement on DuckDB only when it can show that the answer
 //! is the one SQLite gives, and otherwise runs it on SQLite and says why.
@@ -705,7 +705,7 @@ impl Database {
     }
 
     /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
-    /// the copy when the answer is certain to be SQLite's (the closed list), the copy is there and
+    /// the copy when the answer is certain to be SQLite's (the typed check of the parsed statement), the copy is there and
     /// needs no rebuild, and the predicted time saved by this read is larger than the predicted wait to catch up
     /// (`worth.rs`, W2); otherwise from SQLite.
     pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
@@ -2165,6 +2165,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_null_after_is_stays_on_sqlite() {
+        let f = facts(&[], &[]);
+        for sql in [
+            "SELECT a FROM t WHERE a IS ?",
+            "SELECT a FROM t WHERE a IS NOT ?",
+        ] {
+            assert!(duck(sql, &[Value::Null], &f).is_err(), "{sql}");
+        }
+        assert!(duck("SELECT a FROM t WHERE a IS NULL", &[], &f).is_ok());
+    }
+
+    #[test]
     fn closed_list() {
         for ok in [
             "SELECT count(*), max(a) FROM t WHERE b > 5 GROUP BY c HAVING count(*) > 1 ORDER BY 2 DESC, 1;",
@@ -2212,6 +2224,10 @@ mod tests {
             "SELECT x'00'",
             "SELECT a & 1 FROM t",
             "SELECT CAST(a AS TEXT) FROM t",
+            // DuckDB raises on each, so no read pays for a try
+            "SELECT a FROM t WHERE a IS NOT (SELECT NULL)",
+            "SELECT (a = 'x') + 1 FROM t",
+            "SELECT -(a = 'x') FROM t",
             "WITH c AS (SELECT 1) SELECT * FROM c",
             "DELETE FROM t",
             "",

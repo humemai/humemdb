@@ -1877,7 +1877,9 @@ impl Planner<'_> {
             tests.push(self.value(f)?);
         }
         let endpoints_only = filter.is_none();
-        let filter = and(tests);
+        // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
+        // form of one, which an index of the filtered column can serve (#882)
+        let filter = for_where(&and(tests), false);
         let Some(column) = self.m.search[s.index].node_column.clone() else {
             return Err(self.refuse(
                 "search.vector.node_column",

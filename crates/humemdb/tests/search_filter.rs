@@ -9,6 +9,9 @@
 //! threshold and either side of it; a filter after the subclause filters the hits.
 
 use humemdb::{Database, Options, Value};
+use humemdb_conformance::cypher::adapt;
+use humemdb_cypher::mapping::{SearchIndex, SearchKind, Similarity};
+use humemdb_cypher::{Dialect, Step, compile};
 
 const DIM: usize = 4;
 const ROWS: i64 = 300;
@@ -544,4 +547,262 @@ fn a_filtered_search_on_a_legacy_index_is_refused_with_the_fix() {
             "scan_up_to {scan_up_to}: {error}"
         );
     }
+}
+
+/// A table whose filtered column `v` is declared `INTEGER` and holds integers, reals, text, and
+/// null, with an index on it, and a vector index.
+fn mixed(scan_up_to: i64) -> Database {
+    let db = Database::open_in_memory_with(Options::default().with_search_scan_up_to(scan_up_to))
+        .unwrap();
+    db.execute(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, v INTEGER, tag INTEGER, embedding BLOB)",
+        &[],
+    )
+    .unwrap();
+    db.execute("CREATE INDEX memory_v ON memory(v)", &[])
+        .unwrap();
+    db.cypher(
+        "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+         {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+        &[],
+    )
+    .unwrap();
+    for (i, vector) in vectors().iter().take(MIXED as usize).enumerate() {
+        let id = i as i64 + 1;
+        db.execute(
+            "INSERT INTO memory VALUES (?1, ?2, ?3, ?4)",
+            &[
+                id.into(),
+                match mixed_v(id) {
+                    Mixed::Null => Value::Null,
+                    Mixed::Text => "seven".into(),
+                    Mixed::Number(x) if x.fract() == 0.0 => (x as i64).into(),
+                    Mixed::Number(x) => Value::Real(x),
+                },
+                mixed_tag(id).map_or(Value::Null, Value::from),
+                vec1_blob(vector),
+            ],
+        )
+        .unwrap();
+    }
+    db
+}
+
+const MIXED: i64 = 60;
+
+#[derive(Clone, Copy)]
+enum Mixed {
+    Null,
+    Text,
+    Number(f64),
+}
+
+fn mixed_v(id: i64) -> Mixed {
+    match id % 6 {
+        0 => Mixed::Null,
+        1 => Mixed::Text,
+        2 => Mixed::Number((id % 11) as f64 + 0.5),
+        _ => Mixed::Number((id % 11) as f64),
+    }
+}
+
+fn mixed_tag(id: i64) -> Option<i64> {
+    (id % 7 != 0).then_some(id % 2)
+}
+
+fn search_where(filter: &str) -> String {
+    format!(
+        "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q WHERE {filter} LIMIT 100) \
+         SCORE AS s RETURN m.id AS id ORDER BY id"
+    )
+}
+
+/// The answers of a range filter beside `NOT`, `OR`, and `XOR`, against Cypher's three-valued
+/// logic written out here: a comparison of a number with text or null is null (#882).
+#[test]
+fn a_range_filter_keeps_three_valued_logic_in_both_plans() {
+    type Truth = Option<bool>;
+    let and = |a: Truth, b: Truth| match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    };
+    let or = |a: Truth, b: Truth| match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    let not = |a: Truth| a.map(|x| !x);
+    let xor = |a: Truth, b: Truth| a.zip(b).map(|(x, y)| x != y);
+    let cmp = |id: i64, holds: fn(f64) -> bool| match mixed_v(id) {
+        Mixed::Number(x) => Some(holds(x)),
+        _ => None,
+    };
+    let lt = |id| cmp(id, |x| x < 5.0);
+    let le = |id| cmp(id, |x| x <= 5.0);
+    let gt = |id| cmp(id, |x| x > 5.0);
+    let ge = |id| cmp(id, |x| x >= 5.0);
+    let one = |id| mixed_tag(id).map(|t| t == 1);
+    type Case<'a> = (&'a str, Box<dyn Fn(i64) -> Truth + 'a>);
+    let cases: Vec<Case> = vec![
+        ("m.v < $b", Box::new(lt)),
+        ("m.v <= $b", Box::new(le)),
+        ("m.v > $b", Box::new(gt)),
+        ("m.v >= $b", Box::new(ge)),
+        ("NOT m.v < $b", Box::new(move |i| not(lt(i)))),
+        (
+            "m.v < $b OR m.tag = 1",
+            Box::new(move |i| or(lt(i), one(i))),
+        ),
+        (
+            "NOT (m.v > $b OR m.tag = 1)",
+            Box::new(move |i| not(or(gt(i), one(i)))),
+        ),
+        (
+            "NOT (m.v >= $b AND m.tag = 1)",
+            Box::new(move |i| not(and(ge(i), one(i)))),
+        ),
+        (
+            "m.v < $b XOR m.tag = 1",
+            Box::new(move |i| xor(lt(i), one(i))),
+        ),
+        (
+            "(m.v <= $b OR m.tag = 1) AND NOT m.v > $b",
+            Box::new(move |i| and(or(le(i), one(i)), not(gt(i)))),
+        ),
+        (
+            "(m.v < $b) IS NULL",
+            Box::new(move |i| Some(lt(i).is_none())),
+        ),
+    ];
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    for scan_up_to in [i64::MAX, 0] {
+        let db = mixed(scan_up_to);
+        for (filter, truth) in &cases {
+            let got: Vec<i64> = db
+                .cypher(
+                    &search_where(filter),
+                    &[("q", q.clone()), ("b", 5i64.into())],
+                )
+                .unwrap_or_else(|e| panic!("{filter}: {e}"))
+                .to_values()
+                .iter()
+                .map(|r| match &r[0] {
+                    Value::Integer(i) => *i,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let want: Vec<i64> = (1..=MIXED).filter(|i| truth(*i) == Some(true)).collect();
+            assert!(!want.is_empty(), "{filter}");
+            assert_eq!(got, want, "{filter}, scan up to {scan_up_to}");
+        }
+    }
+}
+
+/// SQLite's plan of `sql`, a line per step.
+fn query_plan(db: &Database, sql: &str, params: &[Value]) -> Vec<String> {
+    db.query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+        .unwrap()
+        .to_values()
+        .into_iter()
+        .map(|r| match &r[3] {
+            Value::Text(t) => t.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The three statements of a filtered search with a range inside it: the count that picks the
+/// plan and the exact scan search the column's index; the index plan reads `vec1` first and each
+/// hit by its key, so no filter can turn the join around (#882).
+#[test]
+fn a_range_filter_searches_the_index_of_its_column() {
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    let blob = vec1_blob(&query_vector());
+    let mut mapping = adapt(&serde_json::json!({"nodes": [{
+        "labels": ["memory"], "table": "memory", "key": ["id"],
+        "properties": [
+            {"name": "id", "column": "id", "type": "integer"},
+            {"name": "v", "column": "v", "type": "integer"},
+            {"name": "embedding", "column": "embedding", "type": "string"},
+        ],
+    }]}))
+    .mapping;
+    mapping.search.push(SearchIndex {
+        name: "mem_vec".into(),
+        kind: SearchKind::Vector(Similarity::Cosine),
+        table: "memory".into(),
+        search_table: "humemdb_vec_mem_vec".into(),
+        key_table: None,
+        columns: vec!["vector".into()],
+        node_column: Some("embedding".into()),
+        tokenizer: None,
+    });
+    for (op, sql_op) in [("<", "<"), ("<=", "<"), (">", ">"), (">=", ">")] {
+        let statement = search_where(&format!("m.v {op} $b"));
+        let program = compile(
+            &statement,
+            &mapping,
+            Dialect::Sqlite,
+            &humemdb_cypher::Options::default(),
+        )
+        .unwrap();
+        let probe = program
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Choose(c) => Some(c.probe.clone()),
+                _ => None,
+            })
+            .expect("a choose step");
+        let searched = format!("INDEX memory_v (v{sql_op}");
+        let plan = query_plan(&mixed(1000), &probe, &[5i64.into()]);
+        assert!(plan.iter().any(|l| l.contains(&searched)), "{op}: {plan:?}");
+        for (scan_up_to, scan) in [(i64::MAX, true), (0, false)] {
+            let db = mixed(scan_up_to);
+            let e = db
+                .explain(&statement, &[("q", q.clone()), ("b", 5i64.into())])
+                .unwrap();
+            let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
+            let plan = query_plan(
+                &db,
+                chosen.sql.as_deref().unwrap(),
+                &[blob.clone(), 5i64.into()],
+            );
+            let at = |part: &str| plan.iter().position(|l| l.contains(part));
+            if scan {
+                assert!(at(&searched).is_some(), "{op}: {plan:?}");
+            } else {
+                let vec1 = at("SCAN v VIRTUAL TABLE").expect("vec1 is read");
+                let row = at("SEARCH f1 USING INTEGER PRIMARY KEY").expect("a row by its key");
+                assert!(vec1 < row, "{op}: {plan:?}");
+            }
+        }
+    }
+}
+
+/// A filter on the node key, which SQLite would read the node table first for: the index plan
+/// still reads `vec1` once.
+#[test]
+fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
+    let db = mixed(0);
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    let e = db
+        .explain(&search_where("m.id = $b"), &[("q", q), ("b", 5i64.into())])
+        .unwrap();
+    let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
+    let plan = query_plan(
+        &db,
+        chosen.sql.as_deref().unwrap(),
+        &[vec1_blob(&query_vector()), 5i64.into()],
+    );
+    let at = |part: &str| {
+        plan.iter()
+            .position(|l| l.contains(part))
+            .expect("in the plan")
+    };
+    assert!(
+        at("SCAN v VIRTUAL TABLE") < at("SEARCH f1 USING INTEGER PRIMARY KEY"),
+        "{plan:?}"
+    );
 }

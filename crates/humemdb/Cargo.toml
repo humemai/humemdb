@@ -25,8 +25,9 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 # Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes
 # measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the
 # default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does
-# not allow) to fetch a prebuilt library, and an embedded copy needs no network.
-duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled"], optional = true }
+# not allow) to fetch a prebuilt library, and an embedded copy needs no network. `json` compiles DuckDB's
+# own JSON extension in (#872): the copy installs and loads none, so what is not compiled in is not there.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "json"], optional = true }
 # The parser that the routing to the copy reads a statement with (feature `analytics`, #857). Pinned: the
 # rules name its tree's nodes.
 fallible-iterator = { version = "0.3", optional = true }

@@ -378,6 +378,149 @@ def test_an_earlier_fork_handler_may_use_humemdb(tmp_path, when, what):
     assert done.stdout.strip() == "ok", done.stderr
 
 
+FORK_DURING_THE_FIRST_USE = """
+import os, signal, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+folder, delay = sys.argv[1], float(sys.argv[2])
+
+def make(name):
+    db = humemdb.connect(os.path.join(folder, name))
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)")
+    db.executemany("INSERT INTO t (g) VALUES (?)", [(n % 3,) for n in range(3000)])
+    return db
+
+def build(db):
+    engine, reason = db._engine_on_copy("SELECT g, count(*) FROM t GROUP BY g")
+    assert engine == "duckdb", reason
+
+db = make("parent.db")
+# the first use of DuckDB in this process
+failed = []
+
+def build_first():
+    try:
+        build(db)
+    except BaseException as e:
+        failed.append(repr(e))
+
+first = threading.Thread(target=build_first)
+first.start()
+time.sleep(delay)
+pid = os.fork()
+if pid == 0:
+    try:
+        build(make("child.db"))
+        os._exit(0)
+    except BaseException as e:
+        print(type(e).__name__, e, file=sys.stderr, flush=True)
+        os._exit(1)
+end = time.monotonic() + 30
+done, status = os.waitpid(pid, os.WNOHANG)
+while not done and time.monotonic() < end:
+    time.sleep(0.01)
+    done, status = os.waitpid(pid, os.WNOHANG)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+first.join()
+print("ok" if done and not status and not failed else f"hung or failed: {done} {status} {failed}", flush=True)
+"""
+
+
+# DuckDB makes some of what it keeps for the process on first use, and a child forked at that moment waited for
+# it for ever (#885). One fork in each of 30 processes, at moments spread over the first use. The moment that
+# matters is short and depends on the machine, so without the fix this fails only now and then.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
+def test_a_child_forked_during_the_first_use_of_duckdb_may_use_it(tmp_path):
+    for i in range(30):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        done = run_script(FORK_DURING_THE_FIRST_USE, folder, i * 0.004, timeout=120)
+        assert done.stdout.strip() == "ok", (i, done.stdout, done.stderr)
+
+
+FORK_WHILE_THE_COPY_BUILDS = """
+import os, signal, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+# every read also runs on the copy and raises when DuckDB's answer differs from SQLite's
+os.environ["HUMEMDB_SHADOW"] = "1"
+import humemdb
+
+folder = sys.argv[1]
+Q = "SELECT g, count(*) FROM t GROUP BY g ORDER BY g"
+want = [(0, 1000), (1, 1000), (2, 1000)]
+
+def make(name):
+    db = humemdb.connect(os.path.join(folder, name))
+    db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)")
+    db.executemany("INSERT INTO t (g) VALUES (?)", [(n % 3,) for n in range(3000)])
+    return db
+
+def read(db):
+    engine, reason = db._engine_on_copy(Q)
+    assert engine == "duckdb", reason
+    assert [tuple(r) for r in db.execute(Q).fetchall()] == want
+
+db = make("parent.db")
+read(db)
+building, stop = threading.Event(), threading.Event()
+failed = []
+
+def rebuild():
+    n = 0
+    try:
+        while not stop.is_set():
+            # a schema change: the copy is built again
+            db.execute(f"CREATE TABLE d{n} (x)")
+            n += 1
+            building.set()
+            db._engine_on_copy(Q)
+            building.clear()
+    except BaseException as e:
+        failed.append(repr(e))
+
+builder = threading.Thread(target=rebuild)
+builder.start()
+bad = 0
+for i in range(10):
+    assert building.wait(30)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            read(make(f"child{i}.db"))
+            os._exit(0)
+        except BaseException as e:
+            print(type(e).__name__, e, file=sys.stderr, flush=True)
+            os._exit(1)
+    end = time.monotonic() + 60
+    done, status = os.waitpid(pid, os.WNOHANG)
+    while not done and time.monotonic() < end:
+        time.sleep(0.01)
+        done, status = os.waitpid(pid, os.WNOHANG)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    if not done or status:
+        bad += 1
+        break
+stop.set()
+builder.join()
+print("bad", bad, failed, flush=True)
+"""
+
+
+# DuckDB has locks of its own, which no fork handler takes. A child that uses DuckDB after a fork beside a
+# running build has to get its own answer; a few forks, so this finds only what hangs or fails often.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+@pytest.mark.skipif(not built_with_duckdb(), reason="this build has no DuckDB")
+def test_a_child_forked_while_the_copy_builds_may_use_duckdb(tmp_path):
+    done = run_script(FORK_WHILE_THE_COPY_BUILDS, tmp_path, timeout=300)
+    assert done.stdout.strip() == "bad 0 []", done.stderr
+
+
 STILL_HELD_AT_A_FORK = """
 import os, sys, threading, time, warnings
 warnings.simplefilter("ignore")

@@ -2066,6 +2066,10 @@ mod tests {
             "SELECT a FROM t WHERE a IN (SELECT value FROM json_each(?))",
             "SELECT json_extract(?, 'x') FROM t",
             "SELECT json_type(?, 'x') FROM t",
+            // the copy has JSON functions (#872), and still no JSON read is sent to it (#857)
+            "SELECT json_extract_string(?, 'x') FROM t",
+            "SELECT a ->> 'x' FROM t",
+            "SELECT a -> 'x' FROM t",
         ] {
             assert!(!kept(sql), "{sql}");
         }

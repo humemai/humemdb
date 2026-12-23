@@ -463,6 +463,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ForkLocks {
     #[cfg(feature = "analytics")]
     _copy_threads: MutexGuard<'static, Vec<std::sync::Arc<copy_life::Live>>>,
+    /// Comes after the list above: the order is at [`exact_sum`]'s lock.
+    #[cfg(feature = "analytics")]
+    _duckdb: exact_sum::ForkEntry,
 }
 
 /// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and
@@ -473,6 +476,8 @@ pub fn lock_for_fork() -> ForkLocks {
     ForkLocks {
         #[cfg(feature = "analytics")]
         _copy_threads: copy_life::lock_list(),
+        #[cfg(feature = "analytics")]
+        _duckdb: exact_sum::fork_entry(),
     }
 }
 

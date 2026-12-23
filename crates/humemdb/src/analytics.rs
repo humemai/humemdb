@@ -3498,6 +3498,7 @@ mod tests {
     #[test]
     fn gaps_in_the_rowid_are_not_counted_as_rows() {
         let far = 1_000_000_000_000i64;
+        let h = "((n * 2654435761) % 4294967296)";
         // 10,000 rows, or 10,001 with a row added
         for (name, key, more) in [
             ("plain", "n".to_string(), None),
@@ -3519,10 +3520,7 @@ mod tests {
             // rowids all over the range, as a hash of the row gives them
             (
                 "scattered",
-                "(((n * 2654435761) % 4294967296 | (n * 2654435761) % 4294967296 >> 16) \
-                  - ((n * 2654435761) % 4294967296 & (n * 2654435761) % 4294967296 >> 16)) \
-                 * 2246822519 % 4294967296"
-                    .into(),
+                format!("(({h} | ({h} >> 16)) - ({h} & ({h} >> 16))) * 1540483477 % 4294967296"),
                 None,
             ),
         ] {

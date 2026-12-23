@@ -3,6 +3,7 @@
   uv run --no-project python report.py cost CRATES_IO_DIR   # results/cost.json (cargo tree, crates.io)
   uv run --no-project python report.py differences WORKDIR  # results/differences.jsonl, input-counts.json
   uv run --no-project python report.py tables               # results/tables.md
+  uv run --no-project python report.py compare              # the table in README.md
 
 CRATES_IO_DIR holds crate-<name>.json, the answers of https://crates.io/api/v1/crates/<name>.
 """
@@ -78,17 +79,20 @@ def differences(work):
 def measured():
     """{name: (seconds added, bytes added, stripped bytes added)}: each a list, one entry per run."""
     out = defaultdict(lambda: ([], [], []))
-    loads = []
+    loads, runs = [], 0
     for log in sorted(RES.glob("measure-*.log")):
         text = log.read_text()
         loads += [float(x) for x in re.findall(r"load average: ([\d.]+)", text)]
         t = {n: float(v) for n, v in re.findall(r"^TIME (\w+) ([\d.]+)", text, re.M)}
         s = {n: (int(a), int(b)) for n, a, b in re.findall(r"^SIZE (\w+) (\d+) stripped (\d+)", text, re.M)}
+        if len(s) < 4:  # a run that did not finish
+            continue
+        runs += 1
         for short, name in NAMES.items():
             out[name][0].append(t[short] - t["base"])
             out[name][1].append(s[short][0] - s["base"][0])
             out[name][2].append(s[short][1] - s["base"][1])
-    return out, loads, len(list(RES.glob("measure-*.log")))
+    return out, loads, runs
 
 
 def table(head, rows):
@@ -99,6 +103,75 @@ def table(head, rows):
         )
         + "\n"
     )
+
+
+def compare():
+    """The comparison table of README.md, between its two marks."""
+    c = json.loads((RES / "cost.json").read_text())
+    m, _, _ = measured()
+    t = json.loads((RES / "tree-counts.json").read_text())
+    depth = json.loads((RES / "depth-release.json").read_text())
+    names = ["sqlite3-parser", "sqlparser", "syntaqlite-syntax"]
+    real = ("sql-extras", "routing.rs", "differential.rs", "traps")
+
+    def count(parser, kinds, sources=None):
+        return sum(
+            r["n"]
+            for r in t["counts"]
+            if r["parser"] == parser and r["kind"] in kinds and (sources is None or r["src"] in sources)
+        )
+
+    def wrong(parser, sources=None):
+        return count(parser, ("program-differs-rows-same", "rows-differ", "printed-text-fails"), sources)
+
+    def shallowest(parser, action):
+        rows = [r for r in depth if r["parser"] == parser and r["action"] == action and r["stack_kib"] == 2048]
+        if not rows:
+            return "no such function"
+        limited = [r for r in rows if r["then"] != "no-limit-found"]
+        if not limited:
+            return "200,000+"
+        words = {"died": "dies", "refused": "refuses", "slow": "takes over 5 s"}
+        out = []
+        for how in ("refused", "died", "slow"):
+            these = [r for r in limited if r["then"] == how]
+            if these:
+                r = min(these, key=lambda r: r["max"])
+                out.append(f"{words[how]} after {r['max']:,} ({r['shape']})")
+        return ", ".join(out)
+
+    def med(p, i):
+        return statistics.median(m[p][i])
+
+    rows = [
+        ["version, date"] + [f"{c[p]['version']}, {c[p]['released']}" for p in names],
+        ["licence"] + [c[p]["licence"] for p in names],
+        [
+            "grammar",
+            "SQLite's `parse.y`, translated to Rust",
+            "hand-written, many dialects",
+            "SQLite's grammar, compiled as C",
+        ],
+        ["crates added besides itself"] + [len(c[p]["dependencies"]) for p in names],
+        ["build time added, s"] + [f"{med(p, 0):.0f}" for p in names],
+        ["binary size added, stripped, MB"] + [f"{med(p, 2) / 1e6:.2f}" for p in names],
+        ["downloads, 90 days"] + [f"{c[p]['downloads_90d']:,}" for p in names],
+        ["first release; releases in 12 months"]
+        + [f"{c[p]['first_release']}; {c[p]['releases_since_2025_12_23']}" for p in names],
+        ["texts of people and tests with a different tree"] + [f"{wrong(p, real):,}" for p in PARSERS],
+        ["all texts with a different tree"] + [f"{wrong(p):,}" for p in PARSERS],
+        ["refuses what SQLite compiles"] + [f"{count(p, ('refuses-what-sqlite-accepts',)):,}" for p in PARSERS],
+        ["accepts what SQLite calls a syntax error"]
+        + [f"{count(p, ('accepts-what-sqlite-refuses',)):,}" for p in PARSERS],
+        ["depth: parse and drop (2 MiB stack)"] + [shallowest(p, "parse") for p in PARSERS],
+        ["depth: `{:?}` of the tree (2 MiB stack)"] + [shallowest(p, "debug") for p in PARSERS],
+        ["depth: print the tree (2 MiB stack)"] + [shallowest(p, "print") for p in PARSERS],
+    ]
+    readme = HERE / "README.md"
+    text = readme.read_text()
+    a, b = "<!-- compare -->\n", "<!-- /compare -->"
+    head, rest = text.split(a)
+    readme.write_text(head + a + table([""] + names, rows) + b + rest.split(b)[1])
 
 
 def tables():
@@ -216,6 +289,8 @@ def tables():
 if __name__ == "__main__":
     if sys.argv[1] == "cost":
         cost(sys.argv[2])
+    elif sys.argv[1] == "compare":
+        compare()
     elif sys.argv[1] == "differences":
         differences(sys.argv[2])
     else:

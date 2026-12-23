@@ -1,0 +1,1586 @@
+[
+  {
+    "action": "parse",
+    "max": 2493,
+    "parser": "sqlite",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 43,
+    "parser": "sqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 415,
+    "parser": "sqlite",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 831,
+    "parser": "sqlite",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 498,
+    "parser": "sqlite",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 43,
+    "parser": "sqlite",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 499,
+    "parser": "sqlite",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 2493,
+    "parser": "sqlite",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 43,
+    "parser": "sqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 415,
+    "parser": "sqlite",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 999,
+    "parser": "sqlite",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 831,
+    "parser": "sqlite",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 498,
+    "parser": "sqlite",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 43,
+    "parser": "sqlite",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 499,
+    "parser": "sqlite",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 2324,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3254,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3254,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 957,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 1016,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3337,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3337,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 1807,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 1807,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 923,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 9346,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 13084,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 13084,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3848,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 4088,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 13420,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 13420,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 7269,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 7269,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 3711,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "print",
+    "max": 2605,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3177,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3177,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 1760,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3831,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3177,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3177,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 2605,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 3256,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 1760,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "print",
+    "max": 10469,
+    "parser": "sqlite3-parser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 12768,
+    "parser": "sqlite3-parser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 12768,
+    "parser": "sqlite3-parser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 7074,
+    "parser": "sqlite3-parser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 15396,
+    "parser": "sqlite3-parser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 12768,
+    "parser": "sqlite3-parser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 12768,
+    "parser": "sqlite3-parser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 10469,
+    "parser": "sqlite3-parser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 13087,
+    "parser": "sqlite3-parser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 7074,
+    "parser": "sqlite3-parser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 200000,
+    "parser": "sqlite3-parser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "debug",
+    "max": 200000,
+    "parser": "syntaqlite",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "no-limit-found"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 26079,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "parse",
+    "max": 26080,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 26080,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 104722,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "parse",
+    "max": 104724,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "parse",
+    "max": 104724,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 1779,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 1779,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 4189,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 7165,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 7165,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "debug",
+    "max": 16874,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 26079,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 26080,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 2048,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 26080,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 2048,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "brackets",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "not",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "minus",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "scalar-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "from-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 104722,
+    "parser": "sqlparser",
+    "shape": "concat-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 104724,
+    "parser": "sqlparser",
+    "shape": "and-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "function-calls",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 46,
+    "parser": "sqlparser",
+    "shape": "case",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 23,
+    "parser": "sqlparser",
+    "shape": "in-subquery",
+    "stack_kib": 8192,
+    "then": "refused"
+  },
+  {
+    "action": "print",
+    "max": 104724,
+    "parser": "sqlparser",
+    "shape": "union-chain",
+    "stack_kib": 8192,
+    "then": "died"
+  }
+]

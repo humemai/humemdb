@@ -61,8 +61,9 @@ fn rows(c: &Connection, sql: &str, params: &[Sql], skip_last: bool) -> Vec<Strin
     let mut out = Vec::new();
     let run = || -> rusqlite::Result<()> {
         let mut s = c.prepare(sql)?;
-        for i in 0..s.parameter_count().min(params.len()) {
-            s.raw_bind_parameter(i + 1, &params[i])?;
+        let count = s.parameter_count();
+        for (i, param) in params.iter().take(count).enumerate() {
+            s.raw_bind_parameter(i + 1, param)?;
         }
         let n = s.column_count() - usize::from(skip_last);
         let mut r = s.raw_query();

@@ -104,12 +104,6 @@ fn one(parser: &str, sql: &str, action: &str) -> i32 {
                 ParseOutcome::Ok(st) => {
                     match action {
                         "debug" => std::hint::black_box(format!("{:?}", st.root()).len()),
-                        "print" => {
-                            // the crate's own recursive walk of the tree
-                            let mut out = String::new();
-                            st.dump(&mut out, 0);
-                            std::hint::black_box(out.len())
-                        }
                         _ => 0,
                     };
                     0
@@ -121,7 +115,7 @@ fn one(parser: &str, sql: &str, action: &str) -> i32 {
     }
 }
 
-/// `ok`, `refused`, `died`, or `slow` (over 10 s).
+/// `ok`, `refused`, `died`, or `slow` (over 5 s).
 fn attempt(parser: &str, shape: &str, n: usize, action: &str, stack: usize) -> (&'static str, f64) {
     let start = Instant::now();
     let mut c = Command::new(std::env::current_exe().unwrap())
@@ -146,10 +140,10 @@ fn attempt(parser: &str, shape: &str, n: usize, action: &str, stack: usize) -> (
                 _ => ("died", t),
             };
         }
-        if start.elapsed() > Duration::from_secs(10) {
+        if start.elapsed() > Duration::from_secs(5) {
             c.kill().unwrap();
             c.wait().unwrap();
-            return ("slow", 10.0);
+            return ("slow", 5.0);
         }
         std::thread::sleep(Duration::from_micros(500));
     }
@@ -191,37 +185,50 @@ fn search(parser: &str, shape: &str, action: &str, stack: usize) -> (usize, &'st
 }
 
 pub fn run(results: &str) {
-    let mut out = Vec::new();
-    for parser in [
-        "sqlite",
-        "sqlite3-parser",
-        "sqlparser",
-        "sqlparser-no-limit",
-        "syntaqlite",
-    ] {
-        let actions: &[&str] = if parser == "sqlite" {
-            &["parse"]
-        } else {
-            &["parse", "debug", "print"]
-        };
-        for action in actions {
-            for stack in [2048, 8192] {
-                for shape in SHAPES {
-                    let (max, then) = search(parser, shape, action, stack);
-                    out.push(json!({"parser": parser, "action": action, "stack_kib": stack, "shape": shape, "max": max, "then": then}));
-                }
-                eprintln!("{parser} {action} {stack}");
-            }
-        }
-    }
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    std::fs::write(
-        format!("{results}/depth-{profile}.json"),
-        serde_json::to_string_pretty(&out).unwrap(),
-    )
-    .unwrap();
+    // what an earlier, stopped run already measured is kept
+    let mut out: Vec<serde_json::Value> =
+        std::fs::read_to_string(format!("{results}/depth-{profile}.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+    let all: &[&str] = &["parse", "debug", "print"];
+    for (parser, actions) in [
+        ("sqlite", &all[..1]),
+        ("sqlite3-parser", all),
+        // no printer; its `dump` indents each level, so its output grows with the square of the depth
+        ("syntaqlite", &all[..2]),
+        ("sqlparser", all),
+        // only to see what its own limit protects from
+        ("sqlparser-no-limit", &all[..1]),
+    ] {
+        if parser == "sqlparser-no-limit" && cfg!(debug_assertions) {
+            continue;
+        }
+        for action in actions {
+            for stack in [2048, 8192] {
+                let done = |o: &serde_json::Value| {
+                    o["parser"] == parser && o["action"] == *action && o["stack_kib"] == stack
+                };
+                if out.iter().any(done) {
+                    continue;
+                }
+                for shape in SHAPES {
+                    let (max, then) = search(parser, shape, action, stack);
+                    out.push(json!({"parser": parser, "action": action, "stack_kib": stack, "shape": shape, "max": max, "then": then}));
+                }
+                eprintln!("{parser} {action} {stack}");
+                // written as it goes: the last parsers are slow
+                std::fs::write(
+                    format!("{results}/depth-{profile}.json"),
+                    serde_json::to_string_pretty(&out).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
 }

@@ -1,10 +1,13 @@
 # Which parser should the router read SQLite statements with?
 
-**Use `sqlite3-parser`** (part 1 of #857). It is a translation of SQLite's own grammar into Rust, it
-keeps the quotes of names, it does not crash while parsing, and every statement it read differently
-from SQLite came from one bug: in 0.17.0, `LIMIT x, y` is read with the two numbers swapped. The router
-already refuses `LIMIT a, b` from the tokens (`routing.rs`), and that rule has to stay until a release
-with the fix is out (fixed upstream on 2026-10-24, not released when this was measured).
+**Decided: `sqlite3-parser` 0.17.0** (part 1 of #857), with the two depth rules below: parse only
+what SQLite has prepared, and stop the router's own walk at 200 levels. It is a translation of
+SQLite's own grammar into Rust, it keeps the quotes of names, it does not crash while parsing, and
+every statement it read differently from SQLite came from one bug: `LIMIT x, y` is read with the two
+numbers swapped. The router already refuses `LIMIT a, b` from the tokens (`routing.rs`), and that
+refusal stays until a release holds the upstream fix
+([gwenn/lemon-rs `8c187b87e`](https://github.com/gwenn/lemon-rs/commit/8c187b87e), 2026-10-24, in no
+release when this was measured).
 
 `syntaqlite-syntax` had no different tree at all and is smaller, but its tree drops the quotes of
 names, so the router cannot see `"x"` (a string when no column is called `x`) without reading the

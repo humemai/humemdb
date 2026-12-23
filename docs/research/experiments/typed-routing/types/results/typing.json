@@ -7,14 +7,14 @@
   "expressions": 18051,
   "microseconds": {
     "parse_types_rules": {
-      "max": 17.884,
-      "median": 7.367,
-      "p99": 17.382
+      "max": 44.425000000000004,
+      "median": 6.574,
+      "p99": 15.889999999999999
     },
     "todays_rules": {
-      "max": 23.811,
-      "median": 6.893,
-      "p99": 16.253
+      "max": 29.777,
+      "median": 6.365,
+      "p99": 15.540999999999999
     }
   },
   "not_walked": {},

@@ -68,8 +68,8 @@ texts are the query literals of `routing.rs` and `differential.rs` and the traps
 
 |  | median | p99 | max |
 |---|---|---|---|
-| parse, types, and typed rules | 7.4 | 17.4 | 17.9 |
-| today's `meaning_kept` | 6.9 | 16.3 | 23.8 |
+| parse, types, and typed rules | 6.6 | 15.9 | 44.4 |
+| today's `meaning_kept` | 6.4 | 15.5 | 29.8 |
 
 ### Verdicts
 

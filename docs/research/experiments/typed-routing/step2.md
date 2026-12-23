@@ -4,7 +4,7 @@
 
 ## Which statements may use the copy
 
-The coverage of agents' statements was measured again at `f5f622c2`, with DuckDB resolving no name (below), and the size at `fd9286fb`; the counts of allowed statements did not change.
+The coverage of agents' statements was measured again at `34cef4c5`, with DuckDB resolving no name and the third review's refusals (below), and the size at `fd9286fb`; the counts of allowed statements did not change.
 
 | texts | compared | old rules allow | typed verdict allows | only typed | only old |
 |---|---:|---:|---:|---:|---:|
@@ -74,6 +74,18 @@ A second review found wrong answers with one cause: the text for DuckDB still he
 A sign on a text (`+'05'`) is refused too; it gave no wrong answer, DuckDB raised and SQLite answered.
 
 `tests/differential.rs` runs each clause (result column, `ON`, `WHERE`, `GROUP BY`, `HAVING`, an `ORDER BY` name, an `ORDER BY` expression; at the top and inside a correlated subquery) against each set of places where the name exists (a column of the first source, of a second, a result name, an outer column, an outer result name), for an ordinary name and for `user`, `current_user`, and `current_schema`: 1,888 statements run on the copy, 1,080 on SQLite, 1,064 are refused by both, and none differs. A second test gives columns, tables, and aliases the names of 27 words: 332 run on the copy, none differs.
+
+## A third review
+
+It found shapes that `main` may have too. Run with the engine forced:
+
+| statement | on `main` | on this branch before the refusal |
+|---|---|---|
+| `SELECT count(*) FROM a, b RIGHT JOIN c ON b.id = c.id` (also `FULL`) | other answer | other answer |
+| `SELECT o.id, (SELECT count(*) FROM u AS o, (SELECT v.id FROM v WHERE v.k = o.k) d) FROM t AS o` | SQLite's | other answer |
+| `SELECT d.x * d.b FROM (SELECT a * 2 AS x, b FROM r) d` | SQLite's | SQLite's (DuckDB raised) |
+
+SQLite joins from left to right, DuckDB joins what follows a comma first, so a `RIGHT` or `FULL JOIN` after a comma is refused; `a, b LEFT JOIN c` gives the same rows either way and stays. A subquery in `FROM` sees no source beside it in SQLite and does in DuckDB, so their names count as taken inside it. A product behind a result name or a subquery's column was not counted by the rule on factors; no such statement gave another answer here, and an integer product of such a name is refused. `IS` with a bound `NULL` and arithmetic on a condition, which DuckDB raises on, are refused before the copy is asked.
 
 ## Cost
 

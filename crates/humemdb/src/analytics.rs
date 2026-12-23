@@ -971,8 +971,8 @@ impl Database {
         }
     }
 
-    /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
-    /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
+    /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it, no
+    /// rebuild starts now, and the last background work of the copy went unused (#748, #861). A rebuild reads the tables, not the log, and sets a new log up, so until then every
     /// write would pay for entries that nothing reads.
     pub(crate) fn start_log_drop(&self, schema_version: i64) {
         // nothing to wait for: a read that comes meanwhile runs on SQLite
@@ -1199,7 +1199,10 @@ impl Database {
             let read = read_copy(c)?;
             self.shared.analytics.set_keeps_log(read.present);
             let rebuild = || -> Result<CopyState> {
-                let pages: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+                // the pages in use: a build copies no free page
+                let all: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
+                let free: i64 = row_cached(c, "PRAGMA freelist_count", [], |r| r.get(0))?;
+                let pages = all - free;
                 Ok(CopyState::Rebuild {
                     version: read.version,
                     pages,

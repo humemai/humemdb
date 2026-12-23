@@ -264,10 +264,19 @@ impl Database {
     }
 }
 
-/// A rough count of rows per page of the file, to size a rebuild (which copies every table) when the pages are all that is
-/// known. It can be too high for wide rows (a 1,536-dimension vector needs more than one page) and the index and free
-/// pages count too; the only effect of a size that is too high is that a rebuild which no read used starts later.
+/// A rough count of rows per page in use, to size a build (which copies every table) when the pages are all that is
+/// known; free pages are not counted. It can be too high for wide rows (a 1,536-dimension vector needs more than one page),
+/// and the pages of indexes and of tables that the copy leaves out count too. A size that is too high starts every build
+/// later, the first one included.
 const ROWS_PER_PAGE: i64 = 4;
+
+const NO_READER_NO_BUILD: &str = "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it";
+
+fn last_work_failed(why: &str) -> String {
+    format!(
+        "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
+    )
+}
 
 /// How long a read may wait for a rebuild that it pays for, ns, when ten times the predicted price is less and the read
 /// saves at least as much (#748). The limit is there for a build that cannot get SQLite's write lock, not for a slow one.
@@ -1127,9 +1136,7 @@ impl Database {
             && pending > 0
             && let Some(why) = self.build_failure(facts.version, Some(position))
         {
-            return Err(format!(
-                "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-            ));
+            return Err(last_work_failed(&why));
         }
         // background work that was not used since it was last started is paid for again by what was missed (#748)
         let debt = self.shared.judged.backoff();
@@ -1154,9 +1161,7 @@ impl Database {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
                 Started::Forking => crate::analytics::FORKING.to_string(),
-                Started::Failed(why) => format!(
-                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-                ),
+                Started::Failed(why) => last_work_failed(&why),
             });
         }
         if !verdict.duckdb {
@@ -1219,10 +1224,19 @@ impl Database {
                         }
                     };
                 }
+                // no background build can start: say why now, not only on the read that would pay, and keep the sum
+                if self.shared.readers.max == 0 {
+                    return Err(NO_READER_NO_BUILD.to_string());
+                }
+                if let Some(why) = self.build_failure(version, None) {
+                    return Err(last_work_failed(&why));
+                }
                 if !worth::due(verdict.saving, missed, price, debt) {
-                    // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes
-                    // until then log nothing
-                    if useless_log {
+                    // no build until what the reads missed pays for it (#861): this read adds to the sum. After background
+                    // work that no read used, the writes until then log nothing; a copy that reads used keeps its log until
+                    // the rebuild is paid for, and so does the capture that another handle's build has just set up (a
+                    // handle starts with no unused work)
+                    if useless_log && debt > 0.0 {
                         self.start_log_drop(version);
                     }
                     note(Some(Note::Miss {
@@ -1247,15 +1261,13 @@ impl Database {
                     .catch_up_price_ns
                     .store(price as u64, std::sync::atomic::Ordering::Relaxed);
                 Err(match self.start_build(version) {
-                Started::Building => format!(
-                    "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
-                    verdict.reason
-                ),
-                Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".to_string(),
-                Started::Forking => crate::analytics::FORKING.to_string(),
-                Started::Failed(why) => format!(
-                    "SQLite: the last build or catch-up of the copy failed ({why}); none is tried again until the schema changes or a forced read runs"
-                ),
+                    Started::Building => format!(
+                        "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
+                        verdict.reason
+                    ),
+                    Started::NoReader => NO_READER_NO_BUILD.to_string(),
+                    Started::Forking => crate::analytics::FORKING.to_string(),
+                    Started::Failed(why) => last_work_failed(&why),
                 })
             }
         }

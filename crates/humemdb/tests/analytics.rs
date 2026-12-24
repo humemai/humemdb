@@ -1162,3 +1162,179 @@ fn a_database_that_duckdb_would_misread_stays_on_sqlite() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// The copy holds the database's rows, so no one may read it who cannot read the database. DuckDB creates its files
+/// with what the umask leaves, so the case runs in a process of its own with the umask set.
+#[cfg(unix)]
+mod permissions {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    const UMASK: &str = "HUMEMDB_TEST_UMASK";
+
+    /// Run the test `name` of this binary again under `umask`, and say whether this process is that run.
+    fn under(umask: &str, name: &str) -> bool {
+        if std::env::var(UMASK).as_deref() == Ok(umask) {
+            return true;
+        }
+        let status = std::process::Command::new("sh")
+            .args(["-c", "umask \"$0\"; exec \"$@\"", umask])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("permissions::{name}"), "--nocapture"])
+            .env(UMASK, umask)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name} under umask {umask}");
+        false
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The files beside `file` that can hold rows, with their modes.
+    fn copy_files(file: &Path) -> Vec<(String, u32)> {
+        let prefix = format!("{}-duckdb", file.file_name().unwrap().to_str().unwrap());
+        std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(Result::unwrap)
+            .filter_map(|e| {
+                let name = e.file_name().into_string().unwrap();
+                (name.starts_with(&prefix) && !name.ends_with(".lock"))
+                    .then(|| (name, e.metadata().unwrap().mode() & 0o777))
+            })
+            .collect()
+    }
+
+    fn table(file: &Path) -> Database {
+        let db = Database::open(file).unwrap();
+        db.execute("CREATE TABLE t (x INTEGER)", &[]).unwrap();
+        db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+        db
+    }
+
+    fn captured(db: &Database) -> bool {
+        db.query(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb!_analytics%' ESCAPE '!'",
+            &[],
+        )
+        .unwrap()
+        .to_values()
+            != vec![vec![Value::Integer(0)]]
+    }
+
+    const SUM: &str = "SELECT sum(x) FROM t";
+
+    /// A build and a catch-up, which leaves a log beside the copy.
+    fn build_and_catch_up(db: &Database) -> Result<(), Error> {
+        db.analytical_internal(SUM, &[])?;
+        db.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+        db.analytical_internal(SUM, &[])?;
+        Ok(())
+    }
+
+    #[test]
+    fn no_file_of_the_copy_is_readable_by_more_users_than_the_database() {
+        if !under(
+            "022",
+            "no_file_of_the_copy_is_readable_by_more_users_than_the_database",
+        ) {
+            return;
+        }
+        for mode in [0o600, 0o640, 0o660] {
+            let dir = scratch(&format!("mode-{mode:o}"));
+            let file = dir.join("a.db");
+            let db = table(&file);
+            chmod(&file, mode);
+            let built = build_and_catch_up(&db);
+            for (name, m) in copy_files(&file) {
+                assert_eq!(m & !mode & 0o044, 0, "{mode:o}: {name} has mode {m:o}");
+            }
+            let why = built.unwrap_err().to_string();
+            assert!(why.contains("permissions"), "{why}");
+            let routed = db.query_routed(SUM, &[]).unwrap();
+            assert!(routed.reason.contains("permissions"), "{}", routed.reason);
+            assert!(!captured(&db));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_database_narrowed_later_loses_its_copy_at_the_next_use() {
+        if !under(
+            "022",
+            "a_database_narrowed_later_loses_its_copy_at_the_next_use",
+        ) {
+            return;
+        }
+        for forced in [true, false] {
+            let dir = scratch(&format!("mode-later-{forced}"));
+            let file = dir.join("a.db");
+            let db = table(&file);
+            build_and_catch_up(&db).unwrap();
+            assert!(!copy_files(&file).is_empty() && captured(&db));
+            chmod(&file, 0o600);
+            if forced {
+                db.analytical_internal(SUM, &[]).unwrap_err();
+            } else {
+                db.query_routed(SUM, &[]).unwrap();
+                // a routed read leaves the removal to the background thread
+                while db.copy_is_building() {
+                    std::thread::yield_now();
+                }
+            }
+            assert_eq!(copy_files(&file), vec![], "forced: {forced}");
+            assert!(!captured(&db));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A process with a wider umask uses no copy, and leaves another's private one as it is.
+    #[test]
+    fn a_private_copy_of_another_process_stays() {
+        if !under("022", "a_private_copy_of_another_process_stays") {
+            return;
+        }
+        let dir = scratch("mode-other");
+        let file = dir.join("a.db");
+        let db = table(&file);
+        build_and_catch_up(&db).unwrap();
+        drop(db);
+        chmod(&file, 0o600);
+        chmod(&sidecar(&file), 0o600);
+        let db = Database::open(&file).unwrap();
+        db.analytical_internal(SUM, &[]).unwrap_err();
+        assert!(sidecar(&file).exists() && captured(&db));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_process_whose_new_files_are_private_keeps_a_copy_of_a_private_database() {
+        if !under(
+            "077",
+            "a_process_whose_new_files_are_private_keeps_a_copy_of_a_private_database",
+        ) {
+            return;
+        }
+        let dir = scratch("mode-077");
+        let file = dir.join("a.db");
+        let db = table(&file);
+        chmod(&file, 0o600);
+        build_and_catch_up(&db).unwrap();
+        // a copy that another process left wider is built again, in a new file
+        let copy = sidecar(&file);
+        chmod(&copy, 0o644);
+        let before = std::fs::File::open(&copy).unwrap();
+        build_and_catch_up(&db).unwrap();
+        let files = copy_files(&file);
+        assert!(
+            !files.is_empty() && files.iter().all(|(_, m)| m & 0o077 == 0),
+            "{files:?}"
+        );
+        assert_ne!(
+            before.metadata().unwrap().ino(),
+            std::fs::metadata(&copy).unwrap().ino()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

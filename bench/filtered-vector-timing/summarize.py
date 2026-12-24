@@ -17,7 +17,8 @@ import math
 import sys
 
 DRIFT_LIMIT = 0.10  # two rounds of one plan may differ by this much at 1 percent of rows passing
-THRESHOLD_ROWS = 1000  # Options::search_scan_up_to, the value under test
+# the value of Options::search_scan_up_to under test in the registered runs, not today's default (Amendment 2)
+THRESHOLD_ROWS = 1000
 TOLERANCE = 2.0  # the threshold stands when the crossover is within this factor of it
 
 

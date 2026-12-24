@@ -92,8 +92,9 @@ pub struct Options {
     /// it on (#268).
     pub node_columns: bool,
     /// A filtered vector search ranks the rows that its filter selects when they are this many or
-    /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The vector note
-    /// measured the crossover at about a thousand rows of 768 dimensions (#160).
+    /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The default is 100,000:
+    /// on the flat index, ranking the selected rows was the faster plan at every share measured, up
+    /// to 99,000 rows of 768 dimensions, and nothing above that is measured (#160).
     pub search_scan_up_to: i64,
     /// Make the form of a read for the analytical copy ([`Program::scan`], [`Program::copy`]) when
     /// it could be heavy (#49). Off by default, so that a build without a copy pays nothing for it.
@@ -105,7 +106,7 @@ impl Default for Options {
         Options {
             limits: syntax::Limits::default(),
             node_columns: false,
-            search_scan_up_to: 1000,
+            search_scan_up_to: 100_000,
             copy_form: false,
         }
     }
@@ -126,7 +127,8 @@ pub enum Step {
     /// read with [`Program::columns`].
     Query { sql: String, binds: Vec<plan::Bind> },
     /// A read whose vector search has a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE
-    /// ...)`), with two plans that return the same rows in the same order. Run `probe`, which
+    /// ...)`), with two plans that return the same rows in the same order on a flat `vec1` index
+    /// (on an IVF index the second is approximate and may return others). Run `probe`, which
     /// returns one integer, the number of rows the filter selects counted up to `scan_up_to + 1`.
     /// When it is `scan_up_to` or less, run `scan`, which ranks only the rows selected; otherwise
     /// run `index`, which ranks every vector of the `vec1` table and keeps the first rows that

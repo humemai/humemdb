@@ -1,6 +1,6 @@
 # Timing of the two plans of a filtered vector search (humemdb#160)
 
-The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on the flat `vec1` index, and whether `Options::search_scan_up_to` (1,000 rows) sits where they cross. The recall half is a job already (`filtered-vector-recall.yml`, #419).
+The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on the flat `vec1` index, and whether `Options::search_scan_up_to` (1,000 rows when the study was written) sits where they cross. The recall half is a job already (`filtered-vector-recall.yml`, #419).
 
 | file | what it is |
 |---|---|
@@ -48,5 +48,6 @@ Both runs are invalid by rule 3: at 1 percent of rows passing, the two scan roun
 1. **Which plan is faster at a share** is a weaker question than how long each takes. It counts as decided when the slowest round of one plan is below the fastest round of the other plan in every run.
 2. **Result.** The scan is the faster plan in this sense at every share, up to all 99,000 rows, in both runs ([`results/decided.md`](results/decided.md)). There is therefore no crossover up to 99,000 rows, and item 1 of Amendment 1 applies.
 3. **Scope.** This is about the flat index only. It says nothing about an IVF index.
+4. **Decision.** The default of `search_scan_up_to` is 100,000. This differs from item 1 of Amendment 1, which says the flat index is then always scanned: more than 99,000 selected rows were not measured, so the index plan stays above the limit, and an IVF index that someone trained by hand must stay reachable.
 
 The table is written by `uv run --no-project python -I -B bench/filtered-vector-timing/summarize.py --decided bench/filtered-vector-timing/results/ex63-20261223.json bench/filtered-vector-timing/results/ex63-20261224.json > bench/filtered-vector-timing/results/decided.md`.

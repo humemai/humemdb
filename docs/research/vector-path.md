@@ -2,6 +2,8 @@
 
 Update 2026-12-09: the Rust write path is being ported (humemai/tiervec#418); open decision 2 is closed; see humemai/tiervec#499, #500, #502.
 
+Update 2026-12-24: the "about a thousand rows" of recommendation 3 is replaced by 100,000 as the default of `search_scan_up_to`, after the two timed runs of `bench/filtered-vector-timing` ([#160](https://github.com/humemai/humemdb/issues/160)).
+
 Research note for [#14](https://github.com/humemai/humemdb/issues/14), 2026-11-30. One dataset, one size, one laptop, one run per arm.
 
 ## Recommendation

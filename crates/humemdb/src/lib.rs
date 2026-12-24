@@ -5599,12 +5599,8 @@ mod tests {
         let db = Database::open(dir.join("d.db")).unwrap();
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
             .unwrap();
-        let version = match db.query("PRAGMA schema_version", &[]).unwrap().to_values()[0][0] {
-            Value::Integer(n) => n,
-            ref other => panic!("{other:?}"),
-        };
         assert!(matches!(
-            db.start_build(version),
+            db.start_build(),
             crate::analytics::Started::Building
         ));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -5614,7 +5610,7 @@ mod tests {
         }
         // the build ran on a thread of its own and left the copy ready, before this thread does
         // anything with the copy
-        assert!(db.build_failure(version, None).is_none());
+        assert!(db.build_failure(None).is_none());
         assert!(matches!(
             db.copy_pending().unwrap(),
             crate::analytics::CopyState::Ready { .. }

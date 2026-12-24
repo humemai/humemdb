@@ -6,7 +6,7 @@
 //! data models, with small write transactions, bursts, constant lookups, and at fixed points of the
 //! growth ("checkpoints") the heavy reads of every model. The arms:
 //!
-//! * `sqlite`: every read on SQLite, by a program built without the feature `analytics` (HumemDB as it ships): no DuckDB, no
+//! * `sqlite`: every read on SQLite, by a program built without the feature `analytics`: no DuckDB, no
 //!   copy, no engine choice. The program built with the feature refuses this arm: there, `Database::cypher` picks the engine
 //!   itself, and an earlier version of this arm ran graph reads on DuckDB through it without saying so.
 //! * `duckdb`: every read on the DuckDB copy as hand-written DuckDB SQL (catch-up before each read,
@@ -540,7 +540,7 @@ fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
     })
 }
 
-/// The build without the feature `analytics`: HumemDB as it ships, with no DuckDB in the program.
+/// The build without the feature `analytics`, with no DuckDB in the program.
 #[cfg(not(feature = "analytics"))]
 fn run(db: &Database, _arm: Arm, op: &Q, _probe: bool) -> R<Ran> {
     let t = Instant::now();

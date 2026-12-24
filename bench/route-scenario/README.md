@@ -54,7 +54,7 @@ Reported per read: time per arm, the sync cost (the catch-up paid before the rea
 
 | arm | what runs |
 |---|---|
-| `sqlite` | every read on SQLite, by a program built without the feature `analytics` (HumemDB as it ships): no DuckDB, no copy, no triggers, no engine choice |
+| `sqlite` | every read on SQLite, by a program built without the feature `analytics`: no DuckDB, no copy, no triggers, no engine choice |
 | `duckdb` | every read on the copy as hand-written DuckDB SQL (`Database::analytical_internal`), catch-up before each read charged to it; `SET threads` as the claim says. A read on a table the copy cannot hold (`WITHOUT ROWID`) runs on SQLite and is marked `avail: false` |
 | `router` | every read on the engine HumemDB picks: `Database::query_routed`, and `Database::cypher` for a Cypher read, which picks by itself and does not say which engine answered (`engine: auto`) |
 | oracle | not run: for each read, the faster of the `sqlite` and `duckdb` arm at the same place of the same trace, taken by `summarize.py` after the run |

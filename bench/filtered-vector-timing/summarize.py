@@ -35,6 +35,8 @@ def decided(paths: list[str]) -> int:
         if sorted(r["plan"] for r in d["rounds"]) != ["index", "index", "scan", "scan"]:
             print(f"not decided: {p} does not hold two rounds of each plan")
             return 1
+    if len(paths) == 1:
+        print("One run only: Amendment 2 decides from every run, so this table alone decides nothing.")
     names = [p.rsplit("/", 1)[-1].removesuffix(".json") for p in paths]
     print("Median query time of a round, in us. Each cell is the two rounds of one plan in one run.\n")
     head = [f"{n} {plan}" for n in names for plan in ("scan", "index")]
@@ -109,6 +111,9 @@ def main(path: str, rules: bool) -> int:
 
 if __name__ == "__main__":
     files = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not files:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
     if "--decided" in sys.argv:
         sys.exit(decided(files))
     rules = "--no-rules" not in sys.argv

@@ -3,15 +3,15 @@
 #
 # vec1 is ext/vec1/vec1.c of the SQLite source release; it is not in the amalgamation that
 # rusqlite bundles, so a library cannot build it into the caller's SQLite. This takes the release
-# that libsqlite3-sys 0.40.0 bundles (3.54.1, see Cargo.lock), checks both archives against the
+# that libsqlite3-sys 0.41.0 bundles (3.55.0, see Cargo.lock), checks both archives against the
 # hashes below, and writes target/vec1/vec1.so, which the conformance crate loads (or the path in
 # HUMEMDB_VEC1). CI runs it the same way: bash crates/humemdb-conformance/tools/vec1.sh
 set -euo pipefail
 
-version=3540100 # SQLite 3.54.1
+version=3550000 # SQLite 3.55.0
 year=2026
-src_sha=387e7f6cad4797b17848c07d453dc6606917bb356a6cfe5a3abafd38c240c71b
-amalgamation_sha=0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9
+src_sha=253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f
+amalgamation_sha=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 out="$root/target/vec1"

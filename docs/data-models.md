@@ -14,7 +14,7 @@ Every block on this page runs in CI against the wheel of the pull request, with 
 | [Vector](#vector) | a `BLOB` of 32-bit floats | SQL or Cypher | the dimension is fixed, and a row without a vector must be left out of the distance |
 | [Graph](#graph) | tables with foreign keys, or `CREATE NODE TABLE` | Cypher | a relationship table has a key of exactly two references |
 
-The figures below come from [the storage study](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md). They ran in Python's own SQLite (3.46.1 for the storage study, 3.53.1 for the multi-model note), not the SQLite 3.54.1 inside HumemDB, so read them as the shape of the answer, not as a speed you will see.
+The figures below come from [the storage study](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md). They ran in Python's own SQLite (3.46.1 for the storage study, 3.53.1 for the multi-model note), not the SQLite (3.55.0) inside HumemDB, so read them as the shape of the answer, not as a speed you will see.
 
 ## Table
 

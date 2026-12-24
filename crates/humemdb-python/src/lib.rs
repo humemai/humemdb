@@ -313,7 +313,7 @@ fn sqlite_error(e: &rusqlite::Error, message: String) -> PyErr {
     use rusqlite::ffi;
     match e {
         rusqlite::Error::SqliteFailure(f, _) | rusqlite::Error::SqlInputError { error: f, .. } => {
-            match f.extended_code & 0xff {
+            match f.extended_code.get() & 0xff {
                 ffi::SQLITE_INTERNAL | ffi::SQLITE_NOTFOUND => InternalError::new_err(message),
                 ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB => DatabaseError::new_err(message),
                 ffi::SQLITE_TOOBIG => DataError::new_err(message),

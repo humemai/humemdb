@@ -266,7 +266,7 @@ impl Connection {
             }
             let st = slot.plain.as_mut().expect("taken above");
             for (i, c) in bind.iter().enumerate() {
-                st.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(*c))?;
+                st.raw_bind_parameter(i + 1, *c)?;
             }
             return Ok(Some(st.raw_execute()?));
         }
@@ -275,7 +275,7 @@ impl Connection {
         }
         let st = slot.checked.as_mut().expect("taken above");
         for (i, c) in bind.iter().enumerate() {
-            st.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(*c))?;
+            st.raw_bind_parameter(i + 1, *c)?;
         }
         let mut found = st.raw_query();
         let mut n = 0;
@@ -343,10 +343,7 @@ impl Connection {
                     .any(|(c, col)| !col.affinity.keeps(class(c)));
                 if !careful {
                     for (i, c) in row.iter().enumerate() {
-                        plain.raw_bind_parameter(
-                            i + 1,
-                            rusqlite::types::ToSqlOutput::Borrowed(*c),
-                        )?;
+                        plain.raw_bind_parameter(i + 1, *c)?;
                     }
                     plain.raw_execute()?;
                     continue;
@@ -356,7 +353,7 @@ impl Connection {
                 }
                 let st = checked.as_mut().expect("taken above");
                 for (i, c) in row.iter().enumerate() {
-                    st.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(*c))?;
+                    st.raw_bind_parameter(i + 1, *c)?;
                 }
                 let mut found = st.raw_query();
                 let mut inserted = false;
@@ -374,10 +371,7 @@ impl Connection {
             }
             if count == 1 {
                 for sql in &d.referring {
-                    let key = d
-                        .key
-                        .iter()
-                        .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(cells[k]));
+                    let key = d.key.iter().map(|&k| cells[k]);
                     let mut st = self.statements.take(&self.conn, sql)?;
                     if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
                         return Ok(false);
@@ -507,10 +501,7 @@ impl Connection {
             for row in cells.chunks(width) {
                 let mut hits = 0;
                 {
-                    let key = u
-                        .key
-                        .iter()
-                        .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                    let key = u.key.iter().map(|&k| row[k]);
                     let mut found = find.query(rusqlite::params_from_iter(key))?;
                     while let Some(r) = found.next()? {
                         hits += 1;
@@ -524,10 +515,7 @@ impl Connection {
                 // a row that the key found goes by its key, when no row of another table names it
                 if let (1, Some(sql)) = (hits, &u.delete) {
                     for lookup in &u.referring {
-                        let key = u
-                            .key
-                            .iter()
-                            .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                        let key = u.key.iter().map(|&k| row[k]);
                         let mut st = self.statements.take(&self.conn, lookup)?;
                         if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
                             return Ok(None);
@@ -572,10 +560,7 @@ impl Connection {
                             made_keys.push(row[*key]);
                         }
                         for sql in u.referring.iter().filter(|_| count == 1) {
-                            let key = u
-                                .node_key
-                                .iter()
-                                .map(|&k| rusqlite::types::ToSqlOutput::Borrowed(row[k]));
+                            let key = u.node_key.iter().map(|&k| row[k]);
                             let mut st = self.statements.take(&self.conn, sql)?;
                             if st.query(rusqlite::params_from_iter(key))?.next()?.is_some() {
                                 return Ok(None);

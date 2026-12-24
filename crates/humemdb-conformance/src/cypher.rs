@@ -678,7 +678,7 @@ fn execute(db: &Connection, steps: &[Step]) -> Response {
                 return stopped_by(code, message);
             }
             let unique = matches!(&e, rusqlite::Error::SqliteFailure(f, _)
-                if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
+                if f.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
             Response::Error {
                 class: if unique {
                     "ConstraintCreationFailed"

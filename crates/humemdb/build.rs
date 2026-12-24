@@ -50,7 +50,7 @@ fn main() {
     let include = env::var("DEP_SQLITE3_INCLUDE")
         .expect("libsqlite3-sys with its bundled SQLite sets DEP_SQLITE3_INCLUDE");
 
-    // 3540100 (the release's file name) is SQLite 3.54.1, SQLITE_VERSION_NUMBER 3054001
+    // 3550000 (the release's file name) is SQLite 3.55.0, SQLITE_VERSION_NUMBER 3055000
     let release: u64 = field("version")
         .parse()
         .expect("vec1/PIN version is a number");

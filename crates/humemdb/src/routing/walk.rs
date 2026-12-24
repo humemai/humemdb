@@ -55,6 +55,13 @@ struct Walk<'c> {
     decided_having: bool,
     /// The expression being walked is an operand of a chain of `+ - *`, which is wrapped as a whole.
     chain: bool,
+    /// The columns named so far that no aggregate has taken: the address of the scope that has the column,
+    /// and the column as written for DuckDB.
+    loose: Vec<(usize, String)>,
+    /// The `GROUP BY` terms, while `HAVING` and `ORDER BY` of their `SELECT` are walked: such an expression is grouped.
+    grouping: Vec<String>,
+    /// How many `EXISTS`, `IN`, and scalar subqueries are around what is walked.
+    in_expression: usize,
 }
 
 /// The text DuckDB gets for one `SELECT`, or why it stays on SQLite.
@@ -68,6 +75,9 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
         nested: 0,
         decided_having: false,
         chain: false,
+        loose: Vec::new(),
+        grouping: Vec::new(),
+        in_expression: 0,
     };
     let (_, sql) = walk.select(s, None, false, 0)?;
     // `HAVING` that DuckDB can decide without the groups drops the sums of integers with them (#738, #768)
@@ -122,6 +132,29 @@ fn lone_name(e: &Expr<'_>) -> Option<String> {
         Expr::Name(n) => Some(name_of(n.0)),
         _ => None,
     }
+}
+
+/// The text of an expression without the brackets around all of it.
+fn without_brackets(mut sql: &str) -> &str {
+    while let Some(inside) = sql.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        // the first and the last bracket are a pair only if no other closes the first one
+        let (mut open, mut quote) = (0i32, None);
+        for c in inside.chars() {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '(') => open += 1,
+                (None, ')') => open -= 1,
+                _ => {}
+            }
+            if open < 0 {
+                return sql;
+            }
+        }
+        sql = inside;
+    }
+    sql
 }
 
 fn alias_name<'a, 'b>(a: &'a As<'b>) -> &'a Name<'b> {
@@ -423,6 +456,9 @@ impl Walk<'_> {
                 .collect(),
             ..Scope::default()
         };
+        let own = std::ptr::from_ref(&scope) as usize;
+        let mark = self.loose.len();
+        let around = std::mem::take(&mut self.grouping);
         let mut from_sql = String::new();
         if let Some(from) = from {
             let mut on = Vec::new();
@@ -448,21 +484,32 @@ impl Walk<'_> {
             scope.joined = None;
         }
         let after_from = self.next_param;
+        // what names of this `SELECT` stand for in `FROM` and `WHERE` is read row by row
+        let mut outward = self.loose.split_off(mark);
 
         self.next_param = first_column_param;
         let mut cols = Vec::new();
         let mut items = Vec::new();
         let mut aliases = Vec::new();
+        let mut starred = Vec::new();
+        // each result column's text and the columns it names outside an aggregate
+        let mut named = Vec::new();
         let (_, selected) = self.part(|w| {
             for column in columns.iter() {
                 match column {
                     ResultColumn::Star => {
-                        star(None, &scope, top, exists, &mut cols)?;
+                        let at = cols.len();
+                        let names = star(None, &scope, top, exists, &mut cols)?;
+                        starred.extend(cols[at..].iter().map(|c| c.name.clone()));
+                        named.extend(starred_columns(own, at, names));
                         items.push("*".to_string());
                     }
                     ResultColumn::TableStar(n) => {
                         nameable(&name_of(n.0), &scope, &scope)?;
-                        star(Some(&name_of(n.0)), &scope, top, false, &mut cols)?;
+                        let at = cols.len();
+                        let names = star(Some(&name_of(n.0)), &scope, top, false, &mut cols)?;
+                        starred.extend(cols[at..].iter().map(|c| c.name.clone()));
+                        named.extend(starred_columns(own, at, names));
                         items.push(format!("{}.*", ident(n.0)?));
                     }
                     ResultColumn::Expr(e, alias) => {
@@ -484,6 +531,8 @@ impl Walk<'_> {
                             }
                             _ => None,
                         };
+                        let loose = w.loose.split_off(mark);
+                        named.push((cols.len(), node.sql.clone(), loose.clone()));
                         let mut item = node.sql;
                         let name = match alias.as_ref().map(alias_name) {
                             Some(a) => {
@@ -495,6 +544,7 @@ impl Walk<'_> {
                                     seen,
                                     position: cols.len() + 1,
                                     copies: !constant(e) && params_in(e, depth)? == 0,
+                                    loose,
                                 });
                                 item = format!("{item} AS {}", ident(a.0)?);
                                 name
@@ -535,6 +585,9 @@ impl Walk<'_> {
             sql.push_str(" WHERE ");
             sql.push_str(&node.sql);
         }
+        // the texts of the terms, without their outer brackets, and the result columns grouped by number or name
+        let mut grouped = Vec::new();
+        let mut by_number = Vec::new();
         if let Some(group) = group_by {
             let mut terms = Vec::new();
             for e in group.iter() {
@@ -543,6 +596,12 @@ impl Walk<'_> {
                 let alias = lone_name(e)
                     .filter(|n| scope.columns(None, n).next().is_none())
                     .and_then(|n| scope.aliases.iter().find(|a| a.name == n));
+                // a bare integer literal is a column number; `(1)` is one too in both engines, and is not resolved
+                let number = match (alias, e) {
+                    (Some(a), _) => Some(a.position),
+                    (None, Expr::Literal(Literal::Numeric(n))) => n.parse::<usize>().ok(),
+                    _ => None,
+                };
                 terms.push(match alias {
                     Some(a) => {
                         self.seen.add(a.seen);
@@ -550,10 +609,24 @@ impl Walk<'_> {
                     }
                     None => self.expr(e, &scope, depth)?.sql,
                 });
+                let term = terms.last().cloned().unwrap_or_default();
+                // a column number stands for the result column
+                by_number.extend(number);
+                let text = number
+                    .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
+                    .map_or(term.as_str(), |(_, text, _)| text);
+                grouped.push(without_brackets(text).to_string());
             }
             sql.push_str(" GROUP BY ");
             sql.push_str(&terms.join(", "));
         }
+        outward.extend(self.loose.split_off(mark));
+        // a `?` is positional, so two texts that hold one are not the same expression
+        self.grouping = grouped
+            .iter()
+            .filter(|g| !g.contains('?'))
+            .cloned()
+            .collect();
         let mut in_having = Seen::default();
         if let Some(e) = having {
             let (node, seen) = self.part(|w| w.expr(e, &scope, depth))?;
@@ -572,12 +645,22 @@ impl Walk<'_> {
                     // `ORDER BY` takes a lone name as the result column of that name first
                     let alias =
                         lone_name(&t.expr).and_then(|n| scope.aliases.iter().find(|a| a.name == n));
+                    if alias.is_some_and(|a| starred.contains(&a.name)) {
+                        return Err("`ORDER BY` a result name that `*` gives too: SQLite takes the first of them".into());
+                    }
                     let mut term = match alias {
                         Some(a) => {
                             w.seen.add(a.seen);
                             a.position.to_string()
                         }
-                        None => w.expr(&t.expr, &scope, depth)?.sql,
+                        None => {
+                            let (node, seen) = w.part(|w| w.expr(&t.expr, &scope, depth))?;
+                            // DuckDB drops a sort key that cannot change the order, and its sum with it
+                            if seen.int_sum && named.iter().all(|(_, text, _)| *text != node.sql) {
+                                return Err("a sum of integers only in `ORDER BY`, which DuckDB may never add".into());
+                            }
+                            node.sql
+                        }
                     };
                     match t.order {
                         Some(SortOrder::Asc) => term.push_str(" ASC"),
@@ -597,13 +680,40 @@ impl Walk<'_> {
             sql.push_str(" ORDER BY ");
             sql.push_str(&terms.join(", "));
         }
+        let aggregating = selected.aggregate || in_having.aggregate || group_by.is_some();
+        if in_order.aggregate && !aggregating {
+            return Err("an aggregate in `ORDER BY` of a SELECT that does not aggregate".into());
+        }
+        // DuckDB takes a column that is neither grouped nor inside an aggregate from a SELECT around this
+        // one, or from any row
+        let mut loose = self.loose.split_off(mark);
+        self.grouping = around;
+        for (at, text, names) in named {
+            // a column grouped by its number needs no comparison of texts, which a `?` would not allow
+            let same = !text.contains('?') && grouped.iter().any(|g| g == without_brackets(&text));
+            if by_number.contains(&(at + 1)) || same {
+                outward.extend(names.into_iter().filter(|(of, _)| *of != own));
+            } else {
+                loose.extend(names);
+            }
+        }
+        if (aggregating || having.is_some())
+            && loose
+                .iter()
+                .any(|(of, column)| *of == own && !grouped.contains(column))
+        {
+            return Err("a column that is neither grouped nor inside an aggregate, in a SELECT that aggregates".into());
+        }
+        outward.extend(loose.into_iter().filter(|(of, _)| *of != own));
+        self.loose.extend(outward);
+        // SQLite runs an `EXISTS` without its `OFFSET`, and DuckDB 2.0.1 can skip the wrong rows of a sorted read
+        // (duckdb/duckdb#29016, fixed in 2.0.2.dev: that half can be looked at again with 2.0.2)
+        if s.limit.is_some_and(|l| l.offset.is_some()) {
+            return Err("`OFFSET`: neither SQLite nor DuckDB applies it in every case".into());
+        }
         if let Some(limit) = s.limit {
             sql.push_str(" LIMIT ");
-            sql.push_str(&self.count(&limit.expr, "limit")?);
-            if let Some(o) = &limit.offset {
-                sql.push_str(" OFFSET ");
-                sql.push_str(&self.count(o, "offset")?);
-            }
+            sql.push_str(&self.count(&limit.expr)?);
         }
         // an `AND`, `OR`, or NULL beside a sum of integers can decide the expression without the sum (#768)
         if [selected, in_having, in_order]
@@ -615,9 +725,9 @@ impl Walk<'_> {
         Ok((cols, sql))
     }
 
-    /// `LIMIT` and `OFFSET`: SQLite raises a datatype error for a NULL, text, REAL, or computed count, where DuckDB
-    /// answers, so only an integer literal or an integer parameter (#651).
-    fn count(&mut self, e: &Expr<'_>, word: &str) -> R<String> {
+    /// `LIMIT`: SQLite raises a datatype error for a NULL, text, REAL, or computed count, where DuckDB answers,
+    /// so only an integer literal or an integer parameter (#651).
+    fn count(&mut self, e: &Expr<'_>) -> R<String> {
         match e {
             Expr::Literal(Literal::Numeric(n)) if !n.contains(['.', 'e', 'E']) => {
                 return Ok(rules::number(n)?.1);
@@ -631,9 +741,7 @@ impl Walk<'_> {
             }
             _ => {}
         }
-        Err(format!(
-            "`{word}` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not"
-        ))
+        Err("`limit` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not".into())
     }
 
     /// The sources of a `FROM` clause and its text, without the text of the `ON` conditions.
@@ -662,6 +770,11 @@ impl Walk<'_> {
                         return Err("`NATURAL` does not mean the same in DuckDB".into());
                     }
                     let (left, right) = (k.contains(JoinType::LEFT), k.contains(JoinType::RIGHT));
+                    if (left || right) && self.in_expression > 0 {
+                        // duckdb/duckdb#30364, fixed only on their main (2.1.0.dev), still wrong in
+                        // 2.0.2.dev2612181210: look again with the first release that has the fix, 2.1
+                        return Err("an outer join in a subquery of an expression: DuckDB can lose rows there".into());
+                    }
                     if right && comma {
                         return Err("`RIGHT` or `FULL JOIN` after a comma: SQLite joins from left to right, DuckDB joins what follows the comma first".into());
                     }
@@ -846,10 +959,10 @@ impl Walk<'_> {
                 self.seen.int_sum |= c.seen.int_sum;
                 self.seen.arithmetic |= c.seen.arithmetic;
                 self.seen.named |= c.seen.arithmetic;
-                return Ok(Node {
-                    ex: c.ex,
-                    sql: format!("{}.{}", quoted(&source.name), quoted(&name)),
-                });
+                let sql = format!("{}.{}", quoted(&source.name), quoted(&name));
+                self.loose
+                    .push((std::ptr::from_ref(s) as usize, sql.clone()));
+                return Ok(Node { ex: c.ex, sql });
             }
             if table.is_none() {
                 if s.pending.contains(&name) {
@@ -870,6 +983,7 @@ impl Walk<'_> {
                     }
                     self.seen.add(a.seen);
                     self.seen.named |= a.seen.arithmetic;
+                    self.loose.extend_from_slice(&a.loose);
                     return Ok(Node {
                         ex: a.ex,
                         sql: format!("({})", a.sql),
@@ -889,7 +1003,8 @@ impl Walk<'_> {
         let depth = self.enter(depth)?;
         // only brackets and signs pass it on
         let chain = std::mem::take(&mut self.chain);
-        match e {
+        let mark = self.loose.len();
+        let node = match e {
             Expr::Binary(l, op @ (Operator::Is | Operator::IsNot), r)
                 if matches!(unbracketed(r), Expr::Literal(Literal::Null)) =>
             {
@@ -914,7 +1029,23 @@ impl Walk<'_> {
             Expr::Subquery(s) => self.subquery(s, scope, depth),
             Expr::FunctionCall { .. } => self.call(e, scope, depth),
             _ => self.leaf(e, scope),
+        }?;
+        // a whole expression that `GROUP BY` names is grouped, whatever columns of this `SELECT` it holds;
+        // one of a `SELECT` around stays noted, since an aggregate of it is computed there
+        if self
+            .grouping
+            .iter()
+            .any(|g| g == without_brackets(&node.sql))
+        {
+            let own = std::ptr::from_ref(scope) as usize;
+            let kept: Vec<_> = self
+                .loose
+                .drain(mark..)
+                .filter(|(of, _)| *of != own)
+                .collect();
+            self.loose.extend(kept);
         }
+        Ok(node)
     }
 
     fn parenthesized(&mut self, x: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
@@ -1104,7 +1235,9 @@ impl Walk<'_> {
         };
         let l = self.expr(lhs, scope, depth)?;
         self.seen.arithmetic = true;
+        self.in_expression += 1;
         let (cols, sql) = self.select(rhs, Some(scope), false, depth)?;
+        self.in_expression -= 1;
         let [r] = cols.as_slice() else {
             return Err("IN of a subquery of several columns".into());
         };
@@ -1124,7 +1257,9 @@ impl Walk<'_> {
 
     fn exists(&mut self, s: &Select<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
         self.seen.arithmetic = true;
+        self.in_expression += 1;
         let (_, sql) = self.select(s, Some(scope), true, depth)?;
+        self.in_expression -= 1;
         Ok(Node {
             ex: Ex::CONDITION,
             sql: format!("EXISTS ({sql})"),
@@ -1133,7 +1268,9 @@ impl Walk<'_> {
 
     fn subquery(&mut self, s: &Select<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
         self.seen.arithmetic = true;
+        self.in_expression += 1;
         let (cols, sql) = self.select(s, Some(scope), false, depth)?;
+        self.in_expression -= 1;
         let [c] = cols.as_slice() else {
             return Err("a row value is not checked".into());
         };
@@ -1166,11 +1303,27 @@ impl Walk<'_> {
         let args = args.unwrap_or_default();
         let mut types = Vec::new();
         let mut texts = Vec::new();
-        for a in args {
-            let node = self.expr(a, scope, depth)?;
-            types.push(node.ex);
-            texts.push(node.sql);
+        let mark = self.loose.len();
+        self.part(|w| {
+            for a in args {
+                let node = w.expr(a, scope, depth)?;
+                types.push(node.ex);
+                texts.push(node.sql);
+            }
+            Ok(())
+        })?;
+        // what the arguments, and the subqueries in them, take from a `SELECT` around the one of this call
+        let mut around = std::iter::successors(scope.parent, |s| s.parent);
+        if around.any(|s| {
+            let of = std::ptr::from_ref(s) as usize;
+            self.loose[mark..].iter().any(|(from, _)| *from == of)
+        }) {
+            return Err(
+                "an aggregate of a column of a SELECT around this one: SQLite computes it there"
+                    .into(),
+            );
         }
+        self.loose.truncate(mark);
         // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column
         let column = matches!(args, [Expr::Id(i)] if !i.0.starts_with(['"', '`', '[', '\'']));
         let distinct = *distinctness == Some(Distinctness::Distinct);
@@ -1328,7 +1481,8 @@ fn star(
     top: bool,
     exists: bool,
     cols: &mut Vec<Col>,
-) -> R<()> {
+) -> R<Vec<String>> {
+    let mut texts = Vec::new();
     for source in &scope.sources {
         if only.is_some_and(|t| source.name != t) {
             continue;
@@ -1343,8 +1497,21 @@ fn star(
             if c.ex.t == T::Blob && !top && !exists {
                 return Err("`*` in a subquery can hand a BLOB column to an expression".into());
             }
+            texts.push(format!("{}.{}", quoted(&source.name), quoted(&c.name)));
             cols.push(c.clone());
         }
     }
-    Ok(())
+    Ok(texts)
+}
+
+/// The columns of a `*` as result columns from position `at` of the `SELECT` whose scope is `own`.
+fn starred_columns(
+    own: usize,
+    at: usize,
+    texts: Vec<String>,
+) -> impl Iterator<Item = (usize, String, Vec<(usize, String)>)> {
+    texts
+        .into_iter()
+        .enumerate()
+        .map(move |(i, text)| (at + i, text.clone(), vec![(own, text)]))
 }

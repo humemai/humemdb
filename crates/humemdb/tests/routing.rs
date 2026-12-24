@@ -43,7 +43,7 @@ const ELIGIBLE: [&str; 14] = [
     // NULL sorts first ascending and last descending in SQLite
     "SELECT kind, hits FROM memories ORDER BY kind, hits, id",
     "SELECT kind, hits FROM memories ORDER BY kind DESC, hits DESC, id",
-    "SELECT DISTINCT agent FROM memories ORDER BY agent LIMIT 3 OFFSET 1",
+    "SELECT DISTINCT agent FROM memories ORDER BY agent LIMIT 3",
     "SELECT agent, hits > 2, importance IS NULL FROM memories ORDER BY id LIMIT 20",
     "SELECT count(*), max(agent) FROM notes WHERE score >= 10",
     "SELECT agent, avg(score) FROM notes GROUP BY agent ORDER BY agent",

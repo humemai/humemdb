@@ -57,6 +57,9 @@ pub struct Alias {
     /// Whether the text may be written a second time: not with a `?`, which is positional, nor when it is
     /// a constant integer, which the rules on products read from the tree.
     pub copies: bool,
+    /// The columns its expression names outside an aggregate, as `Walk::loose` holds them: a use of the name
+    /// names them again.
+    pub loose: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Default)]

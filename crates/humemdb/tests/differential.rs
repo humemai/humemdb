@@ -12,7 +12,14 @@
 //! Size: a short seeded part runs in the pull request tier (`HUMEMDB_DIFF_STATEMENTS`, default 300
 //! statements for each of 3 seeds); the slow tier sets `HUMEMDB_DIFF_STATEMENTS` and
 //! `HUMEMDB_DIFF_SEEDS` (`first..last`) higher (`.github/workflows/differential-soak.yml`).
+//!
+//! The generator has two arms. `differential/grammar.rs` writes reads by grammar over random schemas whose names
+//! collide, and shrinks what differs; `statement` below writes forms around type edges over fixed tables. The soak
+//! (`soak`, ignored) runs both.
 #![cfg(feature = "analytics")]
+
+#[path = "differential/grammar.rs"]
+mod grammar;
 
 use humemdb::{Database, Engine, Value};
 use std::path::PathBuf;
@@ -1045,8 +1052,14 @@ fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
             )
         }
         4 => {
-            let (l, o) = (operand(g, 0, &mut p, ""), operand(g, 0, &mut p, ""));
-            format!("SELECT id FROM e ORDER BY id LIMIT {l} OFFSET {o}")
+            // every `OFFSET` is refused, so it stands in one statement of four: the rest try `LIMIT`
+            let l = operand(g, 0, &mut p, "");
+            let offset = if g.next(4) == 0 {
+                format!(" OFFSET {}", operand(g, 0, &mut p, ""))
+            } else {
+                String::new()
+            };
+            format!("SELECT id FROM e ORDER BY id LIMIT {l}{offset}")
         }
         5 => {
             let col = *g.pick(&["i", "j", "r", "s", "t", "d", "id"]);
@@ -1453,6 +1466,36 @@ fn a_seeded_fuzz_of_type_edges_answers_as_sqlite_does() {
         "the generator reached the copy {} times of {}: it tests nothing",
         total.routed,
         total.routed + total.kept
+    );
+}
+
+#[test]
+fn statements_by_grammar_answer_as_sqlite_does() {
+    let statements = 3 * env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    assert!(
+        statements > 0 && !seeds().is_empty(),
+        "no statements or no seeds: the test would prove nothing"
+    );
+    let mut st = grammar::Stats::default();
+    let mut bad = Vec::new();
+    for seed in seeds() {
+        grammar::batch(seed, statements, false, &mut st, &mut |f| {
+            if !f.repeat {
+                bad.push(f.report.clone())
+            }
+        });
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    println!(
+        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both",
+        st.cases, st.routed, st.kept, st.copy_errors, st.refused
+    );
+    // a generator that is mostly refused proves little; it reaches the copy with about a third, give or take a percent by seed
+    assert!(
+        st.routed * 4 >= st.cases,
+        "the copy ran {} of {} statements",
+        st.routed,
+        st.cases
     );
 }
 
@@ -2553,10 +2596,44 @@ fn soak_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut S
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The grammar's part of one batch of the soak: its differences go to `findings` as `soak_batch`'s do.
+fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut Soak) {
+    use std::io::Write;
+    let mut g = grammar::Stats {
+        distinct: std::mem::take(&mut st.distinct),
+        ..Default::default()
+    };
+    grammar::batch(seed, statements, false, &mut g, &mut |f| {
+        if f.repeat {
+            println!(
+                "MISMATCH seed={seed} statement={} repeat-shape grammar",
+                f.statement
+            );
+            return;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(findings)
+            .unwrap();
+        writeln!(file, "=== NEW SHAPE ===\n{}", f.report).unwrap();
+        println!("SHAPE {}", f.shape);
+        println!(
+            "MISMATCH seed={seed} statement={} new-shape grammar",
+            f.statement
+        );
+    });
+    st.cases += g.cases;
+    st.routed += g.routed;
+    st.kept += g.kept;
+    st.mismatches += g.mismatches;
+    st.distinct = g.distinct;
+}
+
 /// Seeds `HUMEMDB_SOAK_FIRST_SEED`, +1, ... for `HUMEMDB_SOAK_SECONDS` (default 60), each a batch of
-/// `HUMEMDB_SOAK_STATEMENTS` (default 2000). Prints `BATCH seed=N` for every batch and one `FINAL` line.
-/// A batch stops at its first mismatch (shrunk into `HUMEMDB_SOAK_FINDINGS`) and the run goes on with the
-/// next seed. Run with `--ignored`.
+/// `HUMEMDB_SOAK_STATEMENTS` (default 2000): four fifths by grammar, one fifth from `statement`. Prints
+/// `BATCH seed=N` for every batch and one `FINAL` line. Each part of a batch stops at its first mismatch
+/// (shrunk into `HUMEMDB_SOAK_FINDINGS`) and the run goes on with the next seed. Run with `--ignored`.
 #[test]
 #[ignore = "a soak run: HUMEMDB_SOAK_SECONDS, HUMEMDB_SOAK_FIRST_SEED, HUMEMDB_SOAK_STATEMENTS, HUMEMDB_SOAK_FINDINGS"]
 fn soak() {
@@ -2572,7 +2649,8 @@ fn soak() {
     let mut seed = first;
     while start.elapsed().as_secs() < seconds {
         println!("BATCH seed={seed}");
-        soak_batch(seed, statements, &findings, &mut st);
+        grammar_batch(seed, statements - statements / 5, &findings, &mut st);
+        soak_batch(seed, statements / 5, &findings, &mut st);
         seed += 1;
     }
     println!(
@@ -4529,4 +4607,185 @@ fn joins_after_a_comma_names_in_products_and_sources_beside_a_subquery_answer_as
         assert_eq!(t.routed, 1, "{sql}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The classes that the grammar found (#651): each is refused as a whole, with both engines forced.
+fn stays_on_sqlite(tag: &str, schema: &str, statements: &[&str]) {
+    let dir = scratch(tag);
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(schema).unwrap();
+    for sql in statements {
+        let mut t = Tally::default();
+        diff(&db, sql, &[], &mut t);
+        assert_eq!((t.kept, t.routed), (1, 0), "{sql}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const CLASS_SCHEMA: &str = "
+    CREATE TABLE o (id INTEGER PRIMARY KEY, s TEXT, n INTEGER);
+    INSERT INTO o VALUES (1, 'z', 1), (2, 'b', 9);
+    CREATE TABLE e (i INTEGER);
+    INSERT INTO e VALUES (0), (7);
+    CREATE TABLE none (x INTEGER);
+    CREATE TABLE a (x INTEGER);
+    INSERT INTO a VALUES (1), (2);
+    CREATE TABLE b (y INTEGER, z INTEGER);
+    INSERT INTO b VALUES (1, 7);";
+
+#[test]
+fn a_result_name_that_the_star_gives_too_sorts_as_in_sqlite() {
+    stays_on_sqlite(
+        "class-star",
+        CLASS_SCHEMA,
+        &[
+            "SELECT o.*, n AS s FROM o ORDER BY s",
+            "SELECT *, id AS n FROM o ORDER BY n DESC",
+        ],
+    );
+}
+
+#[test]
+fn an_aggregate_of_an_outer_column_is_computed_where_sqlite_computes_it() {
+    stays_on_sqlite(
+        "class-outer-aggregate",
+        CLASS_SCHEMA,
+        &[
+            "SELECT (SELECT max(n) FROM none) FROM o",
+            // the column of the SELECT around is also a `GROUP BY` term
+            "SELECT (SELECT x FROM a GROUP BY x, o.id HAVING max(o.id) ORDER BY 1 LIMIT 1) FROM o",
+            "SELECT (SELECT n FROM a GROUP BY n HAVING max(n) = 5 ORDER BY 1 LIMIT 1) FROM o",
+            // the outer column is named through a result name
+            "SELECT (SELECT o.n AS q FROM e GROUP BY i HAVING max(q) > 5 LIMIT 1) FROM o",
+            "SELECT (SELECT o.n AS q FROM e GROUP BY i ORDER BY max(q) LIMIT 1) FROM o",
+            "SELECT (SELECT o.n + 1 AS q FROM e GROUP BY i HAVING sum(q) > 5 LIMIT 1) FROM o",
+            "SELECT (SELECT max(o.n) FROM none) FROM o",
+        ],
+    );
+}
+
+#[test]
+fn a_column_neither_grouped_nor_aggregated_is_read_as_sqlite_reads_it() {
+    stays_on_sqlite(
+        "class-loose",
+        CLASS_SCHEMA,
+        &[
+            "SELECT (SELECT count(*) FROM e HAVING i) FROM e",
+            "SELECT (SELECT min(id) FROM o HAVING n >= id) FROM o",
+            "SELECT id FROM o ORDER BY (SELECT max(id) FROM o HAVING n), 1",
+            "SELECT (SELECT count(*) + i FROM e) FROM e",
+        ],
+    );
+}
+
+#[test]
+fn an_aggregate_in_order_by_alone_does_not_make_one_row_of_a_subquery() {
+    stays_on_sqlite(
+        "class-order-aggregate",
+        CLASS_SCHEMA,
+        &["SELECT 2 FROM o WHERE NOT EXISTS (SELECT 1 FROM o WHERE id = -1 ORDER BY min(n), 1)"],
+    );
+}
+
+/// DuckDB 2.0.1 gives no row for the first of these, with no outer column at all.
+#[test]
+fn an_outer_join_in_a_subquery_of_an_expression_stays_on_sqlite() {
+    stays_on_sqlite(
+        "class-outer-join",
+        CLASS_SCHEMA,
+        &[
+            "SELECT * FROM o WHERE EXISTS (SELECT 1 FROM a LEFT JOIN b ON x = y AND x = z)",
+            "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM e LEFT JOIN a ON i <> i)",
+        ],
+    );
+}
+
+/// SQLite 3.53 answers `EXISTS` of the first statement as if it had no `OFFSET`. DuckDB 2.0.1 gives the row of
+/// id 4 for the last one when id 6 was written after the copy was built.
+#[test]
+fn an_offset_stays_on_sqlite() {
+    stays_on_sqlite(
+        "class-offset",
+        CLASS_SCHEMA,
+        &[
+            "SELECT id FROM o WHERE NOT EXISTS (SELECT DISTINCT 1 FROM a ORDER BY 1 LIMIT 1 OFFSET 2)",
+            "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM a LIMIT 1 OFFSET 5)",
+            "SELECT s, id FROM o ORDER BY 1, 2 LIMIT 2 OFFSET 1",
+        ],
+    );
+}
+
+#[test]
+fn a_sum_of_integers_only_in_order_by_is_added_as_in_sqlite() {
+    let big = "CREATE TABLE t (g INTEGER, n INTEGER);
+        INSERT INTO t VALUES (9223372036854775807, 1), (9223372036854775807, 1);";
+    let dir = scratch("class-order-sum");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(big).unwrap();
+    let mut t = Tally::default();
+    diff(
+        &db,
+        "SELECT n FROM t GROUP BY n ORDER BY 1, sum(g)",
+        &[],
+        &mut t,
+    );
+    assert_eq!(t.routed, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_star_beside_an_aggregate_stays_on_sqlite() {
+    stays_on_sqlite(
+        "star",
+        "CREATE TABLE e (i INTEGER, j INTEGER); INSERT INTO e VALUES (1, 2), (3, 4);",
+        &[
+            "SELECT *, count(*) FROM e",
+            "SELECT e.*, max(j) FROM e",
+            "SELECT 1 FROM e WHERE EXISTS (SELECT *, count(*) FROM e HAVING count(*) > 0)",
+            "SELECT (SELECT max(i) FROM (SELECT *, count(*) FROM e) AS d) FROM e",
+        ],
+    );
+}
+
+#[test]
+fn a_grouped_expression_used_again_is_answered_by_the_copy_as_by_sqlite() {
+    let dir = scratch("grouped");
+    let db = Database::open(dir.join("g.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (a INTEGER, b INTEGER); INSERT INTO t VALUES (1, 2), (1, 3), (5, 2), (NULL, 4);",
+    )
+    .unwrap();
+    for (sql, params) in [
+        "SELECT a + 1, count(*) FROM t GROUP BY a + 1 ORDER BY a + 1",
+        "SELECT a + 1, count(*) FROM t GROUP BY a + 1 HAVING a + 1 > 2 ORDER BY 1",
+        "SELECT a / 2, count(*) FROM t GROUP BY a / 2 ORDER BY a / 2 DESC",
+        "SELECT *, count(*) FROM t GROUP BY 1, 2 ORDER BY 1, 2",
+        // the term in brackets is a column number in both engines; nothing here needs it resolved
+        "SELECT 7, count(*) FROM t GROUP BY (1)",
+        // brackets around a term or a result column
+        "SELECT a, count(*) FROM t GROUP BY (a) ORDER BY a",
+        "SELECT a + 1, count(*) FROM t GROUP BY (a + 1) ORDER BY (a + 1)",
+        "SELECT (a + 1), count(*) FROM t GROUP BY a + 1 HAVING (a + 1) > 2 ORDER BY 1",
+        // grouped by number or by name, with a `?` in a string
+        "SELECT a || '?', count(*) FROM t GROUP BY 1 ORDER BY 1",
+        "SELECT a || '?' AS k, count(*) FROM t GROUP BY k ORDER BY k",
+        // a result name used again where it is grouped
+        "SELECT a AS k, count(*) FROM t GROUP BY a HAVING k > 0 ORDER BY k",
+        "SELECT a + b AS k, count(*) FROM t GROUP BY k HAVING k > 3 ORDER BY k",
+        "SELECT a + b AS k, count(*) FROM t GROUP BY a, b HAVING k > 3 ORDER BY 1",
+        "SELECT count(*) AS c, a FROM t GROUP BY a HAVING c > 1 ORDER BY c, a",
+        // the aggregate's subquery refers to the aggregate's own SELECT
+        "SELECT count((SELECT max(u.b) FROM t AS u WHERE u.a = t.a)) FROM t",
+    ]
+    .map(|sql| (sql, Vec::new()))
+    .into_iter()
+    .chain([(
+        "SELECT a + ?, count(*) FROM t GROUP BY 1 ORDER BY 1",
+        vec![Value::Integer(10)],
+    )]) {
+        let sqlite = db.query_on(sql, &params, Engine::Sqlite).unwrap();
+        let copy = db.query_on(sql, &params, Engine::DuckDb).unwrap();
+        assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
+        assert_eq!(sqlite.rows.to_values(), copy.rows.to_values(), "{sql}");
+    }
 }

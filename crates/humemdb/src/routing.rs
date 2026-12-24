@@ -1176,6 +1176,14 @@ impl Database {
                 Ok((verdict.reason, est, None))
             }
             Some(version) => {
+                // no build until the schema changes or a forced read runs, so the log that only a build would replace
+                // goes now (#867)
+                if let Some(why) = self.build_failure(version, None) {
+                    if useless_log {
+                        self.start_log_drop(version);
+                    }
+                    return Err(last_work_failed(&why));
+                }
                 // a build copies every table, not the ones of this statement: it is priced by what the copy would hold
                 let size = |fresh: bool| {
                     self.snapshot(|c| crate::analytics::copy_size(c, &self.shared.analytics, fresh))
@@ -1187,7 +1195,6 @@ impl Database {
                 let mut price = size(false)?;
                 if (verdict.saving > price || worth::due(verdict.saving, missed, price, debt))
                     && self.shared.readers.max > 0
-                    && self.build_failure(version, None).is_none()
                 {
                     // about to build: sized again, since a table can have grown inside the same pages of the file
                     price = size(true)?;
@@ -1226,9 +1233,6 @@ impl Database {
                 // no background build can start: say why now, not only on the read that would pay, and keep the sum
                 if self.shared.readers.max == 0 {
                     return Err(NO_READER_NO_BUILD.to_string());
-                }
-                if let Some(why) = self.build_failure(version, None) {
-                    return Err(last_work_failed(&why));
                 }
                 if !worth::due(verdict.saving, missed, price, debt) {
                     // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until

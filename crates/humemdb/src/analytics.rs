@@ -284,11 +284,18 @@ fn busy(e: &Error) -> bool {
 
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
 /// failure (other than a busy write lock) none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
+/// The log of a copy can still be dropped then.
 #[derive(Default)]
 enum Build {
     #[default]
     Idle,
-    Running,
+    Running {
+        /// The schema version that a failure is remembered under. It follows the schema changes of the copy's own
+        /// setup and drop (`in_schema_change`), which are no reason to try again (#867).
+        version: i64,
+        /// The failure from before a drop of the log, remembered again when the drop ends.
+        failed: Option<String>,
+    },
     /// The schema version it was tried at, the position of the log it was tried at (`-1`: whatever the position, as for
     /// a background build, which reads the tables), and why it failed. A catch-up that failed on a value stays failed at
     /// its position of the log: the next change of any table may fix the value, and then it is tried again (#823).
@@ -644,8 +651,11 @@ impl Database {
             lock(&self.shared.analytics.0)
         };
         // a forced call is the explicit call that lets a failed background build be tried again
-        if gate.is_none() && matches!(*lock(&self.shared.analytics.2), Build::Failed(..)) {
-            *lock(&self.shared.analytics.2) = Build::Idle;
+        if gate.is_none() {
+            match &mut *lock(&self.shared.analytics.2) {
+                Build::Running { failed, .. } => *failed = None,
+                build => *build = Build::Idle,
+            }
         }
         *lock(&self.shared.analytics.6) = (-1, -1);
         let synced = self.sync(&path, &mut slot, &|| false, gate);
@@ -759,7 +769,7 @@ impl Database {
 
     /// Whether a background build of the copy runs now.
     pub(crate) fn copy_building(&self) -> bool {
-        matches!(*lock(&self.shared.analytics.2), Build::Running)
+        matches!(*lock(&self.shared.analytics.2), Build::Running { .. })
     }
 
     /// Why the last background build or catch-up failed at this schema version, if it did.
@@ -882,6 +892,15 @@ impl Database {
             .store(n, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Test only: the background starts that went unused in a row.
+    #[doc(hidden)]
+    pub fn route_unrepaid(&self) -> u32 {
+        self.shared
+            .judged
+            .unrepaid
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Test only: how long a judgement of a text stays, in place of 1 s.
     #[doc(hidden)]
     pub fn set_route_window(&self, window: std::time::Duration) {
@@ -965,9 +984,12 @@ impl Database {
             {
                 Err("SQLite: the rebuild of the copy could not get a lock it needs (SQLite's write lock or the copy's file lock) that another thread or process holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
             }
-            _ => match self.build_failure(schema_version, None) {
-                Some(why) => Err(format!("SQLite: the build of the copy failed ({why})")),
-                None => Ok(generation),
+            // whatever the schema version: the build's own setup moves it
+            _ => match &*lock(&self.shared.analytics.2) {
+                Build::Failed(_, at, why) if *at < 0 => {
+                    Err(format!("SQLite: the build of the copy failed ({why})"))
+                }
+                _ => Ok(generation),
             },
         }
     }
@@ -996,14 +1018,21 @@ impl Database {
             return Started::NoReader;
         }
         let mut build = lock(&self.shared.analytics.2);
-        match &*build {
-            Build::Running => return Started::Building,
+        let failed = match &*build {
+            Build::Running { .. } => return Started::Building,
             Build::Failed(v, at, why) if *v == schema_version && *at < 0 => {
-                return Started::Failed(why.clone());
+                // nothing is built again, but a log that nothing can use is still dropped (#867)
+                if work != Work::DropLog {
+                    return Started::Failed(why.clone());
+                }
+                Some(why.clone())
             }
-            _ => {}
-        }
-        *build = Build::Running;
+            _ => None,
+        };
+        *build = Build::Running {
+            version: schema_version,
+            failed,
+        };
         let build_gen = self
             .shared
             .judged
@@ -1050,19 +1079,37 @@ impl Database {
                     .judged
                     .catch_up_price_ns
                     .store(0, std::sync::atomic::Ordering::Relaxed);
-                *lock(&db.shared.analytics.2) = match outcome {
-                    Ok(()) => Build::Idle,
+                let mut build = lock(&db.shared.analytics.2);
+                let (version, failed) = match &mut *build {
+                    Build::Running { version, failed } => (*version, failed.take()),
+                    _ => (schema_version, None),
+                };
+                let done_or_as_before = || match failed {
+                    Some(why) => Build::Failed(version, -1, why),
+                    None => Build::Idle,
+                };
+                *build = match outcome {
+                    Ok(()) => done_or_as_before(),
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
                     // wrong with the copy, so a later read starts a build again
                     Err(e) if busy(&e) => {
+                        // nor was it work that no read used (#867); unless a read has set the count to 0 meanwhile
+                        if work != Work::DropLog {
+                            let _ = db.shared.judged.unrepaid.compare_exchange(
+                                unrepaid,
+                                unrepaid - 1,
+                                std::sync::atomic::Ordering::Relaxed,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                        }
                         db.shared
                             .judged
                             .build_busy_gen
                             .store(build_gen, std::sync::atomic::Ordering::Relaxed);
-                        Build::Idle
+                        done_or_as_before()
                     }
-                    Err(e) => Build::Failed(schema_version, -1, e.to_string()),
+                    Err(e) => Build::Failed(version, -1, e.to_string()),
                 };
             });
         if let Err(e) = spawned {
@@ -1474,6 +1521,11 @@ impl Database {
                 }
                 if sv != was {
                     crate::lock(&self.shared.programs).moved(was);
+                    if let Build::Running { version, .. } = &mut *lock(&self.shared.analytics.2)
+                        && *version == was
+                    {
+                        *version = sv;
+                    }
                 }
                 Ok(v)
             }

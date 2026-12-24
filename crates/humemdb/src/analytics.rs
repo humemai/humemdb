@@ -1584,7 +1584,6 @@ fn checkpoint_after_read(c: &Connection) {
     }
 }
 
-/// The names of the triggers this module made.
 /// A hash of the schema without the copy's own objects (the log, the state, the triggers) and SQLite's.
 fn schema_mark(c: &Connection) -> Result<u64> {
     use std::hash::{Hash, Hasher};
@@ -1607,6 +1606,7 @@ fn schema_mark(c: &Connection) -> Result<u64> {
     Ok(hash.finish())
 }
 
+/// The names of the triggers this module made.
 fn capture_triggers(c: &Connection) -> Result<Vec<String>> {
     let mut st = c.conn.prepare(
         "SELECT name FROM main.sqlite_schema WHERE type = 'trigger' \

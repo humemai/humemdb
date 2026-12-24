@@ -67,7 +67,7 @@ jobs:
           # `rust-version` (1.94) and the canary would never see it
           CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
         run: |
-          # `=0.43.0` becomes `0.43.0`: the same requirement as Cargo writes it, which takes any
+          # `=0.44.0` becomes `0.44.0`: the same requirement as Cargo writes it, which takes any
           # compatible newer release. A requirement that Cargo cannot satisfy fails here.
           sed -i -E 's/"=([0-9])/"\1/g' Cargo.toml crates/*/Cargo.toml bench/*/Cargo.toml
           cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.before"

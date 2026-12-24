@@ -71,7 +71,7 @@ use duckdb::{appender_params_from_iter, params_from_iter};
 use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
-use crate::exact_sum::Duck;
+use crate::exact_sum::{Duck, duck_beside};
 use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 
 /// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
@@ -450,7 +450,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn remove_copy(path: &Path) {
-    for p in [path.to_owned(), with_suffix(path, ".wal")] {
+    for p in [path.to_owned(), duck_beside(path, ".wal")] {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -587,6 +587,37 @@ impl Database {
         self.analytical_gated_at(sql, params, gate, None)
     }
 
+    /// The database's file, when a copy can be kept beside it, else why there is none.
+    pub(crate) fn copy_home(&self) -> std::result::Result<&Path, String> {
+        let Some(file) = self.path() else {
+            return Err(
+                "the analytical copy is a file next to the database file: a database in memory has none"
+                    .into(),
+            );
+        };
+        // DuckDB takes a `\` for a separator also where it is part of a name, so it would open another file (#856)
+        if cfg!(unix) && file.as_os_str().as_encoded_bytes().contains(&b'\\') {
+            return Err(format!(
+                "there is no analytical copy for a database with a `\\` in its path, since DuckDB reads it as a \
+                 separator between folders: {}",
+                file.display()
+            ));
+        }
+        if !file.as_os_str().as_encoded_bytes().contains(&b'?') {
+            return Ok(file);
+        }
+        // DuckDB would put its log in another folder, which does not exist (#856)
+        let copy = sidecar_path(file);
+        if duck_beside(&copy, ".wal").parent() != copy.parent() {
+            return Err(format!(
+                "there is no analytical copy for a database in a folder with a `?` in its name, since DuckDB \
+                 would look for its files in another folder: {}",
+                file.display()
+            ));
+        }
+        Ok(file)
+    }
+
     /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
     /// holds it (the router has seen that the read saves more than that catch-up costs, #748).
     pub(crate) fn analytical_gated_at(
@@ -609,12 +640,7 @@ impl Database {
                 FIRST_WORDS.join(", ")
             )));
         }
-        let Some(file) = self.path() else {
-            return Err(Error::Misuse(
-                "the analytical copy is a file next to the database file: a database in memory has none"
-                    .into(),
-            ));
-        };
+        let file = self.copy_home().map_err(Error::Misuse)?;
         // a call inside a transaction block would read the committed data, not the block's: refused
         // before it takes anything
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
@@ -1172,6 +1198,25 @@ impl Database {
         self.build_copy()
     }
 
+    /// A database that gets no copy keeps no capture, or every write would add to a log that nothing reads: an
+    /// earlier version may have set it up before its build of the copy failed, or the database was moved here (#856).
+    pub(crate) fn drop_stray_capture(&self) -> Result<()> {
+        let (Some(file), Err(_)) = (self.path(), self.copy_home()) else {
+            return Ok(());
+        };
+        // not a caller's statement: the thread that runs the first one may be another (#916)
+        let present = read_copy(&*self.writer_lease()?)?.present;
+        if !present {
+            return Ok(());
+        }
+        let dropped = self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0));
+        // the drop counted this thread; the handle is not the caller's yet, so no statement has run
+        self.shared
+            .first_thread
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        dropped.map(|_| ())
+    }
+
     /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there
     /// was no capture. It holds the copy's lock file from before the first change: while another handle or process holds
     /// it, that one is building, and nothing is touched (true: there is nothing left to do here).
@@ -1203,8 +1248,11 @@ impl Database {
         }
         self.shared.analytics.set_keeps_log(false);
         *slot = None;
-        // only a file that shows itself to be a copy of this code: any other is left where it is
-        if let Ok(Some(old)) = open_existing(path, true) {
+        // only a file that shows itself to be a copy of this code: any other is left where it is, as is one that
+        // DuckDB would not open under this name
+        if self.copy_home().is_ok()
+            && let Ok(Some(old)) = open_existing(path, true)
+        {
             drop(old);
             remove_copy(path);
         }
@@ -2537,7 +2585,7 @@ fn rebuild(
     let new = with_suffix(path, ".building");
     // under the lock a staging file is left over from a build that died: it goes if it is a copy of
     // this code, and anything else stops the call
-    let staged_wal = with_suffix(&new, ".wal");
+    let staged_wal = duck_beside(&new, ".wal");
     if open_existing(&new, true)?.is_none() && staged_wal.exists() {
         // a log beside a staging file that is not there is not shown to be ours
         return Err(not_ours(
@@ -2615,11 +2663,11 @@ fn rebuild(
         remove_copy(path);
     }
     // a log of the copy that was deleted (a kill inside a catch-up leaves one) would be replayed onto the new file
-    let _ = std::fs::remove_file(with_suffix(path, ".wal"));
+    let _ = std::fs::remove_file(duck_beside(path, ".wal"));
     crate::failpoints::hit("rebuild.swap")?;
     std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
     crate::failpoints::hit("rebuild.after_swap")?;
-    let _ = std::fs::remove_file(with_suffix(&new, ".wal"));
+    let _ = std::fs::remove_file(duck_beside(&new, ".wal"));
     let duck = open_duck(path).map_err(duck_error)?;
     *slot = Some(Sidecar {
         epoch: epoch.to_owned(),

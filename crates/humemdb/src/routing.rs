@@ -792,6 +792,7 @@ impl Database {
         if self.path().is_none() {
             return Err("a database in memory has no copy".into());
         }
+        self.copy_home()?;
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
             return Err(
                 "the thread holds a transaction block, and the copy holds committed data".into(),

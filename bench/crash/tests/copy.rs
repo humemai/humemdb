@@ -555,3 +555,54 @@ fn a_database_and_its_copy_copied_together_stay_a_pair() {
     assert_eq!(read(&db, 6).unwrap(), Read::Same);
     assert_eq!(copy_inode(&twin), ino, "the copied pair was rebuilt");
 }
+
+/// #856: DuckDB names the log of `a?b.db`'s copy `a.wal?b.db-duckdb`. A kill while the copy is built or caught up
+/// leaves such a log, and it must not stay, nor be replayed onto a copy built after the one it belongs to is gone.
+#[cfg(unix)]
+#[test]
+fn a_kill_leaves_no_old_log_beside_a_database_with_a_question_mark_in_its_name() {
+    const NAME: &str = "a?b.db";
+    for (point, nth, log, delete_copy) in [
+        ("rebuild.mid", 2, "a.wal?b.db-duckdb.building", false),
+        ("consumer.mid_apply", 2, "a.wal?b.db-duckdb", true),
+    ] {
+        let dir = root(&format!("question-{point}"));
+        let status = Command::new(env!("CARGO_BIN_EXE_humemdb-crash"))
+            .args(["copy", "--dir"])
+            .arg(&dir)
+            .env("HUMEMDB_FAILPOINT", format!("{point}:abort:{nth}"))
+            .env("HUMEMDB_COPY_FILE", NAME)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .expect("the worker starts");
+        assert!(
+            !status.status.success(),
+            "{point}: the worker was not killed"
+        );
+        let k = acked(
+            &String::from_utf8_lossy(&status.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
+        assert!(k > 0, "{point}");
+        assert!(
+            dir.join(log).exists(),
+            "{point}: the kill left no {log}: the case does not test what it says"
+        );
+        if delete_copy {
+            std::fs::remove_file(dir.join(format!("{NAME}-duckdb"))).unwrap();
+        }
+        {
+            let db = Database::open(dir.join(NAME)).unwrap();
+            assert_eq!(read(&db, k).unwrap(), Read::Same, "{point}");
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(".wal?"))
+            .collect();
+        assert!(left.is_empty(), "{point}: {left:?}");
+    }
+}

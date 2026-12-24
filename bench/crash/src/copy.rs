@@ -140,6 +140,11 @@ pub fn round(db: &Database, r: usize) -> Result<(), String> {
         .map_err(|e| format!("round {r}: {e}"))
 }
 
+/// The name of the worker's database: [`FILE`], unless `HUMEMDB_COPY_FILE` gives another one (#856).
+fn file() -> String {
+    std::env::var("HUMEMDB_COPY_FILE").unwrap_or_else(|_| FILE.to_owned())
+}
+
 /// The files of the copy beside `file`, as they are on disk now.
 pub fn side_files(dir: &Path) -> Vec<std::path::PathBuf> {
     [
@@ -161,7 +166,7 @@ pub fn side_files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// after a read that agreed, `E r` after a read that failed with an error (the process goes on),
 /// `X r` after a wrong answer (exit 3), and `H n` at the end (hits of the armed point).
 pub fn worker(dir: &Path, rounds: usize) -> Result<(), String> {
-    let db = Database::open(dir.join(FILE)).map_err(|e| format!("open: {e}"))?;
+    let db = Database::open(dir.join(file())).map_err(|e| format!("open: {e}"))?;
     db.execute_batch(DDL).map_err(|e| e.to_string())?;
     for r in 1..=rounds {
         round(&db, r)?;

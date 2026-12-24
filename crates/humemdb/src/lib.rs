@@ -484,10 +484,23 @@ pub fn lock_for_fork() -> ForkLocks {
     }
 }
 
+/// For a binding whose process calls `fork`, when it is loaded: run the library's one-time set up now. A child
+/// forked while another thread is inside one of these inherits it unfinished and waits for it for ever (#866), and no
+/// lock of [`lock_for_fork`] covers them. What fails here fails again, with its error, at the first open.
+#[doc(hidden)]
+pub fn init_for_fork() {
+    let _ = check_floor().and_then(|()| register_cksumvfs());
+    #[cfg(feature = "analytics")]
+    {
+        std::sync::LazyLock::force(&analytics::STATE_ROW);
+        routing::shadow_mode();
+    }
+}
+
 static CONFIGURED: std::sync::Once = std::sync::Once::new();
 
-/// Whether this library has set SQLite up, which is when a first database was opened: before
-/// that, SQLite has not started and has no mutex that a thread could hold.
+/// Whether this library has set SQLite up, which is when a first database was opened, or at [`init_for_fork`]:
+/// before that, SQLite has not started and has no mutex that a thread could hold.
 pub fn sqlite_started() -> bool {
     CONFIGURED.is_completed()
 }

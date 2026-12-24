@@ -63,6 +63,8 @@ mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
 mod fileid;
+#[cfg(feature = "analytics")]
+mod fork_safe;
 mod import;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]

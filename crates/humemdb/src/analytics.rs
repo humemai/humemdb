@@ -747,12 +747,11 @@ impl Database {
     /// runs on a thread of its own, and this one asks every [`STOP_TICK`] and interrupts it. With no check, or in a
     /// read shorter than one tick, the check is not called.
     fn run_duck_stoppable(&self, duck: &mut Duck, sql: &str, params: &[Value]) -> Result<Rows> {
-        use std::sync::mpsc::{RecvTimeoutError, channel};
         if self.shared.writer.progress.is_none() {
             return run_duck(duck, sql, params);
         }
         let handle = duck.interrupt_handle();
-        let (done, wait) = channel::<()>();
+        let (done, ended) = crate::fork_safe::done();
         let mut stopped = false;
         let out = std::thread::scope(|s| {
             let conn = &mut *duck;
@@ -761,13 +760,14 @@ impl Database {
                 let _done = done;
                 run_duck(conn, sql, params)
             });
-            while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(STOP_TICK) {
+            while !ended.wait(STOP_TICK) {
                 stopped = stopped || self.stop_asked();
                 if stopped {
                     // again at every tick: an interrupt that arrives between two statements is lost
                     handle.interrupt();
                 }
             }
+            // every thread of the scope is joined here: a scope that still has one to wait for parks (#912)
             run.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
         });
         if stopped {
@@ -960,8 +960,7 @@ impl Database {
         &self,
         limit: std::time::Duration,
     ) -> std::result::Result<u64, String> {
-        use std::sync::mpsc::{RecvTimeoutError, channel};
-        let (done, wait) = channel::<()>();
+        let (done, ended) = crate::fork_safe::done();
         match self.start_work(Work::PaidBuild, Some(done)) {
             Started::Building => {}
             Started::NoReader => {
@@ -978,26 +977,27 @@ impl Database {
             .judged
             .build_gen
             .load(std::sync::atomic::Ordering::Relaxed);
-        // nothing is ever sent: the thread's end drops the sender. Another read's build that runs already drops this one at
-        // once, and then the copy's lock is what the read finds taken
-        let ended = if self.shared.writer.progress.is_none() {
-            wait.recv_timeout(limit)
+        // the thread's end drops `done`. Another read's build that runs already drops this one at once, and then the
+        // copy's lock is what the read finds taken
+        let finished = if self.shared.writer.progress.is_none() {
+            ended.wait(limit)
         } else {
             let until = std::time::Instant::now() + limit;
             loop {
                 let left = until.saturating_duration_since(std::time::Instant::now());
-                match wait.recv_timeout(left.min(STOP_TICK)) {
-                    Err(RecvTimeoutError::Timeout) if left > STOP_TICK => {
-                        if self.stop_asked() {
-                            return Err("SQLite: the caller stopped the read".into());
-                        }
-                    }
-                    other => break other,
+                if ended.wait(left.min(STOP_TICK)) {
+                    break true;
+                }
+                if left <= STOP_TICK {
+                    break false;
+                }
+                if self.stop_asked() {
+                    return Err("SQLite: the caller stopped the read".into());
                 }
             }
         };
-        match ended {
-            Err(RecvTimeoutError::Timeout) => Err(
+        match finished {
+            false => Err(
                 "SQLite: the rebuild of the copy takes longer than predicted and goes on in the background".into(),
             ),
             // the build's wait for SQLite's write lock ends at `BUSY_TIMEOUT`, which can come before this read's own limit
@@ -1033,7 +1033,7 @@ impl Database {
         let _ = self.start_work(Work::DropLog, None);
     }
 
-    fn start_work(&self, work: Work, done: Option<std::sync::mpsc::Sender<()>>) -> Started {
+    fn start_work(&self, work: Work, done: Option<crate::fork_safe::Done>) -> Started {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;

@@ -42,6 +42,7 @@ use std::sync::Arc;
 use rusqlite::OptionalExtension;
 
 use crate::analytics::{CopyState, Gate, Gated, Started};
+use crate::fork_safe::RwLock;
 use crate::worth::{self, Estimate};
 use crate::{Database, Result, Rows, Value, lock};
 
@@ -54,8 +55,8 @@ use crate::{Database, Result, Rows, Value, lock};
 /// grew, an index that was dropped or a new `ANALYZE` is seen again. The worst extra time a stale
 /// verdict costs is that window: the reads of the text in it that DuckDB would have won run on SQLite
 /// (at most the window's length of SQLite time per thread). The map has at most [`MEMO_MAX`] texts and
-/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly)
-/// and allocates nothing.
+/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly;
+/// on macOS the threads take turns, see `fork_safe.rs`) and allocates nothing.
 ///
 /// The same map also remembers a read that the exact aggregate gave up on (#719), under the text AND the
 /// bound values (a raise depends on the values read, so the masking of integers below does not apply to
@@ -64,7 +65,7 @@ use crate::{Database, Result, Rows, Value, lock};
 /// to any table counts, an unrelated table too), and it only sends the read to SQLite, never to DuckDB.
 #[derive(Debug)]
 pub(crate) struct Memo {
-    map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
+    map: RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
     /// How long a judgement stays, ns.
     pub(crate) window_ns: std::sync::atomic::AtomicU64,
     /// Whether the map holds a read that gave up (#719): only then is the key of such a read built, so

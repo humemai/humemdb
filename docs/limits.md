@@ -4,9 +4,38 @@
 
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
 - The Python package is on PyPI as `humemdb` `0.5.2` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
-- SQLite runs every write and is the source of truth. From 0.6 the Python package has DuckDB inside (the `analytics` feature): a read runs on a DuckDB copy only when HumemDB expects SQLite's answer from it and a saving that is larger than the wait for the copy to catch up, and every other read runs on SQLite. A Rust build has DuckDB only with the feature, off by default. A realistic agent-memory scenario that shows the routing pays for itself is still open ([#651](https://github.com/humemai/humemdb/issues/651)). tiervec is not built in.
+- SQLite runs every write and is the source of truth. From 0.6 the Python package has DuckDB inside (the `analytics` feature): a read runs on a DuckDB copy only when HumemDB expects SQLite's answer from it and a saving that is larger than the wait for the copy to catch up, and every other read runs on SQLite. A Rust build has DuckDB only with the feature, off by default. [What that was measured to gain and cost](#duckdb-in-the-python-package). tiervec is not built in.
 - The DuckDB of the copy installs and loads no extension and reaches no network and no file but the copy and its temporary files, so a function that needs an extension is an error there, and such a read runs on SQLite ([#839](https://github.com/humemai/humemdb/issues/839)). DuckDB's JSON functions are compiled in, so they are there; the router still sends no read with a JSON function or a `->` or `->>` to the copy.
 - The DuckDB of the copy runs with at most 4 threads (fewer on a machine with fewer cores) and 4 `async_threads`, and HumemDB sets no memory limit, so DuckDB's own holds (80% of the memory it sees) ([#839](https://github.com/humemai/humemdb/issues/839)).
+
+## DuckDB in the Python package
+
+Until 0.6, DuckDB stayed out of the published package until routed answers equalled SQLite's and an agent-memory scenario showed that routing pays for itself ([#651](https://github.com/humemai/humemdb/issues/651)). The bar was changed on purpose: from 0.6 DuckDB is in the package and on by default, although the router does not yet take all of the possible gain and #651 stays open.
+
+What was measured: [run 1 of the agent-memory scenario](https://github.com/humemai/humemdb/blob/main/bench/route-scenario/results/2026-12-24/README.md), commit `83cb37df`, one run of each cell on one machine, with 1,000,000 and 10,000,000 rows. No arm gave a wrong answer. The time of the heavy reads with routing, divided by SQLite's (below 1 is faster), over the two mixed traces and both sizes:
+
+| Data | Routed / SQLite |
+|---|---:|
+| tables | 0.10 to 0.29 |
+| time series in a rowid table | 0.02 to 0.16 |
+| graph | 0.04 to 0.13 |
+| documents | 0.71 to 0.99 |
+| time series in a `WITHOUT ROWID` table | 0.84 to 1.07 |
+
+What gains nothing:
+
+- Document reads that call `json_extract` stay on SQLite. At 1,000,000 rows the ratios above differ from 1 partly by noise between runs, since every document read of the routed arm ran on SQLite.
+- `WITHOUT ROWID` tables are not in the copy, so reads of them stay on SQLite.
+- In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
+
+What it costs:
+
+- Package size: the five wheels are 18.2 to 31.8 MB, against 3.7 to 4.4 MB for 0.5.2 (1 MB is 1,000,000 bytes). A build from source needs a C++ compiler and takes minutes longer.
+- Memory: the peak of the benchmark process was 153 to 198 MiB at 1M rows, against 70 to 74 MiB on SQLite alone, and 298 to 487 MiB at 10M rows, against 146 to 176 MiB on SQLite alone. The copy's file took 19 to 118 MiB where it was kept.
+- Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
+- Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
+
+No setting turns DuckDB off. A database in memory has no copy, so its reads run on SQLite.
 
 ## What a write costs while the DuckDB copy exists
 

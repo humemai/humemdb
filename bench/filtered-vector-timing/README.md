@@ -5,7 +5,8 @@ The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on t
 | file | what it is |
 |---|---|
 | `crates/humemdb/tests/filtered_vector_timing.rs` | builds one database file of generated 768-dimension vectors with a random filter column, then times the Cypher statement `SEARCH m IN (VECTOR INDEX ... WHERE m.bucket < $b LIMIT 10)` with each plan forced through `search_scan_up_to` (`i64::MAX` is the scan of the selected rows, `0` is the index) |
-| `summarize.py` | reads its JSON, prints the table, and applies the rules below |
+| `summarize.py` | reads its JSON, prints the table, and applies the rules below; for one or more files it also prints which plan is faster at each share (Amendment 2) |
+| `results/` | the run files of the two timed runs, and `decided.md`, the table that `summarize.py --decided` writes from them |
 | `make-kit.sh`, `kit/` | the folder the Tower queue runs: `bash ./run_ab.sh LABEL` with `build`, `smoke`, `crossover` (the timed run), and `summary` |
 
 Run by hand, as the study does: `HUMEMDB_FVT_ROWS=99000 HUMEMDB_FVT_QUERIES=200 HUMEMDB_FVT_TIMED=1 HUMEMDB_FVT_DIR=<disk dir> HUMEMDB_FVT_OUT=out.json cargo test --release --locked -p humemdb --test filtered_vector_timing -- --ignored --nocapture`, then `uv run python -I -B bench/filtered-vector-timing/summarize.py out.json`. CI (`filtered-vector-timing.yml`) runs the smallest scale (2,000 rows, 10 queries) and reads no time.
@@ -37,3 +38,15 @@ The first kit pinned `f0b36a2b`, whose vector storage no longer exists, and neve
 4. **Scored calls.** The run file holds the number of timed calls that returned rows, and the kit fails unless all of them did.
 
 **What the run measures.** The library code is that of `599bd30c` on `main`, where the filter `m.bucket < b` inside `SEARCH ... WHERE` uses the index on `bucket` (#882, fixed by #899): the scan plan reads only the rows that pass, so its time grows with their number. The kit is `humemdb-filtered-timing-599bd30c-20261223`, and its `COMMIT` file names the commit of this study's pull request (#883), which adds to `599bd30c` the harness and nothing in the library. A first kit of this amendment, `humemdb-filtered-timing-20261223`, was made before the fix, was never queued, and is removed: its scan plan read the whole table, so it would have timed a cost that does not depend on the number of rows that pass. The rules above and the items of this amendment are unchanged.
+
+## Amendment 2 (2026-12-24, written after seeing both timed runs)
+
+This amendment was not registered in advance. I wrote it after reading the results of the two timed runs on the host EX63 (`results/ex63-20261223.json` and `results/ex63-20261224.json`).
+
+Both runs are invalid by rule 3: at 1 percent of rows passing, the two scan rounds differ by more than 10 percent. That verdict stands. Neither run gives a time figure, a ratio, or an interpolated crossover.
+
+1. **Which plan is faster at a share** is a weaker question than how long each takes. It counts as decided when the slowest round of one plan is below the fastest round of the other plan in every run.
+2. **Result.** The scan is the faster plan in this sense at every share, up to all 99,000 rows, in both runs ([`results/decided.md`](results/decided.md)). There is therefore no crossover up to 99,000 rows, and item 1 of Amendment 1 applies.
+3. **Scope.** This is about the flat index only. It says nothing about an IVF index.
+
+The table is written by `uv run --no-project python -I -B bench/filtered-vector-timing/summarize.py --decided bench/filtered-vector-timing/results/ex63-20261223.json bench/filtered-vector-timing/results/ex63-20261224.json > bench/filtered-vector-timing/results/decided.md`.

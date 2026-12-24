@@ -1081,10 +1081,7 @@ fn the_copy_works_at(dir: &Path, name: &str) {
     drop(db);
     for entry in std::fs::read_dir(dir).unwrap() {
         let found = entry.unwrap().file_name().into_string().unwrap();
-        assert!(
-            found.starts_with(name) || found.contains("?"),
-            "{file:?}: left {found:?}"
-        );
+        assert!(found.starts_with(name), "{file:?}: left {found:?}");
     }
 }
 
@@ -1100,6 +1097,34 @@ fn a_path_with_odd_characters_gets_a_copy() {
         std::fs::create_dir_all(&dir).unwrap();
         the_copy_works_at(&dir, &format!("{odd}.db"));
     }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A copy set up in a folder that is then renamed to one that gets no copy: the log and triggers go at the open.
+#[cfg(not(windows))]
+#[test]
+fn a_database_moved_to_where_it_gets_no_copy_keeps_no_change_log() {
+    let base = scratch("moved-capture");
+    let capture =
+        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb!_analytics%' ESCAPE '!'";
+    std::fs::create_dir_all(base.join("d")).unwrap();
+    let db = Database::open(base.join("d/a.db")).unwrap();
+    db.execute("CREATE TABLE t (x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    db.analytical_internal("SELECT sum(x) FROM t", &[]).unwrap();
+    assert_ne!(
+        db.query(capture, &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(0)]]
+    );
+    drop(db);
+    std::fs::rename(base.join("d"), base.join("q?d")).unwrap();
+    let db = Database::open(base.join("q?d/a.db")).unwrap();
+    assert_eq!(
+        db.query(capture, &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(0)]]
+    );
+    db.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+    drop(db);
     let _ = std::fs::remove_dir_all(&base);
 }
 

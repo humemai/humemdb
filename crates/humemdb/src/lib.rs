@@ -633,6 +633,9 @@ impl Database {
             let lease = db.writer_lease()?;
             lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
         }
+        // a failure leaves the log as it is, and the database opens all the same
+        #[cfg(feature = "analytics")]
+        let _ = db.drop_stray_capture();
         // another handle can grow the log before the caller's first call, which measures it again (#849)
         #[cfg(feature = "analytics")]
         db.writer_lease()?.log_limit.set(NOT_MEASURED);

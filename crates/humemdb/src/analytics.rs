@@ -1195,6 +1195,19 @@ impl Database {
         self.build_copy()
     }
 
+    /// A database that gets no copy keeps no capture, or every write would add to a log that nothing reads: an
+    /// earlier version may have set it up before its build of the copy failed, or the database was moved here (#856).
+    pub(crate) fn drop_stray_capture(&self) -> Result<()> {
+        let (Some(file), Err(_)) = (self.path(), self.copy_home()) else {
+            return Ok(());
+        };
+        if !self.snapshot(|c| Ok(read_copy(c)?.present))? {
+            return Ok(());
+        }
+        self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0))
+            .map(|_| ())
+    }
+
     /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there
     /// was no capture. It holds the copy's lock file from before the first change: while another handle or process holds
     /// it, that one is building, and nothing is touched (true: there is nothing left to do here).
@@ -1226,8 +1239,11 @@ impl Database {
         }
         self.shared.analytics.set_keeps_log(false);
         *slot = None;
-        // only a file that shows itself to be a copy of this code: any other is left where it is
-        if let Ok(Some(old)) = open_existing(path, true) {
+        // only a file that shows itself to be a copy of this code: any other is left where it is, as is one that
+        // DuckDB would not open under this name
+        if self.copy_home().is_ok()
+            && let Ok(Some(old)) = open_existing(path, true)
+        {
             drop(old);
             remove_copy(path);
         }

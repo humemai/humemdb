@@ -20,7 +20,11 @@ def built_with_duckdb():
 
 def test_the_package_holds_the_third_party_licences():
     folder = PYPROJECT.parent / "third-party-licenses" / "duckdb"
-    texts = sorted(folder.glob("*.txt")) + [folder / "README.md", folder.parent / "rust-crates.txt"]
+    texts = sorted(folder.glob("*.txt")) + [
+        folder / "README.md",
+        folder.parent / "rust-crates.txt",
+        folder.parent / "rust-std.txt",
+    ]
     assert len(texts) > 2
     package = importlib.metadata.distribution("humemdb")
     for text in texts:

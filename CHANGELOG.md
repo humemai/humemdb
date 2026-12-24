@@ -16,6 +16,7 @@ A database made by an earlier release keeps its graph indexes until you ask for 
 - Python: a program could hang for ever at `os.fork()` when a handler that it registered with `os.register_at_fork` before `import humemdb` used HumemDB, or when two threads forked at once. Both forks now go through ([#868](https://github.com/humemai/humemdb/issues/868)).
 - A stop, such as Ctrl-C in Python, that came while a Cypher statement was compiled could be ignored, and later writes on the same connection could then be refused with `the table ... is not described to the compiler`. The statement now ends as interrupted, and the connection keeps working ([#844](https://github.com/humemai/humemdb/issues/844)).
 - The package now carries the licence texts and copyright notices of the Rust crates compiled into it, in `third-party-licenses/rust-crates.txt` ([#855](https://github.com/humemai/humemdb/issues/855)).
+- The package now carries the copyright notices and licence texts of the Rust standard library compiled into it, in `third-party-licenses/rust-std.txt` ([#860](https://github.com/humemai/humemdb/issues/860)).
 
 ## Only in a build with the `analytics` feature
 

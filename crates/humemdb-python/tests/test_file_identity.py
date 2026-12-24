@@ -443,7 +443,9 @@ def test_a_child_forked_during_the_first_use_of_duckdb_may_use_it(tmp_path):
 
 
 FORK_WHILE_THE_COPY_BUILDS = """
-import os, signal, sys, threading, time, warnings
+import faulthandler, os, signal, sys, threading, time, warnings
+# a child that dies on a signal writes the Python stack of each of its threads
+faulthandler.enable()
 warnings.simplefilter("ignore")
 # every read also runs on the copy and raises when DuckDB's answer differs from SQLite's
 os.environ["HUMEMDB_SHADOW"] = "1"
@@ -504,6 +506,9 @@ for i in range(10):
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
     if not done or status:
+        code = os.waitstatus_to_exitcode(status) if done else None
+        how = "still ran after 60 s" if code is None else signal.Signals(-code).name if code < 0 else f"exit {code}"
+        print(f"child {i}: {how}", file=sys.stderr, flush=True)
         bad += 1
         break
 stop.set()

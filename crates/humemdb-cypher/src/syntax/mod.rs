@@ -212,11 +212,11 @@ impl Frontend for Decypher {
 fn decypher_tree(text: &str, limits: &Limits) -> Result<decypher::Query, Error> {
     let tree = decypher::parse(text).map_err(|e| {
         let span = e.span();
-        // the hint of the parser, such as how a relationship is written
-        let help = e
-            .notes()
-            .iter()
-            .find(|n| n.level == decypher::error::NoteLevel::Help);
+        // Of the parser's hints only the one for a missing dash: others can name a form that is
+        // refused here, such as a list comprehension for `filter()`.
+        let help = e.notes().iter().find(|n| {
+            n.level == decypher::error::NoteLevel::Help && n.message.contains("dash on both sides")
+        });
         let message = match help {
             Some(n) => format!("{}; {}", e.kind(), n.message),
             None => e.kind().to_string(),

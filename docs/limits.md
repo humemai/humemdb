@@ -28,8 +28,8 @@ What gains nothing:
 
 What it costs:
 
-- Package size: the five wheels are 18.2 to 31.8 MB, against 3.7 to 4.4 MB for 0.5.2 (1 MB is 1,000,000 bytes). A build from source needs a C++ compiler and takes minutes longer.
-- Memory: the peak of the benchmark process was 153 to 198 MiB at 1M rows, against 70 to 74 MiB on SQLite alone, and 298 to 487 MiB at 10M rows, against 146 to 176 MiB on SQLite alone. The copy's file, `<file>-duckdb` beside the database file, took 19 to 118 MiB where it was kept.
+- Package size: the five wheels are 18.4 to 25.5 MB, against 3.7 to 4.4 MB for 0.5.2 (1 MB is 1,000,000 bytes). A build from source needs a C++ compiler and takes minutes longer.
+- Memory: the peak of the benchmark process was 153 to 198 MiB at 1M rows, against 70 to 74 MiB on SQLite alone, and 298 to 487 MiB at 10M rows, against 146 to 176 MiB on SQLite alone. The copy's file, `<file>-duckdb` beside the database file, took 19 to 118 MiB where it was kept. The database file itself can grow too: in the trace of time series alone it was 193 MiB against 137 MiB on SQLite alone at 1M rows, and 1350 MiB against 1294 MiB at 10M.
 - Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
 - Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
 

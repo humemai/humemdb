@@ -29,7 +29,7 @@ def decided(paths: list[str]) -> int:
         if not d["timed"] or d["rows"] < 99000:
             print(f"not decided: {p} is not a result (rule 1)")
             return 1
-        if any(d[k] != first[k] for k in ("rows", "queries", "shares", "rows_passing")):
+        if any(d[k] != first[k] for k in ("rows", "queries", "dim", "k", "shares", "rows_passing")):
             print(f"not decided: {p} and {paths[0]} are not runs of one design")
             return 1
         if sorted(r["plan"] for r in d["rounds"]) != ["index", "index", "scan", "scan"]:

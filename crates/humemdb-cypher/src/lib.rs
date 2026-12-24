@@ -93,8 +93,9 @@ pub struct Options {
     pub node_columns: bool,
     /// A filtered vector search ranks the rows that its filter selects when they are this many or
     /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The default is 100,000:
-    /// on the flat index, ranking the selected rows was the faster plan at every share measured, up
-    /// to 99,000 rows of 768 dimensions, and nothing above that is measured (#160).
+    /// on the flat index, with an index on the filter's column, ranking the selected rows was the
+    /// faster plan at every share measured, up to 99,000 rows of 768 dimensions, and nothing above
+    /// that is measured (#160).
     pub search_scan_up_to: i64,
     /// Make the form of a read for the analytical copy ([`Program::scan`], [`Program::copy`]) when
     /// it could be heavy (#49). Off by default, so that a build without a copy pays nothing for it.

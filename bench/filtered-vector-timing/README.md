@@ -47,7 +47,7 @@ Both runs are invalid by rule 3: at 1 percent of rows passing, the two scan roun
 
 1. **Which plan is faster at a share** is a weaker question than how long each takes. It counts as decided when the slowest round of one plan is below the fastest round of the other plan in every run.
 2. **Result.** The scan is the faster plan in this sense at every share, up to all 99,000 rows, in both runs ([`results/decided.md`](results/decided.md)). There is therefore no crossover up to 99,000 rows, and item 1 of Amendment 1 applies.
-3. **Scope.** This is about the flat index only. It says nothing about an IVF index.
+3. **Scope.** This is about the flat index only, with an index on the filter's column. It says nothing about an IVF index. `results/` holds the run files only; the kit's host, load, and heat records are not committed.
 4. **Decision.** The default of `search_scan_up_to` is 100,000. This differs from item 1 of Amendment 1, which says the flat index is then always scanned: more than 99,000 selected rows were not measured, so the index plan stays above the limit, and an IVF index that someone trained by hand must stay reachable.
 
 The table is written by `uv run --no-project python -I -B bench/filtered-vector-timing/summarize.py --decided bench/filtered-vector-timing/results/ex63-20261223.json bench/filtered-vector-timing/results/ex63-20261224.json > bench/filtered-vector-timing/results/decided.md`.

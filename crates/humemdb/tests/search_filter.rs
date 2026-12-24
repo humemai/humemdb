@@ -279,6 +279,51 @@ fn the_count_of_selected_rows_picks_the_plan() {
 }
 
 #[test]
+fn the_default_scans_1500_selected_rows_and_gives_the_index_plans_answer() {
+    let fill = |options: Options| {
+        let db = Database::open_in_memory_with(options).unwrap();
+        db.execute(
+            "CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB NOT NULL)",
+            &[],
+        )
+        .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        db.transaction(|tx| {
+            for (i, v) in vectors().iter().cycle().take(1700).enumerate() {
+                tx.execute(
+                    "INSERT INTO memory VALUES (?1, ?2)",
+                    &[(i as i64 + 1).into(), vec1_blob(v)],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        db
+    };
+    let statement = "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q WHERE m.id <= $b LIMIT 25) \
+                     SCORE AS s RETURN m.id AS id, s ORDER BY s DESC, id";
+    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
+    let params = [("q", q), ("b", 1500i64.into())];
+    let scan = fill(Options::default());
+    let index = fill(Options::default().with_search_scan_up_to(0));
+
+    let e = scan.explain(statement, &params).unwrap();
+    let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
+    assert_eq!(
+        chosen.sql.as_deref().unwrap().lines().next().unwrap(),
+        "-- scan: 1500 rows selected, a scan when 100000 or fewer"
+    );
+    let got = scan.cypher(statement, &params).unwrap().to_values();
+    assert_eq!(got.len(), 25);
+    assert_eq!(got, index.cypher(statement, &params).unwrap().to_values());
+}
+
+#[test]
 fn a_where_after_the_subclause_filters_the_hits() {
     let db = open(1000, false);
     let all = run(&db, SEARCH, "many", 10);

@@ -1,6 +1,7 @@
 //! The timing half of filtered vector search (#160): the time of the two plans of
 //! `SEARCH ... WHERE` on the flat `vec1` index, at the shares of rows that pass the filter, and
-//! the crossover that `Options::search_scan_up_to` (1000 rows) is meant to sit at.
+//! the crossover that `Options::search_scan_up_to` (1,000 rows when the study was written) is
+//! meant to sit at.
 //!
 //! The plans are forced through the option: `search_scan_up_to = i64::MAX` ranks the rows the
 //! filter selects (the scan), `0` ranks the index and keeps the first that pass (the index). The
@@ -31,7 +32,7 @@ use std::time::Instant;
 const K: i64 = 10;
 const BUCKETS: i64 = 1000;
 /// Shares of the rows that pass the filter. At 99,000 rows: 99, 495, 990, 1,980, 4,950, 9,900, and
-/// 49,500, and 99,000 rows, so the default threshold of 1,000 sits between the third and the fourth.
+/// 49,500, and 99,000 rows, so the threshold under test, 1,000, sits between the third and the fourth.
 const SHARES: [f64; 8] = [0.001, 0.005, 0.01, 0.02, 0.05, 0.10, 0.50, 1.0];
 const ROUNDS: [&str; 4] = ["scan", "index", "index", "scan"];
 

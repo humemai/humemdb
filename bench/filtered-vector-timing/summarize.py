@@ -1,10 +1,15 @@
 """Read the JSON of crates/humemdb/tests/filtered_vector_timing.rs and print the table and the verdict
 of the rules in README.md (#160). The rules are written before any run; this file only applies them.
 
-    uv run python -I -B bench/filtered-vector-timing/summarize.py out.json [--no-rules]
+    uv run python -I -B bench/filtered-vector-timing/summarize.py out.json [more.json] [--no-rules]
+    uv run python -I -B bench/filtered-vector-timing/summarize.py --decided run1.json run2.json
 
 `--no-rules` is the smoke mode of CI: the file is parsed and the table printed, no rule is applied,
 and nothing is a result.
+
+After the report of each file comes a separate table (Amendment 2 of README.md): at each share, a
+plan is the faster one when its slowest round is below the fastest round of the other plan in every
+file given. It does not change the verdict of a file. `--decided` prints that table alone.
 """
 
 import json
@@ -12,8 +17,46 @@ import math
 import sys
 
 DRIFT_LIMIT = 0.10  # two rounds of one plan may differ by this much at 1 percent of rows passing
-THRESHOLD_ROWS = 1000  # Options::search_scan_up_to, the value under test
+# the value of Options::search_scan_up_to under test in the registered runs, not today's default (Amendment 2)
+THRESHOLD_ROWS = 1000
 TOLERANCE = 2.0  # the threshold stands when the crossover is within this factor of it
+
+
+def decided(paths: list[str]) -> int:
+    runs = [json.load(open(p, encoding="utf-8")) for p in paths]
+    first = runs[0]
+    for p, d in zip(paths, runs):
+        if not d["timed"] or d["rows"] < 99000:
+            print(f"not decided: {p} is not a result (rule 1)")
+            return 1
+        if any(d[k] != first[k] for k in ("rows", "queries", "dim", "k", "shares", "rows_passing")):
+            print(f"not decided: {p} and {paths[0]} are not runs of one design")
+            return 1
+        if sorted(r["plan"] for r in d["rounds"]) != ["index", "index", "scan", "scan"]:
+            print(f"not decided: {p} does not hold two rounds of each plan")
+            return 1
+    if len(paths) == 1:
+        print("One run only: Amendment 2 decides from every run, so this table alone decides nothing.")
+    names = [p.rsplit("/", 1)[-1].removesuffix(".json") for p in paths]
+    print("Median query time of a round, in us. Each cell is the two rounds of one plan in one run.\n")
+    head = [f"{n} {plan}" for n in names for plan in ("scan", "index")]
+    print("| share | rows passing | " + " | ".join(head) + " | faster in every run |")
+    print("|---:|---:|" + "---:|" * len(head) + "---|")
+    for i, share in enumerate(first["shares"]):
+        cells, winners = [], set()
+        for d in runs:
+            t = {p: [r["median_us"][i] for r in d["rounds"] if r["plan"] == p] for p in ("scan", "index")}
+            cells += [", ".join(f"{v:.0f}" for v in t[p]) for p in ("scan", "index")]
+            if max(t["scan"]) < min(t["index"]):
+                winners.add("scan")
+            elif max(t["index"]) < min(t["scan"]):
+                winners.add("index")
+            else:
+                winners.add("not decided")
+        winner = winners.pop() if len(winners) == 1 else "not decided"
+        row = [f"{share * 100:g}%", str(first["rows_passing"][i]), *cells, winner]
+        print("| " + " | ".join(row) + " |")
+    return 0
 
 
 def main(path: str, rules: bool) -> int:
@@ -67,4 +110,19 @@ def main(path: str, rules: bool) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], "--no-rules" not in sys.argv))
+    files = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not files:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    if "--decided" in sys.argv:
+        sys.exit(decided(files))
+    rules = "--no-rules" not in sys.argv
+    status = 0
+    for f in files:
+        if len(files) > 1:
+            print(f"\n## {f}\n")
+        status = max(status, main(f, rules))
+    if rules:
+        print()
+        decided(files)
+    sys.exit(status)

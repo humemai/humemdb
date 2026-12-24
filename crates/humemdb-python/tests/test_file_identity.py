@@ -442,6 +442,46 @@ def test_a_child_forked_during_the_first_use_of_duckdb_may_use_it(tmp_path):
         assert done.stdout.strip() == "ok", (i, done.stdout, done.stderr)
 
 
+FORK_DURING_THE_FIRST_CONNECT = """
+import os, signal, sys, threading, time, warnings
+warnings.simplefilter("ignore")
+import humemdb
+
+folder, delay = sys.argv[1], float(sys.argv[2])
+go = threading.Event()
+
+def first():
+    go.set()
+    humemdb.connect(os.path.join(folder, "parent.db")).close()
+
+thread = threading.Thread(target=first)
+thread.start()
+go.wait()
+end = time.perf_counter() + delay
+while time.perf_counter() < end:
+    pass
+pid = os.fork()
+if pid == 0:
+    signal.alarm(20)
+    humemdb.connect(os.path.join(folder, "child.db")).close()
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+thread.join()
+print("status", status)
+"""
+
+
+# The one-time set up of the library runs when the module is loaded (#866). Before that, the first `connect()` ran it,
+# and a child forked in those microseconds waited for it for ever: each process has one such chance, so many are tried.
+@pytest.mark.skipif(not HAS_FORK, reason="no os.fork")
+def test_a_child_forked_during_the_first_connect_may_connect(tmp_path):
+    for i in range(200):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        done = run_script(FORK_DURING_THE_FIRST_CONNECT, folder, (i % 50) * 1e-6)
+        assert done.stdout.strip() == "status 0", (i, done.stdout, done.stderr)
+
+
 FORK_WHILE_THE_COPY_BUILDS = """
 import faulthandler, os, signal, sys, threading, time, warnings
 # a child that dies on a signal writes the Python stack of each of its threads

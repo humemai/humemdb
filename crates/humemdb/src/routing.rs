@@ -1123,7 +1123,7 @@ impl Database {
         // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb
             && pending > 0
-            && let Some(why) = self.build_failure(facts.version, Some(position))
+            && let Some(why) = self.build_failure(Some(position))
         {
             return Err(last_work_failed(&why));
         }
@@ -1142,7 +1142,7 @@ impl Database {
                 worth::cost::catchup_ns(est.duck_rows, pending) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            let started = self.start_build(facts.version);
+            let started = self.start_build();
             if !matches!(started, Started::Building) {
                 price.store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1176,7 +1176,15 @@ impl Database {
                 }
                 Ok((verdict.reason, est, None))
             }
-            Some(version) => {
+            Some(_) => {
+                // no build until the schema changes or a forced read runs, so the log that only a build would replace
+                // goes now (#867)
+                if let Some(why) = self.build_failure(None) {
+                    if useless_log {
+                        self.start_log_drop();
+                    }
+                    return Err(last_work_failed(&why));
+                }
                 // a build copies every table, not the ones of this statement: it is priced by what the copy would hold
                 let size = |fresh: bool| {
                     self.snapshot(|c| crate::analytics::copy_size(c, &self.shared.analytics, fresh))
@@ -1188,7 +1196,6 @@ impl Database {
                 let mut price = size(false)?;
                 if (verdict.saving > price || worth::due(verdict.saving, missed, price, debt))
                     && self.shared.readers.max > 0
-                    && self.build_failure(version, None).is_none()
                 {
                     // about to build: sized again, since a table can have grown inside the same pages of the file
                     price = size(true)?;
@@ -1205,7 +1212,7 @@ impl Database {
                     let limit = std::time::Duration::from_nanos(
                         verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
                     );
-                    return match self.build_and_wait(version, limit) {
+                    return match self.build_and_wait(limit) {
                         Ok(generation) => Ok((
                             format!(
                                 "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
@@ -1228,14 +1235,11 @@ impl Database {
                 if self.shared.readers.max == 0 {
                     return Err(NO_READER_NO_BUILD.to_string());
                 }
-                if let Some(why) = self.build_failure(version, None) {
-                    return Err(last_work_failed(&why));
-                }
                 if !worth::due(verdict.saving, missed, price, debt) {
                     // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until
                     // then log nothing
                     if useless_log {
-                        self.start_log_drop(version);
+                        self.start_log_drop();
                     }
                     note(Some(Note::Miss {
                         duck: est.duck_ns(),
@@ -1258,7 +1262,7 @@ impl Database {
                     .judged
                     .catch_up_price_ns
                     .store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                Err(match self.start_build(version) {
+                Err(match self.start_build() {
                     Started::Building => format!(
                         "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                         verdict.reason
@@ -1449,8 +1453,9 @@ fn params_kept(params: &[Value]) -> std::result::Result<(), String> {
 
 /// Shadow mode, for CI (#651): `HUMEMDB_SHADOW=1` makes `Database::query` try the copy for every read
 /// (the break-even rule is skipped) and compare the answer with SQLite's; a difference is an error that
-/// fails the test that made the call. Nothing else reads the variable.
-fn shadow_mode() -> bool {
+/// fails the test that made the call. Nothing else reads the variable. It is read once: from Python set it
+/// before `import humemdb` (`init_for_fork`).
+pub(crate) fn shadow_mode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("HUMEMDB_SHADOW").is_ok_and(|v| v == "1"))
 }

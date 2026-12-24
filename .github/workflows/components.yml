@@ -2,7 +2,8 @@ name: components
 
 # docs/components.md is generated from Cargo.lock and cargo metadata (#97). This fails when a
 # dependency changed and the page was not written again, or the licence texts of the crates in the
-# wheel were not (#855). The same job checks that the research
+# wheel were not (#855), or
+# rust-toolchain.toml moved and the standard library's notices were not (#860). The same job checks that the research
 # pages written by docs/research/experiments/cypher/render_rest.py match its templates (#146).
 
 on:
@@ -33,7 +34,7 @@ jobs:
         run: rustup toolchain install && rustc --version
       - name: uv
         run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
-      - name: docs/components.md and the licence texts match Cargo.lock
+      - name: docs/components.md and the licence texts match Cargo.lock and the toolchain
         run: '"$RUNNER_TEMP/uv/uv" run --no-project python scripts/components.py --check'
       - name: research pages match the templates of render_rest.py
         run: '"$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/cypher/render_rest.py . --check'

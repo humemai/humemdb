@@ -13,11 +13,13 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 # rust-crates.txt holds the texts of the Rust crates compiled into the wheel (#855); scripts/components.py writes it.
+# rust-std.txt holds the notices of the Rust standard library (#860), written by the same script.
 # The other third-party texts are of DuckDB and the code inside it, for a wheel built with the `analytics` feature (#839);
 # their README.md says so, so they are correct in a wheel without it too. scripts/components.py checks them.
 license-files = [
     "LICENSE",
     "third-party-licenses/rust-crates.txt",
+    "third-party-licenses/rust-std.txt",
     "third-party-licenses/duckdb/*.txt",
     "third-party-licenses/duckdb/README.md",
 ]

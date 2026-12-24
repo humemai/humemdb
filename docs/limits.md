@@ -33,13 +33,13 @@ What it costs:
 - Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
 - Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
 
-No setting turns DuckDB off. A database in memory has no copy, so its reads run on SQLite.
+No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite.
 
 ## What a write costs while the DuckDB copy exists
 
 This applies to the Python package and to a Rust build with the `analytics` feature. A Rust build without it makes no copy, and on a file that never had one a write costs what it costs in SQLite. A file that already has one keeps its triggers: see [below](#a-file-with-a-copy-written-without-duckdb).
 
-The copy is the file `<file>-duckdb` beside the database file, and it holds a copy of the rows of your tables. A row that you delete can stay in it until the copy catches up or is built anew, and its bytes can stay in the file even after that, until the file is deleted. To erase data, delete the database together with `<file>-duckdb` and every other file whose name starts with that. To remove only the copy, close every program that has the database open and delete those files; HumemDB builds a new copy when one pays.
+The copy is the file `<file>-duckdb` beside the database file, and it holds a copy of the rows of your tables. A row that you delete can stay in it until the copy catches up or is built anew, and its bytes can stay in the file even after that, until the file is deleted. To erase data, close every program that has the database open, then delete the database, its `<file>-wal`, `<file>-shm`, and `<file>-journal` if they exist, and `<file>-duckdb` with every other file whose name starts with that. To remove only the copy, close every program that has the database open and delete those files; HumemDB builds a new copy when one pays.
 
 While a DuckDB copy exists, every write to a table that the copy holds also records which rows it changed (the copy leaves out `WITHOUT ROWID` tables): three triggers per table (insert, update, delete) write the changed row's id to a log in the same transaction, so that the copy can catch up. This costs every write a few microseconds, whether or not any read uses the copy. A write that changes many rows pays for each row. When the copy is not used, HumemDB gives it up: after three background refreshes in a row that no read repaid, the next one drops the triggers and the log in one transaction and then deletes the copy's file, and writes cost what they cost on SQLite alone again. The triggers, the log, and the old copy also go when a read finds the copy so far behind that it must be built anew and does not pay for that yet, also when reads used the copy until then. After a build of the copy failed, the next read that would use the copy drops them and the old copy too; the build is not tried again until the schema changes or a forced read runs (a file at the path of the copy that is not HumemDB's is the exception: the triggers stay until it is moved). They stay while another program is building the copy. Only a read can decide this: when the reads stop, the triggers stay and every write keeps paying for them. The copy is made, the first time and again, only when the time that reads could have saved on it adds up to more than the predicted time to build it, so one grouped read of a small table makes no copy. A single read that saves more than building it waits for the build, and then DuckDB answers it. The wait has a limit: when the build takes much longer than predicted, or another thread holds the write lock, SQLite answers the read.
 
@@ -60,7 +60,7 @@ To go back to a build without DuckDB for good, stop every program that uses Duck
 import humemdb
 
 conn = humemdb.connect("app.db")
-triggers = conn.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'humemdb_analytics_%'").fetchall()
+triggers = conn.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'humemdb_analytics_*'").fetchall()
 with conn.transaction():
     for (name,) in triggers:
         conn.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')

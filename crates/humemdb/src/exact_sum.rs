@@ -674,7 +674,8 @@ pub(crate) enum Instance {
 }
 
 /// The configuration of every DuckDB database that this crate opens, given at the open so that no other thread
-/// starts first: the threads of `instance`; no extension installed or loaded, and none from the community store;
+/// starts first: the threads of `instance`; without the one optimizer step that gave wrong answers (#929); no
+/// extension installed or loaded, and none from the community store;
 /// and, unless `external_access`, no address or file reached but the database's own and its temporary ones (#839):
 /// a library inside another program downloads nothing by itself. The external access cannot be turned on again
 /// while the database runs. No memory limit is set, so DuckDB's own holds. The caller destroys the configuration.
@@ -708,6 +709,9 @@ pub(crate) unsafe fn closed_config(
             (c"allow_community_extensions", c"false"),
             (c"threads", threads.as_c_str()),
             (c"async_threads", async_threads.as_c_str()),
+            // it can take a column of another join side for the one asked for, a wrong answer without an error
+            // (duckdb/duckdb#30706, still there in 2.1.0.dev2612211253): on again with the first release that has the fix
+            (c"disabled_optimizers", c"common_subplan"),
         ];
         if !external_access {
             settings.push((c"enable_external_access", c"false"));

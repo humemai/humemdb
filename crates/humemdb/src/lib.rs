@@ -1053,10 +1053,16 @@ impl Database {
     /// can take its warm page cache (#713). The first statement of a second thread, a read or a
     /// write, ends that for good, so a read never waits for another thread's write, apart from
     /// one read that was running when the second thread first appeared. Opening the handle is
-    /// not a statement.
+    /// not a statement, and neither is what the thread that builds the DuckDB copy runs: counting
+    /// it would send every later read of the caller to a reader for good (#916). A read takes the
+    /// writer only when it is idle, so it does not wait for that thread.
     fn solo(&self) -> bool {
         let sh = &*self.shared;
         if sh.shared_by_threads.load(Ordering::Relaxed) {
+            return false;
+        }
+        #[cfg(feature = "analytics")]
+        if copy_life::on_worker() {
             return false;
         }
         let me = thread_token();
@@ -5581,6 +5587,37 @@ mod tests {
             db.query("SELECT count(*) FROM t", &[]).unwrap();
         }
         assert!(!NOT_ANALYTICS || readers_opened(&db) > base);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "analytics")]
+    #[test]
+    fn the_thread_that_builds_the_copy_does_not_count_as_a_second_thread() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713d-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("d.db")).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+            .unwrap();
+        let version = match db.query("PRAGMA schema_version", &[]).unwrap().to_values()[0][0] {
+            Value::Integer(n) => n,
+            ref other => panic!("{other:?}"),
+        };
+        assert!(matches!(
+            db.start_build(version),
+            crate::analytics::Started::Building
+        ));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while db.copy_building() {
+            assert!(std::time::Instant::now() < until, "the build does not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // the build ran, on a thread of its own
+        assert!(
+            db.analytical_internal("SELECT count(*) FROM t", &[])
+                .is_ok()
+        );
+        assert!(db.solo(), "the copy's thread counted as a caller's");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

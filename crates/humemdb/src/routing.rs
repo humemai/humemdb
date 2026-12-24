@@ -55,8 +55,8 @@ use crate::{Database, Result, Rows, Value, lock};
 /// grew, an index that was dropped or a new `ANALYZE` is seen again. The worst extra time a stale
 /// verdict costs is that window: the reads of the text in it that DuckDB would have won run on SQLite
 /// (at most the window's length of SQLite time per thread). The map has at most [`MEMO_MAX`] texts and
-/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly)
-/// and allocates nothing.
+/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly;
+/// on macOS the threads take turns, see `fork_safe.rs`) and allocates nothing.
 ///
 /// The same map also remembers a read that the exact aggregate gave up on (#719), under the text AND the
 /// bound values (a raise depends on the values read, so the masking of integers below does not apply to

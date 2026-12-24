@@ -1,4 +1,6 @@
-//! What a thread of the caller may wait on in a build with DuckDB: no wait of it parks the thread (#912).
+//! What a thread of the caller waits on in a build with DuckDB, without parking (#912). One wait is left: a thread that
+//! meets a one-time setup (`Once`, `OnceLock`) while another thread runs it. A program that forks runs them all first
+//! ([`crate::init_for_fork`]; the Python module does at import).
 //!
 //! On Apple systems `std::thread::park` waits on a dispatch semaphore that the thread keeps for life, and a
 //! forked child's one thread keeps the parent's, which the child cannot wait on: the first such wait ends the

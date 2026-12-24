@@ -486,6 +486,8 @@ FORK_WHILE_THE_COPY_BUILDS = """
 import faulthandler, os, signal, sys, threading, time, warnings
 # a child that dies on a signal writes the Python stack of each of its threads
 faulthandler.enable()
+# the one that a wait on the parent's dispatch semaphore ends with on macOS (#912), which `enable` leaves out
+faulthandler.register(signal.SIGTRAP, all_threads=True, chain=True)
 warnings.simplefilter("ignore")
 # every read also runs on the copy and raises when DuckDB's answer differs from SQLite's
 os.environ["HUMEMDB_SHADOW"] = "1"

@@ -189,13 +189,13 @@ pub trait Frontend {
     }
 }
 
-/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.6.1.
+/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.7.0.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decypher;
 
 impl Frontend for Decypher {
     fn name(&self) -> &'static str {
-        "decypher 0.6.1"
+        "decypher 0.7.0"
     }
 
     fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error> {
@@ -212,104 +212,33 @@ impl Frontend for Decypher {
 fn decypher_tree(text: &str, limits: &Limits) -> Result<decypher::Query, Error> {
     let tree = decypher::parse(text).map_err(|e| {
         let span = e.span();
+        // the hint of the parser, such as how a relationship is written
+        let help = e
+            .notes()
+            .iter()
+            .find(|n| n.level == decypher::error::NoteLevel::Help);
+        let message = match help {
+            Some(n) => format!("{}; {}", e.kind(), n.message),
+            None => e.kind().to_string(),
+        };
         Error::Syntax(SyntaxError::at(
             text,
             Span::new(span.start, span.end),
-            e.kind().to_string(),
+            message,
         ))
     })?;
     check_shape(text, &tree, limits)?;
     Ok(tree)
 }
 
-/// Counts what grows the work of the compiler faster than the text (clauses and hops), and finds
-/// the first relationship that is written without a dash on both sides.
-struct Shape<'t> {
-    text: &'t str,
+/// Counts what grows the work of the compiler faster than the text: clauses and hops.
+#[derive(Default)]
+struct Shape {
     clauses: usize,
     hops: usize,
-    /// Byte offset of the first missing dash, and the byte range of its relationship.
-    missing_dash: Option<(usize, usize, usize)>,
 }
 
-/// The dashes of the lexer of decypher: the ASCII one and its Unicode lookalikes.
-fn is_dash(c: char) -> bool {
-    matches!(
-        c,
-        '-' | '\u{AD}' | '\u{2010}'
-            ..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}'
-    )
-}
-
-/// An arrowhead of the lexer of decypher on the left of a relationship.
-fn is_left_head(c: char) -> bool {
-    matches!(c, '<' | '\u{27E8}' | '\u{2329}' | '\u{FE64}' | '\u{FF1C}')
-}
-
-/// The offset of the first byte at or after `from` that is not a space or part of a comment
-/// (`/* ... */`, `// ...` to the end of the line), as the parser skips them between the parts of an
-/// arrow.
-fn skip_trivia(text: &str, from: usize) -> usize {
-    let mut at = from;
-    loop {
-        let rest = &text[at..];
-        let trimmed = rest.trim_start();
-        at += rest.len() - trimmed.len();
-        if let Some(body) = trimmed.strip_prefix("/*") {
-            at += 2 + body.find("*/").map_or(body.len(), |i| i + 2);
-        } else if let Some(body) = trimmed.strip_prefix("//") {
-            at += 2 + body.find('\n').map_or(body.len(), |i| i + 1);
-        } else {
-            return at;
-        }
-    }
-}
-
-/// Where the first dash is missing in the text of a relationship, `[<] - [detail] - [>]`, as a
-/// byte offset into `rel`; `detail` is the range of its `[...]`.
-///
-/// The grammar of decypher 0.6.1 makes every part of the arrow optional, so it reads `(a)>(b)`,
-/// `(a)->(b)` and `(a)-[r]>(b)` as relationships, and Neo4j gives a syntax error for each.
-/// Checking the text once for every relationship replaces one check per shape. It can go when
-/// decypher refuses them itself.
-fn missing_dash(rel: &str, detail: Option<std::ops::Range<usize>>) -> Option<usize> {
-    // The offset after the dash that starts at or after `from` (spaces skipped), or the offset
-    // where the dash should have been.
-    let dash_after = |from: usize| -> Result<usize, usize> {
-        let at = skip_trivia(rel, from);
-        match rel[at..].chars().next() {
-            Some(c) if is_dash(c) => Ok(at + c.len_utf8()),
-            _ => Err(at),
-        }
-    };
-    let head = rel
-        .chars()
-        .next()
-        .filter(|&c| is_left_head(c))
-        .map_or(0, char::len_utf8);
-    let first = match dash_after(head) {
-        Ok(i) => i,
-        Err(at) => return Some(at),
-    };
-    let second_from = match &detail {
-        Some(d) => d.end,
-        None => first,
-    };
-    dash_after(second_from).err()
-}
-
-impl<'t> Shape<'t> {
-    fn new(text: &'t str) -> Self {
-        Self {
-            text,
-            clauses: 0,
-            hops: 0,
-            missing_dash: None,
-        }
-    }
-}
-
-impl<'ast> decypher::ast::visit::Visit<'ast> for Shape<'_> {
+impl<'ast> decypher::ast::visit::Visit<'ast> for Shape {
     fn visit_match(&mut self, node: &'ast decypher::ast::clause::Match) {
         self.clauses += 1;
         decypher::ast::visit::walk_match(self, node);
@@ -355,38 +284,14 @@ impl<'ast> decypher::ast::visit::Visit<'ast> for Shape<'_> {
         node: &'ast decypher::ast::pattern::RelationshipPattern,
     ) {
         self.hops += 1;
-        if self.missing_dash.is_none() {
-            let (start, end) = (node.span.start, node.span.end);
-            let detail = node
-                .detail
-                .as_ref()
-                .map(|d| d.span.start - start..d.span.end - start);
-            if let Some(at) = self
-                .text
-                .get(start..end)
-                .and_then(|rel| missing_dash(rel, detail))
-            {
-                self.missing_dash = Some((start + at, start, end));
-            }
-        }
         decypher::ast::visit::walk_relationship_pattern(self, node);
     }
 }
 
 fn check_shape(text: &str, tree: &decypher::Query, limits: &Limits) -> Result<(), Error> {
     use decypher::ast::visit::Visit;
-    let mut shape = Shape::new(text);
+    let mut shape = Shape::default();
     shape.visit_query(tree);
-    if let Some((at, start, end)) = shape.missing_dash {
-        return Err(Error::Syntax(SyntaxError::at(
-            text,
-            Span::new(at, at + text[at..].chars().next().map_or(0, char::len_utf8)),
-            format!(
-                "the relationship `{}` needs a dash on both sides: write `-->`, `<--`, `--`, `-[:TYPE]->` or `<-[:TYPE]-`",
-                &text[start..end]
-            ),
-        )));
-    }
     let over = |what: &str, n: usize, max: usize, knob: &str| {
         Err(Error::Syntax(SyntaxError::at(
             text,

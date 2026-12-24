@@ -18,11 +18,11 @@ In the `WITHOUT ROWID` row, the DuckDB columns are not DuckDB speeds: those read
 
 Differences between arms are not all routing. Every document read of the router arm ran on SQLite, yet its total in `tune` at 1M is 0.71 of the `sqlite` arm's (a separate build, without DuckDB), and in the `series` trace at 10M `series_bucket_many_wr`, on SQLite in all three arms, took 132.42, 109.59, and 126.97 s. So marks that are close to their limits are weak, such as the router gap of 0.09 against 0.10 and lookup p99 ratios near 1.1.
 
-Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads, and writes cost it nothing in total: the `duckdb` arm spent 105.8 s less on them than the `sqlite` arm, in a single run, although its median write was higher (81 against 51 µs), so I do not credit the lower total to the copy. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
+Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads (1,176 s without documents, whose reads the router cannot send to the copy). The write overhead is far smaller: the median write of the `duckdb` arm was 30 µs higher (81 against 51 µs), about 30 s over 996,000 writes, although its total write time was 105.8 s lower in this single run. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
 
 ## Where the router loses
 
-In `tune` at 10M, the router sent 81 of 120 table reads to DuckDB. 28 of them had about 250,000 changed rows waiting and took 0.66 to 1.20 s (median 0.79 s); the 53 with none waiting took a median of 0.013 s. The two groups are not the same queries: the 28 are 25 `table_agg` and 3 `table_join`. For `table_agg` alone, the query itself on an up-to-date copy took a median of 0.011 s in the `duckdb` arm (its catch-up time taken out). Those 28 reads are 24.0 of the router's 45.2 s of table reads, and the 39 reads that stayed on SQLite are 20.4 s.
+In `tune` at 10M, the router sent 81 of 120 table reads to DuckDB. 28 of them had about 250,000 changed rows waiting and took 0.66 to 1.20 s (median 0.79 s); the 53 with none waiting took a median of 0.013 s. The two groups are not the same queries: the 28 are 25 `table_agg` and 3 `table_join`. For `table_agg` alone, the query itself on an up-to-date copy took a median of 0.012 s at the same checkpoints in the `duckdb` arm (its catch-up time taken out). Those 28 reads are 24.0 of the router's 45.2 s of table reads, and the 39 reads that stayed on SQLite are 20.4 s.
 
 The code shows that a read goes to DuckDB when the time it saves is more than the predicted wait to catch up (`worth::decide`), and that the pending changes are then applied inside that read, before its query runs (`sync` in `analytical_gated_at`). That the extra time is the catch-up is my inference: the router arm does not time the catch-up on its own.
 
@@ -38,7 +38,7 @@ The study's README expects the `series` trace to keep its copy (#783). In this r
 
 ## Costs
 
-| Trace, rows | Write p50, SQLite / router (µs) | Lookup p99, router over SQLite | Peak memory, SQLite / router (MiB) | Copy file, router (MiB) | SQLite file, SQLite / router (MiB) |
+| Trace, rows | Write p50, SQLite / router (µs) | Worst lookup class p99, router over SQLite | Peak memory, SQLite / router (MiB) | Copy file, router (MiB) | SQLite file, SQLite / router (MiB) |
 |---|---:|---:|---:|---:|---:|
 | `tune`, 1M | 68 / 61 | 0.83 | 74 / 172 | 19 | 76 / 77 |
 | `tune`, 10M | 50 / 65 | 1.04 | 176 / 487 | 108 | 714 / 719 |

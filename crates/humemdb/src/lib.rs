@@ -5680,7 +5680,12 @@ mod tests {
         for _ in 0..2 {
             let db = Database::open(moved.join("d.db")).unwrap();
             assert!(db.copy_home().is_err(), "the path must be one with no copy");
-            assert_eq!(db.shared.first_thread.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                db.shared
+                    .first_thread
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
         }
         let _ = std::fs::remove_dir_all(&base);
     }

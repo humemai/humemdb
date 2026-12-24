@@ -15,10 +15,12 @@ requires-python = ">=3.11"
 # (third-party-licenses/rust-crates.txt), and DuckDB and the code inside it (third-party-licenses/duckdb).
 license = "Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND Unicode-3.0 AND Unicode-DFS-2015 AND Zlib"
 # rust-crates.txt holds the texts of the Rust crates compiled into the wheel (#855); scripts/components.py writes it.
+# rust-std.txt holds the notices of the Rust standard library (#860), written by the same script.
 # The other third-party texts are of DuckDB and the code inside it (#839); scripts/components.py checks them.
 license-files = [
     "LICENSE",
     "third-party-licenses/rust-crates.txt",
+    "third-party-licenses/rust-std.txt",
     "third-party-licenses/duckdb/*.txt",
     "third-party-licenses/duckdb/README.md",
 ]

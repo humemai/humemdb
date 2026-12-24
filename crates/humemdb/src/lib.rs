@@ -63,6 +63,8 @@ mod error;
 #[cfg(feature = "analytics")]
 mod exact_sum;
 mod fileid;
+#[cfg(feature = "analytics")]
+mod fork_safe;
 mod import;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -214,8 +216,11 @@ pub struct Options {
     pub progress: Option<Progress>,
     /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`)
     /// ranks only the rows the filter selects when they are this many or fewer, and every vector
-    /// of the index otherwise. Both give the same rows in the same order; 0 always ranks the
-    /// index, and a very large number always the selected rows (#160).
+    /// of the index otherwise; 0 always ranks the index, and a very large number always the
+    /// selected rows. The default is 100,000. On a flat index, which is what HumemDB builds, both
+    /// give the same rows in the same order. On an IVF index that you trained yourself, ranking the
+    /// selected rows is exact and ranking the index is approximate, so set this lower to have the
+    /// index used for fewer selected rows (#160).
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
@@ -481,10 +486,23 @@ pub fn lock_for_fork() -> ForkLocks {
     }
 }
 
+/// For a binding whose process calls `fork`, when it is loaded: run the library's one-time set up now. A child
+/// forked while another thread is inside one of these inherits it unfinished and waits for it for ever (#866), and no
+/// lock of [`lock_for_fork`] covers them. What fails here fails again, with its error, at the first open.
+#[doc(hidden)]
+pub fn init_for_fork() {
+    let _ = check_floor().and_then(|()| register_cksumvfs());
+    #[cfg(feature = "analytics")]
+    {
+        std::sync::LazyLock::force(&analytics::STATE_ROW);
+        routing::shadow_mode();
+    }
+}
+
 static CONFIGURED: std::sync::Once = std::sync::Once::new();
 
-/// Whether this library has set SQLite up, which is when a first database was opened: before
-/// that, SQLite has not started and has no mutex that a thread could hold.
+/// Whether this library has set SQLite up, which is when a first database was opened, or at [`init_for_fork`]:
+/// before that, SQLite has not started and has no mutex that a thread could hold.
 pub fn sqlite_started() -> bool {
     CONFIGURED.is_completed()
 }
@@ -1050,10 +1068,16 @@ impl Database {
     /// can take its warm page cache (#713). The first statement of a second thread, a read or a
     /// write, ends that for good, so a read never waits for another thread's write, apart from
     /// one read that was running when the second thread first appeared. Opening the handle is
-    /// not a statement.
+    /// not a statement, and neither is what the thread that builds the DuckDB copy runs: counting
+    /// it would send every later read of the caller to a reader for good (#916). A read takes the
+    /// writer only when it is idle, so it does not wait for that thread.
     fn solo(&self) -> bool {
         let sh = &*self.shared;
         if sh.shared_by_threads.load(Ordering::Relaxed) {
+            return false;
+        }
+        #[cfg(feature = "analytics")]
+        if copy_life::on_worker() {
             return false;
         }
         let me = thread_token();
@@ -5578,6 +5602,35 @@ mod tests {
             db.query("SELECT count(*) FROM t", &[]).unwrap();
         }
         assert!(!NOT_ANALYTICS || readers_opened(&db) > base);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "analytics")]
+    #[test]
+    fn the_thread_that_builds_the_copy_does_not_count_as_a_second_thread() {
+        let dir = std::env::temp_dir().join(format!("humemdb-713d-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("d.db")).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+            .unwrap();
+        assert!(matches!(
+            db.start_build(),
+            crate::analytics::Started::Building
+        ));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while db.copy_building() {
+            assert!(std::time::Instant::now() < until, "the build does not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // the build ran on a thread of its own and left the copy ready, before this thread does
+        // anything with the copy
+        assert!(db.build_failure(None).is_none());
+        assert!(matches!(
+            db.copy_pending().unwrap(),
+            crate::analytics::CopyState::Ready { .. }
+        ));
+        assert!(db.solo(), "the copy's thread counted as a caller's");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

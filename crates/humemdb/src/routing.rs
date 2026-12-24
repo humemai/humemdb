@@ -42,6 +42,7 @@ use std::sync::Arc;
 use rusqlite::OptionalExtension;
 
 use crate::analytics::{CopyState, Gate, Gated, Started};
+use crate::fork_safe::RwLock;
 use crate::worth::{self, Estimate};
 use crate::{Database, Result, Rows, Value, lock};
 
@@ -54,8 +55,8 @@ use crate::{Database, Result, Rows, Value, lock};
 /// grew, an index that was dropped or a new `ANALYZE` is seen again. The worst extra time a stale
 /// verdict costs is that window: the reads of the text in it that DuckDB would have won run on SQLite
 /// (at most the window's length of SQLite time per thread). The map has at most [`MEMO_MAX`] texts and
-/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly)
-/// and allocates nothing.
+/// is cleared when full. A hit takes a read lock of one `RwLock` (shared by the threads, read-mostly;
+/// on macOS the threads take turns, see `fork_safe.rs`) and allocates nothing.
 ///
 /// The same map also remembers a read that the exact aggregate gave up on (#719), under the text AND the
 /// bound values (a raise depends on the values read, so the masking of integers below does not apply to
@@ -64,7 +65,7 @@ use crate::{Database, Result, Rows, Value, lock};
 /// to any table counts, an unrelated table too), and it only sends the read to SQLite, never to DuckDB.
 #[derive(Debug)]
 pub(crate) struct Memo {
-    map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
+    map: RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
     /// How long a judgement stays, ns.
     pub(crate) window_ns: std::sync::atomic::AtomicU64,
     /// Whether the map holds a read that gave up (#719): only then is the key of such a read built, so
@@ -1122,7 +1123,7 @@ impl Database {
         // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb
             && pending > 0
-            && let Some(why) = self.build_failure(facts.version, Some(position))
+            && let Some(why) = self.build_failure(Some(position))
         {
             return Err(last_work_failed(&why));
         }
@@ -1141,7 +1142,7 @@ impl Database {
                 worth::cost::catchup_ns(est.duck_rows, pending) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            let started = self.start_build(facts.version);
+            let started = self.start_build();
             if !matches!(started, Started::Building) {
                 price.store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1175,7 +1176,15 @@ impl Database {
                 }
                 Ok((verdict.reason, est, None))
             }
-            Some(version) => {
+            Some(_) => {
+                // no build until the schema changes or a forced read runs, so the log that only a build would replace
+                // goes now (#867)
+                if let Some(why) = self.build_failure(None) {
+                    if useless_log {
+                        self.start_log_drop();
+                    }
+                    return Err(last_work_failed(&why));
+                }
                 // a build copies every table, not the ones of this statement: it is priced by what the copy would hold
                 let size = |fresh: bool| {
                     self.snapshot(|c| crate::analytics::copy_size(c, &self.shared.analytics, fresh))
@@ -1187,7 +1196,6 @@ impl Database {
                 let mut price = size(false)?;
                 if (verdict.saving > price || worth::due(verdict.saving, missed, price, debt))
                     && self.shared.readers.max > 0
-                    && self.build_failure(version, None).is_none()
                 {
                     // about to build: sized again, since a table can have grown inside the same pages of the file
                     price = size(true)?;
@@ -1204,7 +1212,7 @@ impl Database {
                     let limit = std::time::Duration::from_nanos(
                         verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
                     );
-                    return match self.build_and_wait(version, limit) {
+                    return match self.build_and_wait(limit) {
                         Ok(generation) => Ok((
                             format!(
                                 "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
@@ -1227,14 +1235,11 @@ impl Database {
                 if self.shared.readers.max == 0 {
                     return Err(NO_READER_NO_BUILD.to_string());
                 }
-                if let Some(why) = self.build_failure(version, None) {
-                    return Err(last_work_failed(&why));
-                }
                 if !worth::due(verdict.saving, missed, price, debt) {
                     // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until
                     // then log nothing
                     if useless_log {
-                        self.start_log_drop(version);
+                        self.start_log_drop();
                     }
                     note(Some(Note::Miss {
                         duck: est.duck_ns(),
@@ -1257,7 +1262,7 @@ impl Database {
                     .judged
                     .catch_up_price_ns
                     .store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                Err(match self.start_build(version) {
+                Err(match self.start_build() {
                     Started::Building => format!(
                         "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                         verdict.reason
@@ -1448,8 +1453,9 @@ fn params_kept(params: &[Value]) -> std::result::Result<(), String> {
 
 /// Shadow mode, for CI (#651): `HUMEMDB_SHADOW=1` makes `Database::query` try the copy for every read
 /// (the break-even rule is skipped) and compare the answer with SQLite's; a difference is an error that
-/// fails the test that made the call. Nothing else reads the variable.
-fn shadow_mode() -> bool {
+/// fails the test that made the call. Nothing else reads the variable. It is read once: from Python set it
+/// before `import humemdb` (`init_for_fork`).
+pub(crate) fn shadow_mode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("HUMEMDB_SHADOW").is_ok_and(|v| v == "1"))
 }
@@ -1780,7 +1786,7 @@ mod tests {
     }
 
     #[test]
-    fn only_sum_and_avg_of_one_bare_column_are_rewritten() {
+    fn only_sum_and_avg_of_one_column_are_rewritten() {
         let f = typed_columns();
         assert_eq!(
             duck(
@@ -1810,10 +1816,19 @@ mod tests {
             .unwrap(),
             r#"SELECT humemdb_sum_real("q"."x") FROM (SELECT humemdb_nan_null("t"."r" * 1000) AS "x" FROM "t") AS "q""#
         );
+        assert_eq!(
+            duck(
+                "SELECT avg(t.i), sum(x.r) FROM t JOIN t x ON x.i = t.i",
+                &[],
+                &f
+            )
+            .unwrap(),
+            r#"SELECT humemdb_avg_int("t"."i"), humemdb_sum_real("x"."r") FROM "t" JOIN "t" AS "x" ON ("x"."i" = "t"."i")"#
+        );
         for no in [
             "SELECT avg(DISTINCT r) FROM t",
             "SELECT sum(DISTINCT i) FROM t",
-            "SELECT avg(t.i) FROM t",
+            "SELECT avg(t.\"i\") FROM t",
             "SELECT sum(\"r\") FROM t",
             "SELECT sum(i + 1) FROM t",
             "SELECT sum(g) FROM t",

@@ -296,7 +296,7 @@ Which fusion to use is not settled. A preprint, [Bruch, Gai, and Ingber (2022, r
 
 ### 2.5 Vectors
 
-Settled in the [vector note](vector-path.md): `vec1` first, exact search below about a thousand filtered rows, and a measurement of drift still missing. `sqlite-vec` is in the landscape table.
+Settled in the [vector note](vector-path.md): `vec1` first, exact search below about a thousand filtered rows (100,000 since 2026-12-24, see the update at the top of that note), and a measurement of drift still missing. `sqlite-vec` is in the landscape table.
 
 ### 2.6 Geospatial
 

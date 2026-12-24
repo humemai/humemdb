@@ -2886,7 +2886,13 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         m.add(name, ty)?;
     }
+    // every one-time set up runs now, so that no `fork()` can fall inside one of them (#866)
     #[cfg(unix)]
-    fork::register()?;
+    {
+        humemdb::init_for_fork();
+        DATE.import(py, "datetime", "date")?;
+        DATETIME.import(py, "datetime", "datetime")?;
+        fork::register()?;
+    }
     Ok(())
 }

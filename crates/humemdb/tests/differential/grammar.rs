@@ -1274,6 +1274,20 @@ impl Gen<'_> {
         } else {
             self.expr(arg_type, scopes, depth)
         };
+        // the column of an aggregate after the name of its source more often than elsewhere
+        let arg = match arg {
+            Expr::Col(None, c) if self.g.chance(40) => {
+                let here = &scopes[scopes.len() - 1];
+                let source = here
+                    .sources
+                    .iter()
+                    .find(|(s, cols)| !s.is_empty() && cols.iter().any(|x| x.0 == c.text))
+                    .map(|(s, _)| s.clone());
+                let t = source.map(|s| written(self.g, &s, 5));
+                Expr::Col(t, c)
+            }
+            other => other,
+        };
         Expr::Call(f, Some(Box::new(arg)), self.g.chance(4))
     }
 

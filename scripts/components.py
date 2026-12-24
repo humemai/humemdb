@@ -19,15 +19,22 @@ writes the README.md beside the texts, which goes into the wheel.
 
 It also writes CRATE_TEXTS, the licence texts and copyright notices of the Rust crates compiled into the
 wheel (#855): the normal dependencies, without procedural macros, of humemdb-python with the wheel's
-features on every target of wheels.yml. The Rust standard library is not in Cargo.lock and not covered (#860). The file names no versions, so a new release of a crate changes
+features on every target of wheels.yml. The file names no versions, so a new release of a crate changes
 it only when its texts do. For a crate that ships no licence file, the text is taken from the crate's own
 repository at the tag of that version and committed in TAKEN_TEXTS/<name>-<version>/. A crate without
 either fails, and so does a folder there whose version Cargo.lock no longer holds. Which licences are
 accepted is in deny.toml.
+
+The Rust standard library is not in Cargo.lock. STD_TEXTS holds its notices (#860), taken from share/doc/rust of the
+toolchain that rust-toolchain.toml pins: the list in COPYRIGHT-library.html and the licence files in licenses/ that the
+list of the library's own files names. It names the release, so --check fails when the pin moves until it is written again.
+Every crate the toolchain's std is linked from needs a text. For one that COPYRIGHT-library.html leaves out, it is taken
+from the published crate and committed in STD_TAKEN/<name>-<version>/.
 """
 
 import difflib
 import hashlib
+import html.parser
 import json
 import os
 import re
@@ -42,6 +49,12 @@ VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
 LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
 ANALYTICS = "humemdb/analytics"
 CRATE_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "rust-crates.txt")
+STD_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "rust-std.txt")
+STD_TAKEN = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "std")
+# the rlibs of the toolchain that are the standard library's own source, not a crate from crates.io
+STD_OWN = re.compile(
+    r"alloc|compiler_builtins|core|panic_abort|panic_unwind|proc_macro|profiler_builtins|rustc_std_workspace_\w+|std|std_detect|sysroot|test|unwind"
+)
 TAKEN_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "crates")
 PYPROJECT = os.path.join(ROOT, "crates", "humemdb-python", "pyproject.toml")
 WHEELS = os.path.join(ROOT, ".github", "workflows", "wheels.yml")
@@ -86,6 +99,7 @@ What to do when one goes red:
 Pins that move together:
 
 - `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- The standard library's notices: a toolchain bump takes them again with `scripts/components.py`, which writes `crates/humemdb-python/third-party-licenses/rust-std.txt`; the components check fails until then.
 - A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
 - A crate that ships no licence file and its folder in `crates/humemdb-python/third-party-licenses/crates/`: the folder is named after the crate and its version, and holds the text from the crate's repository at that version's tag. A new version means taking the text again, or the components check fails.
 - `duckdb` and the licence texts of `crates/humemdb-python/third-party-licenses/duckdb/`: a new DuckDB means taking the texts again at its tag, or the components check fails.
@@ -351,6 +365,152 @@ def licence_files(folder):
     return sorted(f for f in os.listdir(folder) if LICENCE_FILE.match(f) and os.path.isfile(os.path.join(folder, f)))
 
 
+class LibraryNotices(html.parser.HTMLParser):
+    """COPYRIGHT-library.html from its list of in-tree files on: those files, then each crate and its texts."""
+
+    def __init__(self):
+        super().__init__()
+        self.tree, self.crates, self.texts = [], {}, {}
+        self.started, self.depth, self.crate, self.name, self.buffer = False, 0, None, "", None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "h2":
+            self.started = self.started or dict(attrs).get("id") == "in-tree-files"
+        elif tag == "div":
+            self.depth += 1
+        if tag in ("h3", "p", "summary", "pre"):
+            self.buffer = []
+
+    def handle_data(self, data):
+        if self.buffer is not None:
+            self.buffer.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "div":
+            self.depth -= 1
+        if tag not in ("h3", "p", "summary", "pre") or self.buffer is None:
+            return
+        raw, self.buffer = "".join(self.buffer), None
+        line = " ".join(raw.split())
+        if not self.started:
+            return
+        if tag == "h3":
+            self.crate = line.removeprefix("\N{PACKAGE}").strip()
+            self.crates[self.crate] = []
+        elif tag == "summary":
+            self.name = line
+        elif tag == "pre":
+            text = clean(raw)
+            source = f"{self.crate} ({self.name})" if self.crate else self.name
+            self.texts.setdefault(" ".join(text.split()), (text, set()))[1].add(source)
+        elif self.crate:
+            if line.startswith(("License:", "Authors:", "Copyright:")):
+                self.crates[self.crate].append(line)
+        elif line.startswith(("File/Directory:", "License:", "Copyright:")):
+            self.tree.append("  " * max(self.depth - 1, 0) + line)
+
+
+def std_linked(libdir):
+    """{crate: versions} of the crates the toolchain's std is linked from. The versions are those the rlibs name in a
+    path; a crate that no path names has none."""
+    names, blobs = [], []
+    for f in sorted(os.listdir(libdir)):
+        if f.startswith("lib") and f.endswith(".rlib"):
+            names.append(f[3:].rsplit("-", 1)[0])
+            with open(os.path.join(libdir, f), "rb") as rlib:
+                blobs.append(rlib.read())
+    found = {}
+    for name in (n for n in names if not STD_OWN.fullmatch(n)):
+        pattern = (
+            rb"(?<![A-Za-z0-9_-])" + name.replace("_", "[-_]").encode() + rb"-(\d+\.\d+\.\d+)[/\x00]"
+        )  # a hash can follow otherwise
+        found[name] = {v.decode() for blob in blobs for v in re.findall(pattern, blob)}
+    return found
+
+
+def std_texts():
+    """The content of STD_TEXTS, from the installed toolchain."""
+
+    def output(*command):
+        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+    with open(os.path.join(ROOT, "rust-toolchain.toml"), "rb") as f:
+        pinned = tomllib.load(f)["toolchain"]["channel"]
+    found = output("rustc", "--version").split()[1]
+    if found != pinned:
+        sys.exit(
+            f"rustc is {found}, rust-toolchain.toml pins {pinned}: the standard library's notices are of the pinned one"
+        )
+    doc = os.path.join(output("rustc", "--print", "sysroot"), "share", "doc", "rust")
+    notices = LibraryNotices()
+    with open(os.path.join(doc, "COPYRIGHT-library.html"), encoding="utf-8") as f:
+        notices.feed(f.read())
+    if not (notices.tree and notices.crates and notices.texts):
+        sys.exit("COPYRIGHT-library.html no longer has the form that scripts/components.py reads")
+    ids = set()
+    for line in (x.strip() for x in notices.tree):
+        if line.startswith("License:"):
+            ids |= set(re.findall(r"[A-Za-z0-9.-]+", line.removeprefix("License:"))) - {"AND", "OR", "WITH"}
+    lines = [
+        "The Rust standard library, compiled into HumemDB",
+        "",
+        "Generated by scripts/components.py from the Rust toolchain. Do not edit by hand.",
+        "",
+        f"The copyright notices and licence texts that Rust {pinned} ships for its standard library: its own files,",
+        "then the crates it is built with, on any platform. The licence texts are at the end. A crate that no",
+        "published package is linked from may have none.",
+        "",
+        "Files of the standard library:",
+        "",
+        *notices.tree,
+        "",
+        "Crates the standard library is built with, as Rust lists them:",
+    ]
+    for crate, about in notices.crates.items():
+        lines += ["", crate, *(f"  {x}" for x in about)]
+    folders = sorted(os.listdir(STD_TAKEN))
+    for folder in folders:
+        for f in licence_files(os.path.join(STD_TAKEN, folder)):
+            with open(os.path.join(STD_TAKEN, folder, f), encoding="utf-8-sig") as text_file:
+                text = clean(text_file.read())
+            notices.texts.setdefault(" ".join(text.split()), (text, set()))[1].add(f"{folder} ({f})")
+    with_text = {}  # crate, with _ for - -> the versions whose text the file holds
+    for _, sources in notices.texts.values():
+        for source in sources:
+            name, version = source.split(" (")[0].rsplit("-", 1) if " (" in source else (source, "")
+            with_text.setdefault(name.replace("-", "_"), set()).add(version)
+    linked = std_linked(output("rustc", "--print", "target-libdir"))
+    if not linked:
+        sys.exit("no rlib of a crate found in the toolchain's std: scripts/components.py cannot check its notices")
+    missing = [
+        f"{name} {version}".strip()
+        for name, versions in linked.items()
+        for version in sorted(versions) or [""]
+        if name not in with_text or (version and version not in with_text[name])
+    ]
+    if missing:
+        sys.exit(
+            f"no licence text for a crate that std is linked from: {', '.join(missing)}; commit it from the published "
+            f"crate in {rel(STD_TAKEN)}/<name>-<version>/"
+        )
+    stale = []
+    for folder in folders:
+        name, version = folder.rsplit("-", 1)
+        versions = linked.get(name.replace("-", "_"))
+        if versions is None or (versions and version not in versions):
+            stale.append(folder)
+    if stale:
+        sys.exit(f"{rel(STD_TAKEN)}: the toolchain's std is not linked from {', '.join(stale)}; delete or replace them")
+    texts = [(sorted(sources), text) for text, sources in notices.texts.values()]
+    lines += ["", "Crates it is linked from that Rust's list leaves out:", "", *folders]
+    for licence in sorted(ids):
+        with open(os.path.join(doc, "licenses", f"{licence}.txt"), encoding="utf-8") as f:
+            texts.append(([f"the standard library ({licence})"], clean(f.read())))
+    for sources, text in sorted(texts):
+        lines += ["", "=" * 100, *sources, "=" * 100, "", text]
+    return "\n".join(lines) + "\n"
+
+
 def crate_texts():
     """The content of CRATE_TEXTS."""
     taken = taken_texts()
@@ -380,16 +540,16 @@ def crate_texts():
     licences = {}
     for name, version in crates:
         licences.setdefault(name, set()).add(pkgs[name, version].get("license") or "")
-    not_here = "The Rust standard library is not covered (https://github.com/humemai/humemdb/issues/860)"
+    std = "Those of the Rust standard library are in rust-std.txt beside this file"
     if ANALYTICS in features:
         coverage = [
-            f"(sboms/). {not_here}. The licences of DuckDB",
+            f"(sboms/). {std}. The licences of DuckDB",
             "and of the libraries inside it are in the folder duckdb beside this file.",
         ]
     else:
         coverage = [
-            f"(sboms/). {not_here}, nor are the crates that",
-            "a build with DuckDB (the `analytics` feature) adds.",
+            f"(sboms/). {std}. The crates that a build",
+            "with DuckDB (the `analytics` feature) adds are not covered.",
         ]
     lines = [
         "Third-party Rust crates compiled into HumemDB",
@@ -635,7 +795,10 @@ def main():
 
     readme_path = os.path.join(LICENCES, "README.md")
     crates = crate_texts()
+    std = std_texts()
     if check:
+        if not os.path.exists(STD_TEXTS) or open(STD_TEXTS, encoding="utf-8").read() != std:
+            sys.exit(f"{rel(STD_TEXTS)} is out of date: run uv run --no-project python scripts/components.py")
         if not os.path.exists(CRATE_TEXTS) or open(CRATE_TEXTS, encoding="utf-8").read() != crates:
             sys.exit(f"{rel(CRATE_TEXTS)} is out of date: run uv run --no-project python scripts/components.py")
         if not os.path.exists(readme_path) or open(readme_path, encoding="utf-8").read() != readme:
@@ -651,6 +814,7 @@ def main():
         open(PAGE, "w", encoding="utf-8").write(text)
         open(readme_path, "w", encoding="utf-8").write(readme)
         open(CRATE_TEXTS, "w", encoding="utf-8").write(crates)
+        open(STD_TEXTS, "w", encoding="utf-8").write(std)
 
 
 if __name__ == "__main__":

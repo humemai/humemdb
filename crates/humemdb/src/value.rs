@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use humemdb_cypher::{CheckedValue, Unkept, temporal};
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, ValueRef};
 
 /// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
 /// datetimes. Lists and maps go to SQLite as JSON text; a Cypher result column of a list, a map,
@@ -203,20 +203,18 @@ impl Value {
 }
 
 impl rusqlite::ToSql for Value {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self {
-            Value::Null => ToSqlOutput::Borrowed(ValueRef::Null),
-            Value::Boolean(b) => ToSqlOutput::Borrowed(ValueRef::Integer(i64::from(*b))),
-            Value::Integer(i) => ToSqlOutput::Borrowed(ValueRef::Integer(*i)),
-            Value::Real(f) => ToSqlOutput::Borrowed(ValueRef::Real(*f)),
-            Value::Text(s) | Value::Date(s) | Value::DateTime(s) => {
-                ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes()))
-            }
-            Value::Blob(b) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            Value::Null => a.assign_null(),
+            Value::Boolean(b) => a.assign_int(i64::from(*b)),
+            Value::Integer(i) => a.assign_int(*i),
+            Value::Real(f) => a.assign_real(*f),
+            Value::Text(s) | Value::Date(s) | Value::DateTime(s) => a.assign_transient_text(s),
+            Value::Blob(b) => a.assign_transient_blob(b),
             Value::List(_) | Value::Map(_) | Value::Entity(_) => {
-                ToSqlOutput::Owned(self.to_json().to_string().into())
+                a.assign_transient_text(self.to_json().to_string())
             }
-        })
+        }
     }
 }
 

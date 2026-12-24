@@ -19,7 +19,7 @@
 //! [`OwnedTransaction`] value, for a binding that cannot pass a closure (Python's
 //! `with conn.transaction():`).
 //!
-//! HumemDB always runs its own bundled SQLite (3.54.1), with FTS5 and `vec1` built in, so
+//! HumemDB always runs its own bundled SQLite (3.55.0), with FTS5 and `vec1` built in, so
 //! keyword and vector search never load an extension. Cypher compiles with `humemdb-cypher`
 //! against the mapping read from the database (inferred from its tables, or declared at open,
 //! plus the record of what HumemDB's schema commands created), and compiled programs are cached
@@ -4782,37 +4782,53 @@ fn bind_values(
         .collect()
 }
 
+/// A parameter of [`bind_refs`]: lent to SQLite from the caller's value, or made for this bind.
+#[derive(Debug)]
+enum Bound<'a> {
+    Borrowed(rusqlite::types::ValueRef<'a>),
+    Owned(rusqlite::types::Value),
+}
+
+impl rusqlite::ToSql for Bound<'_> {
+    fn to_sql(&self, a: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            Bound::Borrowed(v) => v.to_sql(a),
+            Bound::Owned(v) => v.to_sql(a),
+        }
+    }
+}
+
 /// [`bind_values`] for a statement that binds them at once: a scalar or a text is lent to
 /// SQLite as it is, where `bind_values` makes a copy of it first (#347).
 fn bind_refs<'g>(
     given: &'g Given<'_>,
     binds: &'g [humemdb_cypher::plan::Bind],
-) -> impl Iterator<Item = rusqlite::types::ToSqlOutput<'g>> {
-    use rusqlite::types::{ToSqlOutput, Value as S, ValueRef};
+) -> impl Iterator<Item = Bound<'g>> {
+    use rusqlite::types::{Value as S, ValueRef};
     binds.iter().map(move |b| {
         let v = given
             .get(&b.parameter)
             .unwrap_or(std::borrow::Cow::Borrowed(&Value::Null));
         if let Some(blob) = b.vector.and_then(|d| value::vector_blob(&v, d)) {
-            return ToSqlOutput::Owned(S::Blob(blob));
+            return Bound::Owned(S::Blob(blob));
         }
         if b.vector.is_some() && *v == Value::Null {
             // a null vector stays SQL NULL, not the text 'null'
-            return ToSqlOutput::Borrowed(ValueRef::Null);
+            return Bound::Borrowed(ValueRef::Null);
         }
         match v {
             std::borrow::Cow::Borrowed(v) if !b.json => match v {
-                Value::Null => ToSqlOutput::Borrowed(ValueRef::Null),
-                Value::Boolean(x) => ToSqlOutput::Owned(S::Integer(i64::from(*x))),
-                Value::Integer(i) => ToSqlOutput::Owned(S::Integer(*i)),
-                Value::Real(f) => ToSqlOutput::Owned(S::Real(*f)),
+                Value::Null => Bound::Borrowed(ValueRef::Null),
+                Value::Boolean(x) => Bound::Owned(S::Integer(i64::from(*x))),
+                Value::Integer(i) => Bound::Owned(S::Integer(*i)),
+                Value::Real(f) => Bound::Owned(S::Real(*f)),
                 Value::Text(t) | Value::Date(t) | Value::DateTime(t) => {
-                    ToSqlOutput::Borrowed(ValueRef::Text(t.as_bytes()))
+                    Bound::Borrowed(ValueRef::Text(t.as_bytes()))
                 }
-                Value::Blob(x) => ToSqlOutput::Borrowed(ValueRef::Blob(x)),
-                other => ToSqlOutput::Owned(sql_value(other)),
+                Value::Blob(x) => Bound::Borrowed(ValueRef::Blob(x)),
+                other => Bound::Owned(sql_value(other)),
             },
-            v => ToSqlOutput::Owned(if b.json {
+            v => Bound::Owned(if b.json {
                 S::Text(value::json_text(&v))
             } else {
                 sql_value(&v)
@@ -4908,7 +4924,7 @@ fn write_error(e: write::Stopped<rusqlite::Error>) -> Error {
 /// A unique index over values that repeat is where Neo4j raises `ConstraintCreationFailed`.
 fn schema_error(e: rusqlite::Error, access: Access) -> Error {
     let unique = matches!(&e, rusqlite::Error::SqliteFailure(f, _)
-        if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
+        if f.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE);
     if unique && access == Access::Schema {
         return Error::Statement {
             code: "Neo.ClientError.Schema.ConstraintCreationFailed".into(),
@@ -5813,9 +5829,9 @@ mod tests {
 
 #[cfg(test)]
 mod key_and_bind_tests {
-    use super::{Given, Value, bind_refs, bind_values, cache_key, value_type};
+    use super::{Bound, Given, Value, bind_refs, bind_values, cache_key, value_type};
     use humemdb_cypher::plan::Bind;
-    use rusqlite::types::{ToSqlOutput, ValueRef};
+    use rusqlite::types::ValueRef;
     use std::collections::BTreeMap;
 
     /// The key as it was made before #347: sorted by name, the last of a repeated name, the
@@ -5915,14 +5931,12 @@ mod key_and_bind_tests {
         assert_eq!(copied.len(), lent.len());
         for ((c, l), b) in copied.iter().zip(lent).zip(&binds) {
             let l = match l {
-                ToSqlOutput::Borrowed(ValueRef::Null) => rusqlite::types::Value::Null,
-                ToSqlOutput::Borrowed(ValueRef::Text(t)) => {
+                Bound::Borrowed(ValueRef::Null) => rusqlite::types::Value::Null,
+                Bound::Borrowed(ValueRef::Text(t)) => {
                     rusqlite::types::Value::Text(String::from_utf8(t.to_vec()).unwrap())
                 }
-                ToSqlOutput::Borrowed(ValueRef::Blob(x)) => {
-                    rusqlite::types::Value::Blob(x.to_vec())
-                }
-                ToSqlOutput::Owned(v) => v,
+                Bound::Borrowed(ValueRef::Blob(x)) => rusqlite::types::Value::Blob(x.to_vec()),
+                Bound::Owned(v) => v,
                 other => panic!("{other:?}"),
             };
             assert_eq!(*c, l, "{b:?}");

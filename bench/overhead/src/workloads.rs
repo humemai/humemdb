@@ -3,7 +3,7 @@
 //! by hand on the same tables. Data comes from a fixed seed, so a size always holds the same rows.
 
 use rusqlite::Connection;
-use rusqlite::types::ToSqlOutput;
+use rusqlite::types::Assign;
 use serde_json::{Value, json};
 
 /// A value to insert. rusqlite has no `ToSql` for `usize`, which the generators count in.
@@ -14,12 +14,12 @@ pub enum Arg {
 }
 
 impl rusqlite::ToSql for Arg {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(match self {
-            Arg::I(i) => ToSqlOutput::from(*i),
-            Arg::F(f) => ToSqlOutput::from(*f),
-            Arg::S(s) => ToSqlOutput::from(s.as_str()),
-        })
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
+        match self {
+            Arg::I(i) => i.to_sql(a),
+            Arg::F(f) => f.to_sql(a),
+            Arg::S(s) => s.to_sql(a),
+        }
     }
 }
 

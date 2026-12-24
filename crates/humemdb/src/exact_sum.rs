@@ -9,7 +9,7 @@
 //!
 //! # Proof for the REAL case
 //!
-//! SQLite 3.54.1 (`sumStep`, `kahanBabuskaNeumaierStep`, `sumFinalize`) starts at `s = c = 0.0` and, for each
+//! SQLite 3.55.0 (`sumStep`, `kahanBabuskaNeumaierStep`, `sumFinalize`) starts at `s = c = 0.0` and, for each
 //! value `x` in the order of its scan, does `t = s + x; c += (|s| > |x|) ? (s - t) + x : (x - t) + s; s = t`,
 //! and returns `fl(s + c)` (or `s` when `c` is not finite, which cannot happen below). `avg` is `fl(s + c)`
 //! divided by the count as a double. A REAL column of the copy holds only doubles (an integer in a REAL

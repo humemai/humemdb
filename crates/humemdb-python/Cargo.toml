@@ -25,7 +25,7 @@ pyo3 = { version = "=0.30.1", features = ["abi3-py311"] }
 humemdb-cypher = { path = "../humemdb-cypher" }
 # Pinned exactly, the same as in crates/humemdb/Cargo.toml, and moved with it: the binding reads
 # its errors to choose the Python exception.
-rusqlite = "=0.43.0"
+rusqlite = "=0.44.0"
 # Arrow out of a result through the Arrow PyCapsule interface (`__arrow_c_stream__`): arrow-rs's
 # arrays and its C stream interface (feature ffi), with no pyarrow at run time. Chosen over
 # pyo3-arrow, which adds arrow-cast and arrow-select and moves only in step with one PyO3 release.

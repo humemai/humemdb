@@ -57,7 +57,8 @@ jobs:
           done
           exit "$missing"
 
-  # The commands of the pages as a reader types them: they clone and build the public main branch.
+  # The commands of the pages as a reader types them. Git reads the repository's address as this
+  # checkout, so a pull request is tested with its own code and not with the public main branch.
   commands:
     name: docs commands
     runs-on: ubuntu-latest
@@ -65,10 +66,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # cargo cannot fetch from a shallow clone
+          fetch-depth: 0
           persist-credentials: false
       - name: uv
         run: |
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Run the shell blocks of the pages
-        run: uv run --no-project --python 3.12 docs-site/run_snippets.py bash
+        run: |
+          git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb.git
+          git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb
+          uv run --no-project --python 3.12 docs-site/run_snippets.py bash

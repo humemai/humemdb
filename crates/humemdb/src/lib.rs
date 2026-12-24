@@ -1039,7 +1039,7 @@ impl Database {
     }
 
     /// The engine that runs the read `sql` when the DuckDB copy is asked for, "duckdb" or "sqlite", and why: for the
-    /// tests of a Python wheel (#839), which is built with or without the feature `analytics`. Not part of the API.
+    /// tests of a Python wheel (#839), which is always built with the feature `analytics`; a Rust build may be built without it. Not part of the API.
     #[doc(hidden)]
     pub fn engine_on_copy(&self, sql: &str) -> Result<(&'static str, String)> {
         #[cfg(feature = "analytics")]

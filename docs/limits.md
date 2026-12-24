@@ -54,17 +54,19 @@ Measured with `bench/route-scenario` at `fbd6ca72`, 1,000,000 rows, medians of 3
 
 The triggers and the log are part of the database file. HumemDB 0.5.2 or earlier, a Rust build without the feature, and any other program that writes the file keep adding to the log, and those builds never trim it or drop the triggers, so the file grows and every write keeps paying. No change is lost: the next time HumemDB 0.6 catches the copy up, it applies the log and trims it, or it builds the copy anew. Only a read that uses the copy, or that finds it too far behind, does that; opening the file and writing to it does not.
 
-To go back to a build without DuckDB for good, stop every program that uses DuckDB on the file, then drop the triggers and the two tables through HumemDB, in one transaction (another SQLite program would [break the checksums](#writing-a-humemdb-file-with-another-sqlite-program)). This lists the triggers:
+To go back to a build without DuckDB for good, stop every program that uses DuckDB on the file, then drop the triggers and the two tables through HumemDB, in one transaction (another SQLite program would [break the checksums](#writing-a-humemdb-file-with-another-sqlite-program)).
 
-```sql
-SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'humemdb_analytics_%';
-```
+```python
+import humemdb
 
-Run `DROP TRIGGER "name";` for each, then:
-
-```sql
-DROP TABLE IF EXISTS humemdb_analytics_log;
-DROP TABLE IF EXISTS humemdb_analytics_state;
+conn = humemdb.connect("app.db")
+triggers = conn.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'humemdb_analytics_%'").fetchall()
+with conn.transaction():
+    for (name,) in triggers:
+        conn.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+    conn.execute("DROP TABLE IF EXISTS humemdb_analytics_log")
+    conn.execute("DROP TABLE IF EXISTS humemdb_analytics_state")
+conn.close()
 ```
 
 Then delete `<file>-duckdb` and the files whose names start with it.

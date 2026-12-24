@@ -42,6 +42,7 @@ use std::sync::Arc;
 use rusqlite::OptionalExtension;
 
 use crate::analytics::{CopyState, Gate, Gated, Started};
+use crate::fork_safe::RwLock;
 use crate::worth::{self, Estimate};
 use crate::{Database, Result, Rows, Value, lock};
 
@@ -64,7 +65,7 @@ use crate::{Database, Result, Rows, Value, lock};
 /// to any table counts, an unrelated table too), and it only sends the read to SQLite, never to DuckDB.
 #[derive(Debug)]
 pub(crate) struct Memo {
-    map: std::sync::RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
+    map: RwLock<HashMap<Box<str>, Judged, std::hash::BuildHasherDefault<Fnv>>>,
     /// How long a judgement stays, ns.
     pub(crate) window_ns: std::sync::atomic::AtomicU64,
     /// Whether the map holds a read that gave up (#719): only then is the key of such a read built, so

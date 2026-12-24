@@ -1,5 +1,6 @@
 # Unreleased
 
+- With the `analytics` feature on macOS, a child of `os.fork()` could die with `SIGTRAP` at its first read on the DuckDB copy, when the thread that forked had waited for such a read before. No wait of the calling thread parks it now ([#912](https://github.com/humemai/humemdb/issues/912)).
 - With the `analytics` feature, more shapes of statement that could give another answer on the DuckDB copy than on SQLite now stay on SQLite: `ORDER BY` a result name that `*` gives too, an aggregate of an outer query's column, a column that is neither grouped nor inside an aggregate, an aggregate in `ORDER BY` alone, an outer join inside a subquery, a sum of integers that stands only in `ORDER BY`, and any `OFFSET` ([#651](https://github.com/humemai/humemdb/issues/651)).
 
 # Changes in 0.5.2

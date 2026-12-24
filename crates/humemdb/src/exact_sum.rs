@@ -89,6 +89,8 @@ use std::sync::PoisonError;
 
 use duckdb::ffi;
 
+use crate::fork_safe::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 /// The words that every refusal to prove SQLite's bits starts with (`verdict`): a read that fails with them
 /// is one that SQLite answers, and the router remembers that (`routing.rs`, #719). Any other DuckDB error is not.
 pub(crate) const GAVE_UP: &str = "gave up: ";
@@ -554,53 +556,6 @@ unsafe fn register_all(con: ffi::duckdb_connection) -> Result<(), String> {
     }
 }
 
-// A forked child unlocks what the fork held. Where the standard library's `RwLock` is a futex (and on Windows,
-// which has no fork) that is safe. Elsewhere (macOS) it queues the waiting threads and wakes them when it is
-// unlocked, and the child has none of those threads: there the lock is a `Mutex`, and opens take turns.
-#[cfg(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "openbsd"
-))]
-use std::sync::{RwLock as EntryLock, RwLockReadGuard as Shared, RwLockWriteGuard as Alone};
-
-#[cfg(not(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "openbsd"
-)))]
-use in_turns::{Guard as Shared, Guard as Alone, Lock as EntryLock};
-
-#[cfg(not(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "openbsd"
-)))]
-mod in_turns {
-    use std::sync::{LockResult, Mutex, MutexGuard};
-
-    pub(super) struct Lock<T>(Mutex<T>);
-    pub(super) type Guard<'a, T> = MutexGuard<'a, T>;
-
-    impl<T> Lock<T> {
-        pub(super) const fn new(value: T) -> Self {
-            Lock(Mutex::new(value))
-        }
-        pub(super) fn read(&self) -> LockResult<Guard<'_, T>> {
-            self.0.lock()
-        }
-        pub(super) fn write(&self) -> LockResult<Guard<'_, T>> {
-            self.0.lock()
-        }
-    }
-}
-
 /// Held shared while DuckDB is opened, from its configuration to its first statements, and alone by the first
 /// [`warm_up`] and by a thread that forks ([`crate::lock_for_fork`]). `true` once [`warm_up`] ran in this process.
 ///
@@ -613,10 +568,10 @@ mod in_turns {
 /// SQLite's static mutexes. A thread that holds this lock takes none of the others, and only calls DuckDB, so
 /// the thread that forks cannot wait for a thread that waits for it. No thread takes it twice: a second shared
 /// lock could wait for a fork that waits for the first.
-static ENTRY: EntryLock<bool> = EntryLock::new(false);
+static ENTRY: RwLock<bool> = RwLock::new(false);
 
 /// What a thread holds over a fork.
-pub(crate) type ForkEntry = Alone<'static, bool>;
+pub(crate) type ForkEntry = RwLockWriteGuard<'static, bool>;
 
 /// The lock alone: for a fork.
 pub(crate) fn fork_entry() -> ForkEntry {
@@ -624,7 +579,7 @@ pub(crate) fn fork_entry() -> ForkEntry {
 }
 
 /// The lock shared, with DuckDB warmed up: what every open of DuckDB holds.
-pub(crate) fn open_entry() -> Shared<'static, bool> {
+pub(crate) fn open_entry() -> RwLockReadGuard<'static, bool> {
     let warm = *ENTRY.read().unwrap_or_else(PoisonError::into_inner);
     if !warm {
         let mut warm = fork_entry();

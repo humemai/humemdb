@@ -18,7 +18,7 @@ In the `WITHOUT ROWID` row, the DuckDB columns are not DuckDB speeds: those read
 
 Differences between arms are not all routing. Every document read of the router arm ran on SQLite, yet its total in `tune` at 1M is 0.71 of the `sqlite` arm's (a separate build, without DuckDB), and in the `series` trace at 10M `series_bucket_many_wr`, on SQLite in all three arms, took 132.42, 109.59, and 126.97 s. So marks that are close to their limits are weak, such as the router gap of 0.09 against 0.10 and lookup p99 ratios near 1.1.
 
-Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads (1,176 s without documents, whose reads the router cannot send to the copy). The write overhead is far smaller: the median write of the `duckdb` arm was 30 µs higher (81 against 51 µs), about 30 s over 996,000 writes, although its total write time was 105.8 s lower in this single run. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
+Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads (1,176 s without documents, whose reads the router cannot send to the copy). The write overhead is far smaller: the median write of the `duckdb` arm was 30 µs higher (81 against 51 µs), about 30 s over 996,000 writes (burst writes add about 5 s), although its total write time was 105.8 s lower in this single run. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
 
 ## Where the router loses
 
@@ -32,7 +32,7 @@ Document reads stay on SQLite on purpose: they call `json_extract`, which is not
 
 In the `series` trace the router gave the copy up 3 times at 10M and answered every heavy read on SQLite. It therefore misses the gain there: `series_bucket_many` on the rowid table took 30.62 s on the router against 0.49 s on DuckDB at 10M, and 35 of those 40 reads were answered by SQLite because the build of the copy was held back. My reading is that 160 heavy reads among 1.8 million write transactions are too few to repay a copy. Lookup p99 stayed at 1.08 and 0.99 times SQLite's, and the median write at 97 and 101 µs against 90 and 94 µs.
 
-One lookup mark is missed: in `held` at 1M the router's worst lookup p99 is 1.41 times SQLite's (165 against 117 µs, the mark is 1.1).
+One lookup mark is missed: in `held` at 1M the router's worst lookup p99 is 1.41 times SQLite's (165 against 117 µs, the mark is 1.1). The mark looks at the slowest kind of lookup. Kind by kind, the short lookups lose more in ratio and little in time: the largest is 2.6 times (`lookup_doc`, `held` at 1M, 69 against 26 µs).
 
 The study's README expects the `series` trace to keep its copy (#783). In this run the router gave it up.
 

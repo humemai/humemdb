@@ -278,7 +278,7 @@ pub fn aggregate_name(raw: &str) -> R<&'static str> {
 }
 
 /// The type of a call of one of [`FUNCTIONS`] with arguments of these types. `column`: the one argument is a
-/// column name without a qualifier or quotes.
+/// column name without quotes, alone or after the name of its source.
 pub fn aggregate(name: &str, args: &[Ex], column: bool, distinct: bool) -> R<Ex> {
     match (name, args) {
         ("count", _) => Ok(Ex::new(T::Integer)),

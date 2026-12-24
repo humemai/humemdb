@@ -151,6 +151,52 @@ fn int(i: i64) -> Value {
 }
 
 // ---------------------------------------------------------------------------------------------
+// `sum` and `avg` of a column named after its source
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_sum_or_avg_of_a_column_of_a_join_answers_as_sqlite_does() {
+    let dir = scratch("qualified");
+    let db = Database::open(dir.join("q.db")).unwrap();
+    // `u.v` has the name of `m.v` and another type; group 4 has no row in `m`, group 5 only NULLs
+    db.execute_batch(
+        "CREATE TABLE g (id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE m (g INTEGER, v REAL, n INTEGER);
+         CREATE TABLE u (id INTEGER, v TEXT);
+         INSERT INTO g VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e'), (6, 'f'), (7, 'g');
+         INSERT INTO m VALUES (1, 0.1, 1), (1, 0.2, 2), (1, 0.3, NULL), (2, 1e300, 9223372036854775807),
+             (2, 1.0, 1), (2, -1e300, -9223372036854775808), (3, 9e999, 5), (3, -9e999, 6), (5, NULL, NULL),
+             (6, -0.0, 0), (7, 9e999, 9007199254740993), (NULL, 5.0, 5);
+         INSERT INTO u VALUES (1, '05'), (2, 'abc'), (3, NULL);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for f in ["sum", "avg"] {
+        for col in ["m.v", "m.n"] {
+            for join in ["JOIN", "LEFT JOIN"] {
+                for only in ["", " WHERE g.id = 1", " WHERE g.id > 3", " WHERE g.id > 9"] {
+                    let from = format!("FROM g {join} m ON m.g = g.id{only}");
+                    diff(&db, &format!("SELECT {f}({col}) {from}"), &[], &mut t);
+                    diff(
+                        &db,
+                        &format!(
+                            "SELECT g.name, count(*), {f}({col}) {from} GROUP BY g.name ORDER BY 2 DESC, 1"
+                        ),
+                        &[],
+                        &mut t,
+                    );
+                }
+            }
+        }
+        // the type is that of the named source: text is not summed
+        let sql = format!("SELECT {f}(u.v) FROM m JOIN u ON u.id = m.g");
+        assert!(matches!(check(&db, &sql, &[]), Outcome::Kept), "{sql}");
+    }
+    assert!(t.routed >= 30, "routed {}, kept {}", t.routed, t.kept);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
 // the review cases of #645
 // ---------------------------------------------------------------------------------------------
 
@@ -995,10 +1041,51 @@ fn word_before_a_string(g: &mut Lcg) -> String {
     }
 }
 
+/// `sum` and `avg` of a column after the name of its source, over a join. `f` has the names of `e` with other
+/// types, so the type must come from the named source.
+fn qualified_aggregate(g: &mut Lcg) -> String {
+    let other = *g.pick(&["e", "f", "topic"]);
+    let join = *g.pick(&["JOIN", "JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
+    let on = match g.next(4) {
+        0 => "b.id = a.id".to_string(),
+        1 => "b.id = a.j".to_string(),
+        2 => "b.id < a.id".to_string(),
+        _ => format!("b.{} = a.{}", g.pick(&INT_COLS), g.pick(&INT_COLS)),
+    };
+    let (other, on) = match other {
+        "topic" => ("(SELECT id, i, j, r, s FROM e WHERE id < 14)", on),
+        "f" => ("f", "b.id = a.id".to_string()),
+        t => (t, on),
+    };
+    let agg = |g: &mut Lcg| {
+        let f = *g.pick(&["sum", "avg", "avg", "min", "max", "count"]);
+        let source = *g.pick(&["a", "b"]);
+        let col = *g.pick(&["id", "i", "j", "r", "s"]);
+        format!("{f}({source}.{col})")
+    };
+    let (x, y) = (agg(g), agg(g));
+    let key = format!("{}.{}", g.pick(&["a", "b"]), g.pick(&["i", "j", "r", "s"]));
+    let w = match g.next(4) {
+        0 => " WHERE a.id < 0".to_string(),
+        1 => format!(" WHERE a.{} IS NOT NULL", g.pick(&INT_COLS)),
+        _ => String::new(),
+    };
+    match g.next(3) {
+        0 => format!("SELECT {x}, {y}, count(*) FROM e a {join} {other} b ON {on}{w}"),
+        1 => format!(
+            "SELECT {key}, {x}, {y} FROM e a {join} {other} b ON {on}{w} GROUP BY {key} ORDER BY 1, 2, 3"
+        ),
+        _ => format!(
+            "SELECT {key}, count(*), {x} FROM e a {join} {other} b ON {on}{w} GROUP BY {key} ORDER BY 2 DESC, 1 LIMIT 5"
+        ),
+    }
+}
+
 fn statement(g: &mut Lcg) -> (String, Vec<Value>) {
     let mut p = Vec::new();
     // the parameters are numbered in the order the text is written, so the text is built in order
-    let sql = match g.next(23) {
+    let sql = match g.next(24) {
+        23 => qualified_aggregate(g),
         22 => typed_shape(g),
         21 => table_names_and_blobs(g, &mut p),
         16 => unbracketed(g, &mut p),

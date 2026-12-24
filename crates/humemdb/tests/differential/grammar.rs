@@ -999,7 +999,63 @@ impl Gen<'_> {
                 q.offset = Some(Expr::Lit(self.g.next(3).to_string()));
             }
         }
+        if sources > 0
+            && matches!(
+                kind,
+                Kind::Scalar(Ty::Int) | Kind::In(Ty::Int) | Kind::Exists
+            )
+            && self.g.chance(5)
+        {
+            self.outer_by_alias(&mut q, &mut columns, &scopes);
+        }
         (q, columns)
+    }
+
+    /// The one result column becomes a column of a `SELECT` around under a result name, and that name goes
+    /// into an aggregate in `HAVING` or `ORDER BY`: the aggregate is the outer query's in SQLite.
+    fn outer_by_alias(&mut self, q: &mut Query, columns: &mut Vec<(String, Ty)>, scopes: &[Scope]) {
+        let around: Vec<(String, String)> = scopes[..scopes.len() - 1]
+            .iter()
+            .flat_map(|s| s.sources.iter())
+            .filter(|(name, _)| !name.is_empty())
+            .flat_map(|(name, cols)| {
+                cols.iter()
+                    .filter(|c| c.1 == Ty::Int)
+                    .map(move |c| (name.clone(), c.0.clone()))
+            })
+            .collect();
+        if around.is_empty() {
+            return;
+        }
+        let (table, column) = self.g.pick(&around).clone();
+        let alias = if self.g.chance(70) {
+            "zz".to_string()
+        } else {
+            column_name(self.g)
+        };
+        let outer = Expr::Col(
+            Some(written(self.g, &table, 4)),
+            written(self.g, &column, 8),
+        );
+        q.items = vec![Item::Expr(outer, Some(written(self.g, &alias, 20)))];
+        *columns = vec![(alias.clone(), Ty::Int)];
+        q.group = vec![self.column(Ty::Int, scopes)];
+        let f = *self.g.pick(&["max", "min", "count", "sum"]);
+        let used = Expr::Col(None, written(self.g, &alias, 25));
+        let aggregate = Expr::Call(f, Some(Box::new(used)), false);
+        q.distinct = false;
+        q.order.clear();
+        q.having = None;
+        if self.g.chance(60) {
+            let op = *self.g.pick(&COMPARE);
+            let bound = Expr::Lit(small(self.g).to_string());
+            q.having = Some(Expr::Bin(Box::new(aggregate), op, Box::new(bound)));
+        } else {
+            q.order.push((aggregate, ""));
+        }
+        q.single_row = false;
+        q.offset = None;
+        q.limit = q.scalar.then(|| Expr::Lit("1".into()));
     }
 
     /// A column number as a sort or group term, bare, signed, or bracketed.
@@ -1740,14 +1796,22 @@ fn shrink_data(mut schema: Schema, q: &Query) -> Option<Schema> {
         while col < schema.tables[t].cols.len() {
             let mut c = schema.clone();
             let table = &mut c.tables[t];
-            table.cols.remove(col);
+            let (name, _) = table.cols.remove(col);
             for row in &mut table.rows {
                 row.remove(col);
             }
             if col == 0 {
                 table.key = false;
             }
-            if !c.tables[t].cols.is_empty() && differs_on(&c, q) {
+            // a view that names it loses it too: SQLite would read a missing `"name"` as a text
+            let base = table.name.clone();
+            for view in c.tables.iter_mut() {
+                if view.view_of.as_ref() == Some(&base) {
+                    view.cols.retain(|(n, _)| *n != name);
+                    view.key &= col != 0;
+                }
+            }
+            if c.tables.iter().all(|t| !t.cols.is_empty()) && differs_on(&c, q) {
                 schema = c;
             } else {
                 col += 1;

@@ -19,9 +19,11 @@ on:
     branches: [main]
     paths:
       - "crates/humemdb/src/routing.rs"
+      - "crates/humemdb/src/routing/**"
       - "crates/humemdb/src/worth.rs"
       - "crates/humemdb/src/analytics.rs"
       - "crates/humemdb/tests/differential.rs"
+      - "crates/humemdb/tests/differential/**"
       - ".github/workflows/differential-soak.yml"
   pull_request:
     types: [labeled]

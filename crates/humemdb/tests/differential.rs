@@ -4655,6 +4655,10 @@ fn an_aggregate_of_an_outer_column_is_computed_where_sqlite_computes_it() {
             // the column of the SELECT around is also a `GROUP BY` term
             "SELECT (SELECT x FROM a GROUP BY x, o.id HAVING max(o.id) ORDER BY 1 LIMIT 1) FROM o",
             "SELECT (SELECT n FROM a GROUP BY n HAVING max(n) = 5 ORDER BY 1 LIMIT 1) FROM o",
+            // the outer column is named through a result name
+            "SELECT (SELECT o.n AS q FROM e GROUP BY i HAVING max(q) > 5 LIMIT 1) FROM o",
+            "SELECT (SELECT o.n AS q FROM e GROUP BY i ORDER BY max(q) LIMIT 1) FROM o",
+            "SELECT (SELECT o.n + 1 AS q FROM e GROUP BY i HAVING sum(q) > 5 LIMIT 1) FROM o",
             "SELECT (SELECT max(o.n) FROM none) FROM o",
         ],
     );
@@ -4751,18 +4755,36 @@ fn a_grouped_expression_used_again_is_answered_by_the_copy_as_by_sqlite() {
         "CREATE TABLE t (a INTEGER, b INTEGER); INSERT INTO t VALUES (1, 2), (1, 3), (5, 2), (NULL, 4);",
     )
     .unwrap();
-    for sql in [
+    for (sql, params) in [
         "SELECT a + 1, count(*) FROM t GROUP BY a + 1 ORDER BY a + 1",
         "SELECT a + 1, count(*) FROM t GROUP BY a + 1 HAVING a + 1 > 2 ORDER BY 1",
         "SELECT a / 2, count(*) FROM t GROUP BY a / 2 ORDER BY a / 2 DESC",
         "SELECT *, count(*) FROM t GROUP BY 1, 2 ORDER BY 1, 2",
         // the term in brackets is a column number in both engines; nothing here needs it resolved
         "SELECT 7, count(*) FROM t GROUP BY (1)",
+        // brackets around a term or a result column
+        "SELECT a, count(*) FROM t GROUP BY (a) ORDER BY a",
+        "SELECT a + 1, count(*) FROM t GROUP BY (a + 1) ORDER BY (a + 1)",
+        "SELECT (a + 1), count(*) FROM t GROUP BY a + 1 HAVING (a + 1) > 2 ORDER BY 1",
+        // grouped by number or by name, with a `?` in a string
+        "SELECT a || '?', count(*) FROM t GROUP BY 1 ORDER BY 1",
+        "SELECT a || '?' AS k, count(*) FROM t GROUP BY k ORDER BY k",
+        // a result name used again where it is grouped
+        "SELECT a AS k, count(*) FROM t GROUP BY a HAVING k > 0 ORDER BY k",
+        "SELECT a + b AS k, count(*) FROM t GROUP BY k HAVING k > 3 ORDER BY k",
+        "SELECT a + b AS k, count(*) FROM t GROUP BY a, b HAVING k > 3 ORDER BY 1",
+        "SELECT count(*) AS c, a FROM t GROUP BY a HAVING c > 1 ORDER BY c, a",
         // the aggregate's subquery refers to the aggregate's own SELECT
         "SELECT count((SELECT max(u.b) FROM t AS u WHERE u.a = t.a)) FROM t",
-    ] {
-        let sqlite = db.query_on(sql, &[], Engine::Sqlite).unwrap();
-        let copy = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    ]
+    .map(|sql| (sql, Vec::new()))
+    .into_iter()
+    .chain([(
+        "SELECT a + ?, count(*) FROM t GROUP BY 1 ORDER BY 1",
+        vec![Value::Integer(10)],
+    )]) {
+        let sqlite = db.query_on(sql, &params, Engine::Sqlite).unwrap();
+        let copy = db.query_on(sql, &params, Engine::DuckDb).unwrap();
         assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
         assert_eq!(sqlite.rows.to_values(), copy.rows.to_values(), "{sql}");
     }

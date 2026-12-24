@@ -134,6 +134,29 @@ fn lone_name(e: &Expr<'_>) -> Option<String> {
     }
 }
 
+/// The text of an expression without the brackets around all of it.
+fn without_brackets(mut sql: &str) -> &str {
+    while let Some(inside) = sql.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        // the first and the last bracket are a pair only if no other closes the first one
+        let (mut open, mut quote) = (0i32, None);
+        for c in inside.chars() {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '(') => open += 1,
+                (None, ')') => open -= 1,
+                _ => {}
+            }
+            if open < 0 {
+                return sql;
+            }
+        }
+        sql = inside;
+    }
+    sql
+}
+
 fn alias_name<'a, 'b>(a: &'a As<'b>) -> &'a Name<'b> {
     match a {
         As::As(n) | As::Elided(n) => n,
@@ -508,7 +531,8 @@ impl Walk<'_> {
                             }
                             _ => None,
                         };
-                        named.push((cols.len(), node.sql.clone(), w.loose.split_off(mark)));
+                        let loose = w.loose.split_off(mark);
+                        named.push((cols.len(), node.sql.clone(), loose.clone()));
                         let mut item = node.sql;
                         let name = match alias.as_ref().map(alias_name) {
                             Some(a) => {
@@ -520,6 +544,7 @@ impl Walk<'_> {
                                     seen,
                                     position: cols.len() + 1,
                                     copies: !constant(e) && params_in(e, depth)? == 0,
+                                    loose,
                                 });
                                 item = format!("{item} AS {}", ident(a.0)?);
                                 name
@@ -560,7 +585,9 @@ impl Walk<'_> {
             sql.push_str(" WHERE ");
             sql.push_str(&node.sql);
         }
+        // the texts of the terms, without their outer brackets, and the result columns grouped by number or name
         let mut grouped = Vec::new();
+        let mut by_number = Vec::new();
         if let Some(group) = group_by {
             let mut terms = Vec::new();
             for e in group.iter() {
@@ -584,11 +611,11 @@ impl Walk<'_> {
                 });
                 let term = terms.last().cloned().unwrap_or_default();
                 // a column number stands for the result column
-                grouped.push(
-                    number
-                        .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
-                        .map_or(term, |(_, text, _)| text.clone()),
-                );
+                by_number.extend(number);
+                let text = number
+                    .and_then(|n| named.iter().find(|(at, ..)| at + 1 == n))
+                    .map_or(term.as_str(), |(_, text, _)| text);
+                grouped.push(without_brackets(text).to_string());
             }
             sql.push_str(" GROUP BY ");
             sql.push_str(&terms.join(", "));
@@ -661,8 +688,10 @@ impl Walk<'_> {
         // one, or from any row
         let mut loose = self.loose.split_off(mark);
         self.grouping = around;
-        for (_, text, names) in named {
-            if grouped.contains(&text) && !text.contains('?') {
+        for (at, text, names) in named {
+            // a column grouped by its number needs no comparison of texts, which a `?` would not allow
+            let same = !text.contains('?') && grouped.iter().any(|g| g == without_brackets(&text));
+            if by_number.contains(&(at + 1)) || same {
                 outward.extend(names.into_iter().filter(|(of, _)| *of != own));
             } else {
                 loose.extend(names);
@@ -684,7 +713,7 @@ impl Walk<'_> {
         }
         if let Some(limit) = s.limit {
             sql.push_str(" LIMIT ");
-            sql.push_str(&self.count(&limit.expr, "limit")?);
+            sql.push_str(&self.count(&limit.expr)?);
         }
         // an `AND`, `OR`, or NULL beside a sum of integers can decide the expression without the sum (#768)
         if [selected, in_having, in_order]
@@ -696,9 +725,9 @@ impl Walk<'_> {
         Ok((cols, sql))
     }
 
-    /// `LIMIT` and `OFFSET`: SQLite raises a datatype error for a NULL, text, REAL, or computed count, where DuckDB
-    /// answers, so only an integer literal or an integer parameter (#651).
-    fn count(&mut self, e: &Expr<'_>, word: &str) -> R<String> {
+    /// `LIMIT`: SQLite raises a datatype error for a NULL, text, REAL, or computed count, where DuckDB answers,
+    /// so only an integer literal or an integer parameter (#651).
+    fn count(&mut self, e: &Expr<'_>) -> R<String> {
         match e {
             Expr::Literal(Literal::Numeric(n)) if !n.contains(['.', 'e', 'E']) => {
                 return Ok(rules::number(n)?.1);
@@ -712,9 +741,7 @@ impl Walk<'_> {
             }
             _ => {}
         }
-        Err(format!(
-            "`{word}` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not"
-        ))
+        Err("`limit` is not an integer literal or an integer parameter, which SQLite checks and DuckDB does not".into())
     }
 
     /// The sources of a `FROM` clause and its text, without the text of the `ON` conditions.
@@ -956,6 +983,7 @@ impl Walk<'_> {
                     }
                     self.seen.add(a.seen);
                     self.seen.named |= a.seen.arithmetic;
+                    self.loose.extend_from_slice(&a.loose);
                     return Ok(Node {
                         ex: a.ex,
                         sql: format!("({})", a.sql),
@@ -1004,7 +1032,11 @@ impl Walk<'_> {
         }?;
         // a whole expression that `GROUP BY` names is grouped, whatever columns of this `SELECT` it holds;
         // one of a `SELECT` around stays noted, since an aggregate of it is computed there
-        if self.grouping.contains(&node.sql) {
+        if self
+            .grouping
+            .iter()
+            .any(|g| g == without_brackets(&node.sql))
+        {
             let own = std::ptr::from_ref(scope) as usize;
             let kept: Vec<_> = self
                 .loose

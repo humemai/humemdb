@@ -6,7 +6,7 @@
 //! What DuckDB gets: the statement written again from the tree, every operator in brackets (so that DuckDB
 //! groups it as SQLite did), and these forms written so that they keep SQLite's meaning:
 //!
-//! * `sum(x)` and `avg(x)` of one bare column become the aggregates of `exact_sum.rs`, which return SQLite's
+//! * `sum(x)` and `avg(x)` of one column (`x` or `t.x`) become the aggregates of `exact_sum.rs`, which return SQLite's
 //!   bits or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
@@ -1324,8 +1324,14 @@ impl Walk<'_> {
             );
         }
         self.loose.truncate(mark);
-        // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column
-        let column = matches!(args, [Expr::Id(i)] if !i.0.starts_with(['"', '`', '[', '\'']));
+        // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column, bare or with the name
+        // of its source. Their proofs hold for any order of the rows, so a join changes nothing.
+        let column = match args {
+            [Expr::Id(i)] => Some(i.0),
+            [Expr::Qualified(_, n)] => Some(n.0),
+            _ => None,
+        }
+        .is_some_and(|raw| !raw.starts_with(['"', '`', '[', '\'']));
         let distinct = *distinctness == Some(Distinctness::Distinct);
         let ex = rules::aggregate(f, &types, column, distinct)?;
         let call = match (f, types.first().map(|a| a.t)) {

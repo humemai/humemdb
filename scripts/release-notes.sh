@@ -4,9 +4,9 @@
 # Exit 1 when the changelog has no such part, so that a release without notes stops before the upload.
 set -euo pipefail
 tag="${1:?usage: release-notes.sh TAG}"
-notes=$(awk -v head="# Changes in $tag" '/^# / { on = ($0 == head); next } on' "$(dirname "$0")/../CHANGELOG.md")
+notes=$(awk -v head="# Changes in $tag" '/^# (Changes in |Unreleased)/ { on = ($0 == head); next } on' "$(dirname "$0")/../CHANGELOG.md")
 if [[ ! "$notes" =~ [^[:space:]] ]]; then
   echo "::error::CHANGELOG.md has no text under '# Changes in $tag'" >&2
   exit 1
 fi
-printf '%s\n' "$notes" | sed -E "s#\]\((docs|crates|bench|scripts)/#](https://github.com/humemai/humemdb/blob/$tag/\1/#g"
+printf '%s\n' "$notes" | TAG="$tag" perl -pe 's{\]\((?!https?:|mailto:|#)(?:\./)?}{](https://github.com/humemai/humemdb/blob/$ENV{TAG}/}g'

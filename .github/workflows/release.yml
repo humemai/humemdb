@@ -91,7 +91,8 @@ jobs:
           scripts/check-release-tag.sh "$version" || { echo "::error::the version '$version' of pyproject.toml is not a tag name"; exit 1; }
       - name: The notes of a release, from the changelog
         run: |
-          scripts/release-notes.sh 0.5.2 > /dev/null
+          newest=$(sed -n 's/^# Changes in //p' CHANGELOG.md | head -1)
+          scripts/release-notes.sh "$newest" > /dev/null
           if scripts/release-notes.sh 0.5 2>/dev/null; then echo "::error::0.5 has no notes"; exit 1; fi
       - name: The source distribution, built by maturin
         run: uvx maturin==1.16.0 sdist -m crates/humemdb-python/Cargo.toml --out dist

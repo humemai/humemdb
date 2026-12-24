@@ -97,6 +97,14 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # DuckDB is C++, and a wheel must not need a C++ runtime that the machine may lack (#839). Each of
+    # these applies to its own target only. Windows: the runtime is linked statically (the `cc` crate then
+    # compiles DuckDB with /MT), since python.org's CPython does not bring MSVCP140.dll. musl: the linker
+    # takes libstdc++ and libgcc from the static libraries that before-script-linux names below, so that
+    # maturin has no .so to copy into the wheel.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C link-arg=-L/opt/static-cxx
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -115,6 +123,13 @@ jobs:
           manylinux: ${{ matrix.manylinux || 'off' }}
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
           sccache: ${{ github.event_name != 'workflow_dispatch' }}
+          # linker scripts named as the shared libraries, in a folder that is searched first
+          before-script-linux: |
+            if [ "${{ matrix.manylinux }}" = musllinux_1_2 ]; then
+              mkdir -p /opt/static-cxx
+              echo 'INPUT(libstdc++.a)' > /opt/static-cxx/libstdc++.so
+              echo 'GROUP(libgcc_eh.a libgcc.a)' > /opt/static-cxx/libgcc_s.so
+            fi
       - name: Wait before the second try
         if: steps.build.outcome == 'failure'
         run: sleep 30
@@ -131,6 +146,27 @@ jobs:
             echo "|---|---|---:|---:|"
             echo "| ${{ matrix.name }} | \`$(basename "$wheel")\` | $bytes | $(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1e6 }') |"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: The wheel needs no C++ runtime that the machine may lack (Windows and musl)
+        if: runner.os == 'Windows' || matrix.manylinux == 'musllinux_1_2'
+        run: |
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          "$py" - dist/humemdb-*.whl <<'PY'
+          import sys, zipfile
+
+          wheel = zipfile.ZipFile(sys.argv[1])
+          names = wheel.namelist()
+          pyd = [n for n in names if n.endswith(".pyd")]
+          if pyd:
+              # a byte search is enough: a DLL that the import table names is written in the file by name
+              data = wheel.read(pyd[0]).lower()
+              for dll in (b"msvcp140", b"vcruntime140_1"):
+                  assert dll not in data, f"{pyd[0]} names {dll.decode()}"
+          else:
+              libs = [n for n in names if ".so" in n.rsplit("/", 1)[-1]]
+              assert libs == ["humemdb/_humemdb.abi3.so"], f"a library is bundled beside ours: {libs}"
+          print("ok:", pyd or libs)
+          PY
       - name: uv (Linux and macOS)
         if: runner.os != 'Windows' && matrix.manylinux != 'musllinux_1_2'
         run: |

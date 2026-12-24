@@ -286,6 +286,8 @@ def analytics_section(meta, checksum, default_names):
     lines += [f"| {n} | {v} | {lic} | [{t}]({folder}/{t}) |" for n, v, lic, t, _ in rows]
     lines += [
         "",
+        "DuckDB brings a C++ runtime into the package. The Windows wheel links Microsoft's statically (`crt-static`). The musllinux wheel links GCC's libstdc++ and libgcc statically: they are under GPL-3.0 with the GCC Runtime Library Exception 3.1, which lets compiled output that includes them be distributed under the package's own terms. The manylinux and macOS wheels use the system's C++ runtime.",
+        "",
         "The crates it adds, each pinned by its version and checksum in Cargo.lock:",
         "",
         "| package | version | licence | checksum |",

@@ -211,6 +211,8 @@ The Python package is built with this feature, and a Rust build has it only when
 | merge sort tree (salesforce.com) | as in DuckDB v2.0.1 | MIT | [merge-sort-tree.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/merge-sort-tree.txt) |
 | MD5 (Colin Plumb) | as in DuckDB v2.0.1 | public domain | [md5.txt](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/third-party-licenses/duckdb/md5.txt) |
 
+DuckDB brings a C++ runtime into the package. The Windows wheel links Microsoft's statically (`crt-static`). The musllinux wheel links GCC's libstdc++ and libgcc statically: they are under GPL-3.0 with the GCC Runtime Library Exception 3.1, which lets compiled output that includes them be distributed under the package's own terms. The manylinux and macOS wheels use the system's C++ runtime.
+
 The crates it adds, each pinned by its version and checksum in Cargo.lock:
 
 | package | version | licence | checksum |

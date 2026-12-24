@@ -1,0 +1,25 @@
+# No version and no date here: Zenodo takes both from the GitHub release, so a release edits nothing in this file.
+cff-version: 1.2.0
+title: "HumemDB: an embedded multi-model database"
+message: If you use HumemDB, please cite it using the metadata from this file.
+type: software
+authors:
+  - given-names: Taewoon
+    family-names: Kim
+    orcid: "https://orcid.org/0000-0003-2892-0194"
+    affiliation: HumemAI
+repository-code: "https://github.com/humemai/humemdb"
+url: "https://docs.humem.ai/humemdb/"
+abstract: >-
+  HumemDB is an embedded database that keeps tables, documents, graphs, vectors, text, time series, and key-values in one SQLite file and answers
+  SQL and Cypher in the same transactions.
+license: Apache-2.0
+keywords:
+  - embedded database
+  - multi-model database
+  - graph database
+  - Cypher
+  - SQL
+  - SQLite
+  - vector search
+  - full-text search

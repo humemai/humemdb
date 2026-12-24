@@ -214,8 +214,11 @@ pub struct Options {
     pub progress: Option<Progress>,
     /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`)
     /// ranks only the rows the filter selects when they are this many or fewer, and every vector
-    /// of the index otherwise. Both give the same rows in the same order; 0 always ranks the
-    /// index, and a very large number always the selected rows (#160).
+    /// of the index otherwise; 0 always ranks the index, and a very large number always the
+    /// selected rows. The default is 100,000. On a flat index, which is what HumemDB builds, both
+    /// give the same rows in the same order. On an IVF index that you trained yourself, ranking the
+    /// selected rows is exact and ranking the index is approximate, so set this lower to have the
+    /// index used for fewer selected rows (#160).
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer

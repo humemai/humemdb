@@ -35,7 +35,8 @@ fn json(v: &[f64]) -> String {
 #[ignore = "sizing, not a check"]
 fn query_relationships_k10() {
     let n: usize = std::env::var("HUMEMDB_EST_ROWS").map_or(10_000, |v| v.parse().unwrap());
-    let up_to: i64 = std::env::var("HUMEMDB_EST_UPTO").map_or(1000, |v| v.parse().unwrap());
+    let up_to: i64 = std::env::var("HUMEMDB_EST_UPTO")
+        .map_or(Options::default().search_scan_up_to, |v| v.parse().unwrap());
     let dir = std::env::temp_dir().join(format!("humemdb-est-{}", std::process::id()));
     // A leftover directory stops the run here, before the cleanup could delete it.
     std::fs::create_dir(&dir).expect("benchmark directory already exists; remove it and rerun");

@@ -90,7 +90,7 @@ fn a_file_opens_in_wal_mode_with_foreign_keys_on_the_bundled_sqlite() {
     assert_eq!(q("PRAGMA foreign_keys"), Value::from(1));
     assert_eq!(q("PRAGMA busy_timeout"), Value::from(5000));
     // on a reader
-    assert_eq!(q("SELECT sqlite_version()"), Value::from("3.54.1"));
+    assert_eq!(q("SELECT sqlite_version()"), Value::from("3.55.0"));
     assert_eq!(
         q("SELECT count(*) FROM pragma_compile_options WHERE compile_options = 'ENABLE_FTS5'"),
         Value::from(1)

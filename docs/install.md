@@ -36,7 +36,7 @@ uv run python -c "import humemdb; print(humemdb.sqlite_version)"
 ```
 
 ```text
-3.54.1
+3.55.0
 ```
 
 The last line is the version of the SQLite that HumemDB bundles and always runs. The version of HumemDB itself is `humemdb.__version__`:

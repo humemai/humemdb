@@ -61,7 +61,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Sqlite(rusqlite::Error::SqliteFailure(c, _))
-                if c.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+                if c.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
             {
                 let Error::Sqlite(e) = self else {
                     unreachable!()
@@ -119,7 +119,7 @@ impl From<rusqlite::Error> for Error {
     /// refusal.
     fn from(e: rusqlite::Error) -> Self {
         if let rusqlite::Error::SqliteFailure(f, _) = &e
-            && (f.extended_code == rusqlite::ffi::SQLITE_IOERR_DATA
+            && (f.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_DATA
                 // a virtual table that read a page that failed its checksum while it was being
                 // made reports only that it could not be made (full-text and vector indexes)
                 || (f.code == rusqlite::ErrorCode::Unknown && crate::checksum_fault_seen()))

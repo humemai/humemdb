@@ -75,5 +75,6 @@ jobs:
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
       - name: Run the shell blocks of the pages
         run: |
-          git config --global url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb
+          git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb.git
+          git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb
           uv run --no-project --python 3.12 docs-site/run_snippets.py bash

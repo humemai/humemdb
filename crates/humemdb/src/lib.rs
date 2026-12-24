@@ -5654,17 +5654,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // the look for a stray capture at the open is no caller's statement: the first one may come from another thread
+    // the look for a stray capture at the open, and its drop, are no caller's statements: the first one may come from
+    // another thread
     #[cfg(all(feature = "analytics", unix))]
     #[test]
     fn opening_a_database_that_gets_no_copy_does_not_count_the_thread() {
-        let dir = std::env::temp_dir().join(format!("humemdb-856?{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = Database::open(dir.join("d.db")).unwrap();
-        assert!(db.copy_home().is_err(), "the path must be one with no copy");
-        assert_eq!(db.shared.first_thread.load(Ordering::Relaxed), 0);
+        let base = std::env::temp_dir().join(format!("humemdb-856-{}", std::process::id()));
+        let (here, moved) = (base.join("here"), base.join("q?d"));
+        std::fs::create_dir_all(&here).unwrap();
+        let db = Database::open(here.join("d.db")).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
+            .unwrap();
+        assert!(matches!(
+            db.start_build(),
+            crate::analytics::Started::Building
+        ));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while db.copy_building() {
+            assert!(std::time::Instant::now() < until, "the build does not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(db);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::rename(&here, &moved).unwrap();
+        // the first open drops the capture, the second finds none
+        for _ in 0..2 {
+            let db = Database::open(moved.join("d.db")).unwrap();
+            assert!(db.copy_home().is_err(), "the path must be one with no copy");
+            assert_eq!(db.shared.first_thread.load(Ordering::Relaxed), 0);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

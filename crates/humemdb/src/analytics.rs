@@ -603,6 +603,9 @@ impl Database {
                 file.display()
             ));
         }
+        if !file.as_os_str().as_encoded_bytes().contains(&b'?') {
+            return Ok(file);
+        }
         // DuckDB would put its log in another folder, which does not exist (#856)
         let copy = sidecar_path(file);
         if duck_beside(&copy, ".wal").parent() != copy.parent() {
@@ -1206,8 +1209,12 @@ impl Database {
         if !present {
             return Ok(());
         }
-        self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0))
-            .map(|_| ())
+        let dropped = self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0));
+        // the drop counted this thread; the handle is not the caller's yet, so no statement has run
+        self.shared
+            .first_thread
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        dropped.map(|_| ())
     }
 
     /// The drop itself, under the copy's lock, so that no read of this database builds a copy meanwhile; false when there

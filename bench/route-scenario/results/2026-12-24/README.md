@@ -14,19 +14,27 @@ Heavy read time divided by SQLite's, `tune` / `held`, one run each. Below 1 is f
 | document | 0.54 / 0.66 | 0.18 / 0.18 | 0.71 / 0.96 | 0.97 / 0.99 | yes | no |
 | graph | 0.10 / 0.14 | 0.02 / 0.02 | 0.13 / 0.13 | 0.06 / 0.04 | yes | yes |
 
+In the `WITHOUT ROWID` row, the DuckDB columns are not DuckDB speeds: those reads run on SQLite in that arm, after the catch-up and the refused attempt.
+
+Differences between arms are not all routing. Every document read of the router arm ran on SQLite, yet its total in `tune` at 1M is 0.71 of the `sqlite` arm's (a separate build, without DuckDB), and `series_bucket_many_wr`, on SQLite in all three arms, took 132.42, 109.59, and 126.97 s. So marks that are close to their limits are weak, such as the router gap of 0.09 against 0.10 and lookup p99 ratios near 1.1.
+
+Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads, and writes cost it nothing in total: the `duckdb` arm spent 105.8 s less on them than the `sqlite` arm, in a single run. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
+
 ## Where the router loses
 
 In `tune` at 10M, the router sent 81 of 120 table reads to DuckDB. 28 of them had about 250,000 changed rows waiting and took 0.66 to 1.20 s (median 0.79 s); the 53 with none waiting took a median of 0.013 s. Those 28 reads are 24.0 of the router's 45.2 s of table reads, and the 39 reads that stayed on SQLite are 20.4 s.
 
 The code shows that a read goes to DuckDB when the time it saves is more than the predicted wait to catch up (`worth::decide`), and that the pending changes are then applied inside that read, before its query runs (`sync` in `analytical_gated_at`). That the extra time is the catch-up is my inference: the router arm does not time the catch-up on its own.
 
-The `duckdb` arm looks better than a lazy copy can: every lookup there also runs on DuckDB and catches the copy up, so in `tune` at 10M its table reads found a median of 0 and at most 644 changed rows waiting. Its lookups take about 27 ms at p50, so it is a yardstick and not a policy to use.
+The `duckdb` arm looks better than a lazy copy can: every lookup there first tries DuckDB and catches the copy up (those on tables outside the copy are then answered by SQLite), so in `tune` at 10M its table reads found a median of 0 and at most 644 changed rows waiting. Its lookups take about 27 ms at p50, so it is a yardstick and not a policy to use.
 
 Document reads stay on SQLite on purpose: they call `json_extract`, which is not on the list of functions that keep SQLite's meaning on the copy (settled in #857). At 10M that costs 35.64 to 71.79 s against 6.54 to 13.23 s on DuckDB, over one whole trace.
 
 In the `series` trace the router gave the copy up 3 times at 10M and answered every heavy read on SQLite. It therefore misses the gain there: `series_bucket_many` on the rowid table took 30.62 s on the router against 0.49 s on DuckDB at 10M, and 35 of those 40 reads were answered by SQLite because the build of the copy was held back. My reading is that 160 heavy reads among 1.8 million write transactions are too few to repay a copy. Lookup p99 stayed at 1.08 and 0.99 times SQLite's, and the median write at 97 and 101 µs against 90 and 94 µs.
 
 One lookup mark is missed: in `held` at 1M the router's worst lookup p99 is 1.41 times SQLite's (165 against 117 µs, the mark is 1.1).
+
+The study's README expects the `series` trace to keep its copy (#783). In this run the router gave it up.
 
 ## Costs
 
@@ -56,7 +64,7 @@ One value per run, so one outlier sets it.
 
 ## Not run
 
-Not run: the 1 and 2 thread cells, and runs 2 and 3. The rule asks for runs 2 and 3 where a ratio is within 10% of its limit, which holds for `WITHOUT ROWID` time series in `tune` at 1M (0.93, limit 1.0). Its other cells are above their limits, so I expect the "no" to stand.
+Not run: the 1 and 2 thread cells, and runs 2 and 3. The rule asks for runs 2 and 3 where a ratio is within 10% of its limit, which holds for `WITHOUT ROWID` time series in `tune` at 1M (0.93, limit 1.0). Its other cells are above their limits, so I expect the "no" to stand. The repeats of the `series` trace for reads and writes during a build (#748) were not run either.
 
 ## Files
 

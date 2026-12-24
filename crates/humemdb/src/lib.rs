@@ -5654,6 +5654,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // the look for a stray capture at the open is no caller's statement: the first one may come from another thread
+    #[cfg(all(feature = "analytics", unix))]
+    #[test]
+    fn opening_a_database_that_gets_no_copy_does_not_count_the_thread() {
+        let dir = std::env::temp_dir().join(format!("humemdb-856?{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("d.db")).unwrap();
+        assert!(db.copy_home().is_err(), "the path must be one with no copy");
+        assert_eq!(db.shared.first_thread.load(Ordering::Relaxed), 0);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_read_that_a_reader_would_refuse_is_refused_on_the_writer_too() {
         let dir = std::env::temp_dir().join(format!("humemdb-713c-{}", std::process::id()));

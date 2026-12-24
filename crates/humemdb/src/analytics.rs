@@ -1201,7 +1201,9 @@ impl Database {
         let (Some(file), Err(_)) = (self.path(), self.copy_home()) else {
             return Ok(());
         };
-        if !self.snapshot(|c| Ok(read_copy(c)?.present))? {
+        // not a caller's statement: the thread that runs the first one may be another (#916)
+        let present = read_copy(&*self.writer_lease()?)?.present;
+        if !present {
             return Ok(());
         }
         self.drop_capture(&sidecar_path(file), &mut lock(&self.shared.analytics.0))

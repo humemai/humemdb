@@ -282,6 +282,21 @@ fn busy(e: &Error) -> bool {
     }
 }
 
+/// A build or catch-up of the copy that failed.
+#[derive(Clone)]
+struct Failure {
+    /// The schema it was tried at (`schema_mark`). Not `schema_version`: the setup and the drop of the log change that,
+    /// ours and those of another handle on the file, and are no reason to try again (#867).
+    schema: u64,
+    /// The position of the log it was tried at (`-1`: whatever the position, as for a background build, which reads
+    /// the tables). A catch-up that failed on a value stays failed at its position: the next change of any table may
+    /// fix the value, and then it is tried again (#823).
+    at: i64,
+    why: String,
+    /// The drop of the log failed too: it is not tried again either.
+    log_stays: bool,
+}
+
 /// The background build of the copy that `Database::query` starts (#616). At most one runs; after a
 /// failure (other than a busy write lock) none starts until the schema changes or a forced call (`query_on`, `analytical`) runs.
 /// The log of a copy can still be dropped then.
@@ -289,17 +304,9 @@ fn busy(e: &Error) -> bool {
 enum Build {
     #[default]
     Idle,
-    Running {
-        /// The schema version that a failure is remembered under. It follows the schema changes of the copy's own
-        /// setup and drop (`in_schema_change`), which are no reason to try again (#867).
-        version: i64,
-        /// The failure from before a drop of the log, remembered again when the drop ends.
-        failed: Option<String>,
-    },
-    /// The schema version it was tried at, the position of the log it was tried at (`-1`: whatever the position, as for
-    /// a background build, which reads the tables), and why it failed. A catch-up that failed on a value stays failed at
-    /// its position of the log: the next change of any table may fix the value, and then it is tried again (#823).
-    Failed(i64, i64, String),
+    /// Holds the failure from before, while the log that it left is dropped.
+    Running(Option<Failure>),
+    Failed(Failure),
 }
 
 /// What asking for a background build did.
@@ -653,7 +660,7 @@ impl Database {
         // a forced call is the explicit call that lets a failed background build be tried again
         if gate.is_none() {
             match &mut *lock(&self.shared.analytics.2) {
-                Build::Running { failed, .. } => *failed = None,
+                Build::Running(failed) => *failed = None,
                 build => *build = Build::Idle,
             }
         }
@@ -669,9 +676,23 @@ impl Database {
             && position >= 0
             && !e.to_string().contains("kept changing")
         {
-            let mut build = lock(&self.shared.analytics.2);
-            if matches!(*build, Build::Idle) {
-                *build = Build::Failed(version, position, e.to_string());
+            // not recorded when the schema has changed since the catch-up's snapshot: the next one is another try
+            let schema = self.snapshot(|c| {
+                let now: i64 = c
+                    .conn
+                    .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+                Ok((now == version).then_some(schema_mark(c)?))
+            });
+            if let Ok(Some(schema)) = schema {
+                let mut build = lock(&self.shared.analytics.2);
+                if matches!(*build, Build::Idle) {
+                    *build = Build::Failed(Failure {
+                        schema,
+                        at: position,
+                        why: e.to_string(),
+                        log_stays: false,
+                    });
+                }
             }
         }
         if let Some(why) = synced? {
@@ -769,23 +790,24 @@ impl Database {
 
     /// Whether a background build of the copy runs now.
     pub(crate) fn copy_building(&self) -> bool {
-        matches!(*lock(&self.shared.analytics.2), Build::Running { .. })
+        matches!(*lock(&self.shared.analytics.2), Build::Running(_))
     }
 
-    /// Why the last background build or catch-up failed at this schema version, if it did.
-    pub(crate) fn build_failure(
-        &self,
-        schema_version: i64,
-        position: Option<i64>,
-    ) -> Option<String> {
-        match &*lock(&self.shared.analytics.2) {
-            Build::Failed(v, at, why)
-                if *v == schema_version && (*at < 0 || position.is_some_and(|p| p == *at)) =>
-            {
-                Some(why.clone())
-            }
-            _ => None,
-        }
+    /// Why the last background build or catch-up failed at the schema of now, if it did.
+    pub(crate) fn build_failure(&self, position: Option<i64>) -> Option<String> {
+        self.failure_now()
+            .filter(|f| f.at < 0 || position.is_some_and(|p| p == f.at))
+            .map(|f| f.why)
+    }
+
+    /// The failure that is remembered, when the schema is still the one it happened at. The schema is read only when
+    /// there is a failure.
+    fn failure_now(&self) -> Option<Failure> {
+        let failure = match &*lock(&self.shared.analytics.2) {
+            Build::Failed(f) => f.clone(),
+            _ => return None,
+        };
+        (self.snapshot(schema_mark).ok() == Some(failure.schema)).then_some(failure)
     }
 
     /// Whether a background build or catch-up is still marked as running (for the tests).
@@ -917,12 +939,12 @@ impl Database {
     }
 
     /// Start building the copy on a thread of its own, unless one runs or the last one failed at this
-    /// schema version (#616). The thread holds a handle of the database and the copy's lock, takes
+    /// schema (#616). The thread holds a handle of the database and the copy's lock, takes
     /// the SQLite side in one read transaction on a reader (the writer is not held), and builds as
     /// `rebuild` does. When every other handle is dropped it stops at the next page and ends,
     /// freeing the database; it never blocks a close.
-    pub(crate) fn start_build(&self, schema_version: i64) -> Started {
-        self.start_work(schema_version, Work::Build, None)
+    pub(crate) fn start_build(&self) -> Started {
+        self.start_work(Work::Build, None)
     }
 
     /// Build the copy for a read that saves more than the build costs, and wait for it, at most `limit` (#748). The wait
@@ -930,12 +952,11 @@ impl Database {
     /// that thread may even wait for this read. The generation of the build that is done, or why the copy cannot answer.
     pub(crate) fn build_and_wait(
         &self,
-        schema_version: i64,
         limit: std::time::Duration,
     ) -> std::result::Result<u64, String> {
         use std::sync::mpsc::{RecvTimeoutError, channel};
         let (done, wait) = channel::<()>();
-        match self.start_work(schema_version, Work::PaidBuild, Some(done)) {
+        match self.start_work(Work::PaidBuild, Some(done)) {
             Started::Building => {}
             Started::NoReader => {
                 return Err("SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it".into());
@@ -984,10 +1005,9 @@ impl Database {
             {
                 Err("SQLite: the rebuild of the copy could not get a lock it needs (SQLite's write lock or the copy's file lock) that another thread or process holds for longer than the busy timeout, so it takes longer than predicted and a later read starts it again".into())
             }
-            // whatever the schema version: the build's own setup moves it
             _ => match &*lock(&self.shared.analytics.2) {
-                Build::Failed(_, at, why) if *at < 0 => {
-                    Err(format!("SQLite: the build of the copy failed ({why})"))
+                Build::Failed(f) if f.at < 0 => {
+                    Err(format!("SQLite: the build of the copy failed ({})", f.why))
                 }
                 _ => Ok(generation),
             },
@@ -997,42 +1017,36 @@ impl Database {
     /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
     /// no rebuild starts now (#748). A rebuild reads the tables, not the log, and sets a new log up, so until then every
     /// write would pay for entries that nothing reads.
-    pub(crate) fn start_log_drop(&self, schema_version: i64) {
+    pub(crate) fn start_log_drop(&self) {
         // nothing to wait for: a read that comes meanwhile runs on SQLite
         self.shared
             .judged
             .catch_up_price_ns
             .store(0, std::sync::atomic::Ordering::Relaxed);
         // whatever keeps it from starting also keeps a build from starting, which the next read that wants one reports
-        let _ = self.start_work(schema_version, Work::DropLog, None);
+        let _ = self.start_work(Work::DropLog, None);
     }
 
-    fn start_work(
-        &self,
-        schema_version: i64,
-        work: Work,
-        done: Option<std::sync::mpsc::Sender<()>>,
-    ) -> Started {
+    fn start_work(&self, work: Work, done: Option<std::sync::mpsc::Sender<()>>) -> Started {
         if self.shared.readers.max == 0 {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
         }
+        // before the lock below: it reads the schema
+        let failure = self.failure_now();
         let mut build = lock(&self.shared.analytics.2);
-        let failed = match &*build {
-            Build::Running { .. } => return Started::Building,
-            Build::Failed(v, at, why) if *v == schema_version && *at < 0 => {
+        let before = match (&*build, failure) {
+            (Build::Running(_), _) => return Started::Building,
+            (Build::Failed(_), Some(f)) if f.at < 0 => {
                 // nothing is built again, but a log that nothing can use is still dropped (#867)
-                if work != Work::DropLog {
-                    return Started::Failed(why.clone());
+                if work != Work::DropLog || f.log_stays {
+                    return Started::Failed(f.why);
                 }
-                Some(why.clone())
+                Some(f)
             }
             _ => None,
         };
-        *build = Build::Running {
-            version: schema_version,
-            failed,
-        };
+        *build = Build::Running(before);
         let build_gen = self
             .shared
             .judged
@@ -1065,6 +1079,8 @@ impl Database {
                 let guard = guard;
                 guard.attach();
                 let db = db;
+                // the schema this is tried at; one that cannot be read matches none, so a failure is tried again
+                let schema = db.snapshot(schema_mark).unwrap_or_default();
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
@@ -1080,16 +1096,16 @@ impl Database {
                     .catch_up_price_ns
                     .store(0, std::sync::atomic::Ordering::Relaxed);
                 let mut build = lock(&db.shared.analytics.2);
-                let (version, failed) = match &mut *build {
-                    Build::Running { version, failed } => (*version, failed.take()),
-                    _ => (schema_version, None),
+                let before = match &mut *build {
+                    Build::Running(before) => before.take(),
+                    _ => None,
                 };
-                let done_or_as_before = || match failed {
-                    Some(why) => Build::Failed(version, -1, why),
+                let done_or_as_before = |before: Option<Failure>| match before {
+                    Some(f) => Build::Failed(f),
                     None => Build::Idle,
                 };
                 *build = match outcome {
-                    Ok(()) => done_or_as_before(),
+                    Ok(()) => done_or_as_before(before),
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
                     // wrong with the copy, so a later read starts a build again
@@ -1107,13 +1123,26 @@ impl Database {
                             .judged
                             .build_busy_gen
                             .store(build_gen, std::sync::atomic::Ordering::Relaxed);
-                        done_or_as_before()
+                        done_or_as_before(before)
                     }
-                    Err(e) => Build::Failed(version, -1, e.to_string()),
+                    // a drop that fails keeps the reason of the failed build, and is not tried at every read
+                    Err(e) => Build::Failed(match before {
+                        Some(f) => Failure {
+                            log_stays: true,
+                            ..f
+                        },
+                        None => Failure {
+                            schema,
+                            at: -1,
+                            why: e.to_string(),
+                            log_stays: work == Work::DropLog,
+                        },
+                    }),
                 };
             });
         if let Err(e) = spawned {
-            *build = Build::Failed(schema_version, -1, format!("no thread: {e}"));
+            // a failure that cannot be tied to a schema is tried again, as a thread may be had then
+            *build = Build::Idle;
             return Started::Failed(format!("no thread: {e}"));
         }
         Started::Building
@@ -1521,11 +1550,6 @@ impl Database {
                 }
                 if sv != was {
                     crate::lock(&self.shared.programs).moved(was);
-                    if let Build::Running { version, .. } = &mut *lock(&self.shared.analytics.2)
-                        && *version == was
-                    {
-                        *version = sv;
-                    }
                 }
                 Ok(v)
             }
@@ -1561,6 +1585,28 @@ fn checkpoint_after_read(c: &Connection) {
 }
 
 /// The names of the triggers this module made.
+/// A hash of the schema without the copy's own objects (the log, the state, the triggers) and SQLite's.
+fn schema_mark(c: &Connection) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut read = c
+        .conn
+        .prepare_cached("SELECT name, sql FROM main.sqlite_schema ORDER BY name")?;
+    let mut rows = read.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        if name == LOG
+            || name == STATE
+            || name.starts_with(ANALYTICS_PREFIX)
+            || name.starts_with("sqlite_")
+        {
+            continue;
+        }
+        (name, row.get::<_, Option<String>>(1)?).hash(&mut hash);
+    }
+    Ok(hash.finish())
+}
+
 fn capture_triggers(c: &Connection) -> Result<Vec<String>> {
     let mut st = c.conn.prepare(
         "SELECT name FROM main.sqlite_schema WHERE type = 'trigger' \

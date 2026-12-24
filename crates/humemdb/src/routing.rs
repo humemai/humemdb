@@ -1122,7 +1122,7 @@ impl Database {
         // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb
             && pending > 0
-            && let Some(why) = self.build_failure(facts.version, Some(position))
+            && let Some(why) = self.build_failure(Some(position))
         {
             return Err(last_work_failed(&why));
         }
@@ -1141,7 +1141,7 @@ impl Database {
                 worth::cost::catchup_ns(est.duck_rows, pending) as u64,
                 std::sync::atomic::Ordering::Relaxed,
             );
-            let started = self.start_build(facts.version);
+            let started = self.start_build();
             if !matches!(started, Started::Building) {
                 price.store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1175,12 +1175,12 @@ impl Database {
                 }
                 Ok((verdict.reason, est, None))
             }
-            Some(version) => {
+            Some(_) => {
                 // no build until the schema changes or a forced read runs, so the log that only a build would replace
                 // goes now (#867)
-                if let Some(why) = self.build_failure(version, None) {
+                if let Some(why) = self.build_failure(None) {
                     if useless_log {
-                        self.start_log_drop(version);
+                        self.start_log_drop();
                     }
                     return Err(last_work_failed(&why));
                 }
@@ -1211,7 +1211,7 @@ impl Database {
                     let limit = std::time::Duration::from_nanos(
                         verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
                     );
-                    return match self.build_and_wait(version, limit) {
+                    return match self.build_and_wait(limit) {
                         Ok(generation) => Ok((
                             format!(
                                 "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
@@ -1238,7 +1238,7 @@ impl Database {
                     // no build until what the reads missed pays for it (#861): this read adds to the sum, and the writes until
                     // then log nothing
                     if useless_log {
-                        self.start_log_drop(version);
+                        self.start_log_drop();
                     }
                     note(Some(Note::Miss {
                         duck: est.duck_ns(),
@@ -1261,7 +1261,7 @@ impl Database {
                     .judged
                     .catch_up_price_ns
                     .store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                Err(match self.start_build(version) {
+                Err(match self.start_build() {
                     Started::Building => format!(
                         "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                         verdict.reason

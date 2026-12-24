@@ -1194,6 +1194,18 @@ fn a_first_build_that_fails_is_tried_once_for_each_schema_and_leaves_no_log() {
     assert!(triggers(&db) > 0, "the failed build left no log to drop");
     until_log_dropped(&db);
     says_failed_and_does_not_build(&db, 1);
+    // another handle on the file tries once of its own; its setup and drop are no new schema for the first one
+    let other = Database::open(dir.join("u.db")).unwrap();
+    until_build_starts(&other, AGG);
+    while other.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    until_log_dropped(&other);
+    for _ in 0..3 {
+        says_failed_and_does_not_build(&db, 1);
+        says_failed_and_does_not_build(&other, 1);
+    }
+    drop(other);
     // another schema: the build is tried again, fails again, and again only once
     db.execute_batch("CREATE TABLE other (x INTEGER)").unwrap();
     until_build_starts(&db, AGG);

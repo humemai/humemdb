@@ -1,6 +1,6 @@
 # The agent-memory scenario for the DuckDB path (humemdb#651)
 
-HumemDB stores everything in SQLite and can keep a DuckDB copy for heavy reads (cargo feature `analytics`, not in the published wheel). This study replays one realistic agent-memory trace against every policy, to answer, per data model, whether the DuckDB path pays, and whether the router reaches it today. Written before any run: the questions, the reading rule and the "not worth it" conditions below do not change after a result is read; an amendment is dated and posted on #651 first.
+HumemDB stores everything in SQLite and can keep a DuckDB copy for heavy reads (cargo feature `analytics`, which the Python package has from 0.6). This study replays one realistic agent-memory trace against every policy, to answer, per data model, whether the DuckDB path pays, and whether the router reaches it today. Written before any run: the questions, the reading rule and the "not worth it" conditions below do not change after a result is read; an amendment is dated and posted on #651 first.
 
 The correctness gate is separate and comes first: `crates/humemdb/tests/differential.rs` and the shadow mode (`HUMEMDB_SHADOW=1`) run every statement that goes to DuckDB on SQLite too and compare the answers. This kit also compares every heavy read of the `duckdb` and `router` arms with the `sqlite` arm (a checksum per read), and a wrong answer voids the model.
 

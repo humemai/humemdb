@@ -19,7 +19,7 @@ REPO = "https://github.com/humemai/humemdb"
 # (group, pattern on the subject), first match wins; the groups print in this order.
 GROUPS = [
     "Language (Cypher and SQL)",
-    "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
+    "DuckDB copy and routing",
     "Safety",
     "Speed",
     "Python and install",
@@ -31,7 +31,7 @@ GROUPS = [
 ]
 RULES = [
     (
-        "DuckDB copy and routing (behind the analytics feature, not in the wheel)",
+        "DuckDB copy and routing",
         r"^(DuckDB copy|Routing|routing:|Database::query|Take the rebuild lock|analytics:|Cypher reads that could be heavy|Analytical copy|Automatic engine choice|Engine choice|Keep the choice of engine|Give up the DuckDB copy|Do not refresh the DuckDB copy|Keep the compiled programs across the analytical copy|Stop the background copy|rebuild:|Document and measure what a write costs while the DuckDB|DuckDB reads|The engine-choice tests|A text with no semicolon is not counted in a new DuckDB|Exact sum|fix\(routing\)|Route sum)",
     ),
     ("Evidence (agent tasks)", r"^Agent tasks"),

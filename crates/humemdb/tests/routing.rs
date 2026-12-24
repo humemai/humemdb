@@ -1083,7 +1083,7 @@ fn a_copy_behind_by_less_than_the_share_is_caught_up_not_rebuilt() {
 }
 
 #[test]
-fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_builds() {
+fn a_rebuild_that_fails_drops_the_log_and_the_next_forced_read_builds() {
     let (db, dir) = sized("far-fails", 600_000);
     db.execute_batch("CREATE TABLE tx (id INTEGER PRIMARY KEY, s TEXT)")
         .unwrap();
@@ -1101,6 +1101,7 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
     // the log, and the old copy with it
     db.set_route_observing(false);
     db.set_route_observed(AGG, Some(60e9), None);
+    let builds = db.copy_builds_started();
     let mut why = String::new();
     for _ in 0..600 {
         why = db.query_routed(AGG, &[]).unwrap().reason.to_string();
@@ -1114,9 +1115,58 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
         "{why}"
     );
     db.set_route_observed(AGG, None, None);
-    // every read after it says so, not only one that would pay for another build
-    for read in 1..6 {
+    // the next read drops the log, which nothing can use, and the old copy with it (#867); every read after it still
+    // names the failure, and none starts the same build again
+    until_log_dropped(&db);
+    says_failed_and_does_not_build(&db, builds + 1);
+    assert!(!dir.join("a.db-duckdb").exists());
+    // reads are right on SQLite
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    // the cause gone, a forced read builds, and answers as SQLite does
+    db.execute("DELETE FROM tx", &[]).unwrap();
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    same(AGG, &sqlite_rows(&db), &forced.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The triggers on the database: the capture of the copy is the only thing that makes any in these tests.
+fn triggers(db: &Database) -> i64 {
+    let rows = db
+        .query(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    match rows[0][0] {
+        Value::Integer(n) => n,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+/// Reads until the triggers and the log are gone.
+fn until_log_dropped(db: &Database) {
+    for _ in 0..600 {
+        db.query_routed(AGG, &[]).unwrap();
+        while db.copy_is_building() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if triggers(db) == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the log and its triggers are still there");
+}
+
+/// Forty reads, which would pay for a build many times over: each names the failure, and no build starts.
+fn says_failed_and_does_not_build(db: &Database, builds: usize) {
+    for read in 0..40 {
         let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
         assert!(
             got.reason
                 .contains("last build or catch-up of the copy failed"),
@@ -1124,12 +1174,47 @@ fn a_rebuild_that_fails_leaves_the_old_copy_in_use_and_the_next_forced_read_buil
             got.reason
         );
     }
-    // the old copy file is still there, and reads are right on SQLite
-    assert!(dir.join("a.db-duckdb").exists());
-    let got = db.query_routed(AGG, &[]).unwrap();
-    assert_eq!(got.engine, Engine::Sqlite);
-    same(AGG, &sqlite_rows(&db), &got.rows);
-    // the cause gone, a forced read builds, and answers as SQLite does
+    assert_eq!(db.copy_builds_started(), builds);
+    assert_eq!(triggers(db), 0);
+}
+
+// The build sets up the log and the triggers, which changes the schema version: its failure is remembered under the
+// version after that setup, not the one before it (#867).
+#[test]
+fn a_first_build_that_fails_is_tried_once_for_each_schema_and_leaves_no_log() {
+    let (db, dir) = unbuilt("first-fails", 600_000);
+    db.execute_batch(
+        "CREATE TABLE tx (id INTEGER PRIMARY KEY, s TEXT); INSERT INTO tx (s) VALUES (x'6162')",
+    )
+    .unwrap();
+    until_build_starts(&db, AGG);
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(triggers(&db) > 0, "the failed build left no log to drop");
+    until_log_dropped(&db);
+    says_failed_and_does_not_build(&db, 1);
+    // another handle on the file tries once of its own; its setup and drop are no new schema for the first one
+    let other = Database::open(dir.join("u.db")).unwrap();
+    until_build_starts(&other, AGG);
+    while other.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    until_log_dropped(&other);
+    for _ in 0..3 {
+        says_failed_and_does_not_build(&db, 1);
+        says_failed_and_does_not_build(&other, 1);
+    }
+    drop(other);
+    // another schema: the build is tried again, fails again, and again only once
+    db.execute_batch("CREATE TABLE other (x INTEGER)").unwrap();
+    until_build_starts(&db, AGG);
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    until_log_dropped(&db);
+    says_failed_and_does_not_build(&db, 2);
+    // the cause gone, a forced read builds
     db.execute("DELETE FROM tx", &[]).unwrap();
     let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
     assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
@@ -1178,6 +1263,8 @@ fn a_build_that_met_a_long_write_is_started_again_by_a_later_read() {
         db.copy_builds_started() >= 2,
         "no build was started again: {why}"
     );
+    // the build that only met the lock is not counted as work that no read used (#867): one start is, the running one
+    assert_eq!(db.route_unrepaid(), 1);
     free.send(()).unwrap();
     long_write.join().unwrap();
     let after = until_duckdb(&db, AGG);
@@ -2527,6 +2614,21 @@ fn a_catch_up_that_failed_on_a_value_is_not_tried_again_until_the_table_changes(
         token(&db),
         tried,
         "a read tried the failed catch-up again and wrote a token"
+    );
+    // a write to another row is another try; that failure is remembered in place of the older one
+    db.execute("UPDATE big SET amount = 0 WHERE id = 6", &[])
+        .unwrap();
+    db.query_routed(AGG, &[]).unwrap();
+    let second = token(&db);
+    assert_ne!(second, tried, "the write did not make the read try again");
+    for _ in 0..3 {
+        let again = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(again.engine, Engine::Sqlite, "{}", again.reason);
+    }
+    assert_eq!(
+        token(&db),
+        second,
+        "after another write, a read tried the failed catch-up again and wrote a token"
     );
     // the value fixed: the table changed, and the copy is tried again
     db.execute("UPDATE big SET grp = 1 WHERE id = 5", &[])

@@ -499,8 +499,8 @@ pub fn init_for_fork() {
 
 static CONFIGURED: std::sync::Once = std::sync::Once::new();
 
-/// Whether this library has set SQLite up, which is when a first database was opened: before
-/// that, SQLite has not started and has no mutex that a thread could hold.
+/// Whether this library has set SQLite up, which is when a first database was opened, or at [`init_for_fork`]:
+/// before that, SQLite has not started and has no mutex that a thread could hold.
 pub fn sqlite_started() -> bool {
     CONFIGURED.is_completed()
 }

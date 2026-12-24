@@ -1277,7 +1277,8 @@ mod permissions {
             if forced {
                 db.analytical_internal(SUM, &[]).unwrap_err();
             } else {
-                db.query_routed(SUM, &[]).unwrap();
+                let routed = db.query_routed(SUM, &[]).unwrap();
+                assert!(routed.reason.contains("permissions"), "{}", routed.reason);
                 // a routed read leaves the removal to the background thread
                 while db.copy_is_building() {
                     std::thread::yield_now();

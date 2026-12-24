@@ -744,7 +744,16 @@ impl Database {
             (Some(why), false) => key.map(|k| (k, why.clone())),
             _ => None,
         };
-        refused.map_or(Ok(()), |why| Err(Error::Open(why)))
+        // a routed read stays off a wider copy, which may be there until the removal is done
+        let wider = (remove && !inline).then(|| {
+            format!(
+                "{}: a copy that more users can read than the database is being removed",
+                crate::copy_mode::REFUSED
+            )
+        });
+        refused
+            .or(wider)
+            .map_or(Ok(()), |why| Err(Error::Open(why)))
     }
 
     /// Run the removal of [`Database::check_copy_readers`] in the background, at most once a second: one that cannot

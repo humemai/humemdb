@@ -2615,6 +2615,23 @@ fn a_catch_up_that_failed_on_a_value_is_not_tried_again_until_the_table_changes(
         tried,
         "a read tried the failed catch-up again and wrote a token"
     );
+    // a change of the schema is another try; that failure is remembered in place of the older one
+    db.execute("CREATE TABLE other (id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.query_routed(AGG, &[]).unwrap();
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let tried = token(&db);
+    for _ in 0..3 {
+        let again = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(again.engine, Engine::Sqlite, "{}", again.reason);
+    }
+    assert_eq!(
+        token(&db),
+        tried,
+        "after a change of the schema, a read tried the failed catch-up again and wrote a token"
+    );
     // the value fixed: the table changed, and the copy is tried again
     db.execute("UPDATE big SET grp = 1 WHERE id = 5", &[])
         .unwrap();

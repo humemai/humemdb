@@ -674,7 +674,7 @@ impl Database {
             && gate.is_some()
             && !busy(e)
             && position >= 0
-            && !e.to_string().contains("kept changing")
+            && !schema_moved(e)
         {
             // not recorded when the schema has changed since the catch-up's snapshot: the next one is another try
             let schema = self.snapshot(|c| {
@@ -685,7 +685,13 @@ impl Database {
             });
             if let Ok(Some(schema)) = schema {
                 let mut build = lock(&self.shared.analytics.2);
-                if matches!(*build, Build::Idle) {
+                // an older failure gives way (this catch-up ran in spite of it), but not a build that failed meanwhile
+                let stays = match &*build {
+                    Build::Idle => false,
+                    Build::Running(_) => true,
+                    Build::Failed(f) => f.at < 0 && f.schema == schema,
+                };
+                if !stays {
                     *build = Build::Failed(Failure {
                         schema,
                         at: position,
@@ -804,7 +810,7 @@ impl Database {
     /// there is a failure.
     fn failure_now(&self) -> Option<Failure> {
         let failure = match &*lock(&self.shared.analytics.2) {
-            Build::Failed(f) => f.clone(),
+            Build::Failed(f) | Build::Running(Some(f)) => f.clone(),
             _ => return None,
         };
         (self.snapshot(schema_mark).ok() == Some(failure.schema)).then_some(failure)
@@ -1080,7 +1086,7 @@ impl Database {
                 guard.attach();
                 let db = db;
                 // the schema this is tried at; one that cannot be read matches none, so a failure is tried again
-                let schema = db.snapshot(schema_mark).unwrap_or_default();
+                let schema = db.snapshot_ending(false, schema_mark).unwrap_or_default();
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
@@ -1125,6 +1131,8 @@ impl Database {
                             .store(build_gen, std::sync::atomic::Ordering::Relaxed);
                         done_or_as_before(before)
                     }
+                    // other statements changed the schema all along: the next read is another try
+                    Err(e) if schema_moved(&e) => done_or_as_before(before),
                     // a drop that fails keeps the reason of the failed build, and is not tried at every read
                     Err(e) => Build::Failed(match before {
                         Some(f) => Failure {
@@ -1141,8 +1149,11 @@ impl Database {
                 };
             });
         if let Err(e) = spawned {
-            // a failure that cannot be tied to a schema is tried again, as a thread may be had then
-            *build = Build::Idle;
+            // not remembered, as a thread may be had at the next try; the failure of the build before a drop stays
+            *build = match std::mem::replace(&mut *build, Build::Idle) {
+                Build::Running(Some(f)) => Build::Failed(f),
+                _ => Build::Idle,
+            };
             return Started::Failed(format!("no thread: {e}"));
         }
         Started::Building
@@ -1347,9 +1358,7 @@ impl Database {
                 Step::Setup => self.setup()?,
             }
         }
-        Err(analytics_error(
-            "the schema of the database kept changing while the analytical copy was set up: call again",
-        ))
+        Err(analytics_error(SCHEMA_MOVED))
     }
 
     /// Record a new token in SQLite's state table, with `prev` (the token of the copy that is being
@@ -1446,6 +1455,16 @@ impl Database {
 
     /// Run `f` in one read transaction: on a reader, else (no readers) on the writer.
     pub(crate) fn snapshot<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.snapshot_ending(true, f)
+    }
+
+    /// [`Database::snapshot`]; without `checkpoint`, the background thread does not write the log back after it (a read
+    /// may wait for what the thread does next).
+    fn snapshot_ending<T>(
+        &self,
+        checkpoint: bool,
+        f: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
         let run = |c: &Connection| -> Result<T> {
             // the two statements stay prepared: a choice opens a few snapshots (#616)
             c.conn.prepare_cached("BEGIN")?.execute([])?;
@@ -1455,7 +1474,7 @@ impl Database {
                 .conn
                 .prepare_cached("ROLLBACK")
                 .and_then(|mut st| st.execute([]));
-            if crate::copy_life::on_worker() {
+            if checkpoint && crate::copy_life::on_worker() {
                 checkpoint_after_read(c);
             }
             out
@@ -1582,6 +1601,14 @@ fn checkpoint_after_read(c: &Connection) {
             Err(_) => break,
         }
     }
+}
+
+/// The copy could not be set up, as other statements changed the schema at every try.
+const SCHEMA_MOVED: &str =
+    "the schema of the database kept changing while the analytical copy was set up: call again";
+
+fn schema_moved(e: &Error) -> bool {
+    e.to_string().contains(SCHEMA_MOVED)
 }
 
 /// A hash of the schema without the copy's own objects (the log, the state, the triggers) and SQLite's.

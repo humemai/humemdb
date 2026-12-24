@@ -796,7 +796,10 @@ impl Database {
                     .into(),
             ));
         }
-        self.check_copy_readers(file, true)?;
+        // a gated read is the router's, which has just asked
+        if gate.is_none() {
+            self.check_copy_readers(file, true)?;
+        }
         if !surely_one_statement(sql) && statement_count(sql)? != 1 {
             return Err(Error::Misuse(
                 "an analytical query is one statement: a batch would run its first statements before the \
@@ -1548,7 +1551,8 @@ impl Database {
     ) -> Result<Option<String>> {
         // asked again before rows are written: the permissions or the umask may have changed since the read that
         // wanted this work was judged, or another process may have left a wider file
-        if let Some(file) = self.path()
+        if gate.is_none()
+            && let Some(file) = self.path()
             && !crate::copy_mode::everyone_reads(crate::copy_mode::key(file))
         {
             use crate::copy_mode::Verdict;

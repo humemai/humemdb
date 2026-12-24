@@ -134,10 +134,13 @@ pub(crate) enum CopyState {
     Busy,
 }
 
+/// How long routed reads go by the last look at who may read the copy, and wait before they try a removal again.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Default)]
 struct Readers {
-    /// Why there is no copy, with the database's mode and group this was found for.
-    refusal: Option<((u32, u32), String)>,
+    /// What the last look found: when, for which mode and group of the database, and why there is no copy, if so.
+    looked: Option<(std::time::Instant, (u32, u32), Option<String>)>,
     /// When the last removal was started in the background.
     removal_tried: Option<std::time::Instant>,
 }
@@ -488,13 +491,18 @@ fn copy_files(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Remove the files of the copy at `path`, under its lock ([`Error::Busy`] when another process holds it). As
-/// everywhere, a file that is not shown to be of this code stays, and the call says so.
+/// everywhere, a file that is not shown to be of this code stays; the others go, and then the call says so.
 fn discard_copy(path: &Path) -> Result<()> {
     let _lock = lock_file(path)?;
+    let mut stays = Ok(());
     for p in [path.to_owned(), with_suffix(path, ".building")] {
-        if let Some(old) = open_existing(&p, true)? {
-            drop(old);
-            remove_copy(&p);
+        match open_existing(&p, true) {
+            Ok(Some(old)) => {
+                drop(old);
+                remove_copy(&p);
+            }
+            Ok(None) => {}
+            Err(e) => stays = stays.and(Err(e)),
         }
     }
     // ours by its name (#787)
@@ -510,7 +518,7 @@ fn discard_copy(path: &Path) -> Result<()> {
         // the folder goes only when nothing else is in it
         let _ = std::fs::remove_dir(duck_beside(&base, ".tmp"));
     }
-    Ok(())
+    stays
 }
 
 /// The logs of the file at `path`, also those of a checkpoint that a kill cut short.
@@ -691,9 +699,9 @@ impl Database {
     /// Called before the copy of `file` is used: whether this process may use it ([`crate::copy_mode`]). What is
     /// readable by more users than the database is removed, and so is the capture of a database that has no copy and
     /// may get none; a private copy that another process keeps stays. With `inline` false, for a routed read, the
-    /// removal runs on the background thread, so that the read waits for no writer. Such a read also keeps a refusal
-    /// for the database's mode and group, once there was nothing left to remove, so that the next one makes no file
-    /// to learn it again; a forced read and a build ([`Database::sync`]) always look.
+    /// removal runs on the background thread, so that the read waits for no writer. Routed
+    /// reads look once in [`LOOK_EVERY`] while the database's mode and group stay the same, as a look makes a file;
+    /// a forced read and a build ([`Database::sync`]) always look.
     pub(crate) fn check_copy_readers(&self, file: &Path, inline: bool) -> Result<()> {
         use crate::copy_mode::Verdict;
         let key = crate::copy_mode::key(file);
@@ -702,14 +710,13 @@ impl Database {
             return Ok(());
         }
         let path = sidecar_path(file);
-        let kept = (!inline)
-            .then(|| lock(&self.shared.analytics.9).refusal.clone())
-            .flatten()
-            .filter(|(k, _)| Some(*k) == key)
-            .map(|(_, why)| why);
-        // a kept refusal answers: it is kept only when there was nothing to remove
-        if let Some(why) = kept {
-            return Err(Error::Open(why));
+        // kept only when there was nothing to remove
+        if !inline
+            && let Some((at, k, why)) = lock(&self.shared.analytics.9).looked.clone()
+            && Some(k) == key
+            && at.elapsed() < LOOK_EVERY
+        {
+            return why.map_or(Ok(()), |why| Err(Error::Open(why)));
         }
         let refused = match crate::copy_mode::verdict(file, &path) {
             Verdict::Allowed => None,
@@ -733,17 +740,19 @@ impl Database {
                 };
                 if let Some(mut slot) = free {
                     *slot = None;
-                    if refused.is_some() {
-                        self.drop_capture(&path, &mut slot)?;
-                    }
+                    let dropped = match refused {
+                        Some(_) => self.drop_capture(&path, &mut slot).map(|_| ()),
+                        None => Ok(()),
+                    };
                     discard_copy(&path)?;
+                    dropped?;
                 }
             }
         }
-        lock(&self.shared.analytics.9).refusal = match (&refused, remove) {
-            (Some(why), false) => key.map(|k| (k, why.clone())),
-            _ => None,
-        };
+        // a forced read or a build may just have changed the files, so the next routed read looks itself
+        lock(&self.shared.analytics.9).looked = key
+            .filter(|_| !inline && !remove)
+            .map(|k| (std::time::Instant::now(), k, refused.clone()));
         // a routed read stays off a wider copy, which may be there until the removal is done
         let wider = (remove && !inline).then(|| {
             format!(
@@ -756,7 +765,7 @@ impl Database {
             .map_or(Ok(()), |why| Err(Error::Open(why)))
     }
 
-    /// Run the removal of [`Database::check_copy_readers`] in the background, at most once a second: one that cannot
+    /// Run the removal of [`Database::check_copy_readers`] in the background, once in [`LOOK_EVERY`]: one that cannot
     /// succeed (another process holds the copy open) must not start a thread at every read.
     fn start_removal(&self) {
         {
@@ -764,7 +773,7 @@ impl Database {
             let now = std::time::Instant::now();
             if readers
                 .removal_tried
-                .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(1))
+                .is_some_and(|t| now.duration_since(t) < LOOK_EVERY)
             {
                 return;
             }
@@ -1301,21 +1310,24 @@ impl Database {
                     Some(f) => Build::Failed(f),
                     None => Build::Idle,
                 };
+                // nor was it work that no read used (#867); unless a read has set the count to 0 meanwhile
+                let not_unused = || {
+                    if work != Work::DropLog {
+                        let _ = db.shared.judged.unrepaid.compare_exchange(
+                            unrepaid,
+                            unrepaid - 1,
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                };
                 *build = match outcome {
                     Ok(()) => done_or_as_before(before),
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
                     // wrong with the copy, so a later read starts a build again
                     Err(e) if busy(&e) => {
-                        // nor was it work that no read used (#867); unless a read has set the count to 0 meanwhile
-                        if work != Work::DropLog {
-                            let _ = db.shared.judged.unrepaid.compare_exchange(
-                                unrepaid,
-                                unrepaid - 1,
-                                std::sync::atomic::Ordering::Relaxed,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                        }
+                        not_unused();
                         db.shared
                             .judged
                             .build_busy_gen
@@ -1324,6 +1336,7 @@ impl Database {
                     }
                     // the permissions, which may be changed back: nothing is wrong with the copy
                     Err(Error::Open(why)) if why.starts_with(crate::copy_mode::REFUSED) => {
+                        not_unused();
                         done_or_as_before(before)
                     }
                     // other statements changed the schema all along: the next read is another try

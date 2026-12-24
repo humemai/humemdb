@@ -1309,6 +1309,26 @@ mod permissions {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file at the copy's path that is not HumemDB's stays, and does not keep the others.
+    #[test]
+    fn a_foreign_file_does_not_keep_the_temporary_files() {
+        if !under("022", "a_foreign_file_does_not_keep_the_temporary_files") {
+            return;
+        }
+        let dir = scratch("mode-foreign");
+        let file = dir.join("a.db");
+        let db = table(&file);
+        chmod(&file, 0o600);
+        let copy = sidecar(&file);
+        std::fs::write(&copy, "someone's notes").unwrap();
+        let temp = dir.join("a.db-duckdb.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        std::fs::write(temp.join("duckdb_temp_storage-0.tmp"), "rows").unwrap();
+        db.analytical_internal(SUM, &[]).unwrap_err();
+        assert!(copy.exists() && !temp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_process_whose_new_files_are_private_keeps_a_copy_of_a_private_database() {
         if !under(
@@ -1324,7 +1344,11 @@ mod permissions {
         build_and_catch_up(&db).unwrap();
         // a copy that another process left wider is built again, in a new file
         let copy = sidecar(&file);
+        let routed = db.query_routed(SUM, &[]).unwrap();
+        assert!(!routed.reason.contains("more users"), "{}", routed.reason);
         chmod(&copy, 0o644);
+        // routed reads look once a second
+        std::thread::sleep(std::time::Duration::from_millis(1100));
         // a routed read stays off it, and leaves its removal to the background thread
         let routed = db.query_routed(SUM, &[]).unwrap();
         assert!(routed.reason.contains("more users"), "{}", routed.reason);

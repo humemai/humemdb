@@ -1045,3 +1045,95 @@ fn two_handles_on_one_file_holding_the_copy_never_answer_wrong() {
     drop((a, b));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Characters that a path, a URL, or a SQL text could read as something else (#856).
+const ODD: &[&str] = &[
+    "a b", "a#b", "a%b", "a%20b", "a'b", "a\"b", "a;b", "a&b=c", "a*b", "a[1]b", "a{b}", "a:b",
+    "a\nb", "é",
+];
+
+/// Writes, a build of the copy, a catch-up, a reopen, and a rebuild give SQLite's answer, and the folder
+/// holds no file with a name that is not the database's.
+fn the_copy_works_at(dir: &Path, name: &str) {
+    let file = dir.join(name);
+    let sum = |db: &Database| {
+        db.analytical_internal("SELECT count(*), max(x) FROM t", &[])
+            .unwrap_or_else(|e| panic!("{file:?}: {e}"))
+            .to_values()
+    };
+    let lite = |db: &Database| {
+        db.query("SELECT count(*), max(x) FROM t", &[])
+            .unwrap()
+            .to_values()
+    };
+    let db = Database::open(&file).unwrap();
+    db.execute("CREATE TABLE t (x INTEGER)", &[]).unwrap();
+    db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+    assert_eq!(sum(&db), lite(&db), "{file:?}: build");
+    db.execute("INSERT INTO t VALUES (2)", &[]).unwrap();
+    assert_eq!(sum(&db), lite(&db), "{file:?}: catch-up");
+    drop(db);
+    let db = Database::open(&file).unwrap();
+    db.execute("ALTER TABLE t ADD COLUMN y INTEGER", &[])
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (3, 4)", &[]).unwrap();
+    assert_eq!(sum(&db), lite(&db), "{file:?}: rebuild");
+    drop(db);
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let found = entry.unwrap().file_name().into_string().unwrap();
+        assert!(
+            found.starts_with(name) || found.contains("?"),
+            "{file:?}: left {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_path_with_odd_characters_gets_a_copy() {
+    let base = scratch("odd-paths");
+    for (i, odd) in ODD.iter().enumerate() {
+        // Windows refuses these in a name
+        if cfg!(windows) && odd.contains(['"', '*', ':', '\n']) {
+            continue;
+        }
+        let dir = base.join(format!("{i}-{odd}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        the_copy_works_at(&dir, &format!("{odd}.db"));
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// DuckDB puts the suffix of its log before the first `?` of a path, so beside a database in a folder with a `?` it
+/// would look for a folder that does not exist. It reads a `\` as a separator between folders, also where it is part of
+/// a name, so it would open another file.
+#[cfg(not(windows))]
+#[test]
+fn a_database_that_duckdb_would_misread_stays_on_sqlite() {
+    let base = scratch("misread-paths");
+    for (folder, name, mark) in [
+        ("q?d", "a.db", "`?`"),
+        ("q\\d", "a.db", "`\\`"),
+        ("d", "a\\b.db", "`\\`"),
+    ] {
+        let dir = base.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join(name)).unwrap();
+        db.execute("CREATE TABLE t (x INTEGER)", &[]).unwrap();
+        db.execute("INSERT INTO t VALUES (1)", &[]).unwrap();
+        let why = db
+            .analytical_internal("SELECT sum(x) FROM t", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains(mark) && why.contains(folder), "{why}");
+        let routed = db.query_routed("SELECT sum(x) FROM t", &[]).unwrap();
+        assert!(routed.reason.contains(mark), "{}", routed.reason);
+        drop(db);
+        let found: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains("duckdb"))
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

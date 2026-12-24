@@ -33,7 +33,7 @@ What it costs:
 - Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
 - Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
 
-No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite.
+No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite. The same holds for a database in a folder with a `?` in its name, and on Linux and macOS for one with a `\` anywhere in its path ([#856](https://github.com/humemai/humemdb/issues/856)).
 
 ## What a write costs while the DuckDB copy exists
 

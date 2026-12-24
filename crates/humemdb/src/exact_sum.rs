@@ -726,19 +726,36 @@ pub(crate) unsafe fn closed_config(
     Some(config)
 }
 
-/// For a path with a `?`, the names DuckDB gives its logs (the suffix goes before the first `?`, as in a URL; not
-/// for a Windows path that starts with `\\?\`), as a list of SQL texts.
+/// The name DuckDB gives a file that it keeps beside `path` (its log, and its temporary folder): the path and then
+/// `suffix`, except that with a `?` in the path the suffix goes before the first one, as in a URL (not for a Windows
+/// path that starts with `\\?\`). This is DuckDB's `Path::AddSuffixToPath`; every name of DuckDB's own that HumemDB
+/// removes, checks, or allows comes from here (#856).
+pub(crate) fn duck_beside(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    // a database whose path is not UTF-8 is refused at the open
+    match path.to_str() {
+        Some(text) if !text.starts_with(r"\\?\") && text.contains('?') => {
+            let (before, after) = text.split_at(text.find('?').unwrap_or(text.len()));
+            format!("{before}{suffix}{after}").into()
+        }
+        _ => {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            name.into()
+        }
+    }
+}
+
+/// For a path whose logs DuckDB does not name after the whole path (a `?`), those names as a list of SQL texts.
 fn query_path(path: &[u8]) -> Option<String> {
-    let path = std::str::from_utf8(path).ok()?;
-    if path.starts_with(r"\\?\") {
+    let path = std::path::Path::new(std::str::from_utf8(path).ok()?);
+    let mut plain = path.as_os_str().to_owned();
+    plain.push(".wal");
+    if duck_beside(path, ".wal").as_os_str() == plain {
         return None;
     }
-    let (before, after) = path.split_at(path.find('?')?);
     let logs = [".wal", ".wal.checkpoint", ".wal.recovery"].map(|suffix| {
-        format!(
-            "'{}'",
-            format!("{before}{suffix}{after}").replace('\'', "''")
-        )
+        let log = duck_beside(path, suffix);
+        format!("'{}'", log.to_string_lossy().replace('\'', "''"))
     });
     Some(logs.join(", "))
 }

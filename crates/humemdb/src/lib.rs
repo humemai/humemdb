@@ -5612,11 +5612,13 @@ mod tests {
             assert!(std::time::Instant::now() < until, "the build does not end");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // the build ran, on a thread of its own
-        assert!(
-            db.analytical_internal("SELECT count(*) FROM t", &[])
-                .is_ok()
-        );
+        // the build ran on a thread of its own and left the copy ready, before this thread does
+        // anything with the copy
+        assert!(db.build_failure(version, None).is_none());
+        assert!(matches!(
+            db.copy_pending().unwrap(),
+            crate::analytics::CopyState::Ready { .. }
+        ));
         assert!(db.solo(), "the copy's thread counted as a caller's");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

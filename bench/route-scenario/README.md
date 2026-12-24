@@ -1,6 +1,6 @@
 # The agent-memory scenario for the DuckDB path (humemdb#651)
 
-HumemDB stores everything in SQLite and can keep a DuckDB copy for heavy reads (cargo feature `analytics`, not in the published wheel). This study replays one realistic agent-memory trace against every policy, to answer, per data model, whether the DuckDB path pays, and whether the router reaches it today. Written before any run: the questions, the reading rule and the "not worth it" conditions below do not change after a result is read; an amendment is dated and posted on #651 first.
+HumemDB stores everything in SQLite and can keep a DuckDB copy for heavy reads (cargo feature `analytics`, which the Python package has from 0.6). This study replays one realistic agent-memory trace against every policy, to answer, per data model, whether the DuckDB path pays, and whether the router reaches it today. Written before any run: the questions, the reading rule and the "not worth it" conditions below do not change after a result is read; an amendment is dated and posted on #651 first.
 
 The correctness gate is separate and comes first: `crates/humemdb/tests/differential.rs` and the shadow mode (`HUMEMDB_SHADOW=1`) run every statement that goes to DuckDB on SQLite too and compare the answers. This kit also compares every heavy read of the `duckdb` and `router` arms with the `sqlite` arm (a checksum per read), and a wrong answer voids the model.
 
@@ -54,7 +54,7 @@ Reported per read: time per arm, the sync cost (the catch-up paid before the rea
 
 | arm | what runs |
 |---|---|
-| `sqlite` | every read on SQLite, by a program built without the feature `analytics` (HumemDB as it ships): no DuckDB, no copy, no triggers, no engine choice |
+| `sqlite` | every read on SQLite, by a program built without the feature `analytics`: no DuckDB, no copy, no triggers, no engine choice |
 | `duckdb` | every read on the copy as hand-written DuckDB SQL (`Database::analytical_internal`), catch-up before each read charged to it; `SET threads` as the claim says. A read on a table the copy cannot hold (`WITHOUT ROWID`) runs on SQLite and is marked `avail: false` |
 | `router` | every read on the engine HumemDB picks: `Database::query_routed`, and `Database::cypher` for a Cypher read, which picks by itself and does not say which engine answered (`engine: auto`) |
 | oracle | not run: for each read, the faster of the `sqlite` and `duckdb` arm at the same place of the same trace, taken by `summarize.py` after the run |

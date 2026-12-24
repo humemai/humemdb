@@ -4,13 +4,42 @@
 
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
 - The Python package is on PyPI as `humemdb` `0.5.2` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
-- Everything runs on SQLite. The DuckDB copy and the routing of reads to it exist only behind the `analytics` build feature, off by default and not in the published wheel, until the routing answers equal SQLite's ([#627](https://github.com/humemai/humemdb/issues/627), [#648](https://github.com/humemai/humemdb/issues/648)) and the agent-memory scenario shows the routing pays for itself ([#651](https://github.com/humemai/humemdb/issues/651)). tiervec is not built in.
+- SQLite runs every write and is the source of truth. From 0.6 the Python package has DuckDB inside (the `analytics` feature): a read runs on a DuckDB copy only when HumemDB expects SQLite's answer from it and a saving that is larger than the wait for the copy to catch up, and every other read runs on SQLite. A Rust build has DuckDB only with the feature, off by default. [What that was measured to gain and cost](#duckdb-in-the-python-package). tiervec is not built in.
 - The DuckDB of the copy installs and loads no extension and reaches no network and no file but the copy and its temporary files, so a function that needs an extension is an error there, and such a read runs on SQLite ([#839](https://github.com/humemai/humemdb/issues/839)). DuckDB's JSON functions are compiled in, so they are there; the router still sends no read with a JSON function or a `->` or `->>` to the copy.
 - The DuckDB of the copy runs with at most 4 threads (fewer on a machine with fewer cores) and 4 `async_threads`, and HumemDB sets no memory limit, so DuckDB's own holds (80% of the memory it sees) ([#839](https://github.com/humemai/humemdb/issues/839)).
 
+## DuckDB in the Python package
+
+Until 0.6, DuckDB stayed out of the published package until routed answers equalled SQLite's and an agent-memory scenario showed that routing pays for itself ([#651](https://github.com/humemai/humemdb/issues/651), now closed). The bar was changed on purpose: from 0.6 DuckDB is in the package and on by default, although the router does not yet take all of the possible gain.
+
+What was measured: [run 1 of the agent-memory scenario](https://github.com/humemai/humemdb/blob/main/bench/route-scenario/results/2026-12-24/README.md), commit `83cb37df`, one run of each cell on one machine, with 1,000,000 and 10,000,000 rows. No arm gave a wrong answer. The time of the heavy reads with routing, divided by SQLite's (below 1 is faster), over the two mixed traces and both sizes:
+
+| Data | Routed / SQLite |
+|---|---:|
+| tables | 0.10 to 0.29 |
+| time series in a rowid table | 0.02 to 0.16 |
+| graph | 0.04 to 0.13 |
+
+What gains nothing:
+
+- Document reads that call `json_extract` stay on SQLite. Every document read of the routed runs ran on SQLite, so routing gained nothing on them.
+- `WITHOUT ROWID` tables are not in the copy, so reads of them stay on SQLite and gain nothing.
+- In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
+
+What it costs:
+
+- Package size: the five wheels are 18.4 to 25.5 MB, against 3.7 to 4.4 MB for 0.5.2 (1 MB is 1,000,000 bytes). A build from source needs a C++ compiler and takes minutes longer.
+- Memory: the peak of the benchmark process was 153 to 198 MiB at 1M rows, against 70 to 74 MiB on SQLite alone, and 298 to 487 MiB at 10M rows, against 146 to 176 MiB on SQLite alone. The copy's file, `<file>-duckdb` beside the database file, took 19 to 118 MiB where it was kept. The database file itself can grow too: in the trace of time series alone it was 193 MiB against 137 MiB on SQLite alone at 1M rows, and 1350 MiB against 1294 MiB at 10M.
+- Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
+- Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
+
+No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite.
+
 ## What a write costs while the DuckDB copy exists
 
-This applies only to a build with the `analytics` feature. Without it there is no copy and a write costs what it costs in SQLite.
+This applies to the Python package and to a Rust build with the `analytics` feature. A Rust build without it makes no copy, and on a file that never had one a write costs what it costs in SQLite. A file that already has one keeps its triggers: see [below](#a-file-with-a-copy-written-without-duckdb).
+
+The copy is the file `<file>-duckdb` beside the database file, and it holds a copy of the rows of your tables. A row that you delete can stay in it until the copy catches up or is built anew, and its bytes can stay in the file even after that, until the file is deleted. To erase data, close every program that has the database open, then delete the database, its `<file>-wal`, `<file>-shm`, and `<file>-journal` if they exist, and `<file>-duckdb` with every other file whose name starts with that. To remove only the copy, close every program that has the database open and delete those files; HumemDB builds a new copy when one pays.
 
 While a DuckDB copy exists, every write to a table that the copy holds also records which rows it changed (the copy leaves out `WITHOUT ROWID` tables): three triggers per table (insert, update, delete) write the changed row's id to a log in the same transaction, so that the copy can catch up. This costs every write a few microseconds, whether or not any read uses the copy. A write that changes many rows pays for each row. When the copy is not used, HumemDB gives it up: after three background refreshes in a row that no read repaid, the next one drops the triggers and the log in one transaction and then deletes the copy's file, and writes cost what they cost on SQLite alone again. The triggers, the log, and the old copy also go when a read finds the copy so far behind that it must be built anew and does not pay for that yet, also when reads used the copy until then. After a build of the copy failed, the next read that would use the copy drops them and the old copy too; the build is not tried again until the schema changes or a forced read runs (a file at the path of the copy that is not HumemDB's is the exception: the triggers stay until it is moved). They stay while another program is building the copy. Only a read can decide this: when the reads stop, the triggers stay and every write keeps paying for them. The copy is made, the first time and again, only when the time that reads could have saved on it adds up to more than the predicted time to build it, so one grouped read of a small table makes no copy. A single read that saves more than building it waits for the build, and then DuckDB answers it. The wait has a limit: when the build takes much longer than predicted, or another thread holds the write lock, SQLite answers the read.
 
@@ -20,6 +49,27 @@ While a DuckDB copy exists, every write to a table that the copy holds also reco
 | No read uses the copy | 44.2 µs | 54.8 µs | 47.8 µs |
 
 Measured with `bench/route-scenario` at `fbd6ca72`, 1,000,000 rows, medians of 3 runs. The copy was given up at about 577,000 rows, and writes into a larger table cost a little more on SQLite too: over the same last part of the run, the median is 47.5 µs on SQLite alone and 47.7 µs after the give-up.
+
+### A file with a copy, written without DuckDB
+
+The triggers and the log are part of the database file. HumemDB 0.5.2 or earlier, a Rust build without the feature, and any other program that writes the file keep adding to the log, and those builds never trim it or drop the triggers, so the file grows and every write keeps paying. No change is lost: the next time HumemDB 0.6 catches the copy up, it applies the log and trims it, or it builds the copy anew. Only a read that uses the copy, or that finds it too far behind, does that; opening the file and writing to it does not.
+
+To go back to a build without DuckDB for good, stop every program that uses DuckDB on the file, then drop the triggers and the two tables through HumemDB, in one transaction (another SQLite program would [break the checksums](#writing-a-humemdb-file-with-another-sqlite-program)).
+
+```python
+import humemdb
+
+conn = humemdb.connect("app.db")
+triggers = conn.execute("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'humemdb_analytics_*'").fetchall()
+with conn.transaction():
+    for (name,) in triggers:
+        conn.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+    conn.execute("DROP TABLE IF EXISTS humemdb_analytics_log")
+    conn.execute("DROP TABLE IF EXISTS humemdb_analytics_state")
+conn.close()
+```
+
+Then delete `<file>-duckdb` and the files whose names start with it.
 
 ## SQL
 

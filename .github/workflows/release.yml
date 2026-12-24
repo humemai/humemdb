@@ -66,7 +66,9 @@ jobs:
   sdist:
     name: sdist
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # the wheel from the source distribution compiles DuckDB with no cache: 16 to 28 minutes on the
+    # runners of wheels.yml (#839)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +103,7 @@ jobs:
           sdist=$(ls dist/humemdb-*.tar.gz)
           ls -l "$sdist"
           python3 - "$sdist" <<'PY'
-          import pathlib, sys, tarfile
+          import pathlib, sys, tarfile, tomllib
           t = tarfile.open(sys.argv[1])
           names = t.getnames()
           root = names[0].split("/")[0]
@@ -117,16 +119,19 @@ jobs:
           missing = [n for n in need if f"{root}/{n}" not in names]
           assert not missing, f"the source distribution lacks {missing}"
           info = t.extractfile(f"{root}/PKG-INFO").read().decode()
-          lines = ["Name: humemdb", "License-Expression: Apache-2.0", "License-File: LICENSE", "Requires-Python: >=3.11"]
+          expression = tomllib.loads(pathlib.Path("crates/humemdb-python/pyproject.toml").read_text())["project"]["license"]
+          lines = ["Name: humemdb", f"License-Expression: {expression}", "License-File: LICENSE", "Requires-Python: >=3.11"]
           for line in lines + [f"License-File: {n}" for n in licences]:
               assert line in info.splitlines(), f"PKG-INFO lacks {line!r}"
           print(f"ok: {len(names)} files, {root}")
           PY
       - name: A wheel built from the source distribution, in a clean build environment
         run: uv build --wheel --out-dir from-sdist dist/humemdb-*.tar.gz
-      - name: That wheel in an environment that cannot compile, and the package imported
+      - name: That wheel in an environment that cannot compile, the package imported, and a read on DuckDB
         run: |
           wheel=$(ls from-sdist/humemdb-*.whl)
+          uv run --no-project --no-build --python 3.12 --with "$wheel" --with pytest==9.2.0 \
+            pytest crates/humemdb-python/tests/test_duckdb_wheel.py
           uv run --no-project --no-build --python 3.12 --with "$wheel" python -c "
           import humemdb
           c = humemdb.connect(':memory:')

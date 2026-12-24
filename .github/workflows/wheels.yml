@@ -10,18 +10,15 @@ name: wheels
 # hours run every platform, so that a change of a runner image is seen without a code change; a
 # docs-only push builds no wheel.
 #
-# Pull requests, pushes to main, and the schedule build through sccache on the repository's GitHub Actions
-# cache: DuckDB is C++ that takes up to 28 minutes to compile on a runner with an empty cache and about 3
-# with a warm one (#839). sccache keeps one entry per compiled file, so a run writes only what changed, and
-# the runs on main keep it warm for pull requests. A run started by hand uses no cache: release.yml
-# publishes only the wheels of such a run, so that no published wheel holds an object that another job
-# could have written to the shared cache. The measurement (`analytics`, not publishable) does use it.
-#
-# Started by hand with `analytics` on, every platform builds its wheel with the DuckDB feature, runs the
-# same tests on it, builds the normal
-# wheel too, and compares the two (scripts/measure-wheel.py). Those artifacts are named `measure-*`,
-# outside the `wheel-*` pattern that release.yml publishes. The organization is on GitHub Team (60 concurrent jobs, 5 on
-# macOS), so the legs run in parallel (#384).
+# The package has DuckDB inside (`[tool.maturin]` in crates/humemdb-python/pyproject.toml, #839), and
+# tests/test_duckdb_wheel.py fails on a wheel where DuckDB runs no read. DuckDB is C++ that takes up to 28
+# minutes to compile on a runner with an empty cache and about 3 with a warm one, so pull requests, pushes
+# to main, and the schedule build through sccache on the repository's GitHub Actions cache; it keeps one
+# entry per compiled file, so a run writes only what changed, and the runs on main keep it warm for pull
+# requests. A run started by hand is the release build and uses no cache: release.yml publishes only the
+# wheels of such a run, so that no published wheel holds an object that another job could have written to
+# the shared cache. The organization is on GitHub Team (60 concurrent jobs, 5 on macOS), so the legs run
+# in parallel (#384).
 
 on:
   push:
@@ -44,11 +41,6 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/wheels.yml"
   workflow_dispatch:
-    inputs:
-      analytics:
-        description: "Measure the wheels with DuckDB inside (feature analytics) against the normal ones; nothing is publishable"
-        type: boolean
-        default: false
   schedule:
     - cron: "23 5,17 * * *"
 
@@ -105,6 +97,14 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # DuckDB is C++, and a wheel must not need a C++ runtime that the machine may lack (#839). Each of
+    # these applies to its own target only. Windows: the runtime is linked statically (the `cc` crate then
+    # compiles DuckDB with /MT), since python.org's CPython does not bring MSVCP140.dll. musl: the linker
+    # takes libstdc++ and libgcc from the static libraries that before-script-linux names below, so that
+    # maturin has no .so to copy into the wheel.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C link-arg=-L/opt/static-cxx
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
@@ -121,8 +121,15 @@ jobs:
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
-          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist ${{ inputs.analytics && '--features humemdb/analytics' || '' }}
-          sccache: ${{ github.event_name != 'workflow_dispatch' || inputs.analytics }}
+          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
+          sccache: ${{ github.event_name != 'workflow_dispatch' }}
+          # linker scripts named as the shared libraries, in a folder that is searched first
+          before-script-linux: |
+            if [ "${{ matrix.manylinux }}" = musllinux_1_2 ]; then
+              mkdir -p /opt/static-cxx
+              echo 'INPUT(libstdc++.a)' > /opt/static-cxx/libstdc++.so
+              echo 'GROUP(libgcc_eh.a libgcc.a)' > /opt/static-cxx/libgcc_s.so
+            fi
       - name: Wait before the second try
         if: steps.build.outcome == 'failure'
         run: sleep 30
@@ -130,15 +137,6 @@ jobs:
         if: steps.build.outcome == 'failure'
         uses: *maturin
         with: *build
-      - name: The wheel without DuckDB, to compare
-        if: inputs.analytics
-        uses: *maturin
-        with:
-          maturin-version: v1.16.0
-          target: ${{ matrix.target }}
-          manylinux: ${{ matrix.manylinux || 'off' }}
-          args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist-base --target-dir target-base
-          sccache: true
       - name: Wheel size
         run: |
           wheel=$(ls dist/humemdb-*.whl)
@@ -148,6 +146,27 @@ jobs:
             echo "|---|---|---:|---:|"
             echo "| ${{ matrix.name }} | \`$(basename "$wheel")\` | $bytes | $(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1e6 }') |"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: The wheel needs no C++ runtime that the machine may lack (Windows and musl)
+        if: runner.os == 'Windows' || matrix.manylinux == 'musllinux_1_2'
+        run: |
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          "$py" - dist/humemdb-*.whl <<'PY'
+          import sys, zipfile
+
+          wheel = zipfile.ZipFile(sys.argv[1])
+          names = wheel.namelist()
+          pyd = [n for n in names if n.endswith(".pyd")]
+          if pyd:
+              # a byte search is enough: a DLL that the import table names is written in the file by name
+              data = wheel.read(pyd[0]).lower()
+              for dll in (b"msvcp140", b"vcruntime140_1"):
+                  assert dll not in data, f"{pyd[0]} names {dll.decode()}"
+          else:
+              libs = [n for n in names if ".so" in n.rsplit("/", 1)[-1]]
+              assert libs == ["humemdb/_humemdb.abi3.so"], f"a library is bundled beside ours: {libs}"
+          print("ok:", pyd or libs)
+          PY
       - name: uv (Linux and macOS)
         if: runner.os != 'Windows' && matrix.manylinux != 'musllinux_1_2'
         run: |
@@ -162,9 +181,6 @@ jobs:
           "$env:RUNNER_TEMP\uv" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Tests and the example on Python 3.11 and 3.15
         if: matrix.manylinux != 'musllinux_1_2'
-        # a wheel built with DuckDB fails its tests when DuckDB runs no read (#839)
-        env:
-          HUMEMDB_EXPECT_DUCKDB: ${{ inputs.analytics && '1' || '0' }}
         run: |
           wheel=$(ls dist/humemdb-*.whl)
           for py in 3.11 3.15; do
@@ -187,10 +203,8 @@ jobs:
           uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python
       - name: Tests and the example on Python 3.11 and 3.15, in Alpine (musl)
         if: matrix.manylinux == 'musllinux_1_2'
-        env:
-          HUMEMDB_EXPECT_DUCKDB: ${{ inputs.analytics && '1' || '0' }}
         run: |
-          docker run --rm -e HUMEMDB_EXPECT_DUCKDB -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
+          docker run --rm -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
             apk add --no-cache curl >/dev/null
             sh /io/scripts/install-uv.sh /opt/uv
             wheel=$(ls dist/humemdb-*.whl)
@@ -201,39 +215,9 @@ jobs:
                 python crates/humemdb-python/examples/quickstart.py
             done
             /opt/uv/uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python'
-      - name: The tests with every read on the DuckDB copy too (Linux, macOS, and Windows)
-        if: inputs.analytics && matrix.manylinux != 'musllinux_1_2'
-        continue-on-error: true
-        env:
-          HUMEMDB_SHADOW: "1"
-        run: |
-          wheel=$(ls dist/humemdb-*.whl)
-          uv run --no-project --python 3.12 --with "$wheel" --with pytest==9.2.0 pytest crates/humemdb-python/tests
-      - name: The tests with every read on the DuckDB copy too, in Alpine (musl)
-        if: inputs.analytics && matrix.manylinux == 'musllinux_1_2'
-        continue-on-error: true
-        run: |
-          docker run --rm -e HUMEMDB_SHADOW=1 -v "$PWD:/io" -w /io alpine:3.24.4 sh -euo pipefail -c '
-            apk add --no-cache curl >/dev/null
-            sh /io/scripts/install-uv.sh /opt/uv
-            wheel=$(ls dist/humemdb-*.whl)
-            /opt/uv/uv run --no-project --python 3.12 --with "$wheel" --with pytest==9.2.0 \
-              pytest -p no:cacheprovider crates/humemdb-python/tests'
-      - name: With and without DuckDB (Linux, macOS, and Windows)
-        if: inputs.analytics && matrix.manylinux != 'musllinux_1_2'
-        run: uv run --no-project python scripts/measure-wheel.py dist-base/humemdb-*.whl dist/humemdb-*.whl
-      - name: With and without DuckDB, in Alpine (musl)
-        if: inputs.analytics && matrix.manylinux == 'musllinux_1_2'
-        run: |
-          docker run --rm -e GITHUB_STEP_SUMMARY -v "$GITHUB_STEP_SUMMARY:$GITHUB_STEP_SUMMARY" -v "$PWD:/io" -w /io \
-            alpine:3.24.4 sh -euo pipefail -c '
-            apk add --no-cache curl >/dev/null
-            sh /io/scripts/install-uv.sh /opt/uv
-            export PATH="/opt/uv:$PATH"
-            uv run --no-project python scripts/measure-wheel.py dist-base/humemdb-*.whl dist/humemdb-*.whl'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.analytics && 'measure-' || '' }}wheel-${{ matrix.name }}
+          name: wheel-${{ matrix.name }}
           path: dist/humemdb-*.whl
           if-no-files-found: error
 
@@ -244,7 +228,7 @@ jobs:
   # pull request that touches the crates. Its artifact is `test-wheel-cp314t`, outside the `wheel-*` pattern
   # that release.yml publishes: the wheel is built with manylinux off, which PyPI refuses, and it is a test.
   wheel-freethreaded:
-    if: ${{ !inputs.analytics && (github.event_name != 'schedule' || github.repository == 'humemai/humemdb') }}
+    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
     name: wheel (cp314t, free-threaded)
     runs-on: ubuntu-26.04
     # as above: with DuckDB and an empty cache the build alone takes over 15 minutes

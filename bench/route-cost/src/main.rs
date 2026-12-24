@@ -78,8 +78,8 @@ const SHAPES: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// The aggregates are written as the router sends them to the copy: `sum` and `avg` take one unqualified column (a qualified
-/// name or an expression stays on SQLite), so a join has one `person` and the columns are unambiguous.
+/// The aggregates are written as the router sends them to the copy: `sum` and `avg` take one column (an expression stays on
+/// SQLite), and a join has one `person`, so the columns are unambiguous.
 /// The three tiers of the large read (about 10 ms, 100 ms and 1 s on the copy; the file says what each took).
 /// (name, statement, whether SQLite itself is the reference of the answers: the heaviest tier would take SQLite minutes, so
 /// there the reference is the copy, forced once, and the answers of the two lighter tiers are checked against SQLite).

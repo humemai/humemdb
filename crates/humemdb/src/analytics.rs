@@ -1831,17 +1831,19 @@ pub(crate) fn row_cached<T>(
     c.conn.prepare_cached(sql)?.query_row(params, f)
 }
 
+/// The statement that reads the state of a copy, made once (a binding that forks makes it at load, `init_for_fork`).
+pub(crate) static STATE_ROW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let key = |k: &str| format!("(SELECT v FROM main.{STATE} WHERE k = '{k}')");
+    format!(
+        "SELECT {}, {}, {}, {}, {POSITION}, (SELECT min(seq) FROM main.{LOG})",
+        key("triggers"),
+        key("epoch"),
+        key("token"),
+        key("prev_token")
+    )
+});
+
 fn read_copy(c: &Connection) -> Result<CopyRead> {
-    static STATE_ROW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let key = |k: &str| format!("(SELECT v FROM main.{STATE} WHERE k = '{k}')");
-        format!(
-            "SELECT {}, {}, {}, {}, {POSITION}, (SELECT min(seq) FROM main.{LOG})",
-            key("triggers"),
-            key("epoch"),
-            key("token"),
-            key("prev_token")
-        )
-    });
     let version: i64 = row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
     let present: i64 = row_cached(
         c,

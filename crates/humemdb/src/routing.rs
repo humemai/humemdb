@@ -1449,7 +1449,7 @@ fn params_kept(params: &[Value]) -> std::result::Result<(), String> {
 /// Shadow mode, for CI (#651): `HUMEMDB_SHADOW=1` makes `Database::query` try the copy for every read
 /// (the break-even rule is skipped) and compare the answer with SQLite's; a difference is an error that
 /// fails the test that made the call. Nothing else reads the variable.
-fn shadow_mode() -> bool {
+pub(crate) fn shadow_mode() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("HUMEMDB_SHADOW").is_ok_and(|v| v == "1"))
 }

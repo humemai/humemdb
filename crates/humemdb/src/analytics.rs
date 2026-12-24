@@ -747,7 +747,7 @@ impl Database {
         // a routed read stays off a wider copy, which may be there until the removal is done
         let wider = (remove && !inline).then(|| {
             format!(
-                "{}: a copy that more users can read than the database is being removed",
+                "{}: a copy that more users can read than the database was found, and is not used",
                 crate::copy_mode::REFUSED
             )
         });

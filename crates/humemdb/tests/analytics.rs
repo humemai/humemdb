@@ -1325,6 +1325,14 @@ mod permissions {
         // a copy that another process left wider is built again, in a new file
         let copy = sidecar(&file);
         chmod(&copy, 0o644);
+        // a routed read stays off it, and leaves its removal to the background thread
+        let routed = db.query_routed(SUM, &[]).unwrap();
+        assert!(routed.reason.contains("more users"), "{}", routed.reason);
+        while db.copy_is_building() {
+            std::thread::yield_now();
+        }
+        build_and_catch_up(&db).unwrap();
+        chmod(&copy, 0o644);
         let before = std::fs::File::open(&copy).unwrap();
         build_and_catch_up(&db).unwrap();
         let files = copy_files(&file);

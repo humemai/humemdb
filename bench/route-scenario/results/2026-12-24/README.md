@@ -1,8 +1,8 @@
 # Agent-memory scenario, run 1 (#651)
 
-Results of commit `83cb37df` (with the `analytics` feature, which the published wheel does not have). Each cell is one run, on one machine (Intel Core i9-12900HK, 64 GB) that another job shared on its efficiency cores, with DuckDB on 4 threads, so every time is a single measurement.
+Results of commit `83cb37df` (with the `analytics` feature, which the published wheel does not have). Each cell is one run, on one machine (Intel Core i9-12900HK, 64 GB) that another job shared on its efficiency cores, with DuckDB on 4 threads, so every time is a single measurement. All 18 runs passed the kit's heat check; what ran beside each run is not listed here.
 
-No arm gave a wrong answer: each arm ran the same 2,960 heavy reads, and every checksum of the `duckdb` and `router` arms equals the one of SQLite. Table, rowid time series, document, and graph reads pay on DuckDB by the rule. `WITHOUT ROWID` time series do not, because the copy cannot hold such a table. The router reaches graph and rowid time series reads in `tune` and `held` (at most 0.05 of the possible gain is left, the mark is 0.10). For table reads it takes most of the gain and misses the mark on three of four cells: it leaves 0.23 (`tune`, 1M), 0.16 (`held`, 1M), 0.18 (`tune`, 10M), and 0.09 (`held`, 10M).
+No arm gave a wrong answer: each arm ran the same 2,960 heavy reads, and every checksum of the `duckdb` and `router` arms equals the one of SQLite. Table, rowid time series, document, and graph reads pay on DuckDB by the rule. `WITHOUT ROWID` time series do not, because the copy cannot hold such a table. The router reaches graph and rowid time series reads in `tune` and `held` (at most 0.05 of the possible gain is left, the mark is 0.10). For table reads it takes most of the gain and misses the mark on three of four cells: it leaves 0.23 (`tune`, 1M), 0.16 (`held`, 1M), 0.18 (`tune`, 10M), and 0.09 (`held`, 10M). Document reads pay on DuckDB, but the router takes little or none of that gain: it leaves 0.39, 0.90, 0.96, 0.99 in the same order.
 
 Heavy read time divided by SQLite's, `tune` / `held`, one run each. Below 1 is faster than SQLite.
 
@@ -18,7 +18,7 @@ In the `WITHOUT ROWID` row, the DuckDB columns are not DuckDB speeds: those read
 
 Differences between arms are not all routing. Every document read of the router arm ran on SQLite, yet its total in `tune` at 1M is 0.71 of the `sqlite` arm's (a separate build, without DuckDB), and `series_bucket_many_wr`, on SQLite in all three arms, took 132.42, 109.59, and 126.97 s. So marks that are close to their limits are weak, such as the router gap of 0.09 against 0.10 and lookup p99 ratios near 1.1.
 
-Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads, and writes cost it nothing in total: the `duckdb` arm spent 105.8 s less on them than the `sqlite` arm, in a single run. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
+Writing a time series in SQLite and reading it in DuckDB pays by the rule of the `series` trace (DuckDB on the rowid table over SQLite on `WITHOUT ROWID`: 0.04 at 1M, 0.00 at 10M). The copy also passes the fourth condition: on `held` at 10M the models that pay save 1,235 s of heavy reads, and writes cost it nothing in total: the `duckdb` arm spent 105.8 s less on them than the `sqlite` arm, in a single run, although its median write was higher (82 against 51 µs), so I do not credit the lower total to the copy. The router gap in seconds, in the order `tune` 1M, `held` 1M, `tune` 10M, `held` 10M, is 4.1, 4.2, 42.9, 41.1 for tables and 0.8, 2.5, 29.1, 58.6 for documents.
 
 ## Where the router loses
 
@@ -38,14 +38,14 @@ The study's README expects the `series` trace to keep its copy (#783). In this r
 
 ## Costs
 
-| Trace, rows | Write p50, SQLite / router (µs) | Lookup p99, router over SQLite | Peak memory, SQLite / router (MiB) | Copy file, router (MiB) |
-|---|---:|---:|---:|---:|
-| `tune`, 1M | 68 / 61 | 0.83 | 74 / 172 | 19 |
-| `tune`, 10M | 50 / 65 | 1.04 | 176 / 487 | 108 |
-| `held`, 1M | 47 / 61 | 1.41 | 71 / 153 | 20 |
-| `held`, 10M | 51 / 68 | 1.06 | 154 / 487 | 118 |
-| `series`, 1M | 90 / 97 | 1.08 | 70 / 198 | 0 |
-| `series`, 10M | 94 / 101 | 0.99 | 146 / 298 | 0 |
+| Trace, rows | Write p50, SQLite / router (µs) | Lookup p99, router over SQLite | Peak memory, SQLite / router (MiB) | Copy file, router (MiB) | SQLite file, SQLite / router (MiB) |
+|---|---:|---:|---:|---:|---:|
+| `tune`, 1M | 68 / 61 | 0.83 | 74 / 172 | 19 | 76 / 77 |
+| `tune`, 10M | 50 / 65 | 1.04 | 176 / 487 | 108 | 714 / 719 |
+| `held`, 1M | 47 / 61 | 1.41 | 71 / 153 | 20 | 82 / 82 |
+| `held`, 10M | 51 / 68 | 1.06 | 154 / 487 | 118 | 724 / 726 |
+| `series`, 1M | 90 / 97 | 1.08 | 70 / 198 | 0 | 137 / 193 |
+| `series`, 10M | 94 / 101 | 0.99 | 146 / 298 | 0 | 1294 / 1350 |
 
 For the whole `held` trace, the router took 68 s against 133 s for SQLite alone at 1M, and 710 s against 1935 s at 10M.
 

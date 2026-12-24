@@ -189,13 +189,13 @@ pub trait Frontend {
     }
 }
 
-/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.7.0.
+/// [`decypher`](https://crates.io/crates/decypher), pinned to 0.7.1.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Decypher;
 
 impl Frontend for Decypher {
     fn name(&self) -> &'static str {
-        "decypher 0.7.0"
+        "decypher 0.7.1"
     }
 
     fn parse(&self, text: &str, limits: &Limits) -> Result<ast::Query, Error> {
@@ -438,6 +438,46 @@ mod tests {
         ] {
             let q = format!("MATCH (a){rel}(b) RETURN a");
             assert!(parse(&q).is_ok(), "{q}");
+        }
+    }
+
+    /// The values that Neo4j 5.26 and 2026.10 give, but for a lone surrogate, which a Rust
+    /// `String` cannot hold.
+    #[test]
+    fn a_string_literal_has_the_value_of_neo4j() {
+        let value = |literal: &str| {
+            let q = parse(&format!("RETURN {literal} AS v")).unwrap();
+            let Clause::Return(p) = &q.clauses[0] else {
+                panic!("not a RETURN: {literal}")
+            };
+            match &p.items[0].expression.kind {
+                ExprKind::String(s) => s.clone(),
+                other => panic!("{literal}: {other:?}"),
+            }
+        };
+        for quote in ['\'', '"'] {
+            for (written, meant) in [
+                (r"\u0041", "A"),
+                (r"\uD83D\uDE00", "\u{1F600}"),
+                (r"\t\b\n\r\f", "\t\u{8}\n\r\u{C}"),
+                (r"\\N", r"\N"),
+                (r#"\'\""#, "'\""),
+                // no escapes: they stay as written
+                (r"\U0041", r"\U0041"),
+                (r"\U0001F600", r"\U0001F600"),
+                (r"\B\F\N\R\T", r"\B\F\N\R\T"),
+                (r"\q", r"\q"),
+                (r"C:\Users\New", r"C:\Users\New"),
+            ] {
+                assert_eq!(
+                    value(&format!("{quote}{written}{quote}")),
+                    meant,
+                    "{written}"
+                );
+            }
+            for written in [r"\uD83D", r"\uDE00", r"\uDE00\uD83D", r"\u12"] {
+                syntax_error(&format!("RETURN {quote}{written}{quote} AS v"));
+            }
         }
     }
 

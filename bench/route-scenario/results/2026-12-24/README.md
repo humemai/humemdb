@@ -47,6 +47,8 @@ The study's README expects the `series` trace to keep its copy (#783). In this r
 | `series`, 1M | 90 / 97 | 1.08 | 70 / 198 | 0 | 137 / 193 |
 | `series`, 10M | 94 / 101 | 0.99 | 146 / 298 | 0 | 1294 / 1350 |
 
+Burst writes (one transaction of hundreds to thousands of rows) are not in the table. Their total at 10M, router against SQLite, was 62.7 against 59.3 s in `tune`, 55.3 against 52.3 s in `held`, and 166.6 against 191.0 s in `series`.
+
 For the whole `held` trace, the router took 68 s against 133 s for SQLite alone at 1M, and 710 s against 1935 s at 10M.
 
 ## Slowest single write of 1 to 8 rows

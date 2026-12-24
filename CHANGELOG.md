@@ -11,6 +11,7 @@
 - With the `analytics` feature, more shapes of statement that could give another answer on the DuckDB copy than on SQLite now stay on SQLite: `ORDER BY` a result name that `*` gives too, an aggregate of an outer query's column, a column that is neither grouped nor inside an aggregate, an aggregate in `ORDER BY` alone, an outer join inside a subquery, a sum of integers that stands only in `ORDER BY`, and any `OFFSET` ([#651](https://github.com/humemai/humemdb/issues/651)).
 - With the `analytics` feature, plain reads of a handle that one thread uses no longer get slower after the DuckDB copy has been built, caught up, or dropped in the background. The copy's own thread counted as a second thread of the program, so every later read went to a reader connection, whose cache each commit empties ([#916](https://github.com/humemai/humemdb/issues/916)).
 - With the `analytics` feature, `sum` and `avg` of a column written after the name of its source, as in `avg(f.importance)`, may now run on the DuckDB copy, so a grouped join that asks for them no longer stays on SQLite for that reason. The answers are SQLite's, as for a column written alone ([#857](https://github.com/humemai/humemdb/issues/857)).
+- With the `analytics` feature, a statement in which the same join stands twice could get a wrong answer from the DuckDB copy, without an error. The cause is an optimizer step of DuckDB (`common_subplan`), which the copy now runs without ([#929](https://github.com/humemai/humemdb/issues/929)).
 
 # Changes in 0.5.2
 

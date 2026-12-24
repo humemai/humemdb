@@ -82,6 +82,8 @@ The first runs of the grammar found answers that differ, each now refused as a c
 
 Both DuckDB faults are known upstream. The outer join is [duckdb/duckdb#30364](https://github.com/duckdb/duckdb/issues/30364): fixed only on their main branch (2.1.0.dev), still wrong in 2.0.2.dev2612181210, so that rule can be looked at again with the first release that has the fix (2.1). The sorted `OFFSET` is [duckdb/duckdb#29016](https://github.com/duckdb/duckdb/issues/29016): fixed in 2.0.2.dev, so it can be looked at again with 2.0.2. Every `OFFSET` stays refused for now, since SQLite also drops it in `EXISTS`.
 
+A third fault is switched off instead of refused ([#929](https://github.com/humemai/humemdb/issues/929)): where one join stands twice in a statement, DuckDB's optimizer step `common_subplan` can read the wrong column of it, a wrong answer without an error ([duckdb/duckdb#30706](https://github.com/duckdb/duckdb/issues/30706), in 1.5.6, 2.0.1, and 2.1.0.dev2612211253). The copy opens with `disabled_optimizers = 'common_subplan'` (`closed_config`), so such a join is computed twice. It can go on again with the first release that has the fix; the test is `a_join_that_stands_twice_answers_as_sqlite_does`.
+
 For documents, the pairs in `JSON_PAIRS` show which translations of a JSON read give SQLite's answer (`json_extract` of a number or text field, `json_array_length`, `json_each`, `->>`, with `NULLS FIRST` written out and the field tested for a numeric `json_type` before it is summed). A string in a numeric field does not translate: SQLite adds its numeric prefix (0 for `abc`), DuckDB raises.
 
 ## Costs measured before the build

@@ -19,6 +19,10 @@ name: release
 #   5. a trusted publisher registered on PyPI for this repository, this workflow, and that environment.
 # A merge to main, a pushed tag, and a pull request can never reach the upload step.
 #
+# `github-release` runs after an upload (never after a dry run) and makes the GitHub release of the tag, with
+# the notes from CHANGELOG.md. Zenodo archives every GitHub release of this repository and gives it a DOI, once
+# the owner has switched the repository on there. A pre-release (`devN`) gets no GitHub release, so no DOI.
+#
 # Names: the trusted publisher on PyPI is owner `humemai`, repository `humemdb`, workflow `release.yml`
 # (this file), environment `pypi`. The tag is a bare version, never with a `v`: `0.2.0`, `0.2.0.dev0`
 # (the first pre-release), `0.2.0.post1`; scripts/check-release-tag.sh is the rule, and the tag policy of
@@ -32,6 +36,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/release.yml"
       - "scripts/check-release-tag.sh"
+      - "scripts/release-notes.sh"
       - "scripts/install-uv.sh"
   workflow_dispatch:
     inputs:
@@ -86,6 +91,11 @@ jobs:
           # the version of the package is a name that the rule accepts, and the tag equals it
           version=$(python3 -c "import tomllib; print(tomllib.load(open('crates/humemdb-python/pyproject.toml','rb'))['project']['version'])")
           scripts/check-release-tag.sh "$version" || { echo "::error::the version '$version' of pyproject.toml is not a tag name"; exit 1; }
+      - name: The notes of a release, from the changelog
+        run: |
+          newest=$(sed -n 's/^# Changes in //p' CHANGELOG.md | head -1)
+          scripts/release-notes.sh "$newest" > /dev/null
+          if scripts/release-notes.sh 0.5 2>/dev/null; then echo "::error::0.5 has no notes"; exit 1; fi
       - name: The source distribution, built by maturin
         run: uvx maturin==1.16.0 sdist -m crates/humemdb-python/Cargo.toml --out dist
       - name: What the source distribution holds
@@ -160,6 +170,9 @@ jobs:
         run: |
           version=$(python3 -c "import tomllib; print(tomllib.load(open('crates/humemdb-python/pyproject.toml','rb'))['project']['version'])")
           [ "$version" = "$TAG" ] || { echo "::error::the tag is '$TAG', the version is '$version'"; exit 1; }
+      - name: The changelog has notes for this release
+        if: ${{ !contains(github.ref_name, '.dev') }}
+        run: scripts/release-notes.sh "$TAG" > /dev/null
       - name: uv
         run: |
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
@@ -186,3 +199,25 @@ jobs:
           else
             uv publish --trusted-publishing always dist/*
           fi
+
+  github-release:
+    name: GitHub release
+    needs: publish
+    if: ${{ !inputs.dry_run && !contains(github.ref_name, '.dev') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # --verify-tag: the release never makes a tag; a second run of the job finds the release and stops
+      - name: The release of this tag, with the notes from the changelog
+        run: |
+          scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
+          gh release view "$TAG" > /dev/null 2>&1 && { echo "the release $TAG exists"; exit 0; }
+          gh release create "$TAG" --verify-tag --title "HumemDB $TAG" --notes-file "$RUNNER_TEMP/notes.md"

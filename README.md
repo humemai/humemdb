@@ -171,4 +171,8 @@ Tracked in the issues and milestones, and gathered with a recommendation each in
 
 HumemDB's is kept on the `legacy/main` branch of this repository (tag `legacy-final`). CypherGlot's is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository, which is private.
 
+## Citation
+
+To cite HumemDB, use [CITATION.cff](CITATION.cff) or GitHub's "Cite this repository" button, and name the version you ran.
+
 License: Apache-2.0.

@@ -119,6 +119,7 @@ Per run (`k` lines of the result file): every heavy read (`ns`, engine, `avail`,
 | `smoke.sh <work> [rows]` | untimed, 20,000 rows, all arms and traces, `--strict` summary; fails when a model prints no scored read. Not a result |
 | `make-kit.sh <commit> <dest>` | builds the folder for the study root (`run_ab.sh`, `config.env`, `README.txt`, `COMMIT`, `src/`, `SHA256SUMS`) from a commit |
 | `kit/` | the files that `make-kit.sh` copies into that folder |
+| `results/` | the timed runs: result files, summary, and findings ([2026-12-24](results/2026-12-24/README.md)) |
 
 Not a member of the workspace (the bundled DuckDB takes minutes to compile).
 

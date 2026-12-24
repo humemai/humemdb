@@ -2110,6 +2110,30 @@ fn the_findings_of_the_soak_on_sum_and_avg_answer_as_sqlite_does() {
     );
 }
 
+/// DuckDB's `common_subplan` step gave a wrong answer where one join stands twice in a statement, so the copy runs
+/// without it (`closed_config`, duckdb/duckdb#30706). The first case is the finding of the soak, seed 206210337.
+#[test]
+fn a_join_that_stands_twice_answers_as_sqlite_does() {
+    let setup = r#"CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER, s TEXT);
+INSERT INTO b VALUES (4, 5, 'user');
+CREATE TABLE v (i TEXT);
+INSERT INTO v VALUES (' 5'), ('duckdb');"#;
+    let t = run_findings(
+        &[
+            (
+                setup,
+                "SELECT a.s FROM b RIGHT JOIN b AS a ON b.id = a.x LEFT JOIN (SELECT i FROM b RIGHT JOIN b AS a ON b.id = a.x, v) ON b.x",
+            ),
+            (
+                setup,
+                "SELECT a.id FROM b AS a LEFT JOIN b ON b.id = a.x LEFT JOIN (SELECT i FROM b AS a LEFT JOIN b ON b.id = a.x, v) AS d ON b.x <> 0",
+            ),
+        ],
+        "subplan",
+    );
+    assert_eq!(t.routed, 2, "a case no longer reaches the copy");
+}
+
 // ---------------------------------------------------------------------------------------------
 // a table that mixes types in a column, and a declared collation
 // ---------------------------------------------------------------------------------------------

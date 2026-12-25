@@ -2865,3 +2865,44 @@ fn a_copy_whose_capture_an_open_with_duckdb_off_dropped_is_built_anew() {
     let want = answers(&on, Engine::Sqlite);
     assert_eq!(answers(&on, Engine::DuckDb), want);
 }
+
+// Plain reads of a whole table have nothing to filter, group, or sort: they start no copy and add nothing to what pays
+// for one, however often they run. A copy that other reads paid for serves them, but they do not catch it up (#985).
+#[test]
+fn a_plain_read_of_a_table_starts_and_pays_for_no_work_on_the_copy() {
+    let (db, dir) = unbuilt("plain-read", 200_000);
+    db.set_route_observing(false);
+    let plain = [
+        "SELECT * FROM big",
+        "SELECT grp, amount AS a FROM big",
+        "SELECT big.*, big.id FROM main.big",
+    ];
+    let read = |sql: &str| {
+        let got = db.query_routed(sql, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{sql}: {}", got.reason);
+        assert_eq!(got.rows.to_values().len(), 200_000, "{sql}");
+    };
+    for _ in 0..10 {
+        plain.iter().for_each(|sql| read(sql));
+    }
+    assert_eq!(db.copy_builds_started(), 0);
+    assert!(!dir.join("u.db-duckdb").exists());
+    // an aggregate still pays for the copy, and the plain reads before it paid no part of the price
+    let (_, paid) = until_build_starts(&db, AGG);
+    let (fresh, other) = unbuilt("plain-read-control", 200_000);
+    assert_eq!(paid, until_build_starts(&fresh, AGG).1);
+    until_duckdb(&db, AGG);
+    // the copy that the aggregate paid for serves a plain read
+    let served = db.query_routed(plain[0], &[]).unwrap();
+    assert_eq!(served.engine, Engine::DuckDb, "{}", served.reason);
+    // with changes waiting, a plain read leaves the copy as it is
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 1000", &[])
+        .unwrap();
+    for _ in 0..10 {
+        plain.iter().for_each(|sql| read(sql));
+    }
+    assert_eq!(db.copy_builds_started(), 1);
+    drop(fresh);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(other);
+}

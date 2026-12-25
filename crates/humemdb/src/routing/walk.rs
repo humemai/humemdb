@@ -6,8 +6,8 @@
 //! What DuckDB gets: the statement written again from the tree, every operator in brackets (so that DuckDB
 //! groups it as SQLite did), and these forms written so that they keep SQLite's meaning:
 //!
-//! * `sum(x)` and `avg(x)` of one column (`x` or `t.x`) become the aggregates of `exact_sum.rs`, which return SQLite's
-//!   bits or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
+//! * `sum(x)` and `avg(x)` of an INTEGER or REAL expression become the aggregates of `exact_sum.rs`, which return
+//!   SQLite's bits or raise (#678); `sum` of an INTEGER is `humemdb_sum_int` (#627);
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
@@ -1310,6 +1310,7 @@ impl Walk<'_> {
         let mut types = Vec::new();
         let mut texts = Vec::new();
         let mark = self.loose.len();
+        let folds = self.seen.folds;
         self.part(|w| {
             for a in args {
                 let node = w.expr(a, scope, depth)?;
@@ -1330,16 +1331,10 @@ impl Walk<'_> {
             );
         }
         self.loose.truncate(mark);
-        // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column, bare or with the name
-        // of its source. Their proofs hold for any order of the rows, so a join changes nothing.
-        let column = match args {
-            [Expr::Id(i)] => Some(i.0),
-            [Expr::Qualified(_, n)] => Some(n.0),
-            _ => None,
-        }
-        .is_some_and(|raw| !raw.starts_with(['"', '`', '[', '\'']));
+        // what an argument holds cannot make DuckDB leave out the aggregate that reads it
+        self.seen.folds = folds;
         let distinct = *distinctness == Some(Distinctness::Distinct);
-        let ex = rules::aggregate(f, &types, column, distinct)?;
+        let ex = rules::aggregate(f, &types, distinct)?;
         let call = match (f, types.first().map(|a| a.t)) {
             ("sum", Some(T::Integer)) => {
                 self.seen.int_sum = true;

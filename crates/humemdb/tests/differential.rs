@@ -507,7 +507,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 10] = [
+const TYPED_CLASSES: [(&str, &[&str]); 11] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -607,6 +607,21 @@ const TYPED_CLASSES: [(&str, &[&str]); 10] = [
             "SELECT max(x), min(x) FROM (SELECT {n} AS x FROM e) q",
             "SELECT max(c), min(c) FROM (SELECT {c} AS c FROM f) q",
             "SELECT count(DISTINCT x), max(DISTINCT x) FROM (SELECT {n} AS x FROM e) q",
+        ],
+    ),
+    (
+        "sum and avg of an expression",
+        &[
+            "SELECT sum(s * (1 - s)), sum(s * (1 - s) * (1 + s)), avg(s * s) FROM e",
+            "SELECT sum({n} * (1 - {n})), avg({n} + {n}) FROM e",
+            "SELECT t, sum({n}), avg(s - r) FROM e GROUP BY t ORDER BY t",
+            "SELECT sum(i * j), sum(i + 1), avg(i * 2) FROM e WHERE id {o} 7",
+            "SELECT sum(-{n}), avg(s * 0.1 + 0.2) FROM e",
+            "SELECT t, count(*) FROM e GROUP BY t HAVING sum({n}) {o} {k} ORDER BY t",
+            "SELECT sum(i / 2), sum(s * r) FROM e",
+            "SELECT sum(f.r * e.s), avg(f.r - e.i) FROM e JOIN f ON f.id = e.id",
+            "SELECT sum({n}) FROM e WHERE id > 1000000",
+            "SELECT sum(x * (1 - x)) FROM (SELECT {n} AS x FROM e) q",
         ],
     ),
 ];

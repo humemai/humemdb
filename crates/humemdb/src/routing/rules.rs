@@ -277,18 +277,17 @@ pub fn aggregate_name(raw: &str) -> R<&'static str> {
         .ok_or_else(|| format!("function `{name}` is not on the list that keep SQLite's meaning"))
 }
 
-/// The type of a call of one of [`FUNCTIONS`] with arguments of these types. `column`: the one argument is a
-/// column name without quotes, alone or after the name of its source.
-pub fn aggregate(name: &str, args: &[Ex], column: bool, distinct: bool) -> R<Ex> {
+/// The type of a call of one of [`FUNCTIONS`] with arguments of these types.
+pub fn aggregate(name: &str, args: &[Ex], distinct: bool) -> R<Ex> {
     match (name, args) {
         ("count", _) => Ok(Ex::new(T::Integer)),
-        // the shape that the exact aggregates are asked for; anything else differs in the last digits or in
-        // overflow (#678, #627)
-        ("sum" | "avg", [a]) if column && !distinct && a.number() => {
+        // the exact aggregates give SQLite's bits, or raise, for any order of the values (#678, #627), so it is
+        // enough that each row's value has SQLite's bits, which the rules of its expression see to
+        ("sum" | "avg", [a]) if !distinct && a.number() => {
             Ok(Ex::new(if name == "sum" { a.t } else { T::Real }))
         }
         ("sum" | "avg", _) => Err(format!(
-            "`{name}` of anything but one INTEGER or REAL column differs from SQLite's in the last digits or in overflow"
+            "`{name}` of DISTINCT values, or of a value that is not known to be an INTEGER or a REAL"
         )),
         // with two arguments `min` and `max` are scalar functions in SQLite
         (_, [a]) if matches!(a.t, T::Unknown | T::Blob) => {

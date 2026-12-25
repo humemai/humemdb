@@ -2128,7 +2128,7 @@ mod tests {
     }
 
     #[test]
-    fn only_sum_and_avg_of_one_column_are_rewritten() {
+    fn sum_and_avg_are_rewritten_to_the_exact_aggregates() {
         let f = typed_columns();
         assert_eq!(
             duck(
@@ -2167,12 +2167,15 @@ mod tests {
             .unwrap(),
             r#"SELECT humemdb_avg_int("t"."i"), humemdb_sum_real("x"."r") FROM "t" JOIN "t" AS "x" ON ("x"."i" = "t"."i")"#
         );
+        assert_eq!(
+            duck("SELECT sum(r * (1 - r)), avg(i + 1) FROM t", &[], &f).unwrap(),
+            r#"SELECT humemdb_sum_real(humemdb_nan_null("t"."r" * (1 - "t"."r"))), humemdb_avg_int(("t"."i" + 1)) FROM "t""#
+        );
         for no in [
             "SELECT avg(DISTINCT r) FROM t",
             "SELECT sum(DISTINCT i) FROM t",
-            "SELECT avg(t.\"i\") FROM t",
-            "SELECT sum(\"r\") FROM t",
-            "SELECT sum(i + 1) FROM t",
+            "SELECT sum(g || 'x') FROM t",
+            "SELECT sum(i = 1) FROM t",
             "SELECT sum(g) FROM t",
             "SELECT sum(c) FROM (SELECT i = 1 AS c FROM t) q",
         ] {

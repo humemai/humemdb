@@ -223,7 +223,7 @@ pub(crate) struct State(
 
 #[derive(Default)]
 struct LogBound {
-    /// Whether the last build or catch-up gave up for it.
+    /// Whether the last build of the copy gave up for it.
     gave_up: std::sync::atomic::AtomicBool,
     /// Test only: stands for [`log_growth_limit`] when not zero.
     most: std::sync::atomic::AtomicU64,
@@ -237,38 +237,44 @@ fn log_growth_limit(database: u64) -> u64 {
 /// Watches SQLite's log while a build or a catch-up holds its snapshot: no checkpoint can empty the log past it, so a
 /// program that keeps writing would grow the log without a limit (#1039). It counts the frames in the log, not the
 /// bytes of the file: the file keeps its size while the copy is set up (#849), and SQLite writes it again from the start.
-struct LogWatch<'a> {
+struct LogWatch {
     /// A connection of its own, in no transaction: it holds nothing back.
     conn: rusqlite::Connection,
-    /// The frames in the log when the watch began, or 0 once SQLite has started the log anew.
-    from: std::cell::Cell<u64>,
+    /// The frames in the log, and those of them already copied into the database, when the watch began; zeros once
+    /// SQLite has started the log anew; `None` until SQLite has answered.
+    from: std::cell::Cell<Option<(u64, u64)>>,
     frame: u64,
     limit: u64,
-    bound: &'a LogBound,
 }
 
-impl LogWatch<'_> {
-    fn frames(conn: &rusqlite::Connection) -> Result<u64> {
+impl LogWatch {
+    /// The frames in the log and those copied into the database, or `None` when SQLite is busy with the log.
+    fn frames(&self) -> Result<Option<(u64, u64)>> {
         // `NOOP` copies nothing and takes no lock: it only says how long the log is
-        let n: i64 = conn
+        let (busy, log, copied): (i64, i64, i64) = self
+            .conn
             .prepare_cached("PRAGMA wal_checkpoint(NOOP)")?
-            .query_row([], |r| r.get(1))?;
-        Ok(n.max(0) as u64)
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok((busy == 0 && log >= 0 && copied >= 0).then_some((log as u64, copied as u64)))
     }
 
     /// An error when the log has grown past the limit since the watch began.
     fn check(&self) -> Result<()> {
-        let now = Self::frames(&self.conn)?;
-        if now < self.from.get() {
-            self.from.set(0);
-        }
-        let grown = (now - self.from.get()).saturating_mul(self.frame);
+        let Some((log, copied)) = self.frames()? else {
+            return Ok(());
+        };
+        let from = match self.from.get() {
+            None => (log, copied),
+            // a log that was started anew holds only what was written since: fewer frames, or fewer of them copied,
+            // as no checkpoint passes the snapshot that is watched
+            Some((l, c)) if log < l || copied < c => (0, 0),
+            Some(from) => from,
+        };
+        self.from.set(Some(from));
+        let grown = (log - from.0).saturating_mul(self.frame);
         if grown <= self.limit {
             return Ok(());
         }
-        self.bound
-            .gave_up
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         Err(analytics_error(format!(
             "{LOG_GREW}: it gave up after {} MiB of new log, so that the log can be emptied",
             grown >> 20
@@ -1121,6 +1127,7 @@ impl Database {
         if let Err(e) = &synced
             && gate.is_some()
             && !busy(e)
+            && !log_grew(e)
             && position >= 0
             && !schema_moved(e)
         {
@@ -1520,7 +1527,7 @@ impl Database {
         }
     }
 
-    /// Whether the last build or catch-up of the copy gave up because SQLite's log grew too large (#1039).
+    /// Whether the last build of the copy gave up because SQLite's log grew too large (#1039).
     pub(crate) fn copy_gave_up_for_log(&self) -> bool {
         self.shared
             .analytics
@@ -1530,13 +1537,11 @@ impl Database {
     }
 
     /// Begin to watch the log, for a build or a catch-up whose snapshot is open.
-    fn watch_log(&self) -> Result<LogWatch<'_>> {
-        use std::sync::atomic::Ordering::Relaxed;
-        let bound = &self.shared.analytics.12;
-        bound.gave_up.store(false, Relaxed);
+    fn watch_log(&self) -> Result<LogWatch> {
         let conn = self.open_beside_writer()?;
         let page: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        let limit = match bound.most.load(Relaxed) {
+        let most = &self.shared.analytics.12.most;
+        let limit = match most.load(std::sync::atomic::Ordering::Relaxed) {
             0 => log_growth_limit(
                 self.path()
                     .and_then(|file| std::fs::metadata(file).ok())
@@ -1544,14 +1549,16 @@ impl Database {
             ),
             test => test,
         };
-        Ok(LogWatch {
-            from: std::cell::Cell::new(LogWatch::frames(&conn)?),
+        let watch = LogWatch {
+            from: Default::default(),
             // each page in the log has a header of 24 bytes
             frame: page as u64 + 24,
             conn,
             limit,
-            bound,
-        })
+        };
+        // where the growth is counted from
+        watch.check()?;
+        Ok(watch)
     }
 
     /// Drop the triggers and the log on the same thread, when the copy is so far behind that only a rebuild helps it and
@@ -2840,7 +2847,7 @@ fn read_copy(c: &Connection) -> Result<CopyRead> {
 
 /// One call's work inside its read transaction: check, then catch up or rebuild.
 #[allow(clippy::too_many_arguments)] // the state of one catch-up, passed down as it is
-fn step<'a>(
+fn step(
     c: &Connection,
     path: &Path,
     slot: &mut Option<Sidecar>,
@@ -2851,7 +2858,7 @@ fn step<'a>(
     state: &State,
     // writes the token, waiting for the writer as long as `None` or the given time says
     mark: &dyn Fn(&str, Option<std::time::Duration>) -> Result<String>,
-    watch: &dyn Fn() -> Result<LogWatch<'a>>,
+    watch: &dyn Fn() -> Result<LogWatch>,
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
@@ -2942,7 +2949,10 @@ fn step<'a>(
     let mark = |prev: &str| mark(prev, most);
     if usable {
         let side = slot.as_mut().expect("usable");
-        let log = (side.watermark < high).then(watch).transpose()?;
+        // a catch-up of one chunk of changes is over before the log can grow much, and opens no connection for it
+        let log = (high - side.watermark > CHUNK as i64)
+            .then(watch)
+            .transpose()?;
         // a catch-up on the thread of the background build (no gate) asks first whether the database is still in use (#748)
         if gate.is_none() && abandon() {
             return Err(analytics_error(
@@ -3005,6 +3015,8 @@ fn step<'a>(
         return Ok(Step::Refused(NEEDS_WORK.into()));
     }
     let started = std::time::Instant::now();
+    let gave_up = &state.12.gave_up;
+    gave_up.store(false, std::sync::atomic::Ordering::Relaxed);
     let log = watch()?;
     let go_on = || {
         if abandon() {
@@ -3024,7 +3036,8 @@ fn step<'a>(
         high,
         &go_on,
         &mark,
-    )?;
+    )
+    .inspect_err(|e| gave_up.store(log_grew(e), std::sync::atomic::Ordering::Relaxed))?;
     state.10.add(7, started.elapsed().as_nanos() as u64);
     Ok(Step::Done { trim: Some(high) })
 }
@@ -3819,7 +3832,7 @@ mod tests {
         let (db, dir) = long_to_copy("1039-catch-up", 64 << 10);
         let file = dir.join("a.db");
         duck_agrees(&db);
-        append(&db, 10);
+        append(&db, 3_000);
         let probe = db.copy_build_probe();
         probe.hold_at_catch_up();
         assert!(matches!(
@@ -3833,12 +3846,56 @@ mod tests {
         }
         probe.release();
         work_ends(&db);
-        assert!(db.copy_gave_up_for_log());
+        // only a build that gave up holds the next build back
+        assert!(!db.copy_gave_up_for_log());
         assert!(db.build_failure(None).is_none());
         assert!(log_empties(&file), "nothing holds a snapshot");
         // the copy is as it was, and takes all the changes now that the writes have stopped
-        assert_eq!(ready_pending(&db), 4_010);
+        assert_eq!(ready_pending(&db), 7_000);
         duck_agrees(&db);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // the writes that outran a read's own catch-up end: the next read catches the copy up
+    #[test]
+    fn a_read_whose_catch_up_gave_up_is_not_taken_for_a_failed_one() {
+        let (db, dir) = long_to_copy("1039-gated", 64 << 10);
+        duck_agrees(&db);
+        append(&db, 3_000);
+        let most = &db.shared.analytics.12.most;
+        // the token that the catch-up writes is enough to pass a limit of one byte
+        most.store(1, std::sync::atomic::Ordering::Relaxed);
+        let got = db.analytical_gated(TOTALS, &[], Some(&|_| Ok(KEEP_TURN)));
+        let why = got.err().expect("the catch-up gives up").to_string();
+        assert!(why.contains(super::LOG_GREW), "{why}");
+        assert!(db.build_failure(Some(i64::MAX)).is_none());
+        assert!(db.build_failure(None).is_none());
+        most.store(64 << 10, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(ready_pending(&db), 3_000);
+        duck_agrees(&db);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // a log that SQLite starts anew while it is watched is counted from its start, however long it has grown again
+    #[test]
+    fn a_log_that_starts_anew_is_counted_from_its_start() {
+        let (db, dir) = long_to_copy("1039-anew", 1 << 30);
+        let file = dir.join("a.db");
+        assert!(log_empties(&file));
+        append(&db, 100);
+        let other = rusqlite::Connection::open(&file).unwrap();
+        other
+            .query_row("PRAGMA wal_checkpoint(FULL)", [], |_| Ok(()))
+            .unwrap();
+        let watch = db.watch_log().unwrap();
+        let (frames, copied) = watch.from.get().unwrap();
+        assert!(frames > 0 && copied == frames);
+        append(&db, 10_000);
+        assert!(watch.frames().unwrap().unwrap().0 > frames);
+        watch.check().unwrap();
+        assert_eq!(watch.from.get(), Some((0, 0)));
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

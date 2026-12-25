@@ -1829,11 +1829,10 @@ fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
         "the sum and avg of an ordinary REAL column must reach the copy: {routed:?}"
     );
     assert!(
-        !routed.iter().any(|s| s.contains("huge")
-            || s.contains("DISTINCT")
-            || s.contains("OVER")
-            || s.contains("amount * other")),
-        "a sum that may pass 64 bits, a DISTINCT, a window or an expression reached the copy: {routed:?}"
+        !routed
+            .iter()
+            .any(|s| s.contains("huge") || s.contains("DISTINCT") || s.contains("OVER")),
+        "a sum that may pass 64 bits, a DISTINCT or a window reached the copy: {routed:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3310,9 +3309,9 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
         &[Value::Real(2.0)],
         false,
     );
-    // a REAL or text beside `/` keeps SQLite's division
-    want_routed(&db, "SELECT r / 2 FROM e ORDER BY id", &[], false);
-    want_routed(&db, "SELECT i / 2.0 FROM e ORDER BY id", &[], false);
+    // a REAL beside `/` divides alike; a text keeps SQLite's division
+    want_routed(&db, "SELECT r / 2 FROM e ORDER BY id", &[], true);
+    want_routed(&db, "SELECT i / 2.0 FROM e ORDER BY id", &[], true);
     want_routed(&db, "SELECT i / '2' FROM e ORDER BY id", &[], false);
     want_routed(&db, "SELECT i % 2 FROM e ORDER BY id", &[], false);
     // decimal literals

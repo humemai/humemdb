@@ -50,6 +50,7 @@
 //! # Ok::<(), humemdb::Error>(())
 //! ```
 
+mod advise;
 #[cfg(feature = "analytics")]
 mod analytics;
 mod cache;

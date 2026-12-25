@@ -2,6 +2,7 @@
 
     humemdb memory.db "SELECT id, body FROM note WHERE id = ?" --param 1
     humemdb memory.db --cypher "MATCH (n:note) RETURN n.body AS body"
+    humemdb memory.db --advise "SELECT id FROM note WHERE kind = ?"
     humemdb memory.db --repair-checksums
 
 Also ``python -m humemdb``. For a shell that has no Python session of its own, such as an agent's.
@@ -57,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cypher", action="store_true", help="the statement is Cypher, not SQL")
     parser.add_argument(
+        "--advise",
+        action="store_true",
+        help="do not run the statement: print the indexes that would serve it",
+    )
+    parser.add_argument(
         "-p",
         "--param",
         action="append",
@@ -110,7 +116,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         connection = humemdb.connect(args.database, durability=args.durability)
         # each call is its own transaction: VACUUM cannot run inside one
-        if args.cypher:
+        if args.advise:
+            for row in connection.advise(statement, named).data():
+                print(_line(row))
+        elif args.cypher:
             result = connection.cypher(statement, named)
             for row in result.data():
                 print(_line(row))

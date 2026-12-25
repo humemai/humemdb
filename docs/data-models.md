@@ -135,6 +135,30 @@ If you search tags often, keep them in a table of their own, `event_tag(tag, eve
 
 Why this layout: in the storage study an indexed filter was 13,634 times faster than an unindexed one at 100,000 rows and 121,186 times at 1,000,000. A side table that splits the document into one row per field was about 3 times the file and slower to update (3.03 and 3.04 times the size), so the study did not choose it ([storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md)). `jsonb()` instead of text makes the file about 0.76 to 0.79 of the size and a read by id 1.18 times slower; use it only when size matters.
 
+### Which index is missing
+
+`conn.advise(statement)` says which index would serve a statement, and does neither run it nor make anything. It returns rows with an `action`, a `statement` to run as it is, and `why`:
+
+```python
+for row in conn.advise("SELECT id FROM event WHERE json_extract(doc, '$.tool') = ?").data():
+    print(row["action"], "|", row["statement"])
+for row in conn.advise("SELECT id FROM event WHERE json_extract(doc, '$.kind') = ?").data():
+    print(row["action"], "|", row["statement"])
+print(conn.advise("SELECT id FROM event WHERE json_extract(doc, '$.user') = ?").data())
+```
+
+```text
+create index | CREATE INDEX IF NOT EXISTS event_tool ON event (json_extract(doc, '$.tool'))
+rewrite | SELECT id FROM event WHERE doc ->> '$.kind' = ?
+[]
+```
+
+The first field has no index. The second has one, on `doc ->> '$.kind'`, so the answer is the statement written the way that index serves it. The third is served, so there is nothing to say.
+
+- It takes SQL and Cypher, and covers ordinary columns, JSON fields, and the properties of nodes and relationships. In Rust it is `Database::advise`, and on the command line `humemdb memory.db --advise "..."`.
+- Each suggestion is made on a copy of the tables and indexes, without the rows, and SQLite's plan there uses it. HumemDB never creates the index: you do, or not. Every index costs each write and disk space, and one on a value that most rows share may be slower than none.
+- It suggests indexes for `=`, `IN`, `IS NULL`, ranges, joins, and `ORDER BY`. It says nothing about the two sides of an `OR`, about `LIKE`, about what a view reads inside, or about the lookup of a `MERGE`. For an array member or for words in a text, see above and [text search](#text-search).
+
 ## Key-value
 
 HumemDB has no key-value API. A key-value store is a convention: one table of key and `BLOB` value, declared `WITHOUT ROWID`, with a column for the namespace and one for expiry ([#383](https://github.com/humemai/humemdb/issues/383)). A test of agent-written code found this form and a `kv(namespace)` handle equal. The storage study found `WITHOUT ROWID` smaller (0.85 of the file) and faster (`get` 0.78 and 0.88 of the time) than an ordinary table with a key index. Reads of a `WITHOUT ROWID` table always run on SQLite, so counts and sums over the store get [no speed-up from DuckDB](limits.md#how-humemdb-picks-the-engine).

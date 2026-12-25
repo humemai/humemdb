@@ -237,6 +237,19 @@ pub(crate) fn lite_used(handle: rusqlite::InterruptHandle) {
     }
 }
 
+/// How many threads of this process are listed for the database at `key`; each holds one handle of it.
+fn listed(key: usize) -> usize {
+    fence(Ordering::Acquire);
+    if LISTED.load(Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    let pid = std::process::id();
+    lock(&LIVE)
+        .iter()
+        .filter(|l| l.pid == pid && l.key == key)
+        .count()
+}
+
 /// Stop the threads of the database at `key` (all of them for `None`), and wait until they are gone or [`MAX_WAIT`]
 /// has passed. Does nothing on a background thread (it would wait for itself).
 pub(crate) fn stop_all(key: Option<usize>) {
@@ -280,9 +293,12 @@ pub(crate) fn stop_all(key: Option<usize>) {
 
 impl Drop for Database {
     fn drop(&mut self) {
-        // this handle and the thread's are the only ones: the database is closed, and the thread has nothing left to do
-        if Arc::strong_count(&self.shared) == 2 {
-            stop_all(Some(Arc::as_ptr(&self.shared) as usize));
+        // this handle and those of the threads are the only ones: the database is closed, and they have nothing left to do.
+        // A thread that is ending may be listed beside the next one, so they are counted
+        let key = Arc::as_ptr(&self.shared) as usize;
+        let threads = listed(key);
+        if threads > 0 && Arc::strong_count(&self.shared) <= threads + 1 {
+            stop_all(Some(key));
         }
     }
 }

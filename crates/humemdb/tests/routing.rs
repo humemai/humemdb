@@ -3044,12 +3044,16 @@ fn a_copy_whose_capture_an_open_with_duckdb_off_dropped_is_built_anew() {
 fn a_routed_read_does_not_wait_for_a_block_that_a_background_catch_up_met() {
     let (db, dir) = read_once("keep-up-block", 500);
     // the write starts a background catch-up, and the block takes the writer before it can write its token
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
         .unwrap();
+    probe.wait_parked();
     let block = db.begin().unwrap();
     block
         .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
         .unwrap();
+    probe.release();
     std::thread::scope(|s| {
         s.spawn(|| {
             let asked = std::time::Instant::now();
@@ -3070,12 +3074,16 @@ fn a_routed_read_does_not_wait_for_a_block_that_a_background_catch_up_met() {
 fn a_background_catch_up_that_could_not_write_is_tried_again_after_a_pause() {
     let (db, dir) = read_once("keep-up-busy", 500);
     let start = db.copy_work().background_catch_ups;
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
         .unwrap();
+    probe.wait_parked();
     let block = db.begin().unwrap();
     block
         .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
         .unwrap();
+    probe.release();
     // it gives up while the block holds the writer
     idle(&db);
     block.commit().unwrap();
@@ -3168,24 +3176,68 @@ fn the_trim_of_a_background_catch_up_holds_no_read_back_and_waits_shortly() {
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
         .unwrap();
     probe.wait_parked();
-    // the copy is fresh and no work on it is marked as running
-    assert!(!db.copy_is_building());
+    // the copy is fresh, and the thread has the trim still to do
     let block = db.begin().unwrap();
     block
         .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
         .unwrap();
-    probe.release();
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let got = db.query_routed(AGG, &[]).unwrap();
-            assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    // no read waits for the trim, or for the writer that the block holds, whether the thread is at it or not
+    let timed_read = || {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let asked = std::time::Instant::now();
+                let got = db.query_routed(AGG, &[]).unwrap();
+                let took = asked.elapsed();
+                assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+                assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+            });
         });
-    });
+    };
+    timed_read();
+    probe.release();
+    timed_read();
     // far longer than the trim waits for the writer, far shorter than the busy timeout: it is left to the next one
     std::thread::sleep(std::time::Duration::from_millis(600));
     block.commit().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(logged() > 500, "{}", logged());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_close_waits_for_the_thread_that_is_still_trimming() {
+    let (db, dir) = read_once("keep-up-close", 500);
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    // enough for another catch-up: the same thread is to take it, not a second one
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    let closing = std::thread::spawn(move || drop(db));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!closing.is_finished(), "the close left a thread behind");
+    probe.release();
+    closing.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_block_that_outlives_the_database_closes_it_and_waits_for_the_thread() {
+    let (db, dir) = read_once("keep-up-close-block", 500);
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    let block = db.begin().unwrap();
+    drop(db);
+    let closing = std::thread::spawn(move || block.commit().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!closing.is_finished(), "the close left a thread behind");
+    probe.release();
+    closing.join().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 

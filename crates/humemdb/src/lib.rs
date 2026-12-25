@@ -1068,7 +1068,7 @@ impl Database {
         let hold = Hold::new(&self.shared);
         // dropped on an error below, it goes back to the pool
         let tx = OwnedTransaction {
-            shared: self.shared.clone(),
+            db: self.clone(),
             conn: Some(conn),
             block: hold.block,
         };
@@ -1098,7 +1098,7 @@ impl Database {
     pub fn begin_read(&self) -> Result<OwnedTransaction> {
         let conn = self.read_snapshot()?.into_inner();
         Ok(OwnedTransaction {
-            shared: self.shared.clone(),
+            db: self.clone(),
             conn: Some(conn),
             // no [`Hold`]: it does not hold the writer
             block: u64::MAX,
@@ -1591,7 +1591,8 @@ impl Drop for CallerSql<'_> {
 /// that it can outlive the call that began it. It runs SQL and Cypher as [`Transaction`] does,
 /// and it is `Send`: it may end on another thread than the one that began it.
 pub struct OwnedTransaction {
-    shared: Arc<Shared>,
+    /// A handle of its own, so that a block that is the last of them closes the database (`Drop for Database`).
+    db: Database,
     /// The writer, taken out of its pool; `None` only inside `drop`.
     conn: Option<Box<Connection>>,
     /// Its number in [`Shared::holder`].
@@ -1601,7 +1602,7 @@ pub struct OwnedTransaction {
 impl std::fmt::Debug for OwnedTransaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OwnedTransaction")
-            .field("target", &self.shared.target)
+            .field("target", &self.db.shared.target)
             .finish_non_exhaustive()
     }
 }
@@ -1616,14 +1617,14 @@ impl OwnedTransaction {
     fn tx(&self) -> Transaction<'_> {
         Transaction {
             conn: self.conn(),
-            shared: &self.shared,
+            shared: &self.db.shared,
         }
     }
 
     /// The transaction for a statement of this thread, which holds it from now on: the Misuse
     /// check follows the value to the thread that uses it.
     fn held(&self) -> Transaction<'_> {
-        if let Some(h) = lock(&self.shared.holder)
+        if let Some(h) = lock(&self.db.shared.holder)
             .as_mut()
             .filter(|h| h.block == self.block)
         {
@@ -1728,10 +1729,7 @@ impl OwnedTransaction {
     pub fn commit(self) -> Result<()> {
         self.conn().commit_block()?;
         #[cfg(feature = "analytics")]
-        Database {
-            shared: self.shared.clone(),
-        }
-        .note_writes(self.conn());
+        self.db.note_writes(self.conn());
         Ok(())
     }
 
@@ -1749,14 +1747,14 @@ impl Drop for OwnedTransaction {
     fn drop(&mut self) {
         // the mark goes first: once the writer is back, another thread may take it and mark
         // itself
-        let mut holder = lock(&self.shared.holder);
+        let mut holder = lock(&self.db.shared.holder);
         if holder.is_some_and(|h| h.block == self.block) {
             *holder = None;
         }
         drop(holder);
         let pool = match &self.conn {
-            Some(c) if !c.writer => &self.shared.snapshots,
-            _ => &self.shared.writer,
+            Some(c) if !c.writer => &self.db.shared.snapshots,
+            _ => &self.db.shared.writer,
         };
         pool.put(self.conn.take());
     }
@@ -6301,7 +6299,7 @@ mod tests {
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
             .unwrap();
         assert!(matches!(
-            db.start_build(),
+            db.start_build(0),
             crate::analytics::Started::Building
         ));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -6333,7 +6331,7 @@ mod tests {
         db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1)")
             .unwrap();
         assert!(matches!(
-            db.start_build(),
+            db.start_build(0),
             crate::analytics::Started::Building
         ));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);

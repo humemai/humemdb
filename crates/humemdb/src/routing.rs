@@ -1405,16 +1405,8 @@ impl Database {
             }
             self.shared.missed.reset();
             note(Some(Note::Seen));
-            let price = &self.shared.judged.catch_up_price_ns;
-            price.store(
-                worth::cost::catchup_ns(est.duck_rows, pending) as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            let started = self.start_build();
-            if !matches!(started, Started::Building) {
-                price.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
-            return Err(match started {
+            let price = worth::cost::catchup_ns(est.duck_rows, pending) as u64;
+            return Err(match self.start_build(price) {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
                 Started::Failed(why) => last_work_failed(&why),
@@ -1479,14 +1471,12 @@ impl Database {
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,
                     // and the next batch of writes would make the copy stale again before a read used it
                     self.shared.missed.reset();
-                    let store = &self.shared.judged.catch_up_price_ns;
-                    store.store(price as u64, std::sync::atomic::Ordering::Relaxed);
                     // no longer than the read saves; the price is a prediction, and a busy or slow machine takes many
                     // times as long
                     let limit = std::time::Duration::from_nanos(
                         verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
                     );
-                    return match self.build_and_wait(limit) {
+                    return match self.build_and_wait(price as u64, limit) {
                         Ok(generation) => Ok((
                             format!(
                                 "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
@@ -1535,11 +1525,7 @@ impl Database {
                 }
                 self.shared.missed.reset();
                 // a read that comes meanwhile and saves more than this waits for it
-                self.shared
-                    .judged
-                    .catch_up_price_ns
-                    .store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                Err(match self.start_build() {
+                Err(match self.start_build(price as u64) {
                     Started::Building => format!(
                         "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                         verdict.reason

@@ -502,6 +502,255 @@ fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
 }
 
 #[test]
+fn a_statement_that_goes_on_after_a_write_is_all_or_nothing() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TRIGGER third BEFORE INSERT ON note WHEN new.body = '3' \
+         BEGIN SELECT RAISE(ABORT, 'no third'); END",
+    )
+    .unwrap();
+    let failing = "CREATE (n:note {body: '1'}) WITH n CREATE (:note {body: '3'})";
+    assert!(db.cypher(failing, &[]).is_err());
+    assert_eq!(count(&db, "note"), Value::from(0));
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO note(body) VALUES ('kept')", &[])?;
+        assert!(tx.cypher(failing, &[]).is_err());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count(&db, "note"), Value::from(1));
+    // the carried rows are gone after each run, so a second run passes on only its own
+    for _ in 0..2 {
+        let rows = db
+            .cypher(
+                "CREATE (a:note {body: 'a'}) WITH a CREATE (:note {body: a.body + 'b'}) \
+                 WITH a RETURN a.body AS body",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rows.to_values(), vec![vec![Value::from("a")]]);
+        assert_eq!(rows.counters.unwrap().nodes_created, 2);
+    }
+    assert_eq!(count(&db, "note"), Value::from(5));
+}
+
+/// A `WITH` between writes refuses what the next part would read wrong.
+#[test]
+fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, born DATE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
+         b INTEGER REFERENCES p(id), since INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS) \
+         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
+         LABEL knows PROPERTIES ALL COLUMNS)",
+    )
+    .unwrap();
+    for query in [
+        // a date inside a map that the statement built
+        "MATCH (a:p) SET a.id = a.id WITH a, {at: a.born} AS m \
+         MATCH (q:p) WHERE q.born = m.at CREATE (:p)",
+        "MATCH (a:p) SET a.id = a.id WITH properties(a) AS m CREATE (:p {born: m.born})",
+        "MATCH (a:p) SET a.id = a.id WITH [[{at: a.born}]] AS x CREATE (:p {born: x[0][0].at})",
+        // the ends of a relationship, under another name
+        "MATCH (:p)-[r:knows]->() SET r.since = 1 WITH r WITH r AS s \
+         CREATE (:p {id: startNode(s).id})",
+        "MATCH (a:p) DELETE a WITH a CREATE (:p) WITH a CREATE (:p)",
+        // a date in a list of mixed types, and a value of unknown type
+        "MATCH (a:p) SET a.id = a.id WITH [a.born, 1] AS x \
+         MATCH (q:p) WHERE q.born = x[0] CREATE (:p)",
+        "MATCH (a:p) SET a.id = a.id WITH [[a.born, 1]] AS x CREATE (:p {born: x[0][0]})",
+        "MATCH (a:p) SET a.id = a.id WITH $born AS born CREATE (:p {born: born})",
+        "MATCH (a:p) SET a.id = a.id WITH [[1, 2]] AS m CREATE (:p) RETURN m",
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { feature, .. }) => {
+                assert_eq!(feature, "write.multipart", "{query}")
+            }
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+}
+
+/// A node whose table has a key of several columns passes on by all of them.
+#[test]
+fn a_with_after_a_write_passes_on_a_node_with_a_key_of_several_columns() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c(k1 TEXT, k2 INTEGER, name TEXT, PRIMARY KEY (k1, k2));
+         INSERT INTO c VALUES ('a', 1, 'one'), ('a', 2, 'two')",
+    )
+    .unwrap();
+    // created by the statement, as 0.6.0 ran it
+    let rows = db
+        .cypher(
+            "CREATE (n:c {k1: 'new', k2: 3, name: 'three'}) WITH n \
+             CREATE (:c {k1: 'copy', k2: n.k2, name: n.name}) RETURN n.name AS name",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::from("three")]]);
+    // matched by the statement, renamed, and passed on twice
+    let rows = db
+        .cypher(
+            "MATCH (n:c {k1: 'a'}) CREATE (:c {k1: 'x', k2: n.k2}) WITH n AS m \
+             CREATE (:c {k1: 'y', k2: m.k2, name: m.name}) WITH m \
+             CREATE (:c {k1: 'z', k2: m.k2, name: m.name}) \
+             RETURN m.k2 AS k2, m.name AS name ORDER BY k2",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        vec![
+            vec![Value::from(1), Value::from("one")],
+            vec![Value::from(2), Value::from("two")],
+        ]
+    );
+    let copies = db
+        .query(
+            "SELECT k1 || k2 || ':' || name FROM c WHERE k1 IN ('copy', 'y', 'z') ORDER BY 1",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    let copies: Vec<Value> = copies.into_iter().map(|mut r| r.remove(0)).collect();
+    assert_eq!(
+        copies,
+        ["copy3:three", "y1:one", "y2:two", "z1:one", "z2:two"].map(Value::from)
+    );
+}
+
+/// A row with a null in its key refuses a statement that would pass it on or return it, not
+/// one that passes on only what it made.
+#[test]
+fn a_null_in_a_key_refuses_only_what_would_read_it() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c(k1 TEXT, k2 INTEGER, PRIMARY KEY (k1, k2));
+         INSERT INTO c VALUES (NULL, 1)",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (n:c {k1: 'new', k2: 3}) WITH n CREATE (:c {k1: 'copy', k2: n.k2})",
+        &[],
+    )
+    .unwrap();
+    // what an earlier part made is still what the statement made, under another name too
+    db.cypher(
+        "CREATE (n:c {k1: 'm', k2: 4}) WITH n AS m CREATE (:c {k1: 'n', k2: m.k2}) \
+         WITH m AS o CREATE (:c {k1: 'o', k2: o.k2}) RETURN o.k2",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (n:c {k1: 'p', k2: 6}) WITH n RETURN n.k2", &[])
+        .unwrap();
+    for query in [
+        "MATCH (n:c {k2: 1}) CREATE (:c {k1: 'a', k2: 1}) WITH n CREATE (:c {k1: 'b', k2: n.k2})",
+        "CREATE (:c {k1: 'a', k2: 5}) WITH 1 AS one MATCH (n:c {k2: 1}) \
+         CREATE (:c {k1: 'b', k2: one}) RETURN n.k2",
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { fix, .. }) => assert!(fix.contains("is null"), "{fix}"),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+}
+
+/// A node is read again by its key in the part after a `WITH`: a key that nothing keeps
+/// unique would give a row for each node that shares it, and so write too often.
+#[test]
+fn a_node_whose_key_nothing_keeps_unique_does_not_pass_a_with_after_a_write() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(k TEXT, x INTEGER);
+         CREATE TABLE log(id INTEGER PRIMARY KEY, x INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (t KEY (k) LABEL t PROPERTIES ALL COLUMNS, \
+         log LABEL log PROPERTIES ALL COLUMNS);
+         INSERT INTO t VALUES ('a', 1), ('a', 2)",
+    )
+    .unwrap();
+    let query = "MATCH (n:t) CREATE (:log) WITH n CREATE (:log {x: n.x})";
+    match db.cypher(query, &[]) {
+        Err(Error::Refused { fix, .. }) => assert!(fix.contains("unique"), "{fix}"),
+        other => panic!("{query}: {other:?}, {:?}", count(&db, "log")),
+    }
+    assert_eq!(count(&db, "log"), Value::from(0));
+}
+
+/// What an OPTIONAL MATCH did not find is still null after a write, also where its key has
+/// several columns, and it has no type.
+#[test]
+fn a_node_or_relationship_that_was_not_found_passes_on_as_null() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, x INTEGER);
+         CREATE TABLE c(k1 TEXT, k2 INTEGER, PRIMARY KEY (k1, k2));
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
+         b INTEGER REFERENCES p(id));
+         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS, \
+         c LABEL c PROPERTIES ALL COLUMNS) \
+         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
+         LABEL knows PROPERTIES ALL COLUMNS);
+         INSERT INTO p VALUES (1, 0)",
+    )
+    .unwrap();
+    let null = vec![Value::Null, Value::from(true), Value::Null, Value::Null];
+    for query in [
+        "MATCH (a:p) OPTIONAL MATCH (n:c {k1: 'none'}) SET a.x = 1 WITH n \
+         RETURN n, n IS NULL AS missing, labels(n) AS l, n.k2 AS k",
+        "MATCH (a:p) SET a.x = 1 WITH a OPTIONAL MATCH (n:c {k1: 'none'}) SET a.x = 2 \
+         RETURN n, n IS NULL AS missing, labels(n) AS l, n.k2 AS k",
+        "MATCH (a:p) OPTIONAL MATCH (a)-[r:knows]->() SET a.x = 1 WITH r \
+         RETURN r, r IS NULL AS missing, type(r) AS t, r.id AS k",
+    ] {
+        let rows = db.cypher(query, &[]).unwrap();
+        assert_eq!(rows.to_values(), vec![null.clone()], "{query}");
+    }
+}
+
+/// The temporary tables of a statement that goes on after a write keep one set of columns, so
+/// that running it again changes no schema.
+#[test]
+fn a_second_run_of_a_statement_that_goes_on_after_a_write_changes_no_schema() {
+    let (_file, db) = database();
+    let version = |db: &Database| {
+        let block = db.begin().unwrap();
+        let seen = block
+            .query("PRAGMA temp.schema_version", &[])
+            .unwrap()
+            .to_values();
+        block.rollback().unwrap();
+        seen
+    };
+    let query = "CREATE (a:note {body: 'a'}) WITH a CREATE (b:note {body: a.body + 'b'}) \
+                 WITH a, b CREATE (:note {body: b.body + 'c'}) RETURN a.body AS a, b.body AS b";
+    db.cypher(query, &[]).unwrap();
+    let first = version(&db);
+    let rows = db.cypher(query, &[]).unwrap();
+    assert_eq!(
+        rows.to_values(),
+        vec![vec![Value::from("a"), Value::from("ab")]]
+    );
+    assert_eq!(version(&db), first);
+}
+
+/// A parameter passes a `WITH` after a write as the type of its value allows.
+#[test]
+fn a_parameter_passes_a_with_after_a_write_by_the_type_of_its_value() {
+    let (_file, db) = database();
+    let query = "CREATE (:note {body: 'a'}) WITH $name AS name CREATE (:note {body: name})";
+    db.cypher(query, &[("name", Value::from("x"))]).unwrap();
+    assert_eq!(count(&db, "note"), Value::from(2));
+    let map = Value::Map([("a".to_owned(), Value::from(1))].into());
+    match db.cypher(query, &[("name", map)]) {
+        Err(Error::Refused { feature, .. }) => assert_eq!(feature, "write.multipart"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
     let (_file, db) = database();
     // the writer's own temp schema, which a block reads

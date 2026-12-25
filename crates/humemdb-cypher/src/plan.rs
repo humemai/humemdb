@@ -814,7 +814,11 @@ impl<'a> Planner<'a> {
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let n = &m.nodes[labels[0]];
                     let t = self.name("n");
-                    let lay = self.node_layout(*v, &t, labels[0]);
+                    let mut lay = self.node_layout(*v, &t, labels[0]);
+                    // the array of the columns of a key is not null where no row was found
+                    if n.key.len() > 1 {
+                        lay.id = null_if_absent(&self.read(&n.table, &t, &n.key[0]), lay.id);
+                    }
                     rel = Plan::Join {
                         left: Box::new(rel),
                         right: Box::new(Plan::Scan {
@@ -822,7 +826,17 @@ impl<'a> Planner<'a> {
                             alias: t.clone(),
                         }),
                         outer: true,
-                        on: eq(self.read(&n.table, &t, &n.key[0]), kept),
+                        // a key of several columns: each has its own held column
+                        on: and(
+                            std::iter::once(eq(self.read(&n.table, &t, &n.key[0]), kept))
+                                .chain(n.key.iter().enumerate().skip(1).map(|(i, k)| {
+                                    eq(
+                                        self.read(&n.table, &t, k),
+                                        col(&alias, &crate::write::held_key(*v, i)),
+                                    )
+                                }))
+                                .collect(),
+                        ),
                     };
                     lay
                 }
@@ -836,7 +850,9 @@ impl<'a> Planner<'a> {
                         let own = self.read(table, &t, &key[0]);
                         let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
                         let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
-                        let lay = self.rel_layout(*v, &at);
+                        let mut lay = self.rel_layout(*v, &at);
+                        // the type is a constant, which a relationship that is not there lacks
+                        lay.label = null_if_absent(&lay.id, lay.label);
                         rel = Plan::Join {
                             left: Box::new(rel),
                             right: Box::new(Plan::Scan {
@@ -865,6 +881,39 @@ impl<'a> Planner<'a> {
         }
         self.cols = cols;
         (rel, alias)
+    }
+
+    /// The rows that a `WITH` between writes passes on: the key of each node and relationship,
+    /// and each value.
+    fn passed_on(&mut self, rel: Plan, with: &Projection) -> Result<Plan, Error> {
+        let mut items = vec![(SExpr::Int(1), "one".to_owned())];
+        for it in &with.items {
+            let column = crate::write::carried_column(it.var);
+            let value = match &it.expr {
+                Expr::Var(v) => self.layout(*v)?.id.clone(),
+                e if matches!(self.b.vars[it.var].kind, VarKind::Value(Type::List(_))) => {
+                    self.list(e)?
+                }
+                e => self.value(e)?,
+            };
+            let width = match &self.b.vars[it.var].kind {
+                VarKind::Node { labels } if labels.len() == 1 => self.m.nodes[labels[0]].key.len(),
+                _ => 1,
+            };
+            if width == 1 {
+                items.push((value, column));
+                continue;
+            }
+            items.push((key_column(&value, 0), column));
+            items.extend(
+                (1..width).map(|i| (key_column(&value, i), crate::write::held_key(it.var, i))),
+            );
+        }
+        Ok(Plan::Project {
+            input: Box::new(rel),
+            items,
+            distinct: false,
+        })
     }
 
     /// The checks to run before the statement.
@@ -987,6 +1036,8 @@ pub(crate) enum Keep<'a> {
     Key(VarId),
     /// A value variable.
     Value(VarId),
+    /// One column of the key of a node whose key has several (#939).
+    KeyColumn(VarId, usize),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
     /// What a map holds at a path of keys, a value to write.
@@ -1041,15 +1092,22 @@ pub(crate) fn plan_write(
     keep: &[(Keep<'_>, String)],
     held: &str,
     returning: Option<(&Projection, &[(VarId, String)])>,
+    seed: Option<&[(VarId, String)]>,
     deleted: &BTreeSet<VarId>,
     computes: &[Compute<'_>],
 ) -> Result<PlannedWrite, Error> {
     let mut p = Planner::new(text, bound, mapping);
-    let rel = p.run(reading)?;
+    let start = match seed {
+        // the rows that the part before this one passed on (#939)
+        Some(vars) => p.held_rows(crate::write::CARRIED, vars, &BTreeSet::new()).0,
+        None => Plan::Unit,
+    };
+    let rel = p.run_from(start, reading)?;
     let mut items = vec![(SExpr::Int(1), "one".to_owned())];
     fn kept(p: &mut Planner<'_>, k: &Keep<'_>) -> Result<SExpr, Error> {
         Ok(match k {
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
+            Keep::KeyColumn(v, i) => key_column(&p.layout(*v)?.id, *i),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
             Keep::Entry(base, path) => SExpr::Call(
@@ -1096,8 +1154,12 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let (rel, _) = p.held_rows(held, vars, deleted);
-            let mut plan = p.projection(rel, projection)?;
+            let rel = p.held_rows(held, vars, deleted).0;
+            let mut plan = if projection.last {
+                p.projection(rel, projection)?
+            } else {
+                p.passed_on(rel, projection)?
+            };
             p.prune(&mut plan)?;
             Some((plan, std::mem::take(&mut p.binds)))
         }
@@ -1142,6 +1204,22 @@ fn col(alias: &str, name: &str) -> SExpr {
     SExpr::Column {
         alias: alias.to_string(),
         name: name.to_string(),
+    }
+}
+
+/// Column `i` of the key that the id of a node with a key of several columns holds.
+fn key_column(id: &SExpr, i: usize) -> SExpr {
+    match id {
+        SExpr::Call(SqlFn::JsonArray, columns) => columns[i].clone(),
+        // the id of a node that may not be there: its columns are null then
+        SExpr::Case {
+            otherwise: Some(id),
+            ..
+        } => key_column(id, i),
+        id => SExpr::Call(
+            SqlFn::JsonGet,
+            vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
+        ),
     }
 }
 
@@ -1754,7 +1832,10 @@ impl Planner<'_> {
     }
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
-        let mut rel = Plan::Unit;
+        self.run_from(Plan::Unit, clauses)
+    }
+
+    fn run_from(&mut self, mut rel: Plan, clauses: &[Clause]) -> Result<Plan, Error> {
         for (i, c) in clauses.iter().enumerate() {
             rel = match c {
                 Clause::Match {

@@ -505,42 +505,8 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
             Span::default(),
         )),
         dq::SingleQueryKind::MultiPart(m) => {
-            for (i, part) in m.parts.iter().enumerate() {
-                let reads = part
-                    .clauses
-                    .iter()
-                    .filter(|c| matches!(c, dq::QueryClause::Reading(_)))
-                    .count();
-                let updates = part.clauses.len() - reads;
-                let mut written = false;
-                for c in &part.clauses {
-                    match c {
-                        dq::QueryClause::Annotation(a) => return Err(annotation(a)),
-                        dq::QueryClause::Reading(r) => out.push(reading(r)?),
-                        dq::QueryClause::Updating(u) if !written => {
-                            written = true;
-                            // the clause's own refusal where it is not built, else what follows
-                            // it; only a CREATE that opens the statement goes on to its `WITH`,
-                            // and the writer says what it cannot do with the rest
-                            match write(u) {
-                                Err(refusal) => return Err(refusal),
-                                Ok(clause @ Clause::Create(_))
-                                    if i == 0 && reads == 0 && updates == 1 =>
-                                {
-                                    out.push(clause)
-                                }
-                                Ok(clause) => {
-                                    return Err(Refusal::Feature(
-                                        "write.multipart",
-                                        writes_at(&clause).unwrap_or_default(),
-                                        Some(MULTIPART_FIX),
-                                    ));
-                                }
-                            }
-                        }
-                        dq::QueryClause::Updating(_) => {}
-                    }
-                }
+            for part in &m.parts {
+                clauses_of(&part.clauses, out)?;
                 let w = &part.with;
                 if w.group_by.is_some() {
                     return Err(Refusal::NotOpenCypher(
@@ -564,9 +530,10 @@ fn single(s: &dq::SingleQuery, out: &mut Vec<Clause>) -> R<()> {
     }
 }
 
-fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
+/// The reading and writing clauses of one part of a query, up to its `WITH` or `RETURN`.
+fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>) -> R<()> {
     let mut first_write: Option<usize> = None;
-    for c in &p.clauses {
+    for c in clauses {
         match c {
             dq::QueryClause::Annotation(a) => return Err(annotation(a)),
             dq::QueryClause::Reading(r) => {
@@ -588,6 +555,11 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
+    clauses_of(&p.clauses, out)?;
     match &p.body {
         dq::SinglePartBody::Return(r) => {
             if r.group_by.is_some() {
@@ -609,7 +581,8 @@ fn single_part(p: &dq::SinglePartQuery, out: &mut Vec<Clause>) -> R<()> {
             Ok(())
         }
         dq::SinglePartBody::None => {
-            if first_write.is_none() {
+            let writes = |c: &dq::QueryClause| matches!(c, dq::QueryClause::Updating(_));
+            if !p.clauses.iter().any(writes) {
                 return Err(Refusal::NotOpenCypher(
                     "a query without RETURN",
                     Span::default(),

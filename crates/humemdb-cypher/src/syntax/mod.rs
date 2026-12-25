@@ -646,18 +646,10 @@ mod tests {
                 "MATCH (n) CALL (n) { MATCH (m {k: '{'}) RETURN count(*) AS c } RETURN c",
                 "ext.call_subquery",
             ),
-            (
-                "CREATE (n:Person {name: 'Ada'}) WITH n SET n.x = 1 WITH n RETURN n",
-                "write.multipart",
-            ),
             ("MERGE (n:Person) ON CREATE SET n:Admin", "write.set.label"),
             ("MATCH (n) SET n:Done", "write.set.label"),
             ("MATCH (n) REMOVE n:Done", "write.set.label"),
             ("MATCH (n) SET n.x = 1, n:Done", "write.set.label"),
-            (
-                "MATCH (n) WITH n SET n.x = 1 WITH n RETURN n",
-                "write.multipart",
-            ),
             (
                 "CREATE INDEX i IF NOT EXISTS FOR (n:Person) ON (n.name)",
                 "ext.schema",

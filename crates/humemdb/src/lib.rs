@@ -99,7 +99,7 @@ use std::time::{Duration, Instant};
 use humemdb_cypher::graph_ddl;
 use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
-use humemdb_cypher::write::{self, GONE, HELD};
+use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
     Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
 };
@@ -2653,7 +2653,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'sqlite_sequence')) \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried', 'sqlite_sequence')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// Whether the writer's connection has `temp.sqlite_sequence`, which SQLite keeps after the last temporary table with
@@ -2675,7 +2675,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
     };
     match ctx.action {
         A::CreateTempTable { table_name } | A::DropTempTable { table_name }
-            if (table_name == HELD || table_name == GONE)
+            if (table_name == HELD || table_name == GONE || table_name == CARRIED)
                 && seen.writing.load(Ordering::Relaxed) => {}
         // the index of its primary key
         A::CreateTempIndex { table_name, .. }
@@ -4476,7 +4476,9 @@ impl Connection {
             }
             steps.push(out);
         }
-        notices.dedup();
+        // the parts of a statement that goes on after a write may give one notice twice
+        let mut seen = std::collections::BTreeSet::new();
+        notices.retain(|n| seen.insert(n.clone()));
         Ok(Explain {
             access: match program.access {
                 Access::ReadOnly => "read",
@@ -4833,6 +4835,10 @@ impl Connection {
                     write::hold(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
                 }
+                Step::Carry { columns } => {
+                    write::hold_carried(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
+                }
                 Step::Gone { columns } => {
                     write::hold_gone(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
@@ -4891,7 +4897,11 @@ impl Connection {
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
-                        notices.push(r.get(0)?);
+                        // two parts of a statement may each name one trigger (#939)
+                        let notice: String = r.get(0)?;
+                        if !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
                     }
                 }
                 other => {

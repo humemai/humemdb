@@ -1090,3 +1090,38 @@ fn the_strict_recipe_keeps_an_index_and_a_composite_uniqueness_constraint() {
         .to_values();
     assert_eq!(count, vec![vec![Value::from(3)]]);
 }
+
+/// What the parts of a statement ask of a parameter's maps adds up: a vector and bytes that only
+/// a later part writes are taken.
+#[test]
+fn a_part_after_a_write_takes_a_vector_and_bytes_from_the_rows() {
+    let db = db();
+    db.execute_batch("CREATE TABLE author(id INTEGER PRIMARY KEY, raw BLOB)")
+        .unwrap();
+    let row = Value::Map(
+        [
+            ("id".to_owned(), Value::from(1)),
+            ("vec".to_owned(), floats(&[1.0, 0.0, 0.0])),
+            ("raw".to_owned(), Value::Blob(vec![0, 1, 2])),
+        ]
+        .into(),
+    );
+    db.cypher(
+        "UNWIND $rows AS row MERGE (a:author {id: row.id}) WITH a, row \
+         CREATE (:doc {id: row.id, title: 't', embedding: row.vec}) WITH row \
+         MATCH (b:author {id: row.id}) SET b.raw = row.raw",
+        &[("rows", Value::List(vec![row]))],
+    )
+    .unwrap();
+    let stored = db
+        .query(
+            "SELECT d.embedding, a.raw FROM doc d JOIN author a ON a.id = d.id",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(
+        stored,
+        vec![vec![floats(&[1.0, 0.0, 0.0]), Value::Blob(vec![0, 1, 2])]]
+    );
+}

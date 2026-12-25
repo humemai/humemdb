@@ -93,7 +93,8 @@ const KEEP_TIMES: u32 = 64;
 /// background catch-up holds a bounded number of changes in memory.
 const KEEP_MOST: u64 = 20;
 /// How long a background catch-up waits for its turn to write its token, SQLite's lock included: a read that joined it
-/// waits for it, and waits for no writer longer than this. The copy's thread waits as long for each batch of its trim of
+/// waits for it, and waits for no writer longer than this. A routed read that catches up itself waits as long at most,
+/// and no longer than it is predicted to save. The copy's thread waits as long for each batch of its trim of
 /// the log, and leaves the rest to the next one.
 const KEEP_TURN: std::time::Duration = std::time::Duration::from_millis(100);
 /// How long a routed read that caught the copy up itself waits for the writer to trim the log: with no wait, another
@@ -815,7 +816,7 @@ pub(crate) enum Gated {
 
 /// The check of the automatic choice, run in the SQLite snapshot that the catch-up uses, with the
 /// number of changes that snapshot has pending: `Some(reason)` to refuse.
-pub(crate) type Gate<'a> = &'a dyn Fn(i64) -> Option<String>;
+pub(crate) type Gate<'a> = &'a dyn Fn(i64) -> std::result::Result<std::time::Duration, String>;
 
 impl Database {
     pub(crate) fn analytical(&self, sql: &str, params: &[Value]) -> Result<Rows> {
@@ -835,7 +836,8 @@ impl Database {
     /// never waits for work the gate has not priced: it takes the copy's lock without waiting, and
     /// decides on the snapshot that the catch-up would use. When the copy needs setup or a rebuild, or
     /// the gate refuses the number of changes pending in that snapshot, nothing is done and the call
-    /// says why. Without a gate (forced reads) it builds, rebuilds and catches up as needed.
+    /// says why. To catch up, it waits for SQLite's write lock as long as the gate says it saves, and `KEEP_TURN` at
+    /// most. Without a gate (forced reads) it builds, rebuilds and catches up as needed.
     pub(crate) fn analytical_gated(
         &self,
         sql: &str,
@@ -2010,14 +2012,16 @@ impl Database {
             }
         }
         for _ in 0..4 {
-            // a gated read never waits for SQLite's write lock, a background catch-up only shortly, and the others as
-            // long as any write does
-            let wait = match (gate.is_some(), keep) {
-                (true, _) => None,
-                (false, Some(_)) => Some(KEEP_TURN),
-                (false, None) => Some(crate::BUSY_TIMEOUT),
+            // a background catch-up waits for SQLite's write lock only shortly, and the others as long as any write
+            // does; a gated read says how long itself (`step`), from what its gate predicts it saves
+            let usual = if keep.is_some() {
+                KEEP_TURN
+            } else {
+                crate::BUSY_TIMEOUT
             };
-            let mark = |prev: &str| self.mark_token(prev, wait);
+            let mark = |prev: &str, most: Option<std::time::Duration>| {
+                self.mark_token(prev, most.unwrap_or(usual))
+            };
             // the copy's lock is held: the checkpoint comes after it (`tidy`)
             match self.snapshot_ending(false, |c| {
                 let state = &self.shared.analytics;
@@ -2055,21 +2059,18 @@ impl Database {
     /// still a state of its own file and is caught up. A backup of the SQLite file carries the
     /// tokens of its time; a copy that has moved on since holds a token that the backup does not
     /// have, and is rebuilt. It runs on a connection of its own (the caller holds a read
-    /// transaction, maybe on the writer) and waits `wait` at most for its turn and SQLite's write lock; with none (a gated
-    /// read) it does not wait, and gives the copy up for this call.
-    fn mark_token(&self, prev: &str, wait: Option<std::time::Duration>) -> Result<String> {
+    /// transaction, maybe on the writer) and waits `wait` at most for its turn and SQLite's write lock. A gated read
+    /// waits too: the copy's thread trims the log after it has freed the copy, a batch at a time.
+    fn mark_token(&self, prev: &str, wait: std::time::Duration) -> Result<String> {
         let conn = self.open_beside_writer()?;
-        if wait.is_none() {
-            conn.busy_timeout(std::time::Duration::ZERO)?;
-        }
         let token: String =
             conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         // behind the handle's writer, not beside it: SQLite's busy handler sleeps between its tries, so a writer that
         // takes the lock again at once starves it until "database is locked". One `wait` covers the turn and
         // SQLite's lock. No turn to be had (the time is over, or this thread's own block holds the writer): SQLite's
         // lock decides in what is left. Without readers the caller's snapshot holds the writer already
-        let deadline = std::time::Instant::now() + wait.unwrap_or_default();
-        let _turn = if wait.is_some() && self.shared.readers.max > 0 {
+        let deadline = std::time::Instant::now() + wait;
+        let _turn = if self.shared.readers.max > 0 {
             match self.writer_next(deadline) {
                 Ok(lease) => Some(lease),
                 Err(Error::Busy(_) | Error::Misuse(_)) => None,
@@ -2078,9 +2079,7 @@ impl Database {
         } else {
             None
         };
-        if wait.is_some() {
-            conn.busy_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
-        }
+        conn.busy_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let out = conn.execute(
             &format!(
@@ -2727,7 +2726,8 @@ fn step(
     // a background catch-up of at most this many changes (`Database::keep_up`)
     keep: Option<i64>,
     state: &State,
-    mark: &dyn Fn(&str) -> Result<String>,
+    // writes the token, waiting for the writer as long as `None` or the given time says
+    mark: &dyn Fn(&str, Option<std::time::Duration>) -> Result<String>,
 ) -> Result<Step> {
     const NEEDS_WORK: &str =
         "SQLite: the copy needs its log, its triggers or a rebuild, which a read never waits for";
@@ -2775,14 +2775,17 @@ fn step(
         Some(s) if usable => !far_behind(c, state, s.rows, high - s.watermark)?,
         _ => false,
     };
+    // how long a gated read waits for its token; `None` for the others
+    let mut most = None;
     if let Some(gate) = gate {
         // the break-even rule on this snapshot: its count of pending changes, not the one the
         // routing read earlier
         let Some(side) = slot.as_ref().filter(|_| usable) else {
             return Ok(Step::Refused(NEEDS_WORK.into()));
         };
-        if let Some(why) = gate(high - side.watermark) {
-            return Ok(Step::Refused(why));
+        match gate(high - side.watermark) {
+            Ok(saving) => most = Some(saving.min(KEEP_TURN)),
+            Err(why) => return Ok(Step::Refused(why)),
         }
     }
     if let Some(most) = keep
@@ -2804,6 +2807,7 @@ fn step(
         });
     }
     let tables = tables(c)?;
+    let mark = |prev: &str| mark(prev, most);
     if usable {
         let side = slot.as_mut().expect("usable");
         // a catch-up on the thread of the background build (no gate) asks first whether the database is still in use (#748)
@@ -2813,7 +2817,7 @@ fn step(
             ));
         }
         let (from, started) = (side.watermark, std::time::Instant::now());
-        let applied = match catch_up(c, side, &tables, high, mark)? {
+        let applied = match catch_up(c, side, &tables, high, &mark)? {
             Caught::Nothing => false,
             Caught::Applied => true,
             // SQLite's write lock was not to be had: the copy is as it was, and a read that can
@@ -2872,7 +2876,7 @@ fn step(
         schema_version,
         high,
         abandon,
-        mark,
+        &mark,
     )?;
     state.10.add(7, started.elapsed().as_nanos() as u64);
     Ok(Step::Done { trim: Some(high) })
@@ -3494,8 +3498,8 @@ fn civil(days: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyState, Gated, LOG, Size, Started, TRIM_BATCH, Work, civil, copy_size, statement_count,
-        surely_one_statement,
+        CopyState, Gate, Gated, KEEP_TURN, LOG, Size, Started, TRIM_BATCH, Work, civil, copy_size,
+        statement_count, surely_one_statement,
     };
     use crate::{Database, Value};
     use std::cell::RefCell;
@@ -3870,7 +3874,10 @@ mod tests {
             1,
             "the copy must be usable before the gated call"
         );
-        match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
+        match db
+            .analytical_gated(sql, &[], Some(&|_| Ok(KEEP_TURN)))
+            .unwrap()
+        {
             Gated::Refused(_) => {}
             Gated::Rows(..) | Gated::GaveUp(..) => {
                 panic!("the counts differ, so a gated call must refuse")
@@ -3959,14 +3966,11 @@ mod tests {
             .unwrap();
         let sql = "SELECT count(*) FROM t";
         // no copy: a gated call neither builds nor sets up anything
-        let refused = |g: &dyn Fn(i64) -> Option<String>| match db
-            .analytical_gated(sql, &[], Some(g))
-            .unwrap()
-        {
+        let refused = |g: Gate<'_>| match db.analytical_gated(sql, &[], Some(g)).unwrap() {
             Gated::Refused(why) => why,
             Gated::Rows(..) | Gated::GaveUp(..) => panic!("the gate did not refuse"),
         };
-        assert!(refused(&|_| None).contains("never waits"));
+        assert!(refused(&|_| Ok(KEEP_TURN)).contains("never waits"));
         assert!(!dir.join("g.db-duckdb").exists());
         db.analytical(sql, &[]).unwrap();
         // changes commit after the router priced the read: the gate sees them
@@ -3975,17 +3979,75 @@ mod tests {
         let seen = std::cell::Cell::new(-1);
         let why = refused(&|p| {
             seen.set(p);
-            Some("too many".into())
+            Err("too many".into())
         });
         assert_eq!((why.as_str(), seen.get()), ("too many", 3));
         assert_eq!(ready_pending(&db), 3, "a refused call must not catch up");
         // a gate that accepts lets the catch-up run
-        match db.analytical_gated(sql, &[], Some(&|_| None)).unwrap() {
+        match db
+            .analytical_gated(sql, &[], Some(&|_| Ok(KEEP_TURN)))
+            .unwrap()
+        {
             Gated::Rows(rows, _) => assert_eq!(rows.len(), 1),
             Gated::Refused(why) => panic!("{why}"),
             Gated::GaveUp(e, ..) => panic!("{e}"),
         }
         assert_eq!(ready_pending(&db), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A gated read waits a short time for SQLite's write lock: the copy's thread takes it batch by batch to trim.
+
+    #[test]
+    fn a_gated_read_waits_shortly_for_the_write_lock() {
+        let (db, dir, file) = guarded("gated-lock");
+        agrees(&db);
+        // a write of another connection that is not committed: it holds SQLite's write lock
+        let hold = || {
+            let other = foreign(&file);
+            other
+                .execute_batch("BEGIN IMMEDIATE; UPDATE t SET x = x + 1 WHERE id = 1")
+                .unwrap();
+            other
+        };
+        db.execute("UPDATE t SET x = 5 WHERE id = 2", &[]).unwrap();
+        // held for a moment after the gate accepts: the copy answers
+        let other = hold();
+        let (accepted, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                wait.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                other.execute_batch("ROLLBACK").unwrap();
+            });
+            let gate = |_: i64| {
+                accepted.send(()).unwrap();
+                Ok(std::time::Duration::from_secs(1))
+            };
+            match db.analytical_gated(SUM, &[], Some(&gate)).unwrap() {
+                Gated::Rows(..) => {}
+                Gated::Refused(why) => panic!("{why}"),
+                Gated::GaveUp(e, ..) => panic!("{e}"),
+            }
+        });
+        // held for good: SQLite answers, after the bound and not after the busy timeout
+        db.execute("UPDATE t SET x = 6 WHERE id = 2", &[]).unwrap();
+        let other = hold();
+        let started = std::time::Instant::now();
+        let why = match db
+            .analytical_gated(SUM, &[], Some(&|_| Ok(std::time::Duration::from_secs(60))))
+            .unwrap()
+        {
+            Gated::Refused(why) => why,
+            Gated::Rows(..) | Gated::GaveUp(..) => panic!("the copy answered"),
+        };
+        let took = started.elapsed();
+        assert!(why.contains("was busy"), "{why}");
+        assert!(
+            took >= KEEP_TURN / 2 && took < crate::BUSY_TIMEOUT / 2,
+            "{took:?}"
+        );
+        other.execute_batch("ROLLBACK").unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

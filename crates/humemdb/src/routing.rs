@@ -1086,10 +1086,13 @@ impl Database {
             let gate = |pending: i64| {
                 let gate_at = timer.map(|_| std::time::Instant::now());
                 let out = (|| {
-                    let e = est.as_ref()?;
+                    // a gate is passed only with an estimate
+                    let Some(e) = est.as_ref() else {
+                        return Ok(std::time::Duration::ZERO);
+                    };
                     let v = worth::decide(e, pending, self.shared.missed.get());
                     if pending > 0 && parse::plain_full_read(sql) {
-                        return Some(PLAIN_READ.to_string());
+                        return Err(PLAIN_READ.to_string());
                     }
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
@@ -1099,7 +1102,7 @@ impl Database {
                         } else if peek_note() == Some(Note::DuckClean) {
                             note(None);
                         }
-                        None
+                        Ok(std::time::Duration::from_nanos(v.saving as u64))
                     } else {
                         // the backlog grew since the check above: this read stays on SQLite, a miss too
                         if v.saving > 0.0 {
@@ -1108,7 +1111,7 @@ impl Database {
                                 lite: worth::cost::SQLITE_FIXED_NS + e.sqlite_ns,
                             }));
                         }
-                        Some(v.reason)
+                        Err(v.reason)
                     }
                 })();
                 if let (Some(t), Some(at)) = (timer, gate_at) {

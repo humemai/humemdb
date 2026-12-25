@@ -60,11 +60,18 @@ fn datetime_of_a_date_property_is_null_for_null_and_an_error_for_a_date() {
 #[test]
 fn a_computed_duration_unit_keeps_the_index_range() {
     let db = events();
+    db.execute("CREATE INDEX event_at ON event(at)", &[])
+        .unwrap();
     let query = "MATCH (e:Event) \
                  WHERE date(e.at) = date('2026-02-27') + duration({days: 1 + 1}) \
                  RETURN e.at.day";
     assert_eq!(rows(&db, query), [[Value::Integer(1)]]);
-    let plan = format!("{:?}", rows(&db, &format!("EXPLAIN {query}")));
+    let explain = db.explain(query, &[]).unwrap();
+    let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
+    // EXPLAIN QUERY PLAN takes no binds: the date written in the statement goes into the text
+    let sql = step.sql.as_deref().unwrap().replace("?1", "'2026-02-27'");
+    let plan = db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[]).unwrap();
+    let plan = format!("{:?}", plan.to_values());
     assert!(plan.contains("at>? AND at<?"), "{plan}");
 }
 

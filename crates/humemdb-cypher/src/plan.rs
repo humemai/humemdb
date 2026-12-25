@@ -4686,9 +4686,19 @@ impl Planner<'_> {
                 };
                 SExpr::Call(SqlFn::VectorBlob, vec![value, SExpr::Int(dimension)])
             }
-            Func::DateOf => SExpr::Call(
+            Func::To(to) => SExpr::Call(
                 SqlFn::DatePart,
-                vec![self.value(&args[0])?, SExpr::Str("date".into())],
+                vec![
+                    self.value(&args[0])?,
+                    SExpr::Str(
+                        match to {
+                            Form::Date => "date",
+                            Form::DateTime => "datetime",
+                            Form::LocalDateTime => "localdatetime",
+                        }
+                        .into(),
+                    ),
+                ],
             ),
             Func::Shift | Func::DurationPart | Func::DatePart => {
                 let f = match f {
@@ -5572,6 +5582,10 @@ fn where_terms(e: &SExpr, over_union: bool, unions: &[&str], bounds: &mut Vec<SE
             let b = where_terms(b, over_union, unions, bounds);
             SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
         }
+        SExpr::Binary(SqlOp::Eq | SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge, _, _) => {
+            bounds.extend(date_bounds(e));
+            e.clone()
+        }
         SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
             SqlOp::Or,
             Box::new(for_where(a, over_union, unions)),
@@ -5642,6 +5656,65 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
         (op, SExpr::Call(SqlFn::OpenBound(below), vec![bound]))
     };
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
+}
+
+/// For a comparison of `date(column)` with a date that reads no row: the same range on the
+/// column itself, which its index serves (#966). It stands beside the comparison, which
+/// decides. The standard form of a date or datetime starts with its date, and `d || 'U'` comes
+/// after `d` followed by any time of day (`T...`) and before the next day.
+fn date_bounds(e: &SExpr) -> Vec<SExpr> {
+    let SExpr::Binary(op, a, b) = e else {
+        return Vec::new();
+    };
+    let column = |x: &SExpr| match x {
+        SExpr::Call(SqlFn::DatePart, args) => match args.as_slice() {
+            [c @ SExpr::Column { .. }, SExpr::Str(part)] if part == "date" => Some(c.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (column, day, op) = match (column(a), column(b)) {
+        (Some(c), None) => (c, b, *op),
+        (None, Some(c)) => {
+            let turned = match op {
+                SqlOp::Lt => SqlOp::Gt,
+                SqlOp::Le => SqlOp::Ge,
+                SqlOp::Gt => SqlOp::Lt,
+                SqlOp::Ge => SqlOp::Le,
+                op => *op,
+            };
+            (c, a, turned)
+        }
+        _ => return Vec::new(),
+    };
+    if !given(day) {
+        return Vec::new();
+    }
+    let bound = |op, value: SExpr| SExpr::Binary(op, Box::new(column.clone()), Box::new(value));
+    let day = (**day).clone();
+    let end = SExpr::Binary(
+        SqlOp::Concat,
+        Box::new(day.clone()),
+        Box::new(SExpr::Str("U".into())),
+    );
+    match op {
+        SqlOp::Eq => vec![bound(SqlOp::Ge, day), bound(SqlOp::Lt, end)],
+        SqlOp::Lt => vec![bound(SqlOp::Lt, day)],
+        SqlOp::Le => vec![bound(SqlOp::Lt, end)],
+        SqlOp::Gt => vec![bound(SqlOp::Ge, end)],
+        SqlOp::Ge => vec![bound(SqlOp::Ge, day)],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
+/// date of one.
+fn given(e: &SExpr) -> bool {
+    match e {
+        SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
+        SExpr::Call(SqlFn::Shift | SqlFn::DatePart, args) => args.iter().all(given),
+        _ => false,
+    }
 }
 
 /// `e` when it reads no row, only literals, parameters, and arithmetic on them, with each checked

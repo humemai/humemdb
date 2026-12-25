@@ -289,6 +289,8 @@ struct Hold {
     parked: bool,
     /// Park at the first check (the start of a background catch-up) and not at the second (a page of a rebuild).
     at_first: bool,
+    /// Park before the trim of a background catch-up, and nowhere else.
+    at_trim: bool,
 }
 
 impl BuildProbe {
@@ -310,6 +312,24 @@ impl BuildProbe {
         let mut h = lock(&self.hold);
         h.armed = true;
         h.at_first = true;
+    }
+    /// Test only: the next background catch-up parks before it trims the log, until [`BuildProbe::release`].
+    pub fn hold_at_trim(&self) {
+        let mut h = lock(&self.hold);
+        h.armed = true;
+        h.at_trim = true;
+    }
+    fn park_at_trim(&self) {
+        let mut h = lock(&self.hold);
+        if !h.at_trim {
+            return;
+        }
+        h.parked = true;
+        self.changed.notify_all();
+        while h.armed {
+            h = self.changed.wait(h).unwrap_or_else(|e| e.into_inner());
+        }
+        h.at_trim = false;
     }
     /// Test only: block until the build is parked by [`BuildProbe::hold_at_second_page`]. Fails
     /// after 60 s: a build that fails or ends before its second page never parks.
@@ -355,7 +375,7 @@ impl BuildProbe {
     /// The page start of the build: parks when a test holds it there.
     fn park_if_held(&self, starts: usize) {
         let mut h = lock(&self.hold);
-        if (starts < 2 && !h.at_first) || !h.armed {
+        if (starts < 2 && !h.at_first) || !h.armed || h.at_trim {
             return;
         }
         h.parked = true;
@@ -985,7 +1005,6 @@ impl Database {
                     let keep = &self.shared.analytics.11;
                     keep.rows.store(side.rows, Relaxed);
                     keep.mark.store(held, Relaxed);
-                    keep.at.store(side.watermark, Relaxed);
                     keep.left.store(KEEP_TIMES, Relaxed);
                 }
                 Ok(Gated::Rows(rows, side.schema_version))
@@ -1501,6 +1520,14 @@ impl Database {
                         },
                     }),
                 };
+                drop(build);
+                if caught {
+                    // the copy is fresh and its work is over: no read waits for the trim or goes to SQLite for it, and
+                    // a later write can start the next catch-up. A trim that finds the writer busy is left to the next
+                    db.shared.analytics.4.park_at_trim();
+                    let at = &db.shared.analytics.11.at;
+                    let _ = db.trim_log(at.load(std::sync::atomic::Ordering::Relaxed), KEEP_TURN);
+                }
             });
         if let Err(e) = spawned {
             // not remembered, as a thread may be had at the next try; the failure of the build before a drop stays
@@ -1714,7 +1741,7 @@ impl Database {
             crate::copy_life::duck_opened(open.duck.interrupt_handle());
         }
         // the thread's own handle is one; any other means the database is still in use
-        let done = self.sync(
+        self.sync(
             &path,
             &mut slot,
             &|| {
@@ -1734,15 +1761,7 @@ impl Database {
             },
             None,
             keep,
-        );
-        drop(slot);
-        if keep.is_some() && matches!(done, Ok(None)) {
-            // a read that joined this catch-up does not wait for the trim, which waits for the writer. A failure leaves
-            // the entries for the next call
-            let at = &self.shared.analytics.11.at;
-            let _ = self.trim_log(at.load(std::sync::atomic::Ordering::Relaxed));
-        }
-        done
+        )
     }
 
     /// The state of the copy for the router: the changes pending beyond its watermark and the log's
@@ -1853,10 +1872,15 @@ impl Database {
                 step(c, path, slot, abandon, gate, keep, state, &mark)
             })? {
                 Step::Done { trim } => {
-                    // a background catch-up trims after it gives the copy back (`run_copy_work`)
+                    // a catch-up or a build, whoever asked for it: what a later write measures its backlog from
+                    if let Some(side) = slot.as_ref() {
+                        let at = &self.shared.analytics.11.at;
+                        at.store(side.watermark, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    // a background catch-up trims after its thread is done (`start_work`)
                     if let Some(watermark) = trim.filter(|_| keep.is_none()) {
                         // the entries the copy has taken: a failure leaves them for the next call
-                        let _ = self.trim_log(watermark);
+                        let _ = self.trim_log(watermark, crate::BUSY_TIMEOUT);
                     }
                     return Ok(None);
                 }
@@ -1936,26 +1960,32 @@ impl Database {
     /// Delete the log entries below `watermark`; the entry at it stays, so that the position cannot go back
     /// (`POSITION`). In batches from the oldest entry, so that the writer is held for a few ms at a time, and a trim
     /// that stops part way leaves every entry a copy at or above the last deleted one still needs; the next call takes
-    /// the rest.
-    fn trim_log(&self, watermark: i64) -> Result<()> {
+    /// the rest. Each batch waits `wait` at most for the writer, and for SQLite's lock.
+    fn trim_log(&self, watermark: i64, wait: std::time::Duration) -> Result<()> {
         // a moment for a write that waits, here or in another process, to get in
-        self.trim_log_between(watermark, &|| {
+        self.trim_log_between(watermark, wait, &|| {
             std::thread::sleep(std::time::Duration::from_millis(1))
         })
     }
 
     /// [`Database::trim_log`], with what runs between two batches, when the writer is free.
-    fn trim_log_between(&self, watermark: i64, between: &dyn Fn()) -> Result<()> {
+    fn trim_log_between(
+        &self,
+        watermark: i64,
+        wait: std::time::Duration,
+        between: &dyn Fn(),
+    ) -> Result<()> {
         crate::failpoints::hit("log.mid_truncate")?;
         // not the writer's connection: `changes()` and `total_changes()` are counted per connection, and the caller
         // reads them on the writer's
         let conn = self.open_beside_writer()?;
+        conn.busy_timeout(wait)?;
         let delete = format!(
             "DELETE FROM main.{LOG} WHERE seq < min(?1, (SELECT min(seq) FROM main.{LOG}) + {TRIM_BATCH})"
         );
         loop {
             // the writer's lease, so that no write of this database runs beside the DELETE
-            let lease = self.writer_next(std::time::Instant::now() + crate::BUSY_TIMEOUT)?;
+            let lease = self.writer_next(std::time::Instant::now() + wait)?;
             let gone = conn.execute(&delete, [watermark])?;
             drop(lease);
             // a gap in the numbers can make a batch short, so the count does not say whether any are left
@@ -2657,12 +2687,6 @@ fn step(
         }
         if skip || counts_agree(c, side, &tables, &state.5)? {
             side.counted = Some(high);
-            if keep.is_some() {
-                state
-                    .11
-                    .at
-                    .store(high, std::sync::atomic::Ordering::Relaxed);
-            }
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written
             return Ok(Step::Done {
@@ -3942,7 +3966,7 @@ mod tests {
         // ten entries stay above the watermark, which the trim keeps too
         let watermark = log(&format!("SELECT max(seq) FROM {LOG}")) - 10;
         let left = RefCell::new(Vec::new());
-        db.trim_log_between(watermark, &|| {
+        db.trim_log_between(watermark, crate::BUSY_TIMEOUT, &|| {
             // the writer is free: a write on this very thread goes through
             db.execute("UPDATE t SET x = x + 1 WHERE id = 1", &[])
                 .unwrap();

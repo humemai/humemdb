@@ -770,7 +770,9 @@ def test_a_slow_open_does_not_delay_the_open_of_another_file(tmp_path):
         time.sleep(0.5)
         assert thread.is_alive(), f"connect() did not wait: {outcome}"
         other = humemdb.connect(tmp_path / "other.db")
-        # order, not seconds (#970): the slow open, which gives up after the busy timeout of 5 s, has not ended
+        # order, not seconds (#970): the slow open, which gives up after the busy timeout of 5 s, has not ended.
+        # The short join lets a thread that has just given up end, so that it does not pass for waiting
+        thread.join(0.2)
         assert thread.is_alive(), f"an open of another file waited for the slow one: {outcome}"
         other.execute("CREATE TABLE t(x)")
         other.close()

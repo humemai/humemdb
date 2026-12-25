@@ -40,7 +40,7 @@ const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 /// A date that SQLite and the text agree on: a day that its month has, and no time that rolls over to the next.
 const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]){0,1}){0,1}";
-/// The most `humemdb_nan_null` that the text inside another one may hold.
+/// The most `humemdb_nan_null` inside one another that the text inside one more may hold.
 const MAX_WRAPS: usize = 8;
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
@@ -146,6 +146,28 @@ fn lone_name(e: &Expr<'_>) -> Option<String> {
         Expr::Name(n) => Some(name_of(n.0)),
         _ => None,
     }
+}
+
+/// How many calls of `humemdb_nan_null` stand inside one another at the deepest place of the text.
+fn wraps_deep(sql: &str) -> usize {
+    let (mut open, mut quote) = (Vec::new(), None);
+    let (mut now, mut most) = (0, 0);
+    for (at, c) in sql.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => {
+                let wrap = sql[..at].ends_with("humemdb_nan_null");
+                open.push(wrap);
+                now += usize::from(wrap);
+                most = most.max(now);
+            }
+            (None, ')') => now -= usize::from(open.pop().unwrap_or(false)),
+            _ => {}
+        }
+    }
+    most
 }
 
 /// `coalesce` or `ifnull`.
@@ -1430,10 +1452,10 @@ impl Walk<'_> {
             );
         }
         self.loose.truncate(mark);
-        // what an argument holds cannot make DuckDB leave out the aggregate that reads it
-        self.seen.folds = folds;
-        // DuckDB does not know a `count`, `sum`, or `avg` before it reads the rows
+        // DuckDB does not know a `count`, `sum`, or `avg` before it reads the rows, whatever its argument holds,
+        // while it may know a `min` or `max` of a NULL to be NULL
         if matches!(f, "count" | "sum" | "avg") {
+            self.seen.folds = folds;
             self.seen.choice = choice;
         }
         let distinct = *distinctness == Some(Distinctness::Distinct);
@@ -1592,11 +1614,13 @@ impl Walk<'_> {
             unbracketed(e),
             Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..)
         ) {
-            return Err("`LIKE` and `substr` are checked for a column alone".into());
+            return Err("`LIKE`, `substr`, and `strftime` are checked for a column alone".into());
         }
         let node = self.leaf(unbracketed(e), scope)?;
         if node.ex.t != T::Text {
-            return Err("`LIKE` and `substr` of a value that is not known to be TEXT".into());
+            return Err(
+                "`LIKE`, `substr`, and `strftime` of a value that is not known to be TEXT".into(),
+            );
         }
         Ok(node.sql)
     }
@@ -1695,7 +1719,13 @@ impl Walk<'_> {
         else {
             return Err("an expression that has no rule".into());
         };
+        let mark = self.loose.len();
         let x = self.expr(expr, scope, depth)?;
+        // of no column: DuckDB may know the value before it reads a row, as it may of a `CASE`
+        if self.loose.len() == mark {
+            self.seen.choice = true;
+            self.seen.arithmetic = true;
+        }
         // the digits that `strftime` gives are a number as they are
         let digits = matches!(unbracketed(expr), Expr::FunctionCall { name, .. } if name.0.eq_ignore_ascii_case("strftime"));
         if to.size.is_some() {
@@ -1820,7 +1850,7 @@ impl Walk<'_> {
         // a REAL with no value: the whole chain is wrapped once (#737)
         let sql = if (arithmetic || op == Operator::Divide) && !chain && ex.t == T::Real {
             // the macro writes its argument twice, so wraps inside wraps double the text that DuckDB binds
-            if sql.matches("humemdb_nan_null").count() >= MAX_WRAPS {
+            if wraps_deep(&sql) >= MAX_WRAPS {
                 return Err(TOO_DEEP.into());
             }
             format!("humemdb_nan_null{sql}")

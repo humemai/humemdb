@@ -1089,7 +1089,7 @@ impl Renderer {
             SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
             SqlFn::Shift => named(functions::SHIFT),
             SqlFn::DurationPart => named(functions::DURATION_PART),
-            SqlFn::DatePart => named(functions::DATE_PART),
+            SqlFn::DatePart | SqlFn::DateOfColumn => named(functions::DATE_PART),
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::VectorText => named(functions::VECTOR_TEXT),

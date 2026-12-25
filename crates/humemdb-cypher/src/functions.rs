@@ -272,12 +272,26 @@ fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
     let (Some(text), Arg::Text(part)) = (temporal(a[0])?, a[1]) else {
         return Ok(Out::Null);
     };
-    if part == "date" {
-        crate::temporal::date_of(text).map(Out::Text)
-    } else {
-        crate::temporal::date_part(text, part).map(Out::Integer)
+    use crate::temporal::Form;
+    let to = match part {
+        "date" => Form::Date,
+        "datetime" => Form::DateTime,
+        "localdatetime" => Form::LocalDateTime,
+        _ => {
+            return crate::temporal::date_part(text, part)
+                .map(Out::Integer)
+                .ok_or_else(|| type_error(NOT_TEMPORAL));
+        }
+    };
+    // a date by its row, where another row holds a datetime
+    if to != Form::Date && text.len() == 10 {
+        return Err(type_error(
+            "datetime() and localdatetime() take a value with a time of day, not a date",
+        ));
     }
-    .ok_or_else(|| type_error(NOT_TEMPORAL))
+    crate::temporal::convert(text, to)
+        .map(Out::Text)
+        .ok_or_else(|| type_error(NOT_TEMPORAL))
 }
 
 /// Every function the SQL of a program may call.

@@ -507,6 +507,29 @@ fn a_pattern_beside_an_aggregate_still_runs() {
     );
 }
 
+/// `startNode(r)` and `endNode(r)` read hidden variables of the match, not of the braces.
+#[test]
+fn the_ends_of_an_outer_relationship_are_told_apart() {
+    let db = db();
+    let older = |of: &str| format!("EXISTS {{ (x:person) WHERE x.id = {of}.id AND x.age > 26 }}");
+    let q = |key: &str| {
+        format!(
+            "MATCH (a:person)-[r:knows]->(b:person) RETURN a.name AS m, b.name AS n, {} AS k \
+             ORDER BY {}, m, n",
+            older("startNode(r)"),
+            older(key),
+        )
+    };
+    assert_eq!(rows(&db, &q("endNode(r)")), rows(&db, &q("b")));
+    assert_ne!(rows(&db, &q("endNode(r)")), rows(&db, &q("startNode(r)")));
+    let beside = older("startNode(r)");
+    let q = format!("MATCH (:person)-[r:knows]->(:person) RETURN count(*) > 0 AND {beside} AS x");
+    assert!(db.cypher(&q, &[]).is_err(), "{q}");
+    let q =
+        format!("MATCH (:person)-[r:knows]->(:person) RETURN r, count(*) > 0 AND {beside} AS x");
+    assert_eq!(db.cypher(&q, &[]).unwrap().to_values().len(), 6);
+}
+
 /// A property that no table has, on a variable of the braces, is null there.
 #[test]
 fn a_missing_property_inside_the_braces_reads_as_null() {

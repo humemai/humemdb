@@ -1,9 +1,18 @@
-//! The DuckDB copy never makes a read fail with "database is locked" behind the handle's own writes.
+//! The writes of the DuckDB copy take their turn behind the handle's own writes (#991).
 #![cfg(feature = "analytics")]
 
 use humemdb::{Database, Engine, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+
+/// Stops the writer when the test ends, also by a failed assertion: the scope waits for the thread.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// A catch-up writes the copy's token to SQLite. With write blocks back to back, it gets its turn after the block that
 /// runs, not only when it happens to ask in the moment between two of them.
@@ -21,7 +30,7 @@ fn a_forced_read_takes_its_turn_behind_a_writer_that_never_stops() {
     let stop = AtomicBool::new(false);
     let written = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        let writer = s.spawn(|| {
+        s.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 db.transaction(|t| {
                     t.execute("INSERT INTO t (a) VALUES (1)", &[])?;
@@ -34,11 +43,12 @@ fn a_forced_read_takes_its_turn_behind_a_writer_that_never_stops() {
             }
         });
         let (send, got) = std::sync::mpsc::channel();
-        let (db, written) = (&db, &written);
+        let (db, written, stopped) = (&db, &written, &stop);
         s.spawn(move || {
             for _ in 0..3 {
                 let before = written.load(Ordering::Relaxed);
-                while written.load(Ordering::Relaxed) == before {
+                while written.load(Ordering::Relaxed) == before && !stopped.load(Ordering::Relaxed)
+                {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 let read = db.query_on(count, &[], Engine::DuckDb);
@@ -47,12 +57,9 @@ fn a_forced_read_takes_its_turn_behind_a_writer_that_never_stops() {
                 }
             }
         });
+        let _stop = Stop(&stop);
         for _ in 0..3 {
-            // the writer is stopped before any failure here: a read that waits for it then ends, and so does the test
             let read = got.recv_timeout(Duration::from_secs(30));
-            if !matches!(read, Ok((_, Ok(_)))) {
-                stop.store(true, Ordering::Relaxed);
-            }
             let (before, read) = read.expect("the read did not end while the writer wrote");
             let read = read.unwrap();
             assert_eq!(read.engine, Engine::DuckDb, "{}", read.reason);
@@ -61,8 +68,6 @@ fn a_forced_read_takes_its_turn_behind_a_writer_that_never_stops() {
             };
             assert!(n as usize >= before, "{n} rows after {before} blocks");
         }
-        stop.store(true, Ordering::Relaxed);
-        writer.join().unwrap();
     });
     let _ = std::fs::remove_dir_all(dir);
 }

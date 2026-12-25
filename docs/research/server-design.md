@@ -31,7 +31,7 @@ HUMEMDB_TOKEN=... humemdb serve memory.db     # a token that stays the same
 uvx humemdb serve memory.db                   # the same with uv, without installing humemdb first
 ```
 
-The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a Rust program for machines without Python. It has `humemdb serve` only, not `humemdb FILE STATEMENT`, and the same engine, DuckDB included (the `analytics` feature).
+The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; `serve` anywhere else as the file name is an error that says so, and a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a Rust program for machines without Python. It has `humemdb serve` only, not `humemdb FILE STATEMENT`, and the same engine, DuckDB included (the `analytics` feature).
 
 ```python
 conn = humemdb.connect("memory.db")                           # embedded
@@ -39,8 +39,8 @@ conn = humemdb.connect("http://localhost:8080", token="...")  # server
 ```
 
 - **A token is always needed**, also on the local machine. Without `HUMEMDB_TOKEN` the server makes one and prints it. Tokens come from the environment or a file, never from a command-line argument, which other users of the machine can read.
-- It listens on 127.0.0.1 unless `--listen ADDRESS:PORT` says otherwise. The container image sets it to `0.0.0.0:8080`, since a published port reaches nothing else. The check of `Host` accepts `localhost`, `127.0.0.1`, and the names given with `--allow-host`.
-- Ctrl-C and SIGTERM are handled in Rust, because Python's own handler does not run while the server does: the running write finishes, then the file is closed. The test starts the server through the Python command.
+- It listens on 127.0.0.1 unless `--listen ADDRESS:PORT` says otherwise. The container image sets it to `0.0.0.0:8080`, since a published port reaches nothing else. The documented line is `docker run -p 127.0.0.1:8080:8080 ...`, so the port stays on the local machine; anything wider needs a TLS proxy in front. The check of `Host` ignores the port and accepts `localhost`, `127.0.0.1`, `[::1]`, and the names given with `--allow-host`, which can also be set through the environment, so that a container keeps its other settings.
+- Ctrl-C and SIGTERM are handled in Rust, because Python's own handler does not run while the server does: no new write starts, the running one finishes, then the file is closed. Docker kills a container 10 s after it asks it to stop, and a write that is cut there is rolled back, so the docs name `--stop-timeout`. A test starts the server through the Python command, sends each signal during a write, and checks the file.
 - `HUMEMDB_READ_TOKEN` is a second, optional token that can only read. Read-only then belongs to each client, not to the whole server.
 - A second server on the same file stops at once with an error that names the first. When an embedded program fails because the file is busy, the error says that `humemdb serve` shares a file.
 - One server serves one file. Whoever needs separate memories that cannot see each other runs one server for each: a column with the agent's name is not a wall when the agent writes its own SQL.
@@ -181,7 +181,7 @@ Known limits that stay, and that the docs must name: four SQLite reads run at on
 2. The server with HTTP: token, routes, values, limits.
 3. MCP on the same server.
 4. The Python client, the async form, and the conformance cases through both.
-5. The server in the wheels of `humemdb`, the container image, the program as a file on GitHub Releases, and setup lines to copy for Claude Code and Cursor. The growth of the wheels is measured: it is expected to be a few MiB, since the engine is not doubled.
+5. The server in the wheels of `humemdb`, the container image, the program as a file on GitHub Releases, both with the license texts of what they contain, and setup lines to copy for Claude Code and Cursor. The growth of the wheels is measured: it is expected to be a few MiB, since the engine is not doubled.
 6. A security review of the whole before the release.
 
 The cost of the network layer is measured on a bench host before the release, against the same calls on the embedded library.

@@ -1811,6 +1811,12 @@ impl Database {
     /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
     /// which gives the copy up for this call instead.
     fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
+        // behind the handle's writer, not beside it: SQLite's busy handler sleeps between its tries, so a writer that
+        // takes the lock again at once starves it until "database is locked". Without readers the caller's snapshot
+        // holds the writer already. No turn to be had (a block holds the writer): SQLite's lock decides, as before
+        let _turn = (wait && self.shared.readers.max > 0)
+            .then(|| self.writer_next().ok())
+            .flatten();
         let conn = self.open_beside_writer()?;
         if !wait {
             conn.busy_timeout(std::time::Duration::ZERO)?;
@@ -1872,7 +1878,7 @@ impl Database {
         );
         loop {
             // the writer's lease, so that no write of this database runs beside the DELETE
-            let lease = self.writer()?;
+            let lease = self.writer_next()?;
             let gone = conn.execute(&delete, [watermark])?;
             drop(lease);
             // a gap in the numbers can make a batch short, so the count does not say whether any are left
@@ -1928,7 +1934,7 @@ impl Database {
     /// On the writer, in one transaction: the log and its state, and the triggers of the current
     /// schema (the old ones dropped).
     fn setup(&self) -> Result<()> {
-        self.on_writer(|c| {
+        self.on_writer_next(|c| {
             self.in_schema_change(c, |c| {
                 c.conn.execute_batch(&format!(
                     "CREATE TABLE IF NOT EXISTS main.{LOG} (seq INTEGER PRIMARY KEY AUTOINCREMENT, \

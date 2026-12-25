@@ -14,7 +14,7 @@ humemdb-cypher = { path = "../humemdb-cypher" }
 # bundled SQLite is the one HumemDB always runs, and build.rs compiles vec1 against its header.
 # The hooks feature gives the authorizer that sends a read that needs the writer's connection
 # to the writer (#176).
-rusqlite = { version = "=0.44.0", features = ["bundled", "column_decltype", "column_metadata", "functions", "hooks"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "collation", "column_decltype", "column_metadata", "functions", "hooks"] }
 serde = "1.0.229"
 # raw_value adds `RawValue`, which the import reads a JSON number's text with. It is not free: it
 # makes `serde_json::Value`'s own Deserialize take an object whose first key is the private marker

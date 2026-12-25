@@ -1005,7 +1005,7 @@ fn match_pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     pattern_part_of(p, true)
 }
 
-const SHORTEST_FIX: &str = "write shortestPath((a)-[:TYPE*..n]->(b)) with an upper bound, or match a bounded pattern, as in *1..5, and keep the shortest in the host";
+const SHORTEST_FIX: &str = "write shortestPath((a)-[:TYPE*]->(b)), or match a bounded pattern, as in *1..5, and keep the shortest in the host";
 
 fn pattern_part_of(p: &dp::PatternPart, reading: bool) -> R<PathPattern> {
     let mut shortest = false;

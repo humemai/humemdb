@@ -1101,14 +1101,19 @@ pub fn resolve_with(
     let n = query.clauses.len();
     let mut union_at = None;
     for (i, c) in query.clauses.iter().enumerate() {
-        clauses.push(match c {
+        let clause = match c {
             ast::Clause::Union { all, span } => {
                 // the next part has variables of its own
                 r.scope.clear();
                 union_at = Some(*span);
                 Clause::Union { all: *all }
             }
-            ast::Clause::Match(mc) => r.match_clause(mc)?,
+            ast::Clause::Match(mc) => {
+                let mut parts = r.match_clause(mc)?;
+                let last = parts.pop().expect("a MATCH is at least one clause");
+                clauses.extend(parts);
+                last
+            }
             ast::Clause::Unwind(u) => {
                 let list = r.expr(&u.expression, false)?;
                 if r.mixed(&list) {
@@ -1142,7 +1147,8 @@ pub fn resolve_with(
                     || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
                 Clause::Project(r.projection(p, last)?)
             }
-        });
+        };
+        clauses.push(clause);
     }
     if let Some(span) = union_at {
         r.same_columns(&mut clauses, span)?;
@@ -2764,21 +2770,27 @@ impl Resolver<'_> {
         }))
     }
 
-    fn match_clause(&mut self, mc: &ast::Match) -> Result<Clause, Error> {
+    /// The clauses of a `MATCH`: one, unless it holds a `shortestPath()` that starts from nodes
+    /// it also matches ([`ends_before_search`]).
+    fn match_clause(&mut self, mc: &ast::Match) -> Result<Vec<Clause>, Error> {
         if let Some(s) = &mc.search {
-            return self.search_subclause(mc, s);
+            return Ok(vec![self.search_subclause(mc, s)?]);
         }
+        let known = self.vars.len();
         let (paths, mut filter) = self.bind_paths(&mc.patterns, false)?;
         if let Some(w) = &mc.where_clause {
             let f = self.expr(w, false)?;
             self.predicate(&f, w.span)?;
             filter.push(f);
         }
-        Ok(Clause::Match {
+        if !mc.optional && paths.iter().any(|p| p.shortest) {
+            return Ok(ends_before_search(paths, filter, known));
+        }
+        Ok(vec![Clause::Match {
             optional: mc.optional,
             paths,
             filter: conjunction(filter),
-        })
+        }])
     }
 
     /// Bind the variables of `patterns`, narrow the labels and relationship sources, and return
@@ -3936,7 +3948,18 @@ impl Resolver<'_> {
                 self.check_binary(*op, &a, &b, e.span)?;
                 fold_equality(*op, &a, &b).unwrap_or(Expr::Binary(*op, a, b))
             }
-            K::IsNull { negated, operand } => Expr::IsNull(*negated, self.boxed(operand, agg)?),
+            K::IsNull { negated, operand } => {
+                // a path is null when its OPTIONAL MATCH found none, as its length is
+                let path = match &operand.kind {
+                    K::Variable(n) => self.scope.get(n).copied().filter(|&v| self.vars[v].path),
+                    _ => None,
+                };
+                let x = match path {
+                    Some(v) => Box::new(Expr::Var(v)),
+                    None => self.boxed(operand, agg)?,
+                };
+                Expr::IsNull(*negated, x)
+            }
             K::Function {
                 name,
                 distinct,
@@ -5316,6 +5339,86 @@ fn equal(a: &Expr, b: &Expr) -> Option<bool> {
             all(xm.values().copied().zip(ym.values().copied()).collect())
         }
         _ => Some(false),
+    }
+}
+
+/// A mandatory `MATCH` with a `shortestPath()`, as in `MATCH (a:P {id: 1}), (b:P {id: 4}), p =
+/// shortestPath((a)-[:K*]-(b))`, as a `MATCH` of the other patterns and the ends and then one
+/// `MATCH` for each search, which runs once for each row. It is the same statement: Neo4j lets a
+/// shortest path use a relationship that another pattern of the clause uses. The tests that read
+/// no shortest path stay with the first. A variable below `known` was bound by an earlier clause.
+///
+/// The clause stays whole when both ends are new and it holds nothing else: the search finds
+/// them itself.
+fn ends_before_search(paths: Vec<Path>, filter: Vec<Expr>, known: usize) -> Vec<Clause> {
+    let whole = match paths.as_slice() {
+        [p] => p.start >= known && p.steps.iter().all(|s| s.node >= known),
+        _ => false,
+    };
+    if whole {
+        return vec![Clause::Match {
+            optional: false,
+            paths,
+            filter: conjunction(filter),
+        }];
+    }
+    let (searches, mut nodes): (Vec<Path>, Vec<Path>) = paths.into_iter().partition(|p| p.shortest);
+    for v in searches
+        .iter()
+        .flat_map(|p| std::iter::once(p.start).chain(p.steps.iter().map(|s| s.node)))
+    {
+        if v >= known
+            && nodes
+                .iter()
+                .all(|p| p.start != v && p.steps.iter().all(|s| s.node != v))
+        {
+            nodes.push(Path {
+                start: v,
+                steps: Vec::new(),
+                var: None,
+                shortest: false,
+            });
+        }
+    }
+    let mut tests = Vec::new();
+    filter.into_iter().for_each(|e| split_and(e, &mut tests));
+    let mut out = Vec::new();
+    // from the last search back: a test goes to the last one whose path it reads
+    for p in searches.into_iter().rev() {
+        let (own, rest) = tests.into_iter().partition(|e| {
+            p.var.is_some_and(|v| mentions(e, v)) || p.steps.iter().any(|s| mentions(e, s.rel))
+        });
+        tests = rest;
+        out.push(Clause::Match {
+            optional: false,
+            paths: vec![p],
+            filter: conjunction(own),
+        });
+    }
+    if nodes.is_empty() {
+        // both ends came from earlier clauses: the tests stay with the first search
+        if let Some(Clause::Match { filter, .. }) = out.last_mut() {
+            tests.extend(filter.take());
+            *filter = conjunction(tests);
+        }
+    } else {
+        out.push(Clause::Match {
+            optional: false,
+            paths: nodes,
+            filter: conjunction(tests),
+        });
+    }
+    out.reverse();
+    out
+}
+
+fn split_and(e: Expr, out: &mut Vec<Expr>) {
+    match e {
+        Expr::Binary(BinaryOp::And, a, b) => {
+            split_and(*a, out);
+            split_and(*b, out);
+        }
+        e => out.push(e),
     }
 }
 

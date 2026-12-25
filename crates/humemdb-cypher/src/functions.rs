@@ -159,6 +159,11 @@ pub const NEG: &str = "humemdb_neg";
 /// the test holds, and passes on 1 otherwise.
 pub const SAME_ENDS: &str = "humemdb_same_ends";
 
+/// The collation of the depth of a breadth-first search: it finds every two texts equal, so that
+/// the `UNION` of the search keeps one row for each node, whatever its depth. A connection that
+/// runs the SQL of a program registers it.
+pub const ANY_DEPTH: &str = "humemdb_any_depth";
+
 /// `vector.similarity.cosine()`.
 pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
 /// `vector.similarity.euclidean()`.

@@ -118,15 +118,7 @@ fn what_is_not_built_is_refused_with_the_fix() {
             "read.all_shortest",
         ),
         (
-            "MATCH path = shortestPath((a:Person)-[:KNOWS*..100]->(b:Person)) RETURN length(path)",
-            "read.shortest_path",
-        ),
-        (
             "MATCH path = shortestPath((a:Person)-[:KNOWS*2..4]->(b:Person)) RETURN length(path)",
-            "read.shortest_path",
-        ),
-        (
-            "MATCH path = shortestPath((a:Person)-[:KNOWS*]->(b:Person)) RETURN length(path)",
             "read.shortest_path",
         ),
     ] {

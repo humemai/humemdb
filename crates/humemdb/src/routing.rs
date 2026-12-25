@@ -404,6 +404,8 @@ impl Database {
     }
 }
 
+const PLAIN_READ: &str = "SQLite: a plain read of a table starts and pays for no work on the copy, and the copy is not ready for it";
+
 const NO_READER_NO_BUILD: &str = "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it";
 
 fn last_work_failed(why: &str) -> String {
@@ -1086,6 +1088,9 @@ impl Database {
                 let out = (|| {
                     let e = est.as_ref()?;
                     let v = worth::decide(e, pending, self.shared.missed.get());
+                    if pending > 0 && parse::plain_full_read(sql) {
+                        return Some(PLAIN_READ.to_string());
+                    }
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
                         // a read that waited for a catch-up says nothing of what DuckDB takes
@@ -1272,6 +1277,12 @@ impl Database {
             // the plan's own estimate goes on: it is cached under the plan's key, and what was seen is applied to a copy
             Some(raw)
         };
+        // a plain read of a table uses a copy that other reads paid for, and only one with nothing to catch up: it
+        // waits for no work on the copy, starts none, and adds nothing to what pays for it (#985)
+        let plain = parse::plain_full_read(sql);
+        if building && plain {
+            return Err(PLAIN_READ.into());
+        }
         if building {
             // a read that saves more than the predicted price of the whole catch-up that runs waits for it on the lock, and
             // then the copy is fresh (#748). The price is a prediction: the lock has no deadline, so a catch-up that runs
@@ -1357,6 +1368,9 @@ impl Database {
         let est = est
             .ok_or("SQLite: the plan names something the estimate cannot size")?
             .with_observed(seen);
+        if plain && (rebuild.is_some() || pending > 0) {
+            return Err(PLAIN_READ.into());
+        }
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
         // DuckDB took no less than SQLite for this shape: the prediction is tried again later, not the old time
         if est.duck_observed_ns.is_some() && verdict.saving <= 0.0 {

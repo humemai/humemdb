@@ -3,7 +3,7 @@
 use fallible_iterator::FallibleIterator as _;
 use sqlite3_parser::{
     Bump,
-    ast::{Cmd, Stmt},
+    ast::{Cmd, Expr, OneSelect, ResultColumn, SelectTable, Stmt},
     dialect::TokenType,
     lexer::{
         Scanner,
@@ -36,6 +36,48 @@ pub fn rewritten(sql: &str, params: &[Value], catalog: &Catalog) -> Result<Strin
         return Err("more than one statement".into());
     }
     walk::statement(select, params, catalog)
+}
+
+/// Whether the statement hands out rows of one table as they are (#985): `*` or plain columns, with no
+/// filter, grouping, sort, join, `DISTINCT`, or aggregate (a `LIMIT` reads less, so it counts too). Such a
+/// read has little to gain on DuckDB, so it starts and pays for no work on the copy.
+pub fn plain_full_read(sql: &str) -> bool {
+    let bump = Bump::new();
+    let mut parser = Parser::new(&bump, sql.as_bytes());
+    let Ok(Some(Cmd::Stmt(Stmt::Select(s)))) = parser.next() else {
+        return false;
+    };
+    let OneSelect::Select {
+        distinctness: None,
+        columns,
+        from: Some(from),
+        where_clause: None,
+        group_by: None,
+        having: None,
+        window_clause: None,
+    } = &s.body.select
+    else {
+        return false;
+    };
+    s.with.is_none()
+        && s.body.compounds.is_none()
+        && s.order_by.is_none()
+        && from.joins.is_none()
+        && matches!(from.select, Some(SelectTable::Table(..)))
+        && columns.iter().all(|c| {
+            matches!(
+                c,
+                ResultColumn::Star
+                    | ResultColumn::TableStar(_)
+                    | ResultColumn::Expr(
+                        Expr::Id(_)
+                            | Expr::Name(_)
+                            | Expr::Qualified(..)
+                            | Expr::DoublyQualified(..),
+                        _
+                    )
+            )
+        })
 }
 
 /// Whether some `LIMIT` is written `LIMIT a, b`. The parser gives that the tree of `LIMIT a OFFSET b`

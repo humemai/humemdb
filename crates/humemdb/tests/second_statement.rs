@@ -98,6 +98,17 @@ fn a_refused_second_statement_leaves_a_reader_as_it_was() {
     refused(db.query(SENSITIVE, &[]));
     refused(db.declared_types(SENSITIVE));
     assert_eq!(value(db.query(LIKE, &[])), Value::Integer(1));
+    // and the connection of a read-only block, which the next block gets again
+    for _ in 0..2 {
+        db.read_transaction(|tx| {
+            assert_eq!(value(tx.query(LIKE, &[])), Value::Integer(1));
+            refused(tx.query(SENSITIVE, &[]));
+            refused(tx.declared_types(SENSITIVE));
+            assert_eq!(value(tx.query(LIKE, &[])), Value::Integer(1));
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
 #[test]
@@ -139,5 +150,8 @@ fn a_statement_is_one_as_sqlite_reads_it() {
     )
     .unwrap();
     let one = Value::Integer(1);
-    assert_eq!(value(db.query("SELECT $a(;x)", &[one.clone()])), one);
+    assert_eq!(
+        value(db.query("SELECT $a(;x)", std::slice::from_ref(&one))),
+        one
+    );
 }

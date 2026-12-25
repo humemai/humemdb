@@ -31,6 +31,7 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 - multi-label patterns (n:A:B) (`read.match.multi_label`)
 - OPTIONAL MATCH (`read.optional`)
 - pattern predicates in WHERE (`read.where.pattern`)
+- EXISTS { } subqueries (`read.where.exists_subquery`)
 - whole node and relationship values (`read.return.entity`)
 - WITH, with aggregation, WHERE, ORDER BY, LIMIT (`read.with`)
 - UNWIND (`read.unwind`)
@@ -54,7 +55,6 @@ Research note, 2026-11-30, for issue #39. The matrix is `cypher-support-matrix.c
 
 ## Later
 
-- EXISTS { } subqueries (`read.where.exists_subquery`)
 - regular expressions =~ (`read.where.regex`)
 - variable length without an upper bound (`read.var_length.unbounded`)
 - shortestPath (`read.shortest_path`)

@@ -624,7 +624,7 @@ mod tests {
             ("RETURN all(x IN [1])", "read.quantifier"),
             ("RETURN reduce(s = 0, x IN [1] | s + x)", "read.reduce"),
             (
-                "MATCH (a) WHERE EXISTS { MATCH (a)-->() } RETURN a",
+                "MATCH (a) WHERE EXISTS { MATCH (a)-->(b) RETURN b } RETURN a",
                 "read.where.exists_subquery",
             ),
             ("CALL db.labels() YIELD label RETURN label", "read.call"),

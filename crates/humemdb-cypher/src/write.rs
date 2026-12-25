@@ -1665,6 +1665,7 @@ impl<'a> Typer<'a> {
             Func::Keys | Func::Labels => is(Type::List(Box::new(Type::String))),
             Func::Type => is(Type::String),
             Func::Properties => is(Type::Map),
+            Func::CountMatches => is(Type::Integer),
             Func::Id | Func::HasLabel => None,
         }
     }

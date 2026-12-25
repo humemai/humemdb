@@ -89,7 +89,8 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
         | SExpr::Str(_)
         | SExpr::Bool(_)
         | SExpr::Param(_)
-        | SExpr::Exists(_) => Vec::new(),
+        | SExpr::Exists(_)
+        | SExpr::Scalar(_) => Vec::new(),
         SExpr::Not(x)
         | SExpr::Neg(x)
         | SExpr::Unindexed(x)
@@ -122,7 +123,7 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
     }
 }
 
-/// Calls `f` on every expression of the plan, inside `EXISTS` too, the inner ones first.
+/// Calls `f` on every expression of the plan, inside `EXISTS` and `COUNT` too, the inner ones first.
 fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
     let (es, ps) = parts(p);
     for e in es {
@@ -134,7 +135,7 @@ fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
 }
 
 fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
-    if let SExpr::Exists(p) = e {
+    if let SExpr::Exists(p) | SExpr::Scalar(p) = e {
         each_expr(p, f);
     }
     for x in subexprs(e) {
@@ -143,7 +144,7 @@ fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
     f(e);
 }
 
-/// Calls `f` on every plan node, inside `EXISTS` too, the outer ones first.
+/// Calls `f` on every plan node, inside `EXISTS` and `COUNT` too, the outer ones first.
 fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
     f(p);
     let (es, ps) = parts(p);
@@ -156,7 +157,7 @@ fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
 }
 
 fn exists_each(e: &mut SExpr, f: &mut dyn FnMut(&mut Plan)) {
-    if let SExpr::Exists(p) = e {
+    if let SExpr::Exists(p) | SExpr::Scalar(p) = e {
         each_plan(p, f);
     }
     for x in subexprs(e) {

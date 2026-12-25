@@ -348,3 +348,111 @@ fn a_schema_change_by_another_connection_never_changes_the_answer() {
     // tried again: it still ends on the copy
     assert!(on_copy > 0);
 }
+
+/// `EXISTS { }` and `COUNT { }` (#939): each form on both engines, with the outer row read
+/// through a relationship or through a property alone.
+#[test]
+fn exists_and_count_answer_as_sqlite_does() {
+    let db = graph("exists-count");
+    let inners = [
+        "(p)-[:knows]->()",
+        "(p)-[:met]->()",
+        "(p)-[:knows]->(f:person) WHERE f.age > p.age",
+        "(p)-[:knows]->(f:person) WHERE f.age > 1000",
+        "(p)-[r:knows]->() WHERE r.w IS NULL",
+        "(p)-[:knows {w: 1}]->()",
+        "(p)-[:knows]-()-[:knows]-()",
+        "(p)-[:knows*1..3]->()",
+        "(f:person) WHERE f.score = p.score",
+        "(f:person) WHERE f.age = p.age",
+        "(f:person) WHERE f.name = p.name",
+        "(f:person) WHERE f.big < p.big",
+        "(t:thing) WHERE t.tag = p.age",
+        "(t:thing) WHERE t.id = p.id AND t.tag IS NULL",
+    ];
+    let mut queries = Vec::new();
+    for inner in inners {
+        for w in [
+            format!("EXISTS {{ {inner} }}"),
+            format!("COUNT {{ {inner} }}"),
+        ] {
+            let filter = if w.starts_with("COUNT") {
+                format!("{w} > 0")
+            } else {
+                w.clone()
+            };
+            queries.extend([
+                format!("MATCH (p:person) RETURN p.id AS id, {w} AS v ORDER BY id"),
+                format!("MATCH (p:person) WHERE {filter} RETURN p.id AS id ORDER BY id"),
+                format!("MATCH (p:person) WHERE NOT ({filter}) RETURN count(*) AS c"),
+                format!("MATCH (p:person) RETURN p.id AS id ORDER BY {w} DESC, id"),
+                format!(
+                    "MATCH (p:person) RETURN {w} AS k, count(*) AS c, min(p.id) AS m ORDER BY k"
+                ),
+            ]);
+        }
+        let count = format!("COUNT {{ {inner} }}");
+        for w in [format!("EXISTS {{ {inner} }}"), format!("{count} > 0")] {
+            queries.push(format!(
+                "MATCH (p:person) WHERE {w} RETURN count(*) AS c, min(p.id) AS m"
+            ));
+        }
+        queries.extend([
+            format!("MATCH (p:person) OPTIONAL MATCH (p)-[:met]->(g:person) RETURN {count} AS n, count(g) AS c, count(*) AS r ORDER BY n, c"),
+            format!("MATCH (p:person) RETURN sum({count}) AS s, max({count}) AS m, avg({count}) AS a"),
+            format!("MATCH (p:person) RETURN count(DISTINCT {count}) AS c"),
+            format!("MATCH (p:person) WHERE p.id > 100 RETURN sum({count}) AS s"),
+            format!("MATCH (p:person) OPTIONAL MATCH (p)-[:met]->(g:person) RETURN p.id AS id, g.id AS g, {count} AS v ORDER BY id, g"),
+        ]);
+    }
+    queries.extend(
+        [
+            "MATCH (p:person) OPTIONAL MATCH (p)-[:met]->(g:person) RETURN p.id AS id, g.id AS g, COUNT { (g)-[:knows]->() } AS n, EXISTS { (g)-[:knows]->() } AS e ORDER BY id, g",
+            "MATCH (p:person) WHERE COUNT { (p)-[:knows]->(f) WHERE COUNT { (f)-[:knows]->() } > 1 } > 0 RETURN p.id AS id ORDER BY id",
+            "UNWIND [10, 40, null] AS a MATCH (p:person) RETURN a, p.id AS id, COUNT { (p)-[:knows]->(f:person) WHERE f.age > a } AS n ORDER BY a, id",
+            "RETURN COUNT { (:person)-[:knows]->(:person) } AS n",
+            "MATCH (p:person) RETURN p.name AS n, count(*) AS c ORDER BY COUNT { (p)-[:knows]->() }, n",
+            "MATCH (p:person) RETURN count(*) AS c ORDER BY COUNT { (p)-[:knows]->() }",
+            "MATCH (p:person) RETURN COUNT { (p)-[:knows]->() } AS k, count(*) AS c ORDER BY COUNT { (p)-[:knows]->() }",
+            "MATCH (p:person) RETURN (p)-[:knows]->() AS k, count(*) AS c ORDER BY NOT (p)-[:knows]->()",
+            "MATCH (p:person) RETURN p.name AS n, count(*) > 0 AND (:person {name: p.name})-[:knows]->() AS x ORDER BY n",
+            "MATCH (p:person) OPTIONAL MATCH (p)-[:met]->(g:person) RETURN COUNT { (g)-[:knows]->() } AS n, EXISTS { (g)-[:knows]->() } AS e, count(*) AS c ORDER BY n, e",
+            "MATCH (p:person) OPTIONAL MATCH (p)-[:met]->(g:person) WITH p, g WHERE NOT EXISTS { (g)-[:knows]->(f:person) WHERE f.age > 20 } RETURN count(*) AS c, count(g) AS n",
+            "UNWIND [10, 40, null] AS a MATCH (p:person) WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.age > a } RETURN a, count(*) AS c ORDER BY a",
+        ]
+        .map(String::from),
+    );
+    let mut bad = Vec::new();
+    let mut on_duck = 0;
+    for q in &queries {
+        let run = |engine| {
+            db.cypher_on(q, &[], engine).map(|r| {
+                (
+                    format!("{:?}", r.rows.to_values()),
+                    r.engine,
+                    r.reason.to_string(),
+                )
+            })
+        };
+        match (run(Engine::Sqlite), run(Engine::DuckDb)) {
+            (Ok(a), Ok(b)) => {
+                on_duck += usize::from(b.1 == Engine::DuckDb);
+                if a.0 != b.0 {
+                    bad.push(format!("WRONG {q}\n  sqlite {}\n  duckdb {}", a.0, b.0));
+                }
+                if b.1 != Engine::DuckDb {
+                    eprintln!("SQLITE {q}\n    {}", b.2);
+                }
+            }
+            (a, b) => bad.push(format!(
+                "ERROR {q}\n  sqlite {:?}\n  duckdb {:?}",
+                a.err(),
+                b.err()
+            )),
+        }
+    }
+    eprintln!("{} queries, {on_duck} on DuckDB", queries.len());
+    // grouped reads are what the router sends to the copy: the comparison must reach it
+    assert!(on_duck >= 45, "{on_duck}");
+    assert!(bad.is_empty(), "{} bad:\n{}", bad.len(), bad.join("\n"));
+}

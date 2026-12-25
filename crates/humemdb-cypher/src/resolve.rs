@@ -391,6 +391,8 @@ pub enum Func {
     /// `(n:Label)` on a table whose label is a column: a test of that column, written by the
     /// resolver, never by a statement.
     HasLabel,
+    /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
+    CountMatches,
     Coalesce,
     ToLower,
     ToUpper,
@@ -840,7 +842,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             | Func::RTrim
             | Func::ToString
             | Func::Type => Type::String,
-            Func::Size | Func::ToInteger => Type::Integer,
+            Func::Size | Func::ToInteger | Func::CountMatches => Type::Integer,
             Func::ToFloat => Type::Float,
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
@@ -1075,7 +1077,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
     let any = |xs: &[ast::Expr]| xs.iter().any(|x| reads_other_variable(x, own));
     match &e.kind {
         K::Variable(v) => v != own,
-        K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => {
             reads_other_variable(b, own)
         }
@@ -1106,7 +1108,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
 fn reads_variable(e: &ast::Expr) -> bool {
     use ast::ExprKind as K;
     match &e.kind {
-        K::Variable(_) | K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Variable(_) | K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => reads_variable(b),
         K::Index(a, b) | K::Binary(_, a, b) => reads_variable(a) || reads_variable(b),
         K::List(xs) | K::Function { arguments: xs, .. } => xs.iter().any(reads_variable),
@@ -3055,8 +3057,68 @@ impl Resolver<'_> {
         }
     }
 
+    /// A pattern as a predicate, or the inside of `EXISTS { }` and `COUNT { }`, where the
+    /// patterns may name new variables, which end with the braces.
+    #[inline(never)]
+    fn braces(
+        &mut self,
+        patterns: &[ast::PathPattern],
+        where_clause: Option<&ast::Expr>,
+        predicate: bool,
+    ) -> Result<Expr, Error> {
+        let first = self.vars.len();
+        let scope = self.scope.clone();
+        let (paths, mut filter) = self.bind_paths(patterns, predicate)?;
+        if let Some(w) = where_clause {
+            let f = self.expr(w, false)?;
+            self.predicate(&f, w.span)?;
+            filter.push(f);
+        }
+        self.scope = scope;
+        // a property that no table has, read on a variable of the braces, is null there and
+        // asks nothing of the grouping keys or the projected columns
+        self.unknown.retain(|(v, _)| *v < first);
+        Ok(Expr::Exists(paths, conjunction(filter).map(Box::new)))
+    }
+
+    /// The hidden start and end of a relationship variable.
+    fn ends(&self, v: VarId) -> impl Iterator<Item = VarId> + use<> {
+        let ends = match self.vars[v].kind {
+            VarKind::Relationship { start, end, .. } => [start, end],
+            _ => [None, None],
+        };
+        ends.into_iter().flatten()
+    }
+
+    /// Whether two expressions with patterns differ at most in the ids of the variables that are
+    /// not in `outer`, which each binding of the braces makes anew.
+    fn same_pattern(&self, a: &Expr, b: &Expr, outer: &BTreeSet<VarId>) -> bool {
+        let canonical = |e: &Expr| {
+            let mut e = e.clone();
+            let mut local = Vec::new();
+            number(&mut e, outer, &mut local);
+            // what each stands for: a label is kept here and not in the expression
+            let mut kinds = Vec::new();
+            let mut at = 0;
+            while at < local.len() {
+                let mut kind = self.vars[local[at]].kind.clone();
+                if let VarKind::Relationship { start, end, .. } = &mut kind {
+                    for v in [start, end].into_iter().flatten() {
+                        renumber(v, outer, &mut local);
+                    }
+                }
+                kinds.push(kind);
+                at += 1;
+            }
+            (e, kinds)
+        };
+        reads_graph(a) && canonical(a) == canonical(b)
+    }
+
     fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
         let old = self.scope.clone();
+        // the variables of the clauses before have lower ids than any that this one makes
+        let first = self.vars.len();
         let mut written: Vec<(Expr, String)> = Vec::new();
         if p.star {
             for (name, &v) in &old {
@@ -3081,6 +3143,13 @@ impl Resolver<'_> {
         }
         // `*` comes first in `written` and reads no unknown property
         let star = written.len() - unknown.len();
+        // the hidden ends of the relationships in sight, which `startNode()` and `endNode()`
+        // read, with the relationship of each
+        let ends: Vec<(VarId, VarId)> = old
+            .values()
+            .flat_map(|&r| self.ends(r).map(move |v| (v, r)))
+            .collect();
+        let visible: Vec<(VarId, VarId)> = old.values().map(|&v| (v, v)).chain(ends).collect();
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
@@ -3144,7 +3213,7 @@ impl Resolver<'_> {
         let read_key =
             |r: &(VarId, String)| keys.contains(&Expr::Var(r.0)) || unknown_keys.contains(r);
         for (i, it) in items.iter().enumerate().filter(|(_, i)| i.aggregate) {
-            if !grouped(&it.expr, &keys) || !reads_of(i).iter().all(read_key) {
+            if !grouped(&it.expr, &keys, &visible) || !reads_of(i).iter().all(read_key) {
                 return Err(self.ambiguous(&it.name, p.span));
             }
         }
@@ -3152,12 +3221,21 @@ impl Resolver<'_> {
         let mut sort_scope = old.clone();
         sort_scope.extend(scope.clone());
         self.scope = sort_scope;
+        // all that a sort key can read from outside its own braces
+        let mut outer: BTreeSet<VarId> = (0..first).collect();
+        outer.extend(
+            new.iter()
+                .flat_map(|&v| std::iter::once(v).chain(self.ends(v))),
+        );
         let mut order_by = Vec::new();
         for s in &p.order_by {
             self.unknown.clear();
             let mut e = self.expr(&s.expression, true)?;
             let reads = std::mem::take(&mut self.unknown);
-            if let Some(it) = items.iter().find(|it| it.expr == e) {
+            if let Some(it) = items
+                .iter()
+                .find(|it| it.expr == e || self.same_pattern(&it.expr, &e, &outer))
+            {
                 e = Expr::Var(it.var);
             } else if aggregating || p.distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
@@ -3174,7 +3252,9 @@ impl Resolver<'_> {
                 }
                 let mut sort_keys = keys.clone();
                 sort_keys.extend(items.iter().map(|i| Expr::Var(i.var)));
-                if aggregating && !grouped(&e, &sort_keys) {
+                // a pattern here may read any variable, as in 0.6.0 (and Neo4j does for EXISTS
+                // and COUNT): the check of grouped() on them is for items only
+                if aggregating && !grouped(&e, &sort_keys, &[]) {
                     return Err(self.ambiguous("ORDER BY", s.expression.span));
                 }
             }
@@ -3566,9 +3646,18 @@ impl Resolver<'_> {
                 }
                 Expr::Case(subject, bs, otherwise)
             }
-            K::Pattern(p) => {
-                let (paths, filter) = self.bind_paths(std::slice::from_ref(&**p), true)?;
-                Expr::Exists(paths, conjunction(filter).map(Box::new))
+            K::Pattern(p) => self.braces(std::slice::from_ref(&**p), None, true)?,
+            K::Subquery {
+                count,
+                patterns,
+                where_clause,
+            } => {
+                let found = self.braces(patterns, where_clause.as_deref(), false)?;
+                if *count {
+                    Expr::Call(Func::CountMatches, vec![found])
+                } else {
+                    found
+                }
             }
             K::MapProjection { base, items } => {
                 let v = self.lookup(&base.text, base.span)?;
@@ -4533,28 +4622,82 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
 }
 
 /// Whether `e`, an item next to an aggregation, reads outside its aggregates only `keys` (a
-/// variable, or a property of a variable that is a key), literals, and parameters.
-fn grouped(e: &Expr, keys: &[Expr]) -> bool {
+/// variable, or a property of a variable that is a key), literals, and parameters. `outer` is
+/// what a pattern may read from outside it, each with the variable that stands for it as a key.
+fn grouped(e: &Expr, keys: &[Expr], outer: &[(VarId, VarId)]) -> bool {
     if keys.contains(e) {
         return true;
     }
     match e {
-        Expr::Agg(..) | Expr::Exists(..) => true,
+        Expr::Agg(..) => true,
+        // of the variables that a pattern reads, those from outside it
+        Expr::Exists(..) => outer
+            .iter()
+            .all(|&(v, of)| keys.contains(&Expr::Var(of)) || reads_keys(e, v, keys)),
         Expr::Quant(_, v, list, predicate) => {
             let mut inner = keys.to_vec();
             inner.push(Expr::Var(*v));
-            grouped(list, keys) && grouped(predicate, &inner)
+            grouped(list, keys, outer) && grouped(predicate, &inner, outer)
         }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
         Expr::MapProjection(v, _, es) => {
-            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys))
+            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys, outer))
         }
         // as in Neo4j, a map entry without an aggregate is read once per group
         Expr::Map(es) => es
             .iter()
-            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys)),
-        _ => children(e).into_iter().all(|x| grouped(x, keys)),
+            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys, outer)),
+        _ => children(e).into_iter().all(|x| grouped(x, keys, outer)),
+    }
+}
+
+/// Whether all that `e` reads of `v` are properties that are grouping keys.
+fn reads_keys(e: &Expr, v: VarId, keys: &[Expr]) -> bool {
+    match e {
+        Expr::Prop(x, _) if *x == v => keys.contains(e),
+        Expr::Var(x) | Expr::MapProjection(x, ..) if *x == v => false,
+        Expr::Exists(paths, f) => {
+            !paths
+                .iter()
+                .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
+                && f.as_deref().is_none_or(|x| reads_keys(x, v, keys))
+        }
+        _ => children(e).into_iter().all(|x| reads_keys(x, v, keys)),
+    }
+}
+
+fn renumber(v: &mut VarId, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
+    if outer.contains(v) {
+        return;
+    }
+    let at = local.iter().position(|x| x == v).unwrap_or_else(|| {
+        local.push(*v);
+        local.len() - 1
+    });
+    // from the top, where no variable of the statement is
+    *v = VarId::MAX - at;
+}
+
+/// Renumbers the variables of `e` that are not in `outer` in the order met.
+fn number(e: &mut Expr, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
+    match e {
+        Expr::Var(v) | Expr::Prop(v, _) | Expr::MapProjection(v, ..) | Expr::Quant(_, v, ..) => {
+            renumber(v, outer, local)
+        }
+        Expr::Exists(paths, _) => {
+            for p in paths {
+                renumber(&mut p.start, outer, local);
+                for s in &mut p.steps {
+                    renumber(&mut s.rel, outer, local);
+                    renumber(&mut s.node, outer, local);
+                }
+            }
+        }
+        _ => {}
+    }
+    for x in children_mut(e) {
+        number(x, outer, local);
     }
 }
 

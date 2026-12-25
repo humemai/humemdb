@@ -9,7 +9,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Area | What |
 |---|---|
 | Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
-| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
+| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name` |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
@@ -62,6 +62,30 @@ print(result.data())
 [{'name': 'Alan'}, {'name': 'Grace'}]
 [{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
+
+## EXISTS and COUNT
+
+`EXISTS { pattern }` is true when the pattern has a match, and `COUNT { pattern }` is the number of its matches. Each takes a `WHERE` of its own, and `MATCH` may be written before the pattern:
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person)
+    WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.name <> p.name }
+    RETURN p.name AS name, COUNT { MATCH (p)-[:knows]->() } AS friends
+    ORDER BY name
+    """
+)
+print(result.data())
+```
+
+```text
+[{'name': 'Ada', 'friends': 1}, {'name': 'Grace', 'friends': 1}]
+```
+
+`EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound (its variable cannot be written again inside), but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.
+
+The inside is one pattern with an optional `WHERE`. A `RETURN`, `WITH`, `UNION`, second `MATCH`, or write inside is refused (`read.where.exists_subquery`, `ext.count_subquery`). Two patterns separated by a comma need `MATCH` before them, and a path inside the braces takes no name.
 
 ## Path length and shortestPath
 
@@ -483,7 +507,7 @@ for query in [
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
     "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
-    "MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name",
+    "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
     "MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n",
     "RETURN time() AS now",
@@ -505,7 +529,7 @@ read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
 read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
-read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
+ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
 read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
 read.temporal | RETURN time() AS now
@@ -519,7 +543,7 @@ Not supported today:
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
 - List and pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
-- `EXISTS { }` subqueries and regular expressions with `=~`
+- `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - `UNION` and `UNION ALL`
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values

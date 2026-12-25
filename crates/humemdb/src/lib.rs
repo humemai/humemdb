@@ -584,8 +584,17 @@ enum Kind {
     Other,
 }
 
-/// `sql` with pgvector's distance operators (`<=>`, `<->`, `<#>`) rewritten to `vector_distance`,
-/// or the refusal that names the fix (#566).
+/// `text` without the byte-order mark it may start with, as a file read as text can (#1031).
+/// SQLite reads one as a blank, but the code that reads a first word, and Cypher, do not: every
+/// entry that takes a SQL or Cypher text drops it here, before anything reads the text. For the
+/// Python package too; not part of the API.
+#[doc(hidden)]
+pub fn without_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// `sql` without a byte-order mark at its start, and with pgvector's distance operators (`<=>`,
+/// `<->`, `<#>`) rewritten to `vector_distance`, or the refusal that names the fix (#566).
 fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
     // SQLite reads a text up to its first NUL and drops the rest: a statement would run cut short
     if sql.contains('\0') {
@@ -595,6 +604,7 @@ fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
                 .into(),
         ));
     }
+    let sql = without_mark(sql);
     vector_sql::duckdb_join_hint(sql).map_err(Error::Misuse)?;
     vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
 }
@@ -955,6 +965,7 @@ impl Database {
     /// database; a read runs on a reader, a write and a schema command on the writer. A read
     /// runs on the writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        let query = without_mark(query);
         let sh = &*self.shared;
         let mut prior = None;
         #[cfg(feature = "analytics")]
@@ -992,6 +1003,7 @@ impl Database {
     /// actions of tables outside the graph that a delete may start. It reads the catalog and
     /// writes nothing. A statement that cannot run fails as it does in [`Database::cypher`].
     pub fn explain(&self, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
+        let query = without_mark(query);
         let sh = &*self.shared;
         self.on_writer(|c| c.explain(sh, query, params))
     }
@@ -1506,6 +1518,7 @@ impl Transaction<'_> {
     /// Run one Cypher statement in the transaction, under a savepoint that a failure rolls
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        let query = without_mark(query);
         self.statement(query, || {
             let read_only = !self.conn.writer;
             match self
@@ -1520,7 +1533,7 @@ impl Transaction<'_> {
 
     /// What a Cypher statement would do in the transaction, as [`Database::explain`].
     pub fn explain(&self, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
-        self.conn.explain(self.shared, query, params)
+        self.conn.explain(self.shared, without_mark(query), params)
     }
 
     /// Whether the block's transaction is still open: `false` once SQLite rolled it back by
@@ -2523,7 +2536,12 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
 /// `sqlite3_complete` (its table, its tokens: strings and quoted names, `[..]`, comments, and
 /// the `CREATE [TEMP] TRIGGER ... END;` body), run once instead of from the start of the
 /// statement at each `;`, which took quadratic time for a text with many `;` in a string (#819).
-/// A test holds it equal to `sqlite3_complete` on the scripts of the suite.
+///
+/// It differs from `sqlite3_complete` in two places, both as SQLite's tokenizer reads a text: a
+/// byte-order mark where a token begins is a blank (to `sqlite3_complete` it is part of the word
+/// that follows, so it does not see the trigger in `\u{feff}CREATE TRIGGER`), and a variable
+/// takes its `(...)` with it (`$a(;)` is one token, so its `;` ends no statement). Tests hold the
+/// two equal on the scripts of the suite without these, and show both differences.
 fn statements_of(sql: &str) -> Vec<&str> {
     let mut parts = cut_statements(sql);
     // a part of comments and blanks only is not a statement
@@ -6150,6 +6168,18 @@ mod tests {
             let (new, old) = (statements_of(&text), statements_by_sqlite_complete(&text));
             assert_eq!(run_text(&new), run_text(&old), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_mark_and_a_variable_are_cut_as_sqlite_reads_them_not_as_sqlite3_complete() {
+        // the body of the trigger stays whole
+        let text = "SELECT 1; \u{feff}CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;";
+        assert_eq!(statements_of(text).len(), 2);
+        assert_eq!(statements_by_sqlite_complete(text).len(), 3);
+        // the `;` in the variable ends no statement
+        let text = "SELECT $a(;); SELECT 2;";
+        assert_eq!(statements_of(text), ["SELECT $a(;);", " SELECT 2;"]);
+        assert_eq!(statements_by_sqlite_complete(text)[0], "SELECT $a(;");
     }
 
     #[test]

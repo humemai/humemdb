@@ -70,7 +70,7 @@ impl Connection {
         crate::check_params(params)?;
         let copy = self.schema_copy()?;
         let mut found = Vec::new();
-        let statement = unexplained(statement);
+        let statement = unexplained(crate::without_mark(statement));
         if first_word(statement) == "pragma" {
             // it reads no table of the caller's, and some take effect as soon as they are read
         } else if is_sql(statement) {

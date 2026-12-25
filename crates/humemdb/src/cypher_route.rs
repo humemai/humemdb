@@ -309,6 +309,7 @@ impl Database {
         params: &[(&str, Value)],
         engine: Engine,
     ) -> Result<Routed> {
+        let query = crate::without_mark(query);
         crate::check_params(params)?;
         for (name, v) in params {
             crate::value::check_parameter(name, v)?;

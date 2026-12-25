@@ -266,8 +266,20 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
     }
 }
 
-/// The only functions: aggregates that mean the same in both engines.
-const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
+/// The aggregates that mean the same in both engines.
+const AGGREGATES: [&str; 5] = ["count", "sum", "avg", "min", "max"];
+
+/// `round(x)` and `round(x, n)` of a number, which is a REAL also for an INTEGER. `digits`: the second
+/// argument, if any, is a written integer.
+pub fn round(x: Ex, digits: bool) -> R<Ex> {
+    if !digits {
+        return Err("`round` with digits that are not a written integer".into());
+    }
+    if !(x.number() || x.t == T::Null && !x.cond) {
+        return Err("`round` of a value that is not known to be a number".into());
+    }
+    Ok(Ex::new(T::Real))
+}
 
 pub fn aggregate_name(raw: &str) -> R<&'static str> {
     if raw.starts_with(['"', '`', '[', '\'']) {
@@ -276,13 +288,13 @@ pub fn aggregate_name(raw: &str) -> R<&'static str> {
         ));
     }
     let name = raw.to_ascii_lowercase();
-    FUNCTIONS
+    AGGREGATES
         .into_iter()
         .find(|f| *f == name)
         .ok_or_else(|| format!("function `{name}` is not on the list that keep SQLite's meaning"))
 }
 
-/// The type of a call of one of [`FUNCTIONS`] with arguments of these types.
+/// The type of a call of one of [`AGGREGATES`] with arguments of these types.
 pub fn aggregate(name: &str, args: &[Ex], distinct: bool) -> R<Ex> {
     match (name, args) {
         ("count", _) => Ok(Ex::new(T::Integer)),

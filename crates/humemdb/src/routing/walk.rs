@@ -11,6 +11,7 @@
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
 //! * `a / b` with a REAL among them is `humemdb_nan_null(a / NULLIF(b, 0))`;
+//! * `round` is `humemdb_round`, which asks SQLite;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
@@ -1304,6 +1305,12 @@ impl Walk<'_> {
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
         }
+        if name.0.eq_ignore_ascii_case("round") {
+            if distinctness.is_some() {
+                return Err("`DISTINCT` in a function that is no aggregate".into());
+            }
+            return self.round(args.unwrap_or_default(), scope, depth);
+        }
         let f = rules::aggregate_name(name.0)?;
         self.seen.aggregate = true;
         self.seen.extreme |= matches!(f, "min" | "max");
@@ -1353,6 +1360,24 @@ impl Walk<'_> {
                 if distinct { "DISTINCT " } else { "" },
                 texts.join(", ")
             ),
+        })
+    }
+
+    fn round(&mut self, args: &[Expr<'_>], scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let (x, digits) = match args {
+            [x] => (x, Some("0")),
+            [x, Expr::Literal(Literal::Numeric(n))] => (
+                x,
+                Some(*n).filter(|n| n.len() < 16 && n.bytes().all(|b| b.is_ascii_digit())),
+            ),
+            [x, _] => (x, None),
+            _ => return Err("`round` with another number of arguments".into()),
+        };
+        let x = self.expr(x, scope, depth)?;
+        let ex = rules::round(x.ex, digits.is_some())?;
+        Ok(Node {
+            ex,
+            sql: format!("humemdb_round({}, {})", x.sql, digits.unwrap_or_default()),
         })
     }
 

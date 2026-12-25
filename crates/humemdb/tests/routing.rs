@@ -160,13 +160,11 @@ fn a_statement_whose_meaning_differs_runs_on_sqlite_with_the_reason() {
     db.execute_batch(SCHEMA).unwrap();
     fill(&db, &mut Lcg(3), 30);
     for (sql, why) in [
-        ("SELECT hits / 2.0 FROM memories", "/"),
         (
             "SELECT hits % 2, count(*) FROM memories GROUP BY 1 ORDER BY 1",
             "%",
         ),
         ("SELECT max(1, 2)", "several arguments"),
-        ("SELECT count(*) FROM memories WHERE kind LIKE 'F%'", "like"),
         (
             "SELECT upper(agent) FROM memories ORDER BY id LIMIT 3",
             "upper",
@@ -713,7 +711,7 @@ fn a_copy_of_the_old_format_is_rebuilt() {
 }
 
 #[test]
-fn a_case_is_never_routed_because_the_branches_get_one_type_in_duckdb() {
+fn a_case_whose_branches_differ_in_type_stays_on_sqlite() {
     let dir = scratch("case");
     let db = Database::open(dir.join("c.db")).unwrap();
     db.execute_batch("CREATE TABLE m (hits INTEGER); INSERT INTO m VALUES (1)")
@@ -726,11 +724,9 @@ fn a_case_is_never_routed_because_the_branches_get_one_type_in_duckdb() {
         "case",
     );
     assert_eq!(want.to_values(), vec![vec![Value::from("05")]]);
-    stays_on_sqlite(
+    on_the_copy(
         &db,
         "SELECT count(*) FROM m WHERE CASE WHEN hits > 0 THEN 1 ELSE 0 END = 1",
-        &[],
-        "case",
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -814,10 +810,10 @@ fn an_aggregate_over_a_large_table_goes_to_duckdb_a_lookup_stays() {
 #[test]
 fn a_statement_outside_the_closed_list_stays_on_sqlite_even_when_large() {
     let (db, dir) = sized("auto-closed", 200_000);
-    let sql = "SELECT grp, max(amount) / 2 FROM big GROUP BY grp ORDER BY grp";
+    let sql = "SELECT grp, max(amount) % 2 FROM big GROUP BY grp ORDER BY grp";
     let got = db.query_routed(sql, &[]).unwrap();
     assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.reason.contains('/'), "{}", got.reason);
+    assert!(got.reason.contains('%'), "{}", got.reason);
     same(
         sql,
         &db.query_on(sql, &[], Engine::Sqlite).unwrap().rows,

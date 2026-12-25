@@ -1,7 +1,7 @@
-//! Probe of `measure.py` (copied into `examples/` for the run, never part of the crate): for each
+//! Probe of `measure.py` and `coverage.py` (copied into `examples/` for the run, never part of the crate): for each
 //! statement, the rows on SQLite and what the forced DuckDB engine does with it.
 //!
-//! Usage: route_coverage_probe DB STATEMENTS.jsonl OUT.jsonl (lines of {"key", "sql"}).
+//! Usage: route_coverage_probe DB STATEMENTS.jsonl OUT.jsonl (lines of {"key", "sql", "execute"?}).
 
 use std::io::{BufRead, Write};
 
@@ -37,6 +37,12 @@ fn main() {
         let item: Json = serde_json::from_str(&line.expect("line")).expect("json");
         let sql = item["sql"].as_str().expect("sql");
         let mut o = json!({"key": item["key"]});
+        // a statement that changes the schema (Q15's view)
+        if item["execute"] == true {
+            db.execute(sql, &[]).expect("execute");
+            writeln!(out, "{o}").expect("write");
+            continue;
+        }
         match db.query_on(sql, &[], Engine::Sqlite) {
             Err(e) => o["sqlite_error"] = json!(e.to_string()),
             Ok(s) => {

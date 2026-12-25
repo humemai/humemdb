@@ -30,6 +30,8 @@ pub struct Seen {
     pub arithmetic: bool,
     /// A name that stands for arithmetic: a result name, or a column of a subquery.
     pub named: bool,
+    /// A `CASE` or `coalesce`, which DuckDB may know the value of.
+    pub choice: bool,
 }
 
 impl Seen {
@@ -41,6 +43,7 @@ impl Seen {
         self.extreme |= other.extreme;
         self.arithmetic |= other.arithmetic;
         self.named |= other.named;
+        self.choice |= other.choice;
     }
 }
 

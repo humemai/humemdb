@@ -3,6 +3,7 @@
 //!
 //! * `humemdb_sum_real(DOUBLE) -> DOUBLE` and `humemdb_avg_real(DOUBLE) -> DOUBLE`: [`RealState`].
 //! * `humemdb_sum_int(BIGINT) -> BIGINT` and `humemdb_avg_int(BIGINT) -> DOUBLE`: [`IntState`].
+//! * `humemdb_round(DOUBLE, BIGINT) -> DOUBLE`, a scalar function that asks SQLite ([`sqlite_round`]).
 //!
 //! The states are plain memory (no heap, no destructor), added to by `update` and merged by `combine` in
 //! any split and order, which DuckDB's threads need.
@@ -539,7 +540,94 @@ unsafe fn register_one<A: Acc, const AVG: bool>(
     }
 }
 
-/// Registers the four functions in the database of `con` (the system catalog of the instance, so once per
+/// SQLite's `round(x, n)`, computed by SQLite itself: its digits come from its own `printf` and its own reading
+/// of text, which no formula in DuckDB repeats. Each thread keeps a connection in memory for it.
+fn sqlite_round(x: f64, n: i64) -> rusqlite::Result<f64> {
+    thread_local! {
+        static DB: rusqlite::Result<rusqlite::Connection> = rusqlite::Connection::open_in_memory();
+    }
+    DB.with(|db| {
+        let db = db.as_ref().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        db.prepare_cached("SELECT round(?1, ?2)")?
+            .query_row((x, n), |r| r.get(0))
+    })
+}
+
+/// `humemdb_round(DOUBLE, BIGINT) -> DOUBLE`, NULL for a NULL of either.
+unsafe extern "C" fn round(
+    info: ffi::duckdb_function_info,
+    input: ffi::duckdb_data_chunk,
+    output: ffi::duckdb_vector,
+) {
+    let done = catch_unwind(AssertUnwindSafe(|| -> rusqlite::Result<()> {
+        // SAFETY: `input` is a chunk of two flat vectors, DOUBLE and BIGINT, and `output` a flat DOUBLE vector
+        // with room for as many rows (the C API contract of a scalar function); every access is unaligned
+        unsafe {
+            let rows = ffi::duckdb_data_chunk_get_size(input) as usize;
+            let (x, n) = (
+                ffi::duckdb_data_chunk_get_vector(input, 0),
+                ffi::duckdb_data_chunk_get_vector(input, 1),
+            );
+            let (xs, ns) = (
+                ffi::duckdb_vector_get_data(x).cast::<f64>(),
+                ffi::duckdb_vector_get_data(n).cast::<i64>(),
+            );
+            let valid = [
+                ffi::duckdb_vector_get_validity(x),
+                ffi::duckdb_vector_get_validity(n),
+            ];
+            let out = ffi::duckdb_vector_get_data(output).cast::<f64>();
+            for row in 0..rows {
+                let null = valid.iter().any(|v| {
+                    !v.is_null() && !ffi::duckdb_validity_row_is_valid(*v, row as ffi::idx_t)
+                });
+                if null {
+                    ffi::duckdb_vector_ensure_validity_writable(output);
+                    let validity = ffi::duckdb_vector_get_validity(output);
+                    ffi::duckdb_validity_set_row_invalid(validity, row as ffi::idx_t);
+                    continue;
+                }
+                let value =
+                    sqlite_round(xs.add(row).read_unaligned(), ns.add(row).read_unaligned())?;
+                out.add(row).write_unaligned(value);
+            }
+        }
+        Ok(())
+    }));
+    if !matches!(done, Ok(Ok(()))) {
+        // SAFETY: `info` is the pointer DuckDB passed to this call; the text is static
+        unsafe {
+            ffi::duckdb_scalar_function_set_error(info, c"internal error in humemdb_round".as_ptr())
+        };
+    }
+}
+
+/// # Safety
+/// `con` must be a live connection.
+unsafe fn register_round(con: ffi::duckdb_connection) -> Result<(), String> {
+    // SAFETY: every handle is created, used and destroyed here; DuckDB copies the function on register
+    unsafe {
+        let mut f = ffi::duckdb_create_scalar_function();
+        let mut real = ffi::duckdb_create_logical_type(ffi::DUCKDB_TYPE_DUCKDB_TYPE_DOUBLE);
+        let mut int = ffi::duckdb_create_logical_type(ffi::DUCKDB_TYPE_DUCKDB_TYPE_BIGINT);
+        ffi::duckdb_scalar_function_set_name(f, c"humemdb_round".as_ptr());
+        ffi::duckdb_scalar_function_add_parameter(f, real);
+        ffi::duckdb_scalar_function_add_parameter(f, int);
+        ffi::duckdb_scalar_function_set_return_type(f, real);
+        ffi::duckdb_scalar_function_set_function(f, Some(round));
+        let state = ffi::duckdb_register_scalar_function(con, f);
+        ffi::duckdb_destroy_logical_type(&mut real);
+        ffi::duckdb_destroy_logical_type(&mut int);
+        ffi::duckdb_destroy_scalar_function(&mut f);
+        if state == ffi::DuckDBSuccess {
+            Ok(())
+        } else {
+            Err("DuckDB refused to register humemdb_round".into())
+        }
+    }
+}
+
+/// Registers the functions in the database of `con` (the system catalog of the instance, so once per
 /// database; a second registration replaces the first).
 ///
 /// # Safety
@@ -552,7 +640,8 @@ unsafe fn register_all(con: ffi::duckdb_connection) -> Result<(), String> {
         register_one::<RealState, false>(con, c"humemdb_sum_real", D, D)?;
         register_one::<RealState, true>(con, c"humemdb_avg_real", D, D)?;
         register_one::<IntState, false>(con, c"humemdb_sum_int", I, I)?;
-        register_one::<IntState, true>(con, c"humemdb_avg_int", I, D)
+        register_one::<IntState, true>(con, c"humemdb_avg_int", I, D)?;
+        register_round(con)
     }
 }
 

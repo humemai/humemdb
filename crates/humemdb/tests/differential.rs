@@ -378,6 +378,9 @@ const FUZZ_SCHEMA: &str = "
         ('15', x'00', x''), (NULL, NULL, x'5c'), ('5', x'c3a9', NULL);
     INSERT INTO tag VALUES ('a'), ('5'), (NULL);
     INSERT INTO bare VALUES (x'61');
+    CREATE TABLE days (id INTEGER PRIMARY KEY, d TEXT, v REAL);
+    INSERT INTO days (d, v) VALUES ('1995-03-15', 0.1), ('1996-02-29', 0.2), ('1996-12-31', 2.5), ('2000-01-01 23:59', -1.5),
+        ('1998-09-02T00:00:00', 7.25), (NULL, 1.0), ('1995-04-30', NULL), ('1995-07-04', 3.0);
 ";
 
 /// `IN` with a table name that is also a column, and BLOB values in and outside expressions.
@@ -507,7 +510,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 10] = [
+const TYPED_CLASSES: [(&str, &[&str]); 16] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -607,6 +610,83 @@ const TYPED_CLASSES: [(&str, &[&str]); 10] = [
             "SELECT max(x), min(x) FROM (SELECT {n} AS x FROM e) q",
             "SELECT max(c), min(c) FROM (SELECT {c} AS c FROM f) q",
             "SELECT count(DISTINCT x), max(DISTINCT x) FROM (SELECT {n} AS x FROM e) q",
+        ],
+    ),
+    (
+        "sum and avg of an expression",
+        &[
+            "SELECT sum(s * (1 - s)), sum(s * (1 - s) * (1 + s)), avg(s * s) FROM e",
+            "SELECT sum({n} * (1 - {n})), avg({n} + {n}) FROM e",
+            "SELECT t, sum({n}), avg(s - r) FROM e GROUP BY t ORDER BY t",
+            "SELECT sum(i * j), sum(i + 1), avg(i * 2) FROM e WHERE id {o} 7",
+            "SELECT sum(-{n}), avg(s * 0.1 + 0.2) FROM e",
+            "SELECT t, count(*) FROM e GROUP BY t HAVING sum({n}) {o} {k} ORDER BY t",
+            "SELECT sum(i / 2), sum(s * r) FROM e",
+            "SELECT sum(f.r * e.s), avg(f.r - e.i) FROM e JOIN f ON f.id = e.id",
+            "SELECT sum({n}) FROM e WHERE id > 1000000",
+            "SELECT sum(x * (1 - x)) FROM (SELECT {n} AS x FROM e) q",
+            "SELECT count(*), sum(s) FROM e WHERE r {o} 1 + 1 AND s BETWEEN 5 - 10 AND 1 + 10",
+        ],
+    ),
+    (
+        "division with a REAL",
+        &[
+            "SELECT id, r / s, s / r, r / r, r / 0.0, i / r, s / i, r / j FROM e ORDER BY id",
+            "SELECT id, {n} / 7.0, {n} / {k}, 1.0 / {n} FROM e ORDER BY id",
+            "SELECT id, (r / s) * 0 + 1, r / s - r / s, (s - s) / 0e5 FROM e ORDER BY id",
+            "SELECT sum(s) / count(*), sum(s) / sum(i), avg(s) / 2.0, 100.0 * sum(s) / sum(s * s) FROM e",
+            "SELECT t, sum(r) / 7.0, count(*) * 1.0 / count(s) FROM e GROUP BY t ORDER BY t",
+            "SELECT id FROM e WHERE s / j {o} 0.5 ORDER BY id",
+            "SELECT id, s / -0.0, s / (r - r), 9e999 / r FROM e ORDER BY id",
+        ],
+    ),
+    (
+        "round",
+        &[
+            "SELECT id, round(r), round(r, 1), round(r, 2), round(s * 1.005, 2), round(i), round(-s, 3) FROM e ORDER BY id",
+            "SELECT id, round({n}), round({n} / 7.0, 2), round({n} * 1.1, 15), round({n} + 0.5, 40) FROM e ORDER BY id",
+            "SELECT round(avg(s), 2), round(sum(s), 1), round(sum(i), 0), round(count(*) * 100.0 / 7, 3) FROM e",
+            "SELECT t, round(avg(i), 4) AS a, round(max(r), 1) FROM e GROUP BY t ORDER BY a, t",
+            "SELECT id FROM e WHERE round(s, 1) {o} round(r, {k}) ORDER BY id",
+        ],
+    ),
+    (
+        "CASE and coalesce",
+        &[
+            "SELECT id, CASE WHEN i {o} 1 THEN j ELSE i END, CASE i WHEN 1 THEN 'one' WHEN 5 THEN t END, coalesce(t, 'none') FROM e ORDER BY id",
+            "SELECT id, coalesce(i, j, 0), ifnull(r, s), coalesce(r, 0.5), CASE WHEN r THEN 1 END FROM e ORDER BY id",
+            "SELECT sum(CASE WHEN i {o} 1 THEN 1 ELSE 0 END), sum(CASE WHEN t = 'a' OR t = '5' THEN 1 ELSE 0 END) FROM e",
+            "SELECT sum(CASE WHEN i {o} 1 THEN s ELSE 0 END), avg(CASE WHEN j > 0 THEN r ELSE 0 END), count(*) FROM e",
+            "SELECT t, sum(CASE WHEN j {o} {k} THEN s * (1 - s) ELSE 0 END), sum(coalesce(r, 0)) FROM e GROUP BY t ORDER BY t",
+            "SELECT i, sum(CASE WHEN r {o} 1.0 THEN r ELSE 0 END), sum(ifnull(s, 0)) FROM e GROUP BY i ORDER BY i",
+            "SELECT sum(CASE WHEN id > 1000000 THEN s ELSE 0 END), sum(CASE WHEN id > 0 THEN NULL ELSE 0 END), avg(coalesce(s, 0)) FROM e",
+            "SELECT 100.0 * sum(CASE t WHEN 'a' THEN s ELSE 0 END) / sum(s) FROM e",
+            "SELECT CASE WHEN count(*) {o} 3 THEN 'many' ELSE 'few' END, CASE WHEN {n} THEN t END AS c FROM e GROUP BY c ORDER BY c",
+            "SELECT id FROM e WHERE CASE WHEN i > 0 THEN t ELSE '' END {o} 'a' ORDER BY id",
+            "SELECT sum(i) * CASE WHEN 1 THEN 2 ELSE 3 END FROM e",
+        ],
+    ),
+    (
+        "LIKE and substr",
+        &[
+            "SELECT id, t LIKE 'a%', t NOT LIKE '%B', t LIKE '_', t LIKE '%é%', t LIKE '0_' FROM e ORDER BY id",
+            "SELECT count(*) FROM e WHERE t LIKE '%A%' OR t LIKE ''",
+            "SELECT id, substr(t, 1), substr(t, 2, 1), substr(t, 9), substring(t, 1, 0) FROM e ORDER BY id",
+            "SELECT substr(t, 1, 2) AS p, count(*) FROM e GROUP BY p ORDER BY p",
+            "SELECT sum(CASE WHEN t LIKE '1%' THEN s ELSE 0 END), sum(CASE WHEN substr(t, 1, 1) = 'a' THEN 1 ELSE 0 END) FROM e",
+            "SELECT id FROM e WHERE substr(t, 1, 1) IN ('a', '0', ' ') AND t LIKE '%' ORDER BY id",
+        ],
+    ),
+    (
+        "CAST and strftime",
+        &[
+            "SELECT id, CAST(r AS INTEGER), CAST(i AS REAL), CAST(i AS TEXT), CAST({n} AS INTEGER) FROM e ORDER BY id",
+            "SELECT id, strftime('%Y', d), strftime('%m', d), CAST(strftime('%d', d) AS INTEGER) FROM days ORDER BY id",
+            "SELECT CAST(strftime('%Y', d) AS INTEGER) AS y, count(*), sum(v), sum(v * (1 - v)) FROM days GROUP BY y ORDER BY y",
+            "SELECT CAST(sum(s) AS INTEGER), CAST(count(*) AS REAL) / 3, CAST(s * 2.5 AS INT) AS c FROM e GROUP BY c ORDER BY c",
+            "SELECT id FROM days WHERE CAST(strftime('%m', d) AS INTEGER) {o} 4 ORDER BY id",
+            "SELECT id FROM days WHERE strftime('%Y', d) {o} '1996' AND id <> {k} ORDER BY id",
+            "SELECT strftime('%Y', t), CAST(t AS INTEGER) FROM e ORDER BY id",
         ],
     ),
 ];
@@ -1750,11 +1830,10 @@ fn sum_and_avg_in_every_form_answer_as_sqlite_does() {
         "the sum and avg of an ordinary REAL column must reach the copy: {routed:?}"
     );
     assert!(
-        !routed.iter().any(|s| s.contains("huge")
-            || s.contains("DISTINCT")
-            || s.contains("OVER")
-            || s.contains("amount * other")),
-        "a sum that may pass 64 bits, a DISTINCT, a window or an expression reached the copy: {routed:?}"
+        !routed
+            .iter()
+            .any(|s| s.contains("huge") || s.contains("DISTINCT") || s.contains("OVER")),
+        "a sum that may pass 64 bits, a DISTINCT or a window reached the copy: {routed:?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3231,9 +3310,9 @@ fn the_edge_values_of_627_answer_as_sqlite_does() {
         &[Value::Real(2.0)],
         false,
     );
-    // a REAL or text beside `/` keeps SQLite's division
-    want_routed(&db, "SELECT r / 2 FROM e ORDER BY id", &[], false);
-    want_routed(&db, "SELECT i / 2.0 FROM e ORDER BY id", &[], false);
+    // a REAL beside `/` divides alike; a text keeps SQLite's division
+    want_routed(&db, "SELECT r / 2 FROM e ORDER BY id", &[], true);
+    want_routed(&db, "SELECT i / 2.0 FROM e ORDER BY id", &[], true);
     want_routed(&db, "SELECT i / '2' FROM e ORDER BY id", &[], false);
     want_routed(&db, "SELECT i % 2 FROM e ORDER BY id", &[], false);
     // decimal literals
@@ -4899,4 +4978,224 @@ fn a_grouped_expression_used_again_is_answered_by_the_copy_as_by_sqlite() {
         assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
         assert_eq!(sqlite.rows.to_values(), copy.rows.to_values(), "{sql}");
     }
+}
+
+/// The edge values of the rules that widened the router: `LIKE` (ASCII case, `_` of one character, a NUL), `substr`
+/// (characters, a NUL), a `CASE` or `coalesce` in a sum that meets no REAL (the INTEGER 0), a division of REALs,
+/// `round` at its halves and limits, and sums of expressions that overflow or have no value.
+#[test]
+fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
+    let dir = scratch("widened");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch("CREATE TABLE w (id INTEGER PRIMARY KEY, s TEXT, r REAL, i INTEGER)")
+        .unwrap();
+    let texts = [
+        "",
+        "a",
+        "A",
+        "abc",
+        "aBc",
+        "é",
+        "É",
+        "e\u{301}",
+        "👍a",
+        "ß",
+        "İ",
+        "K",
+        "a%c",
+        "a_c",
+        "a\\c",
+        "a\nc",
+        "a\0b",
+        "\0",
+        "special 1 requests",
+        "PROMO BRASS",
+    ];
+    let reals = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        2.5,
+        -2.5,
+        1.005,
+        2.675,
+        4503599627370495.5,
+        4503599627370497.0,
+        1e300,
+        -1e300,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        5e-324,
+        0.1,
+        123456.789012345,
+    ];
+    for (n, t) in texts.iter().enumerate() {
+        let r = Value::Real(reals[n % reals.len()]);
+        db.execute(
+            "INSERT INTO w (s, r, i) VALUES (?1, ?2, ?3)",
+            &[Value::from(*t), r, int(n as i64 - 3)],
+        )
+        .unwrap();
+    }
+    db.execute("INSERT INTO w (s, r, i) VALUES (NULL, NULL, NULL)", &[])
+        .unwrap();
+    let mut t = Tally::default();
+    let patterns = [
+        "%",
+        "_",
+        "__",
+        "a%",
+        "%C",
+        "%b%",
+        "a_c",
+        "é",
+        "É",
+        "e_",
+        "a\\%c",
+        "a\\c",
+        "a\n%",
+        "k",
+        "%s",
+        "%special%requests%",
+        "PROMO%",
+        "%brass",
+        "👍_",
+        "i",
+    ];
+    // one row at a time too, so that a row that gives up (a NUL) does not hide the others
+    for id in 1..=texts.len() as i64 + 1 {
+        for p in patterns {
+            let sql = format!("SELECT s LIKE '{p}', s NOT LIKE '{p}' FROM w WHERE id = {id}");
+            diff(&db, &sql, &[], &mut t);
+        }
+        for args in ["1", "2", "1, 0", "1, 1", "2, 2", "3, 100", "100"] {
+            diff(
+                &db,
+                &format!("SELECT substr(s, {args}) FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+        }
+        for sql in [
+            "round(r), round(r, 0), round(r, 1), round(r, 2), round(r, 15), round(r, 30), round(r, 99), round(i, 2)",
+            "r / r, r / 0.0, r / -0.0, 1.0 / r, i / r, r / i, (r - r) / 2.0",
+            "coalesce(r, 0.5), CASE WHEN r THEN 'y' ELSE 'n' END, CASE r WHEN 0.5 THEN i END",
+        ] {
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+        }
+        for sql in [
+            "sum(CASE WHEN i > 100 THEN r ELSE 0 END)",
+            "sum(CASE WHEN i > 0 THEN r ELSE 0 END)",
+            "sum(coalesce(r, 0)), avg(coalesce(r, 0))",
+            "sum(coalesce(0, r)), sum(coalesce(r, 0, i * 1.5)), avg(coalesce(0, r))",
+            "sum(r / r / 2.0), sum(r / 2.0 * r / r), min(1.0 / r / r)",
+            "sum(r * r), sum(r - r), sum(r * 0), avg(r * (1 - r)), sum(i * i), sum(r / i)",
+        ] {
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id <= {id}"),
+                &[],
+                &mut t,
+            );
+        }
+    }
+    for sql in [
+        "SELECT sum(CASE WHEN s = 'a' THEN r ELSE 0 END) FROM w WHERE s = 'b'",
+        "SELECT i / 2 AS g, sum(CASE WHEN i > 100 THEN r ELSE 0 END) FROM w GROUP BY g ORDER BY g",
+        "SELECT sum(i) * coalesce(2, i) FROM w",
+        "SELECT i * i * coalesce(NULL, 1000000) FROM w",
+        "SELECT sum(i) * CAST(0.0 AS INTEGER) FROM w",
+        "SELECT i * CAST(1000000.0 AS INTEGER) * id FROM w",
+        "SELECT sum(i) + max(i / 0) FROM w",
+        "SELECT sum(CASE WHEN id = 1 THEN r * r ELSE 0 END) + sum(CASE WHEN id = 2 THEN r * r ELSE 0 END) + sum(CASE WHEN id = 3 THEN r * r ELSE 0 END) FROM w",
+        "SELECT i * i * CASE WHEN 1 THEN 1000000 ELSE id END FROM w",
+        "SELECT c * i * id FROM (SELECT coalesce(NULL, 1000000000000) AS c, i, id FROM w) q",
+        "SELECT r / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 FROM w ORDER BY id",
+        "SELECT round(round(round(round(round(round(round(round(round(round(r * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1 FROM w ORDER BY id",
+        "SELECT count(*) FROM w WHERE substr(s, 1, 1) = 'a'",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed > t.kept, "routed {} kept {}", t.routed, t.kept);
+    // the dates that SQLite reads as written, and those it reads otherwise or not at all
+    db.execute_batch("CREATE TABLE days (id INTEGER PRIMARY KEY, d TEXT)")
+        .unwrap();
+    let dates = [
+        "2024-02-29",
+        "2023-02-28",
+        "2023-02-29",
+        "1900-02-29",
+        "2000-02-29",
+        "2023-04-31",
+        "2023-12-31",
+        "0000-01-01",
+        "9999-12-31",
+        "2023-01-01 23:59",
+        "2023-01-01T00:00:00",
+        "2023-12-31 24:00:00",
+        "2023-12-31 23:59:59.9999",
+        "2023-01-01Z",
+        " 2023-01-01",
+        "2023-1-1",
+        "now",
+        "2460000",
+        "",
+    ];
+    for d in dates {
+        db.execute("INSERT INTO days (d) VALUES (?1)", &[Value::from(d)])
+            .unwrap();
+    }
+    for id in 1..=dates.len() {
+        for f in ["%Y", "%m", "%d"] {
+            diff(
+                &db,
+                &format!(
+                    "SELECT strftime('{f}', d), CAST(strftime('{f}', d) AS INTEGER) FROM days WHERE id = {id}"
+                ),
+                &[],
+                &mut t,
+            );
+        }
+    }
+    // grouped by the expression itself
+    let sql = "SELECT strftime('%Y', d), count(*) FROM days GROUP BY strftime('%Y', d) ORDER BY strftime('%Y', d)";
+    db.execute_batch(
+        "DELETE FROM days; INSERT INTO days (d) VALUES ('2023-01-01'), ('2024-02-29')",
+    )
+    .unwrap();
+    assert!(matches!(check(&db, sql, &[]), Outcome::Routed), "{sql}");
+    for x in [
+        "2.9", "-2.9", "-0.0", "9.3e18", "-9.3e18", "9e999", "r", "i",
+    ] {
+        diff(
+            &db,
+            &format!("SELECT CAST({x} AS INTEGER), CAST({x} AS REAL) FROM w ORDER BY id"),
+            &[],
+            &mut t,
+        );
+    }
+    // the copy does not follow the pragma, so the handle's reads stay on SQLite from then on
+    db.execute("PRAGMA case_sensitive_like = ON", &[]).unwrap();
+    let got = db
+        .query_on(
+            "SELECT count(*) FROM w WHERE s LIKE 'A%'",
+            &[],
+            Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
 }

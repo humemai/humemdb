@@ -1280,6 +1280,16 @@ impl Database {
         Ok(Some(conn))
     }
 
+    /// Whether a statement set `case_sensitive_like` on the writer ([`Seen::case_like`]).
+    #[cfg(feature = "analytics")]
+    fn writer_has_case_like(&self) -> bool {
+        self.shared
+            .writer
+            .seen
+            .as_ref()
+            .is_some_and(|s| s.case_like.load(Ordering::Relaxed))
+    }
+
     /// Whether the writer's connection may have temp objects or attached databases, which a
     /// reader does not see.
     fn writer_has_local(&self) -> bool {
@@ -2992,6 +3002,10 @@ struct Seen {
     writing: AtomicBool,
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
+    /// A statement set `case_sensitive_like`, which changes what `LIKE` means on this connection alone: reads
+    /// with a `LIKE` then stay on SQLite (`routing.rs`).
+    #[cfg(feature = "analytics")]
+    case_like: AtomicBool,
     /// The caller set `journal_size_limit` on the writer: it stays as they set it.
     #[cfg(feature = "analytics")]
     log_limit: AtomicBool,
@@ -3117,6 +3131,10 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
             if let Some(fix) = refused_pragma(pragma_name, value, file) {
                 *lock(&seen.refused) = Some(fix);
                 return Authorization::Deny;
+            }
+            #[cfg(feature = "analytics")]
+            if pragma_name.eq_ignore_ascii_case("case_sensitive_like") {
+                seen.case_like.store(true, Ordering::Relaxed);
             }
             if pragma_name.eq_ignore_ascii_case("foreign_keys") {
                 seen.foreign_keys.store(true, Ordering::Relaxed);

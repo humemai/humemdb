@@ -10,7 +10,7 @@ type R<T> = Result<T, String>;
 #[derive(Debug, Clone, Copy)]
 pub struct Operand {
     pub ex: Ex,
-    /// A literal, a parameter, or a `count`, alone or with a sign: below 2^53 ([`number`] and the check of
+    /// A literal, a parameter, a `count`, or the sum of two integer literals, alone or with a sign: below 2^53 ([`number`] and the check of
     /// the parameters see to it), so a `REAL` beside an `INTEGER` is then no difference.
     pub exact: bool,
 }
@@ -232,10 +232,18 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
             }))
         }
         O::Divide => {
-            if !(a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond) {
-                return Err("a `/` of anything but integers is another division in DuckDB (REAL, text, a condition)".into());
+            // two integers, or two numbers of which one is a REAL: both engines then divide as doubles
+            let number = |e: Ex| e.number() || (e.t == T::Null && !e.cond);
+            if a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond {
+                Ok(Ex::new(T::Integer))
+            } else if number(a) && number(b) && (a.t == T::Real || b.t == T::Real) {
+                Ok(Ex::new(T::Real))
+            } else {
+                Err(
+                    "a `/` of values that are not two integers, or numbers with a REAL among them"
+                        .into(),
+                )
             }
-            Ok(Ex::new(T::Integer))
         }
         O::Modulus => Err("`%` does not mean the same in DuckDB".into()),
         O::Concat => {
@@ -261,8 +269,73 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
     }
 }
 
-/// The only functions: aggregates that mean the same in both engines.
-const FUNCTIONS: [&str; 5] = ["count", "sum", "avg", "min", "max"];
+/// The aggregates that mean the same in both engines.
+const AGGREGATES: [&str; 5] = ["count", "sum", "avg", "min", "max"];
+
+/// The one type of the branches of a `CASE` or a `coalesce`, each with whether it is a written `0`. SQLite
+/// gives each row the type of its branch and DuckDB one type to all of them, so they must agree. `summed`: the
+/// expression is the argument of `sum` or `avg`, where a written `0` beside REALs is allowed, since it adds the
+/// same either way; `true` is then given back, for the check of a sum that met no REAL.
+pub fn choice(branches: &[(Ex, bool)], summed: bool) -> R<(Ex, bool)> {
+    let typed = || branches.iter().filter(|(e, _)| e.t != T::Null);
+    let Some(&(first, _)) = typed().next() else {
+        return Ok((Ex::new(T::Null), false));
+    };
+    if typed().any(|(e, _)| matches!(e.t, T::Unknown | T::Blob)) {
+        return Err("a CASE or coalesce of an unknown value or a BLOB".into());
+    }
+    if typed().all(|(e, _)| *e == first) {
+        return Ok((first, false));
+    }
+    let real = typed().any(|(e, _)| e.t == T::Real);
+    if summed && real && typed().all(|(e, zero)| e.t == T::Real || *zero) {
+        return Ok((Ex::new(T::Real), true));
+    }
+    Err(
+        "a CASE or coalesce whose branches have different types, which SQLite keeps row by row"
+            .into(),
+    )
+}
+
+/// The type that `CAST` to `to` makes of a value, and DuckDB's text for it around `x`. SQLite picks the affinity
+/// from the words of the type; a REAL to an INTEGER is truncated, where DuckDB rounds, and one that does not
+/// fit is clamped, where DuckDB raises.
+pub fn cast(to: &str, x: Ex, sql: &str) -> R<(Ex, String)> {
+    let to = to.to_ascii_uppercase();
+    let number = x.number() || matches!(x.t, T::Integer | T::Null);
+    match to.as_str() {
+        "INTEGER" | "INT" | "BIGINT" if number => {
+            let sql = if x.t == T::Real {
+                format!("CAST(trunc({sql}) AS BIGINT)")
+            } else {
+                format!("CAST({sql} AS BIGINT)")
+            };
+            Ok((Ex::new(T::Integer), sql))
+        }
+        "REAL" | "DOUBLE" | "FLOAT" if number => {
+            Ok((Ex::new(T::Real), format!("CAST({sql} AS DOUBLE)")))
+        }
+        // an INTEGER is written alike; a REAL is not
+        "TEXT" if matches!(x.t, T::Integer | T::Text) && !x.cond => {
+            Ok((Ex::new(T::Text), format!("CAST({sql} AS VARCHAR)")))
+        }
+        _ => Err(format!(
+            "`CAST` of this value to `{to}` does not mean the same in DuckDB"
+        )),
+    }
+}
+
+/// `round(x)` and `round(x, n)` of a number, which is a REAL also for an INTEGER. `digits`: the second
+/// argument, if any, is a written integer.
+pub fn round(x: Ex, digits: bool) -> R<Ex> {
+    if !digits {
+        return Err("`round` with digits that are not a written integer".into());
+    }
+    if !(x.number() || x.t == T::Null && !x.cond) {
+        return Err("`round` of a value that is not known to be a number".into());
+    }
+    Ok(Ex::new(T::Real))
+}
 
 pub fn aggregate_name(raw: &str) -> R<&'static str> {
     if raw.starts_with(['"', '`', '[', '\'']) {
@@ -271,24 +344,23 @@ pub fn aggregate_name(raw: &str) -> R<&'static str> {
         ));
     }
     let name = raw.to_ascii_lowercase();
-    FUNCTIONS
+    AGGREGATES
         .into_iter()
         .find(|f| *f == name)
         .ok_or_else(|| format!("function `{name}` is not on the list that keep SQLite's meaning"))
 }
 
-/// The type of a call of one of [`FUNCTIONS`] with arguments of these types. `column`: the one argument is a
-/// column name without quotes, alone or after the name of its source.
-pub fn aggregate(name: &str, args: &[Ex], column: bool, distinct: bool) -> R<Ex> {
+/// The type of a call of one of [`AGGREGATES`] with arguments of these types.
+pub fn aggregate(name: &str, args: &[Ex], distinct: bool) -> R<Ex> {
     match (name, args) {
         ("count", _) => Ok(Ex::new(T::Integer)),
-        // the shape that the exact aggregates are asked for; anything else differs in the last digits or in
-        // overflow (#678, #627)
-        ("sum" | "avg", [a]) if column && !distinct && a.number() => {
+        // the exact aggregates give SQLite's bits, or raise, for any order of the values (#678, #627), so it is
+        // enough that each row's value has SQLite's bits, which the rules of its expression see to
+        ("sum" | "avg", [a]) if !distinct && a.number() => {
             Ok(Ex::new(if name == "sum" { a.t } else { T::Real }))
         }
         ("sum" | "avg", _) => Err(format!(
-            "`{name}` of anything but one INTEGER or REAL column differs from SQLite's in the last digits or in overflow"
+            "`{name}` of DISTINCT values, or of a value that is not known to be an INTEGER or a REAL"
         )),
         // with two arguments `min` and `max` are scalar functions in SQLite
         (_, [a]) if matches!(a.t, T::Unknown | T::Blob) => {

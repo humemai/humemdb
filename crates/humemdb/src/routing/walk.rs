@@ -6,17 +6,22 @@
 //! What DuckDB gets: the statement written again from the tree, every operator in brackets (so that DuckDB
 //! groups it as SQLite did), and these forms written so that they keep SQLite's meaning:
 //!
-//! * `sum(x)` and `avg(x)` of one column (`x` or `t.x`) become the aggregates of `exact_sum.rs`, which return SQLite's
-//!   bits or raise (#678); `sum` of an INTEGER column is `humemdb_sum_int` (#627);
+//! * `sum(x)` and `avg(x)` of an INTEGER or REAL expression become the aggregates of `exact_sum.rs`, which return
+//!   SQLite's bits or raise (#678); `sum` of an INTEGER is `humemdb_sum_int` (#627);
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
+//! * `a / b` with a REAL among them is `a / NULLIF(b, 0)`, a part of such a chain;
+//! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
+//! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
+//! * `round` is `humemdb_round`, which asks SQLite;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, Literal, Name,
-    NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator,
+    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, LikeOperator,
+    Literal, Name, NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder,
+    UnaryOperator,
 };
 
 use super::{
@@ -25,9 +30,18 @@ use super::{
     types::{Ex, T},
 };
 use crate::Value;
+use crate::exact_sum::GAVE_UP;
 
 /// Deeper than this, the statement stays on SQLite (#857: the walk is recursive, the parser is not).
 pub const MAX_DEPTH: usize = 200;
+/// SQLite refuses a `LIKE` pattern longer than this many bytes.
+const MAX_PATTERN: usize = 50_000;
+const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
+/// A date that SQLite and the text agree on: a day that its month has, and no time that rolls over to the next.
+const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]){0,1}){0,1}";
+/// The most `humemdb_nan_null` inside one another that the text inside one more may hold.
+const MAX_WRAPS: usize = 8;
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
 /// The start of the names that the walk makes up. A statement that holds it is not walked (`parse.rs`).
@@ -134,6 +148,38 @@ fn lone_name(e: &Expr<'_>) -> Option<String> {
     }
 }
 
+/// How many calls of `humemdb_nan_null` stand inside one another at the deepest place of the text.
+fn wraps_deep(sql: &str) -> usize {
+    let (mut open, mut quote) = (Vec::new(), None);
+    let (mut now, mut most) = (0, 0);
+    for (at, c) in sql.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(') => {
+                let wrap = sql[..at].ends_with("humemdb_nan_null");
+                open.push(wrap);
+                now += usize::from(wrap);
+                most = most.max(now);
+            }
+            (None, ')') => now -= usize::from(open.pop().unwrap_or(false)),
+            _ => {}
+        }
+    }
+    most
+}
+
+/// `coalesce` or `ifnull`.
+fn choosing(name: &str) -> bool {
+    name.eq_ignore_ascii_case("coalesce") || name.eq_ignore_ascii_case("ifnull")
+}
+
+/// A written integer `0`.
+fn zero(e: &Expr<'_>) -> bool {
+    matches!(unbracketed(e), Expr::Literal(Literal::Numeric(n)) if *n == "0")
+}
+
 /// The text of an expression without the brackets around all of it.
 fn without_brackets(mut sql: &str) -> &str {
     while let Some(inside) = sql.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
@@ -190,6 +236,10 @@ fn operand(e: &Expr<'_>, ex: Ex) -> Operand {
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
             name_of(name.0) == "count"
         }
+        // two written integers, each below 10^15, so their sum is below 2^53
+        Expr::Binary(l, Operator::Add | Operator::Subtract, r) => [l, r].iter().all(|x| {
+            matches!(bare(x), Expr::Literal(Literal::Numeric(n)) if n.len() < 16 && !n.contains(['.', 'e', 'E']))
+        }),
         _ => false,
     };
     Operand { ex, exact }
@@ -215,6 +265,7 @@ fn constant(e: &Expr<'_>) -> bool {
         Expr::Variable(_) => true,
         Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, x) => constant(x),
         Expr::Parenthesized(v) => v.len() == 1 && constant(&v[0]),
+        Expr::Cast { expr, .. } => constant(expr),
         Expr::Binary(l, Operator::Add | Operator::Subtract | Operator::Multiply, r) => {
             constant(l) && constant(r)
         }
@@ -227,7 +278,9 @@ fn has_arithmetic(e: &Expr<'_>) -> bool {
     match e {
         Expr::Binary(_, Operator::Add | Operator::Subtract | Operator::Multiply, _) => true,
         Expr::Binary(l, _, r) => has_arithmetic(l) || has_arithmetic(r),
-        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) => has_arithmetic(x),
+        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) | Expr::Cast { expr: x, .. } => {
+            has_arithmetic(x)
+        }
         Expr::Parenthesized(v) => v.iter().any(has_arithmetic),
         Expr::FunctionCall { args, .. } => args.iter().flat_map(|a| a.iter()).any(has_arithmetic),
         Expr::Between {
@@ -235,6 +288,16 @@ fn has_arithmetic(e: &Expr<'_>) -> bool {
         } => has_arithmetic(lhs) || has_arithmetic(start) || has_arithmetic(end),
         Expr::InList { lhs, rhs, .. } => {
             has_arithmetic(lhs) || rhs.iter().flat_map(|r| r.iter()).any(has_arithmetic)
+        }
+        Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } => {
+            base.iter().chain(else_expr).any(|e| has_arithmetic(e))
+                || when_then_pairs
+                    .iter()
+                    .any(|(w, t)| has_arithmetic(w) || has_arithmetic(t))
         }
         // whatever a subquery computes may overflow
         Expr::InSelect { .. } | Expr::Exists(_) | Expr::Subquery(_) => true,
@@ -281,6 +344,27 @@ fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
         Expr::InSelect { lhs, rhs, .. } => params_in(lhs, d)? + params_in_select(rhs, d)?,
         Expr::Exists(s) | Expr::Subquery(s) => params_in_select(s, d)?,
         Expr::FunctionCall { args, .. } => all(args.unwrap_or_default())?,
+        Expr::Cast { expr, .. } => params_in(expr, d)?,
+        Expr::Like {
+            lhs, rhs, escape, ..
+        } => {
+            let escape = escape.map_or(Ok(0), |e| params_in(e, d))?;
+            params_in(lhs, d)? + params_in(rhs, d)? + escape
+        }
+        Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } => {
+            let mut n = 0;
+            for e in base.iter().chain(else_expr) {
+                n += params_in(e, d)?;
+            }
+            for (w, t) in when_then_pairs.iter() {
+                n += params_in(w, d)? + params_in(t, d)?;
+            }
+            n
+        }
         // the other nodes have no rule: the walk refuses the statement
         _ => 0,
     })
@@ -965,6 +1049,7 @@ impl Walk<'_> {
                 self.seen.int_sum |= c.seen.int_sum;
                 self.seen.arithmetic |= c.seen.arithmetic;
                 self.seen.named |= c.seen.arithmetic;
+                self.seen.choice |= c.seen.choice;
                 let sql = format!("{}.{}", quoted(&source.name), quoted(&name));
                 self.loose
                     .push((std::ptr::from_ref(s) as usize, sql.clone()));
@@ -1033,6 +1118,12 @@ impl Walk<'_> {
             Expr::InSelect { .. } => self.in_select(e, scope, depth),
             Expr::Exists(s) => self.exists(s, scope, depth),
             Expr::Subquery(s) => self.subquery(s, scope, depth),
+            Expr::Like { .. } => self.like(e, scope),
+            Expr::Cast { .. } => self.cast(e, scope, depth),
+            Expr::Case { .. } => Ok(self.case(e, false, scope, depth)?.0),
+            Expr::FunctionCall { name, args, .. } if choosing(name.0) => Ok(self
+                .coalesce(name.0, args.unwrap_or_default(), false, scope, depth)?
+                .0),
             Expr::FunctionCall { .. } => self.call(e, scope, depth),
             _ => self.leaf(e, scope),
         }?;
@@ -1128,13 +1219,6 @@ impl Walk<'_> {
                     sql: format!("{}(*)", name.0),
                 }
             }
-            Expr::Like { .. } => {
-                return Err(
-                    "`LIKE`, `GLOB`, `REGEXP`, and `MATCH` do not mean the same in DuckDB".into(),
-                );
-            }
-            Expr::Case { .. } => return Err("`CASE` does not mean the same in DuckDB".into()),
-            Expr::Cast { .. } => return Err("`CAST` does not mean the same in DuckDB".into()),
             Expr::Collate(..) => return Err("`COLLATE` does not mean the same in DuckDB".into()),
             Expr::InTable { .. } => {
                 return Err("`IN` with a table name reads a column of that name in DuckDB".into());
@@ -1303,6 +1387,21 @@ impl Walk<'_> {
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
         }
+        let scalar = name.0.to_ascii_lowercase();
+        if matches!(
+            scalar.as_str(),
+            "round" | "substr" | "substring" | "strftime"
+        ) {
+            if distinctness.is_some() {
+                return Err("`DISTINCT` in a function that is no aggregate".into());
+            }
+            let args = args.unwrap_or_default();
+            return match scalar.as_str() {
+                "round" => self.round(args, scope, depth),
+                "strftime" => self.strftime(args, scope),
+                _ => self.substr(args, scope),
+            };
+        }
         let f = rules::aggregate_name(name.0)?;
         self.seen.aggregate = true;
         self.seen.extreme |= matches!(f, "min" | "max");
@@ -1310,9 +1409,32 @@ impl Walk<'_> {
         let mut types = Vec::new();
         let mut texts = Vec::new();
         let mark = self.loose.len();
+        let folds = self.seen.folds;
+        let choice = self.seen.choice;
+        // the values of `sum`'s argument that are no written `0`, when it holds some beside REALs
+        let mut reals = None;
+        let summed = matches!(f, "sum" | "avg") && args.len() == 1;
         self.part(|w| {
             for a in args {
-                let node = w.expr(a, scope, depth)?;
+                let node = match unbracketed(a) {
+                    e @ Expr::Case { .. } if summed => {
+                        let (node, rest) = w.case(e, true, scope, depth)?;
+                        reals = rest;
+                        node
+                    }
+                    Expr::FunctionCall {
+                        name,
+                        distinctness: None,
+                        args: Some(inner),
+                        order_by: None,
+                        filter_over: None,
+                    } if summed && choosing(name.0) => {
+                        let (node, rest) = w.coalesce(name.0, inner, true, scope, depth)?;
+                        reals = rest;
+                        node
+                    }
+                    _ => w.expr(a, scope, depth)?,
+                };
                 types.push(node.ex);
                 texts.push(node.sql);
             }
@@ -1330,16 +1452,14 @@ impl Walk<'_> {
             );
         }
         self.loose.truncate(mark);
-        // the shape that the exact aggregates of `exact_sum.rs` are asked for: one column, bare or with the name
-        // of its source. Their proofs hold for any order of the rows, so a join changes nothing.
-        let column = match args {
-            [Expr::Id(i)] => Some(i.0),
-            [Expr::Qualified(_, n)] => Some(n.0),
-            _ => None,
+        // DuckDB does not know a `count`, `sum`, or `avg` before it reads the rows, whatever its argument holds,
+        // while it may know a `min` or `max` of a NULL to be NULL
+        if matches!(f, "count" | "sum" | "avg") {
+            self.seen.folds = folds;
+            self.seen.choice = choice;
         }
-        .is_some_and(|raw| !raw.starts_with(['"', '`', '[', '\'']));
         let distinct = *distinctness == Some(Distinctness::Distinct);
-        let ex = rules::aggregate(f, &types, column, distinct)?;
+        let ex = rules::aggregate(f, &types, distinct)?;
         let call = match (f, types.first().map(|a| a.t)) {
             ("sum", Some(T::Integer)) => {
                 self.seen.int_sum = true;
@@ -1350,13 +1470,287 @@ impl Walk<'_> {
             ("avg", _) => "humemdb_avg_real",
             _ => name.0,
         };
+        let mut sql = format!(
+            "{call}({}{})",
+            if distinct { "DISTINCT " } else { "" },
+            texts.join(", ")
+        );
+        // SQLite's `sum` of written zeros alone is the INTEGER 0, and DuckDB's is a REAL
+        if let (Some(rest), "sum") = (reals, f) {
+            if params_in(&args[0], depth)? > 0 {
+                return Err("a sum over a CASE with a `0` beside REALs and a parameter".into());
+            }
+            // the argument is written three times, which subqueries inside one another would multiply
+            if texts[0].contains("SELECT ") {
+                return Err("a sum over a CASE with a `0` beside REALs and a subquery".into());
+            }
+            sql = format!(
+                "CASE WHEN count({rest}) = 0 AND count({}) > 0 THEN error('{GAVE_UP}a sum of zeros is an INTEGER in SQLite') ELSE {sql} END",
+                texts.join(", ")
+            );
+        }
+        Ok(Node { ex, sql })
+    }
+
+    /// `CASE`. The second part of the result, for the argument of a `sum` or `avg` that holds a written `0`
+    /// beside REALs, is the same `CASE` with NULL in place of each `0`.
+    fn case(
+        &mut self,
+        e: &Expr<'_>,
+        summed: bool,
+        scope: &Scope<'_>,
+        depth: usize,
+    ) -> R<(Node, Option<String>)> {
+        let depth = self.enter(depth)?;
+        let Expr::Case {
+            base,
+            when_then_pairs,
+            else_expr,
+        } = e
+        else {
+            return Err("an expression that has no rule".into());
+        };
+        // DuckDB may decide it without its other parts, or know its value before it reads a row
+        self.seen.folds = true;
+        self.seen.choice = true;
+        self.seen.arithmetic = true;
+        let mut head = String::from("CASE");
+        let base = match base {
+            Some(b) => {
+                let node = self.expr(b, scope, depth)?;
+                head.push(' ');
+                head.push_str(&node.sql);
+                Some((operand(b, node.ex), b))
+            }
+            None => None,
+        };
+        let mut parts = Vec::new();
+        let mut branches = Vec::new();
+        for (when, then) in when_then_pairs.iter() {
+            let w = self.expr(when, scope, depth)?;
+            match &base {
+                Some((b, _)) => rules::comparison(*b, operand(when, w.ex))?,
+                None => rules::condition(w.ex)?,
+            }
+            let t = self.expr(then, scope, depth)?;
+            branches.push((t.ex, zero(then)));
+            parts.push((format!(" WHEN {} THEN ", w.sql), t.sql));
+        }
+        if let Some(other) = else_expr {
+            let o = self.expr(other, scope, depth)?;
+            branches.push((o.ex, zero(other)));
+            parts.push((" ELSE ".into(), o.sql));
+        }
+        let (ex, mixed) = rules::choice(&branches, summed)?;
+        let written = |without_zeros: bool| {
+            let mut sql = head.clone();
+            for ((lead, value), (_, zero)) in parts.iter().zip(&branches) {
+                sql.push_str(lead);
+                sql.push_str(if without_zeros && *zero {
+                    "NULL"
+                } else {
+                    value
+                });
+            }
+            sql.push_str(" END");
+            sql
+        };
+        let rest = mixed.then(|| written(true));
+        Ok((
+            Node {
+                ex,
+                sql: written(false),
+            },
+            rest,
+        ))
+    }
+
+    /// `coalesce` and `ifnull`, as [`Walk::case`] gives a `CASE`.
+    fn coalesce(
+        &mut self,
+        name: &str,
+        args: &[Expr<'_>],
+        summed: bool,
+        scope: &Scope<'_>,
+        depth: usize,
+    ) -> R<(Node, Option<String>)> {
+        let depth = self.enter(depth)?;
+        let count = args.len();
+        if count < 2 || (name.eq_ignore_ascii_case("ifnull") && count != 2) {
+            return Err(format!("`{name}` with another number of arguments"));
+        }
+        self.seen.folds = true;
+        self.seen.choice = true;
+        self.seen.arithmetic = true;
+        let mut texts = Vec::new();
+        let mut branches = Vec::new();
+        for a in args {
+            let node = self.expr(a, scope, depth)?;
+            branches.push((node.ex, zero(a)));
+            texts.push(node.sql);
+        }
+        let (ex, mixed) = rules::choice(&branches, summed)?;
+        // a row that SQLite gives a written `0` reaches no argument after it, so the REALs that it met are
+        // those of the arguments before the first `0`
+        let rest = mixed.then(|| {
+            let before = branches.iter().take_while(|(_, zero)| !zero).count();
+            let mut values = texts[..before].to_vec();
+            values.push("NULL".into());
+            format!("coalesce({})", values.join(", "))
+        });
+        Ok((
+            Node {
+                ex,
+                sql: format!("coalesce({})", texts.join(", ")),
+            },
+            rest,
+        ))
+    }
+
+    /// The column of TEXT that `LIKE` and `substr` read: a column alone, since its text is written more than
+    /// once, which a `?` or a long expression would not stand.
+    fn text_column(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<String> {
+        if !matches!(
+            unbracketed(e),
+            Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..)
+        ) {
+            return Err("`LIKE`, `substr`, and `strftime` are checked for a column alone".into());
+        }
+        let node = self.leaf(unbracketed(e), scope)?;
+        if node.ex.t != T::Text {
+            return Err(
+                "`LIKE`, `substr`, and `strftime` of a value that is not known to be TEXT".into(),
+            );
+        }
+        Ok(node.sql)
+    }
+
+    /// `x [NOT] LIKE 'pattern'`. SQLite folds the case of ASCII letters alone and reads a text up to its first
+    /// NUL: both sides are written in lower case ASCII, and a text with a NUL gives up.
+    fn like(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<Node> {
+        let Expr::Like {
+            lhs,
+            not,
+            op: LikeOperator::Like,
+            rhs,
+            escape: None,
+        } = e
+        else {
+            return Err("`GLOB`, `REGEXP`, `MATCH`, and `LIKE` with `ESCAPE` do not mean the same in DuckDB".into());
+        };
+        let pattern = match unbracketed(rhs) {
+            Expr::Literal(Literal::String(p)) if p.len() < MAX_PATTERN && !p.contains('\0') => p,
+            _ => return Err("a `LIKE` pattern that is not a short written text".into()),
+        };
+        let x = self.text_column(lhs, scope)?;
+        let folded = if pattern.chars().any(|c| c.is_ascii_alphabetic()) {
+            format!("translate({x}, '{UPPER}', '{LOWER}')")
+        } else {
+            x.clone()
+        };
+        self.seen.folds = true;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!(
+                "(CASE WHEN strpos({x}, chr(0)) > 0 THEN error('{GAVE_UP}a text with a NUL') ELSE {folded} {}LIKE {} END)",
+                if *not { "NOT " } else { "" },
+                pattern.to_ascii_lowercase()
+            ),
+        })
+    }
+
+    /// `substr(column, start[, length])` with written integers, `start` from 1: characters in both engines. SQLite
+    /// reads a text up to its first NUL, so one with a NUL gives up.
+    fn substr(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let written = |e: &Expr<'_>, least: u32| match e {
+            Expr::Literal(Literal::Numeric(n)) => n
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (least..1 << 30).contains(v)),
+            _ => None,
+        };
+        let (x, from, length) = match args {
+            [x, from] => (x, written(from, 1), None),
+            [x, from, length] => (x, written(from, 1), Some(written(length, 0))),
+            _ => return Err("`substr` with another number of arguments".into()),
+        };
+        let (Some(from), Some(length)) = (from, length.map_or(Some(None), |l| l.map(Some))) else {
+            return Err(
+                "`substr` that does not start and stop at written integers, the start at 1 or more"
+                    .into(),
+            );
+        };
+        let x = self.text_column(x, scope)?;
+        let length = length.map(|l| format!(", {l}")).unwrap_or_default();
+        Ok(Node {
+            ex: Ex::new(T::Text),
+            sql: format!(
+                "(CASE WHEN strpos({x}, chr(0)) > 0 THEN error('{GAVE_UP}a text with a NUL') ELSE substr({x}, {from}{length}) END)"
+            ),
+        })
+    }
+
+    /// `strftime('%Y' | '%m' | '%d', column)` of a date written `YYYY-MM-DD`, with or without `HH:MM[:SS]`: a part
+    /// of the text. SQLite reads many other texts as a time, and any other one gives up.
+    fn strftime(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let [Expr::Literal(Literal::String(format)), x] = args else {
+            return Err("`strftime` other than of one column with a written format".into());
+        };
+        let (from, length) = match *format {
+            "'%Y'" => (1, 4),
+            "'%m'" => (6, 2),
+            "'%d'" => (9, 2),
+            _ => return Err("`strftime` with a format other than '%Y', '%m', or '%d'".into()),
+        };
+        let x = self.text_column(x, scope)?;
+        Ok(Node {
+            ex: Ex::new(T::Text),
+            sql: format!(
+                "(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '{DATE}') THEN substr({x}, {from}, {length}) ELSE error('{GAVE_UP}a text that is no date of the usual form') END)"
+            ),
+        })
+    }
+
+    fn cast(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::Cast {
+            expr,
+            type_name: Some(to),
+        } = e
+        else {
+            return Err("an expression that has no rule".into());
+        };
+        let mark = self.loose.len();
+        let x = self.expr(expr, scope, depth)?;
+        // of no column: DuckDB may know the value before it reads a row, as it may of a `CASE`
+        if self.loose.len() == mark {
+            self.seen.choice = true;
+            self.seen.arithmetic = true;
+        }
+        // the digits that `strftime` gives are a number as they are
+        let digits = matches!(unbracketed(expr), Expr::FunctionCall { name, .. } if name.0.eq_ignore_ascii_case("strftime"));
+        if to.size.is_some() {
+            return Err("`CAST` to a type with a size".into());
+        }
+        let ex = if digits { Ex::new(T::Integer) } else { x.ex };
+        let (ex, sql) = rules::cast(to.name, ex, &x.sql)?;
+        Ok(Node { ex, sql })
+    }
+
+    fn round(&mut self, args: &[Expr<'_>], scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let (x, digits) = match args {
+            [x] => (x, Some("0")),
+            [x, Expr::Literal(Literal::Numeric(n))] => (
+                x,
+                Some(*n).filter(|n| n.len() < 16 && n.bytes().all(|b| b.is_ascii_digit())),
+            ),
+            [x, _] => (x, None),
+            _ => return Err("`round` with another number of arguments".into()),
+        };
+        let x = self.expr(x, scope, depth)?;
+        let ex = rules::round(x.ex, digits.is_some())?;
         Ok(Node {
             ex,
-            sql: format!(
-                "{call}({}{})",
-                if distinct { "DISTINCT " } else { "" },
-                texts.join(", ")
-            ),
+            sql: format!("humemdb_round({}, {})", x.sql, digits.unwrap_or_default()),
         })
     }
 
@@ -1370,10 +1764,12 @@ impl Walk<'_> {
         let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
         // what each side holds, apart, and then both as part of what is around
         let outer = std::mem::take(&mut self.seen);
-        self.chain = arithmetic;
+        // NaN passes through a division too: `x / NULLIF(NaN, 0)` is NaN
+        let in_chain = arithmetic || op == Operator::Divide;
+        self.chain = in_chain;
         let a = self.expr(l, scope, depth)?;
         let left = std::mem::take(&mut self.seen);
-        self.chain = arithmetic;
+        self.chain = in_chain;
         let b = self.expr(r, scope, depth)?;
         let right = std::mem::replace(&mut self.seen, outer);
         self.seen.add(left);
@@ -1412,6 +1808,9 @@ impl Walk<'_> {
             if (folded(l, left) && constant(r)) || (folded(r, right) && constant(l)) {
                 return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
             }
+            if ex.t == T::Integer && (left.choice || right.choice) {
+                return Err("an integer product with a CASE or coalesce, whose value DuckDB may know and regroup, where SQLite turns an overflow into a REAL".into());
+            }
             // the factors behind a name are not counted below, and DuckDB sees them all
             if ex.t == T::Integer && (left.named || right.named) {
                 return Err("an integer product with a name that stands for arithmetic: DuckDB may regroup the factors, where SQLite turns an overflow into a REAL".into());
@@ -1439,14 +1838,21 @@ impl Walk<'_> {
             Operator::Concat => "||",
             _ => return Err("a bit operator, `%`, or `->`".into()),
         };
-        // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises
-        let sql = if op == Operator::Divide {
+        // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises. Of a
+        // REAL it gives NULL for a zero divisor too, and for `inf / inf`, where DuckDB gives `inf` and NaN
+        let sql = if op == Operator::Divide && ex.t == T::Real {
+            format!("({} / NULLIF({}, 0))", a.sql, b.sql)
+        } else if op == Operator::Divide {
             format!("({} // NULLIF({}, 0))", a.sql, b.sql)
         } else {
             format!("({} {text} {})", a.sql, b.sql)
         };
         // a REAL with no value: the whole chain is wrapped once (#737)
-        let sql = if arithmetic && !chain && ex.t == T::Real {
+        let sql = if (arithmetic || op == Operator::Divide) && !chain && ex.t == T::Real {
+            // the macro writes its argument twice, so wraps inside wraps double the text that DuckDB binds
+            if wraps_deep(&sql) >= MAX_WRAPS {
+                return Err(TOO_DEEP.into());
+            }
             format!("humemdb_nan_null{sql}")
         } else {
             sql
@@ -1458,7 +1864,11 @@ impl Walk<'_> {
 /// A nonzero integer, or `count`, `sum`, or `avg`, of which DuckDB knows nothing before it reads the rows.
 fn never_folds_as_divisor(e: &Expr<'_>) -> bool {
     match bare(e) {
-        Expr::Literal(Literal::Numeric(n)) => n.bytes().any(|b| matches!(b, b'1'..=b'9')),
+        // the digits before an exponent: `0e5` is zero
+        Expr::Literal(Literal::Numeric(n)) => n
+            .bytes()
+            .take_while(|b| !matches!(b, b'e' | b'E'))
+            .any(|b| matches!(b, b'1'..=b'9')),
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
             matches!(name_of(name.0).as_str(), "count" | "sum" | "avg")
         }

@@ -784,28 +784,31 @@ impl Connection {
     }
 
     /// End the transaction that `BEGIN` opened, taking it under one lock so that it is still the
-    /// one that was seen. `false` when none is open that `BEGIN` opened.
-    fn end_by_hand(&self, py: Python<'_>, commit: bool) -> PyResult<bool> {
+    /// one that was seen. `None` when it ended. With none open that `BEGIN` opened, what that same
+    /// look saw: whether the connection is open, and whether a transaction is open on it.
+    fn end_by_hand(&self, py: Python<'_>, commit: bool) -> PyResult<Option<(bool, bool)>> {
         self.check_fork()?;
-        let out = py.detach(|| -> Result<Option<humemdb::Result<()>>, Refusal> {
-            let tx = {
-                let mut st = lock(&self.state);
-                if !st.manual || st.tx.is_none() {
-                    return Ok(None);
-                }
-                if st.call {
-                    return Err(Refusal::Busy(
-                        "the transaction cannot end while an executemany of it is running",
-                    ));
-                }
-                st.manual = false;
-                st.tx.take().ok_or(Refusal::NoBlock)?
-            };
-            Ok(Some(if commit { tx.commit() } else { tx.rollback() }))
-        });
+        let out = py.detach(
+            || -> Result<Result<humemdb::Result<()>, (bool, bool)>, Refusal> {
+                let tx = {
+                    let mut st = lock(&self.state);
+                    if !st.manual || st.tx.is_none() {
+                        return Ok(Err((st.opened.is_some(), st.tx.is_some())));
+                    }
+                    if st.call {
+                        return Err(Refusal::Busy(
+                            "the transaction cannot end while an executemany of it is running",
+                        ));
+                    }
+                    st.manual = false;
+                    st.tx.take().ok_or(Refusal::NoBlock)?
+                };
+                Ok(Ok(if commit { tx.commit() } else { tx.rollback() }))
+            },
+        );
         match out {
-            Ok(Some(done)) => done.map(|()| true).map_err(|e| error(py, e)),
-            Ok(None) => Ok(false),
+            Ok(Ok(done)) => done.map(|()| None).map_err(|e| error(py, e)),
+            Ok(Err(seen)) => Ok(Some(seen)),
             Err(refusal) => Err(refusal.into_err()),
         }
     }
@@ -822,11 +825,9 @@ impl Connection {
     /// `with` block they are an error, since the block ends its own transaction, and with
     /// nothing open `commit` has nothing to do (each statement committed when it ran).
     fn end_manual(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
-        // ends what `BEGIN` opened under one lock; only the other cases look again
-        if self.end_by_hand(py, commit)? {
+        let Some((open, block)) = self.end_by_hand(py, commit)? else {
             return Ok(());
-        }
-        let (open, block, _) = py.detach(|| self.peek());
+        };
         if !open {
             return Err(closed());
         }
@@ -860,7 +861,7 @@ impl Connection {
             Control::Begin if manual => Err(Refusal::Nested.into_err()),
             Control::Begin if block => Ok(false),
             Control::Begin => self.begin_block(py, true).map(|()| true),
-            Control::End(commit) => self.end_by_hand(py, commit),
+            Control::End(commit) => Ok(self.end_by_hand(py, commit)?.is_none()),
         }
     }
 }

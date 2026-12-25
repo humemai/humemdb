@@ -1026,6 +1026,100 @@ def op_relate(rec, sc):
             a.conn.execute("delete from knows")
     for a in pair:
         a.close()
+    op_linked(rec, sc)
+
+
+def op_linked(rec, sc):
+    """One statement that creates a node and its relationship, to a topic that is there and to a
+    new one, one per commit and 10k at once, against the same inserts (#987)."""
+    n = sc["cypher"]
+    pair = []
+    for k in ("hdb", "sqlite3"):
+        a = Arm(k, "link%d" % n)
+        if k == "sqlite3":
+            a.conn.execute("pragma foreign_keys=on")
+        a.conn.execute("create table topic(id integer primary key, name text)")
+        a.conn.execute("create table memory(id integer primary key, text text)")
+        a.conn.execute(
+            "create table about(src integer references memory(id), dst integer references topic(id), primary key(src,dst))"
+        )
+        a.conn.execute("create index about_dst on about(dst)")
+        with a.txn():
+            a.conn.executemany("insert into topic values (?,?)", [(i, "t%d" % i) for i in range(n)])
+        pair.append(a)
+    state = (
+        "select id, name from topic order by id",
+        "select id, text from memory order by id",
+        "select src, dst from about order by src, dst",
+    )
+    shapes = (
+        (
+            "cypher_create_node_and_rel",
+            "MATCH (t:topic {id: %(t)s}) CREATE (:memory {id: %(i)s, text: %(s)s})-[:about]->(t)",
+            "a node and its relationship to a node that is there",
+            False,
+        ),
+        (
+            "cypher_create_two_nodes_and_rel",
+            "CREATE (:memory {id: %(i)s, text: %(s)s})-[:about]->(:topic {id: %(t)s, name: %(s)s})",
+            "two new nodes and their relationship",
+            True,
+        ),
+    )
+    next_id = {"hdb": n, "sqlite3": n}
+    for name, statement, what, new_topic in shapes:
+        single = statement % {"t": "$t", "i": "$i", "s": "$s"}
+
+        def write(a, i, t):
+            if new_topic:
+                a.conn.execute("insert into topic values (?,?)", (t, "x"))
+            a.conn.execute("insert into memory values (?,?)", (i, "x"))
+            a.conn.execute("insert into about values (?,?)", (i, t))
+
+        def one(a, _):
+            next_id[a.kind] += 1
+            i = next_id[a.kind]
+            t = i if new_topic else i % n
+            if a.kind == "hdb":
+                a.conn.cypher(single, {"i": i, "t": t, "s": "x"})
+            else:
+                with a.txn():
+                    write(a, i, t)
+
+        h, b = per_call(pair, one, min(1000, n // 2), warm=20)
+        for query in state:
+            same_state(pair, query)
+        rec.add(result(name + "_autocommit", n, h, b, "Cypher CREATE of %s per commit vs INSERTs" % what))
+        count = min(10_000, n)
+        unwind = "UNWIND $rows AS r " + statement % {"t": "r.t", "i": "r.i", "s": "r.s"}
+        # ids of their own, above those of the single calls, deleted before each repetition
+        first = 10 * n
+        rows_ = [(first + i, first + i if new_topic else i % n) for i in range(count)]
+
+        def reset(a):
+            a.conn.execute("delete from about where src >= ?", (first,))
+            a.conn.execute("delete from memory where id >= ?", (first,))
+            a.conn.execute("delete from topic where id >= ?", (first,))
+
+        def many(a):
+            if a.kind == "hdb":
+                a.conn.cypher(unwind, {"rows": [{"i": i, "t": t, "s": "x"} for i, t in rows_]})
+            else:
+                for i, t in rows_:
+                    write(a, i, t)
+
+        timed_bulk(
+            rec,
+            name + "_unwind_10k",
+            count,
+            pair,
+            many,
+            "select src, dst from about order by src, dst",
+            "UNWIND $rows CREATE of %s vs INSERTs" % what,
+            reset=reset,
+        )
+    for a in pair:
+        a.close()
 
 
 def op_fts(rec, sc):

@@ -153,6 +153,50 @@ pub(super) fn plan<'a>(
         ] => Some(name.clone()),
         _ => return None,
     };
+    let mut lists = false;
+    let new = new_node(typer, mapping, node, insert, &unwind, &mut lists)?;
+    if unwind.is_some() && !lists {
+        return None;
+    }
+    let shadow = format!(
+        "SELECT 1 FROM temp.sqlite_schema WHERE (type IN ('table', 'view') \
+         AND name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried') AND name COLLATE NOCASE IN ({names})) \
+         OR (type = 'trigger' AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
+        text(&insert.table)
+    );
+    Some(Direct {
+        unwind,
+        columns: new.columns,
+        insert: new.insert,
+        checked: new.checked,
+        shadow,
+        referring: new.referring,
+        batch: new.batch,
+        key: new.key,
+    })
+}
+
+/// The insert of one new node of a table with nothing else to do, and what is asked about its
+/// key afterwards: the fields of [`Direct`] that are the node's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewRow {
+    pub columns: Vec<Column>,
+    pub insert: String,
+    pub checked: String,
+    pub referring: Vec<String>,
+    pub batch: Option<Vec<Batch>>,
+    pub key: Vec<usize>,
+}
+
+/// The [`NewRow`] of `node`; `lists` is set where a value is a key of the row of `unwind`.
+pub(super) fn new_node<'a>(
+    typer: &Typer<'a>,
+    mapping: &Mapping,
+    node: &NewNode,
+    insert: &Insert,
+    unwind: &Option<String>,
+    lists: &mut bool,
+) -> Option<NewRow> {
     plain(insert, node)?;
     let source = &mapping.nodes[node.source];
     if mapping.may_have_trigger(std::iter::once(source.table.as_str())) {
@@ -160,7 +204,6 @@ pub(super) fn plan<'a>(
     }
     leftovers(mapping, source, insert)?;
     let mut columns = Vec::new();
-    let mut lists = false;
     for ((property, value), written) in node.properties.iter().zip(&insert.columns) {
         let want = match source.properties[*property].value_type {
             ValueType::Integer => Want::Integer,
@@ -183,9 +226,9 @@ pub(super) fn plan<'a>(
             Expr::Param(name, _) => Source::Param(name.clone()),
             other => {
                 let entry = typer.entry(other)?;
-                match (entry.list, &unwind) {
+                match (entry.list, unwind) {
                     (true, Some(list)) if entry.parameter == list => {
-                        lists = true;
+                        *lists = true;
                         Source::Field(entry.key.to_owned())
                     }
                     (false, _) => Source::Entry(entry.parameter.to_owned(), entry.key.to_owned()),
@@ -207,9 +250,6 @@ pub(super) fn plan<'a>(
             want,
             source: from,
         });
-    }
-    if unwind.is_some() && !lists {
-        return None;
     }
     // every column of the key has a value, so that the key is not generated
     let key: Vec<usize> = insert
@@ -236,18 +276,10 @@ pub(super) fn plan<'a>(
     if referring.len() > MOST_REFERRING {
         return None;
     }
-    let shadow = format!(
-        "SELECT 1 FROM temp.sqlite_schema WHERE (type IN ('table', 'view') \
-         AND name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried') AND name COLLATE NOCASE IN ({names})) \
-         OR (type = 'trigger' AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
-        text(&insert.table)
-    );
-    Some(Direct {
-        unwind,
+    Some(NewRow {
         columns,
         insert: insert_sql,
         checked,
-        shadow,
         referring,
         batch: batches(mapping, source, &key_columns(&insert.key)),
         key,

@@ -292,6 +292,77 @@ impl Connection {
 }
 
 impl Connection {
+    /// Insert the new nodes of a relate plan, row by row in the order of the pattern, and then
+    /// ask that no row names one of their keys yet: the relationship of the statement is written
+    /// after. `false` is a doubt.
+    fn write_nodes(
+        &self,
+        p: &Relate,
+        cells: &[ValueRef<'_>],
+        count: usize,
+    ) -> rusqlite::Result<bool> {
+        if p.nodes.is_empty() {
+            return Ok(true);
+        }
+        for node in &p.nodes {
+            if let (true, Some(batch)) = (count > 1, &node.batch)
+                && !self.batch_askable(batch)?
+            {
+                return Ok(false);
+            }
+        }
+        let width = p.columns.len();
+        let mut slots: Vec<Writing<'_>> = p
+            .nodes
+            .iter()
+            .map(|_| Writing {
+                plain: None,
+                checked: None,
+            })
+            .collect();
+        for row in cells.chunks(width) {
+            let mut at = p.width;
+            for (node, slot) in p.nodes.iter().zip(&mut slots) {
+                let bind = &row[at..at + node.columns.len()];
+                at += bind.len();
+                let careful = bind
+                    .iter()
+                    .zip(&node.columns)
+                    .any(|(c, col)| !col.affinity.keeps(class(c)));
+                let sql = (node.insert.as_str(), node.checked.as_str());
+                if self.write_row(slot, sql, bind, bind.len(), careful)? != Some(1) {
+                    return Ok(false);
+                }
+            }
+        }
+        let mut at = p.width;
+        for node in &p.nodes {
+            if count == 1 {
+                let key: Vec<ValueRef<'_>> = node.key.iter().map(|&k| cells[at + k]).collect();
+                for sql in &node.referring {
+                    let mut st = self.statements.take(&self.conn, sql)?;
+                    if st
+                        .query(rusqlite::params_from_iter(&key))?
+                        .next()?
+                        .is_some()
+                    {
+                        return Ok(false);
+                    }
+                }
+            } else if let (Some(batch), [key]) = (&node.batch, node.key.as_slice()) {
+                let keys: Vec<ValueRef<'_>> =
+                    cells.chunks(width).map(|row| row[at + key]).collect();
+                if !self.batch_clear(batch, &keys)? {
+                    return Ok(false);
+                }
+            }
+            at += node.columns.len();
+        }
+        Ok(true)
+    }
+}
+
+impl Connection {
     /// Run `program` by its direct plan: its rows when it ran, `None` when nothing is written and
     /// the steps must run.
     pub(crate) fn run_direct(
@@ -656,9 +727,18 @@ impl Connection {
             return Ok(None);
         };
         let width = p.columns.len();
+        let count = gathered.count;
         let Some(cells) = gathered.cells(&p.columns) else {
             return Ok(None);
         };
+        // as in `run_direct`: a batch of new nodes that other tables may refer to
+        if count > 1
+            && p.nodes
+                .iter()
+                .any(|n| !n.referring.is_empty() && (n.batch.is_none() || n.key.len() != 1))
+        {
+            return Ok(None);
+        }
         if let Some((named, on_create)) = p.once.filter(|_| gathered.count > 1) {
             // the names of the relationships, each with the bytes of the first row that has it
             let mut seen = HashMap::with_capacity(gathered.count);
@@ -694,6 +774,18 @@ impl Connection {
         }
         // the number of relationships made, when every row ran
         let done = (|| -> rusqlite::Result<Option<u64>> {
+            // a matched node that is not there, before a new node could take its key
+            for (end, sql) in &p.present {
+                let mut st = self.statements.take(&self.conn, sql)?;
+                for row in cells.chunks(width) {
+                    if st.query([row[*end]])?.next()?.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
+            if !self.write_nodes(p, &cells, count)? {
+                return Ok(None);
+            }
             let mut find = p
                 .find
                 .as_deref()
@@ -705,6 +797,7 @@ impl Connection {
             };
             let mut made = 0;
             for row in cells.chunks(width) {
+                let row = &row[..p.width];
                 if let Some(find) = &mut find {
                     let count = find.parameter_count();
                     for (i, c) in row.iter().take(count).enumerate() {
@@ -758,8 +851,9 @@ impl Connection {
                     }
                 };
                 match n {
-                    // a node that the pattern names is not there
-                    Some(0) => {}
+                    // a node that the pattern names is not there: with a new node in the same
+                    // statement, the steps make neither
+                    Some(0) if p.nodes.is_empty() => {}
                     Some(1) => made += 1,
                     _ => return Ok(None),
                 }
@@ -790,8 +884,9 @@ impl Connection {
             }
         }
         out.counters = Some(Counters {
+            nodes_created: (count * p.nodes.len()) as u64,
             relationships_created: made,
-            properties_set: made * (width as u64 - 2),
+            properties_set: made * (p.width as u64 - 2) + (count * (width - p.width)) as u64,
             ..Counters::default()
         });
         out.types = Some(program.column_types.clone());

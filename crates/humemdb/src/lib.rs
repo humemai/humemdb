@@ -240,7 +240,8 @@ pub struct Options {
     pub open_graph: bool,
     /// Keep a DuckDB copy and run a read on it when that pays (cargo feature `analytics`; without it there is no
     /// DuckDB whatever this says). On by default. With it off every read runs on SQLite, no copy is built, DuckDB is
-    /// never started, and opening a file that has a copy's triggers and change log drops them. Added after 0.6.0.
+    /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
+    /// feature does: one without it leaves them as they are). Added after 0.6.0.
     pub duckdb: bool,
 }
 

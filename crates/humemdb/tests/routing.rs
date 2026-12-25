@@ -2803,6 +2803,7 @@ fn with_duckdb_off_every_read_runs_on_sqlite_and_no_copy_is_made() {
     let cypher = "MATCH (m:memories) RETURN m.agent AS agent, count(*) AS c ORDER BY agent";
     let forced = db.cypher_on(cypher, &[], Engine::DuckDb).unwrap();
     assert_eq!(forced.engine, Engine::Sqlite);
+    assert!(forced.reason.contains("DuckDB is off"), "{}", forced.reason);
     assert_eq!(forced.rows, db.cypher(cypher, &[]).unwrap());
     let refused = db.analytical_internal("SELECT 1", &[]).unwrap_err();
     assert!(refused.to_string().contains("DuckDB is off"), "{refused}");

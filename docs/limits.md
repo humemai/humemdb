@@ -138,6 +138,8 @@ Then delete `<file>-duckdb` and the files whose names start with it.
 ## Files and processes
 
 - A file is opened in WAL mode.
+- SQLite can empty its log (the `-wal` file) only up to what the oldest open read still needs. A long read of your own, such as a read-only transaction that stays open, keeps everything written after it began in the log until it ends. That is how SQLite works.
+- A build or a catch-up of the DuckDB copy is such a read. When the log grows during it by more than the size of the database file (1 GiB when the file is smaller), it gives up, so that the log can be emptied, and SQLite answers the reads. It is tried again later, waiting longer each time it goes unused. The `-wal` file can keep the size it reached while the copy is set up; SQLite writes it again from the start.
 - A file that HumemDB creates keeps an 8-byte checksum on each page and verifies every page it reads, so a flipped bit is an error and not an answer. A program that writes the file without the checksums breaks them, and HumemDB then refuses the file as damaged ([page checksums](transactions.md#page-checksums)). A file made before the checksums keeps none until `enable_checksums()` is run on it.
 - A checksum cannot tell a page that is old from a page that is new: a page put back from an older state, with nothing newer in the log, opens without an error, and in 105 of 300 test cases with a clean `integrity_check` and wrong rows. Restore a database as a whole, never single pages ([what to do](transactions.md#a-page-from-an-older-state)).
 - Open one file in one process through one library: [a second SQLite library in the same process can lose commits](transactions.md#other-sqlite-programs).

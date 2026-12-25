@@ -11,6 +11,7 @@ usage='usage: make_kit.sh <commit> [<commit B>] <target folder>'
 if [ "$#" = 3 ]; then commitA="$1"; shift; else commitA=""; fi
 commit="${1:?$usage}"
 target="${2:?$usage}"
+[[ ! "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "the target folder is missing: $usage" >&2; exit 2; }
 for c in ${commitA:+"$commitA"} "$commit"; do
     [[ "$c" =~ ^[0-9a-f]{40}$ ]] || { echo "not a 40-hex commit: $c" >&2; exit 2; }
     git -C "$repo" cat-file -e "${c}^{commit}" || { echo "unknown commit $c (fetch first)" >&2; exit 2; }

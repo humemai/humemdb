@@ -152,7 +152,11 @@ audit-r*)
     throttle end >>"$O/env.txt"
     printf 'finished %s rc %s pkg_temp_milli_c %s\n' "$(date -Is)" "$rc" "$(pkg_temp)" >>"$O/env.txt"
     if [ "$DRY" != 1 ] && [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] && [ -e "$HUMEMOPS_RUN_SAMPLES" ]; then cp "$HUMEMOPS_RUN_SAMPLES" "$O/run-samples-at-end.jsonl"; fi
-    [ "$rc" = 0 ] || { tail -20 "$O/run.log" >&2; exit "$rc"; }
+    if [ "$rc" != 0 ]; then
+        echo "INVALID: a pass failed, see run.log" >"$O/INVALID.txt"
+        tail -20 "$O/run.log" >&2
+        exit "$rc"
+    fi
     # heat: an attempt in which one counter of the cpus was throttled for more than this share of the wall time is void
     max="${HUMEMOPS_THROTTLE_MAX_PCT:-1}"
     pct="$(throttled_pct "$O/env.txt")"

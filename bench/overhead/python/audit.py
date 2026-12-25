@@ -215,6 +215,16 @@ def matches(k, a):
     return a.conn.execute("select rowid from %s where %s match 'w7' order by rowid" % (t, t)).fetchall()
 
 
+def indexed(rows_sql, hdb_index, plain_index):
+    """A check of bulk(): the rows written, and how many of them each side's index holds."""
+
+    def check(k, a):
+        count = a.conn.execute("select count(*) from %s" % (hdb_index if k == "hdb" else plain_index)).fetchone()
+        return [count, *a.conn.execute(rows_sql).fetchall()]
+
+    return check
+
+
 def rows_of(sql):
     """A check of bulk(): the rows of this query."""
     return lambda k, a: a.conn.execute(sql).fetchall()
@@ -1238,6 +1248,11 @@ def op_conc(rec, sc):
                 else:
                     shared.close()
                 a.conn = a.open()
+                added = a.conn.execute("select count(*) from m where id > ?", (n,)).fetchone()[0]
+                if not errors and added != counts["w"]:
+                    sys.exit(
+                        "concurrency, %s: the writer wrote %d rows, the file holds %d" % (a.kind, counts["w"], added)
+                    )
                 # drop the rows the writer added so the next case starts alike
                 a.conn.execute("delete from m where id > ?", (n,))
                 if errors:
@@ -1495,7 +1510,7 @@ def op_graph(rec, sc):
     nxt = counter()
 
     def detach(a, i):
-        j = nxt(a) - 1
+        j = 9 * (nxt(a) - 1)
         if a.kind == "hdb":
             a.conn.cypher("MATCH (p:Person {id: $id}) DETACH DELETE p", {"id": j})
         else:
@@ -1504,7 +1519,8 @@ def op_graph(rec, sc):
                     a.conn.execute(sql, (j,))
 
     note = "a node and its 10 relationships per commit vs three DELETEs"
-    timed_calls(rec, "cypher_detach_delete_autocommit", people, arms, detach, calls, note, state=state)
+    alone = min(calls, people // 9 - 5)
+    timed_calls(rec, "cypher_detach_delete_autocommit", people, arms, detach, alone, note, state=state, warm=5)
     for a in arms:
         a.close()
     arms = graph_pair("detb", people)
@@ -1581,7 +1597,7 @@ def op_vector(rec, sc):
         batch,
         arms,
         lambda a: a.conn.executemany("insert into v values (?,?,?)", more),
-        "select id, grp, embedding from v order by id",
+        indexed("select id, grp, embedding from v order by id", "humemdb_vec_vf_base", "vi_base"),
         note,
         reset=lambda a: a.conn.execute("delete from v where id >= 10000000"),
         reps=3,
@@ -1971,7 +1987,8 @@ def op_import(rec, sc):
                     ((d["id"], array.array("f", d["embedding"]).tobytes()) for d in map(js.loads, lines(vectors))),
                 )
 
-    h, b = bulk(make, run, 3, check=rows_of("select id, embedding from v order by id"))
+    check = indexed("select id, embedding from v order by id", "humemdb_vec_v_embedding_base", "vi_base")
+    h, b = bulk(make, run, 3, check=check)
     note = "into a table with a vector index, vs json + executemany with vec1 and a trigger on the bundled SQLite"
     rec.add(result("import_vector_indexed", vn, h, b, note))
 

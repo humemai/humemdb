@@ -72,8 +72,10 @@ def main():
     runs = [load_run(d) for d in sys.argv[1:]]
     if not runs:
         sys.exit(__doc__)
-    arms = sorted({a for halves in runs[0].values() for a in halves})
-    keys = [k for k in runs[0] if all(k in r and all(a in r[k] for a in arms) for r in runs)]
+    every = dict.fromkeys(k for r in runs for k in r)  # in the order first seen
+    arms = sorted({a for r in runs for halves in r.values() for a in halves})
+    halves = 2 if arms == ["A", "B"] else 1  # A, B, B, A: two passes of each wheel
+    keys = [k for k in every if all(len(r.get(k, {}).get(a, [])) == halves for r in runs for a in arms)]
     rows = []
     for k in keys:
         b = [r[k]["B"] for r in runs]
@@ -94,7 +96,7 @@ def main():
     for x, (op, size), group, cells, per_run in rows:
         line = [op, group, "{:,}".format(size) if size else "", *cells, "%.2f" % x, "**yes**" if x > MARK else ""]
         print("| %s |%s" % (" | ".join(line), " %s |" % compare(per_run) if two else ""))
-    left = [k for k in runs[0] if k not in keys]
+    left = [k for k in every if k not in keys]
     if left:
         print("\nLeft out (not scored in every arm of every run): %s" % ", ".join("%s/%s" % k for k in left))
 

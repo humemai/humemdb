@@ -159,7 +159,7 @@ jobs:
         run: |
           wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
           AUDIT_DATA="$RUNNER_TEMP/speed-data" "$RUNNER_TEMP/uv/uv" run --no-project --python 3.14 --with "$wheel" \
-            --with numpy --with sqlite-vec --with pyarrow==26.0.1 \
+            --with numpy==2.5.5 --with sqlite-vec==0.1.9 --with pyarrow==26.0.1 \
             python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/speed" --scale smoke
           "$RUNNER_TEMP/uv/uv" run --no-project python bench/overhead/python/kit/summary.py "$RUNNER_TEMP/speed"
       # The runner of the agent memory task set (bench/agent-tasks, #226) on this wheel, with the

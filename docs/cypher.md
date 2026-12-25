@@ -616,7 +616,6 @@ for query in [
     "MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)",
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
-    "RETURN [x IN [1, 2] | x * 2] AS doubled",
     "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
     "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
@@ -650,7 +649,7 @@ Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
-- List and pattern comprehensions, and `reduce`
+- Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))

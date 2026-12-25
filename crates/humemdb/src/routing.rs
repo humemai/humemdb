@@ -336,7 +336,8 @@ pub(crate) enum First<T> {
 }
 
 /// The reason of a read that SQLite ended within the time it got first.
-pub(crate) const QUICK: &str = "SQLite answered: a read that may end early gets first a quarter of the time that DuckDB is expected to take there";
+pub(crate) const QUICK: &str =
+    "SQLite answered: a read that may end early gets a share of DuckDB's expected time there first";
 
 impl Database {
     /// [`Database::try_copy`], and before it, for a read that may end early, SQLite for a quarter of DuckDB's time
@@ -435,6 +436,11 @@ impl Memo {
         std::time::Duration::from_nanos(self.window_ns.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Whether the window of this judgement has passed.
+    fn is_over(&self, j: &Judged) -> bool {
+        j.at.elapsed() >= self.window() * (1u32 << j.span)
+    }
+
     /// Whether `sql` is remembered as staying on SQLite, and the memory is still fresh.
     fn stays(&self, sql: &str) -> bool {
         with_key(sql, |key| {
@@ -461,7 +467,11 @@ impl Memo {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
             map.get_mut(key).is_some_and(|j| {
                 // a shape can also stop being judged, when an index with a condition is made
-                if j.version == NOT_JUDGED || j.at.elapsed() >= self.window() * (1u32 << j.span) {
+                let over = self.is_over(j);
+                if over {
+                    j.seen.lost = 0;
+                }
+                if j.version == NOT_JUDGED || over {
                     j.version = NOT_JUDGED;
                     j.stays = false;
                     j.span = 0;
@@ -531,7 +541,9 @@ impl Memo {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // a new judgement keeps what the reads of the shape took
-        let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        let seen = map
+            .get(&key)
+            .map_or_else(Default::default, |j| self.kept(j));
         // a slow time that waits for a second one goes with the shape while it stays on SQLite, and no longer
         let mut suspect = map
             .get(&key)
@@ -574,11 +586,20 @@ impl Memo {
         );
     }
 
+    /// The times that the reads of a shape took outlive its judgement. The tries that SQLite lost do not: one slow run
+    /// would keep a read that is quick there away from it (#947).
+    fn kept(&self, j: &Judged) -> worth::Observed {
+        worth::Observed {
+            lost: if self.is_over(j) { 0 } else { j.seen.lost },
+            ..j.seen
+        }
+    }
+
     /// What the reads of this shape took, if the shape is remembered.
     pub(crate) fn seen(&self, sql: &str) -> worth::Observed {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-            map.get(key).map(|j| j.seen).unwrap_or_default()
+            map.get(key).map_or_else(Default::default, |j| self.kept(j))
         })
     }
 
@@ -1809,10 +1830,13 @@ mod tests {
         memo.set_quick(LOOKUP, 1e6);
         assert_eq!(memo.seen(LOOKUP).lost, 0);
         assert_eq!(memo.quick(LOOKUP), Some(1e6));
-        // for one window
+        // for one window, and so do the losses
+        memo.lost_quick(LOOKUP);
+        assert_eq!(memo.seen(LOOKUP).lost, 1);
         memo.window_ns
             .store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(memo.quick(LOOKUP), None);
+        assert_eq!(memo.seen(LOOKUP).lost, 0);
     }
 
     #[test]

@@ -124,7 +124,7 @@ pub(crate) mod cost {
     /// #947): such a read takes at most 1.25 times DuckDB's time, and at most 5 times SQLite's.
     pub const QUICK_SHARE: f64 = 0.25;
     /// How often that share halves for a shape whose reads did not end within it, down to 1/32: a shape that is always
-    /// wide pays 3% and not 25%.
+    /// wide pays 3% and not 25%, until its judgement is made anew (1 to 32 s).
     pub const QUICK_HALVED_MAX: u32 = 3;
     /// The least time SQLite gets: a few rows by an index take 0.02 ms, whatever the share came down to.
     pub const QUICK_MIN_NS: f64 = 100_000.0;

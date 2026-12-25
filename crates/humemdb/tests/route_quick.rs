@@ -62,7 +62,7 @@ fn a_read_that_ends_after_a_few_rows_stays_on_sqlite() {
         // the second one starts from what the first one left
         for _ in 0..2 {
             let got = some_read_on(Engine::Sqlite, || db.query_routed(sql, &[]).unwrap());
-            assert!(got.reason.contains("gets first"), "{sql}: {}", got.reason);
+            assert!(got.reason.contains("there first"), "{sql}: {}", got.reason);
             assert_eq!(got.rows.to_values(), want.to_values(), "{sql}");
         }
     }

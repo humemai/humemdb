@@ -134,7 +134,7 @@ conn.close()
 [('Prefers tea, not coffee.',)]
 ```
 
-For a large table, add a vector index and filter inside the search ([keyword and vector search](https://docs.humem.ai/humemdb/cypher/#keyword-and-vector-search)).
+`replace` above copies no vector, so store one for the new memory too, or vector search misses it. For a large table, add a vector index and filter inside the search ([keyword and vector search](https://docs.humem.ai/humemdb/cypher/#keyword-and-vector-search)).
 
 ## Several agents at once
 
@@ -145,5 +145,4 @@ Any number of processes can read. One writes at a time: another writer waits up 
 - Do not write the file with `sqlite3` or another SQLite program: HumemDB then refuses it as damaged ([repair](https://docs.humem.ai/humemdb/limits/#writing-a-humemdb-file-with-another-sqlite-program)). Never open it with a second SQLite library in the same process: commits can be lost.
 - One `?` takes one value, not a list. For `IN`, write one `?` per item.
 - There is no `SHOW INDEXES` or `CALL db.labels()`. Read the schema with SQL, as above.
-- For a slow query, `humemdb memory.db --advise "..."` prints the indexes that would serve it ([data models](https://docs.humem.ai/humemdb/data-models/#which-index-is-missing)).
 - For everything else: the [documentation](https://docs.humem.ai/humemdb/) and `humemdb --help`.

@@ -2,7 +2,7 @@
 # per platform for CPython 3.11 and later (docs/README.md, decided 2026-12-01). Tests:
 #   uv run pytest
 [build-system]
-requires = ["maturin==1.16.0"]
+requires = ["maturin==1.17.0"]
 build-backend = "maturin"
 
 [project]

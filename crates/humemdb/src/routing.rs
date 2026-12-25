@@ -1137,6 +1137,8 @@ impl Database {
         facts: &Facts,
         tried: bool,
     ) -> std::result::Result<(String, Estimate, Option<u64>), String> {
+        // what the reads of this shape really took joins the estimate (#748)
+        let seen = self.shared.judged.seen(sql);
         // SQLite first, for a share of what DuckDB takes (#947). A wait for the copy is not in it: a read that takes
         // longer than that share is one that a fresh copy wins, and the choice below goes on to the wait or the catch-up
         let quick_first = |e: &Estimate| {
@@ -1156,8 +1158,6 @@ impl Database {
             first
         };
         let building = self.copy_building();
-        // what the reads of this shape really took joins the estimate (#748)
-        let seen = self.shared.judged.seen(sql);
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
         // fresh copy stays on SQLite without reading the state of the copy, and is remembered (#616). A
         // verdict that depends on the bound values is not remembered.

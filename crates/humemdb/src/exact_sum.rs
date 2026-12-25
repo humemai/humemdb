@@ -594,6 +594,9 @@ pub(crate) fn open_entry() -> RwLockReadGuard<'static, bool> {
 /// Do once, in a database in memory with one thread, what a build, a catch-up, and a read of the copy do, with
 /// a column of each type the copy has, so that DuckDB makes what it keeps for the process now and not while
 /// another thread may fork. What only some other function or type makes is still made on its first use.
+///
+/// For a new DuckDB: `nm -C` of a release build names each `guard variable for` a function-local static, and its
+/// first byte in memory is 1 once it is made. None may be made by the first build of a copy after this ran.
 fn warm_up() -> Result<(), duckdb::Error> {
     use duckdb::types::Value as D;
     let fail = || duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), None);
@@ -640,7 +643,11 @@ fn warm_up() -> Result<(), duckdb::Error> {
     )?;
     let mut found = read.query([D::Text("a".into())])?;
     while found.next()?.is_some() {}
-    conn.execute_batch("DELETE FROM w.\"t\" WHERE \"rowid\" IN (1); COMMIT")
+    conn.execute_batch("DELETE FROM w.\"t\" WHERE \"rowid\" IN (1); COMMIT")?;
+    // a constant column, and one full vector of rows: DuckDB makes a selection for each, which a build uses too
+    conn.execute_batch(
+        "CREATE TABLE w.\"v\" AS SELECT 'a' AS \"s\", range AS \"i\" FROM range(2048)",
+    )
 }
 
 /// A DuckDB database opened with the functions above registered. Dereferences to the connection. The

@@ -789,6 +789,10 @@ impl Database {
         // the time of the decision itself (#616); a forced read takes none
         let timer = automatic.then(|| DecisionTimer::new(&self.shared.judged));
         let timer = timer.as_ref();
+        // no text is made for it, as every read of a database in memory comes here (#347)
+        if self.path().is_none() {
+            return Err("a database in memory has no copy".into());
+        }
         let file = self.copy_home()?;
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
             return Err(

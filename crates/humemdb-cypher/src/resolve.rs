@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
+use crate::temporal::Form;
 use crate::{Error, Semantic};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
@@ -409,8 +410,9 @@ pub enum Func {
     VectorEuclidean,
     /// `vector(value, dimension, FLOAT32)`: the float32 blob that a vector property holds (#488).
     Vector,
-    /// The date of a date, datetime, or local datetime, on its own wall clock.
-    DateOf,
+    /// `date(x)`, `datetime(x)`, or `localdatetime(x)` of a date or datetime, on its own wall
+    /// clock (#966).
+    To(Form),
     /// A date or datetime plus or minus a duration: the value, 1 or -1, and each of
     /// [`crate::temporal::UNITS`] or null (#938).
     Shift,
@@ -846,7 +848,9 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Abs => t(&args[0]),
             Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
             Func::Vector => Type::Bytes,
-            Func::DateOf => Type::Date,
+            Func::To(Form::Date) => Type::Date,
+            Func::To(Form::DateTime) => Type::DateTime,
+            Func::To(Form::LocalDateTime) => Type::LocalDateTime,
             Func::Shift => t(&args[0]),
             Func::DurationPart | Func::DatePart => Type::Integer,
             Func::Substring | Func::Replace => Type::String,
@@ -914,6 +918,7 @@ pub fn resolve_with(
         unknown: Vec::new(),
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
+        dated_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -943,6 +948,9 @@ pub fn resolve_with(
                 let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let var = r.push(&u.variable.text, VarKind::Value(t), false);
                 r.vars[var].open_key = any;
+                if r.dated(&list) == (true, false) {
+                    r.dated_vars.insert(var);
+                }
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -1044,7 +1052,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
-const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
+const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; take date(x), datetime(x), or localdatetime(x) of one date or datetime, as in date(e.at); add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
 const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "db.index.fulltext.queryRelationships is not built yet: search the node table with db.index.fulltext.queryNodes, or a relationship vector index with db.index.vector.queryRelationships";
@@ -1149,6 +1157,9 @@ struct Resolver<'a> {
     in_aggregate: bool,
     /// Variables that hold a list whose elements mix types (see `mixed`).
     mixed_vars: BTreeSet<VarId>,
+    /// Variables whose value is a date on some rows and a datetime on others (or their
+    /// elements are), which their type `Any` does not say (#966).
+    dated_vars: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3145,6 +3156,9 @@ impl Resolver<'_> {
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
+            if self.dated(&expr) == (true, false) {
+                self.dated_vars.insert(var);
+            }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
                     "SyntaxError",
@@ -3285,6 +3299,9 @@ impl Resolver<'_> {
                             let kind = self.carry(&Expr::Var(v));
                             let h = self.push(name, kind, true);
                             self.vars[h].vector = self.vars[v].vector;
+                            if self.dated_vars.contains(&v) {
+                                self.dated_vars.insert(h);
+                            }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
                         }
@@ -3434,7 +3451,8 @@ impl Resolver<'_> {
                         ),
                     ));
                 }
-                let (a, b) = (self.moment_argument(a, agg)?, self.moment_argument(b, agg)?);
+                let (x, y) = (self.expr(a, agg)?, self.expr(b, agg)?);
+                let (a, b) = (self.moment(x, a.span)?, self.moment(y, b.span)?);
                 Expr::Call(
                     Func::DurationPart,
                     vec![Expr::Str(measure.into()), a, b, Expr::Str(key.text.clone())],
@@ -3463,6 +3481,9 @@ impl Resolver<'_> {
                     ));
                 }
                 let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+                if self.dated(&list) == (true, false) {
+                    self.dated_vars.insert(var);
+                }
                 self.vars[var].open_key =
                     lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let outer = self.scope.insert(variable.text.clone(), var);
@@ -3504,8 +3525,22 @@ impl Resolver<'_> {
                             e.span,
                         ));
                     }
-                    if t.is_temporal() {
-                        if !crate::temporal::DATE_PARTS.contains(&key.text.as_str()) {
+                    // a date on some rows and a datetime on others has the parts of a date too
+                    let (temporal, other) = match t {
+                        Type::Any => self.dated(&b),
+                        _ => (t.is_temporal(), false),
+                    };
+                    let date_part = crate::temporal::DATE_PARTS.contains(&key.text.as_str());
+                    // another key of a value that may be a map is read from the map
+                    if temporal && (date_part || !other) {
+                        if other {
+                            return Err(self.refuse(
+                                "read.temporal",
+                                e.span,
+                                "read a part of a value that is a date or a datetime on every row: give coalesce(), CASE, and lists only dates and datetimes",
+                            ));
+                        }
+                        if !date_part {
                             return Err(self.refuse(
                                 "read.temporal",
                                 e.span,
@@ -3905,35 +3940,111 @@ impl Resolver<'_> {
         }
     }
 
-    /// An argument of `duration.between()` and its kin: a date, a datetime, a local datetime, or
-    /// `date(x)` of one.
-    fn moment_argument(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
-        use ast::ExprKind as K;
-        let inner = match &e.kind {
-            K::Function {
-                name,
-                arguments,
-                distinct: false,
-            } if name.text.eq_ignore_ascii_case("date") && arguments.len() == 1 => {
-                Some(&arguments[0])
-            }
-            _ => None,
-        };
-        let value = self.expr(inner.unwrap_or(e), agg)?;
-        if inner.is_some()
-            && let Expr::Str(text) = &value
-        {
-            return self.temporal_literal("date", text, e.span);
+    /// Whether `e`, or an element of it, can be a date or a datetime, and whether it can be
+    /// something else that is not null.
+    fn dated(&self, e: &Expr) -> (bool, bool) {
+        fn any<'a>(of: impl Iterator<Item = (bool, bool)> + 'a) -> (bool, bool) {
+            of.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
         }
-        let value = self.moment(value, e.span)?;
-        let t = type_of(self.m, &self.vars, &value);
-        Ok(
-            if inner.is_some() && matches!(t, Type::DateTime | Type::LocalDateTime) {
-                Expr::Call(Func::DateOf, vec![value])
-            } else {
-                value
+        let of_type = |t: Type| match t {
+            Type::Null => (false, false),
+            t => (t.is_temporal(), !t.is_temporal()),
+        };
+        match e {
+            Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
+                any(xs.iter().map(|x| self.dated(x)))
+            }
+            // the element itself, where the list and the position are written out
+            Expr::Index(x, i) => match (x.as_ref(), i.as_ref()) {
+                (Expr::List(xs), Expr::Int(n)) => usize::try_from(*n)
+                    .ok()
+                    .and_then(|n| xs.get(n))
+                    .map_or((false, false), |x| self.dated(x)),
+                _ => self.dated(x),
             },
-        )
+            Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
+            Expr::Case(_, branches, otherwise) => any(branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .map(|x| self.dated(x))),
+            Expr::Var(v) if self.dated_vars.contains(v) => (true, false),
+            // a property may have another type on each table that the variable can be on
+            Expr::Prop(v, name) => {
+                let sources: Vec<&Vec<crate::mapping::Property>> = match &self.vars[*v].kind {
+                    VarKind::Node { labels } => labels
+                        .iter()
+                        .map(|&i| &self.m.nodes[i].properties)
+                        .collect(),
+                    VarKind::Relationship { sources, .. } => sources
+                        .iter()
+                        .map(|&i| &self.m.relationships[i].properties)
+                        .collect(),
+                    VarKind::Value(_) => Vec::new(),
+                };
+                let mut found = sources
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p.name == *name)
+                    .map(|p| of_type(Type::of(p.value_type)))
+                    .peekable();
+                match found.peek() {
+                    Some(_) => any(found),
+                    None => of_type(type_of(self.m, &self.vars, e)),
+                }
+            }
+            _ => match type_of(self.m, &self.vars, e) {
+                Type::List(element) => of_type(*element),
+                t => of_type(t),
+            },
+        }
+    }
+
+    /// `date(value)`, `datetime(value)`, or `localdatetime(value)`, with Neo4j's answers: null
+    /// for null, and a `TypeError` for a number, or for a datetime out of a date.
+    fn convert(&self, to: Form, value: Expr, span: Span) -> Result<Expr, Error> {
+        let t = type_of(self.m, &self.vars, &value);
+        let target = match to {
+            Form::Date => Type::Date,
+            Form::DateTime => Type::DateTime,
+            Form::LocalDateTime => Type::LocalDateTime,
+        };
+        match t {
+            Type::Null => return Ok(Expr::Null),
+            _ if t == target => return Ok(value),
+            Type::Date => {
+                return Err(self.type_error(
+                    "datetime() and localdatetime() take a value with a time of day",
+                    &t,
+                    "compare or return the date itself, or take date() of the other side",
+                    span,
+                ));
+            }
+            Type::DateTime | Type::LocalDateTime => {}
+            Type::Any if self.dated(&value) == (true, false) => {}
+            Type::Integer
+            | Type::Float
+            | Type::Boolean
+            | Type::Bytes
+            | Type::List(_)
+            | Type::Node
+            | Type::Relationship => {
+                return Err(self.type_error(
+                    "date(), datetime(), and localdatetime() take a date or a datetime",
+                    &t,
+                    "read a property declared with such a type",
+                    span,
+                ));
+            }
+            _ => {
+                return Err(self.refuse(
+                    "read.temporal",
+                    span,
+                    "date(), datetime(), and localdatetime() take a value that is a date or a datetime on every row, or one string literal: declare the column's type, or pass a date or datetime parameter, not text",
+                ));
+            }
+        }
+        Ok(Expr::Call(Func::To(to), vec![value]))
     }
 
     /// `value` when it is a date, a datetime, a local datetime, or null.
@@ -4183,12 +4294,22 @@ impl Resolver<'_> {
                 return Ok(Expr::Param(parameter.to_owned(), ty));
             }
         }
-        if !distinct
+        let to = match lower.as_str() {
+            "date" => Some(Form::Date),
+            "datetime" => Some(Form::DateTime),
+            "localdatetime" => Some(Form::LocalDateTime),
+            _ => None,
+        };
+        if let Some(to) = to
             && args.len() == 1
-            && matches!(lower.as_str(), "datetime" | "date" | "localdatetime")
-            && let Expr::Str(text) = self.expr(&args[0], false)?
         {
-            return self.temporal_literal(&lower, &text, name.span);
+            let value = self.expr(&args[0], agg)?;
+            return match value {
+                Expr::Str(text) => self.temporal_literal(&lower, &text, name.span),
+                // a map of components is not built here: the refusal below
+                Expr::Map(_) => Err(self.refuse("read.temporal", name.span, TEMPORAL_FIX)),
+                value => self.convert(to, value, name.span),
+            };
         }
         let temporal = [
             "datetime",

@@ -627,10 +627,27 @@ pub fn duration_part(a: Amount, name: &str) -> Option<i64> {
 /// The parts of a date that are read.
 pub const DATE_PARTS: [&str; 3] = ["year", "month", "day"];
 
-/// The date of a date or datetime as `YYYY-MM-DD`, on its own wall clock.
-pub fn date_of(text: &str) -> Option<String> {
-    let (y, m, d) = day_of(moment(text)?.wall.div_euclid(DAY));
-    Some(format!("{y:04}-{m:02}-{d:02}"))
+/// `date()`, `datetime()`, or `localdatetime()` of the date or datetime `text`, as Neo4j
+/// converts it: the date and the local datetime are those of its own wall clock, and a local
+/// datetime becomes a datetime in UTC. `None` when `text` is neither, and for a time of day out
+/// of a date.
+pub fn convert(text: &str, to: Form) -> Option<String> {
+    let m = moment(text)?;
+    if to == Form::Date {
+        let (y, mo, d) = day_of(m.wall.div_euclid(DAY));
+        return Some(format!("{y:04}-{mo:02}-{d:02}"));
+    }
+    if m.date {
+        return None;
+    }
+    let micro = u32::try_from(m.wall.rem_euclid(1_000_000)).ok()?;
+    let local = clock(m.wall.div_euclid(1_000_000), micro)?;
+    Some(match (to, m.offset) {
+        (Form::LocalDateTime, _) => local,
+        // a datetime keeps its text, which may be the key of an offset (`parameter_text`)
+        (_, Some(_)) => text.to_owned(),
+        _ => format!("{local}+00:00"),
+    })
 }
 
 /// The year, month, or day of a date or datetime, on its own wall clock.

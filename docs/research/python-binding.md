@@ -1,6 +1,6 @@
 # Python binding: what established bindings do, and what HumemDB's should be
 
-Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-12-01. **Recommendations only**: the owner decides. It surveys how established database bindings for Python are built, from their source at a named tag and their documentation, and measures what each costs per call and per value in one indicative laptop run (harness in [`experiments/python-binding/`](experiments/python-binding/)). Nothing of the binding itself is built: the PyO3 code here is a measurement probe. Labels: **(source)** read in code or official documentation, **(own claim)** a figure or statement by the project about itself, **(measured here)** from the harness, **(inferred)** my reading. Every project named is graded by the [flag rules](credibility.md#flag-rules) of the credibility note, in [Sources and flags](#sources-and-flags).
+Research note for [#19](https://github.com/humemai/humemdb/issues/19), 2026-12-01. **Recommendations only**: the owner decides. It surveys how established database bindings for Python are built, from their source at a named tag and their documentation, and measures what each costs per call and per value in one indicative laptop run (harness in [`experiments/python-binding/`](experiments/python-binding/)). Nothing of the binding itself is built: the PyO3 code here is a measurement probe. Labels: **(source)** read in code or official documentation, **(own claim)** a figure or statement by the project about itself, **(measured here)** from the harness, **(inferred)** my reading. Every project named is graded in [Sources and flags](#sources-and-flags).
 
 ## Recommendation
 
@@ -322,7 +322,7 @@ What the four misses are (measured, unless marked):
 
 ## Sources and flags
 
-Facts collected by [`sources.py`](experiments/python-binding/sources.py) from GitHub, PyPI, pypistats.org, and crates.io, with the flag rules of the credibility check. The grade is mechanical: `duckdb` is `caution` because its repository was split from the engine in 2025 and most commits since are by one person, and `apsw` because one person wrote almost all of it; neither says the code is weak.
+Facts collected by [`sources.py`](experiments/python-binding/sources.py) from GitHub, PyPI, pypistats.org, and crates.io. The grade is mechanical, from the flags: `duckdb` is `caution` because its repository was split from the engine in 2025 and most commits since are by one person, and `apsw` because one person wrote almost all of it; neither says the code is weak.
 
 <!-- table:flags -->
 Fetched 2026-11-30 15:34 UTC, flags as of 2026-12-01.

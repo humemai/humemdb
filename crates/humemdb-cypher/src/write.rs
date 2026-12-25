@@ -4769,20 +4769,37 @@ fn compile_part(
                     }
                     (source.table.clone(), source.key.clone())
                 }
-                VarKind::Relationship { .. } => {
+                // the next part finds it again too, so its table must take what a write needs
+                VarKind::Relationship { .. } if carrying => {
                     let entity = w.entity(*v, Span::default())?;
                     (entity.table, vec![entity.key])
                 }
+                // a `RETURN` only reads the row, which may be of a view
+                VarKind::Relationship { sources, .. } => match sources.as_slice() {
+                    [source] => match &mapping.relationships[*source].origin {
+                        RelationshipOrigin::Table { table, key } => (table.clone(), key.clone()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                },
                 _ => continue,
             };
             for column in &key {
-                steps.push(check_step(refusal(
+                let check = check_step(refusal(
                     SET_PROPERTY,
                     &format!(
                         "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
                     ),
-                    &format!("FROM main.{} WHERE {} IS NULL", quote(&table), quote(column)),
-                )));
+                    &format!(
+                        "FROM main.{} WHERE {} IS NULL",
+                        quote(&table),
+                        quote(column)
+                    ),
+                ));
+                // two variables may be rows of one table
+                if !steps.contains(&check) {
+                    steps.push(check);
+                }
             }
         }
         if carrying {

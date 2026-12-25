@@ -41,6 +41,34 @@ fn a_row_with_a_null_key_is_not_returned_as_nulls() {
 }
 
 #[test]
+fn a_relationship_is_checked_too_and_a_view_of_edges_still_reads() {
+    let database = db();
+    for sql in [
+        "INSERT INTO tag VALUES ('a', 'x')",
+        "INSERT INTO knows VALUES (NULL, 'a', 'a', 1)",
+    ] {
+        database.execute(sql, &[]).unwrap();
+    }
+    let query = "MATCH (l:log) MATCH ()-[r:knows]->() SET l.seen = 1 RETURN r.since";
+    let message = refusal(&database, query);
+    assert!(message.contains("whose key id is null"), "{message}");
+
+    // an edge table that nothing keeps unique is only read by this statement
+    let database = db();
+    for sql in [
+        "CREATE TABLE likes(id INTEGER, a TEXT, b TEXT)",
+        "INSERT INTO tag VALUES ('a', 'x')",
+        "INSERT INTO likes VALUES (7, 'a', 'a')",
+        "CREATE OR REPLACE PROPERTY GRAPH g VERTEX TABLES (tag, log) EDGE TABLES (likes KEY (id) SOURCE KEY (a) REFERENCES tag (name) DESTINATION KEY (b) REFERENCES tag (name))",
+    ] {
+        database.execute(sql, &[]).unwrap();
+    }
+    let query = "MATCH (l:log) MATCH ()-[r:likes]->() SET l.seen = 1 RETURN r.id AS id";
+    let rows = database.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(format!("{rows:?}"), "[[Integer(7)]]");
+}
+
+#[test]
 fn a_read_after_a_write_names_the_with_that_runs_it() {
     let db = db();
     let message = refusal(&db, "CREATE (:log) MATCH (l:log) RETURN l.seen");

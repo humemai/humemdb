@@ -28,3 +28,9 @@ lto = "fat"
 [[bin]]
 name = "route-scenario"
 path = "src/main.rs"
+
+# A full read with nothing to filter, group, sort, or join, on each engine (issue #985); see full-read/.
+[[bin]]
+name = "full-read"
+path = "src/full_read.rs"
+required-features = ["analytics"]

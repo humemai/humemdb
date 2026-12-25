@@ -115,6 +115,7 @@ Per run (`k` lines of the result file): every heavy read (`ns`, engine, `avail`,
 | file | what it is |
 |---|---|
 | `src/main.rs` | `route-scenario <tune\|held\|series> <rows> <sqlite\|duckdb\|router> <duckdb-threads> <work.db> <out.jsonl>`; the file is removed at the end |
+| `full-read/`, `src/full_read.rs` | a full read without filter, grouping, sort, or join on both engines, engine forced (#985): tables of 3 integer columns, 10 mixed columns, and one text of 1,000 characters, at 100k and 1M rows, all columns and one column; `full-read/make-kit.sh <commit> <dest>` builds its kit |
 | `summarize.py` | the tables and verdicts; `--strict` fails on a wrong answer or arms that replayed different traces |
 | `smoke.sh <work> [rows]` | untimed, 20,000 rows, all arms and traces, `--strict` summary; fails when a model prints no scored read. Not a result |
 | `make-kit.sh <commit> <dest>` | builds the folder for the study root (`run_ab.sh`, `config.env`, `README.txt`, `COMMIT`, `src/`, `SHA256SUMS`) from a commit |

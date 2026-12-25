@@ -963,9 +963,6 @@ zmij-1.0.23
 Crates it is linked from that Rust's list leaves out:
 
 addr2line-0.27.1
-adler2-2.0.1
-memchr-2.8.3
-miniz_oxide-0.9.1
 object-0.39.1
 
 ====================================================================================================
@@ -5102,14 +5099,6 @@ conflicts with the conditions of the GPLv2, you may retroactively and
 prospectively choose to deem waived or otherwise exclude such Section(s) of
 the License, but only in their entirety and only with respect to the Combined
 Software.
-
-====================================================================================================
-memchr-2.8.3 (COPYING)
-====================================================================================================
-
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
 
 ====================================================================================================
 miniz_oxide-0.9.1 (LICENSE)

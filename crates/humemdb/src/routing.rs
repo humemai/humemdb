@@ -1308,7 +1308,8 @@ impl Database {
                 .as_ref()
                 .and_then(|e| e.clone())
                 .map(|e| worth::decide(&e.with_observed(seen), 0, 0.0));
-            if let (Some(v), true) = (v, price > 0.0)
+            // no read waits for a retry of work that the writes outran
+            if let (Some(v), true) = (v, price > 0.0 && !self.copy_gave_up_for_log())
                 && v.saving > price
             {
                 let est = pre.expect("pre").expect("sized").with_observed(seen);
@@ -1401,7 +1402,11 @@ impl Database {
         let debt = self.shared.judged.backoff();
         let missed = self.shared.missed.get();
         let wait = worth::cost::catchup_ns(est.duck_rows, pending);
-        let held_back = verdict.catch_up && !worth::due(verdict.saving, missed, wait, debt);
+        // after work that gave up for SQLite's log, a read that repays a catch-up by itself waits its turn too
+        let gave_up = self.copy_gave_up_for_log();
+        let own = gave_up && verdict.duckdb && pending > 0;
+        let held_back =
+            (verdict.catch_up || own) && !worth::due(verdict.saving, missed, wait, debt);
         if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
@@ -1417,7 +1422,7 @@ impl Database {
                 Started::Failed(why) => last_work_failed(&why),
             });
         }
-        if !verdict.duckdb {
+        if !verdict.duckdb || held_back {
             // a read that a fresh copy would have won adds to the sum what SQLite really takes for it beyond DuckDB's
             // time, once SQLite has run it (`observe_sqlite`, #748)
             if verdict.saving > 0.0 {
@@ -1427,8 +1432,13 @@ impl Database {
                 }));
             }
             if held_back {
+                let why = if gave_up {
+                    "the last one gave up as SQLite's log grew too large while writes went on"
+                } else {
+                    "the last background work of the copy has not answered a read yet"
+                };
                 return Err(format!(
-                    "SQLite: the catch-up is held back, the last background work of the copy has not answered a read yet. {}",
+                    "SQLite: the catch-up is held back, {why}. {}",
                     verdict.reason
                 ));
             }
@@ -1469,7 +1479,6 @@ impl Database {
                     price = size(true)?;
                 }
                 // a build that gave up for the log is not waited for again at once: it waits its turn as any unused work
-                let gave_up = self.copy_gave_up_for_log();
                 if verdict.saving > price && !gave_up {
                     if quick_first(&est) {
                         return Err(QUICK.into());

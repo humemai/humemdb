@@ -223,7 +223,7 @@ pub(crate) struct State(
 
 #[derive(Default)]
 struct LogBound {
-    /// Whether the last build of the copy gave up for it.
+    /// A build or catch-up gave up for it, and none has left the copy usable since.
     gave_up: std::sync::atomic::AtomicBool,
     /// Test only: stands for [`log_growth_limit`] when not zero.
     most: std::sync::atomic::AtomicU64,
@@ -1124,6 +1124,13 @@ impl Database {
         // at every read: it is remembered at the position of the log that its own snapshot read, so a fix committed
         // meanwhile is seen as a change (#823)
         let (version, position) = *lock(&self.shared.analytics.6);
+        // a read's own catch-up that the writes outran counts as unused work: the next one waits longer (`Memo::backoff`)
+        if gate.is_some() && synced.as_ref().is_err_and(log_grew) {
+            self.shared
+                .judged
+                .unrepaid
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Err(e) = &synced
             && gate.is_some()
             && !busy(e)
@@ -1527,7 +1534,7 @@ impl Database {
         }
     }
 
-    /// Whether the last build of the copy gave up because SQLite's log grew too large (#1039).
+    /// Whether a build or catch-up gave up because SQLite's log grew too large, and the copy was not usable since (#1039).
     pub(crate) fn copy_gave_up_for_log(&self) -> bool {
         self.shared
             .analytics
@@ -2146,14 +2153,21 @@ impl Database {
             let mark = |prev: &str, most: Option<std::time::Duration>| {
                 self.mark_token(prev, most.unwrap_or(usual))
             };
+            let gave_up = &self.shared.analytics.12.gave_up;
             // the copy's lock is held: the checkpoint comes after it (`tidy`)
-            match self.snapshot_ending(false, |c| {
+            let stepped = self.snapshot_ending(false, |c| {
                 let state = &self.shared.analytics;
                 step(c, path, slot, abandon, gate, keep, state, &mark, &|| {
                     self.watch_log()
                 })
+            });
+            match stepped.inspect_err(|e| {
+                if log_grew(e) {
+                    gave_up.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             })? {
                 Step::Done { trim } => {
+                    gave_up.store(false, std::sync::atomic::Ordering::Relaxed);
                     // a catch-up or a build, whoever asked for it: what a later write measures its backlog from
                     if let Some(side) = slot.as_ref() {
                         let at = &self.shared.analytics.11.at;
@@ -2947,12 +2961,14 @@ fn step(
     }
     let tables = tables(c)?;
     let mark = |prev: &str| mark(prev, most);
+    // one for this snapshot, from its first long work to its end
+    let mut log = None;
     if usable {
         let side = slot.as_mut().expect("usable");
         // a catch-up of one chunk of changes is over before the log can grow much, and opens no connection for it
-        let log = (high - side.watermark > CHUNK as i64)
-            .then(watch)
-            .transpose()?;
+        if high - side.watermark > CHUNK as i64 {
+            log = Some(watch()?);
+        }
         // a catch-up on the thread of the background build (no gate) asks first whether the database is still in use (#748)
         if gate.is_none() && abandon() {
             return Err(analytics_error(
@@ -3015,9 +3031,10 @@ fn step(
         return Ok(Step::Refused(NEEDS_WORK.into()));
     }
     let started = std::time::Instant::now();
-    let gave_up = &state.12.gave_up;
-    gave_up.store(false, std::sync::atomic::Ordering::Relaxed);
-    let log = watch()?;
+    let log = match log {
+        Some(log) => log,
+        None => watch()?,
+    };
     let go_on = || {
         if abandon() {
             return Err(analytics_error(
@@ -3036,8 +3053,7 @@ fn step(
         high,
         &go_on,
         &mark,
-    )
-    .inspect_err(|e| gave_up.store(log_grew(e), std::sync::atomic::Ordering::Relaxed))?;
+    )?;
     state.10.add(7, started.elapsed().as_nanos() as u64);
     Ok(Step::Done { trim: Some(high) })
 }
@@ -3846,13 +3862,13 @@ mod tests {
         }
         probe.release();
         work_ends(&db);
-        // only a build that gave up holds the next build back
-        assert!(!db.copy_gave_up_for_log());
+        assert!(db.copy_gave_up_for_log());
         assert!(db.build_failure(None).is_none());
         assert!(log_empties(&file), "nothing holds a snapshot");
         // the copy is as it was, and takes all the changes now that the writes have stopped
         assert_eq!(ready_pending(&db), 7_000);
         duck_agrees(&db);
+        assert!(!db.copy_gave_up_for_log());
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3871,9 +3887,34 @@ mod tests {
         assert!(why.contains(super::LOG_GREW), "{why}");
         assert!(db.build_failure(Some(i64::MAX)).is_none());
         assert!(db.build_failure(None).is_none());
+        assert!(db.copy_gave_up_for_log());
+        assert_eq!(db.route_unrepaid(), 1);
         most.store(64 << 10, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(ready_pending(&db), 3_000);
         duck_agrees(&db);
+        assert!(!db.copy_gave_up_for_log());
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // after a catch-up that the writes outran, a read that would repay one by itself waits its turn too
+    #[test]
+    fn a_read_does_not_catch_up_again_at_once_after_one_gave_up() {
+        let (db, dir) = long_to_copy("1039-held", 64 << 10);
+        duck_agrees(&db);
+        db.set_route_observing(false);
+        db.set_copy_keep_every(u64::MAX);
+        append(&db, 10);
+        let gave_up = &db.shared.analytics.12.gave_up;
+        gave_up.store(true, std::sync::atomic::Ordering::Relaxed);
+        db.set_route_unrepaid(8);
+        let held = db.query_routed(TOTALS, &[]).unwrap();
+        assert_eq!(held.engine, crate::Engine::Sqlite, "{}", held.reason);
+        assert!(held.reason.contains("gave up"), "{}", held.reason);
+        db.set_route_unrepaid(0);
+        let now = db.query_routed(TOTALS, &[]).unwrap();
+        assert_eq!(now.engine, crate::Engine::DuckDb, "{}", now.reason);
+        assert!(!db.copy_gave_up_for_log());
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -33,7 +33,7 @@ pub(crate) type Shared = BTreeSet<(String, String)>;
 /// rows it starts from in front of the statement.
 pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
     let mut rows = Vec::new();
-    walk(plan, false, shared, m, &mut rows);
+    walk(plan, shared, m, &mut rows);
     if rows.is_empty() {
         return;
     }
@@ -44,49 +44,30 @@ pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
 
 /// Innermost first, since the rows before a pattern may hold an earlier one that is restricted.
 /// Each entry of `rows` is still the relation as it was: [`project`] makes it a table.
-///
-/// `grouped`: a `SELECT` over `p` is an aggregate or `DISTINCT`, which is where SQLite cannot merge
-/// a `UNION ALL` into an inner join and builds it whole.
-fn walk(p: &mut Plan, grouped: bool, shared: &Shared, m: &Mapping, rows: &mut Vec<(String, Plan)>) {
-    let grouped = match p {
-        Plan::Aggregate { .. } | Plan::Project { distinct: true, .. } => true,
-        // a subquery with a LIMIT stays one of its own, whatever is over it
-        Plan::Limit { .. } => false,
-        _ => grouped,
-    };
+fn walk(p: &mut Plan, shared: &Shared, m: &Mapping, rows: &mut Vec<(String, Plan)>) {
     // the `WHERE` of an inner join sits right above it
     if let Plan::Filter { input, predicate } = p
         && matches!(**input, Plan::Join { .. })
     {
         for child in parts(input).1 {
-            walk(child, grouped, shared, m, rows);
+            walk(child, shared, m, rows);
         }
-        let mut terms = Vec::new();
-        split(predicate.clone(), &mut terms);
-        let all = terms.len();
-        restrict_join(input, &mut terms, grouped, shared, m, rows);
-        if terms.len() == all {
-            return;
-        }
-        match terms.into_iter().reduce(and) {
-            Some(rest) => *predicate = rest,
-            None => *p = std::mem::replace(input.as_mut(), Plan::Unit),
-        }
+        let mut above = Vec::new();
+        conjuncts(predicate, &mut above);
+        restrict_join(input, &above, shared, m, rows);
         return;
     }
     for child in parts(p).1 {
-        walk(child, grouped, shared, m, rows);
+        walk(child, shared, m, rows);
     }
-    restrict_join(p, &mut Vec::new(), grouped, shared, m, rows);
+    restrict_join(p, &[], shared, m, rows);
 }
 
 /// Restricts the right side of `p`, when it is a join that SQLite would build whole. `above` holds
-/// the terms of the `WHERE` over an inner join: those that read the earlier rows only go with them
-/// into their table.
+/// the terms of the `WHERE` over an inner join.
 fn restrict_join(
     p: &mut Plan,
-    above: &mut Vec<SExpr>,
-    grouped: bool,
+    above: &[&SExpr],
     shared: &Shared,
     m: &Mapping,
     rows: &mut Vec<(String, Plan)>,
@@ -107,28 +88,20 @@ fn restrict_join(
         return;
     }
     let mut branches: Vec<&mut Plan> = match input.as_mut() {
-        // SQLite merges a UNION ALL into an inner join, and then searches from the earlier rows,
-        // unless the rows are grouped
-        Plan::Union { inputs, .. } if *outer || grouped => inputs.iter_mut().collect(),
+        Plan::Union { inputs, .. } => inputs.iter_mut().collect(),
         // SQLite merges one SELECT of one table into the join, and one of several tables too
         // where the join is inner
         one @ Plan::Project { .. } if *outer && tables(one).len() > 1 => vec![one],
         _ => return,
     };
-    let mut aliases = BTreeSet::new();
-    named(left, &inside(rows), &mut aliases);
-    let earlier_only = |e: &SExpr| {
-        let read = read_by(e);
-        !*outer && !read.is_empty() && read.iter().all(|(a, _)| aliases.contains(a))
-    };
-    let moved: Vec<&SExpr> = above.iter().filter(|t| earlier_only(t)).collect();
-    if !few(left, &moved, m) {
+    // earlier rows that may be most of a table: searching from each costs more than one pass
+    if !few(left, m) {
         return;
     }
     // a pattern that looks a value up starts from it, which may be far less than the earlier rows
     let mut own = Vec::new();
     conjuncts(on, &mut own);
-    own.extend(above.iter());
+    own.extend(above);
     if own.into_iter().any(|t| looks_up(t, alias)) {
         return;
     }
@@ -173,16 +146,7 @@ fn restrict_join(
             table: name.clone(),
             alias: name.clone(),
         };
-        let mut earlier_rows = std::mem::replace(left.as_mut(), scan);
-        let (moved, kept): (Vec<SExpr>, Vec<SExpr>) =
-            std::mem::take(above).into_iter().partition(earlier_only);
-        *above = kept;
-        if let Some(predicate) = moved.into_iter().reduce(and) {
-            earlier_rows = Plan::Filter {
-                input: Box::new(earlier_rows),
-                predicate,
-            };
-        }
+        let earlier_rows = std::mem::replace(left.as_mut(), scan);
         rows.push((name, earlier_rows));
         return;
     }
@@ -191,15 +155,11 @@ fn restrict_join(
 /// The largest literal `LIMIT` that makes the rows before it few.
 const MAX_FEW: i64 = 1000;
 
-/// Whether the rows of `p`, under the `WHERE` terms `above` it, are few however large the graph
-/// is: each part of them holds a node found by a whole unique key, or is what a `LIMIT` of at
+/// Whether the rows of `p` are few however large the graph is: each part of them holds a node found by a whole unique key, or is what a `LIMIT` of at
 /// most [`MAX_FEW`] leaves, and everything else is reached from those. A range, an `IN` list, or
 /// any other equality may keep most of a table, and then the pattern is read whole.
-fn few(p: &Plan, above: &[&SExpr], m: &Mapping) -> bool {
+fn few(p: &Plan, m: &Mapping) -> bool {
     let mut graph = Joined::default();
-    for t in above {
-        conjuncts(t, &mut graph.terms);
-    }
     graph.read(p) && graph.all_found(m)
 }
 
@@ -407,16 +367,6 @@ fn looks_up(t: &SExpr, alias: &str) -> bool {
 
 fn and(a: SExpr, b: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
-}
-
-fn split(e: SExpr, out: &mut Vec<SExpr>) {
-    match e {
-        SExpr::Binary(SqlOp::And, a, b) => {
-            split(*a, out);
-            split(*b, out);
-        }
-        e => out.push(e),
-    }
 }
 
 fn conjuncts<'e>(e: &'e SExpr, out: &mut Vec<&'e SExpr>) {

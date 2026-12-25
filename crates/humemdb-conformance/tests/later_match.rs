@@ -241,8 +241,6 @@ const UNCHANGED: &[&str] = &[
     "MATCH (a:Person) WITH a LIMIT 1000 MATCH (a)-[:KNOWS]-(f:Person) WHERE f.id = 3 RETURN DISTINCT a.id",
     // the pattern looks a value up, and starts from it
     "MATCH (a:Person {id: 2}) OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c:Person {name: 'p1'}) RETURN count(c)",
-    // nothing groups the rows: SQLite takes the join into each branch, and a LIMIT stops early
-    "MATCH (a:Person) WITH a LIMIT 10 MATCH (a)-[:KNOWS]-(f) RETURN f.id LIMIT 1",
     // the order of a WITH ... ORDER BY stays for what reads it, through two later patterns
     "MATCH (a:Person) WITH a ORDER BY a.name DESC, a.id DESC LIMIT 9 MATCH (a)-[:KNOWS]-(f) MATCH (a)-[:KNOWS]-(g) RETURN collect(a.id)",
     // a range leaves the earlier rows as many as the graph: the pattern is read as it was
@@ -253,13 +251,10 @@ const UNCHANGED: &[&str] = &[
     "MATCH (a:Person) WHERE a.age > 0 MATCH (a)-[:KNOWS]-(b:Person {name: 'p1'}) RETURN count(*)",
     "MATCH (a:Person) WHERE a.age > 0 MATCH (a)-[:KNOWS]-(b:Person) WHERE b.name IN ['p1', 'p2'] RETURN count(*)",
     "MATCH (a:Person) WHERE a.age > 0 OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c:Person {name: 'p1'}) RETURN count(c)",
-    // rows that are not grouped: SQLite merges the UNION ALL into the join, and a LIMIT stops early
-    "MATCH (a:Person) WHERE a.age > 0 MATCH (a)-[:KNOWS]-(c) RETURN a.id, c.id",
     // every person narrows nothing
     "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(b:Person {name: 'p1'}) RETURN count(b)",
     "MATCH (a:Person) MATCH (a)-[:KNOWS*1..2]-(f) WHERE a.id = 2 RETURN f.id",
     "MATCH (a:Person {id: 2}) OPTIONAL MATCH (b:Person)-[:KNOWS]->(c) WHERE b.id = a.id + 1 RETURN c.id",
-    "MATCH (a:Person {id: 2}) MATCH (a)-[:KNOWS]-(f) RETURN f.id",
     "MATCH (a:Person)-[:KNOWS]->(b) MATCH (b)-[:KNOWS]->(c) RETURN count(*)",
 ];
 

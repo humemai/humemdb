@@ -123,7 +123,7 @@ A reader of a memory can still be misled by text that someone else stored in it.
 
 Three tools: `schema`, `read`, and `write`. A client with the read token does not see `write`. The answers are cut at the limits above and say so. The errors name the form to write, as the library's do. The token goes into the `Authorization` header; MCP's own OAuth flow is optional in the [specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) and is left out.
 
-The current MCP version keeps no session, so it fits a server without open transactions. The official Rust kit, [`rmcp`](https://crates.io/crates/rmcp) (Apache-2.0), mounts into an `axum` (MIT) program. Its check of `Origin` is off by default and must be switched on.
+The current MCP version keeps no session, so it fits a server without open transactions. The official Rust kit, [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) (Apache-2.0), mounts into an `axum` (MIT) program. Its check of `Origin` is off by default and must be switched on.
 
 ## Python client
 

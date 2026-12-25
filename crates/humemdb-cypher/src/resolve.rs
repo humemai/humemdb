@@ -551,7 +551,7 @@ impl Bound {
                     };
                     let ty = if vector {
                         Type::Vector
-                    } else if self.is_open_key(m, &i.expr) && !i.aggregate {
+                    } else if self.is_open_key(m, &i.expr) {
                         // read as JSON text, so that a stored true comes back as one
                         Type::Json
                     } else {
@@ -653,9 +653,12 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     let (v, name) = match e {
         Expr::Var(v) => return vars[*v].open_key,
         Expr::Prop(v, name) => (v, name),
-        // a value out of a map, a list, or a parameter that the query gives no type for: its
-        // JSON type travels with it, as a key of a JSON column's does (#820)
-        Expr::Field(..) | Expr::Index(..) => return type_of(m, vars, e) == Type::Any,
+        // a value out of a map, a list, or a parameter that the query gives no type for, and a
+        // value of a JSON column out of one: its JSON type travels with it, as a key of a JSON
+        // column's does (#820, #1034)
+        Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _) => {
+            return matches!(type_of(m, vars, e), Type::Any | Type::Json);
+        }
         // branches of several types: each branch tells its own type
         Expr::Case(..) | Expr::Call(Func::Coalesce, _) => {
             if type_of(m, vars, e) != Type::Any {

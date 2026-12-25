@@ -3138,9 +3138,8 @@ impl Planner<'_> {
                 }
                 _ => {
                     // a key of a JSON column, or a value that an earlier `WITH` made from one
-                    let kind = if !it.aggregate {
+                    let kind = if self.b.is_open_key(self.m, &it.expr) {
                         self.json_kind(&it.expr)?
-                            .filter(|_| self.b.is_open_key(self.m, &it.expr))
                     } else {
                         None
                     };
@@ -3166,7 +3165,7 @@ impl Planner<'_> {
                             ],
                             otherwise: Some(Box::new(kind)),
                         };
-                        if p.aggregating {
+                        if p.aggregating && !it.aggregate {
                             group_by.push(kind.clone());
                         }
                         items.push((kind, n.clone()));
@@ -3187,7 +3186,7 @@ impl Planner<'_> {
                             otherwise: None,
                         };
                         let n = self.name("j");
-                        if p.aggregating {
+                        if p.aggregating && !it.aggregate {
                             group_by.push(class.clone());
                         }
                         items.push((class, n.clone()));
@@ -3521,6 +3520,55 @@ impl Planner<'_> {
         })
     }
 
+    /// Whether `e` is a value that SQL or an open graph stored and that may be no list: a
+    /// property of an open node or relationship, or a value of a JSON column.
+    fn is_stored(&self, e: &Expr) -> bool {
+        // a vector column always holds a list, and a parameter is sent as what it is
+        !self.is_vector_prop(e)
+            && !matches!(e, Expr::Param(..))
+            && (matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e)
+                || self.b.type_of(self.m, e) == Type::Json)
+    }
+
+    /// The copy does not tell the JSON types apart as SQLite does: such a read stays on SQLite.
+    fn stored_on_sqlite(&self) -> Result<(), Error> {
+        if self.strict {
+            return Err(self.refuse("read.map_list", "read it from SQLite"));
+        }
+        Ok(())
+    }
+
+    /// `size()` of a stored value: the characters of a string, the elements of a list, and 0
+    /// for any other value.
+    #[inline(never)]
+    fn size_of_stored(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        self.stored_on_sqlite()?;
+        let j = self.json(e)?;
+        let v = self.value(e)?;
+        let text = eq(
+            SExpr::Call(SqlFn::JsonType, vec![j.clone()]),
+            SExpr::Str("text".into()),
+        );
+        let chars = SExpr::Call(
+            SqlFn::Length,
+            vec![SExpr::Call(SqlFn::JsonGet, vec![j, SExpr::Str("$".into())])],
+        );
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![(text, chars)],
+            otherwise: Some(Box::new(SExpr::Call(SqlFn::JsonLength, vec![v]))),
+        })
+    }
+
+    /// The list that `IN` searches: a stored value that is no list is a list of that one value.
+    fn searched(&mut self, b: &Expr) -> Result<SExpr, Error> {
+        if self.is_stored(b) {
+            self.elements_of(b)
+        } else {
+            self.list(b)
+        }
+    }
+
     /// The list whose elements `UNWIND` and the brackets of a list bind. A stored value that is
     /// no list is a list of that one value, with its own JSON type: of a property of an open
     /// node or relationship, or of a JSON column. [`Planner::unwound`] does the rest.
@@ -3529,11 +3577,13 @@ impl Planner<'_> {
         if self.is_vector_prop(e) {
             return self.unwound(e);
         }
+        // (a value that carries its JSON type, and the variable of an open list, which is typed
+        // by its items, are read by `unwound`)
         let open = matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e);
-        // (the variable of an open list is typed by its items, which `unwound` reads)
-        if !open && (self.b.type_of(self.m, e) != Type::Json || self.b.is_open_key(self.m, e)) {
+        if !self.is_stored(e) || !open && self.b.is_open_key(self.m, e) {
             return self.unwound(e);
         }
+        self.stored_on_sqlite()?;
         // a JSON column is its own JSON text; a key of an open node is read with `->`
         let j = if open { self.json(e)? } else { self.value(e)? };
         let kind = SExpr::Call(SqlFn::JsonType, vec![j.clone()]);
@@ -3624,7 +3674,10 @@ impl Planner<'_> {
         }
         if matches!(
             e,
-            Expr::Field(..) | Expr::Index(..) | Expr::Case(..) | Expr::Call(Func::Coalesce, _)
+            Expr::Field(..)
+                | Expr::Index(..)
+                | Expr::Case(..)
+                | Expr::Call(Func::Coalesce | Func::Head | Func::Last, _)
         ) && self.b.is_open_key(self.m, e)
         {
             return self.carried_json(e);
@@ -3885,7 +3938,7 @@ impl Planner<'_> {
         b: &Expr,
         keep: Option<&'static str>,
     ) -> Result<SExpr, Error> {
-        let list = self.list(b)?;
+        let list = self.searched(b)?;
         // a null list reads as the list `[null]`, which gives null for every `x`, where the
         // empty set of `json_each` would give false; the form stays `x IN (SELECT ... json_each)`
         // so that an index on `x` is searched (a CASE around it makes it a scan)
@@ -4090,7 +4143,7 @@ impl Planner<'_> {
                 let Some(ka) = ka else {
                     return Ok(None);
                 };
-                let list = self.list(b)?;
+                let list = self.searched(b)?;
                 self.quantifiers += 1;
                 let alias = format!("q{}", self.quantifiers);
                 let element = col(&alias, "value");
@@ -4531,6 +4584,13 @@ impl Planner<'_> {
                     vec![b, SExpr::Str(path)],
                 )));
             }
+            Expr::Call(f @ (Func::Head | Func::Last), args) if self.b.is_open_key(self.m, e) => {
+                let b = self.list(&args[0])?;
+                return Ok(Some(SExpr::Call(
+                    SqlFn::JsonType,
+                    vec![b, SExpr::Str(end_path(*f).into())],
+                )));
+            }
             Expr::Case(subject, branches, otherwise) if self.b.is_open_key(self.m, e) => {
                 let kinded = match subject {
                     Some(s) => self.kinded_case(s, branches)?,
@@ -4915,19 +4975,17 @@ impl Planner<'_> {
                     one(SqlFn::Length, self)?
                 }
             }
+            Func::Size if self.is_stored(&args[0]) => self.size_of_stored(&args[0])?,
             Func::Size
                 if self.b.is_open_key(self.m, &args[0]) && !matches!(&args[0], Expr::Prop(..)) =>
             {
                 self.size_of_kinded(&args[0])?
             }
             Func::Size => SExpr::Call(SqlFn::JsonLength, vec![self.unwound(&args[0])?]),
-            Func::Head | Func::Last => {
-                let path = if f == Func::Head { "$[0]" } else { "$[#-1]" };
-                SExpr::Call(
-                    SqlFn::JsonGet,
-                    vec![self.list(&args[0])?, SExpr::Str(path.into())],
-                )
-            }
+            Func::Head | Func::Last => SExpr::Call(
+                SqlFn::JsonGet,
+                vec![self.list(&args[0])?, SExpr::Str(end_path(f).into())],
+            ),
             Func::HasLabel => {
                 let (_, lay) = var(self)?;
                 let Some(Expr::Str(label)) = args.get(1) else {
@@ -6211,6 +6269,11 @@ fn tagged(e: SExpr, t: &Type) -> SExpr {
             ))),
         }],
     )
+}
+
+/// The path of what `head()` or `last()` gives.
+fn end_path(f: Func) -> &'static str {
+    if f == Func::Head { "$[0]" } else { "$[#-1]" }
 }
 
 fn as_json(e: SExpr, t: &Type) -> SExpr {

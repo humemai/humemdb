@@ -2036,6 +2036,34 @@ fn a_new_row_that_would_take_a_leftover_relationship_is_refused() {
     }
 }
 
+// the registry's key has no affinity: a key column compared with it as it is would not search
+// the registry's index, and each new node would read every registry row of its table
+#[test]
+fn the_leftover_check_searches_the_registry_by_the_key() {
+    let db = with_person();
+    db.cypher("CREATE (:person {id: 7, name: 'a'})-[:Q]->(:N)", &[])
+        .unwrap();
+    let steps = db
+        .explain("CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)", &[])
+        .unwrap()
+        .steps;
+    assert!(
+        steps
+            .iter()
+            .filter_map(|s| s.sql.as_deref())
+            .any(|q| q.contains("WHERE tbl = 'person' AND key = +n.\"id\""))
+    );
+    let plan = db
+        .query(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM person AS n \
+             WHERE (SELECT nid FROM humemdb_open_proxy WHERE tbl = 'person' AND key = +n.id) = 1",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert!(format!("{plan:?}").contains("tbl=? AND key=?"), "{plan:?}");
+}
+
 // #950: the open graph's sources, one for each type, ask one question of its one edge table
 #[test]
 fn a_create_checks_the_edge_table_once_for_each_new_node_and_end() {

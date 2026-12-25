@@ -270,10 +270,11 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
 }
 
 /// The registry row of the row of `table` whose key is the expression `key` (null when there is
-/// none).
+/// none). The `+` takes the affinity off a key column: the registry's `key` has none, and SQLite
+/// could not search its index by a comparison that applies one.
 pub fn proxy_of(table: &str, key: &str) -> String {
     format!(
-        "(SELECT nid FROM {PROXY_TABLE} WHERE tbl = {} AND key = {key})",
+        "(SELECT nid FROM {PROXY_TABLE} WHERE tbl = {} AND key = +{key})",
         literal(table)
     )
 }

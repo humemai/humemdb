@@ -534,6 +534,38 @@ fn a_statement_that_goes_on_after_a_write_is_all_or_nothing() {
     assert_eq!(count(&db, "note"), Value::from(5));
 }
 
+/// A `WITH` between writes refuses what the next part would read wrong.
+#[test]
+fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, born DATE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
+         b INTEGER REFERENCES p(id), since INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS) \
+         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
+         LABEL knows PROPERTIES ALL COLUMNS)",
+    )
+    .unwrap();
+    for query in [
+        // a date inside a map that the statement built
+        "MATCH (a:p) SET a.id = a.id WITH a, {at: a.born} AS m \
+         MATCH (q:p) WHERE q.born = m.at CREATE (:p)",
+        "MATCH (a:p) SET a.id = a.id WITH properties(a) AS m CREATE (:p {born: m.born})",
+        // the ends of a relationship, under another name
+        "MATCH (:p)-[r:knows]->() SET r.since = 1 WITH r WITH r AS s \
+         CREATE (:p {id: startNode(s).id})",
+        "MATCH (a:p) DELETE a WITH a CREATE (:p) WITH a CREATE (:p)",
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { feature, .. }) => {
+                assert_eq!(feature, "write.multipart", "{query}")
+            }
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
     let (_file, db) = database();

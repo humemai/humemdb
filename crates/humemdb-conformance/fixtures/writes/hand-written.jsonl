@@ -214,6 +214,9 @@
 {"id": "multipart.later_error", "fixture": "toy", "title": "an error in the later part leaves nothing behind", "statement": "MERGE (c:City {id: 4}) ON CREATE SET c.name = 'Leiden' WITH c CREATE (:City {id: 5, name: 'Delft'})"}
 {"id": "multipart.three_parts", "fixture": "toy", "title": "three writes in a row", "statement": "CREATE (a:City {id: 4, name: 'A'}) WITH a CREATE (b:City {id: 5, name: 'B'}) WITH a, b CREATE (p:Person {id: 8, name: 'P'})-[:LIVES_IN]->(a) RETURN a.name AS a, b.name AS b, p.id AS p"}
 {"id": "multipart.set_new_node", "fixture": "toy", "title": "a later SET changes a node that the statement created", "statement": "CREATE (p:Person {id: 7, name: 'Gus'}) WITH p SET p.age = 3 RETURN p.age AS age"}
+{"id": "multipart.delete_last", "fixture": "toy", "title": "the last part deletes", "statement": "CREATE (c:City {id: 4, name: 'Leiden'}) WITH c MATCH (p:Person {id: 5}) DETACH DELETE p"}
+{"id": "multipart.delete_carried", "fixture": "toy", "title": "the last part deletes a relationship that passed the WITH", "statement": "MATCH (:Person {id: 1})-[r:KNOWS {id: 10}]->() SET r.since = 1999 WITH r DELETE r"}
+{"id": "multipart.delete_carried_node", "fixture": "toy", "title": "the last part deletes a node that passed the WITH", "statement": "MATCH (p:Person {id: 5}) SET p.age = 1 WITH p DELETE p"}
 {"id": "mixed.compare", "fixture": "mixed", "title": "a column of numbers that holds text: the text is not greater than 3", "statement": "MATCH (p:Person) WHERE p.age > 3 RETURN p.id AS id ORDER BY id"}
 {"id": "mixed.compare_less", "fixture": "mixed", "title": "and not less than 3 either", "statement": "MATCH (p:Person) WHERE p.age < 3 RETURN p.id AS id ORDER BY id"}
 {"id": "mixed.compare_not", "fixture": "mixed", "title": "NOT of an ordering that is null", "statement": "MATCH (p:Person) WHERE NOT (p.age < 3) RETURN p.id AS id ORDER BY id"}

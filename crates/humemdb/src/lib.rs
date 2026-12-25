@@ -4865,7 +4865,11 @@ impl Connection {
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
-                        notices.push(r.get(0)?);
+                        // two parts of a statement may each name one trigger (#939)
+                        let notice: String = r.get(0)?;
+                        if !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
                     }
                 }
                 other => {

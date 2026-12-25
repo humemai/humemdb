@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use super::compile_part;
 use crate::mapping::Mapping;
-use crate::resolve::{self, Bound, Change, Clause, Expr, Projection, SetOp, VarId, VarKind};
+use crate::resolve::{self, Bound, Change, Clause, Expr, Projection, SetOp, Type, VarId, VarKind};
 use crate::syntax::{self, Span};
 use crate::{Dialect, Error, ParameterCheck, Program, Step};
 
@@ -79,14 +79,16 @@ pub(super) fn compile(
     if cuts.is_empty() {
         return Ok(None);
     }
-    if bound
-        .clauses
+    // nothing comes after the last part, so it may delete; an earlier one may not, since the
+    // rows that pass on would name what is gone
+    let last = cuts.last().map_or(0, |&i| i + 1);
+    if bound.clauses[..last]
         .iter()
         .any(|c| matches!(c, Clause::Delete { .. }))
     {
         return Err(refuse(
             text,
-            "DELETE in a statement that goes on after a write is not built yet",
+            "DELETE before a WITH that a write follows is not built yet",
         ));
     }
     let mut program: Option<Program> = None;
@@ -97,9 +99,6 @@ pub(super) fn compile(
         let mut part = bound.clone();
         part.clauses = bound.clauses[start..end].to_vec();
         let later = &bound.clauses[end..];
-        if start > 0 && part.clauses.iter().any(|c| matches!(c, Clause::Search(_))) {
-            return Err(refuse(text, "a search after a write is not built yet"));
-        }
         let mut next = None;
         if !later.is_empty()
             && let Some(Clause::Project(with)) = part.clauses.last_mut()
@@ -152,11 +151,20 @@ fn passed_on(
     }
     let read = |v: VarId| later.iter().any(|c| reads(c, v));
     // the ends of a carried relationship, which `startNode()` and `endNode()` read without
-    // naming it, are not carried with it
+    // naming it, are not carried with it, under this name or a later one
     for item in &with.items {
-        if let VarKind::Relationship { start, end, .. } = &bound.vars[item.var].kind
-            && ([*start, *end].into_iter().flatten().any(read)
-                || later.iter().any(|c| in_pattern(c, item.var)))
+        if !matches!(bound.vars[item.var].kind, VarKind::Relationship { .. }) {
+            continue;
+        }
+        let names = names_of(bound, item.var, later);
+        let ends_read = names.iter().any(|&name| {
+            matches!(&bound.vars[name].kind, VarKind::Relationship { start, end, .. }
+                if [*start, *end].into_iter().flatten().any(read))
+        });
+        if ends_read
+            || later
+                .iter()
+                .any(|c| names.iter().any(|&name| in_pattern(c, name)))
         {
             return Err(refuse(
                 text,
@@ -170,15 +178,57 @@ fn passed_on(
         if let VarKind::Value(t) = &var.kind {
             // a key of a JSON column has its type beside it, which only the variable has
             let typed = !var.open_key || matches!(item.expr, Expr::Var(_));
-            if var.vector || var.path || t.is_temporal() || !typed {
+            // a map is known to hold no date only as a parameter gave it: a date inside one
+            // that the statement built would be read back as text
+            let dated = match t {
+                Type::List(x) => x.is_temporal() || matches!(**x, Type::Map | Type::Any),
+                Type::Map | Type::Any => true,
+                t => t.is_temporal(),
+            };
+            if var.vector || var.path || !typed || (dated && !from_parameter(bound, &item.expr)) {
                 return Err(refuse(
                     text,
-                    "a WITH between writes does not pass on a date, a vector, a path, or a value of unknown type",
+                    "a WITH between writes does not pass on a date, a vector, a path, or a map that the statement built",
                 ));
             }
         }
     }
     Ok(with.items.iter().map(|i| (i.var, column(i.var))).collect())
+}
+
+/// The variable `v` and every name that a later `WITH` gives it.
+fn names_of(bound: &Bound, v: VarId, later: &[Clause]) -> Vec<VarId> {
+    let mut names = vec![v];
+    for c in later {
+        if let Clause::Project(p) = c {
+            for item in &p.items {
+                if matches!(item.expr, Expr::Var(x) if names.contains(&x))
+                    && matches!(bound.vars[item.var].kind, VarKind::Relationship { .. })
+                {
+                    names.push(item.var);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether the value of `e` comes from a parameter alone: the parameter, a row that `UNWIND`
+/// takes from it, or a key of one.
+fn from_parameter(bound: &Bound, e: &Expr) -> bool {
+    match e {
+        Expr::Param(..) => true,
+        Expr::Field(base, _) | Expr::Index(base, _) => from_parameter(bound, base),
+        Expr::Var(v) => bound.clauses.iter().any(|c| match c {
+            Clause::Unwind { list, var } => var == v && from_parameter(bound, list),
+            Clause::Project(p) => p
+                .items
+                .iter()
+                .any(|i| i.var == *v && from_parameter(bound, &i.expr)),
+            _ => false,
+        }),
+        _ => false,
+    }
 }
 
 /// Whether the variable `v` is part of a pattern that the clause matches.
@@ -211,8 +261,15 @@ fn reads(c: &Clause, v: VarId) -> bool {
                 || p.order_by.iter().any(|(e, _)| m(e))
                 || [&p.skip, &p.limit, &p.filter].into_iter().flatten().any(m)
         }
-        // refused in a later part
-        Clause::Search(_) | Clause::Delete { .. } => false,
+        Clause::Search(s) => {
+            s.node == v
+                || m(&s.query)
+                || [&s.limit, &s.filter, &s.prefilter]
+                    .into_iter()
+                    .flatten()
+                    .any(m)
+        }
+        Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
         Clause::Create {
             nodes,
             relationships,

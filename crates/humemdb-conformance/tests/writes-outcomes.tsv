@@ -269,6 +269,9 @@ merge_rel.then_set	same answer	1 rows
 multipart.carried_relationship	same answer	1 rows
 multipart.carried_value	same answer	1 rows
 multipart.created_then_link	refused with a named fix	write.create.rel: 1:96: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the 
+multipart.delete_carried	same answer	0 rows
+multipart.delete_carried_node	same answer	0 rows
+multipart.delete_last	same answer	0 rows
 multipart.duplicate_key	same error	ConstraintValidationFailed
 multipart.duplicate_rows	same answer	3 rows
 multipart.edge_table	same answer	1 rows
@@ -332,7 +335,7 @@ record.set_after_delete	refused with a named fix	write.delete: a CREATE or SET a
 record.set_null_target	same answer	1 rows
 record.two_matches_two_values	refused with a named fix	write.set.property: two rows of the statement write the column age of one row of person from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation
 record.two_rows_two_values	refused with a named fix	write.set.property: two rows of the statement write the column age of one row of person from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation
-report.merge_after_delete	refused with a named fix	write.multipart: DELETE in a statement that goes on after a write is not built yet: split it into statements in one transaction block
+report.merge_after_delete	refused with a named fix	write.multipart: DELETE before a WITH that a write follows is not built yet: split it into statements in one transaction block
 report.merge_on_create_again	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
 report.merge_repeated_keys	same answer	4 rows
 report.plain_delete_keeps_relationships	same error	ConstraintValidationFailed

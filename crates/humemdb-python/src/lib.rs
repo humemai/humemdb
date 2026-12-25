@@ -1906,6 +1906,26 @@ impl Connection {
         })
     }
 
+    /// The indexes that would serve a SQL or Cypher statement, as rows with `action` (`create
+    /// index`, or `rewrite`), `statement` (SQL to run with `execute` or `query`), and `why`.
+    /// The statement is not run and nothing is created. No rows: nothing to suggest.
+    #[pyo3(signature = (statement, parameters=None, **kwparameters))]
+    fn advise(
+        &self,
+        py: Python<'_>,
+        statement: &str,
+        parameters: Option<&Bound<'_, PyDict>>,
+        kwparameters: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<CypherResult> {
+        let mut pairs = named_parameters(parameters, kwparameters)?;
+        let params = borrowed_parameters(&mut pairs)?;
+        let rows = self.run(py, |t| match t {
+            Target::Db(db) => db.advise(statement, &params),
+            Target::Tx(tx) => tx.advise(statement, &params),
+        })?;
+        Ok(CypherResult::from_rows(rows, false))
+    }
+
     /// What a Cypher statement would do, without running it: a dict with `access` (`read`,
     /// `write`, or `schema`), `parameters`, `columns` (each a dict with `name` and `type`),
     /// `steps` (each a dict with `kind`, `tables`, `sql`, and `parameters`), `notices`,

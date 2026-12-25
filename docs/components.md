@@ -84,7 +84,7 @@ Workspace members: `humemdb` 0.6.0, `humemdb-conformance` 0.6.0, `humemdb-crash`
 | `arrow-schema` | 60.2.0 | Apache-2.0 | `3e7574c4175c` | humemdb-python |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT | `f2032f911046` | humemdb (build or dev), humemdb-conformance (build), humemdb-crash (build), humemdb-cypher (build), humemdb-fuzz (build), humemdb-overhead (build), humemdb-python (build) |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | `3ded4057c258` | humemdb, humemdb-conformance, humemdb-crash, humemdb-fuzz, humemdb-overhead, humemdb-python |
-| `bumpalo` | 3.20.4 | MIT OR Apache-2.0 | `87a0cf66fd1e` | humemdb-python (cfg(not(target_arch = "wasm32")) or cfg(unix)) |
+| `bumpalo` | 3.20.4 | MIT OR Apache-2.0 | `87a0cf66fd1e` | humemdb, humemdb-crash, humemdb-overhead, humemdb-python |
 | `bytes` | 1.12.2 | MIT | `776dfebd015e` | humemdb-python |
 | `cc` | 1.15.0 | MIT OR Apache-2.0 | `6bcc41d6ea6a` | humemdb (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown"))) or dev or dev, cfg(all(target_family = "wasm", target_os = "unknown")) or dev, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-conformance (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-crash (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-fuzz (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-overhead (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-python (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown"))) or build, cfg(unix)) |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | `4e7648175b45` | humemdb-python |
@@ -95,6 +95,7 @@ Workspace members: `humemdb` 0.6.0, `humemdb-conformance` 0.6.0, `humemdb-crash`
 | `countme` | 3.0.1 | MIT OR Apache-2.0 | `7704b5fdd17b` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher, humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `crunchy` | 0.2.4 | MIT | `460fbee9c2c2` | humemdb-python (cfg(not(target_arch = "wasm32")) or cfg(target_arch = "spirv")) |
 | `decypher` | 0.7.1 | EUPL-1.2 OR MIT OR Apache-2.0 | `b06a99eb4af2` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher, humemdb-fuzz, humemdb-overhead, humemdb-python |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | `00d174d5400e` | humemdb, humemdb-crash, humemdb-overhead, humemdb-python |
 | `fallible-iterator` | 0.3.0 | MIT/Apache-2.0 | `2acce4a10f12` | humemdb, humemdb-conformance, humemdb-crash, humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `fallible-streaming-iterator` | 0.1.9 | MIT/Apache-2.0 | `7360491ce676` | humemdb, humemdb-conformance, humemdb-crash, humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `find-msvc-tools` | 0.1.18 | MIT OR Apache-2.0 | `4bdf85a5bc8b` | humemdb (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown"))) or dev or dev, cfg(all(target_family = "wasm", target_os = "unknown")) or dev, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-conformance (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-crash (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-fuzz (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-overhead (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-python (build or build, cfg(all(target_family = "wasm", target_os = "unknown")) or build, cfg(not(all(target_family = "wasm", target_os = "unknown"))) or build, cfg(unix)) |
@@ -110,12 +111,13 @@ Workspace members: `humemdb` 0.6.0, `humemdb-conformance` 0.6.0, `humemdb-crash`
 | `heck` | 0.5.0 | MIT OR Apache-2.0 | `2304e00983f8` | humemdb-python |
 | `iana-time-zone` | 0.1.65 | MIT OR Apache-2.0 | `e31bc9ad994b` | humemdb-python (cfg(unix)) |
 | `iana-time-zone-haiku` | 0.1.2 | MIT OR Apache-2.0 | `f31827a206f5` | humemdb-python (cfg(unix)) |
+| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | `79f7d9f3c5ad` | humemdb, humemdb-crash, humemdb-overhead, humemdb-python |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 | `3bd1574e617a` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev), humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 | `8dc09d215409` | humemdb-python (cfg(not(target_arch = "wasm32")) or cfg(unix)) |
 | `libc` | 0.2.191 | MIT OR Apache-2.0 | `65cd87c9a6d6` | humemdb-python |
 | `libm` | 0.2.16 | MIT | `b6d2cec3eae9` | humemdb-python |
 | `libsqlite3-sys` | 0.41.0 | MIT | `7afda52a0fe6` | humemdb, humemdb-conformance, humemdb-crash, humemdb-fuzz, humemdb-overhead, humemdb-python |
-| `log` | 0.4.35 | MIT OR Apache-2.0 | `5d15f86d12da` | humemdb-python (cfg(unix)) |
+| `log` | 0.4.35 | MIT OR Apache-2.0 | `5d15f86d12da` | humemdb, humemdb-crash, humemdb-overhead, humemdb-python |
 | `memchr` | 2.8.3 | Unlicense OR MIT | `cf8baf1c55e6` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher (dev), humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `memoffset` | 0.9.1 | MIT | `488016bfae45` | humemdb, humemdb-conformance, humemdb-crash, humemdb-cypher, humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `num-bigint` | 0.5.1 | MIT OR Apache-2.0 | `93e7820bc0a8` | humemdb-python |
@@ -147,6 +149,7 @@ Workspace members: `humemdb` 0.6.0, `humemdb-conformance` 0.6.0, `humemdb-crash`
 | `slab` | 0.4.12 | MIT | `0c790de23124` | humemdb-python (cfg(not(target_arch = "wasm32")) or cfg(unix)) |
 | `smallvec` | 1.16.6 | MIT OR Apache-2.0 | `3244542535d5` | humemdb, humemdb-conformance, humemdb-crash, humemdb-fuzz, humemdb-overhead, humemdb-python |
 | `sqlite-wasm-rs` | 0.7.1 | MIT | `96a699020b51` | humemdb (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown"))) or dev, cfg(all(target_family = "wasm", target_os = "unknown")) or dev, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-conformance (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-crash (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-fuzz (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-overhead (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-python (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(not(all(target_family = "wasm", target_os = "unknown")))) |
+| `sqlite3-parser` | 0.17.0 | Apache-2.0/MIT | `fbb44bfd84bf` | humemdb, humemdb-crash, humemdb-overhead, humemdb-python |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | `872831b642d1` | humemdb-python |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 | `4ae9ccbea3a7` | humemdb (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(any()) or cfg(not(all(target_family = "wasm", target_os = "unknown"))) or dev, cfg(all(target_family = "wasm", target_os = "unknown")) or dev, cfg(any()) or dev, cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-conformance (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(any()) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-crash (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(any()) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-cypher (dev, cfg(any())), humemdb-fuzz (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(any()) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-overhead (cfg(all(target_family = "wasm", target_os = "unknown")) or cfg(any()) or cfg(not(all(target_family = "wasm", target_os = "unknown")))), humemdb-python |
 | `target-lexicon` | 0.13.6 | Apache-2.0 WITH LLVM-exception | `8c447be3a2ab` | humemdb-python (build) |
@@ -238,7 +241,6 @@ The crates it adds, each pinned by its version and checksum in Cargo.lock:
 | `crypto-common` | 0.2.2 | MIT OR Apache-2.0 | `ce6e4c961d6c` |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 | `f1dd6dbb5841` |
 | `duckdb` | 1.20001.0 | MIT | `eb19e64a2117` |
-| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | `00d174d5400e` |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 | `e35d6e78f4ce` |
 | `filetime` | 0.2.30 | MIT/Apache-2.0 | `e1255e7a9f19` |
 | `flate2` | 1.1.11 | MIT OR Apache-2.0 | `626d4928326b` |
@@ -246,7 +248,6 @@ The crates it adds, each pinned by its version and checksum in Cargo.lock:
 | `hashbrown` | 0.15.5 | MIT OR Apache-2.0 | `9229cfe53dfd` |
 | `hashlink` | 0.10.0 | MIT OR Apache-2.0 | `7382cf626341` |
 | `hybrid-array` | 0.4.16 | MIT OR Apache-2.0 | `bddab54b28b8` |
-| `indexmap` | 2.15.0 | Apache-2.0 OR MIT | `79f7d9f3c5ad` |
 | `jobserver` | 0.1.35 | MIT OR Apache-2.0 | `1c00acbd29ea` |
 | `lexical-core` | 1.0.6 | MIT/Apache-2.0 | `7d8d125a277f` |
 | `lexical-parse-float` | 1.0.6 | MIT/Apache-2.0 | `52a9f232fbd6` |
@@ -264,7 +265,6 @@ The crates it adds, each pinned by its version and checksum in Cargo.lock:
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | `9774ba4a74de` |
 | `sha2` | 0.11.3 | MIT OR Apache-2.0 | `820083d430c5` |
 | `simd-adler32` | 0.3.10 | MIT | `3a219298ac11` |
-| `sqlite3-parser` | 0.17.0 | Apache-2.0/MIT | `fbb44bfd84bf` |
 | `strum` | 0.27.2 | MIT | `af23d6f6c1a2` |
 | `strum_macros` | 0.27.2 | MIT | `7695ce3845ea` |
 | `tar` | 0.4.46 | MIT OR Apache-2.0 | `3f6221d9a600` |

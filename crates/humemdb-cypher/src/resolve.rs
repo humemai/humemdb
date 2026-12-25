@@ -194,6 +194,11 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    /// `UNION` (`all` false) or `UNION ALL` between the clauses of two parts of a read. Every one
+    /// of a statement has the same `all`.
+    Union {
+        all: bool,
+    },
     Match {
         optional: bool,
         paths: Vec<Path>,
@@ -490,9 +495,48 @@ pub struct Bound {
 }
 
 impl Bound {
-    /// The result columns: names and types.
+    /// The clauses of each part of a `UNION`; a statement without one is one part.
+    pub fn parts(&self) -> impl Iterator<Item = &[Clause]> {
+        self.clauses.split(|c| matches!(c, Clause::Union { .. }))
+    }
+
+    /// `all` of the `UNION` of the statement, `None` without one.
+    pub fn union_all(&self) -> Option<bool> {
+        self.clauses.iter().find_map(|c| match c {
+            Clause::Union { all } => Some(*all),
+            _ => None,
+        })
+    }
+
+    /// The result columns: names and types. Those of a `UNION` are the names of its first
+    /// part, each with a type that holds the values of every part.
     pub fn columns(&self, m: &Mapping) -> Vec<(String, Type)> {
-        match self.clauses.last() {
+        self.union_columns(m)
+            .into_iter()
+            // the resolver refused the statement when a column has no type
+            .map(|(name, types)| (name, union_type(&types).unwrap_or(Type::Any)))
+            .collect()
+    }
+
+    /// The names of the result columns, each with the type that every part gives it.
+    fn union_columns(&self, m: &Mapping) -> Vec<(String, Vec<Type>)> {
+        let mut parts = self.parts().map(|p| self.part_columns(m, p));
+        let mut out: Vec<(String, Vec<Type>)> = parts
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, ty)| (name, vec![ty]))
+            .collect();
+        for part in parts {
+            for ((_, types), (_, ty)) in out.iter_mut().zip(part) {
+                types.push(ty);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn part_columns(&self, m: &Mapping, clauses: &[Clause]) -> Vec<(String, Type)> {
+        match clauses.last() {
             Some(Clause::Project(p)) => p
                 .items
                 .iter()
@@ -561,6 +605,45 @@ impl Bound {
 }
 
 const NO_AGGREGATE: &str = "aggregation is not allowed here";
+
+/// The type of a column of a `UNION` whose parts give `types`, all taken at once so that the
+/// order of the parts does not matter: one that reads the SQL values of every part as they are,
+/// and under which SQL finds two of them equal only when Cypher does. `None` when there is none:
+/// a boolean is 0 or 1 to SQL, a date or a datetime is text, and a node, a map, or a list is JSON
+/// text, which a plain string is not.
+fn union_type(types: &[Type]) -> Option<Type> {
+    use Type as T;
+    let json = |t: &Type| matches!(t, T::Json | T::List(_) | T::Map);
+    let plain = |t: &Type| matches!(t, T::Integer | T::Float | T::String | T::Bytes | T::Any);
+    // a value that JSON text holds as it is: the plan writes it so beside a JSON column
+    let quoted = |t: &Type| matches!(t, T::Integer | T::Float | T::String);
+    // a list of dates is read as dates only under its own type
+    fn dates(t: &Type) -> bool {
+        match t {
+            Type::List(t) => t.is_temporal() || dates(t),
+            _ => false,
+        }
+    }
+    let known: Vec<&Type> = types.iter().filter(|t| **t != T::Null).collect();
+    let Some(&first) = known.first() else {
+        return Some(T::Null);
+    };
+    if known.iter().all(|t| *t == first) {
+        Some(first.clone())
+    } else if known.iter().any(|t| dates(t)) {
+        None
+    } else if known.iter().any(|t| json(t)) {
+        known
+            .iter()
+            .all(|t| json(t) || quoted(t))
+            .then_some(T::Json)
+    } else {
+        known.iter().all(|t| plain(t)).then_some(T::Any)
+    }
+}
+
+const UNION_TYPES_FIX: &str = "give a column of a UNION one kind of value in every part (numbers and strings mix; a boolean, a date, a datetime, a node, a relationship, and a list of dates each go with their own kind or null): use two columns, or convert with toString()";
+const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships apart by what it returns: return their keys or properties, as in RETURN n.id AS id, or use UNION ALL, which keeps every row";
 
 /// Whether `e` reads a key of a JSON column of properties, or a value made from one.
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
@@ -925,13 +1008,21 @@ pub fn resolve_with(
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
+        entity_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
+    let mut union_at = None;
     for (i, c) in query.clauses.iter().enumerate() {
         clauses.push(match c {
+            ast::Clause::Union { all, span } => {
+                // the next part has variables of its own
+                r.scope.clear();
+                union_at = Some(*span);
+                Clause::Union { all: *all }
+            }
             ast::Clause::Match(mc) => r.match_clause(mc)?,
             ast::Clause::Unwind(u) => {
                 let list = r.expr(&u.expression, false)?;
@@ -957,6 +1048,9 @@ pub fn resolve_with(
                 if r.dated(&list) == (true, false) {
                     r.dated_vars.insert(var);
                 }
+                if r.carries_entity(&list) {
+                    r.entity_vars.insert(var);
+                }
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -966,17 +1060,57 @@ pub fn resolve_with(
             ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
-            ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
+            ast::Clause::Return(p) => {
+                // the last clause of the statement, or of a part of a UNION
+                let last = i + 1 == n
+                    || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
+                Clause::Project(r.projection(p, last)?)
+            }
         });
     }
-    Ok(Bound {
+    if let Some(span) = union_at {
+        r.same_columns(&mut clauses, span)?;
+        // UNION would compare the JSON text of a node, which two nodes may share
+        let entities = clauses.iter().any(|c| match c {
+            Clause::Project(p) if p.last => p.items.iter().any(|i| r.carries_entity(&i.expr)),
+            _ => false,
+        });
+        if entities
+            && clauses
+                .iter()
+                .any(|c| matches!(c, Clause::Union { all: false }))
+        {
+            return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    let bound = Bound {
         clauses,
         vars: r.vars,
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
         open_labels: r.open_labels.into_iter().collect(),
-    })
+    };
+    if let Some(span) = union_at {
+        for (name, types) in bound.union_columns(mapping) {
+            if union_type(&types).is_none() {
+                let mut told: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+                told.sort();
+                told.dedup();
+                return Err(syntax::refuse_with(
+                    text,
+                    "read.union",
+                    span,
+                    format!(
+                        "the column `{name}` is {} in different parts: {UNION_TYPES_FIX}",
+                        told.join(" and ")
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(bound)
 }
 
 /// The support matrix ids of `CREATE` of a node and of a relationship.
@@ -1172,6 +1306,8 @@ struct Resolver<'a> {
     /// Variables whose value is a date on some rows and a datetime on others (or their
     /// elements are), which their type `Any` does not say (#966).
     dated_vars: BTreeSet<VarId>,
+    /// The value variables that hold a node or a relationship, in a list or a map.
+    entity_vars: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3127,6 +3263,52 @@ impl Resolver<'_> {
         reads_graph(a) && canonical(a) == canonical(b)
     }
 
+    /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
+    /// (Neo4j 2026.10.2 matches them by name): put the items of each part in the order of the
+    /// first. Notices that two parts give are told once.
+    fn same_columns(&mut self, clauses: &mut [Clause], span: Span) -> Result<(), Error> {
+        let mut first: Option<Vec<String>> = None;
+        for part in clauses.split_mut(|c| matches!(c, Clause::Union { .. })) {
+            let Some(Clause::Project(p)) = part
+                .last_mut()
+                .filter(|c| matches!(c, Clause::Project(p) if p.last))
+            else {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "every part of a UNION ends with a RETURN".into(),
+                    span,
+                ));
+            };
+            let names: Vec<String> = p.items.iter().map(|i| i.name.clone()).collect();
+            let Some(want) = &first else {
+                first = Some(names);
+                continue;
+            };
+            let place = |i: &Item| want.iter().position(|n| *n == i.name);
+            if names.len() != want.len() || p.items.iter().any(|i| place(i).is_none()) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!(
+                        "all parts of a UNION must return the same column names: one returns ({}), another ({})",
+                        want.join(", "),
+                        names.join(", ")
+                    ),
+                    span,
+                ));
+            }
+            p.items.sort_by_key(place);
+        }
+        let mut told = Vec::new();
+        self.notices.retain(|n| {
+            let new = !told.contains(n);
+            if new {
+                told.push(n.clone());
+            }
+            new
+        });
+        Ok(())
+    }
+
     fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
         let old = self.scope.clone();
         // the variables of the clauses before have lower ids than any that this one makes
@@ -3188,6 +3370,9 @@ impl Resolver<'_> {
             }
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
+            }
+            if self.carries_entity(&expr) {
+                self.entity_vars.insert(var);
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -3337,6 +3522,9 @@ impl Resolver<'_> {
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
+                            if self.entity_vars.contains(&v) {
+                                self.entity_vars.insert(h);
+                            }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
                         }
@@ -3421,6 +3609,31 @@ impl Resolver<'_> {
     }
 
     /// Whether a projected expression is a vector column, or a variable that holds one.
+    /// Whether the value of `e` is, or may hold, a node or a relationship.
+    fn carries_entity(&self, e: &Expr) -> bool {
+        let inside = |e: &Expr| self.carries_entity(e);
+        match e {
+            Expr::Var(v) => {
+                matches!(
+                    self.vars[*v].kind,
+                    VarKind::Node { .. } | VarKind::Relationship { .. }
+                ) || self.entity_vars.contains(v)
+            }
+            Expr::List(xs) => xs.iter().any(inside),
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                entries.iter().any(|(_, v)| inside(v))
+            }
+            Expr::Case(_, branches, otherwise) => {
+                branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
+            }
+            Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
+            Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
+            Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
+            Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
+            _ => false,
+        }
+    }
+
     fn carries_vector(&self, e: &Expr) -> bool {
         match e {
             Expr::Prop(v, name) => every_column(&self.vars, self.m, *v, name, |table, column| {

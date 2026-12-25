@@ -59,7 +59,7 @@ M = [
     ("read.quantifier", "all, any, none, single", "later", ["quantifier"], "", ""),
     ("read.reduce", "reduce", "later", ["reduce"], "yes", ""),
     ("read.temporal", "temporal values and functions", "later", ["temporal"], "", "no common type across the three databases was designed yet"),
-    ("read.union", "UNION, UNION ALL", "later", ["UNION"], "", "cheap to add"),
+    ("read.union", "UNION, UNION ALL", "v0", ["UNION"], "", "built (#939): between reads, as one SQL statement; refused: a part that writes, nodes or relationships under UNION, and a column whose parts give values that SQL would read differently"),
     ("read.call", "CALL procedures", "refused", ["CALL"], "", ""),
     ("read.call.search", "search procedures named as in Neo4j", "v0", [], "", "db.index.fulltext.queryNodes over FTS5 (bm25; on a trigram table a LIKE fallback below three characters) and db.index.vector.queryNodes over vec1, on indexes declared in the mapping (#85); the index name is a literal and the arguments read no variable of an earlier clause; the relationship forms are refused"),
     ("read.functions.vector_similarity", "vector.similarity.cosine()", "refused", [], "", "refused in version 0; the refusal names db.index.vector.queryNodes"),

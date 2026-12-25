@@ -80,7 +80,10 @@ fn the_forms_keep_order_nulls_and_types() {
             ("RETURN [x IN [] | x] AS v", "[]"),
             ("RETURN [x IN null | x] AS v", "null"),
             ("RETURN size([x IN [1, 2, 3] WHERE x > 1]) AS v", "2"),
-            ("RETURN [x IN [true, false, null]] AS v", "[true,false,null]"),
+            (
+                "RETURN [x IN [true, false, null]] AS v",
+                "[true,false,null]",
+            ),
             ("RETURN [x IN [true, false] | NOT x] AS v", "[false,true]"),
             ("RETURN [x IN [1, 2] | x > 1] AS v", "[false,true]"),
             ("RETURN [x IN [1.0, 2.5]] AS v", "[1.0,2.5]"),
@@ -105,10 +108,7 @@ fn the_forms_keep_order_nulls_and_types() {
                 "RETURN any(y IN [x IN [1, 2] | x * 2] WHERE y = 4) AS v",
                 "true",
             ),
-            (
-                "UNWIND [x IN [1, 2] | x > 1] AS y RETURN y",
-                "false; true",
-            ),
+            ("UNWIND [x IN [1, 2] | x > 1] AS y RETURN y", "false; true"),
             (
                 "RETURN [x IN [1, 'a'] | CASE WHEN x = 1 THEN true ELSE x END] AS v",
                 "[true,'a']",
@@ -203,8 +203,7 @@ fn parameters() {
 fn stored_lists_and_writes() {
     let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
     let ok = |q: &str, params: &[(&str, Value)]| {
-        db.cypher(q, params)
-            .unwrap_or_else(|e| panic!("{q}: {e}"));
+        db.cypher(q, params).unwrap_or_else(|e| panic!("{q}: {e}"));
     };
     ok(
         "CREATE (:n {id: 1, tags: ['a', 'b', true, 1.0]}), (:n {id: 2, tags: []}), (:n {id: 3})",

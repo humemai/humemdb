@@ -51,10 +51,9 @@ pub(super) fn lower(q: &decypher::Query) -> R<Query> {
     match q.statements.as_slice() {
         [one] => body(&one.body, &mut clauses)?,
         [_, second, ..] => {
-            return Err(Refusal::Feature(
-                "read.union",
+            return Err(Refusal::NotOpenCypher(
+                "a second statement: send one statement at a time",
                 body_span(&second.body),
-                Some("send one statement at a time"),
             ));
         }
         [] => return Err(Refusal::NotOpenCypher("an empty query", sp(q.span))),
@@ -463,7 +462,7 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
     }
 }
 
-/// `UNION`, `NEXT`, and `WHEN` around queries: only a lone query with none of them is built.
+/// `UNION`, `NEXT`, and `WHEN` around queries: of these only `UNION` is built, between reads.
 fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
     if let Some(d) = n.definitions.first() {
         return Err(Refusal::NotOpenCypher(
@@ -472,14 +471,7 @@ fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
         ));
     }
     match n.parts.as_slice() {
-        [dq::RegularQuery::Union(u)] => match u.unions.first() {
-            None => single(&u.single_query, out),
-            Some(first) => Err(Refusal::Feature(
-                "read.union",
-                sp(first.span),
-                Some("run each part as its own query"),
-            )),
-        },
+        [dq::RegularQuery::Union(u)] => union(u, out),
         [dq::RegularQuery::When(w)] => Err(Refusal::NotOpenCypher(
             "WHEN is Cypher 25, not openCypher; run the branch you want as its own query",
             sp(w.span),
@@ -488,6 +480,41 @@ fn composite(n: &dq::NextStatement, out: &mut Vec<Clause>) -> R<()> {
             "NEXT is Cypher 25, not openCypher; send one statement at a time",
             Span::default(),
         )),
+    }
+}
+
+/// The parts of a `UNION`, with a [`Clause::Union`] between two of them.
+fn union(u: &dq::UnionQuery, out: &mut Vec<Clause>) -> R<()> {
+    let start = out.len();
+    single(&u.single_query, out)?;
+    for next in &u.unions {
+        if next.all != u.unions[0].all {
+            return Err(Refusal::NotOpenCypher(
+                "UNION and UNION ALL cannot be mixed in one statement",
+                sp(next.span),
+            ));
+        }
+        out.push(Clause::Union {
+            all: next.all,
+            span: sp(next.span),
+        });
+        single(&next.single_query, out)?;
+    }
+    let writes = out[start..].iter().any(|c| {
+        matches!(
+            c,
+            Clause::Create(_) | Clause::Merge(_) | Clause::Set(_) | Clause::Delete(_)
+        )
+    });
+    match u.unions.first() {
+        Some(first) if writes => Err(Refusal::Feature(
+            "read.union",
+            sp(first.span),
+            Some(
+                "UNION takes parts that only read: send each part that writes as a statement of its own, in one transaction block",
+            ),
+        )),
+        _ => Ok(()),
     }
 }
 

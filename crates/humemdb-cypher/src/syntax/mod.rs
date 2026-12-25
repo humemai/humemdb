@@ -608,7 +608,10 @@ mod tests {
     #[test]
     fn refusals_name_the_matrix_row() {
         let cases = [
-            ("MATCH (a) RETURN a UNION MATCH (b) RETURN b", "read.union"),
+            (
+                "MATCH (a) DELETE a RETURN 1 AS x UNION RETURN 1 AS x",
+                "read.union",
+            ),
             ("MATCH (a) WHERE a.n =~ 'x.*' RETURN a", "read.where.regex"),
             (
                 "MATCH p = allShortestPaths((a)-[*..5]-(b)) RETURN p",

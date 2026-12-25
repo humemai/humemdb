@@ -148,6 +148,23 @@ fn the_same_node_raises_with_no_relationship_into_its_table() {
 }
 
 #[test]
+fn only_the_end_filtered_searches_from_the_end() {
+    let db = graph();
+    let int = Value::Integer;
+    let want = vec![
+        vec![int(1), int(3)],
+        vec![int(2), int(2)],
+        vec![int(3), int(1)],
+    ];
+    for q in [
+        "MATCH p = shortestPath((a:Person)-[:KNOWS*]->(b:Person {id: 4})) WHERE a.id <> 4 RETURN a.id, length(p) ORDER BY a.id",
+        "MATCH p = (a:Person)-[:KNOWS*]->(b:Person {id: 4}) WHERE a.id <> 4 RETURN a.id, min(length(p)) ORDER BY a.id",
+    ] {
+        assert_eq!(rows(&db, q), want, "{q}");
+    }
+}
+
+#[test]
 fn what_is_still_refused() {
     let db = graph();
     for q in [

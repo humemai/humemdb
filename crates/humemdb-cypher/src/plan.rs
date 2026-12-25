@@ -2760,26 +2760,7 @@ impl Planner<'_> {
                 .collect()
         };
         let (lt, rt) = (tests_of(left), tests_of(step.node));
-        // how far the tests of an end narrow the start states: the whole key, then an equality,
-        // then any other test. A test of a label alone, as the open graph has for each label
-        // that a pattern names, narrows nothing worth starting from
-        let narrow = |v: VarId, label: usize, tests: &[&Expr]| {
-            if self.anchored(v, label, tests) {
-                3
-            } else if tests
-                .iter()
-                .any(|t| matches!(t, Expr::Binary(BinaryOp::Eq, _, _)))
-            {
-                2
-            } else {
-                i32::from(
-                    tests
-                        .iter()
-                        .any(|t| !matches!(t, Expr::Call(Func::HasLabel, _))),
-                )
-            }
-        };
-        let back = narrow(step.node, r.1, &rt) > narrow(left, l.1, &lt);
+        let back = self.narrowness(step.node, r.1, &rt) > self.narrowness(left, l.1, &lt);
         let (from, to, tests) = if back {
             ((r, step.node), l, rt)
         } else {
@@ -6257,6 +6238,26 @@ impl Planner<'_> {
         })
     }
 
+    /// How far the tests of an end narrow the start states of a search or a walk: the whole key,
+    /// then an equality, then any other test. A test of a label alone, as the open graph has for
+    /// each label that a pattern names, narrows nothing worth starting from.
+    fn narrowness(&self, v: VarId, label: usize, tests: &[&Expr]) -> u8 {
+        if self.anchored(v, label, tests) {
+            3
+        } else if tests
+            .iter()
+            .any(|t| matches!(t, Expr::Binary(BinaryOp::Eq, _, _)))
+        {
+            2
+        } else {
+            u8::from(
+                tests
+                    .iter()
+                    .any(|t| !matches!(t, Expr::Call(Func::HasLabel, _))),
+            )
+        }
+    }
+
     fn reach_selects(
         &mut self,
         paths: &[Path],
@@ -6279,13 +6280,40 @@ impl Planner<'_> {
             .copied()
             .filter(|e| reads_only(e, spec.end))
             .collect();
+        // the same search from the other end, following the relationships back
+        let back = ReachSpec {
+            start: spec.end,
+            end: spec.start,
+            edges: spec
+                .edges
+                .iter()
+                .map(|e| ReachEdge {
+                    table: e.table.clone(),
+                    from_label: e.to_label,
+                    from: e.to.clone(),
+                    to_label: e.from_label,
+                    to: e.from.clone(),
+                })
+                .collect(),
+            ..*spec
+        };
         let mut out = Vec::new();
         for ls in self.labels(spec.start).to_vec() {
             for le in self.labels(spec.end).to_vec() {
                 if ls != le && !spec.edges.iter().any(|e| e.to_label == le) {
                     continue;
                 }
-                out.push(self.reach_select(spec, (ls, le), &start_tests, &end_tests, shapes)?);
+                // start from the end whose tests are narrower, as `walk` does: a search from
+                // every node of a label keeps a row for each pair of ends it reaches
+                out.push(
+                    if self.narrowness(spec.end, le, &end_tests)
+                        > self.narrowness(spec.start, ls, &start_tests)
+                    {
+                        self.reach_select(&back, (le, ls), &end_tests, &start_tests, shapes)?
+                    } else {
+                        self.reach_select(spec, (ls, le), &start_tests, &end_tests, shapes)?
+                    },
+                );
             }
         }
         Ok(out)

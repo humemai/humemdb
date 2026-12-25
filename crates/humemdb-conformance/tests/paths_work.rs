@@ -206,6 +206,22 @@ fn a_search_between_matched_nodes_takes_steps_by_the_relationships() {
                 none.1
             );
             assert!(far.1 <= none.1 && near.1 < 1000, "{n} {arrow}");
+            // with only the end named, the search runs once, from the end, and not from each node
+            let sql = sql_of(
+                &db,
+                &fixture,
+                &format!(
+                    "MATCH p = shortestPath((a:Person)-[:KNOWS*]{arrow}(b:Person {{id: 1}})) WHERE a.id <> 1 RETURN length(p)"
+                ),
+            );
+            let from_end = run(&db, &sql);
+            println!("{n} {arrow}: only the end named {}", from_end.1);
+            assert_eq!(from_end.0 as i64, n - 1);
+            assert!(
+                i64::from(from_end.1) < 80 * ends * edges,
+                "{n} {arrow}: {}",
+                from_end.1
+            );
             unreached.push(none.1);
         }
     }

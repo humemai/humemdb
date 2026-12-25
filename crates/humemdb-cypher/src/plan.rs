@@ -692,6 +692,7 @@ impl<'a> Planner<'a> {
             unread_tables: Vec::new(),
             unread_checks: Vec::new(),
             union_dedup: false,
+            union_types: Vec::new(),
             pushdown: None,
             strict: false,
             key_seeded: false,
@@ -729,20 +730,20 @@ impl<'a> Planner<'a> {
     /// all that is read). A pattern that fits after the planner has dropped joins is never
     /// refused here, because only tables that stay are counted.
     fn certainly_too_wide(&self, paths: &[Path], alts: &[Alt]) -> bool {
-        let [
-            Clause::Match {
-                optional: false,
-                paths: whole,
-                ..
-            },
-            Clause::Project(last),
-        ] = self.b.clauses.as_slice()
-        else {
+        // the statement, or the part of a UNION, that is these paths and a RETURN
+        let Some(last) = self.b.parts().find_map(|part| match part {
+            [
+                Clause::Match {
+                    optional: false,
+                    paths: whole,
+                    ..
+                },
+                Clause::Project(last),
+            ] if last.last && whole.as_slice() == paths => Some(last),
+            _ => None,
+        }) else {
             return false;
         };
-        if !last.last || whole.as_slice() != paths {
-            return false;
-        }
         let read: BTreeSet<(VarId, &str)> = last
             .items
             .iter()
@@ -1416,6 +1417,8 @@ struct Planner<'a> {
     /// The statement is a `UNION`: the rows of each part's `RETURN` are compared with those of
     /// the others.
     union_dedup: bool,
+    /// The types of the columns of a `UNION`, empty without one.
+    union_types: Vec<Type>,
     /// The filter of the `MATCH` that is being planned: a search takes the tests that read one
     /// node only into its start (#668).
     pushdown: Option<Expr>,
@@ -1853,6 +1856,7 @@ impl Planner<'_> {
             return Ok(plan);
         };
         self.union_dedup = !all;
+        self.union_types = b.columns(self.m).into_iter().map(|(_, t)| t).collect();
         let mut inputs = Vec::new();
         let mut entities = None;
         for part in b.parts() {
@@ -1874,12 +1878,7 @@ impl Planner<'_> {
             }
         }
         self.entities = entities.unwrap_or_default();
-        let distinct = (!all).then(|| {
-            b.columns(self.m)
-                .iter()
-                .map(|(_, t)| *t == Type::Json)
-                .collect()
-        });
+        let distinct = (!all).then(|| self.union_types.iter().map(|t| *t == Type::Json).collect());
         Ok(Plan::Union { inputs, distinct })
     }
 
@@ -3257,7 +3256,22 @@ impl Planner<'_> {
         };
         if p.last {
             let mut items = Vec::new();
-            for it in &p.items {
+            // a number or a string beside a JSON column of a UNION is written as JSON text
+            let own = if self.union_types.is_empty() {
+                Vec::new()
+            } else {
+                let clauses = self
+                    .b
+                    .parts()
+                    .find(|c| matches!(c.last(), Some(Clause::Project(q)) if std::ptr::eq(q, p)));
+                clauses.map_or_else(Vec::new, |c| self.b.part_columns(self.m, c))
+            };
+            for (i, it) in p.items.iter().enumerate() {
+                let quote = self.union_types.get(i) == Some(&Type::Json)
+                    && matches!(
+                        own.get(i),
+                        Some((_, Type::Integer | Type::Float | Type::String))
+                    );
                 let rel = match &self.b.vars[it.var].kind {
                     VarKind::Node { .. } => Some(false),
                     VarKind::Relationship { .. } => Some(true),
@@ -3298,6 +3312,11 @@ impl Planner<'_> {
                             }
                         }
                         None => self.output(it.var)?,
+                    };
+                    let e = if quote {
+                        SExpr::Call(SqlFn::JsonQuote, vec![e])
+                    } else {
+                        e
                     };
                     items.push((e, self.name("c")));
                     self.entities.push(None);

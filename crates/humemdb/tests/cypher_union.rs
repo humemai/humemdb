@@ -143,6 +143,24 @@ fn union_removes_the_duplicate_rows_of_the_whole_result_and_union_all_keeps_them
     ]);
 }
 
+/// A value of a `CASE` or a `coalesce()` of two types is carried as JSON text: the strings and
+/// numbers of the other parts are written so beside it.
+#[test]
+fn numbers_and_strings_mix_with_a_value_of_two_types() {
+    check(&[
+        (
+            "MATCH (p:person) RETURN coalesce(p.age, 'none') AS v UNION RETURN 'none' AS v
+             UNION RETURN 30.0 AS v UNION RETURN 'x' AS v UNION RETURN null AS v",
+            "25; 30; none; null; x",
+        ),
+        (
+            "UNWIND [1, 'a'] AS x RETURN x AS v UNION ALL RETURN 2 AS v UNION ALL RETURN 'a' AS v",
+            "1; 2; a; a",
+        ),
+        ("RETURN [1] AS v UNION RETURN '[1]' AS v", "[1]; [1]"),
+    ]);
+}
+
 #[test]
 fn each_part_has_its_own_clauses_variables_and_columns_match_by_name() {
     check(&[
@@ -335,9 +353,18 @@ fn what_is_refused_names_the_fix() {
         "MATCH (p:person) RETURN p.vip AS v UNION RETURN 1 AS v",
         "MATCH (p:person) RETURN p.born AS v UNION RETURN '2020-01-01' AS v",
         "MATCH (p:person) RETURN p AS v UNION ALL MATCH (p:person) RETURN p.name AS v",
-        "RETURN [1] AS v UNION RETURN '[1]' AS v",
+        "MATCH (p:person) RETURN collect(p.born) AS v UNION ALL RETURN [] AS v",
     ] {
         refused(q, "one kind of value");
+    }
+    // a node or relationship inside a list or a map, too
+    for q in [
+        "MATCH (p:person) RETURN collect(p) AS v UNION RETURN [] AS v",
+        "MATCH (p:person) RETURN {n: p} AS v UNION MATCH (p:person) RETURN {n: p} AS v",
+        "MATCH (p:person) WITH collect(p) AS l UNWIND l AS x WITH {n: x} AS m
+         RETURN m AS v UNION RETURN null AS v",
+    ] {
+        refused(q, "cannot tell two nodes");
     }
 }
 

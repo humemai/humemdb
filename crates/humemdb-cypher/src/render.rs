@@ -116,10 +116,13 @@ impl Renderer {
             })
             .collect();
         let all = parts.join(how);
-        let names = inputs.first().and_then(crate::prune::top_names);
-        let (true, Some(distinct), Some(names)) = (json, distinct, names) else {
+        let (true, Some(distinct)) = (json, distinct) else {
             return all;
         };
+        let names = inputs
+            .first()
+            .and_then(crate::prune::top_names)
+            .expect("a part of a UNION is a projection");
         let keys: Vec<String> = names
             .iter()
             .zip(distinct)

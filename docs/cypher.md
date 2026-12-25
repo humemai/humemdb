@@ -114,8 +114,9 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 | Every part returns the same column names. Their order may differ: the result has the order of the first part | `ProgrammingError`, as in Neo4j |
 | One statement has `UNION` or `UNION ALL`, not both | `ProgrammingError`, as in Neo4j |
 | Every part only reads | refused (`read.union`): send each write as its own statement, in one [transaction block](transactions.md) |
-| A column has one kind of value in every part. Integers, floats, strings, and bytes mix, lists and maps mix, and null goes with each. A property of a JSON column of properties counts with the lists and maps | refused: a boolean, a date, a datetime, a node, or a relationship goes only with its own kind, since SQL would read `true` as 1 and a date as a string |
-| `UNION` compares rows as `DISTINCT` does: null equals null, and 1 equals 1.0 (of those two, either may be the one kept) | |
+| A column has one kind of value in every part. Integers, floats, strings, lists, and maps mix, bytes mix with numbers and strings, and null goes with each | refused: a boolean, a date, a datetime, a node, a relationship, or a list of dates goes only with its own kind, since SQL would read `true` as 1 and a date as a string |
+| `UNION` compares rows as `DISTINCT` does: null equals null, and 1 equals 1.0 (of those two, either may be the one kept). Lists and maps are compared as they are written, so `[1]` and `[1.0]`, or one map with its keys in another order, are two rows | |
+| The rows of `UNION` come in no fixed order, also where a part has `ORDER BY`, which still says which rows its `LIMIT` keeps | |
 | `UNION` returns no nodes or relationships, also not in a list | refused: return their keys or properties, or use `UNION ALL` |
 | A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
 

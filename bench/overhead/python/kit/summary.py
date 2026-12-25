@@ -81,9 +81,9 @@ def throughput(runs, keys):
                 st.median(st.mean(x["throughput"][side][what] for x in r[k]["B"]) for r in runs)
                 for side in ("hdb", "sqlite3")
             ]
-            if not all(rate):
+            if not rate[1]:  # no writer in this case
                 continue
-            x = rate[1] / rate[0]
+            x = rate[1] / rate[0] if rate[0] else float("inf")
             mark = "**yes**" if x > MARK else ""
             print("| %s | %s | %.0f | %.0f | %.2f | %s |" % (k[0], what[:-2], *rate, x, mark))
 
@@ -102,14 +102,19 @@ def main():
         cells = [
             us(st.median(mean(h, side, stat) for h in b)) for side in ("hdb", "base") for stat in ("median", "p95")
         ]
+        if b[0][0].get("plain") == "bundled":
+            cells[2] += " (bundled)"
         rows.append((st.median(ratio(h) for h in b), k, b[0][0].get("group", ""), cells, [r[k] for r in runs]))
     rows.sort(key=lambda row: -row[0])
     two = arms == ["A", "B"]
     head = ["action", "group", "size", "HumemDB median", "slowest 5% from", "SQLite median", "slowest 5% from", "ratio"]
     head += ["above 3 times"] + (["ratio A", "B/A", "verdict"] if two else [])
     print(
-        "%d run(s), %d actions, %d above 3 times plain SQLite\n"
+        "%d run(s), %d actions, %d above 3 times plain SQLite by latency\n"
         % (len(runs), len(rows), sum(r[0] > MARK for r in rows))
+    )
+    print(
+        "(bundled): that plain side is SQL on the SQLite inside HumemDB, the one that has vec1, not the stdlib sqlite3.\n"
     )
     print("| %s |" % " | ".join(head))
     print("|%s" % ("---|" * len(head)))

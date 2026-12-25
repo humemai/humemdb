@@ -95,8 +95,13 @@ def ids(rows_):
 
 
 def scores(rows_):
-    # bm25 as HumemDB's score or FTS5's rank (the sign differs); rows of an equal score may come in any order
-    return [round(abs(flat(r)[-1]), 6) for r in rows_]
+    """The scores of a top 10, and the ids of the hits above its lowest score."""
+    rows_ = [flat(r) for r in rows_]
+    # bm25 as HumemDB's score or FTS5's rank (the sign differs); rows of an equal score may come in any order,
+    # so which rows of the lowest score made the ten is open, unless every hit is here
+    got = [round(abs(r[-1]), 6) for r in rows_]
+    cut = min(got) if len(got) == 10 else -1
+    return got + sorted(r[0] for r, x in zip(rows_, got) if x > cut)
 
 
 def pct(xs, q):
@@ -1310,7 +1315,7 @@ def one_of(arms):
     return lambda k: next(x for x in arms if x.kind == k)
 
 
-def timed_bulk(rec, op, size, arms, run, query, note, reset=None, reps=5):
+def timed_bulk(rec, op, size, arms, run, query, note, reset=None, reps=5, **extra):
     """One transaction of many writes on each arm; reset(arm) undoes the repetition before, outside the clock."""
 
     def make(k):
@@ -1326,17 +1331,17 @@ def timed_bulk(rec, op, size, arms, run, query, note, reset=None, reps=5):
 
     check = query if callable(query) else rows_of(query)
     h, b = bulk(make, timed, reps, close_state=False, check=check)
-    rec.add(result(op, size, h, b, note))
+    rec.add(result(op, size, h, b, note, **extra))
 
 
-def timed_calls(rec, op, size, arms, fn, calls, note, state=None, ordered=False, key=None, warm=20):
+def timed_calls(rec, op, size, arms, fn, calls, note, state=None, ordered=False, key=None, warm=20, **extra):
     """One call at a time; a read (no state query) is checked by its answers, a write by the rows it left."""
     h, b = per_call(arms, fn, calls, warm=warm)
     if state:
         same_state(arms, *state)
     else:
         same_reads(op, arms, fn, ordered=ordered, key=key)
-    rec.add(result(op, size, h, b, note))
+    rec.add(result(op, size, h, b, note, **extra))
 
 
 def counter():
@@ -1597,7 +1602,8 @@ def op_vector(rec, sc):
         return a.conn.execute(sql, (g, v.tobytes())).fetchall()
 
     note = "nearest 10 of the rows of one group (a tenth), vs SQL with vec1 on the bundled SQLite"
-    timed_calls(rec, "vector_search_top10_filtered", n, arms, filtered, 200, note, ordered=True, key=ids, warm=5)
+    op = "vector_search_top10_filtered"
+    timed_calls(rec, op, n, arms, filtered, 200, note, ordered=True, key=ids, warm=5, plain="bundled")
     more = [(10_000_000 + i, i % 10, blobs[i % n]) for i in range(batch)]
     note = "many vectors in one transaction with the index kept, vs vec1 and a trigger on the bundled SQLite"
     timed_bulk(
@@ -1610,6 +1616,7 @@ def op_vector(rec, sc):
         note,
         reset=lambda a: a.conn.execute("delete from v where id >= 10000000"),
         reps=3,
+        plain="bundled",
     )
     for a in arms:
         a.close()
@@ -1999,7 +2006,7 @@ def op_import(rec, sc):
     check = indexed("select id, embedding from v order by id", "humemdb_vec_v_embedding_base", "vi_base")
     h, b = bulk(make, run, 3, check=check)
     note = "into a table with a vector index, vs json + executemany with vec1 and a trigger on the bundled SQLite"
-    rec.add(result("import_vector_indexed", vn, h, b, note))
+    rec.add(result("import_vector_indexed", vn, h, b, note, plain="bundled"))
 
 
 def defaults(rec):

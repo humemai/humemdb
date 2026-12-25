@@ -18,7 +18,7 @@ Started by the Worker as `OUT=<label> bash ./run_ab.sh` in the kit folder; outpu
 | label | timed | what |
 |---|---|---|
 | `build` | no | fetches the commits from GitHub, builds their wheels with `uvx maturin==1.16.0` (toolchain from each commit's `rust-toolchain.toml`), writes `build-info.txt` with commits, wheel sha256 and compiler |
-| `smoke` | no | one pass at scale smoke per wheel; fails on an error, an answer that differs, or no rows; a setup check, never a result |
+| `smoke` | no | the pass at scale smoke (with two commits A, B, B, A); fails on an error, an answer that differs, or no rows; a setup check, never a result |
 | `audit-r1`, `audit-r2`, `audit-r3` | yes | the pass at full scale, one process per operation and wheel (with two commits in the order A, B, B, A), in `results/<label>/<op>-<pos>-<arm>/`. Refuses without `HUMEMOPS_RUN_SAMPLES`; the throttled time of the allowed cpus is read at the start and the end, and an attempt in which one counter grew by more than `HUMEMOPS_THROTTLE_MAX_PCT` percent of the wall time (default 1) is marked `INVALID.txt` (exit 3, to be redone in a new kit folder) |
 | `summary` | no | `summary.py` over the three runs: `results/summary/summary.md` |
 

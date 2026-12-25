@@ -3,7 +3,7 @@
 # for wheel A too when the kit holds two commits (before and after). The Worker starts this in the kit folder as
 # `OUT=<label> bash ./run_ab.sh`. Output goes to results/<label>/.
 #   build    untimed: fetch the commit(s), build the abi3 wheel(s) with maturin (via uvx), write build-info.txt
-#   smoke    untimed: one pass at scale smoke per wheel; fails on an error, an answer that differs, or no rows. Never a result.
+#   smoke    untimed: the pass at scale smoke (with two commits A, B, B, A); fails on an error, an answer that differs, or no rows. Never a result.
 #   audit-rN timed: the pass at full scale. Per operation of K_ONLY one process per wheel (with two commits four: A, B, B, A),
 #            each wheel against its own sqlite3 baseline in the same process, so every ratio is a same-run ratio. Needs
 #            HUMEMOPS_RUN_SAMPLES; an attempt in which the cpus were throttled for more than HUMEMOPS_THROTTLE_MAX_PCT

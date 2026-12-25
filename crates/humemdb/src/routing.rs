@@ -337,8 +337,7 @@ impl Database {
             if let Some(rows) = within(ns, &lite)? {
                 return Ok(First::Quick(rows));
             }
-            // another value of a parameter: the next read of this text is chosen anew, with what DuckDB takes by then
-            judged.set_quick(sql, 0.0);
+            judged.lost_quick(sql);
         }
         let copy = self.try_copy(sql, params, automatic, known.is_some());
         let (Err(_), Some(Note::Quick(ns))) = (&copy, peek_note()) else {
@@ -349,6 +348,7 @@ impl Database {
             judged.set_quick(sql, ns);
             return Ok(First::Quick(rows));
         }
+        judged.lost_quick(sql);
         Ok(First::Copy(self.try_copy(sql, params, automatic, true)))
     }
 
@@ -430,13 +430,24 @@ impl Memo {
         })
     }
 
-    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice. Zero: one that
-    /// started there did not.
+    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
     fn set_quick(&self, sql: &str, ns: f64) {
         with_key(sql, |key| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
             if let Some(j) = map.get_mut(key) {
                 j.quick_ns = ns;
+                j.seen.lost = 0;
+            }
+        });
+    }
+
+    /// A read of this shape did not end in the time that SQLite got first: the next one is chosen anew and gets less.
+    fn lost_quick(&self, sql: &str) {
+        with_key(sql, |key| {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(key) {
+                j.quick_ns = 0.0;
+                j.seen.lost = j.seen.lost.saturating_add(1);
             }
         });
     }
@@ -1137,7 +1148,10 @@ impl Database {
                     .observing
                     .load(std::sync::atomic::Ordering::Relaxed);
             if first {
-                note(Some(Note::Quick(worth::cost::QUICK_SHARE * e.duck_ns())));
+                note(Some(Note::Quick(worth::cost::quick_ns(
+                    e.duck_ns(),
+                    seen.lost,
+                ))));
             }
             first
         };
@@ -1293,12 +1307,12 @@ impl Database {
         let missed = self.shared.missed.get();
         let wait = worth::cost::catchup_ns(est.duck_rows, pending);
         let held_back = verdict.catch_up && !worth::due(verdict.saving, missed, wait, debt);
-        if (verdict.duckdb || verdict.catch_up) && !held_back && quick_first(&est) {
-            return Err(QUICK.into());
-        }
         if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
+            if quick_first(&est) {
+                return Err(QUICK.into());
+            }
             self.shared.missed.reset();
             note(Some(Note::Seen));
             let price = &self.shared.judged.catch_up_price_ns;
@@ -1335,6 +1349,9 @@ impl Database {
         }
         match rebuild {
             None => {
+                if quick_first(&est) {
+                    return Err(QUICK.into());
+                }
                 if pending == 0 {
                     note(Some(Note::DuckClean));
                 }
@@ -1365,6 +1382,9 @@ impl Database {
                     price = size(true)?;
                 }
                 if verdict.saving > price {
+                    if quick_first(&est) {
+                        return Err(QUICK.into());
+                    }
                     // this read alone saves more than the rebuild costs, so it waits for it, as a read waits for a
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,
                     // and the next batch of writes would make the copy stale again before a read used it
@@ -1419,6 +1439,9 @@ impl Database {
                         price / 1e6,
                         verdict.reason
                     ));
+                }
+                if quick_first(&est) {
+                    return Err(QUICK.into());
                 }
                 self.shared.missed.reset();
                 // a read that comes meanwhile and saves more than this waits for it

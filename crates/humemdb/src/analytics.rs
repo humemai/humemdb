@@ -1055,9 +1055,14 @@ impl Database {
     /// clock. Nothing is set for a text that is not remembered.
     #[doc(hidden)]
     pub fn set_route_observed(&self, sql: &str, lite_ns: Option<f64>, duck_ns: Option<f64>) {
-        self.shared
-            .judged
-            .set_seen(sql, crate::worth::Observed { lite_ns, duck_ns });
+        self.shared.judged.set_seen(
+            sql,
+            crate::worth::Observed {
+                lite_ns,
+                duck_ns,
+                lost: 0,
+            },
+        );
     }
 
     /// Test only: a read of a text that the choice remembered as staying on SQLite took `ns`, by the test's own clock

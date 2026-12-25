@@ -92,16 +92,25 @@ fn the_same_text_goes_to_the_copy_when_its_range_is_wide() {
 #[test]
 fn a_cypher_read_of_a_short_range_stays_on_sqlite() {
     let (db, dir) = made("cypher");
-    let read = |from: i64| {
-        db.cypher_routed(
-            "MATCH (a:t) WHERE a.ts >= $from RETURN a.y AS y, count(*) AS n ORDER BY y",
-            &[("from", Value::Integer(from))],
-        )
-        .unwrap()
+    let read = || {
+        let rows = db
+            .cypher(
+                "MATCH (a:t) WHERE a.ts >= $from RETURN a.y AS y, count(*) AS n ORDER BY y",
+                &[("from", Value::Integer(ROWS - 4))],
+            )
+            .unwrap();
+        assert_eq!(rows.to_values().len(), 5);
+        db.route_long_paths()
     };
-    let got = some_read_on(Engine::Sqlite, || read(ROWS - 4));
-    assert!(got.reason.contains("gets first"), "{}", got.reason);
-    assert_eq!(got.rows.to_values().len(), 5);
+    // the first read is chosen, and one that ended within SQLite's time leaves the next with nothing to choose
+    let before = db.route_long_paths();
+    let mut chosen = read();
+    assert!(chosen > before, "the read never came to the choice");
+    let known = (0..30).any(|_| {
+        let was = std::mem::replace(&mut chosen, read());
+        chosen == was
+    });
+    assert!(known, "every read was chosen anew");
     let _ = std::fs::remove_dir_all(dir);
 }
 

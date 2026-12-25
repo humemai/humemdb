@@ -164,8 +164,7 @@ fn is_interrupt(e: &Error) -> bool {
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
 /// database.
 ///
-/// SQLite calls it for its own statements; with the feature `analytics`, at least every 10,000 instructions. A read on the
-/// DuckDB copy (feature `analytics`) runs on a thread of its
+/// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// the catch-up that a read makes before it runs is not stopped.
 #[derive(Clone)]
@@ -2773,14 +2772,18 @@ impl Connection {
             Some(p) if p.every > 0 => {
                 let check = p.check.clone();
                 #[cfg(feature = "analytics")]
-                let every = p.every.min(routing::LIMIT_EVERY_MAX);
+                {
+                    // the clock is looked at more often than a caller with a long `every` asks for its check
+                    let every = p.every.min(routing::LIMIT_EVERY_MAX);
+                    let (calls, mut call) = ((p.every - 1) / every + 1, 0);
+                    let look = move || {
+                        call = (call + 1) % calls;
+                        (call == 0 && check()) || routing::time_is_up()
+                    };
+                    conn.progress_handler(every, Some(look))?;
+                }
                 #[cfg(not(feature = "analytics"))]
-                let every = p.every;
-                #[cfg(feature = "analytics")]
-                let check = move || check() || routing::time_is_up();
-                #[cfg(not(feature = "analytics"))]
-                let check = move || check();
-                conn.progress_handler(every, Some(check))?;
+                conn.progress_handler(p.every, Some(move || check()))?;
             }
             #[cfg(feature = "analytics")]
             _ => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,

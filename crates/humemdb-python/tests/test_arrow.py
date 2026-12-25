@@ -203,10 +203,10 @@ def test_a_vector_column_with_no_vectors_is_binary(mem, pa):
     mem.cypher("CREATE NODE TABLE note(id INT64, e BLOB, PRIMARY KEY (id))")
     mem.cypher("CREATE VECTOR INDEX note_e IF NOT EXISTS FOR (n:note) ON n.e")
     query = "MATCH (n:note) RETURN n.e AS e"
-    for _ in range(2):  # no rows, then a row with a null
-        table = pa.table(mem.cypher(query))
-        assert table.schema.field("e").type == pa.binary()
-        mem.cypher("CREATE (:note {id: 1})")
+    assert pa.table(mem.cypher(query)).schema.field("e").type == pa.binary()  # no rows
+    mem.cypher("CREATE (:note {id: 1})")
+    table = pa.table(mem.cypher(query))  # a row with a null
+    assert table.schema.field("e").type == pa.binary()
     mem.import_arrow(table, table="copy")
     mem.import_arrow(pa.table({"e": pa.array([b"\0\0\x80?"], pa.binary())}), table="copy")
     assert mem.execute("SELECT count(e) FROM copy").fetchone()[0] == 1

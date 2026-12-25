@@ -473,6 +473,27 @@ struct Ran {
     sync_ns: u64,
 }
 
+/// What keeping the copy current has cost so far. The build without the feature has no copy.
+#[cfg(feature = "analytics")]
+fn copy_work(db: &Database) -> [u64; 8] {
+    let w = db.copy_work();
+    [
+        w.read_wait_ns,
+        w.read_catch_ups,
+        w.read_catch_up_ns,
+        w.read_changes,
+        w.background_catch_ups,
+        w.background_catch_up_ns,
+        w.background_changes,
+        w.build_ns,
+    ]
+}
+
+#[cfg(not(feature = "analytics"))]
+fn copy_work(_db: &Database) -> [u64; 8] {
+    [0; 8]
+}
+
 #[cfg(feature = "analytics")]
 fn run(db: &Database, arm: Arm, op: &Q, probe: bool) -> R<Ran> {
     let key = op
@@ -706,10 +727,136 @@ fn vm_hwm_kib() -> u64 {
         .unwrap_or(0)
 }
 
+/// User and system CPU time of this process (or thread), ns, at the kernel's 100 ticks a second.
+#[cfg(feature = "analytics")]
+fn cpu_ns(stat: &str) -> u64 {
+    let s = std::fs::read_to_string(stat).unwrap_or_default();
+    let after = s.rsplit_once(')').map_or("", |(_, r)| r);
+    after
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .filter_map(|n| n.parse::<u64>().ok())
+        .sum::<u64>()
+        * 10_000_000
+}
+
+/// `build-time <ten|narrow> <rows> <alone|beside> <work.db> <out.jsonl>` (humemdb#877): the time of a build of the copy of
+/// one table, five times, alone or with one writer and one reader running beside it.
+#[cfg(feature = "analytics")]
+fn build_time(a: &[String]) -> R<()> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    let (shape, rows, beside, path) =
+        (a[2].as_str(), a[3].parse::<i64>()?, a[4] == "beside", &a[5]);
+    let remove = |sfx: &[&str]| {
+        for s in sfx {
+            let _ = std::fs::remove_file(format!("{path}{s}"));
+        }
+    };
+    let all = ["", "-wal", "-shm", "-duckdb", "-duckdb.wal"];
+    remove(&all);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&a[6])?);
+    let db = Database::open(path)?;
+    let (create, select) = match shape {
+        "narrow" => (
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)",
+            "n, n % 1000, n * 7919 % 1000003",
+        ),
+        "ten" => (
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, c INTEGER, d REAL, e REAL, f TEXT, g TEXT, h TEXT, i INTEGER); \
+             CREATE INDEX t_a ON t (a)",
+            "n, n % 1000, n * 7919 % 1000003, n % 7, n / 8.0, n * 31 % 100000 / 16.0, 'item-' || (n % 1000), \
+             printf('a note about row %d of the table', n), CASE WHEN n % 3 > 0 THEN 'kind-' || (n % 50) END, \
+             CASE WHEN n % 5 > 0 THEN n END",
+        ),
+        other => return Err(format!("table `{other}`: ten or narrow").into()),
+    };
+    db.execute_batch(create)?;
+    db.execute(
+        &format!("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < ?) INSERT INTO t SELECT {select} FROM c"),
+        &[Value::Integer(rows)],
+    )?;
+    // the log and the triggers are set up, and the files are in the page cache
+    db.analytical_internal("SELECT 1", &[])?;
+    let stop = AtomicBool::new(false);
+    let beside_cpu = [AtomicU64::new(0), AtomicU64::new(0)];
+    std::thread::scope(|s| -> R<()> {
+        if beside {
+            for (at, cpu) in beside_cpu.iter().enumerate() {
+                let (db, stop) = (db.clone(), &stop);
+                s.spawn(move || {
+                    let mut n = 0u64;
+                    while !stop.load(Relaxed) {
+                        n += 1;
+                        let x = mix(n, at as u64);
+                        if at == 0 {
+                            let _ = db.execute(
+                                "INSERT INTO t (a) VALUES (?)",
+                                &[Value::Integer((x % 1000) as i64)],
+                            );
+                        } else {
+                            let _ = db.query(
+                                "SELECT a FROM t WHERE id = ?",
+                                &[Value::Integer(1 + (x % rows as u64) as i64)],
+                            );
+                        }
+                        if n % 64 == 0 {
+                            cpu.store(cpu_ns("/proc/thread-self/stat"), Relaxed);
+                        }
+                    }
+                });
+            }
+        }
+        let others = || beside_cpu.iter().map(|c| c.load(Relaxed)).sum::<u64>();
+        let out = &mut out;
+        let run = (|| -> R<()> {
+            for rep in 1..=5 {
+                remove(&["-duckdb", "-duckdb.wal"]);
+                let (work, cpu, other) = (db.copy_work(), cpu_ns("/proc/self/stat"), others());
+                let t = Instant::now();
+                db.analytical_internal("SELECT 1", &[])?;
+                let wall = t.elapsed().as_nanos() as u64;
+                let cpu = (cpu_ns("/proc/self/stat") - cpu).saturating_sub(others() - other);
+                let build = db.copy_work().build_ns - work.build_ns;
+                if build == 0 {
+                    return Err("no build was made".into());
+                }
+                let (tables, sized_rows, value_bytes) = db.copy_size_now()?;
+                let size = |s: &str| {
+                    std::fs::metadata(format!("{path}{s}"))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                };
+                writeln!(
+                    out,
+                    "{{\"k\":\"build\",\"table\":\"{shape}\",\"rows\":{rows},\"beside\":{beside},\"rep\":{rep},\"wall_ns\":{wall},\"build_ns\":{build},\"cpu_ns\":{cpu},\"tables\":{tables},\"sized_rows\":{sized_rows},\"value_bytes\":{value_bytes},\"sqlite_bytes\":{},\"copy_bytes\":{},\"peak_rss_kib\":{}}}",
+                    size("") + size("-wal"),
+                    size("-duckdb") + size("-duckdb.wal"),
+                    vm_hwm_kib()
+                )?;
+                out.flush()?;
+            }
+            Ok(())
+        })();
+        stop.store(true, Relaxed);
+        run
+    })?;
+    remove(&all);
+    Ok(())
+}
+
+#[cfg(not(feature = "analytics"))]
+fn build_time(_a: &[String]) -> R<()> {
+    Err("`build-time` needs the build with the feature `analytics`".into())
+}
+
 fn main() -> R<()> {
     let a: Vec<String> = std::env::args().collect();
     if a.len() != 7 {
-        return Err("usage: route-scenario <tune|held> <rows> <sqlite|duckdb|router> <duckdb-threads> <work.db> <out.jsonl>".into());
+        return Err("usage: route-scenario <tune|held> <rows> <sqlite|duckdb|router> <duckdb-threads> <work.db> <out.jsonl>, or build-time <ten|narrow> <rows> <alone|beside> <work.db> <out.jsonl>".into());
+    }
+    if a[1] == "build-time" {
+        return build_time(&a);
     }
     let tr = trace(&a[1])?;
     let total_rows: u64 = a[2].parse()?;
@@ -866,13 +1013,18 @@ fn main() -> R<()> {
             } {
                 heavy_n += 1;
                 fnv(&mut digest, &format!("h{}:{:?};", op.class, op.params));
+                let before = copy_work(&db);
                 let r = run(&db, arm, &op, true)?;
+                let after = copy_work(&db);
+                // the read's own wait for the copy: the whole wait, and the part of it that was its own catch-up
+                let [wait_ns, _, catch_up_ns, changes, ..] =
+                    std::array::from_fn::<u64, 8, _>(|i| after[i] - before[i]);
                 if !r.avail {
                     unavailable += 1;
                 }
                 writeln!(
                     out,
-                    "{{\"k\":\"heavy\",{label},\"cp\":{cp},\"class\":\"{}\",\"ns\":{},\"engine\":\"{}\",\"avail\":{},\"sum\":\"{}\",\"rows_total\":{},\"sync_ns\":{},\"pending_txns\":{pend_txns},\"pending_rows\":{pend_rows},\"reason\":{:?}}}",
+                    "{{\"k\":\"heavy\",{label},\"cp\":{cp},\"class\":\"{}\",\"ns\":{},\"engine\":\"{}\",\"avail\":{},\"sum\":\"{}\",\"rows_total\":{},\"sync_ns\":{},\"pending_txns\":{pend_txns},\"pending_rows\":{pend_rows},\"wait_ns\":{wait_ns},\"catch_up_ns\":{catch_up_ns},\"changes\":{changes},\"reason\":{:?}}}",
                     op.class,
                     r.ns,
                     r.engine,
@@ -956,6 +1108,11 @@ fn main() -> R<()> {
         size("") + size("-wal"),
         size("-duckdb") + size("-duckdb.wal"),
         builds_started(&db)
+    )?;
+    let [_, rn, rns, rc, bn, bns, bc, build_ns] = copy_work(&db);
+    writeln!(
+        out,
+        "{{\"k\":\"copy_work\",{label},\"read_catch_ups\":{rn},\"read_catch_up_ns\":{rns},\"read_changes\":{rc},\"background_catch_ups\":{bn},\"background_catch_up_ns\":{bns},\"background_changes\":{bc},\"build_ns\":{build_ns}}}"
     )?;
     out.flush()?;
     for sfx in ["", "-wal", "-shm", "-duckdb", "-duckdb.wal"] {

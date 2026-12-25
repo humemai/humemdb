@@ -176,7 +176,39 @@ pub(crate) struct State(
     Mutex<Option<((i64, i64), Size)>>,
     /// What routed reads remember about who may read the copy.
     Mutex<Option<Look>>,
+    /// What keeping the copy current has cost ([`CopyWork`]).
+    Work8,
 );
+
+/// The counters behind [`CopyWork`], in the order of its fields.
+#[derive(Default)]
+struct Work8([std::sync::atomic::AtomicU64; 8]);
+
+impl Work8 {
+    fn add(&self, at: usize, n: u64) {
+        self.0[at].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// What keeping the copy current has cost this database, in sums since it was opened; for the benchmark and the tests,
+/// not part of the API. A "read" here is a call on the caller's thread, "background" the copy's own thread.
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CopyWork {
+    /// Time that calls which used the copy spent before their query: the wait for a catch-up or build of the
+    /// background, and their own catch-up, row counts, log trim, and build.
+    pub read_wait_ns: u64,
+    /// Catch-ups that a call made itself, their time, and the log entries they applied.
+    pub read_catch_ups: u64,
+    pub read_catch_up_ns: u64,
+    pub read_changes: u64,
+    /// The same for the catch-ups of the background thread.
+    pub background_catch_ups: u64,
+    pub background_catch_up_ns: u64,
+    pub background_changes: u64,
+    /// The time of the builds of the copy (the first one and rebuilds), on either thread.
+    pub build_ns: u64,
+}
 
 impl State {
     pub(crate) fn keeps_log(&self) -> bool {
@@ -805,6 +837,7 @@ impl Database {
             ));
         }
         let path = sidecar_path(file);
+        let waiting = std::time::Instant::now();
         let mut slot = if gate.is_some() {
             match self.shared.analytics.0.try_lock() {
                 Ok(g) => g,
@@ -839,6 +872,10 @@ impl Database {
         }
         *lock(&self.shared.analytics.6) = (-1, -1);
         let synced = self.sync(&path, &mut slot, &|| false, gate);
+        self.shared
+            .analytics
+            .10
+            .add(0, waiting.elapsed().as_nanos() as u64);
         // an automatic read whose catch-up failed (a value the copy cannot hold) wrote a token to SQLite and failed again
         // at every read: it is remembered at the position of the log that its own snapshot read, so a fix committed
         // meanwhile is seen as a change (#823)
@@ -993,6 +1030,31 @@ impl Database {
     #[doc(hidden)]
     pub fn copy_is_building(&self) -> bool {
         self.copy_building()
+    }
+
+    /// What keeping the copy current has cost (for the benchmark and the tests).
+    #[doc(hidden)]
+    pub fn copy_work(&self) -> CopyWork {
+        let w = &self.shared.analytics.10;
+        let at = |i: usize| w.0[i].load(std::sync::atomic::Ordering::Relaxed);
+        CopyWork {
+            read_wait_ns: at(0),
+            read_catch_ups: at(1),
+            read_catch_up_ns: at(2),
+            read_changes: at(3),
+            background_catch_ups: at(4),
+            background_catch_up_ns: at(5),
+            background_changes: at(6),
+            build_ns: at(7),
+        }
+    }
+
+    /// The tables, rows, and bytes of values that a build of the copy would hold now, as the price of a build counts
+    /// them (for the benchmark).
+    #[doc(hidden)]
+    pub fn copy_size_now(&self) -> Result<(u64, u64, u64)> {
+        let size = self.snapshot(|c| copy_size(c, &self.shared.analytics, true))?;
+        Ok((size.tables as u64, size.rows as u64, size.bytes as u64))
     }
 
     /// How many background builds `Database::query` has started (for the tests).
@@ -2315,6 +2377,7 @@ fn step(
                 "the catch-up of the copy was abandoned: the database was closed",
             ));
         }
+        let (from, started) = (side.watermark, std::time::Instant::now());
         let applied = match catch_up(c, side, &tables, high, mark)? {
             Caught::Nothing => false,
             Caught::Applied => true,
@@ -2327,6 +2390,12 @@ fn step(
             }
             Caught::NoLock(e) => return Err(e),
         };
+        if applied {
+            let at = if crate::copy_life::on_worker() { 4 } else { 1 };
+            state.10.add(at, 1);
+            state.10.add(at + 1, started.elapsed().as_nanos() as u64);
+            state.10.add(at + 2, (high - from) as u64);
+        }
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
         // the insert (or update) of the same statement is logged, in the same commit, so such a
@@ -2351,6 +2420,7 @@ fn step(
         }
         return Ok(Step::Refused(NEEDS_WORK.into()));
     }
+    let started = std::time::Instant::now();
     rebuild(
         c,
         path,
@@ -2362,6 +2432,7 @@ fn step(
         abandon,
         mark,
     )?;
+    state.10.add(7, started.elapsed().as_nanos() as u64);
     Ok(Step::Done { trim: Some(high) })
 }
 

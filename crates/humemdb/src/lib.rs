@@ -106,6 +106,9 @@ use humemdb_cypher::{
 use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 
+#[cfg(feature = "analytics")]
+#[doc(hidden)]
+pub use analytics::CopyWork;
 pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
 pub use error::Error;

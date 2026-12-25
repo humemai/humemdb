@@ -231,6 +231,8 @@ const SNB: &[&str] = &[
 
 /// Reads that stay as they were: nothing shared, or SQLite already searches from the earlier rows.
 const UNCHANGED: &[&str] = &[
+    // a lookup inside an OPTIONAL MATCH bounds nothing before it
+    "MATCH (a:Person) OPTIONAL MATCH (a)-[:KNOWS]->(t:Person {id: 2}) OPTIONAL MATCH (t)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
     // an IN list, a range, an equality on a column that is not unique, a large LIMIT, and a
     // node that nothing joins to the lookup: the rows may be most of a table
     "MATCH (a:Person) WHERE a.id IN [2, 3] OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",

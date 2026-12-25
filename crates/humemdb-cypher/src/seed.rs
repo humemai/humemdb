@@ -160,7 +160,7 @@ const MAX_FEW: i64 = 1000;
 /// any other equality may keep most of a table, and then the pattern is read whole.
 fn few(p: &Plan, m: &Mapping) -> bool {
     let mut graph = Joined::default();
-    graph.read(p) && graph.all_found(m)
+    graph.read(p, m) && graph.all_found(m)
 }
 
 /// The tables that the earlier rows read and the terms that join them.
@@ -177,7 +177,7 @@ struct Joined<'p> {
 
 impl<'p> Joined<'p> {
     /// Collects `p`; `false` for a part that may give any number of rows.
-    fn read(&mut self, p: &'p Plan) -> bool {
+    fn read(&mut self, p: &'p Plan, m: &Mapping) -> bool {
         match p {
             Plan::Unit => true,
             Plan::Scan { table, alias } => {
@@ -197,17 +197,35 @@ impl<'p> Joined<'p> {
             } => {
                 self.sources.insert(alias, Some(table));
                 conjuncts(on, &mut self.terms);
-                self.read(input)
+                self.read(input, m)
             }
             Plan::Join {
-                left, right, on, ..
+                left,
+                right,
+                outer,
+                on,
             } => {
+                // a lookup in an OPTIONAL MATCH drops none of the rows before it: they are few
+                // by themselves, or not at all
+                let before = if *outer {
+                    let mut own = Joined::default();
+                    if !(own.read(left, m) && own.all_found(m)) {
+                        return false;
+                    }
+                    self.few.extend(own.sources.keys());
+                    self.sources.append(&mut own.sources);
+                    self.relations.append(&mut own.relations);
+                    self.terms.append(&mut own.terms);
+                    true
+                } else {
+                    self.read(left, m)
+                };
                 conjuncts(on, &mut self.terms);
-                self.read(left) && self.read(right)
+                before && self.read(right, m)
             }
             Plan::Filter { input, predicate } => {
                 conjuncts(predicate, &mut self.terms);
-                self.read(input)
+                self.read(input, m)
             }
             Plan::Derived { input, alias } => {
                 if let Plan::Limit {
@@ -221,7 +239,7 @@ impl<'p> Joined<'p> {
                     return true;
                 }
                 let mut columns = Vec::new();
-                let read = self.body(input, &mut columns);
+                let read = self.body(input, m, &mut columns);
                 self.relations.insert(alias, columns);
                 read
             }
@@ -234,18 +252,18 @@ impl<'p> Joined<'p> {
     }
 
     /// The `SELECT`s of a relation, with the columns that each gives.
-    fn body(&mut self, p: &'p Plan, columns: &mut Vec<&'p [(SExpr, String)]>) -> bool {
+    fn body(&mut self, p: &'p Plan, m: &Mapping, columns: &mut Vec<&'p [(SExpr, String)]>) -> bool {
         match p {
             Plan::Project { input, items, .. } | Plan::Aggregate { input, items, .. } => {
                 columns.push(items);
-                self.read(input)
+                self.read(input, m)
             }
-            Plan::Sort { input, .. } | Plan::Limit { input, .. } => self.body(input, columns),
+            Plan::Sort { input, .. } | Plan::Limit { input, .. } => self.body(input, m, columns),
             Plan::Filter { input, predicate } => {
                 conjuncts(predicate, &mut self.terms);
-                self.body(input, columns)
+                self.body(input, m, columns)
             }
-            Plan::Union { inputs, .. } => inputs.iter().all(|i| self.body(i, columns)),
+            Plan::Union { inputs, .. } => inputs.iter().all(|i| self.body(i, m, columns)),
             _ => false,
         }
     }

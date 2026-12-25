@@ -128,14 +128,25 @@ jobs:
         run: rustup toolchain install && rustc --version
       - name: uv
         run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
-      # sccache on the Actions cache, saved by the runs on main and read by pull requests
+      # sccache on the Actions cache, saved by the runs on main and read by pull requests, here and by
+      # `sdist` (release.yml) and `docs commands` (build-docs.yml). All three take sccache from this action:
+      # each version of sccache reads only its own entries, so the three pin the same `version`, and
+      # maturin-action's `sccache: true` would install another one (#944)
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
       - name: The abi3 wheel, built by maturin
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         with:
           maturin-version: v1.16.0
           manylinux: 'off'
           args: --release --locked -m crates/humemdb-python/Cargo.toml --out dist
-          sccache: true
+      - name: sccache stats
+        run: '"$SCCACHE_PATH" --show-stats'
       - name: Wheel size
         run: |
           wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)

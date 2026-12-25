@@ -166,6 +166,10 @@ fn is_interrupt(e: &Error) -> bool {
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
 /// database. With the feature `analytics`, an `every` above 10,000 is counted over the statements of a connection.
 ///
+/// Outside a transaction, and for `COMMIT` and `ROLLBACK`, a kept statement counts from zero at each run, so that it
+/// is not reported as interrupted after it committed: a loop of runs shorter than `every` is never stopped there, and
+/// the caller looks at its own deadline between calls.
+///
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// the catch-up that a read makes before it runs is not stopped.
@@ -2530,6 +2534,10 @@ struct Connection {
     /// The prepared statements of `conn`. Declared first, so that they are finalized before the
     /// connection closes ([`statements::Statements::take`]).
     statements: statements::Statements,
+    /// HumemDB's own transaction and savepoint statements, prepared once (#713). A cache of their own, which no
+    /// caller's text is looked up in: the authorizer refuses a `COMMIT` or `SAVEPOINT` in a block while SQLite
+    /// prepares it, so a caller's statement must never find one of these prepared. Declared before `conn` too.
+    control: statements::Statements,
     conn: rusqlite::Connection,
     /// The mapping version when the open transaction started, when known. A program compiled
     /// in a transaction that has changed the schema is not cached: a rollback takes the change
@@ -2587,6 +2595,9 @@ const VECTOR_CACHE_MAX_KIB: i64 = 1024 * 1024;
 /// `sqlite3` (the statements of a program, and a caller's SQL, stay prepared; rusqlite's own is
 /// 16).
 const STATEMENTS: usize = 128;
+
+/// `BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`, and the savepoint of a Cypher program and its release.
+const CONTROL_STATEMENTS: usize = 5;
 
 /// What a connection's authorizer saw while SQLite prepared statements on it (#176).
 #[derive(Default)]
@@ -2862,6 +2873,7 @@ impl Connection {
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),
+            control: statements::Statements::new(CONTROL_STATEMENTS),
             conn,
             txn_start: Cell::new(None),
             ended: RefCell::new(None),
@@ -3855,7 +3867,7 @@ impl Connection {
     /// (`BEGIN IMMEDIATE`).
     fn begin(&self, sh: &Shared) -> Result<()> {
         self.ended.replace(None);
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        self.run_control("BEGIN IMMEDIATE")?;
         failpoints::hit("tx.begin")?;
         self.txn_start.set(Some(self.mapping_version(sh)?));
         Ok(())
@@ -3901,7 +3913,7 @@ impl Connection {
 
     fn commit(&self) -> Result<()> {
         failpoints::hit("tx.before_commit")?;
-        self.conn.execute_batch("COMMIT")?;
+        self.run_control("COMMIT")?;
         self.txn_start.set(None);
         failpoints::hit("tx.after_commit")?;
         Ok(())
@@ -3909,7 +3921,7 @@ impl Connection {
 
     fn rollback(&self) -> Result<()> {
         failpoints::hit("tx.before_rollback")?;
-        self.conn.execute_batch("ROLLBACK")?;
+        self.run_control("ROLLBACK")?;
         self.txn_start.set(None);
         failpoints::hit("tx.after_rollback")?;
         Ok(())
@@ -3917,6 +3929,17 @@ impl Connection {
 
     fn in_transaction(&self) -> bool {
         !self.conn.is_autocommit()
+    }
+
+    /// Run one of HumemDB's own transaction or savepoint statements, prepared once per connection:
+    /// `execute_batch` parses the text at every call.
+    fn run_control(&self, sql: &str) -> rusqlite::Result<()> {
+        let mut st = self.control.take(&self.conn, sql)?;
+        // SQLite adds up a prepared statement's steps over its runs, and asks the progress check at each multiple of
+        // `Progress::every`: without this, a later `COMMIT` asks after it has committed, and a yes reports a stored
+        // transaction as interrupted
+        st.reset_status(rusqlite::StatementStatus::VmStep);
+        st.execute([]).map(|_| ())
     }
 
     fn mapping_version(&self, sh: &Shared) -> Result<MappingVersion> {
@@ -4222,18 +4245,12 @@ impl Connection {
         reads_only: bool,
         prior: Option<(MappingVersion, Arc<Program>)>,
     ) -> Result<Ran> {
-        // run through the statement cache: parsing these two for every statement cost about as
-        // much as a cached lookup (#161)
-        let run = |sql: &str| -> rusqlite::Result<()> {
-            self.statements
-                .take(&self.conn, sql)?
-                .execute([])
-                .map(|_| ())
-        };
-        run("SAVEPOINT humemdb_program")?;
+        // prepared once: parsing these two for every statement cost about as much as a cached
+        // lookup (#161)
+        self.run_control("SAVEPOINT humemdb_program")?;
         let out = self.compile_and_run(sh, query, params, was_auto, reads_only, prior);
         let end = match &out {
-            Ok(_) => run("RELEASE humemdb_program"),
+            Ok(_) => self.run_control("RELEASE humemdb_program"),
             Err(_) => self
                 .conn
                 .execute_batch("ROLLBACK TO humemdb_program; RELEASE humemdb_program"),

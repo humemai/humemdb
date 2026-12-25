@@ -57,6 +57,30 @@ changed by something other than HumemDB. Restore a backup. If another SQLite pro
 file (the data is then fine), run humemdb::repair_checksums(path) in Rust or \
 humemdb.repair_checksums(path) in Python on the closed file to write the checksums again";
 
+/// What an error that FTS5 raises for the text of a query says to do (#1007).
+const SEARCH_TEXT_FIX: &str = "If this is the search text of a full-text search, FTS5 read it as \
+its query language. To search for it as plain words, use MATCH fts_text(?) in SQL, or pass \
+humemdb.fts_text(text) (Python) or humemdb::fts_text(text) (Rust) as the parameter of a Cypher \
+search";
+
+/// Whether FTS5 may have raised `e` for the text of a query. It does so while the statement runs,
+/// so the error has no place in the SQL, as most errors of preparing one have (`SqlInputError`).
+/// Not all: `UPDATE t SET nobody = 1` has none, which is why the advice starts with "if".
+/// `no such column` is what FTS5 says for `up-to-date` and `date: today`; a qualified name is
+/// never one of those.
+fn from_search_text(e: &rusqlite::Error) -> bool {
+    let rusqlite::Error::SqliteFailure(c, Some(m)) = e else {
+        return false;
+    };
+    c.extended_code.get() == rusqlite::ffi::SQLITE_ERROR
+        && (m.starts_with("fts5: syntax error")
+            || m.starts_with("unknown special query")
+            || m.starts_with("unterminated string")
+            || m.starts_with("expected integer, got")
+            || m.strip_prefix("no such column: ")
+                .is_some_and(|name| !name.contains('.')))
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -74,6 +98,9 @@ impl fmt::Display for Error {
                      foreign_keys = ON) and an existing file with rows that break one still \
                      opens and reads"
                 )
+            }
+            Error::Sqlite(e) if from_search_text(e) => {
+                write!(f, "SQLite: {e}. {SEARCH_TEXT_FIX}")
             }
             Error::Sqlite(e) => write!(f, "SQLite: {e}"),
             Error::Cypher(e) => write!(f, "Cypher: {e}"),

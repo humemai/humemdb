@@ -367,6 +367,26 @@ print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ? ORDER 
 
 `porter` makes `apples` match `apple`. `CREATE FULLTEXT INDEX` in Cypher makes the same table and keeps it in step with triggers, so you write no second insert; it is described with the search procedures in [Keyword and vector search](cypher.md#keyword-and-vector-search). Since `0.4.0` its tokenizer is `porter unicode61`, since the [FTS5 quality study](https://github.com/humemai/humemdb/blob/main/docs/research/fts-quality.md) found it ranks at least as well on five test sets. An index that `0.3.0` made keeps `unicode61`, with no stemming; `explain` names the tokenizer of each index a statement reads.
 
+`MATCH` reads its text as [FTS5's query language](https://www.sqlite.org/fts5.html#full_text_query_syntax), so words from a person or a model can fail there: `what's` and `C++` are syntax errors, and `up-to-date` is `no such column: to`. `fts_text(text)` (added after 0.6.0) makes a query that searches for the words themselves:
+
+```python
+question = "what's the apple-pie recipe, or a pear tart?"
+print(conn.execute("SELECT fts_text(?)", (question,)).fetchone()[0])
+print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH fts_text(?) ORDER BY bm25(memory_fts)", (question,)).fetchall())
+```
+
+```text
+"what's" OR "the" OR "apple-pie" OR "recipe," OR "or" OR "a" OR "pear" OR "tart?"
+[(2,), (1,)]
+```
+
+- Each piece between spaces is put in double quotes, and the pieces are joined with `OR`. A row needs one of them, and `bm25` ranks a row with more of them, and with rarer ones, first. Common words such as `the` count too, so use `LIMIT`.
+- A piece that the tokenizer splits, such as `apple-pie`, is a phrase: its parts must be next to each other. `NOT`, `NEAR`, `*`, and `name:` have no special meaning.
+- Text with no letter or digit finds nothing and is no error. `fts_text(NULL)` is `NULL`, which `MATCH` refuses as a syntax error.
+- Chinese and Japanese are written without spaces, and `unicode61` (also with `porter`) keeps a run of such characters as one token, so a word inside a sentence is not found. On a `trigram` index (`cjk`), each piece must be at least 3 characters long and is found as a part of the text, punctuation included: `memory?` does not find `memory`, and a whole sentence without spaces must be in the row as it is.
+
+In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [parameter of the search](cypher.md#keyword-and-vector-search). To use FTS5's query language, pass your own query as before.
+
 ## Vector
 
 A vector is a `BLOB` of packed 32-bit floats. `vec1_from_json` makes one, and `vec1_cos_distance` and `vec1_l2_distance` (the squared distance) compare two. The query below reads every row, so its time grows with the table; an index is made with Cypher.

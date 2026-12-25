@@ -1113,6 +1113,7 @@ impl Renderer {
             ),
             SqlFn::ProxyKey => format!("(SELECT key FROM humemdb_open_proxy WHERE nid = {})", a(0)),
             SqlFn::JsonQuote => named("json_quote"),
+            SqlFn::JsonValid => named("json_valid"),
             SqlFn::JsonSub => format!("({} -> {})", a(0), a(1)),
             SqlFn::JsonType => named("json_type"),
             SqlFn::JsonSet => named("json_set"),

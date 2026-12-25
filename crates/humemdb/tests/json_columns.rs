@@ -233,15 +233,16 @@ fn arithmetic_and_merge_are_refused_and_in_and_unwind_take_a_single_value() {
     }
     let query = "MERGE (m:memory {id: 3, tags: 1.5})";
     let error = db.cypher(query, &[]).expect_err(query).to_string();
-    println!("{error}");
+    assert!(error.contains("the property tags takes a list"), "{error}");
+    // a map is one value to IN, as to UNWIND (#1034)
     assert_eq!(
         rows(
             &db,
             "MATCH (m:memory) WHERE 12 IN m.tags OR 'x' IN m.tags RETURN m.id ORDER BY m.id"
         ),
-        [[Value::Integer(1)], [Value::Integer(2)]]
+        [[Value::Integer(1)]]
     );
-    // UNWIND takes each as the one value it is, where IN reads the values of a map
+    // UNWIND takes each as the one value it is
     let got = rows(
         &db,
         "MATCH (m:memory) UNWIND m.tags AS t RETURN t ORDER BY m.id",

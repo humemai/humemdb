@@ -151,7 +151,7 @@ print(result.data())
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
 
-A value stored in a property of an open node or relationship, or in a JSON column, that is no list counts as a list of that one value, with its own type, in `UNWIND`, `any`, `all`, `none`, `single`, and comprehensions:
+A value stored in a property of an open node or relationship, or in a JSON column, that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
 
 | The stored value | Read as |
 |---|---|

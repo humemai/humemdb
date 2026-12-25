@@ -11,7 +11,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
 | Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
-| Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name` |
+| Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
@@ -86,6 +86,39 @@ print(result.data())
 `EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound (its variable cannot be written again inside), but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.
 
 The inside is one pattern with an optional `WHERE`. A `RETURN`, `WITH`, `UNION`, second `MATCH`, or write inside is refused (`read.where.exists_subquery`, `ext.count_subquery`). Two patterns separated by a comma need `MATCH` before them, and a path inside the braces takes no name.
+
+## UNION and UNION ALL
+
+`UNION ALL` puts the rows of two or more reads one after the other, and `UNION` also removes the duplicate rows of the whole result (added after 0.6.0):
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person {name: $name})-[:knows]->(f:person) RETURN f.name AS name
+    UNION
+    MATCH (f:person)-[:knows]->(p:person {name: $name}) RETURN f.name AS name
+    """,
+    name="Grace",
+)
+print(sorted(row["name"] for row in result.data()))
+```
+
+```text
+['Ada', 'Alan']
+```
+
+Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER BY`, `SKIP`, and `LIMIT`: an `ORDER BY` after the last part sorts that part, not the whole. The statement is one SQL statement, so every part reads the same state of the database. It always runs on SQLite, also where DuckDB is on. A [filtered vector search](#a-filter-inside-a-vector-search) inside a `UNION` ranks every selected row, however many, which on a trained IVF index may give other hits than the same part run alone.
+
+| Rule | What happens otherwise |
+|---|---|
+| Every part returns the same column names. Their order may differ: the result has the order of the first part | `ProgrammingError`, as in Neo4j |
+| One statement has `UNION` or `UNION ALL`, not both | `ProgrammingError`, as in Neo4j |
+| Every part only reads | refused (`read.union`): send each write as its own statement, in one [transaction block](transactions.md) |
+| A column has one kind of value in every part. Integers, floats, strings, lists, and maps mix, bytes mix with numbers and strings, and null goes with each | refused: a boolean, a date, a datetime, a node, a relationship, or a list of dates goes only with its own kind, since SQL would read `true` as 1 and a date as a string |
+| `UNION` compares rows as `DISTINCT` does: null equals null, and 1 equals 1.0 (of those two, either may be the one kept). Lists and maps are compared as they are written, so `[1]` and `[1.0]`, or one map with its keys in another order, are two rows | |
+| The rows of `UNION` come in no fixed order, also where a part has `ORDER BY`, which still says which rows its `LIMIT` keeps | |
+| `UNION` returns no nodes or relationships, also not in a list or a map (nor a value read from one that holds them) | refused: return their keys or properties, or use `UNION ALL` |
+| A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
 
 ## Path length and shortestPath
 
@@ -538,7 +571,6 @@ for query in [
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
     "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
-    "MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n",
     "RETURN time() AS now",
     "CALL db.labels()",
     "SHOW INDEXES",
@@ -560,7 +592,6 @@ read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
-read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
 read.temporal | RETURN time() AS now
 read.call | CALL db.labels()
 schema.show | SHOW INDEXES
@@ -573,7 +604,7 @@ Not supported today:
 - List and pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
-- `UNION` and `UNION ALL`
+- A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
 - `CALL` of any procedure other than the two search procedures below

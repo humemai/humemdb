@@ -142,7 +142,8 @@ SELECT humemdb_text((0.1 + 0.2)) AS "c1";
 SELECT 'miss' AS "c8" FROM (SELECT "n6"."id" AS "c3" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1);
 
 -- case hunt.union_distinct (fixture toy)
--- refused: read.union
+-- query
+SELECT "m7"."c5" AS "c8" FROM (SELECT "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c5" = 30) UNION SELECT "m17"."c15" AS "c18" FROM (SELECT "n16"."age" AS "c15" FROM "person" AS "n16") AS "m17" WHERE ("m17"."c15" = 30);
 
 -- case hunt.collect_skips_null (fixture toy)
 -- query
@@ -920,4 +921,38 @@ SELECT CASE WHEN ((json_type("u1"."value", '$."x"') IS NULL) OR (CASE json_type(
 -- case reads.int_real_big_equal (fixture toy)
 -- query, binds ?1=$x, ?2=$y
 SELECT 0 AS "c1", humemdb_json_equal(?1, ?2) AS "c2", 1 AS "c3";
+
+-- case hunt.union_all (fixture toy)
+-- query
+SELECT "m7"."c4" AS "c8" FROM (SELECT "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" UNION ALL SELECT "m17"."c14" AS "c18" FROM (SELECT "n16"."name" AS "c14" FROM "person" AS "n16") AS "m17";
+
+-- case hunt.union_three (fixture toy)
+-- query
+SELECT "m7"."c4" AS "c8" FROM (SELECT "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" UNION SELECT "m17"."c14" AS "c18" FROM (SELECT "n16"."name" AS "c14" FROM "person" AS "n16") AS "m17" UNION SELECT 'zed' AS "c21";
+
+-- case hunt.union_part_order (fixture toy)
+-- query
+SELECT * FROM (SELECT "m7"."c4" AS "c8" FROM (SELECT "n6"."name" AS "c4" FROM "person" AS "n6") AS "m7" ORDER BY "c8" DESC NULLS FIRST LIMIT 2) AS "p" UNION ALL SELECT * FROM (SELECT "m17"."c14" AS "c18" FROM (SELECT "n16"."name" AS "c14" FROM "person" AS "n16") AS "m17" ORDER BY "c18" ASC NULLS LAST LIMIT 2 OFFSET 1) AS "p";
+
+-- case hunt.union_columns_by_name (fixture toy)
+-- query
+SELECT "m7"."c4" AS "c8", "m7"."c5" AS "c9" FROM (SELECT "n6"."id" AS "c3", "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE ("m7"."c3" = 1) UNION ALL SELECT "m19"."c16" AS "c20", "m19"."c17" AS "c21" FROM (SELECT "n18"."id" AS "c15", "n18"."name" AS "c16", "n18"."age" AS "c17" FROM "person" AS "n18") AS "m19" WHERE ("m19"."c15" = 2);
+
+-- case hunt.union_null_and_numbers (fixture toy)
+-- query
+SELECT "u1"."value" AS "c2" FROM json_each(json_array(1, NULL)) AS "u1" UNION SELECT "u5"."value" AS "c6" FROM json_each(json_array(NULL, 1)) AS "u5";
+
+-- case hunt.union_empty_part (fixture toy)
+-- query
+SELECT "m7"."c5" AS "c8" FROM (SELECT "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c5" > 999) AND ((+ "m7"."c5") < '')) UNION ALL SELECT count(*) AS "c18" FROM (SELECT "n16"."age" AS "c15" FROM "person" AS "n16") AS "m17" WHERE (("m17"."c15" > 999) AND ((+ "m17"."c15") < ''));
+
+-- case hunt.union_parameters (fixture toy)
+-- query, binds ?1=$min, ?2=$min
+SELECT "m7"."c4" AS "c8" FROM (SELECT "n6"."name" AS "c4", "n6"."age" AS "c5" FROM "person" AS "n6") AS "m7" WHERE (("m7"."c5" > ?1) AND ((+ "m7"."c5") < '')) UNION SELECT "m17"."c14" AS "c18" FROM (SELECT "n16"."name" AS "c14", "n16"."age" AS "c15" FROM "person" AS "n16") AS "m17" WHERE (("m17"."c15" <= ?2) AND ((+ "m17"."c15") < ''));
+
+-- case hunt.union_mixed (fixture toy)
+-- error: SyntaxError
+
+-- case hunt.union_column_names (fixture toy)
+-- error: SyntaxError
 

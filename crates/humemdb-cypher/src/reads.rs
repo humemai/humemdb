@@ -226,7 +226,7 @@ impl Reads {
                 self.set(on_match);
             }
             Clause::Set(ops) => self.set(ops),
-            Clause::Delete { .. } => {}
+            Clause::Delete { .. } | Clause::Union { .. } => {}
         }
     }
 }

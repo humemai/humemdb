@@ -141,6 +141,8 @@ pub const DURATION_PART: &str = "humemdb_duration_part";
 /// The year, month, or day of a date or datetime, or its date as text (`date`): the value and the
 /// part.
 pub const DATE_PART: &str = "humemdb_date_part";
+/// `datetime({epochMillis: n})` and its kin: `n`, and the microseconds in one of it.
+pub const FROM_EPOCH: &str = "humemdb_from_epoch";
 /// `*`, as [`ADD`].
 pub const MUL: &str = "humemdb_mul";
 /// `^` with a literal exponent from 1 to 16: the base times itself that many times, from the
@@ -266,6 +268,27 @@ fn duration_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
     crate::temporal::duration_part(amount, part)
         .map(Out::Integer)
         .ok_or_else(overflow)
+}
+
+fn from_epoch(a: &[Arg<'_>]) -> Result<Out, Raised> {
+    let (Arg::Integer(n), Arg::Integer(unit)) = (a[0], a[1]) else {
+        // Neo4j raises for a null here too
+        return Err(match a[0] {
+            Arg::Null => Raised {
+                code: ARGUMENT_ERROR,
+                message: "datetime() takes an integer of epochMillis or epochSeconds, not null"
+                    .into(),
+            },
+            _ => type_error("datetime() takes an integer of epochMillis or epochSeconds"),
+        });
+    };
+    n.checked_mul(unit)
+        .and_then(crate::temporal::now_text)
+        .map(Out::Text)
+        .ok_or_else(|| Raised {
+            code: ARITHMETIC_ERROR,
+            message: "a date outside the years 0000 to 9999".into(),
+        })
 }
 
 fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
@@ -581,6 +604,11 @@ pub const FUNCTIONS: &[Function] = &[
         name: DURATION_PART,
         arity: 4,
         call: duration_part,
+    },
+    Function {
+        name: FROM_EPOCH,
+        arity: 2,
+        call: from_epoch,
     },
     Function {
         name: DATE_PART,

@@ -499,6 +499,8 @@ pub enum SqlFn {
     Shift,
     DurationPart,
     DatePart,
+    /// `functions::FROM_EPOCH`.
+    FromEpoch,
     /// A JSON list of bytes as the blob of them (`functions::BYTES_BLOB`).
     BytesBlob,
     /// [`SqlFn::DatePart`] with `date` of a mapped property: the argument is what a column
@@ -5571,6 +5573,12 @@ impl Planner<'_> {
                     ),
                 ],
             ),
+            Func::FromEpoch => {
+                let value = self.value(&args[0])?;
+                let m = "datetime() takes an integer of epochMillis or epochSeconds";
+                let value = self.expect_kind(&args[0], value, &["n"], m)?;
+                SExpr::Call(SqlFn::FromEpoch, vec![value, self.value(&args[1])?])
+            }
             Func::Shift | Func::DurationPart | Func::DatePart => {
                 let f = match f {
                     Func::Shift => SqlFn::Shift,
@@ -6663,6 +6671,7 @@ fn given(e: &SExpr) -> bool {
             SqlFn::Shift
             | SqlFn::DatePart
             | SqlFn::DateOfColumn
+            | SqlFn::FromEpoch
             | SqlFn::CheckedAdd
             | SqlFn::CheckedSub
             | SqlFn::CheckedMul

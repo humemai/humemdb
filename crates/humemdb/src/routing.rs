@@ -1034,12 +1034,6 @@ impl Database {
                     .into(),
             );
         }
-        if self.writer_has_case_like() {
-            return Err(
-                "this handle set `PRAGMA case_sensitive_like`, which the copy does not follow"
-                    .into(),
-            );
-        }
         // the build that was last started when this read began: a build that starts after it was not used by this read
         let started_builds = self
             .shared
@@ -1071,6 +1065,13 @@ impl Database {
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
             let duck_sql = verdict(sql, params, &facts)?;
+            // the pragma is a setting of the writer's connection, which the copy does not follow
+            if duck_sql.contains(" LIKE ") && self.writer_has_case_like() {
+                return Err(
+                    "this handle set `PRAGMA case_sensitive_like`, which the copy does not follow"
+                        .into(),
+                );
+            }
             if let (Some(t), Some(at)) = (timer, facts_at) {
                 t.add(0, at);
             }
@@ -2175,7 +2176,7 @@ mod tests {
         );
         assert_eq!(
             duck("SELECT sum(r * (1 - r)), avg(i + 1) FROM t", &[], &f).unwrap(),
-            r#"SELECT humemdb_sum_real(humemdb_nan_null("t"."r" * (1 - "t"."r"))), humemdb_avg_int(("t"."i" + 1)) FROM "t""#
+            r#"SELECT humemdb_sum_real(humemdb_nan_null("t"."r" * ((1 - "t"."r")))), humemdb_avg_int(("t"."i" + 1)) FROM "t""#
         );
         for no in [
             "SELECT avg(DISTINCT r) FROM t",
@@ -2564,6 +2565,8 @@ mod tests {
             "SELECT sum(a) FROM t",
             "SELECT a FROM t WHERE 0.5 < a",
             // written again from the tree, so a comment and another spelling are gone
+            "SELECT a / 2.0 FROM t",
+            "SELECT CAST(a AS TEXT) FROM t",
             "SELECT a FROM t -- note",
             "SELECT a FROM t WHERE a == 1",
             "SELECT `a`, [b] FROM t",
@@ -2572,7 +2575,6 @@ mod tests {
         }
         for no in [
             "SELECT a % 2 FROM t",
-            "SELECT a / 2.0 FROM t",
             "SELECT importance / 2 FROM t",
             "SELECT sum(importance + a) FROM t",
             "SELECT 9007199254740993.5",
@@ -2597,7 +2599,6 @@ mod tests {
             "SELECT 0x10",
             "SELECT x'00'",
             "SELECT a & 1 FROM t",
-            "SELECT CAST(a AS TEXT) FROM t",
             // DuckDB raises on each, so no read pays for a try
             "SELECT a FROM t WHERE a IS NOT (SELECT NULL)",
             "SELECT (a = 'x') + 1 FROM t",

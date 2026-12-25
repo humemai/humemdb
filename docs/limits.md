@@ -41,7 +41,7 @@ Which reads may use the copy is decided from the parsed statement, with the type
 | `strftime` | `'%Y'`, `'%m'`, or `'%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
 | `CAST` | to INTEGER or REAL from a number, to TEXT from an INTEGER or a TEXT, and to INTEGER from `strftime` |
 
-A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every read of that handle runs on SQLite.
+A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every `LIKE` read of that handle runs on SQLite.
 
 What it costs:
 

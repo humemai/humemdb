@@ -1699,7 +1699,7 @@ impl Walk<'_> {
             return Err("`CAST` to a type with a size".into());
         }
         let ex = if digits { Ex::new(T::Integer) } else { x.ex };
-        let (ex, sql) = rules::cast(&to.name, ex, &x.sql)?;
+        let (ex, sql) = rules::cast(to.name, ex, &x.sql)?;
         Ok(Node { ex, sql })
     }
 

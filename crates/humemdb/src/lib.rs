@@ -3002,7 +3002,7 @@ struct Seen {
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
     /// A statement set `case_sensitive_like`, which changes what `LIKE` means on this connection alone: reads
-    /// then stay on SQLite (`routing.rs`).
+    /// with a `LIKE` then stay on SQLite (`routing.rs`).
     #[cfg(feature = "analytics")]
     case_like: AtomicBool,
     /// The caller set `journal_size_limit` on the writer: it stays as they set it.

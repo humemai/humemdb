@@ -99,7 +99,7 @@ use std::time::{Duration, Instant};
 use humemdb_cypher::graph_ddl;
 use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
-use humemdb_cypher::write::{self, GONE, HELD};
+use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
     Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
 };
@@ -242,6 +242,11 @@ pub struct Options {
     /// declared (#752). They go to two tables that HumemDB owns, made when the database is
     /// opened with this on. Off by default: such a write is refused.
     pub open_graph: bool,
+    /// Keep a DuckDB copy and run a read on it when that pays (cargo feature `analytics`; without it there is no
+    /// DuckDB whatever this says). On by default. With it off every read runs on SQLite, no copy is built, DuckDB is
+    /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
+    /// feature does: one without it leaves them as they are). Added after 0.6.0.
+    pub duckdb: bool,
 }
 
 /// What a commit promises about a power cut or an operating system crash, the two classes of
@@ -296,6 +301,7 @@ impl Default for Options {
             checksums: true,
             durability: Durability::Relaxed,
             open_graph: false,
+            duckdb: true,
         }
     }
 }
@@ -320,6 +326,13 @@ impl Options {
     #[must_use]
     pub fn with_open_graph(mut self, on: bool) -> Options {
         self.open_graph = on;
+        self
+    }
+
+    /// These options, with the DuckDB copy on or off (see [`Options::duckdb`]).
+    #[must_use]
+    pub fn with_duckdb(mut self, on: bool) -> Options {
+        self.duckdb = on;
         self
     }
 
@@ -398,6 +411,8 @@ struct Shared {
     declared: Option<Mapping>,
     /// This connection may write names that are not declared (#752).
     open_graph: bool,
+    /// [`Options::duckdb`].
+    duckdb: bool,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
     search_scan_up_to: i64,
@@ -742,6 +757,7 @@ impl Database {
                 file_id: OnceLock::new(),
                 declared: options.mapping,
                 open_graph: options.open_graph,
+                duckdb: options.duckdb,
                 search_scan_up_to: options.search_scan_up_to,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
@@ -831,13 +847,10 @@ impl Database {
     /// says which engine ran and why.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         #[cfg(feature = "analytics")]
-        {
-            Ok(self.query_routed(sql, params)?.rows)
+        if self.shared.duckdb {
+            return Ok(self.query_routed(sql, params)?.rows);
         }
-        #[cfg(not(feature = "analytics"))]
-        {
-            self.query_sqlite(sql, params)
-        }
+        self.query_sqlite(sql, params)
     }
 
     /// [`Database::query`] on SQLite, whatever the features.
@@ -2714,7 +2727,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'sqlite_sequence')) \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried', 'sqlite_sequence')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// Whether the writer's connection has `temp.sqlite_sequence`, which SQLite keeps after the last temporary table with
@@ -2736,7 +2749,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
     };
     match ctx.action {
         A::CreateTempTable { table_name } | A::DropTempTable { table_name }
-            if (table_name == HELD || table_name == GONE)
+            if (table_name == HELD || table_name == GONE || table_name == CARRIED)
                 && seen.writing.load(Ordering::Relaxed) => {}
         // the index of its primary key
         A::CreateTempIndex { table_name, .. }
@@ -4537,7 +4550,9 @@ impl Connection {
             }
             steps.push(out);
         }
-        notices.dedup();
+        // the parts of a statement that goes on after a write may give one notice twice
+        let mut seen = std::collections::BTreeSet::new();
+        notices.retain(|n| seen.insert(n.clone()));
         Ok(Explain {
             access: match program.access {
                 Access::ReadOnly => "read",
@@ -4632,7 +4647,7 @@ impl Connection {
             &humemdb_cypher::Options {
                 node_columns: true,
                 search_scan_up_to: sh.search_scan_up_to,
-                copy_form: cfg!(feature = "analytics"),
+                copy_form: cfg!(feature = "analytics") && sh.duckdb,
                 ..humemdb_cypher::Options::default()
             },
             types,
@@ -4894,6 +4909,10 @@ impl Connection {
                     write::hold(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
                 }
+                Step::Carry { columns } => {
+                    write::hold_carried(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
+                }
                 Step::Gone { columns } => {
                     write::hold_gone(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
@@ -4952,7 +4971,11 @@ impl Connection {
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
-                        notices.push(r.get(0)?);
+                        // two parts of a statement may each name one trigger (#939)
+                        let notice: String = r.get(0)?;
+                        if !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
                     }
                 }
                 other => {

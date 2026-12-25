@@ -12,7 +12,7 @@ read.optional,OPTIONAL MATCH,v0,100,,,the whole pattern is optional
 read.where,"WHERE with comparisons, AND, OR, XOR, NOT, IS NULL, IN",first,927,,,three-valued logic
 read.where.string,"STARTS WITH, ENDS WITH, CONTAINS",first,31,,yes,never LIKE
 read.where.pattern,pattern predicates in WHERE,v0,37,,,semi join
-read.where.exists_subquery,EXISTS { } subqueries,later,10,,,
+read.where.exists_subquery,EXISTS { } subqueries,v0,10,,,"one pattern with an optional WHERE; a full subquery is refused"
 read.where.regex,regular expressions =~,later,0,,yes,SQLite has no REGEXP function of its own
 read.return,"RETURN of properties, aliases, DISTINCT",first,36,,,
 read.return.entity,whole node and relationship values,v0,,,,see the result values page
@@ -58,7 +58,7 @@ write.detach_delete,DETACH DELETE,v0,9,,,refused where a referencing column is N
 write.merge.node,"MERGE of one node on a unique key, ON CREATE, ON MATCH",v0,81,,yes,last write step; refused without a unique constraint
 write.merge.rel,MERGE of one relationship between two bound nodes,v0,,,yes,longer and undirected patterns refused
 write.value.clock,date() and datetime() and localdatetime() and timestamp() as the value of CREATE and SET and MERGE,v0,,,,"one clock reading per statement; a date or datetime or local datetime column in the stored form and for timestamp() an integer column; refused in a column of another type; reads are in read.temporal"
-write.multipart,several writing parts joined by WITH,later,,,,"CREATE of nodes, WITH of those nodes only, then MATCH and more writes is built (#297): the key columns of each node are written by values that read no variable, so the later part finds the node by its key; every other shape is refused"
+write.multipart,several writing parts joined by WITH,later,,,,"Built (#939): a WITH after a write passes rows to a later MATCH, UNWIND, and writes, or a read, in one transaction; refused: a WITH there that aggregates, or has DISTINCT, ORDER BY, SKIP, LIMIT, or WHERE, DELETE before it, and a date, a vector, a path, a built map, or a value of unknown type passed on"
 write.duckdb_postgres,writes on DuckDB or PostgreSQL,refused,,,,version 0 writes on SQLite only
 schema.index.create,CREATE INDEX ... IF NOT EXISTS on a property of a mapped label,v0,,,,"compiles to CREATE INDEX IF NOT EXISTS (#113); SQLite's IF NOT EXISTS is silent, so no notice says that the index was there"
 schema.constraint.unique,CREATE CONSTRAINT for uniqueness on a property of a mapped label,v0,,,,compiles to a check and CREATE UNIQUE INDEX IF NOT EXISTS (#113); fails as Neo4j does on duplicate values

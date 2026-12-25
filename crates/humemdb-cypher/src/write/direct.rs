@@ -238,7 +238,7 @@ pub(super) fn plan<'a>(
     }
     let shadow = format!(
         "SELECT 1 FROM temp.sqlite_schema WHERE (type IN ('table', 'view') \
-         AND name NOT IN ('humemdb_held', 'humemdb_gone') AND name COLLATE NOCASE IN ({names})) \
+         AND name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried') AND name COLLATE NOCASE IN ({names})) \
          OR (type = 'trigger' AND tbl_name COLLATE NOCASE = {}) LIMIT 1",
         text(&insert.table)
     );

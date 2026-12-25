@@ -278,6 +278,13 @@ pub enum ExprKind {
     },
     /// A pattern used as a predicate in `WHERE`.
     Pattern(Box<PathPattern>),
+    /// `EXISTS { pattern [WHERE predicate] }`, or `COUNT { .. }` when `count`; `MATCH` may be
+    /// written before the pattern.
+    Subquery {
+        count: bool,
+        patterns: Vec<PathPattern>,
+        where_clause: Option<Box<Expr>>,
+    },
     /// `n {.a, .*, b: expr, c}`
     MapProjection {
         base: Name,

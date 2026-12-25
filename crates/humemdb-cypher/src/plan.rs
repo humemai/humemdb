@@ -328,6 +328,8 @@ pub enum SExpr {
     InList(Box<SExpr>, Box<SExpr>, Option<&'static str>),
     InValues(Box<SExpr>, Vec<SExpr>),
     Exists(Box<Plan>),
+    /// A query of one row and one column, as a value: the count of `COUNT { }`.
+    Scalar(Box<Plan>),
     /// `any`, `all`, `none`, or `single` over the elements of a JSON list, which `alias.value`
     /// names in the predicate.
     Quant {
@@ -812,7 +814,11 @@ impl<'a> Planner<'a> {
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let n = &m.nodes[labels[0]];
                     let t = self.name("n");
-                    let lay = self.node_layout(*v, &t, labels[0]);
+                    let mut lay = self.node_layout(*v, &t, labels[0]);
+                    // the array of the columns of a key is not null where no row was found
+                    if n.key.len() > 1 {
+                        lay.id = null_if_absent(&self.read(&n.table, &t, &n.key[0]), lay.id);
+                    }
                     rel = Plan::Join {
                         left: Box::new(rel),
                         right: Box::new(Plan::Scan {
@@ -820,7 +826,17 @@ impl<'a> Planner<'a> {
                             alias: t.clone(),
                         }),
                         outer: true,
-                        on: eq(self.read(&n.table, &t, &n.key[0]), kept),
+                        // a key of several columns: each has its own held column
+                        on: and(
+                            std::iter::once(eq(self.read(&n.table, &t, &n.key[0]), kept))
+                                .chain(n.key.iter().enumerate().skip(1).map(|(i, k)| {
+                                    eq(
+                                        self.read(&n.table, &t, k),
+                                        col(&alias, &crate::write::held_key(*v, i)),
+                                    )
+                                }))
+                                .collect(),
+                        ),
                     };
                     lay
                 }
@@ -834,7 +850,9 @@ impl<'a> Planner<'a> {
                         let own = self.read(table, &t, &key[0]);
                         let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
                         let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
-                        let lay = self.rel_layout(*v, &at);
+                        let mut lay = self.rel_layout(*v, &at);
+                        // the type is a constant, which a relationship that is not there lacks
+                        lay.label = null_if_absent(&lay.id, lay.label);
                         rel = Plan::Join {
                             left: Box::new(rel),
                             right: Box::new(Plan::Scan {
@@ -863,6 +881,39 @@ impl<'a> Planner<'a> {
         }
         self.cols = cols;
         (rel, alias)
+    }
+
+    /// The rows that a `WITH` between writes passes on: the key of each node and relationship,
+    /// and each value.
+    fn passed_on(&mut self, rel: Plan, with: &Projection) -> Result<Plan, Error> {
+        let mut items = vec![(SExpr::Int(1), "one".to_owned())];
+        for it in &with.items {
+            let column = crate::write::carried_column(it.var);
+            let value = match &it.expr {
+                Expr::Var(v) => self.layout(*v)?.id.clone(),
+                e if matches!(self.b.vars[it.var].kind, VarKind::Value(Type::List(_))) => {
+                    self.list(e)?
+                }
+                e => self.value(e)?,
+            };
+            let width = match &self.b.vars[it.var].kind {
+                VarKind::Node { labels } if labels.len() == 1 => self.m.nodes[labels[0]].key.len(),
+                _ => 1,
+            };
+            if width == 1 {
+                items.push((value, column));
+                continue;
+            }
+            items.push((key_column(&value, 0), column));
+            items.extend(
+                (1..width).map(|i| (key_column(&value, i), crate::write::held_key(it.var, i))),
+            );
+        }
+        Ok(Plan::Project {
+            input: Box::new(rel),
+            items,
+            distinct: false,
+        })
     }
 
     /// The checks to run before the statement.
@@ -985,6 +1036,8 @@ pub(crate) enum Keep<'a> {
     Key(VarId),
     /// A value variable.
     Value(VarId),
+    /// One column of the key of a node whose key has several (#939).
+    KeyColumn(VarId, usize),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
     /// What a map holds at a path of keys, a value to write.
@@ -1039,15 +1092,22 @@ pub(crate) fn plan_write(
     keep: &[(Keep<'_>, String)],
     held: &str,
     returning: Option<(&Projection, &[(VarId, String)])>,
+    seed: Option<&[(VarId, String)]>,
     deleted: &BTreeSet<VarId>,
     computes: &[Compute<'_>],
 ) -> Result<PlannedWrite, Error> {
     let mut p = Planner::new(text, bound, mapping);
-    let rel = p.run(reading)?;
+    let start = match seed {
+        // the rows that the part before this one passed on (#939)
+        Some(vars) => p.held_rows(crate::write::CARRIED, vars, &BTreeSet::new()).0,
+        None => Plan::Unit,
+    };
+    let rel = p.run_from(start, reading)?;
     let mut items = vec![(SExpr::Int(1), "one".to_owned())];
     fn kept(p: &mut Planner<'_>, k: &Keep<'_>) -> Result<SExpr, Error> {
         Ok(match k {
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
+            Keep::KeyColumn(v, i) => key_column(&p.layout(*v)?.id, *i),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
             Keep::Entry(base, path) => SExpr::Call(
@@ -1094,8 +1154,12 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let (rel, _) = p.held_rows(held, vars, deleted);
-            let mut plan = p.projection(rel, projection)?;
+            let rel = p.held_rows(held, vars, deleted).0;
+            let mut plan = if projection.last {
+                p.projection(rel, projection)?
+            } else {
+                p.passed_on(rel, projection)?
+            };
             p.prune(&mut plan)?;
             Some((plan, std::mem::take(&mut p.binds)))
         }
@@ -1140,6 +1204,22 @@ fn col(alias: &str, name: &str) -> SExpr {
     SExpr::Column {
         alias: alias.to_string(),
         name: name.to_string(),
+    }
+}
+
+/// Column `i` of the key that the id of a node with a key of several columns holds.
+fn key_column(id: &SExpr, i: usize) -> SExpr {
+    match id {
+        SExpr::Call(SqlFn::JsonArray, columns) => columns[i].clone(),
+        // the id of a node that may not be there: its columns are null then
+        SExpr::Case {
+            otherwise: Some(id),
+            ..
+        } => key_column(id, i),
+        id => SExpr::Call(
+            SqlFn::JsonGet,
+            vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
+        ),
     }
 }
 
@@ -1752,7 +1832,10 @@ impl Planner<'_> {
     }
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
-        let mut rel = Plan::Unit;
+        self.run_from(Plan::Unit, clauses)
+    }
+
+    fn run_from(&mut self, mut rel: Plan, clauses: &[Clause]) -> Result<Plan, Error> {
         for (i, c) in clauses.iter().enumerate() {
             rel = match c {
                 Clause::Match {
@@ -3448,6 +3531,47 @@ impl Planner<'_> {
 
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
         Ok(match e {
+            Expr::Unary(UnaryOp::Not, x) => {
+                // a key under a NOT fixes nothing
+                let seeded = self.key_seeded;
+                let x = self.value(x)?;
+                self.key_seeded = seeded;
+                SExpr::Not(Box::new(x))
+            }
+            Expr::Unary(UnaryOp::Negate, x) => match &**x {
+                // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
+                // fold), and its negation does not fit: the checked negation raises `long overflow`
+                // at run time, as `0 - -9223372036854775808` does (#391)
+                Expr::Int(n) => match n.checked_neg() {
+                    Some(v) => SExpr::Int(v),
+                    None => SExpr::Call(SqlFn::CheckedNeg, vec![SExpr::Int(*n)]),
+                },
+                _ if self.b.type_of(self.m, x) == Type::Float => {
+                    SExpr::Neg(Box::new(self.value(x)?))
+                }
+                _ => {
+                    let v = self.value(x)?;
+                    let v = self.expect_kind(x, v, &["n"], "-x takes a number")?;
+                    SExpr::Call(SqlFn::CheckedNeg, vec![v])
+                }
+            },
+            Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
+            Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
+            Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
+            Expr::Call(Func::CountMatches, found) => self.count_matches(&found[0])?,
+            Expr::Call(f, args) => self.call(*f, args)?,
+            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
+            Expr::Case(subject, branches, otherwise) => {
+                self.case_expr(subject.as_deref(), branches, otherwise.as_deref())?
+            }
+            _ => self.operand(e)?,
+        })
+    }
+
+    /// The values that are not an operator or a call. They are apart from `value`, which calls
+    /// itself once for each operator of a long expression, so that its stack frame stays small.
+    fn operand(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        Ok(match e {
             Expr::Null => SExpr::Null,
             Expr::Bool(b) => SExpr::Bool(*b),
             Expr::Int(i) => SExpr::Int(*i),
@@ -3505,38 +3629,6 @@ impl Planner<'_> {
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
-            Expr::Unary(UnaryOp::Not, x) => {
-                // a key under a NOT fixes nothing
-                let seeded = self.key_seeded;
-                let x = self.value(x)?;
-                self.key_seeded = seeded;
-                SExpr::Not(Box::new(x))
-            }
-            Expr::Unary(UnaryOp::Negate, x) => match &**x {
-                // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
-                // fold), and its negation does not fit: the checked negation raises `long overflow`
-                // at run time, as `0 - -9223372036854775808` does (#391)
-                Expr::Int(n) => match n.checked_neg() {
-                    Some(v) => SExpr::Int(v),
-                    None => SExpr::Call(SqlFn::CheckedNeg, vec![SExpr::Int(*n)]),
-                },
-                _ if self.b.type_of(self.m, x) == Type::Float => {
-                    SExpr::Neg(Box::new(self.value(x)?))
-                }
-                _ => {
-                    let v = self.value(x)?;
-                    let v = self.expect_kind(x, v, &["n"], "-x takes a number")?;
-                    SExpr::Call(SqlFn::CheckedNeg, vec![v])
-                }
-            },
-            Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
-            Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
-            Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
-            Expr::Call(f, args) => self.call(*f, args)?,
-            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
-            Expr::Case(subject, branches, otherwise) => {
-                self.case_expr(subject.as_deref(), branches, otherwise.as_deref())?
-            }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
                 let list = self.list(list)?;
@@ -3591,6 +3683,12 @@ impl Planner<'_> {
                 };
                 null_if_absent(&lay.id, body)
             }
+            Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::IsNull(..)
+            | Expr::Call(..)
+            | Expr::Agg(..)
+            | Expr::Case(..) => unreachable!("planned by `value`"),
         })
     }
 
@@ -4354,57 +4452,7 @@ impl Planner<'_> {
             return Ok(e);
         }
         if op == B::In {
-            let x = self.value(a)?;
-            if let Some(e) = self.kinded_in(a, b, &x)? {
-                return Ok(e);
-            }
-            return Ok(match b {
-                Expr::List(items) => {
-                    // IN is = on each element: an element of a type that x never equals is
-                    // left out, as `=` answers false for it, where SQLite would convert '30' to
-                    // 30 for an INTEGER column or read true as 1 (#171)
-                    let mut vs = Vec::new();
-                    let mut left_out = false;
-                    for i in items {
-                        if ta.disjoint(&self.b.type_of(self.m, i)) {
-                            left_out = true;
-                            continue;
-                        }
-                        vs.push(self.value(i)?);
-                    }
-                    if vs.is_empty() && left_out {
-                        // no element can be x: null when x is null, else false
-                        SExpr::Case {
-                            subject: None,
-                            branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
-                            otherwise: Some(Box::new(SExpr::Bool(false))),
-                        }
-                    } else {
-                        SExpr::InValues(Box::new(x), vs)
-                    }
-                }
-                b => {
-                    // the elements of another type than x cannot equal it (#166); nulls stay
-                    let te = tb.element();
-                    let keep = match ta {
-                        // a date or a datetime is JSON text, as a string is: only a list of
-                        // the same type can hold an equal element
-                        Type::Date | Type::DateTime | Type::LocalDateTime if te != ta => {
-                            Some("'null'")
-                        }
-                        Type::String if te.is_temporal() => Some("'null'"),
-                        Type::Integer | Type::Float
-                            if !matches!(te, Type::Integer | Type::Float) =>
-                        {
-                            Some("'integer', 'real', 'null'")
-                        }
-                        Type::String if te != Type::String => Some("'text', 'null'"),
-                        Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
-                        _ => None,
-                    };
-                    self.member_of(x, b, keep)?
-                }
-            });
+            return self.in_test(a, b, &ta, &tb);
         }
         if let (B::Eq | B::Ne, Expr::Var(va), Expr::Var(vb)) = (op, a, b) {
             // ids of variables over different tables have different forms, and keys repeat
@@ -4438,6 +4486,73 @@ impl Planner<'_> {
             },
             _ => (x, y),
         };
+        self.operator(op, (a, b), (ta, tb), x, y)
+    }
+
+    /// `a IN b`.
+    fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
+        let x = self.value(a)?;
+        if let Some(e) = self.kinded_in(a, b, &x)? {
+            return Ok(e);
+        }
+        Ok(match b {
+            Expr::List(items) => {
+                // IN is = on each element: an element of a type that x never equals is
+                // left out, as `=` answers false for it, where SQLite would convert '30' to
+                // 30 for an INTEGER column or read true as 1 (#171)
+                let mut vs = Vec::new();
+                let mut left_out = false;
+                for i in items {
+                    if ta.disjoint(&self.b.type_of(self.m, i)) {
+                        left_out = true;
+                        continue;
+                    }
+                    vs.push(self.value(i)?);
+                }
+                if vs.is_empty() && left_out {
+                    // no element can be x: null when x is null, else false
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
+                        otherwise: Some(Box::new(SExpr::Bool(false))),
+                    }
+                } else {
+                    SExpr::InValues(Box::new(x), vs)
+                }
+            }
+            b => {
+                // the elements of another type than x cannot equal it (#166); nulls stay
+                let te = tb.element();
+                let keep = match ta {
+                    // a date or a datetime is JSON text, as a string is: only a list of
+                    // the same type can hold an equal element
+                    Type::Date | Type::DateTime | Type::LocalDateTime if te != *ta => {
+                        Some("'null'")
+                    }
+                    Type::String if te.is_temporal() => Some("'null'"),
+                    Type::Integer | Type::Float if !matches!(te, Type::Integer | Type::Float) => {
+                        Some("'integer', 'real', 'null'")
+                    }
+                    Type::String if te != Type::String => Some("'text', 'null'"),
+                    Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
+                    _ => None,
+                };
+                self.member_of(x, b, keep)?
+            }
+        })
+    }
+
+    /// An operator over its two planned sides, apart from `binary_plain` for its stack frame (see
+    /// `operand`).
+    fn operator(
+        &mut self,
+        op: BinaryOp,
+        (a, b): (&Expr, &Expr),
+        (ta, tb): (Type, Type),
+        x: SExpr,
+        y: SExpr,
+    ) -> Result<SExpr, Error> {
+        use BinaryOp as B;
         let (x, y) = self.gate_operands(op, a, b, x, y)?;
         // two lists or two maps are equal element by element, a 1 and a 1.0 equal, a null element
         // making the answer null: the JSON texts are not compared
@@ -4557,6 +4672,7 @@ impl Planner<'_> {
             }
         };
         Ok(match f {
+            Func::CountMatches => unreachable!("planned by `count_matches`"),
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {
@@ -4808,10 +4924,12 @@ impl Planner<'_> {
 
     /// Whether `e` reads a column, or a value that went through WITH, that may hold text.
     fn reads_column(&self, e: &Expr) -> bool {
-        self.may_hold_text(e)
-            || crate::resolve::children(e)
-                .into_iter()
-                .any(|x| self.reads_column(x))
+        // what a pattern reads is read inside it, and its answer is a boolean or a count
+        !matches!(e, Expr::Exists(..))
+            && (self.may_hold_text(e)
+                || crate::resolve::children(e)
+                    .into_iter()
+                    .any(|x| self.reads_column(x)))
     }
 
     /// A property of a column that can hold text, or a value variable that may come from one.
@@ -4825,6 +4943,10 @@ impl Planner<'_> {
 
     /// The properties that `e` reads from columns of numbers.
     fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        // inside a pattern the variables have columns there only
+        if matches!(e, Expr::Exists(..)) {
+            return;
+        }
         let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
         if (matches!(e, Expr::Prop(..)) || value)
             && self.may_hold_text(e)
@@ -4923,8 +5045,32 @@ impl Planner<'_> {
         })
     }
 
+    /// `COUNT { }`: the rows that `EXISTS` would ask for, counted.
+    fn count_matches(&mut self, found: &Expr) -> Result<SExpr, Error> {
+        let Expr::Exists(paths, filter) = found else {
+            unreachable!("the resolver counts a pattern");
+        };
+        let SExpr::Exists(rows) = self.exists(paths, filter.as_deref())? else {
+            unreachable!("exists() gives EXISTS");
+        };
+        let count = SExpr::Agg {
+            func: SqlAgg::Count,
+            distinct: false,
+            arg: None,
+            filter: None,
+        };
+        Ok(SExpr::Scalar(Box::new(Plan::Aggregate {
+            input: rows,
+            items: vec![(count, self.name("c"))],
+            group_by: Vec::new(),
+            distinct: false,
+        })))
+    }
+
     fn exists(&mut self, paths: &[Path], filter: Option<&Expr>) -> Result<SExpr, Error> {
         let saved = self.cols.clone();
+        // a key inside a pattern does not limit the outer rows
+        let seeded = self.key_seeded;
         let (m, lays) = self.match_relation(paths, &BTreeSet::new(), false)?;
         let mut preds = Vec::new();
         for (v, lay) in &lays {
@@ -4939,6 +5085,7 @@ impl Planner<'_> {
             preds.push(self.value(f)?);
         }
         self.cols = saved;
+        self.key_seeded = seeded;
         Ok(SExpr::Exists(Box::new(if preds.is_empty() {
             m
         } else {

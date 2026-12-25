@@ -227,6 +227,14 @@ impl Uses {
                 otherwise.iter().for_each(|x| self.expr(x));
             }
             K::Pattern(p) => self.path(p),
+            K::Subquery {
+                patterns,
+                where_clause,
+                ..
+            } => {
+                patterns.iter().for_each(|p| self.path(p));
+                where_clause.iter().for_each(|x| self.expr(x));
+            }
             K::MapProjection { items, .. } => {
                 for it in items {
                     if let ast::MapProjectionItem::Entry(_, x) = it {
@@ -1099,6 +1107,10 @@ fn write_steps(
             }
             Step::Hold { columns } => {
                 humemdb_cypher::write::hold(&mut Host(db), columns)
+                    .map_err(|e| write_error(&e, "hold"))?;
+            }
+            Step::Carry { columns } => {
+                humemdb_cypher::write::hold_carried(&mut Host(db), columns)
                     .map_err(|e| write_error(&e, "hold"))?;
             }
             Step::Gone { columns } => {

@@ -366,8 +366,8 @@ impl Writer<'_> {
                 let carried = self.carried();
                 self.values.push(n.clone());
                 // one row per node that is kept: under the LIMIT that makes rows few
-                let limit = if self.rng.chance(50) {
-                    " LIMIT 1000"
+                let limit = if self.people <= 15 && self.rng.chance(50) {
+                    " LIMIT 100"
                 } else {
                     ""
                 };
@@ -442,12 +442,12 @@ fn read(rng: &mut Rng, people: usize) -> Read {
         };
     }
     let mut clauses = vec![w.start()];
-    // the start is one node pattern, at most 400 rows: a LIMIT of 1000 keeps them all
+    // the start is one node pattern, at most 60 rows on a small graph: a LIMIT of 100 keeps them all
     if w.rng.chance(35) {
         let first = w.with();
-        let few = w.rng.chance(60) && first.ends_with("LIMIT 100000");
+        let few = people <= 15 && w.rng.chance(60) && first.ends_with("LIMIT 100000");
         clauses.push(if few {
-            first.replace("LIMIT 100000", "LIMIT 1000")
+            first.replace("LIMIT 100000", "LIMIT 100")
         } else {
             first
         });

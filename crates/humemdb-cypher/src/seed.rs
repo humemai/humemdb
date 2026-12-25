@@ -153,11 +153,12 @@ fn restrict_join(
 }
 
 /// The largest literal `LIMIT` that makes the rows before it few.
-const MAX_FEW: i64 = 1000;
+const MAX_FEW: i64 = 100;
 
-/// Whether the rows of `p` are few however large the graph is: each part of them holds a node found by a whole unique key, or is what a `LIMIT` of at
-/// most [`MAX_FEW`] leaves, and everything else is reached from those. A range, an `IN` list, or
-/// any other equality may keep most of a table, and then the pattern is read whole.
+/// Whether the rows of `p` are few however large the graph is: each part of them holds a node
+/// found by a whole unique key, or is what a `LIMIT` of at most [`MAX_FEW`] leaves, and everything
+/// else is reached from those. A range, an `IN` list, or any other equality may keep most of a
+/// table, and then the pattern is read whole.
 fn few(p: &Plan, m: &Mapping) -> bool {
     let mut graph = Joined::default();
     graph.read(p, m) && graph.all_found(m)

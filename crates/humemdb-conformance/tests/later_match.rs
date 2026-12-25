@@ -205,16 +205,16 @@ const RESTRICTED: &[&str] = &[
     "MATCH (a:Person {id: 2}) WITH a LIMIT 1 MATCH (a)-[:KNOWS*1..2]-(f)<-[:HAS_CREATOR]-(x) RETURN count(x)",
     "MATCH (a:Person {id: 2})-[:KNOWS]-(o) WITH a, collect(o.id) AS os MATCH (a)-[:KNOWS]-(f) RETURN DISTINCT size(os), f.id",
     // two earlier rows per key, and several per pattern: bags
-    "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.id IN [0, 1, 2, 3] WITH a, b LIMIT 1000 OPTIONAL MATCH (b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN a.id, b.id, c.id, d.id",
+    "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.id IN [0, 1, 2, 3] WITH a, b LIMIT 100 OPTIONAL MATCH (b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN a.id, b.id, c.id, d.id",
     // one relationship, two tables
     "MATCH (a:Person {id: 2}) OPTIONAL MATCH (a)-[:KNOWS]->(f) RETURN f.name, f.age",
     // WHERE inside the OPTIONAL MATCH, and several in a chain
-    "MATCH (a:Person) WHERE a.age = 23 WITH a LIMIT 1000 OPTIONAL MATCH (a)-[:KNOWS]-(b)-[:KNOWS]-(c) WHERE c.age > a.age OPTIONAL MATCH (c)<-[:HAS_CREATOR]-(m:Post) WHERE m.len > 2 RETURN a.id, b.id, c.id, m.id",
+    "MATCH (a:Person) WHERE a.age = 23 WITH a LIMIT 100 OPTIONAL MATCH (a)-[:KNOWS]-(b)-[:KNOWS]-(c) WHERE c.age > a.age OPTIONAL MATCH (c)<-[:HAS_CREATOR]-(m:Post) WHERE m.len > 2 RETURN a.id, b.id, c.id, m.id",
     // a shared variable that is null
-    "MATCH (a:Person) WHERE a.id IN [2, 3, 4] WITH a LIMIT 1000 OPTIONAL MATCH (a)-[:KNOWS]->(b) WHERE b.id > 5 OPTIONAL MATCH (b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN a.id, b.id, c.id, d.id",
+    "MATCH (a:Person) WHERE a.id IN [2, 3, 4] WITH a LIMIT 100 OPTIONAL MATCH (a)-[:KNOWS]->(b) WHERE b.id > 5 OPTIONAL MATCH (b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN a.id, b.id, c.id, d.id",
     // two shared variables
     "MATCH (a:Person {id: 1})-[r:KNOWS]-(b) WITH a, b, r.id AS via LIMIT 50 MATCH (a)-[:KNOWS]-(b)-[:KNOWS]-(c) RETURN DISTINCT via, b.id, c.id",
-    "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.id IN [0, 1, 2, 3, 4, 5] WITH a, b LIMIT 1000 OPTIONAL MATCH (b)-[:KNOWS*1..2]-(a) RETURN a.id, b.id",
+    "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.id IN [0, 1, 2, 3, 4, 5] WITH a, b LIMIT 100 OPTIONAL MATCH (b)-[:KNOWS*1..2]-(a) RETURN a.id, b.id",
     // a key of two columns
     "MATCH (a:Person {id: 2})-[:LIKES]->(t:Tag) OPTIONAL MATCH (t)<-[:LIKES]-(o:Person)-[:KNOWS]->(f) RETURN t.a, t.b, o.id, f.id",
     // a UNION, and a MATCH after an OPTIONAL MATCH
@@ -238,9 +238,9 @@ const UNCHANGED: &[&str] = &[
     "MATCH (a:Person) WHERE a.id IN [2, 3] OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
     "MATCH (a:Person) WHERE a.id < 3 OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
     "MATCH (a:Person) WHERE a.age = 23 OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
-    "MATCH (a:Person) WITH a LIMIT 1001 OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
+    "MATCH (a:Person) WITH a LIMIT 101 OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
     "MATCH (a:Person {id: 2}), (x:Person) OPTIONAL MATCH (x)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN count(c)",
-    "MATCH (a:Person) WITH a LIMIT 1000 MATCH (a)-[:KNOWS]-(f:Person) WHERE f.id = 3 RETURN DISTINCT a.id",
+    "MATCH (a:Person) WITH a LIMIT 100 MATCH (a)-[:KNOWS]-(f:Person) WHERE f.id = 3 RETURN DISTINCT a.id",
     // the pattern looks a value up, and starts from it
     "MATCH (a:Person {id: 2}) OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c:Person {name: 'p1'}) RETURN count(c)",
     // the order of a WITH ... ORDER BY stays for what reads it, through two later patterns

@@ -215,7 +215,7 @@ fn a_float_beside_a_mixed_column_keeps_its_digits() {
     let rows = |q: &str| run(&db, q, &[]).1;
     let sum = Value::Real(0.1 + 0.2);
     let q = "RETURN 0.1 + 0.2 AS v UNION ALL UNWIND [1, 'a'] AS x RETURN x AS v";
-    assert_eq!(rows(q)[0], [sum.clone()]);
+    assert_eq!(rows(q)[0], std::slice::from_ref(&sum));
     for q in [
         "RETURN 0.1 + 0.2 AS v UNION RETURN coalesce(0.1 + 0.2, 'a') AS v",
         "RETURN coalesce(0.1 + 0.2, 'a') AS v UNION RETURN 0.1 + 0.2 AS v",

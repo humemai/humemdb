@@ -85,7 +85,7 @@ pub enum ValueType {
     /// No declared type: decoded as stored.
     Any,
     /// A list or a map stored as JSON text, as SQLite's `json_array` and `json_object` write it.
-    /// Inference never proposes it; a mapping declares it.
+    /// Inferred for a column declared `JSON`, and declared by a mapping.
     Json,
     /// A date stored as text, `2026-01-01` ([`crate::temporal`]). Declared, never inferred.
     Date,
@@ -106,10 +106,14 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    /// SQLite's affinity rules (section 3.1 of its datatype page), with `BOOL` as boolean.
+    /// SQLite's affinity rules (section 3.1 of its datatype page), with `BOOL` as boolean and
+    /// `JSON` as a JSON property: both have NUMERIC affinity, and their names say what they
+    /// hold (#1026). `JSONB` is not `JSON`: `jsonb()` stores a blob.
     pub fn from_declared(t: &str) -> Self {
         let t = t.to_ascii_uppercase();
-        if t.contains("INT") {
+        if t == "JSON" {
+            ValueType::Json
+        } else if t.contains("INT") {
             ValueType::Integer
         } else if t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT") {
             ValueType::String
@@ -224,6 +228,10 @@ pub struct Mapping {
     /// [`Mapping::declare`]. A column that is not listed has an unknown affinity: the search of
     /// a path needs both sides of a reference to be known and the same.
     pub affinities: BTreeMap<(String, String), Affinity>,
+    /// The declared type, in upper case, of each `(table, column)` whose name says dates, times,
+    /// or JSON and which SQLite's rules make a number, as `DATETIME` and `JSONB`: a refused
+    /// write names it. Set by [`Mapping::declare`].
+    pub numeric_names: BTreeMap<(String, String), String>,
     /// What the database says of each node table that a write needs, set by
     /// [`Mapping::describe`]. A write to a table that is not described is refused.
     pub tables: BTreeMap<String, TableFacts>,
@@ -612,10 +620,17 @@ impl Mapping {
     /// Say what type the database declares a column with (the `declared_type` that
     /// `sqlite3_table_column_metadata` gives), `None` when it gives none.
     pub fn declare(&mut self, table: &str, column: &str, declared: Option<&str>) {
-        self.affinities.insert(
-            (table.to_owned(), column.to_owned()),
-            Affinity::of(declared.unwrap_or("")),
-        );
+        let declared = declared.unwrap_or("").to_ascii_uppercase();
+        let at = (table.to_owned(), column.to_owned());
+        self.affinities.insert(at.clone(), Affinity::of(&declared));
+        if ValueType::from_declared(&declared) == ValueType::Float
+            && Affinity::of(&declared) == Affinity::Numeric
+            && ["DATE", "TIME", "JSON"]
+                .iter()
+                .any(|n| declared.contains(n))
+        {
+            self.numeric_names.insert(at, declared);
+        }
     }
 
     /// Say what collation the database declares a column with: the name that

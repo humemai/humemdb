@@ -2110,7 +2110,8 @@ impl Cursor {
         params: Vec<Value>,
     ) -> PyResult<()> {
         self.check_closed()?;
-        let text = sql.to_str()?;
+        // the checks below read the first word, before the engine sees the text
+        let text = humemdb::without_mark(sql.to_str()?);
         if only_blanks_and_comments(text) {
             // as `sqlite3`: nothing to run, no rows, and the cursor forgets its last result; a
             // closed connection and a connection inherited by a fork are refused as ever

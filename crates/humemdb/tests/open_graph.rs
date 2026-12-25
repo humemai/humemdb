@@ -2085,3 +2085,163 @@ fn a_create_checks_the_edge_table_once_for_each_new_node_and_end() {
         "four nodes against two"
     );
 }
+
+/// A declared `Pet` table, whose rows 100 and 1 an open and, if `linked`, a registry knows: the
+/// open `R` relationship has the internal node ids 1 and 2, and the row with the key 1 has no
+/// relationship. With `likes`, a declared relationship table too.
+fn pets(likes: bool, linked: bool) -> Database {
+    let db = open();
+    db.cypher("CREATE NODE TABLE Pet(id INT64, PRIMARY KEY (id))", &[])
+        .unwrap();
+    db.cypher("CREATE (:N)-[:R]->(:N)", &[]).unwrap();
+    db.cypher("CREATE (:Pet {id: 100}), (:Pet {id: 1})", &[])
+        .unwrap();
+    if likes {
+        db.cypher("CREATE REL TABLE LIKES(FROM Pet TO Pet)", &[])
+            .unwrap();
+        db.cypher(
+            "MATCH (a:Pet {id: 100}) CREATE (a)-[:LIKES]->(:Pet {id: 101})",
+            &[],
+        )
+        .unwrap();
+    }
+    if linked {
+        db.cypher("MATCH (a:Pet {id: 100}) CREATE (a)-[:Q]->(:N)", &[])
+            .unwrap();
+    }
+    db
+}
+
+fn relationships(db: &Database) -> i64 {
+    int(db, "MATCH ()-[r]->() RETURN count(r)")
+}
+
+// #1051: an edge's node id is not a declared table's key, for a DELETE either
+#[test]
+fn a_declared_row_whose_key_is_the_node_id_of_another_edge_is_deleted() {
+    for delete in ["DELETE", "DETACH DELETE"] {
+        for likes in [false, true] {
+            let db = pets(likes, true);
+            let before = relationships(&db);
+            db.cypher(&format!("MATCH (p:Pet {{id: 1}}) {delete} p"), &[])
+                .unwrap_or_else(|e| panic!("{delete}, {likes}: {e}"));
+            assert_eq!(int(&db, "MATCH (p:Pet {id: 1}) RETURN count(p)"), 0);
+            assert_eq!(relationships(&db), before, "{delete}, {likes}");
+        }
+    }
+}
+
+// a node with a relationship stays refused, as in Neo4j, and DETACH DELETE takes its own only
+#[test]
+fn a_declared_row_with_a_relationship_is_deleted_by_detach_only() {
+    for likes in [false, true] {
+        let db = pets(likes, true);
+        let before = relationships(&db);
+        let own = int(&db, "MATCH (:Pet {id: 100})-[r]-() RETURN count(r)");
+        assert_eq!(own, 1 + i64::from(likes));
+        let error = db
+            .cypher("MATCH (p:Pet {id: 100}) DELETE p", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("because it still has relationships"),
+            "{error}"
+        );
+        assert!(!error.contains("of the type :"), "{error}");
+        assert_eq!(relationships(&db), before);
+        db.cypher("MATCH (p:Pet {id: 100}) DETACH DELETE p", &[])
+            .unwrap();
+        assert_eq!(relationships(&db), before - own);
+    }
+}
+
+// #1054 and the sources of the one edge table: a DELETE of a relationship, typed or not, with a
+// declared relationship table, a registry, or both
+#[test]
+fn an_open_relationship_is_deleted_next_to_declared_tables_and_rows() {
+    for likes in [false, true] {
+        for linked in [false, true] {
+            let q = i64::from(linked);
+            let l = i64::from(likes);
+            for (delete, left) in [
+                ("MATCH ()-[s]->() DELETE s", 0),
+                ("MATCH ()-[s:R]->() DELETE s", q + l),
+                ("MATCH (:Pet)-[s]->() DELETE s", 1),
+                ("MATCH (n:N) DETACH DELETE n", l),
+            ] {
+                let db = pets(likes, linked);
+                db.cypher(delete, &[])
+                    .unwrap_or_else(|e| panic!("{delete}, {likes}, {linked}: {e}"));
+                assert_eq!(relationships(&db), left, "{delete}, {likes}, {linked}");
+            }
+        }
+    }
+}
+
+// #1055: the registry is searched by the table and the key, in a read and in the triggers
+#[test]
+fn the_registry_is_searched_by_the_key_in_a_read_and_in_the_triggers() {
+    let db = pets(false, true);
+    let read = db
+        .explain("MATCH (p:Pet)-[:Q]->(n) RETURN n", &[])
+        .unwrap()
+        .steps
+        .into_iter()
+        .filter_map(|s| s.sql)
+        .find(|q| q.contains("WHERE tbl = 'Pet'"))
+        .unwrap();
+    let plan = db
+        .query(&format!("EXPLAIN QUERY PLAN {read}"), &[])
+        .unwrap()
+        .to_values();
+    let plan = format!("{plan:?}");
+    assert!(plan.contains("tbl=? AND key=?"), "{plan}");
+    assert!(!plan.contains("(tbl=?)"), "{plan}");
+    // EXPLAIN QUERY PLAN does not show what a trigger runs, so the text is read
+    for sql in texts(
+        &db,
+        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'humemdb_open_%'",
+    ) {
+        assert!(sql.contains("key = +OLD."), "{sql}");
+        assert!(!sql.contains("key = OLD."), "{sql}");
+    }
+}
+
+// Neo4j deletes a relationship and its nodes in one DELETE: the row is listed under the code of
+// one source of the edge table, and every other source of it must take it as listed
+#[test]
+fn a_relationship_and_its_nodes_are_deleted_by_one_delete() {
+    for likes in [false, true] {
+        for delete in [
+            "MATCH (a:N)-[r:R]->(b:N) DELETE r, a, b",
+            "MATCH (a:N)-[r]->(b:N) DELETE r, a, b",
+            "MATCH (p:Pet)-[r:Q]->(n) DELETE r, p",
+            "MATCH (p:Pet)-[r:Q]->(n) DELETE r, p, n",
+        ] {
+            // the Pet has a LIKES relationship too, which keeps it
+            if likes && delete.contains("Pet") {
+                continue;
+            }
+            let db = pets(likes, true);
+            let before = relationships(&db);
+            db.cypher(delete, &[])
+                .unwrap_or_else(|e| panic!("{delete}, {likes}: {e}"));
+            assert_eq!(relationships(&db), before - 1, "{delete}, {likes}");
+        }
+    }
+}
+
+// a CREATE that names the type gives the DELETE sources for tables that have no registry yet
+#[test]
+fn a_create_and_a_delete_of_one_type_run_before_there_is_a_registry() {
+    // the second creates one relationship for each of the two nodes that it matched
+    for (query, left) in [
+        ("MATCH ()-[r:R]->() CREATE (:N)-[:R]->(:N) DELETE r", 1),
+        ("MATCH (n:N) CREATE (:N)-[:R]->(:N) DETACH DELETE n", 2),
+    ] {
+        let db = pets(false, false);
+        db.cypher(query, &[])
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(relationships(&db), left, "{query}");
+    }
+}

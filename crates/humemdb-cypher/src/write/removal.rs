@@ -15,7 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    HELD_SQL, Host, Stopped, Writer, check_step, execute_step, has, own_end, refusal, text,
+    HELD_SQL, Host, Stopped, Writer, check_step, execute_step, has, names_node, own_end, refusal,
+    text,
 };
 use crate::mapping::{End, NodeSource, RelationshipOrigin, RelationshipSource, TableFacts};
 use crate::render::quote;
@@ -483,6 +484,8 @@ impl<'a> Writer<'a> {
                         }
                         // the id of a relationship over several sources names its type and
                         // table only
+                        // (but for the sources of the open graph's edge table, where the key
+                        // says which row it is)
                         for (i, &a) in sources.iter().enumerate() {
                             let name = |j: usize| {
                                 let r = &m.relationships[j];
@@ -490,7 +493,10 @@ impl<'a> Writer<'a> {
                                 | RelationshipOrigin::ForeignKey { table }) = &r.origin;
                                 (r.rel_type.as_str(), table.to_ascii_lowercase())
                             };
-                            if sources[i + 1..].iter().any(|&b| name(a) == name(b)) {
+                            if sources[i + 1..].iter().any(|&b| {
+                                name(a) == name(b)
+                                    && (m.open_kind(a).is_none() || m.open_kind(b).is_none())
+                            }) {
                                 self.feature = at.feature;
                                 return Err(self.refuse(
                                     t.span,
@@ -535,6 +541,17 @@ impl<'a> Writer<'a> {
             .max(1);
 
         self.schema_checks(&doomed_nodes, &doomed, &whole, &mut out);
+
+        // a type that the statement also creates has sources for tables that no relationship
+        // has joined yet: the queries below read the registry, which may not be there
+        let reads_registry = (0..m.relationships.len()).any(|j| {
+            let r = &m.relationships[j];
+            m.open_kind(j).is_some() && [&r.from, &r.to].iter().any(|e| m.is_proxy_end(e))
+        });
+        if reads_registry && m.open.as_ref().is_some_and(|o| !o.registry) {
+            out.before
+                .push(execute_step(crate::open_graph::registry_ddl()));
+        }
 
         // rows whose key is null would read as no target
         let mut keyed: BTreeMap<&str, (&[String], At)> = BTreeMap::new();
@@ -640,9 +657,12 @@ impl<'a> Writer<'a> {
                     ),
                     Some(tag) => {
                         let part = |i: usize| format!("json_extract({held}, '$[{i}]')");
+                        // the open graph's source with no type has no type to compare: the
+                        // held id has the row's own, and the table and the key find the row
                         let mut same: Vec<String> = tag
                             .iter()
                             .enumerate()
+                            .filter(|(_, t)| !t.is_empty())
                             .map(|(i, t)| format!("{} = {}", part(i), text(t)))
                             .collect();
                         for (i, c) in id.iter().enumerate() {
@@ -718,6 +738,13 @@ impl<'a> Writer<'a> {
                 ),
             ));
         }
+        // the codes of the sources of the open graph's edge table: they share its rows, so a row
+        // that one of them lists is deleted whichever of them finds it
+        let open_codes: Vec<i64> = doomed
+            .values()
+            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
+            .map(|(e, _)| e.code())
+            .collect();
         // Neo4j's check at the commit: no relationship of a removed node is left
         for (&n, (node, at)) in &doomed_nodes {
             if !nodes[&n].1 {
@@ -734,15 +761,29 @@ impl<'a> Writer<'a> {
                         "FROM {from} JOIN {GONE_SQL} AS g ON g.\"s\" = {n} AND g.\"d\" = 0 AND {}",
                         is_entry("g", ends[i], &node.key)
                     );
-                    if doomed.contains_key(&j) {
+                    let listed = if m.open_kind(j).is_some() {
+                        open_codes.clone()
+                    } else if doomed.contains_key(&j) {
+                        vec![edge.code()]
+                    } else {
+                        Vec::new()
+                    };
+                    for (n, &code) in listed.iter().enumerate() {
                         rest.push_str(&format!(
-                            " WHERE NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
-                            entry_of("r", edge.code(), "w", &edge.key)
+                            " {} NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
+                            if n == 0 { "WHERE" } else { "AND" },
+                            entry_of("r", code, "w", &edge.key)
                         ));
                     }
+                    // the open graph's source with no type stands for any
+                    let of_type = if r.rel_type.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" of the type {}", r.rel_type)
+                    };
                     let message = format!(
-                        "cannot delete a node of the table {}, because it still has relationships of the type {}: delete them in the statement, or use DETACH DELETE",
-                        node.table, r.rel_type
+                        "cannot delete a node of the table {}, because it still has relationships{of_type}: delete them in the statement, or use DETACH DELETE",
+                        node.table
                     );
                     out.steps.push(Step::Guard {
                         sql: format!(
@@ -792,11 +833,6 @@ impl<'a> Writer<'a> {
         // the sources of the open graph's edge table share its rows (one row may be found by
         // several, as the relationship between two declared rows is by each of their ends), so
         // they are removed together and a row is counted once
-        let open_codes: Vec<i64> = doomed
-            .values()
-            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
-            .map(|(e, _)| e.code())
-            .collect();
         let mut open_done = false;
         for (edge, at) in doomed.values().filter(|(e, _)| e.holder.is_none()) {
             let (in_set, left) = if open_codes.len() > 1
@@ -926,18 +962,15 @@ impl<'a> Writer<'a> {
                         continue;
                     }
                     let edge = self.edge(j, at.feature, at.span)?;
-                    let on: Vec<String> = end
-                        .columns
-                        .iter()
-                        .zip(&end.referenced)
-                        .map(|(c, r)| format!("x.{} = w.{}", quote(r), quote(c)))
-                        .collect();
+                    let Some(on) = names_node(m, j, end, |c| format!("x.{}", quote(c)), "w") else {
+                        continue;
+                    };
                     let mut rest = format!(
                         "FROM {GONE_SQL} AS g JOIN main.{} AS x ON {} JOIN main.{} AS w ON {} WHERE g.\"s\" = {n}",
                         quote(&node.table),
                         is_entry("g", "x", &node.key),
                         quote(edge.table),
-                        on.join(" AND ")
+                        on
                     );
                     // a row that goes with the nodes may still refer to one of them
                     if let Some(holder) = edge.holder.filter(|h| doomed_nodes.contains_key(h)) {
@@ -951,9 +984,16 @@ impl<'a> Writer<'a> {
                         &format!("a row of the table {} still refers to a node of the table {} that the statement deletes, though it is no relationship that the statement can delete (its other end names no node): delete or correct that row first", edge.table, node.table),
                         &rest,
                     );
+                    // the open graph has a source for each type, all over its one edge table
+                    if out.steps.contains(&check) {
+                        continue;
+                    }
                     out.steps.push(check);
-                    // and after all writes, by the key that is gone
-                    if end.referenced.len() == node.key.len()
+                    // and after all writes, by the key that is gone. Not for a row of a table of
+                    // the user's in the open graph: its registry row went with it
+                    let registered = m.open_kind(j).is_some() && m.is_proxy_end(end);
+                    if !registered
+                        && end.referenced.len() == node.key.len()
                         && node.key.iter().all(|k| has(&end.referenced, k))
                     {
                         let by_key: Vec<String> = node

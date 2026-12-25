@@ -1130,6 +1130,18 @@ impl Database {
 
     /// [`Database::writer`] for a call that is not a statement of the caller's.
     fn writer_lease(&self) -> Result<Lease<'_>> {
+        self.writer_leased(Pool::get)
+    }
+
+    /// [`Database::writer_lease`] for a write of the DuckDB copy, which has the next turn ([`Pool::get_next`]): a
+    /// caller that writes again and again would else keep it waiting without end.
+    #[cfg(feature = "analytics")]
+    fn writer_next(&self) -> Result<Lease<'_>> {
+        self.solo();
+        self.writer_leased(Pool::get_next)
+    }
+
+    fn writer_leased(&self, get: GetLease) -> Result<Lease<'_>> {
         let sh = &*self.shared;
         // the thread is asked for only when a block holds the writer: `thread::current` clones
         // and drops an `Arc` on every call otherwise (#347)
@@ -1140,9 +1152,13 @@ impl Database {
                     .into(),
             ));
         }
-        let conn = sh
-            .writer
-            .get(&sh.target, sh.path.is_some(), &sh.file_id, Some(&sh.holder))?;
+        let conn = get(
+            &sh.writer,
+            &sh.target,
+            sh.path.is_some(),
+            &sh.file_id,
+            Some(&sh.holder),
+        )?;
         conn.take_settings(sh)?;
         Ok(conn)
     }
@@ -1181,6 +1197,13 @@ impl Database {
     /// left open is rolled back.
     fn on_writer<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.writer()?;
+        self.finish_on_writer(conn, run)
+    }
+
+    /// [`Database::on_writer`] with the next turn ([`Database::writer_next`]).
+    #[cfg(feature = "analytics")]
+    fn on_writer_next<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.writer_next()?;
         self.finish_on_writer(conn, run)
     }
 
@@ -1623,6 +1646,15 @@ struct Pool {
     durability: Durability,
 }
 
+/// [`Pool::get`] or [`Pool::get_next`].
+type GetLease = for<'a> fn(
+    &'a Pool,
+    &str,
+    bool,
+    &OnceLock<FileId>,
+    Option<&Mutex<Option<Hold>>>,
+) -> Result<Lease<'a>>;
+
 struct Idle {
     /// Boxed: a connection is lent and given back on every call, and a move of the connection itself (a few hundred bytes) was 8 percent of a trivial call (#161).
     #[allow(clippy::vec_box)]
@@ -1632,6 +1664,8 @@ struct Idle {
     /// Callers waiting on [`Pool::freed`]: a wake-up costs a `futex` system call whether or not
     /// anyone waits, so [`Pool::put`] makes it only when this is not 0 (#161).
     waiting: usize,
+    /// Of those, the ones that have the next turn ([`Pool::get_next`]).
+    next: usize,
 }
 
 impl Pool {
@@ -1647,6 +1681,7 @@ impl Pool {
                 conns: Vec::new(),
                 open: 0,
                 waiting: 0,
+                next: 0,
             }),
             freed: Condvar::new(),
             max,
@@ -1679,11 +1714,46 @@ impl Pool {
         identity: &OnceLock<FileId>,
         held: Option<&Mutex<Option<Hold>>>,
     ) -> Result<Lease<'_>> {
+        self.get_in(target, file, identity, held, false)
+    }
+
+    /// [`Pool::get`] that goes before the calls of [`Pool::get`] that wait, and before those that ask later: a thread
+    /// that gives a connection back and asks again at once would else take it before the waiter has woken.
+    #[cfg(feature = "analytics")]
+    fn get_next(
+        &self,
+        target: &str,
+        file: bool,
+        identity: &OnceLock<FileId>,
+        held: Option<&Mutex<Option<Hold>>>,
+    ) -> Result<Lease<'_>> {
+        lock(&self.idle).next += 1;
+        let out = self.get_in(target, file, identity, held, true);
+        let mut idle = lock(&self.idle);
+        idle.next -= 1;
+        let waiting = idle.waiting > 0;
+        drop(idle);
+        if out.is_err() && waiting {
+            self.freed.notify_all();
+        }
+        out
+    }
+
+    fn get_in(
+        &self,
+        target: &str,
+        file: bool,
+        identity: &OnceLock<FileId>,
+        held: Option<&Mutex<Option<Hold>>>,
+        next: bool,
+    ) -> Result<Lease<'_>> {
         let mut idle = lock(&self.idle);
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
         loop {
-            if let Some(conn) = idle.conns.pop() {
+            if (next || idle.next == 0)
+                && let Some(conn) = idle.conns.pop()
+            {
                 clear_checksum_fault();
                 return Ok(Lease {
                     pool: self,
@@ -1787,8 +1857,12 @@ impl Pool {
             None => idle.open -= 1,
         }
         let waiting = idle.waiting > 0;
+        let next = idle.next > 0;
         drop(idle);
-        if waiting {
+        if next {
+            // one woken thread might be one that has to let the next turn go first
+            self.freed.notify_all();
+        } else if waiting {
             self.freed.notify_one();
         }
     }

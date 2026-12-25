@@ -126,6 +126,15 @@ fn ends_of_the_same_match() {
             "MATCH (a:Person {id: 1}) MATCH p = shortestPath((:Person {id: 4})-[:KNOWS*]->(a)) RETURN length(p)".to_string(),
             vec![vec![int(1)]],
         ),
+        // an end without a name is read by the search, also where only the set of rows counts
+        (
+            "MATCH (a:Person {id: 1}) MATCH p = shortestPath((a)-[:KNOWS*0..]->(:Person)) RETURN DISTINCT length(p) AS n ORDER BY n".to_string(),
+            vec![vec![int(0)], vec![int(1)], vec![int(2)], vec![int(3)]],
+        ),
+        (
+            "MATCH (a:Person {id: 9}), p = shortestPath((:Person)-[:KNOWS*0..]->(a)) RETURN DISTINCT length(p) AS n ORDER BY n".to_string(),
+            vec![vec![int(0)]],
+        ),
         // the tests of the ends choose the pairs before a search runs: a pair of the same node
         // would raise
         (

@@ -194,7 +194,7 @@ for query in (
 
 On `0.3.0` both statements were refused (`read.named_path` and `read.shortest_path`).
 
-**Between nodes matched earlier.** Match the two nodes first, then ask for the path between them. There is one search for each row, so a query over many pairs costs that many searches. `path IS NULL` and `IS NOT NULL` say whether there is one.
+**Between nodes matched earlier.** Match the two nodes first, then ask for the path between them. There is one search for each row, so a query over many pairs costs that many searches: from one known node to every other node of a large table, write both nodes inside `shortestPath()` with no earlier clause, which is one search. `path IS NULL` and `IS NOT NULL` say whether there is one.
 
 ```python
 result = conn.cypher(

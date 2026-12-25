@@ -6633,10 +6633,17 @@ fn rows_only_as_a_set(rest: &[Clause]) -> bool {
 
 /// The anonymous node patterns of a `MATCH` that stand alone, `(:Genre)`: no name, no property
 /// map or `WHERE` that reads them, and no relationship, so the only thing each does is to
-/// repeat every row once for every row of its table.
+/// repeat every row once for every row of its table. An end of a `shortestPath()` of the same
+/// `MATCH` is not one: the search is a later clause of `b` that reads it.
 fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet<VarId> {
-    let joined: BTreeSet<VarId> = paths
+    let joined: BTreeSet<VarId> = b
+        .clauses
         .iter()
+        .filter_map(|c| match c {
+            Clause::Match { paths, .. } => Some(paths),
+            _ => None,
+        })
+        .flatten()
         .filter(|p| !p.steps.is_empty())
         .flat_map(|p| std::iter::once(p.start).chain(p.steps.iter().map(|s| s.node)))
         .collect();

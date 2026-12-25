@@ -919,6 +919,8 @@ impl Database {
     }
 
     fn route(&self, sql: &str, params: &[Value], automatic: bool) -> Result<Routed> {
+        // before the text is a key of what is remembered (#1031)
+        let sql = crate::without_mark(sql);
         // a text that is remembered as staying on SQLite goes there at once, before anything is read
         // (the key is the text as given; `pgvector` below returns it unchanged for a text it keeps, and a
         // text it rewrites is never recorded under its given form)

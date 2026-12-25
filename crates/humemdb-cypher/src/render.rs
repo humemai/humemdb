@@ -77,6 +77,13 @@ struct Renderer {
 impl Renderer {
     fn select(&self, p: &Plan) -> String {
         match p {
+            Plan::With { rows, body } => {
+                let rows: Vec<String> = rows
+                    .iter()
+                    .map(|(n, p)| format!("{} AS MATERIALIZED ({})", quote(n), self.select(p)))
+                    .collect();
+                format!("WITH {} {}", rows.join(", "), self.select(body))
+            }
             Plan::Union { inputs, distinct } => self.union(inputs, distinct.as_deref()),
             Plan::Limit { input, skip, limit } => {
                 let (core, keys) = match input.as_ref() {
@@ -1001,6 +1008,7 @@ impl Renderer {
                 self.member(x, |x| format!("({x} IN ({}))", self.list(items)))
             }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
+            SExpr::InRows(x, p) => format!("({} IN ({}))", self.expr(x), self.select(p)),
             SExpr::Scalar(p) => format!("({})", self.select(p)),
             SExpr::Comprehension {
                 list,

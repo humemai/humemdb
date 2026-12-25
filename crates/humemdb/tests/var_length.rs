@@ -1,4 +1,5 @@
-//! The refusals of variable-length paths (#222): each names a fix that works.
+//! The refusals of variable-length paths (#222): each names a fix that works. Paths without an
+//! upper bound are in `var_length_unbounded.rs`.
 
 use humemdb::{Database, Error, Value};
 use humemdb_cypher::plan::MAX_ALTERNATIVES;
@@ -23,23 +24,6 @@ fn refusal(db: &Database, pattern: &str) -> (String, String) {
     match db.cypher(&query, &[]) {
         Err(Error::Refused { feature, fix }) => (feature, fix),
         other => panic!("{query}: {other:?}"),
-    }
-}
-
-#[test]
-fn an_unbounded_pattern_names_the_branch_limit_and_a_bound_that_runs() {
-    let db = graph();
-    let limit = format!("at most {MAX_ALTERNATIVES} branches");
-    for pattern in ["-[:knows*]->", "-[:knows*2..]-"] {
-        let (feature, fix) = refusal(&db, pattern);
-        assert_eq!(feature, "read.var_length.unbounded");
-        assert!(fix.contains(&limit) && fix.contains("*1..5"), "{fix}");
-    }
-    // the bound the fix gives runs, without a direction too
-    for pattern in ["-[:knows*1..5]->", "-[:knows*1..5]-", "-[:knows*1..10]->"] {
-        let query = format!("MATCH (a:person {{id: 1}}){pattern}(b:person) RETURN b.name");
-        db.cypher(&query, &[])
-            .unwrap_or_else(|e| panic!("{query}: {e}"));
     }
 }
 

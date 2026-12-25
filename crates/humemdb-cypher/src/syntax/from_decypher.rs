@@ -996,11 +996,6 @@ fn search(s: &dc::Search) -> R<SearchSubclause> {
     })
 }
 
-/// An unbounded variable-length pattern. The bound that runs depends on the tables: the limit is
-/// [`crate::plan::MAX_ALTERNATIVES`] branches for the whole `MATCH`, which `*1..5` stays within
-/// even without a direction (62 branches over one table).
-const UNBOUNDED_FIX: &str = "give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables";
-
 fn pattern_part(p: &dp::PatternPart) -> R<PathPattern> {
     pattern_part_of(p, false)
 }
@@ -1184,13 +1179,6 @@ fn relationship(r: &dp::RelationshipPattern) -> R<RelationshipPattern> {
         }
         out.properties = d.properties.as_ref().map(properties).transpose()?;
         if let Some(range) = &d.range {
-            let Some(max) = range.end else {
-                return Err(Refusal::Feature(
-                    "read.var_length.unbounded",
-                    sp(range.span),
-                    Some(UNBOUNDED_FIX),
-                ));
-            };
             let min = range.start.unwrap_or(1);
             let bound = |v: i64| {
                 u32::try_from(v).map_err(|_| {
@@ -1199,7 +1187,10 @@ fn relationship(r: &dp::RelationshipPattern) -> R<RelationshipPattern> {
             };
             out.length = Some(Length {
                 min: bound(min)?,
-                max: bound(max)?,
+                max: match range.end {
+                    Some(max) => bound(max)?,
+                    None => Length::UNBOUNDED,
+                },
             });
         }
     }

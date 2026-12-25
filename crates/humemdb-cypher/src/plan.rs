@@ -103,6 +103,36 @@ pub enum Plan {
         reach: Box<ReachPlan>,
         alias: String,
     },
+    /// The paths of a variable-length pattern without an upper bound (#939), as a table with the
+    /// columns `s1..sN` (the key of the node a path starts at), `k1..kN` (the key of the node it
+    /// ends at), `d` (its length), and `u` (the relationships it holds).
+    Walk {
+        walk: Box<WalkPlan>,
+        alias: String,
+    },
+}
+
+/// A walk over the relationships of a pattern, written as one recursive statement, with one row
+/// for each path that uses no relationship twice (Cypher's relationship uniqueness, which also
+/// ends the walk on a cycle). Nodes may repeat. A state is a node (`t`, `k1..kN`), the start of
+/// its path, the length, and the relationships used so far.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WalkPlan {
+    /// The number of key columns of a state: the widest key of the node tables it can be on.
+    pub width: usize,
+    /// The name of the recursive table, which the steps scan.
+    pub cte: String,
+    /// The start states: a projection of `s1..sN`, `t`, `k1..kN`, `d` (0), and `u`.
+    pub seed: Plan,
+    /// One projection with the same columns for each relationship that a step can take: the
+    /// states joined to it, built by the same join as one hop of a pattern.
+    pub steps: Vec<Plan>,
+    /// The least length of a path, and the node table that it ends on.
+    pub lo: u32,
+    pub end: usize,
+    /// Whether the statement reads the relationships of a path (`u`), to keep them apart from
+    /// those of the rest of the `MATCH`: without it they are not carried out of the walk.
+    pub used: bool,
 }
 
 /// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
@@ -110,7 +140,7 @@ pub enum Plan {
 /// A read that starts from one node, fixed by an equality of its key with a constant or a parameter
 /// ([`Planned::key_seeded`]), is never one: only the node key counts, since an equality on another
 /// property may select many rows. It is decided once, with the program, so that a lookup pays
-/// nothing for it. A search, a bounded path (`Reach`), a `UNION ALL`, or an `UNWIND` is never one:
+/// nothing for it. A search, a shortest path (`Reach`), a path without an upper bound (`Walk`), a `UNION ALL`, or an `UNWIND` is never one:
 /// those forms stay on the engine that has their functions.
 pub fn may_scan(plan: &Plan) -> bool {
     #[derive(Default)]
@@ -140,9 +170,11 @@ pub fn may_scan(plan: &Plan) -> bool {
                 s.aggregate = true;
                 walk(input, s);
             }
-            Plan::Union { .. } | Plan::Unwind { .. } | Plan::Search { .. } | Plan::Reach { .. } => {
-                s.other = true
-            }
+            Plan::Union { .. }
+            | Plan::Unwind { .. }
+            | Plan::Search { .. }
+            | Plan::Reach { .. }
+            | Plan::Walk { .. } => s.other = true,
         }
     }
     let mut s = Seen::default();
@@ -437,6 +469,15 @@ pub enum SqlFn {
     CheckedNeg,
     /// `functions::SAME_ENDS`.
     SameEnds,
+    /// The name of a relationship in the list of those a walk holds: its source and the key of
+    /// its row, with no comma.
+    WalkToken(usize),
+    /// Whether the list (the first argument) does not hold the token (the second).
+    WalkUnused,
+    /// The list with the token added.
+    WalkAppend,
+    /// Whether two lists hold no token in common.
+    WalkDisjoint,
     /// A checked operation that reads null where it would raise (`functions::TRY_ADD` and on),
     /// in an index bound only (`index_bound`).
     Try(&'static str),
@@ -2263,7 +2304,7 @@ impl Planner<'_> {
             selects = self.reach_selects(paths, spec, &shapes)?;
         }
         for (i, a) in alts.iter().enumerate() {
-            let mut select = self.alt_select(paths, a, &shapes, &tests);
+            let mut select = self.alt_select(paths, a, &shapes, &tests)?;
             // the first way to match is a real one, so the rows of the clause are at least the
             // product of its tables
             if !set_only && i == 0 {
@@ -2389,7 +2430,9 @@ impl Planner<'_> {
             .iter()
             .map(|&(left, s)| {
                 let mut s = s.clone();
-                if let Some(len) = &mut s.length {
+                if let Some(len) = &mut s.length
+                    && !len.unbounded()
+                {
                     len.max = len.max.min(1);
                     len.min = len.min.min(len.max);
                 }
@@ -2398,7 +2441,7 @@ impl Planner<'_> {
             .collect();
         let bounded = steps
             .iter()
-            .any(|(_, s)| s.length.is_some_and(|l| l.max > 1));
+            .any(|(_, s)| s.length.is_some_and(|l| l.max > 1 && !l.unbounded()));
         let short: Vec<(VarId, &Step)> = short.iter().map(|(left, s)| (*left, s)).collect();
         Err(
             if bounded && self.ways(&short, &nodes).len() <= MAX_ALTERNATIVES {
@@ -2488,6 +2531,8 @@ impl Planner<'_> {
         let (left, step) = steps[i];
         let combos: Vec<Vec<RelChoice>> = match step.length {
             None => step.choices.iter().map(|c| vec![*c]).collect(),
+            // one recursive walk, whatever its length (see `walk`)
+            Some(len) if len.unbounded() => vec![Vec::new()],
             Some(len) => {
                 let mut all = Vec::new();
                 let mut layer: Vec<Vec<RelChoice>> = vec![Vec::new()];
@@ -2538,6 +2583,7 @@ impl Planner<'_> {
                     let (a, b) = self.end_labels(c);
                     a.zip(b).into_iter().collect()
                 }
+                (Some(len), _, _) if len.unbounded() => self.walk_ends(left, step, len.min),
                 (Some(_), Some(f), Some(l)) => self
                     .end_labels(f)
                     .0
@@ -2566,6 +2612,232 @@ impl Planner<'_> {
         if out.len() == found {
             dead.states.insert(state);
         }
+    }
+
+    /// The pairs of node tables that a path without an upper bound can start and end on: the
+    /// ones that one relationship or more lead between, and with a lower bound of 0 one table
+    /// for both ends.
+    fn walk_ends(&self, left: VarId, step: &Step, min: u32) -> Vec<(usize, usize)> {
+        let pairs: Vec<(usize, usize)> = step
+            .choices
+            .iter()
+            .filter_map(|c| {
+                let (a, b) = self.end_labels(c);
+                a.zip(b)
+            })
+            .collect();
+        let right = self.labels(step.node);
+        let mut out = Vec::new();
+        for &from in self.labels(left) {
+            let mut reached: BTreeSet<usize> = BTreeSet::new();
+            let mut next = vec![from];
+            while let Some(at) = next.pop() {
+                for &(_, b) in pairs.iter().filter(|(a, _)| *a == at) {
+                    if reached.insert(b) {
+                        next.push(b);
+                    }
+                }
+            }
+            if min == 0 {
+                reached.insert(from);
+            }
+            out.extend(
+                reached
+                    .into_iter()
+                    .filter(|t| right.contains(t))
+                    .map(|t| (from, t)),
+            );
+        }
+        out
+    }
+
+    /// The walk of a step without an upper bound from the node `left` (on table `ls`) to the node
+    /// of the step (on table `le`), and what joins it to the two node rows, `l` and `r`.
+    ///
+    /// The walk starts from the nodes of one end that pass the tests of the `WHERE` and the
+    /// property maps that read that end alone: from the right end, following the relationships
+    /// back, when its tests are narrower. The statement applies every test again, so this only
+    /// leaves out paths that could not be returned.
+    fn walk(
+        &mut self,
+        step: &Step,
+        left: VarId,
+        l: &(String, usize),
+        r: &(String, usize),
+        lo: u32,
+    ) -> Result<(Plan, String, Vec<SExpr>), Error> {
+        let pushed = self.pushdown.clone();
+        let mut all = Vec::new();
+        if let Some(f) = &pushed {
+            conjuncts(f, &mut all);
+        }
+        let tests_of = |v: VarId| -> Vec<&Expr> {
+            all.iter()
+                .copied()
+                .filter(|e| reads_only(e, v) && crate::resolve::mentions(e, v))
+                .collect()
+        };
+        let (lt, rt) = (tests_of(left), tests_of(step.node));
+        // how far the tests of an end narrow the start states
+        let narrow = |v: VarId, label: usize, tests: &[&Expr]| match tests {
+            [] => 0,
+            _ if self.anchored(v, label, tests) => 2,
+            _ => 1,
+        };
+        let back = narrow(step.node, r.1, &rt) > narrow(left, l.1, &lt);
+        let (from, to, tests) = if back {
+            ((r, step.node), l, rt)
+        } else {
+            ((l, left), r, lt)
+        };
+        let ((from, from_var), to_label) = (from, to.1);
+        let edges: Vec<(RelChoice, usize, usize)> = step
+            .choices
+            .iter()
+            .filter_map(|c| {
+                let (a, b) = self.end_labels(c);
+                a.zip(b).map(|(a, b)| (*c, a, b))
+            })
+            .collect();
+        let width = edges
+            .iter()
+            .flat_map(|&(_, a, b)| [a, b])
+            .chain([l.1, r.1])
+            .map(|t| self.m.nodes[t].key.len())
+            .max()
+            .unwrap_or(1);
+        let numbered =
+            |prefix: &str| -> Vec<String> { (1..=width).map(|j| format!("{prefix}{j}")).collect() };
+        let (starts, keys) = (numbered("s"), numbered("k"));
+        let cte = self.name("humemdb_walk");
+        let undirected = step.choices.iter().any(|c| {
+            step.choices.contains(&RelChoice {
+                forward: !c.forward,
+                ..*c
+            })
+        });
+
+        let sa = self.name("n");
+        let n = &self.m.nodes[from.1];
+        let (table, key) = (n.table.clone(), n.key.clone());
+        let seed_where = self.node_tests(from_var, &sa, from.1, &tests)?;
+        let padded = |j: usize| key.get(j).map_or(SExpr::Null, |k| col(&sa, k));
+        let mut items: Vec<(SExpr, String)> = Vec::new();
+        items.extend(
+            starts
+                .iter()
+                .enumerate()
+                .map(|(j, s)| (padded(j), s.clone())),
+        );
+        items.push((SExpr::Int(from.1 as i64), "t".to_string()));
+        items.extend(keys.iter().enumerate().map(|(j, k)| (padded(j), k.clone())));
+        items.push((SExpr::Int(0), "d".to_string()));
+        items.push((SExpr::Str(",".to_string()), "u".to_string()));
+        let mut seed = Plan::Scan { table, alias: sa };
+        if !seed_where.is_empty() {
+            seed = Plan::Filter {
+                input: Box::new(seed),
+                predicate: and(seed_where),
+            };
+        }
+        let seed = Plan::Project {
+            input: Box::new(seed),
+            items,
+            distinct: false,
+        };
+
+        let mut steps = Vec::new();
+        for (c, a, b) in edges {
+            let w = self.name("w");
+            // the node table the step leaves, and the one it arrives on
+            let (leave, arrive) = if back { (b, a) } else { (a, b) };
+            let (at, next) = (self.name("n"), self.name("n"));
+            let mut tables = vec![(self.m.nodes[leave].table.clone(), at.clone())];
+            let mut preds = vec![eq(col(&w, "t"), SExpr::Int(leave as i64))];
+            preds.extend(
+                self.m.nodes[leave]
+                    .key
+                    .iter()
+                    .zip(&keys)
+                    .map(|(k, c)| eq(col(&at, k), col(&w, c))),
+            );
+            let at = (at, leave);
+            let next = (next, arrive);
+            let (hl, hr) = if back { (&next, &at) } else { (&at, &next) };
+            let (holder, mut rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
+            // only a mapping written by hand can leave out the key of an edge table: its rows
+            // are then told apart by their rowid
+            if rel.is_empty() {
+                rel.push(col(&holder, "rowid"));
+            }
+            tables.push((self.m.nodes[arrive].table.clone(), next.0.clone()));
+            let token = SExpr::Call(SqlFn::WalkToken(c.source), rel);
+            preds.push(SExpr::Call(
+                SqlFn::WalkUnused,
+                vec![col(&w, "u"), token.clone()],
+            ));
+            let mut items: Vec<(SExpr, String)> =
+                starts.iter().map(|s| (col(&w, s), s.clone())).collect();
+            items.push((SExpr::Int(arrive as i64), "t".to_string()));
+            let arrived = &self.m.nodes[arrive].key;
+            items.extend(keys.iter().enumerate().map(|(j, name)| {
+                let e = arrived.get(j).map_or(SExpr::Null, |k| col(&next.0, k));
+                (e, name.clone())
+            }));
+            items.push((
+                SExpr::Binary(SqlOp::Add, Box::new(col(&w, "d")), Box::new(SExpr::Int(1))),
+                "d".to_string(),
+            ));
+            items.push((
+                SExpr::Call(SqlFn::WalkAppend, vec![col(&w, "u"), token]),
+                "u".to_string(),
+            ));
+            let mut input = Plan::Scan {
+                table: cte.clone(),
+                alias: w,
+            };
+            for (table, alias) in tables {
+                input = Plan::Expand {
+                    input: Box::new(input),
+                    table,
+                    alias,
+                    on: SExpr::Bool(true),
+                };
+            }
+            steps.push(Plan::Project {
+                input: Box::new(Plan::Filter {
+                    input: Box::new(input),
+                    predicate: and(preds),
+                }),
+                items,
+                distinct: false,
+            });
+        }
+
+        let alias = self.name("q");
+        let mut on = Vec::new();
+        for (node, names) in [(from, &starts), (to, &keys)] {
+            on.extend(
+                self.m.nodes[node.1]
+                    .key
+                    .iter()
+                    .zip(names)
+                    .map(|(k, c)| eq(col(&node.0, k), col(&alias, c))),
+            );
+        }
+        let walk = Plan::Walk {
+            walk: Box::new(WalkPlan {
+                width,
+                cte,
+                seed,
+                steps,
+                lo,
+                end: to_label,
+                used: false,
+            }),
+            alias: alias.clone(),
+        };
+        Ok((walk, alias, on))
     }
 
     /// Whether an expression is a property that is a vector column.
@@ -2919,7 +3191,7 @@ impl Planner<'_> {
         alt: &Alt,
         shapes: &[Shape],
         tests: &BTreeSet<VarId>,
-    ) -> Plan {
+    ) -> Result<Plan, Error> {
         SELECTS_BUILT.with(|n| n.set(n.get() + 1));
         let mut tables: Vec<(String, String)> = Vec::new();
         let mut preds: Vec<SExpr> = Vec::new();
@@ -2940,7 +3212,10 @@ impl Planner<'_> {
         }
         let mut rows: Vec<(usize, Vec<SExpr>)> = Vec::new();
         let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
-        let mut path_len: BTreeMap<VarId, i64> = BTreeMap::new();
+        // the hops of each path that are known here, and the lengths of its walks
+        let mut path_len: BTreeMap<VarId, (i64, Vec<SExpr>)> = BTreeMap::new();
+        // each walk, its alias, and the relationship sources it follows
+        let mut walks: Vec<(Plan, String, BTreeSet<usize>)> = Vec::new();
         let mut k = 0;
         for p in paths {
             let mut left = p.start;
@@ -2950,7 +3225,7 @@ impl Planner<'_> {
                 if let Some(v) = p.var {
                     // a fixed step is one relationship, a variable one as many as it took hops
                     let hops = if s.length.is_none() { 1 } else { picks.len() };
-                    *path_len.entry(v).or_insert(0) += hops as i64;
+                    path_len.entry(v).or_default().0 += hops as i64;
                 }
                 let (l, r) = (node_at[&left].clone(), node_at[&s.node].clone());
                 let undirected = s.choices.iter().any(|c| {
@@ -2969,6 +3244,14 @@ impl Planner<'_> {
                         (s.node, left)
                     };
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
+                } else if let Some(len) = s.length.filter(|len| len.unbounded()) {
+                    let (walk, alias, on) = self.walk(s, left, &l, &r, len.min)?;
+                    preds.extend(on);
+                    if let Some(v) = p.var {
+                        path_len.entry(v).or_default().1.push(col(&alias, "d"));
+                    }
+                    let sources = s.choices.iter().map(|c| c.source).collect();
+                    walks.push((walk, alias, sources));
                 } else if picks.is_empty() {
                     // zero hops: the same row of the same table, compared by key, since the two
                     // variables may carry their ids in different forms
@@ -3019,6 +3302,27 @@ impl Planner<'_> {
                 }
             }
         }
+        // nor does a walk take a relationship that a hop or another walk of the MATCH holds
+        let mut compared: BTreeSet<String> = BTreeSet::new();
+        for (i, (_, alias, sources)) in walks.iter().enumerate() {
+            for (source, key) in rows
+                .iter()
+                .filter(|(source, key)| sources.contains(source) && !key.is_empty())
+            {
+                let token = SExpr::Call(SqlFn::WalkToken(*source), key.clone());
+                preds.push(SExpr::Call(SqlFn::WalkUnused, vec![col(alias, "u"), token]));
+                compared.insert(alias.clone());
+            }
+            for (_, other, theirs) in &walks[i + 1..] {
+                if !sources.is_disjoint(theirs) {
+                    compared.extend([alias.clone(), other.clone()]);
+                    preds.push(SExpr::Call(
+                        SqlFn::WalkDisjoint,
+                        vec![col(alias, "u"), col(other, "u")],
+                    ));
+                }
+            }
+        }
         let mut ends: BTreeMap<VarId, (String, usize)> = BTreeMap::new();
         for (&r, at) in &rel_at {
             if let VarKind::Relationship {
@@ -3035,7 +3339,11 @@ impl Planner<'_> {
         for s in shapes {
             let lay = match &self.b.vars[s.var].kind {
                 VarKind::Value(_) => {
-                    Layout::value(SExpr::Int(path_len.get(&s.var).copied().unwrap_or(0)))
+                    let (hops, walked) = path_len.get(&s.var).cloned().unwrap_or_default();
+                    let length = walked.into_iter().fold(SExpr::Int(hops), |sum, d| {
+                        SExpr::Binary(SqlOp::Add, Box::new(sum), Box::new(d))
+                    });
+                    Layout::value(length)
                 }
                 VarKind::Relationship { .. } => self.rel_layout(s.var, &rel_at[&s.var]),
                 _ => {
@@ -3066,17 +3374,28 @@ impl Planner<'_> {
                 }
             };
         }
+        for (mut walk, _, _) in walks {
+            if let Plan::Walk { walk, alias } = &mut walk {
+                walk.used = compared.contains(alias);
+            }
+            input = Plan::Join {
+                left: Box::new(input),
+                right: Box::new(walk),
+                outer: false,
+                on: SExpr::Bool(true),
+            };
+        }
         if !preds.is_empty() {
             input = Plan::Filter {
                 input: Box::new(input),
                 predicate: and(preds),
             };
         }
-        Plan::Project {
+        Ok(Plan::Project {
             input: Box::new(input),
             items,
             distinct: false,
-        }
+        })
     }
 
     fn emit(&mut self, lay: &Layout, items: &mut Vec<(SExpr, String)>) -> Layout {

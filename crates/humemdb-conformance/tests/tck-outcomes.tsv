@@ -18,9 +18,13 @@ clauses/match/Match1.feature::[7] Fail when a relationship has the same variable
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#1	passed	SyntaxError
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#2	passed	SyntaxError
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#3	passed	SyntaxError
+clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#4	passed	SyntaxError
+clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#5	passed	SyntaxError
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#6	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#7	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#8	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#9	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#10	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#11	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#12	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match1.feature::[8] Fail when a path has the same variable in a preceding MATCH#13	passed	SyntaxError
@@ -31,6 +35,7 @@ clauses/match/Match1.feature::[9] Fail when a relationship has the same variable
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#2	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#3	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#4	passed	SyntaxError
+clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#5	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#6	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#7	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#8	passed	SyntaxError
@@ -46,13 +51,21 @@ clauses/match/Match1.feature::[9] Fail when a relationship has the same variable
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#18	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#19	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#20	passed	SyntaxError
+clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#21	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#22	passed	SyntaxError
+clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#23	passed	SyntaxError
+clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#24	passed	SyntaxError
 clauses/match/Match1.feature::[9] Fail when a relationship has the same variable in the same pattern#25	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#1	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#2	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#3	passed	SyntaxError
+clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#4	passed	SyntaxError
+clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#5	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#6	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#7	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#8	passed	SyntaxError
+clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#9	passed	SyntaxError
+clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#10	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#11	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#12	passed	SyntaxError
 clauses/match/Match1.feature::[10] Fail when a path has the same variable in the same pattern#13	passed	SyntaxError
@@ -91,6 +104,8 @@ clauses/match/Match2.feature::[9] Fail when a node has the same variable in a pr
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#10	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#11	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#12	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#13	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#14	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#15	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#16	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[9] Fail when a node has the same variable in a preceding MATCH#17	unsupported	read.match.rel: match the relationship once and carry it on with WITH
@@ -106,12 +121,22 @@ clauses/match/Match2.feature::[9] Fail when a node has the same variable in a pr
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#1	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#2	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#3	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#4	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#5	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#6	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#7	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#8	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#9	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#10	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#11	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#12	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#13	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#14	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#15	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#16	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#17	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#18	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match2.feature::[10] Fail when a path has the same variable in a preceding MATCH#19	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#1	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#2	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#3	unsupported	read.match.rel: match the relationship once and carry it on with WITH
@@ -120,6 +145,8 @@ clauses/match/Match2.feature::[11] Fail when a node has the same variable in the
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#6	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#7	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#8	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#9	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#10	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#11	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#12	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#13	unsupported	read.match.rel: match the relationship once and carry it on with WITH
@@ -128,7 +155,13 @@ clauses/match/Match2.feature::[11] Fail when a node has the same variable in the
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#16	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[11] Fail when a node has the same variable in the same pattern#17	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#1	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#2	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#3	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#4	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#5	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#6	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#7	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match2.feature::[12] Fail when a path has the same variable in the same pattern#8	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[13] Fail when matching a relationship variable bound to a value#1	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[13] Fail when matching a relationship variable bound to a value#2	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match2.feature::[13] Fail when matching a relationship variable bound to a value#3	unsupported	read.match.rel: match the relationship once and carry it on with WITH
@@ -168,11 +201,17 @@ clauses/match/Match3.feature::[28] Matching from null nodes should return no res
 clauses/match/Match3.feature::[29] Fail when re-using a relationship in the same pattern	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match3.feature::[30] Fail when using a list or nodes as a node	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match4.feature::[1] Handling fixed-length variable length pattern	not representable	a node without a label in the setup
+clauses/match/Match4.feature::[2] Simple variable length pattern	not representable	a node without a label in the setup
 clauses/match/Match4.feature::[3] Zero-length variable length pattern in the middle of the pattern	not representable	a node without a label in the setup
+clauses/match/Match4.feature::[4] Matching longer variable length paths	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
+clauses/match/Match4.feature::[5] Matching variable length pattern with property predicate	unsupported	read.var_length.properties: test the relationships of a variable-length path by their ends, or match a fixed number of hops with the map on each relationship, as in (a)-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b)
 clauses/match/Match4.feature::[6] Matching variable length patterns from a bound node	not representable	a node without a label in the setup
 clauses/match/Match4.feature::[7] Matching variable length patterns including a bound relationship	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match4.feature::[8] Matching relationships into a list and matching variable length using the list	unsupported	read.match.rel: match the relationship once and carry it on with WITH
 clauses/match/Match4.feature::[9] Fail when asterisk operator is missing	passed	SyntaxError
 clauses/match/Match4.feature::[10] Fail on negative bound	passed	SyntaxError
+clauses/match/Match5.feature::[1] Handling unbounded variable length match	passed	14 rows
+clauses/match/Match5.feature::[2] Handling explicitly unbounded variable length match	passed	14 rows
 clauses/match/Match5.feature::[3] Handling single bounded variable length match 1	passed	1 rows
 clauses/match/Match5.feature::[4] Handling single bounded variable length match 2	passed	2 rows
 clauses/match/Match5.feature::[5] Handling single bounded variable length match 3	passed	4 rows
@@ -186,6 +225,9 @@ clauses/match/Match5.feature::[12] Handling upper and lower bounded variable len
 clauses/match/Match5.feature::[13] Handling upper bounded variable length match, empty interval	passed	0 rows
 clauses/match/Match5.feature::[14] Handling upper bounded variable length match 1	passed	2 rows
 clauses/match/Match5.feature::[15] Handling upper bounded variable length match 2	passed	6 rows
+clauses/match/Match5.feature::[16] Handling lower bounded variable length match 1	passed	15 rows
+clauses/match/Match5.feature::[17] Handling lower bounded variable length match 2	passed	14 rows
+clauses/match/Match5.feature::[18] Handling lower bounded variable length match 3	passed	12 rows
 clauses/match/Match5.feature::[19] Handling a variable length relationship and a standard relationship in chain, zero length 1	passed	2 rows
 clauses/match/Match5.feature::[20] Handling a variable length relationship and a standard relationship in chain, zero length 2	passed	2 rows
 clauses/match/Match5.feature::[21] Handling a variable length relationship and a standard relationship in chain, single length 1	passed	4 rows
@@ -211,10 +253,12 @@ clauses/match/Match6.feature::[11] Named path with multiple alternating directed
 clauses/match/Match6.feature::[12] Matching path with multiple bidirectional relationships	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match6.feature::[13] Matching path with both directions should respect other directions	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match6.feature::[14] Named path with undirected fixed variable length pattern	not representable	a node without a label in the setup
+clauses/match/Match6.feature::[15] Variable-length named path	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[16] Return a var length path	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match6.feature::[17] Return a named var length path of length zero	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match6.feature::[18] Undirected named path	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[19] Variable length relationship without lower bound	not representable	a node without a label in the setup
+clauses/match/Match6.feature::[20] Variable length relationship without bounds	not representable	a node without a label in the setup
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#1	passed	SyntaxError
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#2	passed	SyntaxError
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#3	passed	SyntaxError
@@ -226,12 +270,23 @@ clauses/match/Match6.feature::[21] Fail when a node has the same variable in a p
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#9	passed	SyntaxError
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#10	passed	SyntaxError
 clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#11	passed	SyntaxError
+clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#12	passed	SyntaxError
+clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#13	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[21] Fail when a node has the same variable in a preceding MATCH#14	passed	SyntaxError
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#1	passed	SyntaxError
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#2	passed	SyntaxError
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#3	passed	SyntaxError
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#4	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#5	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#6	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#7	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#8	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#9	passed	SyntaxError
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#10	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#11	passed	SyntaxError
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#12	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#13	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#14	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[22] Fail when a relationship has the same variable in a preceding MATCH#15	passed	SyntaxError
 clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#1	passed	SyntaxError
 clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#2	passed	SyntaxError
@@ -252,16 +307,27 @@ clauses/match/Match6.feature::[23] Fail when a node has the same variable in the
 clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#17	passed	SyntaxError
 clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#18	passed	SyntaxError
 clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#19	passed	SyntaxError
+clauses/match/Match6.feature::[23] Fail when a node has the same variable in the same pattern#20	passed	SyntaxError
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#1	passed	SyntaxError
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#2	passed	SyntaxError
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#3	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#4	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#5	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#6	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#7	passed	SyntaxError
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#8	passed	SyntaxError
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#9	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#10	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#11	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#12	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#13	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#14	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#15	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#16	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#17	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#18	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#19	passed	SyntaxError
+clauses/match/Match6.feature::[24] Fail when a relationship has the same variable in the same pattern#20	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match6.feature::[25] Fail when matching a path variable bound to a value#1	passed	SyntaxError
 clauses/match/Match6.feature::[25] Fail when matching a path variable bound to a value#2	passed	SyntaxError
 clauses/match/Match6.feature::[25] Fail when matching a path variable bound to a value#3	passed	SyntaxError
@@ -281,9 +347,15 @@ clauses/match/Match7.feature::[8] Longer pattern with bound nodes without matche
 clauses/match/Match7.feature::[9] Longer pattern with bound nodes	passed	1 rows
 clauses/match/Match7.feature::[10] Optionally matching from null nodes should return null	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match/Match7.feature::[11] Return two subgraphs with bound undirected relationship and optional relationship	passed	2 rows
+clauses/match/Match7.feature::[12] Variable length optional relationships	passed	4 rows
+clauses/match/Match7.feature::[13] Variable length optional relationships with bound nodes	passed	1 rows
+clauses/match/Match7.feature::[14] Variable length optional relationships with length predicates	passed	1 rows
+clauses/match/Match7.feature::[15] Variable length patterns and nulls	passed	1 rows
 clauses/match/Match7.feature::[16] Optionally matching named paths - null result	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match7.feature::[17] Optionally matching named paths - existing result	not representable	a node without a label in the setup
 clauses/match/Match7.feature::[18] Named paths inside optional matches with node predicates	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+clauses/match/Match7.feature::[19] Optionally matching named paths with single and variable length patterns	not representable	a node without a label in the setup
+clauses/match/Match7.feature::[20] Variable length optional relationships with bound nodes, no matches	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/match/Match7.feature::[21] Handling optional matches between nulls	passed	1 rows
 clauses/match/Match7.feature::[22] MATCH after OPTIONAL MATCH	unsupported	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
 clauses/match/Match7.feature::[23] OPTIONAL MATCH with labels on the optional end node	passed	3 rows
@@ -301,6 +373,11 @@ clauses/match/Match9.feature::[1] Variable length relationship variables are lis
 clauses/match/Match9.feature::[2] Return relationships by collecting them as a list - directed, one way	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match9.feature::[3] Return relationships by collecting them as a list - undirected, starting from two extremes	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 clauses/match/Match9.feature::[4] Return relationships by collecting them as a list - undirected, starting from one extreme	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match9.feature::[5] Variable length pattern with label predicate on both sides	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match9.feature::[6] Matching relationships into a list and matching variable length using the list, with bound nodes	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match9.feature::[7] Matching relationships into a list and matching variable length using the list, with bound nodes, wrong direction	unsupported	read.match.rel: match the relationship once and carry it on with WITH
+clauses/match/Match9.feature::[8] Variable length relationship in OPTIONAL MATCH	unsupported	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
+clauses/match/Match9.feature::[9] Optionally matching named paths with variable length patterns	not representable	a node without a label in the setup
 clauses/match-where/MatchWhere1.feature::[1] Filter node with node label predicate on multi variables with multiple bindings	unsupported	ext.label_predicate: put the label in the pattern
 clauses/match-where/MatchWhere1.feature::[2] Filter node with node label predicate on multi variables without any bindings	unsupported	ext.label_predicate: put the label in the pattern
 clauses/match-where/MatchWhere1.feature::[3] Filter node with property predicate on a single variable with multiple bindings	not representable	a node without a label in the setup
@@ -314,6 +391,7 @@ clauses/match-where/MatchWhere1.feature::[10] Filter node with disjunctive prope
 clauses/match-where/MatchWhere1.feature::[11] Filter relationship with disjunctive relationship type predicate on multi variables with multiple bindings	not representable	a node without a label in the setup
 clauses/match-where/MatchWhere1.feature::[12] Filter path with path length predicate on multi variables with one binding	passed	1 rows
 clauses/match-where/MatchWhere1.feature::[13] Filter path with false path length predicate on multi variables with one binding	passed	0 rows
+clauses/match-where/MatchWhere1.feature::[14] Fail when filtering path with property predicate	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match-where/MatchWhere1.feature::[15] Fail on aggregation in WHERE	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match-where/MatchWhere2.feature::[1] Filter nodes with conjunctive two-part property predicate on multi variables with multiple bindings	passed	2 rows
 clauses/match-where/MatchWhere2.feature::[2] Filter node with conjunctive multi-part property predicates on multi variables with multiple bindings	not representable	a node without a label in the setup
@@ -321,6 +399,7 @@ clauses/match-where/MatchWhere3.feature::[1] Join between node identities	unsupp
 clauses/match-where/MatchWhere3.feature::[2] Join between node properties of disconnected nodes	passed	1 rows
 clauses/match-where/MatchWhere3.feature::[3] Join between node properties of adjacent nodes	passed	2 rows
 clauses/match-where/MatchWhere4.feature::[1] Join nodes on inequality	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/match-where/MatchWhere4.feature::[2] Join with disjunctive multi-part predicates including patterns	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/match-where/MatchWhere5.feature::[1] Filter out on null	passed	1 rows
 clauses/match-where/MatchWhere5.feature::[2] Filter out on null if the AND'd predicate evaluates to false	unsupported	ext.label_predicate: put the label in the pattern
 clauses/match-where/MatchWhere5.feature::[3] Filter out on null if the AND'd predicate evaluates to true	passed	1 rows
@@ -375,10 +454,12 @@ clauses/return/Return6.feature::[4] Support multiple divisions in aggregate func
 clauses/return/Return6.feature::[5] Aggregates inside normal functions	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
 clauses/return/Return6.feature::[6] Handle aggregates inside non-aggregate expressions	passed	0 rows
 clauses/return/Return6.feature::[7] Aggregate on property	not representable	a node without a label in the setup
+clauses/return/Return6.feature::[8] Handle aggregation on functions	not representable	a node without a label in the setup
 clauses/return/Return6.feature::[9] Aggregates with arithmetics	not representable	a node without a label in the setup
 clauses/return/Return6.feature::[10] Multiple aggregates on same variable	not representable	a node without a label in the setup
 clauses/return/Return6.feature::[11] Counting matches	not representable	a setup computed with UNWIND or FOREACH; a node without a label in the setup
 clauses/return/Return6.feature::[12] Counting matches per group	not representable	a node without a label in the setup
+clauses/return/Return6.feature::[13] Returning the minimum length of paths	passed	1 rows
 clauses/return/Return6.feature::[14] Aggregates in aggregates	passed	SyntaxError
 clauses/return/Return6.feature::[15] Using `rand()` in aggregations	unsupported	read.functions.scalar: write the expression in Cypher or in the host
 clauses/return/Return6.feature::[16] Aggregation on complex expressions	not representable	a node without a label in the setup
@@ -413,6 +494,7 @@ clauses/return-orderby/ReturnOrderBy2.feature::[8] Returning all variables with 
 clauses/return-orderby/ReturnOrderBy2.feature::[9] Using aliased DISTINCT expression in ORDER BY	not representable	a node without a label in the setup
 clauses/return-orderby/ReturnOrderBy2.feature::[10] Returned columns do not change from using ORDER BY	not representable	a node without a label in the setup
 clauses/return-orderby/ReturnOrderBy2.feature::[11] Aggregates ordered by arithmetics	passed	1 rows
+clauses/return-orderby/ReturnOrderBy2.feature::[12] Aggregation of named paths	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 clauses/return-orderby/ReturnOrderBy2.feature::[13] Fail when sorting on variable removed by DISTINCT	not representable	a node without a label in the setup
 clauses/return-orderby/ReturnOrderBy2.feature::[14] Fail on aggregation in ORDER BY after RETURN	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/return-orderby/ReturnOrderBy3.feature::[1] Sort on aggregate function and normal property	not representable	a node without a label in the setup
@@ -487,6 +569,7 @@ clauses/with/With5.feature::[2] Handling DISTINCT with lists in maps	not represe
 clauses/with/With6.feature::[1] Implicit grouping with single expression as grouping key and single aggregation	not representable	a node without a label in the setup
 clauses/with/With6.feature::[2] Implicit grouping with single relationship variable as grouping key and single aggregation	not representable	a node without a label in the setup
 clauses/with/With6.feature::[3] Implicit grouping with multiple node and relationship variables as grouping key and single aggregation	not representable	a node without a label in the setup
+clauses/with/With6.feature::[4] Implicit grouping with single path variable as grouping key and single aggregation	not representable	a node without a label in the setup
 clauses/with/With6.feature::[5] Handle constants and parameters inside an expression which contains an aggregation expression	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with/With6.feature::[6] Handle projected variables inside an expression which contains an aggregation expression	passed	0 rows
 clauses/with/With6.feature::[7] Handle projected property accesses inside an expression which contains an aggregation expression	passed	0 rows
@@ -760,6 +843,7 @@ clauses/with-where/WithWhere3.feature::[1] Join between node identities	unsuppor
 clauses/with-where/WithWhere3.feature::[2] Join between node properties of disconnected nodes	passed	1 rows
 clauses/with-where/WithWhere3.feature::[3] Join between node properties of adjacent nodes	passed	2 rows
 clauses/with-where/WithWhere4.feature::[1] Join nodes on inequality	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+clauses/with-where/WithWhere4.feature::[2] Join with disjunctive multi-part predicates including patterns	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 clauses/with-where/WithWhere5.feature::[1] Filter out on null	passed	1 rows
 clauses/with-where/WithWhere5.feature::[2] Filter out on null if the AND'd predicate evaluates to false	unsupported	ext.label_predicate: put the label in the pattern
 clauses/with-where/WithWhere5.feature::[3] Filter out on null if the AND'd predicate evaluates to true	passed	1 rows
@@ -1249,6 +1333,7 @@ expressions/list/List5.feature::[42] Failing when using IN on a non-list literal
 expressions/list/List6.feature::[1] Return list size	passed	1 rows
 expressions/list/List6.feature::[3] Concatenating and returning the size of literal lists	unsupported	read.map_list: build the list in the host, or collect() the values
 expressions/list/List6.feature::[4] `size()` on null list	passed	1 rows
+expressions/list/List6.feature::[5] Fail for `size()` on paths	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 expressions/list/List6.feature::[6] Fail for `size()` on pattern predicates#1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/list/List6.feature::[6] Fail for `size()` on pattern predicates#2	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/list/List6.feature::[6] Fail for `size()` on pattern predicates#3	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1496,6 +1581,9 @@ expressions/pattern/Pattern1.feature::[3] Matching on any single incoming direct
 expressions/pattern/Pattern1.feature::[4] Matching on a specific type of single outgoing directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[5] Matching on a specific type of single undirected connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[6] Matching on a specific type of single incoming directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+expressions/pattern/Pattern1.feature::[7] Matching on a specific type of a variable length outgoing directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+expressions/pattern/Pattern1.feature::[8] Matching on a specific type of variable length undirected connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+expressions/pattern/Pattern1.feature::[9] Matching on a specific type of variable length incoming directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[10] Matching on a specific type of undirected connection with length 2	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[10] Fail on introducing unbounded variables in pattern#1	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[10] Fail on introducing unbounded variables in pattern#2	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1517,6 +1605,8 @@ expressions/pattern/Pattern1.feature::[12] Matching two nodes on a single direct
 expressions/pattern/Pattern1.feature::[13] Fail on matching two nodes on a single undirected connection between them	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[14] Matching two nodes on a specific type of single outgoing directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[15] Matching two nodes on a specific type of single undirected connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+expressions/pattern/Pattern1.feature::[16] Matching two nodes on a specific type of a variable length outgoing directed connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+expressions/pattern/Pattern1.feature::[17] Matching two nodes on a specific type of variable length undirected connection	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[18] Matching two nodes on a specific type of undirected connection with length 2	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[19] Using a negated existential pattern predicate	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/pattern/Pattern1.feature::[20] Using two existential pattern predicates in a conjunction	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -1526,6 +1616,7 @@ expressions/pattern/Pattern1.feature::[23] Fail on using pattern in WITH project
 expressions/pattern/Pattern2.feature::[4] Introduce a new node variable in pattern comprehension	not representable	a node without a label in the setup
 expressions/pattern/Pattern2.feature::[5] Introduce a new relationship variable in pattern comprehension	not representable	a node without a label in the setup
 expressions/pattern/Pattern2.feature::[6] Aggregate on a pattern comprehension	not representable	a node without a label in the setup
+expressions/pattern/Pattern2.feature::[9] Use a variable-length pattern comprehension in WITH	unsupported	read.pattern_comprehension: OPTIONAL MATCH the pattern and collect() in a WITH
 expressions/pattern/Pattern2.feature::[10] Use a pattern comprehension in RETURN	not representable	a node without a label in the setup
 expressions/precedence/Precedence1.feature::[1] Exclusive disjunction takes precedence over inclusive disjunction	passed	1 rows
 expressions/precedence/Precedence1.feature::[2] Conjunction disjunction takes precedence over exclusive disjunction	passed	1 rows

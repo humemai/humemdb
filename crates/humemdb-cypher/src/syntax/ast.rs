@@ -186,7 +186,7 @@ pub struct RelationshipPattern {
     /// Empty for any type; several for `[:A|B]`.
     pub types: Vec<Name>,
     pub direction: Direction,
-    /// `Some` for `*m..n`. The upper bound is always given in version 0.
+    /// `Some` for `*m..n`; without an upper bound, the upper bound is [`Length::UNBOUNDED`].
     pub length: Option<Length>,
     pub properties: Option<Properties>,
     pub span: Span,
@@ -197,6 +197,15 @@ pub struct RelationshipPattern {
 pub struct Length {
     pub min: u32,
     pub max: u32,
+}
+
+impl Length {
+    /// The upper bound of `*`, `*m..`: no bound.
+    pub const UNBOUNDED: u32 = u32::MAX;
+
+    pub fn unbounded(self) -> bool {
+        self.max == Self::UNBOUNDED
+    }
 }
 
 /// `{key: value, ...}` or `$map` in a node or relationship pattern.

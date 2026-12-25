@@ -493,8 +493,53 @@ impl Renderer {
             Plan::Reach { reach, alias } => {
                 format!("({}) AS {}", self.reach(reach), quote(alias))
             }
+            Plan::Walk { walk, alias } => {
+                format!("({}) AS {}", self.walk(walk), quote(alias))
+            }
             other => format!("({}) AS {}", self.select(other), quote("s")),
         }
+    }
+
+    /// The paths of a pattern without an upper bound as one recursive statement (see
+    /// [`crate::plan::WalkPlan`]). The longest state leaves the queue first, so the queue holds
+    /// the branches still to follow of the paths in hand, and not all the paths of one length.
+    fn walk(&self, w: &crate::plan::WalkPlan) -> String {
+        let m = w.width;
+        let list = |prefix: &str| -> Vec<String> {
+            (1..=m).map(|j| quote(&format!("{prefix}{j}"))).collect()
+        };
+        let (starts, keys) = (list("s"), list("k"));
+        let (t, d, u) = (quote("t"), quote("d"), quote("u"));
+        let cte = quote(&w.cte);
+        let state = [
+            starts.clone(),
+            vec![t.clone()],
+            keys.clone(),
+            vec![d.clone(), u.clone()],
+        ]
+        .concat();
+        let mut text = format!(
+            "WITH RECURSIVE {cte}({}) AS ({}",
+            state.join(", "),
+            self.select(&w.seed)
+        );
+        for step in &w.steps {
+            text.push_str(" UNION ALL ");
+            text.push_str(&self.select(step));
+        }
+        if !w.steps.is_empty() {
+            text.push_str(&format!(" ORDER BY {} DESC", 2 * m + 2));
+        }
+        let mut out = [starts, keys, vec![d.clone()]].concat();
+        if w.used {
+            out.push(u);
+        }
+        format!(
+            "{text}) SELECT {} FROM {cte} WHERE {t} = {} AND {d} >= {}",
+            out.join(", "),
+            w.end,
+            w.lo
+        )
     }
 
     /// A breadth-first search as one recursive statement (see [`crate::plan::ReachPlan`]). The
@@ -1169,6 +1214,28 @@ impl Renderer {
             SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),
             SqlFn::SameEnds => named(functions::SAME_ENDS),
+            SqlFn::WalkToken(source) => {
+                // the type and the bytes of each key column: exact, and free of the commas
+                let keys: Vec<String> = (0..args.len())
+                    .map(|i| format!("typeof({0}) || hex({0})", a(i)))
+                    .collect();
+                format!("('{source}:' || {})", keys.join(" || ':' || "))
+            }
+            SqlFn::WalkUnused => format!("instr({}, ',' || {} || ',') = 0", a(0), a(1)),
+            SqlFn::WalkAppend => format!("{} || {} || ','", a(0), a(1)),
+            SqlFn::WalkDisjoint => {
+                let each = |i: usize| {
+                    format!(
+                        "json_each('[\"' || replace(trim({}, ','), ',', '\",\"') || '\"]')",
+                        a(i)
+                    )
+                };
+                format!(
+                    "NOT EXISTS (SELECT 1 FROM {} AS x JOIN {} AS y ON x.value = y.value AND x.value <> '')",
+                    each(0),
+                    each(1)
+                )
+            }
             SqlFn::TypeOf => named("typeof"),
             SqlFn::Keys => format!(
                 "CASE WHEN {0} IS NULL THEN NULL ELSE (SELECT json_group_array(key) FROM (SELECT key FROM json_each({0}) ORDER BY key)) END",

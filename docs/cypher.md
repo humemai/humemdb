@@ -8,7 +8,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 
 | Area | What |
 |---|---|
-| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
+| Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length `*m..n`, `*`, and `*m..` ([without an upper bound](#paths-without-an-upper-bound)), a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
 | Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and [`any`, `all`, `none`, and `single`](#lists-comprehensions-and-list-predicates) over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
@@ -171,7 +171,7 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 
 ## Path length and shortestPath
 
-Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A path with an upper bound gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with an upper bound of 64 or less, any relationship types, and either direction or both.
+Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A variable-length path gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with an upper bound of 64 or less, any relationship types, and either direction or both.
 
 ```python
 for query in (
@@ -197,7 +197,30 @@ On `0.3.0` both statements were refused (`read.named_path` and `read.shortest_pa
 - **Which search runs.** `shortestPath()`, and `min(length(path))` over a directed path with a lower bound of 0 or 1, run as a breadth-first search: a node is expanded once for each length, never once for each path to it, so a hub does not multiply the work. With a start and an end that are each named by the whole key, the search stops at the first arrival. Any other use of `length(path)` lists the paths, as a variable-length path always did, and costs what its paths cost. [The numbers](research/cypher-dialects-and-paths.md#length-and-shortestpath-built-2026-12-18).
 - **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Nodes matched in an earlier clause are refused with this fix. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
 - **The bounds.** `shortestPath()` takes a lower bound of 0 or 1 and an upper bound of 64 or less. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship, on a variable of an earlier clause, or on both ends is not applied before the shortest path is chosen, so `shortestPath()` refuses it too.
-- **Still refused, with the fix:** returning a path, `nodes(path)`, `relationships(path)`, a path carried through `WITH`, `allShortestPaths()`, and a path without an upper bound.
+- **Still refused, with the fix:** returning a path, `nodes(path)`, `relationships(path)`, a path carried through `WITH`, `allShortestPaths()`, and `shortestPath()` without an upper bound.
+
+## Paths without an upper bound
+
+`*`, `*0..`, and `*2..` follow a relationship as far as it goes. No relationship is used twice in one path, so the path ends on a cycle too; a node may repeat. Each distinct path is one row, and `*0..` includes the start node, as in Neo4j.
+
+```python
+result = conn.cypher(
+    """
+    MATCH path = (a:person {name: 'Ada'})-[:knows*0..]->(b:person)
+    RETURN b.name AS name, length(path) AS steps ORDER BY steps
+    """
+)
+print(result.data())
+```
+
+```text
+[{'name': 'Ada', 'steps': 0}, {'name': 'Grace', 'steps': 1}, {'name': 'Alan', 'steps': 2}]
+```
+
+- **How it runs.** As one recursive query on SQLite that carries the relationships used so far. It is not held to the 64 branches of a bounded path, and it never runs on DuckDB. An interrupt stops it, as any read.
+- **What it costs.** It lists paths, so it costs what they cost. On a tree or a chain that is one path for each node reached. On a graph with many cycles the number of paths grows exponentially, and `DISTINCT`, `count(DISTINCT ...)`, and `min(length(path))` do not make it cheaper: the paths are still walked. Give such a graph an upper bound.
+- **Where it starts.** It starts from the nodes of one end that pass the `WHERE` and property map tests of that end alone, whichever end is narrower, so name an end in the same `MATCH`, as `{name: 'Ada'}` does above. With no such test, and also when the node was bound by an earlier clause, it starts from every node of the label and the other patterns pick the rows afterwards, which is slow on a large table.
+- **Not supported.** A variable or a property map on the relationship, as for a bounded path, and `shortestPath()` without an upper bound.
 
 ## Creating nodes
 
@@ -581,18 +604,7 @@ Refused with a message that says how to write it: `coalesce()` or `CASE` that gi
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.
 
-```python
-try:
-    conn.cypher("MATCH (a:person)-[:knows*]->(b:person) RETURN b.name")
-except humemdb.NotSupportedError as error:
-    print(error)
-```
-
-```text
-not supported yet (read.var_length.unbounded): give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
-```
-
-A variable-length path needs an upper bound. HumemDB expands the path into one branch for each length and each combination of relationship types, directions, and tables, and refuses a `MATCH` with more than 64 branches. So a directed bound of 10 runs here and a bound of 100 does not. SQLite also joins at most 64 tables in one `SELECT`, so a path of more than about 60 hops, or of more than 31 when no join to a node can be left out, is refused as `read.match.too_many_tables`. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not:
+HumemDB expands a path with an upper bound into one branch for each length and each combination of relationship types, directions, and tables, and refuses a `MATCH` with more than 64 branches. So a directed bound of 10 runs here and a bound of 100 does not. SQLite also joins at most 64 tables in one `SELECT`, so a path of more than about 60 hops, or of more than 31 when no join to a node can be left out, is refused as `read.match.too_many_tables`. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not:
 
 ```python
 for hops in (10, 100):
@@ -647,7 +659,7 @@ schema.show | SHOW INDEXES
 Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
-- A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
+- A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), `shortestPath()` without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
 - Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`

@@ -7,7 +7,8 @@ SELECT "m26"."c8" AS "c27" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FRO
 SELECT "m37"."c8" AS "c38" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FROM "knows" AS "r13" WHERE (("r13"."a" IS NOT NULL) AND ("r13"."b" IS NOT NULL)) UNION ALL SELECT "r16"."b" AS "c3", "r16"."a" AS "c8" FROM "knows" AS "r16" WHERE ((("r16"."a" IS NOT NULL) AND ("r16"."b" IS NOT NULL)) AND (NOT ("r16"."a" = "r16"."b"))) UNION ALL SELECT "r20"."a" AS "c3", "r21"."b" AS "c8" FROM "knows" AS "r20" JOIN "knows" AS "r21" WHERE ((((("r20"."a" IS NOT NULL) AND ("r20"."b" IS NOT NULL)) AND ("r21"."a" = "r20"."b")) AND ("r21"."b" IS NOT NULL)) AND (NOT ("r20"."id" = "r21"."id"))) UNION ALL SELECT "r25"."a" AS "c3", "r26"."a" AS "c8" FROM "knows" AS "r25" JOIN "knows" AS "r26" WHERE (((((("r25"."a" IS NOT NULL) AND ("r25"."b" IS NOT NULL)) AND ("r26"."a" IS NOT NULL)) AND ("r26"."b" = "r25"."b")) AND (NOT ("r26"."a" = "r26"."b"))) AND (NOT ("r25"."id" = "r26"."id"))) UNION ALL SELECT "r30"."b" AS "c3", "r31"."b" AS "c8" FROM "knows" AS "r30" JOIN "knows" AS "r31" WHERE (((((("r30"."a" IS NOT NULL) AND ("r30"."b" IS NOT NULL)) AND (NOT ("r30"."a" = "r30"."b"))) AND ("r31"."a" = "r30"."a")) AND ("r31"."b" IS NOT NULL)) AND (NOT ("r30"."id" = "r31"."id"))) UNION ALL SELECT "r35"."b" AS "c3", "r36"."a" AS "c8" FROM "knows" AS "r35" JOIN "knows" AS "r36" WHERE ((((((("r35"."a" IS NOT NULL) AND ("r35"."b" IS NOT NULL)) AND (NOT ("r35"."a" = "r35"."b"))) AND ("r36"."a" IS NOT NULL)) AND ("r36"."b" = "r35"."a")) AND (NOT ("r36"."a" = "r36"."b"))) AND (NOT ("r35"."id" = "r36"."id")))) AS "m37" WHERE ("m37"."c3" = 3);
 
 -- case var.unbounded (fixture toy)
--- refused: read.var_length.unbounded
+-- query
+SELECT count(*) AS "c21" FROM (SELECT "n11"."id" AS "c3" FROM "person" AS "n11" JOIN "person" AS "n12" JOIN (WITH RECURSIVE "humemdb_walk13"("s1", "t", "k1", "d", "u") AS (SELECT "n14"."id" AS "s1", 1 AS "t", "n14"."id" AS "k1", 0 AS "d", ',' AS "u" FROM "person" AS "n14" WHERE ("n14"."id" = 1) UNION ALL SELECT "w15"."s1" AS "s1", 1 AS "t", "r18"."b" AS "k1", ("w15"."d" + 1) AS "d", "w15"."u" || ('0:' || typeof("r18"."id") || hex("r18"."id")) || ',' AS "u" FROM "humemdb_walk13" AS "w15" JOIN "knows" AS "r18" WHERE ((((("w15"."t" = 1) AND ("r18"."a" = "w15"."k1")) AND ("r18"."a" IS NOT NULL)) AND ("r18"."b" IS NOT NULL)) AND instr("w15"."u", ',' || ('0:' || typeof("r18"."id") || hex("r18"."id")) || ',') = 0) ORDER BY 4 DESC) SELECT "s1", "k1", "d" FROM "humemdb_walk13" WHERE "t" = 1 AND "d" >= 1) AS "q19" WHERE (("n11"."id" = "q19"."s1") AND ("n12"."id" = "q19"."k1"))) AS "m20" WHERE ("m20"."c3" = 1);
 
 -- case var.zero (fixture toy)
 -- query
@@ -17,7 +18,8 @@ SELECT "m16"."c8" AS "c17" FROM (SELECT "n11"."id" AS "c3", "n12"."id" AS "c8" F
 -- refused: read.var_length.bounded
 
 -- case var.long_chain (fixture chain)
--- refused: read.var_length.unbounded
+-- query
+SELECT count(*) AS "c17", coalesce(max("m16"."c6") FILTER (WHERE (NOT (typeof("m16"."c6") = 'text'))), max("m16"."c6")) AS "c18" FROM (SELECT "n7"."i" AS "c3", "n8"."i" AS "c6" FROM "step" AS "n7" JOIN "step" AS "n8" JOIN (WITH RECURSIVE "humemdb_walk9"("s1", "t", "k1", "d", "u") AS (SELECT "n10"."i" AS "s1", 0 AS "t", "n10"."i" AS "k1", 0 AS "d", ',' AS "u" FROM "step" AS "n10" WHERE ("n10"."i" = 0) UNION ALL SELECT "w11"."s1" AS "s1", 0 AS "t", "r14"."b" AS "k1", ("w11"."d" + 1) AS "d", "w11"."u" || ('0:' || typeof("r14"."rowid") || hex("r14"."rowid")) || ',' AS "u" FROM "humemdb_walk9" AS "w11" JOIN "next" AS "r14" WHERE ((((("w11"."t" = 0) AND ("r14"."a" = "w11"."k1")) AND ("r14"."a" IS NOT NULL)) AND ("r14"."b" IS NOT NULL)) AND instr("w11"."u", ',' || ('0:' || typeof("r14"."rowid") || hex("r14"."rowid")) || ',') = 0) ORDER BY 4 DESC) SELECT "s1", "k1", "d" FROM "humemdb_walk9" WHERE "t" = 0 AND "d" >= 1) AS "q15" WHERE (("n7"."i" = "q15"."s1") AND ("n8"."i" = "q15"."k1"))) AS "m16" WHERE ("m16"."c3" = 0);
 
 -- case uniq.one_pattern (fixture toy)
 -- query

@@ -65,7 +65,7 @@ search";
 
 /// What `malformed JSON` says to do (#1026).
 const JSON_TEXT_FIX: &str = "If Cypher read this from a column declared JSON, a row holds text \
-that is not JSON, which SQL wrote: find it with SELECT rowid, * FROM <table> WHERE <column> IS NOT \
+that is not JSON, which SQL wrote: find it with SELECT * FROM <table> WHERE <column> IS NOT \
 NULL AND NOT json_valid(<column>)";
 
 /// Whether FTS5 may have raised `e` for the text of a query. It does so while the statement runs,

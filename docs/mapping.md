@@ -253,10 +253,13 @@ SQL can put anything into such a column, and SQLite gives it NUMERIC affinity, s
 |---|---|
 | `'["a"]'`, `'{"k": 1}'`, `'true'`, `'"s"'` | the list, the map, `true`, the string `s` |
 | `'12'` or `'1.5'` (SQLite stores them as numbers) | the number |
-| `NULL`, `'null'` | null |
-| text that is not JSON | that text in `RETURN`; a function that looks inside it (`size()`, `IN`, `UNWIND`, an index, or a key) fails with `malformed JSON` |
+| `NULL` | null |
+| `'null'` | null in `RETURN`, but `IS NULL` and `count()` see the stored text |
+| text that is not JSON | that text in `RETURN m.tags` and `RETURN m`. It fails with `malformed JSON` where the value is looked into (`size()`, `IN`, `UNWIND`, an index, or a key) or put into a list or a map (`collect()`, `properties()`, `[m.tags]`) |
 
-A JSON value that is no list, such as a number or a map, has `size()` 0 and no item at any index. To find the rows that are not JSON: `SELECT rowid, * FROM memory WHERE tags IS NOT NULL AND NOT json_valid(tags)`. `ORDER BY` of the whole value is refused, since SQL would order lists by their JSON text: sort by `size(m.tags)` or `m.tags[0]`. A JSON property equals a list, not its JSON text.
+A JSON value that is no list, such as a number or a map, has `size()` 0 and no item at any index. To find the rows that are not JSON: `SELECT * FROM memory WHERE tags IS NOT NULL AND NOT json_valid(tags)`.
+
+A JSON property equals a list. A comparison with a string still compares the stored JSON text. `ORDER BY`, `<`, `>`, `min()`, and `max()` of the whole value are refused, since SQL would order lists by their JSON text: use `size(m.tags)` or `m.tags[0]`.
 
 ### A column of numbers that holds text
 

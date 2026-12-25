@@ -2079,17 +2079,18 @@ impl<'a> Writer<'a> {
         };
         let instead = if declared.contains("JSON") {
             format!(
-                "declare the column JSON to write lists to it ({} has the same affinity)",
-                declared
+                "declare the column JSON to write lists to it ({declared} has the same affinity)"
+            )
+        } else if declared.contains("DATE") || declared.contains("TIMESTAMP") {
+            let c = quote(&p.column);
+            format!(
+                "write the value in SQL, or say the property's type in CREATE PROPERTY GRAPH, as CAST({c} AS DATE), CAST({c} AS TIMESTAMP), or CAST({c} AS TIMESTAMP WITH TIME ZONE)"
             )
         } else {
-            format!(
-                "write the value in SQL, or say the property's type in CREATE PROPERTY GRAPH, as CAST({} AS DATE) or CAST({} AS TIMESTAMP)",
-                p.column, p.column
-            )
+            "write the value in SQL".to_owned()
         };
         let fix = format!(
-            "the property {} is the column {} of {table}, declared {declared}, which HumemDB reads as a number (SQLite gives it NUMERIC affinity), so this value is not written: {instead}",
+            "the property {} is the column {} of {table}, declared {declared}, which HumemDB reads as a float (SQLite gives it NUMERIC affinity), so this value is not written (for a number, write a float, as toFloat() gives): {instead}",
             p.name, p.column
         );
         match rules {

@@ -74,8 +74,16 @@ fn what_sql_wrote_reads_as_the_json_value_it_is_or_as_its_text() {
     // a statement that does not read the column, or only hands it over, is not broken
     assert_eq!(rows(&db, "MATCH (m:memory) RETURN m.id").len(), 9);
     assert_eq!(rows(&db, "MATCH (m:memory) RETURN m").len(), 9);
+    // nor is one that compares it with its text
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (m:memory) WHERE m.tags = 'not json' RETURN m.id"
+        ),
+        [[Value::Integer(8)]]
+    );
     // one that looks inside says what is wrong and how to find the row
-    for read in ["size(m.tags)", "'a' IN m.tags", "m.tags[0]"] {
+    for read in ["size(m.tags)", "'a' IN m.tags", "m.tags[0]", "collect(m)"] {
         let query = format!("MATCH (m:memory {{id: 8}}) RETURN {read}");
         let error = db.cypher(&query, &[]).expect_err(read).to_string();
         assert!(error.contains("json_valid(<column>)"), "{read}: {error}");

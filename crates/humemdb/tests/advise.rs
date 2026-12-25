@@ -495,6 +495,7 @@ fn sql_that_starts_with_explain_create_or_pragma_is_read_as_sql() {
     }
     assert_eq!(advise(&db, "CREATE INDEX i ON event(at)"), []);
     assert_eq!(advise(&db, "PRAGMA table_info(event)"), []);
+    assert_eq!(advise(&db, "EXPLAIN PRAGMA table_info(event)"), []);
 }
 
 #[test]
@@ -502,9 +503,13 @@ fn an_indexed_json_field_filtered_through_a_subquery_is_rewritten() {
     let db = events();
     db.execute("CREATE INDEX a ON event((doc ->> '$.a'))", &[])
         .unwrap();
-    let q = "SELECT x FROM (SELECT json_extract(doc, '$.a') AS x FROM event) WHERE x = ?1";
-    let found = advise(&db, q);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "rewrite", "{found:?}");
-    assert!(plan(&db, &found[0].1).contains("INDEX a"), "{found:?}");
+    for q in [
+        "SELECT x FROM (SELECT json_extract(doc, '$.a') AS x FROM event) WHERE x = ?1",
+        "SELECT * FROM (SELECT id, doc FROM event) AS s WHERE json_extract(s.doc, '$.a') = ?1",
+    ] {
+        let found = advise(&db, q);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "rewrite", "{found:?}");
+        assert!(plan(&db, &found[0].1).contains("INDEX a"), "{found:?}");
+    }
 }

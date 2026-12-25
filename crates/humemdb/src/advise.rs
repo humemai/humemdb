@@ -221,7 +221,7 @@ fn unexplained(text: &str) -> &str {
         1
     };
     match t.get(skip).map(|x| &text[x.start..]) {
-        Some(rest) if is_sql(rest) => rest,
+        Some(rest) if is_sql(rest) || first_word(rest) == "pragma" => rest,
         _ => text,
     }
 }
@@ -1056,8 +1056,13 @@ impl Walk<'_> {
     /// The key that `e` filters `source` by.
     fn key_of(&self, e: &Expr<'_>, source: &Source) -> Key {
         let text = self.text_of(e);
-        // of a column of a flattened subquery, the place to rewrite is what that selects
-        let written = written_in(self.sql, &self.written, &text);
+        // of a column of a flattened subquery, the place to rewrite is what that selects; any
+        // other expression is rewritten where it stands, `s.doc` and all
+        let printed = match e {
+            Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..) => text.clone(),
+            _ => e.to_string(),
+        };
+        let written = written_in(self.sql, &self.written, &printed);
         // without the table's name, which `CREATE INDEX` does not take
         let t = tokens(&text).unwrap_or_default();
         let mut bare = String::new();

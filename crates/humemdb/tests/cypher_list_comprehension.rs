@@ -141,12 +141,12 @@ fn the_forms_keep_order_nulls_and_types() {
             (
                 "MATCH (p:person) WITH collect(p) AS ps
                  RETURN [x IN ps WHERE x.born > date('2020-06-01') | x.name] AS v",
-                "?",
+                "['Bob']",
             ),
             (
                 "MATCH (p:person) WITH collect(p) AS ps
                  RETURN any(x IN ps WHERE x.born > date('2020-06-01')) AS v",
-                "?",
+                "true",
             ),
         ],
     );
@@ -195,7 +195,8 @@ fn parameters() {
     assert_eq!(run(&db, q, &p), "[1.0,null,1]");
     assert_eq!(run(&db, q, &[("l", Value::Null)]), "null");
     let q = "RETURN all(x IN $l WHERE x IS NULL) AS v";
-    assert_eq!(run(&db, q, &[("l", Value::Null)]), "?");
+    // a null list gives null to a list predicate too
+    assert_eq!(run(&db, q, &[("l", Value::Null)]), "null");
 }
 
 /// A list kept in a property of the open graph, read and written.
@@ -205,8 +206,9 @@ fn stored_lists_and_writes() {
     let ok = |q: &str, params: &[(&str, Value)]| {
         db.cypher(q, params).unwrap_or_else(|e| panic!("{q}: {e}"));
     };
+    ok("CREATE (:n {id: 2, tags: []}), (:n {id: 3})", &[]);
     ok(
-        "CREATE (:n {id: 1, tags: ['a', 'b', true, 1.0]}), (:n {id: 2, tags: []}), (:n {id: 3})",
+        "CREATE (:n {id: 1, tags: ['a', 'b', 'c']}), (:n {id: 4, tags: [true, false]})",
         &[],
     );
     check(
@@ -214,7 +216,7 @@ fn stored_lists_and_writes() {
         &[
             (
                 "MATCH (p:n) RETURN [x IN p.tags WHERE x <> 'a'] AS v ORDER BY p.id",
-                "['b',true,1.0]; []; null",
+                "['b','c']; []; null; [true,false]",
             ),
             (
                 "MATCH (p:n) WHERE size([x IN p.tags WHERE x = 'b']) = 1 RETURN p.id AS v",
@@ -222,7 +224,7 @@ fn stored_lists_and_writes() {
             ),
             (
                 "MATCH (p:n) WITH p ORDER BY p.id RETURN collect([x IN p.tags | x]) AS v",
-                "?",
+                "[['a','b','c'],[],[true,false]]",
             ),
         ],
     );
@@ -239,7 +241,44 @@ fn stored_lists_and_writes() {
         &db,
         &[(
             "MATCH (p:n) RETURN p.tags AS v ORDER BY p.id",
-            "['b',true,1.0]; [8]; null; [2,4]",
+            "['b','c']; [8]; null; [true,false]; [2,4]",
+        )],
+    );
+}
+
+/// A list in a JSON column of a table, filtered and mapped by a write.
+#[test]
+fn a_json_column_is_read_and_written() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE d(id INTEGER PRIMARY KEY, tags JSON);
+         INSERT INTO d VALUES (1, '[\"a\",\"b\"]'), (2, NULL);",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (d PROPERTIES (id, CAST(tags AS JSON) AS tags))",
+        &[],
+    )
+    .unwrap();
+    let read = "MATCH (p:d) RETURN p.tags AS v ORDER BY p.id";
+    db.cypher(
+        "MATCH (p:d {id: 1}) SET p.tags = [x IN p.tags WHERE x <> $t]",
+        &[("t", Value::Text("a".into()))],
+    )
+    .unwrap();
+    assert_eq!(run(&db, read, &[]), "['b']; null");
+    db.cypher(
+        "MATCH (p:d {id: 2}) SET p.tags = [x IN ['q', 'r'] | toUpper(x)]",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(run(&db, read, &[]), "['b']; ['Q','R']");
+    // a list predicate as a written value binds its variable itself too
+    check(
+        &db,
+        &[(
+            "MATCH (p:d) WHERE any(x IN p.tags WHERE x = 'Q') RETURN p.id AS v",
+            "2",
         )],
     );
 }

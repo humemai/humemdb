@@ -9,8 +9,8 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Area | What |
 |---|---|
 | Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
-| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
-| Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
+| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and [`any`, `all`, `none`, and `single`](#lists-comprehensions-and-list-predicates) over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
+| Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
@@ -119,6 +119,35 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 | The rows of `UNION` come in no fixed order, also where a part has `ORDER BY`, which still says which rows its `LIMIT` keeps | |
 | `UNION` returns no nodes or relationships, also not in a list or a map (nor a value read from one that holds them) | refused: return their keys or properties, or use `UNION ALL` |
 | A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
+
+## Lists: comprehensions and list predicates
+
+A list comprehension builds a list from a list, in reads and in the values that a write sets. The elements keep their order and their type: `true` stays a boolean and `1.0` a float.
+
+| Written as | Gives |
+|---|---|
+| `[x IN xs]` | the elements of `xs` |
+| `[x IN xs WHERE x > 0]` | the elements for which the predicate is true; a null predicate leaves the element out |
+| `[x IN xs \| x * 2]` | a value for each element, null elements included |
+| `[x IN xs WHERE x > 0 \| x * 2]` | both |
+
+A null list gives null. The variable hides an outer one of the same name and is not known outside the brackets. Comprehensions nest.
+
+```cypher
+MATCH (p:person) WHERE p.id = 1
+WITH collect(p) AS people
+RETURN [x IN people WHERE x.age > 20 | x.name] AS names
+```
+
+`any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
+
+| Refused | Write instead |
+|---|---|
+| `collect()` or another aggregation inside the brackets, as in `[x IN collect(n) \| x.name]` | `WITH collect(n) AS ns RETURN [x IN ns \| x.name]` |
+| a list that mixes booleans, lists, or maps with other values | a list of one kind |
+| a column that the mapping gives one value (a string, a number) as the list | a list property of an open node, a list parameter, `split()`, or `collect()` |
+| writing back a value read from an open node or relationship, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
+| a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
 ## Path length and shortestPath
 
@@ -587,7 +616,6 @@ for query in [
 write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
-read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
 read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }

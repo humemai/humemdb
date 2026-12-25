@@ -3758,7 +3758,8 @@ impl Planner<'_> {
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
-                let list = self.list(list)?;
+                // a parameter that is null arrives as JSON `null`, one element to json_each
+                let list = self.unwound(list)?;
                 let (alias, pred) = self.with_element(*v, |p, _| p.value(predicate))?;
                 SExpr::Quant {
                     kind: *kind,

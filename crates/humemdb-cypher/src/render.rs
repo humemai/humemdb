@@ -435,7 +435,8 @@ impl Renderer {
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
                 let over_union = crate::plan::over_union(input);
-                wheres.push(self.expr(&crate::plan::for_where(predicate, over_union)));
+                let unions = crate::plan::union_aliases(input);
+                wheres.push(self.expr(&crate::plan::for_where(predicate, over_union, &unions)));
                 f
             }
             Plan::Derived { input, alias } => {
@@ -1069,6 +1070,11 @@ impl Renderer {
                 a(0),
                 a(1)
             ),
+            SqlFn::Try(name) => named(name),
+            // -Infinity is before every number, and text and blobs are after it; an empty blob is
+            // after every number and string
+            SqlFn::OpenBound(false) => format!("coalesce({}, -9e999)", a(0)),
+            SqlFn::OpenBound(true) => format!("coalesce({}, x'')", a(0)),
             SqlFn::CheckedAdd => named(functions::ADD),
             SqlFn::CheckedSub => named(functions::SUB),
             SqlFn::CheckedMul => named(functions::MUL),

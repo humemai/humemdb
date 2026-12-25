@@ -55,6 +55,8 @@ You never name an engine. For each read, HumemDB asks three questions, and SQLit
 
 So a program that asks one grouped question about one table gets no copy, and one that asks it again and again gets one, when the table is large enough for DuckDB to win.
 
+To see which engine answered, read `cursor.engine` after a SQL statement or `result.engine` after `conn.cypher()` (Python, from 0.7.0): `"sqlite"` or `"duckdb"`. It says what that run did, so the same statement can say one now and the other later. A write says `"sqlite"`, and so does a read that was tried on DuckDB and answered by SQLite. `cursor.engine` is `None` before the first statement. In Rust, `query_routed` says the engine and why.
+
 ## What a write costs while the DuckDB copy exists
 
 This applies to the Python package and to a Rust build with the `analytics` feature. A Rust build without it makes no copy, and on a file that never had one a write costs what it costs in SQLite. A file that already has one keeps its triggers: see [below](#a-file-with-a-copy-written-without-duckdb).

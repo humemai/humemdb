@@ -234,6 +234,13 @@ class Cursor:
     @property
     def lastrowid(self) -> int | None: ...
     @property
+    def engine(self) -> Literal["sqlite", "duckdb"] | None:
+        """Which engine ran the last statement on this cursor (from 0.7.0). `"duckdb"` only for a read
+        that the DuckDB copy answered; a write, and a read that was tried on DuckDB and answered by
+        SQLite, say `"sqlite"`, as do `executemany()` and `executescript()`, whatever they were given.
+        None before the first statement and after an `execute()` of a text with no statement.
+        A failed `execute()` leaves the earlier result and its engine."""
+    @property
     def connection(self) -> Connection: ...
     def execute(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor: ...
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor: ...
@@ -301,6 +308,10 @@ class Counters:
     def __eq__(self, other: object) -> bool: ...
 
 class Result:
+    @property
+    def engine(self) -> Literal["sqlite", "duckdb"]:
+        """Which engine answered (from 0.7.0): `"duckdb"` only for a read that the DuckDB copy
+        answered, else `"sqlite"`, writes included."""
     @property
     def records(self) -> list[Record]: ...
     @property

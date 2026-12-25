@@ -138,6 +138,9 @@ pub struct Rows {
     text: Option<Box<String>>,
     width: u32,
     count: u32,
+    /// Whether the DuckDB copy answered ([`Rows::engine`]). Set only where its rows are handed out, so
+    /// a read that falls back to SQLite leaves it unset.
+    pub(crate) from_copy: bool,
 }
 
 /// One row of a [`Rows`], borrowed from it.
@@ -166,7 +169,15 @@ impl Rows {
             text: None,
             width: u32::try_from(width).unwrap_or(u32::MAX),
             count: 0,
+            from_copy: false,
         }
+    }
+
+    /// The engine that answered, `"sqlite"` or `"duckdb"`, for the Python package's `engine`. In
+    /// Rust, [`Database::query_routed`](crate::Database) says it with the reason.
+    #[doc(hidden)]
+    pub fn engine(&self) -> &'static str {
+        if self.from_copy { "duckdb" } else { "sqlite" }
     }
 
     /// For Cypher: the type of each column, from the compiled program; empty for SQL.

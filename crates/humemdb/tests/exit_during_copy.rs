@@ -149,9 +149,10 @@ fn run_cases(case: &str, runs: usize) {
     }
     assert_eq!(got.engine, Engine::DuckDb, "{case}: {}", got.reason);
     let want = db.query_on(AGG, &[], Engine::Sqlite).unwrap();
+    // not their `Debug` text, which says which engine answered
     assert_eq!(
-        format!("{:?}", got.rows),
-        format!("{:?}", want.rows),
+        (&got.rows.columns, got.rows.to_values()),
+        (&want.rows.columns, want.rows.to_values()),
         "{case}"
     );
     drop(db);

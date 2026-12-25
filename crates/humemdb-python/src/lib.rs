@@ -1665,7 +1665,9 @@ impl Connection {
             Target::Db(db) => db.execute_batch(sql_script),
             Target::Tx(tx) => tx.execute_batch(sql_script),
         })?;
-        Ok(Cursor::new(slf))
+        let mut cur = Cursor::new(slf);
+        cur.engine = Some("sqlite");
+        Ok(cur)
     }
 
     /// Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
@@ -2040,6 +2042,9 @@ struct Cursor {
     next: usize,
     rowcount: i64,
     lastrowid: Option<i64>,
+    /// The engine that ran the statement whose result the cursor holds; `None` when none ran.
+    /// Kept apart from `rows`, which an Arrow export takes.
+    engine: Option<&'static str>,
     closed: bool,
     /// An `execute()` or `executemany()` is reading its parameters, which can run the caller's
     /// own code (a generator). The cursor is not borrowed meanwhile, so that a call on it from
@@ -2078,6 +2083,7 @@ impl Cursor {
             next: 0,
             rowcount: -1,
             lastrowid: None,
+            engine: None,
             closed: false,
             reading: false,
         }
@@ -2121,6 +2127,7 @@ impl Cursor {
             self.rows = Rows::default();
             self.next = 0;
             self.rowcount = -1;
+            self.engine = None;
             return Ok(());
         }
         if params.is_empty()
@@ -2132,6 +2139,7 @@ impl Cursor {
             self.rows = Rows::default();
             self.next = 0;
             self.rowcount = -1;
+            self.engine = Some("sqlite");
             return Ok(());
         }
         let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
@@ -2141,6 +2149,7 @@ impl Cursor {
         }
         self.sql = (!rows.columns.is_empty()).then(|| sql.clone().unbind());
         self.columns = rows.columns.clone();
+        self.engine = Some(rows.engine());
         self.rows = rows;
         self.next = 0;
         Ok(())
@@ -2164,6 +2173,7 @@ impl Cursor {
     }
 
     fn store_many(&mut self, changes: Option<u64>, last: Option<i64>) {
+        self.engine = Some("sqlite");
         self.rowcount = changes.map_or(-1, |n| n as i64);
         if last.is_some() {
             self.lastrowid = last;
@@ -2281,6 +2291,13 @@ impl Cursor {
     #[getter]
     fn lastrowid(&self) -> Option<i64> {
         self.lastrowid
+    }
+
+    /// Which engine ran the last statement: `"sqlite"` or `"duckdb"`; `None` before the first. A
+    /// write says `"sqlite"`, as does a read that was tried on DuckDB and answered by SQLite.
+    #[getter]
+    fn engine(&self) -> Option<&'static str> {
+        self.engine
     }
 
     #[getter]
@@ -2766,6 +2783,12 @@ impl CypherResult {
 
 #[pymethods]
 impl CypherResult {
+    /// Which engine answered: `"sqlite"` or `"duckdb"`.
+    #[getter]
+    fn engine(&self) -> &'static str {
+        self.rows.engine()
+    }
+
     fn keys(&self) -> Vec<String> {
         self.rows.columns.to_vec()
     }

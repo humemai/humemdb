@@ -3294,3 +3294,42 @@ fn a_plain_read_of_a_table_starts_and_pays_for_no_work_on_the_copy() {
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(other);
 }
+
+/// `Rows::engine`, what the Python package's `engine` reads, is the engine that answered, not the one
+/// that was tried (#1045).
+#[test]
+fn rows_say_which_engine_answered() {
+    let (db, dir) = sized("rows-engine", 200_000);
+    // SQL through `query`, routed and not
+    assert_eq!(db.query(AGG, &[]).unwrap().engine(), "duckdb");
+    let point = "SELECT amount FROM big WHERE id = ?";
+    let got = db.query(point, &[Value::Integer(7)]).unwrap();
+    assert_eq!(got.engine(), "sqlite");
+    let write = db.query("INSERT INTO scratch (x) VALUES (?)", &[Value::Integer(1)]);
+    assert_eq!(write.unwrap().engine(), "sqlite");
+    db.transaction(|t| {
+        assert_eq!(t.query(AGG, &[])?.engine(), "sqlite");
+        Ok(())
+    })
+    .unwrap();
+
+    // Cypher, routed and not
+    let grouped = "MATCH (b:big) WHERE b.id > $from RETURN b.grp AS g, count(*) AS n ORDER BY g";
+    let from = [("from", Value::Integer(0))];
+    db.cypher_on(grouped, &from, Engine::DuckDb).unwrap();
+    assert_eq!(db.cypher(grouped, &from).unwrap().engine(), "duckdb");
+    let one = "MATCH (b:big {id: 7}) RETURN b.amount AS a";
+    assert_eq!(db.cypher(one, &[]).unwrap().engine(), "sqlite");
+
+    // tried on the copy and answered by SQLite: the copy's text with U+0001 is not what a Cypher
+    // result reads
+    db.execute_batch("ALTER TABLE big ADD COLUMN tag TEXT; UPDATE big SET tag = char(1) || 'x'")
+        .unwrap();
+    let tags = "MATCH (b:big) RETURN b.tag AS t, count(*) AS n";
+    let got = db.cypher_on(tags, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    assert!(got.reason.contains("read differently"), "{}", got.reason);
+    assert_eq!(got.rows.engine(), "sqlite");
+    assert_eq!(db.cypher(tags, &[]).unwrap().engine(), "sqlite");
+    let _ = std::fs::remove_dir_all(dir);
+}

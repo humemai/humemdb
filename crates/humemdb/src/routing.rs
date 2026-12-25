@@ -328,6 +328,8 @@ fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<(T, boo
 }
 
 /// What [`Database::quick_or_copy`] found.
+// the copy's variant holds a `Rows` by value, one per read and never stored: a box would cost an allocation
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum First<T> {
     /// SQLite answered within the time it got first.
     Quick(T),
@@ -962,6 +964,8 @@ impl Database {
                         "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
                     )));
                 }
+                let mut rows = rows;
+                rows.from_copy = true;
                 Ok(Routed {
                     rows,
                     engine: Engine::DuckDb,

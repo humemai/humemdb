@@ -68,6 +68,8 @@ Grace {'name': 'Grace'}
 
 A node comes back as a dict of its properties with `_labels`.
 
+From 0.7.0, `result.engine` (and `cursor.engine` for SQL) says whether `"sqlite"` or `"duckdb"` answered that run ([how the engine is picked](limits.md#how-humemdb-picks-the-engine)).
+
 ## Search, with a filter
 
 A vector index covers a column that holds a vector as a BLOB of 32-bit floats (`vec1_from_json` makes one from a JSON array), and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.

@@ -44,9 +44,12 @@ def test_a_cursor_reports_its_last_statement(db):
     assert cur.engine == "sqlite"
     cur.executemany("UPDATE big SET amount = ? WHERE id = ?", [(1.0, 1)])
     assert cur.engine == "sqlite"
+    cur.execute(AGG, (0,))
+    assert cur.engine == "duckdb"
+    # a failed execute keeps the earlier result and its engine
     with pytest.raises(humemdb.OperationalError):
         cur.execute("SELECT * FROM missing")
-    assert cur.engine == "sqlite"
+    assert cur.engine == "duckdb"
     assert db.execute("BEGIN").engine == "sqlite"
     assert db.execute(AGG, (0,)).engine == "sqlite"
     db.rollback()

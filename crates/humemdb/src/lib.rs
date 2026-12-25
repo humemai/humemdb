@@ -585,9 +585,9 @@ enum Kind {
 }
 
 /// `text` without the byte-order mark it may start with, as a file read as text can (#1031).
-/// SQLite reads one as a blank, but the code that reads a first word, and Cypher, do not: every
-/// entry that takes a SQL or Cypher text drops it here, before anything reads the text. For the
-/// Python package too; not part of the API.
+/// SQLite reads one as a blank, but the code that reads a first word, and Cypher, do not: the
+/// public entries that take a SQL or Cypher text drop it with this, before anything reads the
+/// text. For the Python package too; not part of the API.
 #[doc(hidden)]
 pub fn without_mark(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)

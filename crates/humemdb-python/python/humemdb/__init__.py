@@ -4,7 +4,8 @@ Early release: everything here is unstable and will change.
 
 ``humemdb.connect(path)`` returns a ``Connection`` that follows PEP 249 for SQL in SQLite's
 autocommit, runs ``with conn.transaction():`` blocks in one transaction, and answers Cypher with
-``conn.cypher(query, params)``. Connections to one file in a process share one database.
+``conn.cypher(query, params)``. Connections to one file in a process share one database. SQLite runs every
+write; a heavy read may run on a DuckDB copy that is kept beside the file, with SQLite's answer.
 """
 
 from importlib.metadata import version as _version

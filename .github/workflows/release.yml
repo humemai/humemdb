@@ -140,6 +140,8 @@ jobs:
       - name: sccache
         if: github.event_name == 'pull_request'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
       - name: A wheel built from the source distribution, in a clean build environment
         env:
           # the target directory of ci.yml's `python` job. DuckDB is compiled inside it, so its path is part
@@ -267,8 +269,9 @@ jobs:
         run: |
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           body="$RUNNER_TEMP/slow-issue.md"
-          if [ "$SDIST" = failure ]; then
-            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+          # a job that runs into its timeout ends as cancelled
+          if [ "$SDIST" = failure ] || [ "$SDIST" = cancelled ]; then
+            printf 'The run failed or was cancelled: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
             scripts/open-check-issue.sh "slow CI: sdist failed" "$body" bug area:packaging
           elif [ "$SDIST" = success ]; then
             printf 'Green again: %s\n' "$url" > "$body"

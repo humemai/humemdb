@@ -358,7 +358,7 @@ pub(super) fn batches(
             let ([_], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
                 return None;
             };
-            let Some(on) = super::names_node(m, j, e) else {
+            let Some(on) = super::names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
                 continue;
             };
             let sql = format!(

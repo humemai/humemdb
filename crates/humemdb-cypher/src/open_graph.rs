@@ -243,7 +243,7 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
     );
     let tl = literal(table);
     let dl = literal(&format!("humemdb_open_del_{table}"));
-    let reg = format!("SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl} AND key = OLD.{k}");
+    let reg = format!("SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl} AND key = +OLD.{k}");
     vec![
         format!(
             "CREATE TABLE IF NOT EXISTS {PROXY_TABLE} (nid INTEGER PRIMARY KEY REFERENCES {NODE_TABLE} (nid) ON DELETE CASCADE, tbl TEXT NOT NULL, key, UNIQUE (tbl, key))"
@@ -264,7 +264,7 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS main.{upd} AFTER UPDATE OF {k} ON {t} BEGIN \
-             UPDATE {PROXY_TABLE} SET key = NEW.{k} WHERE tbl = {tl} AND key = OLD.{k}; END"
+             UPDATE {PROXY_TABLE} SET key = NEW.{k} WHERE tbl = {tl} AND key = +OLD.{k}; END"
         ),
     ]
 }

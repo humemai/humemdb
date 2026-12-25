@@ -15,7 +15,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    HELD_SQL, Host, Stopped, Writer, check_step, execute_step, has, own_end, refusal, text,
+    HELD_SQL, Host, Stopped, Writer, check_step, execute_step, has, names_node, own_end, refusal,
+    text,
 };
 use crate::mapping::{End, NodeSource, RelationshipOrigin, RelationshipSource, TableFacts};
 use crate::render::quote;
@@ -483,6 +484,8 @@ impl<'a> Writer<'a> {
                         }
                         // the id of a relationship over several sources names its type and
                         // table only
+                        // (but for the sources of the open graph's edge table, where the key
+                        // says which row it is)
                         for (i, &a) in sources.iter().enumerate() {
                             let name = |j: usize| {
                                 let r = &m.relationships[j];
@@ -490,7 +493,10 @@ impl<'a> Writer<'a> {
                                 | RelationshipOrigin::ForeignKey { table }) = &r.origin;
                                 (r.rel_type.as_str(), table.to_ascii_lowercase())
                             };
-                            if sources[i + 1..].iter().any(|&b| name(a) == name(b)) {
+                            if sources[i + 1..].iter().any(|&b| {
+                                name(a) == name(b)
+                                    && (m.open_kind(a).is_none() || m.open_kind(b).is_none())
+                            }) {
                                 self.feature = at.feature;
                                 return Err(self.refuse(
                                     t.span,
@@ -640,9 +646,12 @@ impl<'a> Writer<'a> {
                     ),
                     Some(tag) => {
                         let part = |i: usize| format!("json_extract({held}, '$[{i}]')");
+                        // the open graph's source with no type has no type to compare: the
+                        // held id has the row's own, and the table and the key find the row
                         let mut same: Vec<String> = tag
                             .iter()
                             .enumerate()
+                            .filter(|(_, t)| !t.is_empty())
                             .map(|(i, t)| format!("{} = {}", part(i), text(t)))
                             .collect();
                         for (i, c) in id.iter().enumerate() {
@@ -740,9 +749,15 @@ impl<'a> Writer<'a> {
                             entry_of("r", edge.code(), "w", &edge.key)
                         ));
                     }
+                    // the open graph's source with no type stands for any
+                    let of_type = if r.rel_type.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" of the type {}", r.rel_type)
+                    };
                     let message = format!(
-                        "cannot delete a node of the table {}, because it still has relationships of the type {}: delete them in the statement, or use DETACH DELETE",
-                        node.table, r.rel_type
+                        "cannot delete a node of the table {}, because it still has relationships{of_type}: delete them in the statement, or use DETACH DELETE",
+                        node.table
                     );
                     out.steps.push(Step::Guard {
                         sql: format!(
@@ -926,18 +941,15 @@ impl<'a> Writer<'a> {
                         continue;
                     }
                     let edge = self.edge(j, at.feature, at.span)?;
-                    let on: Vec<String> = end
-                        .columns
-                        .iter()
-                        .zip(&end.referenced)
-                        .map(|(c, r)| format!("x.{} = w.{}", quote(r), quote(c)))
-                        .collect();
+                    let Some(on) = names_node(m, j, end, |c| format!("x.{}", quote(c)), "w") else {
+                        continue;
+                    };
                     let mut rest = format!(
                         "FROM {GONE_SQL} AS g JOIN main.{} AS x ON {} JOIN main.{} AS w ON {} WHERE g.\"s\" = {n}",
                         quote(&node.table),
                         is_entry("g", "x", &node.key),
                         quote(edge.table),
-                        on.join(" AND ")
+                        on
                     );
                     // a row that goes with the nodes may still refer to one of them
                     if let Some(holder) = edge.holder.filter(|h| doomed_nodes.contains_key(h)) {
@@ -951,12 +963,16 @@ impl<'a> Writer<'a> {
                         &format!("a row of the table {} still refers to a node of the table {} that the statement deletes, though it is no relationship that the statement can delete (its other end names no node): delete or correct that row first", edge.table, node.table),
                         &rest,
                     );
+                    // the open graph has a source for each type, all over its one edge table
+                    if out.steps.contains(&check) {
+                        continue;
+                    }
                     out.steps.push(check);
                     // and after all writes, by the key that is gone
                     if end.referenced.len() == node.key.len()
                         && node.key.iter().all(|k| has(&end.referenced, k))
                     {
-                        let by_key: Vec<String> = node
+                        let mut by_key: Vec<String> = node
                             .key
                             .iter()
                             .enumerate()
@@ -968,6 +984,12 @@ impl<'a> Writer<'a> {
                                 Some(format!("w.{} = g.\"k{slot}\"", quote(&end.columns[i])))
                             })
                             .collect();
+                        // a row of a table of the user's is named through the registry
+                        if m.open_kind(j).is_some() && m.is_proxy_end(end) {
+                            by_key = names_node(m, j, end, |_| "g.\"k0\"".to_owned(), "w")
+                                .into_iter()
+                                .collect();
+                        }
                         out.after.push(self.gone_refusal(
                             at,
                             &format!("a row of the table {} refers to a node that the statement deleted: check the table's triggers", edge.table),

@@ -1265,11 +1265,17 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
         && e.referenced.iter().all(|c| has(&node.key, c))
 }
 
-/// The condition under which the row `r` of the source `source` names, at its end `e`, the node
-/// in the row `n`; `None` when no row of the source can. In the open graph an end that is a table
+/// The condition under which the row `row` of the source `source` names, at its end `e`, the node
+/// whose key columns `node` gives; `None` when no row of the source can. In the open graph an end that is a table
 /// of the user's holds the id of a registry row and not the table's key, and a table with no
 /// triggers of [`crate::open_graph::proxy_ddl`] has no relationship that is read.
-fn names_node(m: &Mapping, source: usize, e: &crate::mapping::End) -> Option<String> {
+fn names_node(
+    m: &Mapping,
+    source: usize,
+    e: &crate::mapping::End,
+    node: impl Fn(&str) -> String,
+    row: &str,
+) -> Option<String> {
     let proxy = m.open_kind(source).is_some() && m.is_proxy_end(e);
     if proxy
         && !m
@@ -1284,12 +1290,12 @@ fn names_node(m: &Mapping, source: usize, e: &crate::mapping::End) -> Option<Str
         .iter()
         .zip(&e.columns)
         .map(|(referenced, column)| {
-            let node = format!("n.{}", quote(referenced));
+            let node = node(referenced);
             if proxy {
                 let registry = crate::open_graph::proxy_of(&e.table, &node);
-                format!("r.{} = {registry}", quote(column))
+                format!("{row}.{} = {registry}", quote(column))
             } else {
-                format!("{node} = r.{}", quote(column))
+                format!("{node} = {row}.{}", quote(column))
             }
         })
         .collect();
@@ -1320,7 +1326,7 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
             {
                 continue;
             }
-            let Some(on) = names_node(m, j, e) else {
+            let Some(on) = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
                 continue;
             };
             let check = format!(
@@ -1385,7 +1391,7 @@ fn dangling(
             {
                 continue;
             }
-            let Some(on) = names_node(m, j, e) else {
+            let Some(on) = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
                 continue;
             };
             // a row of the open graph's edge table can have any type, not only the source's

@@ -158,7 +158,7 @@ struct Judged {
 /// answers (SQLite when DuckDB would have paid, or DuckDB's check on a read that it no longer pays for), never an answer.
 const SPAN_MAX: u32 = 5;
 
-/// The `version` of an entry that holds no judgement, only what [`Memo::lost_quick`] counts.
+/// The `version` of an entry that holds no judgement ([`Memo::quick_entry`]).
 const NOT_JUDGED: i64 = i64::MIN;
 
 /// The most texts the map keeps.
@@ -257,6 +257,8 @@ pub(crate) fn peek_note() -> Option<Note> {
 #[derive(Clone, Copy, PartialEq)]
 enum Limit {
     Off,
+    /// The time starts at the first look at the clock: the wait for a connection is not in it.
+    For(std::time::Duration),
     Until(std::time::Instant),
     /// The time was up: every statement of the read stops, a second try of the same rows too.
     Over,
@@ -277,6 +279,10 @@ pub(crate) const LIMIT_EVERY_MAX: i32 = 10_000;
 pub(crate) fn time_is_up() -> bool {
     LIMIT.with(|l| match l.get() {
         Limit::Off => false,
+        Limit::For(time) => {
+            l.set(Limit::Until(std::time::Instant::now() + time));
+            false
+        }
         Limit::Until(end) if std::time::Instant::now() < end => false,
         _ => {
             l.set(Limit::Over);
@@ -296,12 +302,13 @@ fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<(T, boo
         }
     }
     let _reset = Reset;
-    let end = std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64);
-    LIMIT.with(|l| l.set(Limit::Until(end)));
+    let time = std::time::Duration::from_nanos(ns as u64);
+    LIMIT.with(|l| l.set(Limit::For(time)));
+    let started = std::time::Instant::now();
     match read() {
         // a statement of a compile that was stopped, and the compile went on without it
         Ok(_) if peek_note() == Some(Note::Stopped) => Err(crate::interrupted()),
-        Ok(v) => Ok(Some((v, std::time::Instant::now() < end))),
+        Ok(v) => Ok(Some((v, started.elapsed() < time))),
         Err(e)
             if crate::is_interrupt(&e)
                 && LIMIT.with(std::cell::Cell::get) == Limit::Over
@@ -322,8 +329,7 @@ pub(crate) enum First<T> {
 }
 
 /// The reason of a read that SQLite ended within the time it got first.
-pub(crate) const QUICK: &str =
-    "SQLite answered within the time it gets first, a quarter of what DuckDB is expected to take";
+pub(crate) const QUICK: &str = "SQLite answered: a read that may end early gets first a quarter of the time that DuckDB is expected to take there";
 
 impl Database {
     /// [`Database::try_copy`], and before it, for a read that may end early, SQLite for a quarter of DuckDB's time
@@ -441,40 +447,47 @@ impl Memo {
         })
     }
 
-    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
-    fn set_quick(&self, sql: &str, ns: f64) {
-        with_key(sql, |key| {
-            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(j) = map.get_mut(key) {
-                j.quick_ns = ns;
-                j.seen.lost = 0;
-                j.seen.late = 0;
-            }
-        });
-    }
-
-    /// A read of this shape did not end in the time that SQLite got first: the next one is chosen anew and gets less.
-    /// `late`: it could not be stopped, and ended after its time. A shape whose verdict depends on the bound values is
-    /// never judged for the map, so it gets an entry here, which holds only this count.
-    fn lost_quick(&self, sql: &str, late: bool) {
-        let add = |key: &str| {
+    /// Changes the entry of this shape. One whose verdict depends on the bound values is never judged for the map: it
+    /// gets an entry here that holds only what the reads that SQLite got first left, for one window after the last.
+    fn quick_entry(&self, sql: &str, change: impl Fn(&mut Judged)) {
+        let entry = |key: &str| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
             map.get_mut(key).is_some_and(|j| {
-                j.quick_ns = 0.0;
-                j.seen.lost = j.seen.lost.saturating_add(1);
-                j.seen.late = if late {
-                    j.seen.late.saturating_add(1)
-                } else {
-                    0
-                };
+                if j.version == NOT_JUDGED {
+                    j.at = std::time::Instant::now();
+                }
+                change(j);
                 true
             })
         };
         with_key(sql, |key| {
-            if !add(key) {
+            if !entry(key) {
                 self.insert(key.into(), None, false, None, NOT_JUDGED);
-                add(key);
+                entry(key);
             }
+        });
+    }
+
+    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
+    fn set_quick(&self, sql: &str, ns: f64) {
+        self.quick_entry(sql, |j| {
+            j.quick_ns = ns;
+            j.seen.lost = 0;
+            j.seen.late = 0;
+        });
+    }
+
+    /// A read of this shape did not end in the time that SQLite got first: the next one is chosen anew and gets less.
+    /// `late`: it could not be stopped, and ended after its time.
+    fn lost_quick(&self, sql: &str, late: bool) {
+        self.quick_entry(sql, |j| {
+            j.quick_ns = 0.0;
+            j.seen.lost = j.seen.lost.saturating_add(1);
+            j.seen.late = if late {
+                j.seen.late.saturating_add(1)
+            } else {
+                0
+            };
         });
     }
 
@@ -513,8 +526,9 @@ impl Memo {
             self.any_gave_up
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        // a new judgement keeps what the reads of the shape took
-        let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        // a new judgement keeps what the reads of the shape took, and forgets the late ones
+        let mut seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        seen.late = 0;
         // a slow time that waits for a second one goes with the shape while it stays on SQLite, and no longer
         let mut suspect = map
             .get(&key)
@@ -561,7 +575,14 @@ impl Memo {
     pub(crate) fn seen(&self, sql: &str) -> worth::Observed {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-            map.get(key).map(|j| j.seen).unwrap_or_default()
+            map.get(key).map_or_else(Default::default, |j| {
+                let mut seen = j.seen;
+                // late reads are forgotten with the judgement: a busy machine does not turn the first try off for good
+                if j.at.elapsed() >= self.window() * (1u32 << j.span) {
+                    seen.late = 0;
+                }
+                seen
+            })
         })
     }
 
@@ -1796,6 +1817,15 @@ mod tests {
         memo.set_quick(LOOKUP, 1e6);
         assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (0, 0));
         assert_eq!(memo.quick(LOOKUP), Some(1e6));
+        // a shape that is never judged keeps a quick read too, for a window
+        let memo = Memo::default();
+        memo.set_quick(LOOKUP, 1e6);
+        assert_eq!(memo.quick(LOOKUP), Some(1e6));
+        memo.lost_quick(LOOKUP, true);
+        memo.window_ns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(memo.quick(LOOKUP), None);
+        assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (1, 0));
     }
 
     #[test]

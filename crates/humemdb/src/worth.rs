@@ -460,6 +460,8 @@ pub(crate) fn estimate(
     if groups.is_empty() {
         return Ok(Ok(None));
     }
+    // a limit over a sort reads all of its input and is tried in vain; the sort may be of a short range, which the plan
+    // does not tell, and a shape that is always wide soon pays 1/32 of DuckDB's time
     est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
         || groups.values().all(|steps| steps[0].search);
     for steps in groups.values() {

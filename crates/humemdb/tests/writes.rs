@@ -1004,12 +1004,10 @@ fn a_value_under_a_key_that_a_column_would_change_is_refused() {
         ("person", "name", when()),
         ("note", "loose", true.into()),
         ("note", "loose", list(vec![1.into()])),
-        ("note", "loose", Value::Blob(vec![1])),
         ("note", "loose", date()),
         ("flag", "raised", 1.into()),
         ("flag", "raised", "true".into()),
         ("flag", "tags", "[1]".into()),
-        ("flag", "tags", Value::Blob(vec![1])),
         ("flag", "tags", list(vec![date()])),
         ("flag", "tags", list(vec![1.into(), "a".into()])),
         ("flag", "tags", list(vec![Value::Null])),
@@ -1018,6 +1016,13 @@ fn a_value_under_a_key_that_a_column_would_change_is_refused() {
     ] {
         let fix = refused(&db, &batch(label, property), &rows(value.clone()));
         assert!(!fix.is_empty(), "{label}.{property}: {value:?}");
+    }
+    // bytes in a parameter's list are refused before the write is looked at (#954)
+    for (label, property) in [("note", "loose"), ("flag", "tags")] {
+        match db.cypher(&batch(label, property), &rows(Value::Blob(vec![1]))) {
+            Err(Error::Refused { feature, .. }) => assert_eq!(feature, "read.params"),
+            other => panic!("{other:?}"),
+        }
     }
     // a map is Neo4j's TypeError
     match db.cypher(&batch("person", "name"), &rows(map(&[("a", 1.into())]))) {

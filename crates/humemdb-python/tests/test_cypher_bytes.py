@@ -40,3 +40,21 @@ def test_bytes_in_a_list_or_a_map_are_refused(db, query):
     with pytest.raises(humemdb.Error, match="pass the bytes as a parameter of their own"):
         db.cypher(query, params)
     assert db.execute("SELECT count(*) FROM doc").fetchone()[0] == 1
+
+
+def test_a_node_passed_back_with_bytes_is_refused(db):
+    node = list(db.cypher("MATCH (n:doc) RETURN n"))[0][0]
+    with pytest.raises(humemdb.Error, match="pass the bytes as a parameter of their own"):
+        db.cypher("UNWIND $ns AS r MATCH (m:doc {hash: r.hash}) RETURN m.id", {"ns": [node]})
+
+
+def test_a_vector_goes_in_the_rows_as_a_list(db):
+    db.execute("CREATE TABLE note (id INTEGER PRIMARY KEY, embedding BLOB)")
+    db.cypher(
+        "CREATE VECTOR INDEX note_v IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 2}}"
+    )
+    db.cypher(
+        "UNWIND $rows AS r CREATE (:note {id: r.id, embedding: r.v})",
+        {"rows": [{"id": 1, "v": [1.0, 0.0]}]},
+    )
+    assert db.execute("SELECT length(embedding) FROM note").fetchone()[0] == 8

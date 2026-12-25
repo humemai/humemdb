@@ -472,7 +472,7 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
         // JSON has no bytes either: they would arrive as a list of numbers, so a `MATCH` on them
         // would find nothing and say nothing (#954)
         Value::Blob(_) if nested => Err(refused(format!(
-            "pass the bytes as a parameter of their own, as in {{hash: $h}}, running the statement once for each value: ${name} holds bytes, or a float32 array, in a list or a map, which would arrive as a list of numbers"
+            "pass the bytes as a parameter of their own, as in {{hash: $h}}, running the statement once for each value: ${name} holds bytes, or a float32 array, in a list or a map, which would arrive as a list of numbers (a vector can go there as a list of numbers, as with .tolist())"
         ))),
         Value::Date(s) if !is_date(s.as_bytes()) => Err(bad("a date", s, "write it as 2026-01-31")),
         Value::DateTime(s) => match fraction_of_datetime(s.as_bytes()) {
@@ -516,13 +516,19 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
             items.iter().try_for_each(|x| check_value(name, x, true))
         }
         Value::Map(m) => m.values().try_for_each(|x| check_value(name, x, true)),
+        // a returned node or relationship passed back is bound as the map it stands for
+        Value::Entity(e) => e
+            .to_map()
+            .values()
+            .try_for_each(|x| check_value(name, x, true)),
         _ => Ok(()),
     }
 }
 
 /// What `humemdb_cypher::ParameterCheck::MapEntries` asks of a parameter's value: whether it is
 /// null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
-/// `keys` holds a date, a datetime, or bytes.
+/// `keys` holds a date, a datetime, or bytes (which [`check_parameter`] has refused before this
+/// is asked).
 pub(crate) fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
     fn unkept(v: &Value) -> Option<Unkept> {
         match v {

@@ -73,7 +73,7 @@ cognee.delete_edge_triples.842	same answer	0 rows
 cognee.delete_graph.1873	same answer	0 rows
 cognee.delete_node.583	same answer	0 rows
 cognee.delete_nodes.602	same answer	0 rows
-cognee.remove_belongs_to_set_tags.490	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
+cognee.remove_belongs_to_set_tags.490	refused with a named fix	write.multipart: a WITH after a write passes rows on as they are, with no aggregate, DISTINCT, ORDER BY, SKIP, LIMIT, or WHERE: split it into statements in one transaction block
 cognee.remove_connection_to_predecessors_of.1817	same answer	0 rows
 cognee.remove_connection_to_successors_of.1846	same answer	0 rows
 cognee.set_graph_metadata.1107	refused with a named fix	write.merge.node: no node table has the labels (:GraphMetadata): create it, as in CREATE TABLE "GraphMetadata"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:DocumentChunk:__Node__), (:Entity:__Node
@@ -165,11 +165,11 @@ llama-index.upsert_nodes.365	refused with a named fix	write.set.label: the label
 llama-index.upsert_nodes.383	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_relations.412	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: no node table has the labels (:Entity): create it, as in CREATE TABLE "Entity"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Chunk:__Node__), (:ORGANIZATION:__Entity__:__Node__), 
-mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
+mcp-neo4j.add_observations.216	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 mcp-neo4j.create_entities.183	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 mcp-neo4j.delete_entities.236	same answer	0 rows
-mcp-neo4j.delete_observations.248	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
+mcp-neo4j.delete_observations.248	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 mcp-neo4j.delete_relations.264	same answer	0 rows
 mem0._add_entities.478	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 mem0._add_entities.527	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL

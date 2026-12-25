@@ -207,6 +207,11 @@ impl Statements {
             && let Some(slot) = &mut inner.slots[i]
             && let Some(st) = slot.st.take()
         {
+            // outside a transaction this run commits: without its earlier steps, the progress check is not asked
+            // after that commit because of them ([`rusqlite::StatementStatus::VmStep`] adds up over runs)
+            if conn.is_autocommit() {
+                st.reset_status(rusqlite::StatementStatus::VmStep);
+            }
             return Ok(Held {
                 cache: self,
                 from: Origin::Slot(i, epoch),

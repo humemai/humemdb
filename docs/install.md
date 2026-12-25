@@ -63,4 +63,6 @@ cargo add humemdb --git https://github.com/humemai/humemdb
 cargo build
 ```
 
+DuckDB is the cargo feature `analytics`, off by default in Rust: add `--features analytics` to `cargo add` to have it ([limits](limits.md#duckdb-in-the-python-package)). It needs a C++ compiler.
+
 Continue with the [quickstart in Python](quickstart-python.md) or the [quickstart in Rust](quickstart-rust.md).

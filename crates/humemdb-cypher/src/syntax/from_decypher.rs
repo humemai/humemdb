@@ -1467,20 +1467,8 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 span: sp(p.span),
             }))
         }
-        E::Exists(_) => {
-            return Err(Refusal::Feature(
-                "read.where.exists_subquery",
-                span,
-                Some("write the pattern itself as the predicate"),
-            ));
-        }
-        E::CountSubquery(_) => {
-            return Err(Refusal::Feature(
-                "ext.count_subquery",
-                span,
-                Some("OPTIONAL MATCH the pattern and count() in a WITH"),
-            ));
-        }
+        E::Exists(x) => subquery(&x.inner, false, span)?,
+        E::CountSubquery(x) => subquery(&x.inner, true, span)?,
         E::CollectSubquery(_) => {
             return Err(Refusal::Feature(
                 "ext.collect_subquery",
@@ -1513,6 +1501,64 @@ fn expr(e: &de::Expression) -> R<Expr> {
         },
     };
     Ok(Expr { kind, span })
+}
+
+/// The inside of `EXISTS { }` or `COUNT { }`: patterns with an optional `WHERE`, with or
+/// without `MATCH` before them. A subquery with more than that is refused.
+fn subquery(inner: &de::ExistsInner, count: bool, span: Span) -> R<ExprKind> {
+    let refused = || {
+        let (id, fix) = if count {
+            (
+                "ext.count_subquery",
+                "write COUNT { pattern WHERE predicate } with nothing else inside, or OPTIONAL MATCH the pattern and count() in a WITH",
+            )
+        } else {
+            (
+                "read.where.exists_subquery",
+                "write EXISTS { pattern WHERE predicate } with nothing else inside: no RETURN, WITH, UNION, second MATCH, or write",
+            )
+        };
+        Refusal::Feature(id, span, Some(fix))
+    };
+    let (parts, filter): (Vec<_>, _) = match inner {
+        de::ExistsInner::Pattern(p, w) => {
+            (p.parts.iter().map(pattern_part).collect(), w.as_deref())
+        }
+        de::ExistsInner::Query(q) => {
+            let ([], [dq::RegularQuery::Union(u)]) = (&q.definitions[..], &q.parts[..]) else {
+                return Err(refused());
+            };
+            let dq::SingleQueryKind::SinglePart(p) = &u.single_query.kind else {
+                return Err(refused());
+            };
+            let (
+                true,
+                None,
+                [dq::QueryClause::Reading(dq::ReadingClause::Match(m))],
+                dq::SinglePartBody::None,
+            ) = (
+                u.unions.is_empty(),
+                &u.single_query.use_clause,
+                &p.clauses[..],
+                &p.body,
+            )
+            else {
+                return Err(refused());
+            };
+            if m.optional || m.mode.is_some() || m.search.is_some() {
+                return Err(refused());
+            }
+            (
+                m.pattern.parts.iter().map(pattern_part).collect(),
+                m.where_clause.as_ref(),
+            )
+        }
+    };
+    Ok(ExprKind::Subquery {
+        count,
+        patterns: parts.into_iter().collect::<R<Vec<_>>>()?,
+        where_clause: filter.map(boxed).transpose()?,
+    })
 }
 
 /// `a < b <= c` is `a < b AND b <= c`, as in Cypher.

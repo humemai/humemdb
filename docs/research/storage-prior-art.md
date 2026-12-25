@@ -13,7 +13,7 @@ Research note, 2026-12-08, part of [#430](https://github.com/humemai/humemdb/iss
 
 ## How to read the evidence
 
-Each source carries a mark. `read` means I read the primary text (paper, docs page, or code) in this session. `excerpt` means a search result summary or a fetched page summary that I did not see in full. `not read` means I could not open it. Stars and dates are from the GitHub API on 2026-12-08 and are recorded, never used as a reason to trust. The flags follow the rules of the [credibility note](credibility.md): `dormant` is a last commit over 365 days ago, `young` is under 365 days old, `one-person` and `vendor` mark a source with an interest.
+Each source carries a mark. `read` means I read the primary text (paper, docs page, or code) in this session. `excerpt` means a search result summary or a fetched page summary that I did not see in full. `not read` means I could not open it. Stars and dates are from the GitHub API on 2026-12-08 and are recorded, never used as a reason to trust. The flags: `dormant` is a last commit over 365 days ago, `young` is under 365 days old, `one-person` and `vendor` mark a source with an interest.
 
 ## Graph
 

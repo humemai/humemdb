@@ -315,82 +315,131 @@ pub fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// Each path pattern of `tree`: those of its clauses, and those used as predicates.
+/// Each path pattern of `tree`: those of its clauses, and those in any of its expressions (a
+/// predicate, or the braces of `EXISTS` and `COUNT`). Both matches name every variant, so that a
+/// new place for an expression does not compile until it is walked.
 fn each_pattern(
     tree: &crate::syntax::ast::Query,
     take: &mut dyn FnMut(&crate::syntax::ast::PathPattern),
 ) {
-    use crate::syntax::ast::{Clause, Expr, ExprKind, PathPattern};
-    // a pattern used as a predicate, as in WHERE (a)-[:KNOWS]->()
-    fn predicates<'t>(e: &'t Expr, out: &mut Vec<&'t PathPattern>) {
-        match &e.kind {
-            ExprKind::Pattern(p) => out.push(p),
-            ExprKind::List(xs) => xs.iter().for_each(|x| predicates(x, out)),
-            ExprKind::Map(es) => es.iter().for_each(|(_, x)| predicates(x, out)),
-            ExprKind::Property(b, _) | ExprKind::Unary(_, b) => predicates(b, out),
-            ExprKind::IsNull { operand, .. } => predicates(operand, out),
-            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
-                predicates(a, out);
-                predicates(b, out);
+    use crate::syntax::ast::{
+        Clause, Expr, ExprKind, MapProjectionItem, PathPattern, Projection, Properties, SetItem,
+    };
+    type Take<'a> = dyn FnMut(&PathPattern) + 'a;
+    fn path(p: &PathPattern, take: &mut Take) {
+        take(p);
+        let nodes = std::iter::once(&p.start).chain(p.steps.iter().map(|(_, n)| n));
+        let maps = nodes
+            .map(|n| &n.properties)
+            .chain(p.steps.iter().map(|(r, _)| &r.properties));
+        for map in maps.flatten() {
+            match map {
+                Properties::Map(es) => es.iter().for_each(|(_, x)| expr(x, take)),
+                Properties::Parameter(_) => {}
             }
-            ExprKind::Function { arguments, .. } => {
-                arguments.iter().for_each(|x| predicates(x, out))
+        }
+    }
+    fn expr(e: &Expr, take: &mut Take) {
+        match &e.kind {
+            ExprKind::Null
+            | ExprKind::Bool(_)
+            | ExprKind::Integer(_)
+            | ExprKind::Float(_)
+            | ExprKind::String(_)
+            | ExprKind::Parameter(_)
+            | ExprKind::Variable(_)
+            | ExprKind::CountStar => {}
+            ExprKind::Pattern(p) => path(p, take),
+            ExprKind::Subquery {
+                patterns,
+                where_clause,
+                ..
+            } => {
+                patterns.iter().for_each(|p| path(p, take));
+                where_clause.iter().for_each(|x| expr(x, take));
+            }
+            ExprKind::List(xs) | ExprKind::Function { arguments: xs, .. } => {
+                xs.iter().for_each(|x| expr(x, take))
+            }
+            ExprKind::Map(es) => es.iter().for_each(|(_, x)| expr(x, take)),
+            ExprKind::Property(b, _) | ExprKind::Unary(_, b) => expr(b, take),
+            ExprKind::IsNull { operand, .. } => expr(operand, take),
+            ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => {
+                expr(a, take);
+                expr(b, take);
             }
             ExprKind::Case {
                 subject,
                 branches,
                 otherwise,
             } => {
-                subject.iter().for_each(|x| predicates(x, out));
+                subject.iter().for_each(|x| expr(x, take));
                 for (w, t) in branches {
-                    predicates(w, out);
-                    predicates(t, out);
+                    expr(w, take);
+                    expr(t, take);
                 }
-                otherwise.iter().for_each(|x| predicates(x, out));
+                otherwise.iter().for_each(|x| expr(x, take));
             }
             ExprKind::Quantifier {
                 list, predicate, ..
             } => {
-                predicates(list, out);
-                predicates(predicate, out);
+                expr(list, take);
+                expr(predicate, take);
             }
             ExprKind::MapProjection { items, .. } => {
                 for item in items {
-                    if let crate::syntax::ast::MapProjectionItem::Entry(_, x) = item {
-                        predicates(x, out);
+                    match item {
+                        MapProjectionItem::Entry(_, x) => expr(x, take),
+                        MapProjectionItem::AllProperties
+                        | MapProjectionItem::Property(_)
+                        | MapProjectionItem::Variable(_) => {}
                     }
                 }
             }
-            _ => {}
         }
     }
-    let mut inner: Vec<&PathPattern> = Vec::new();
+    fn projection(p: &Projection, take: &mut Take) {
+        p.items.iter().for_each(|i| expr(&i.expression, take));
+        p.order_by.iter().for_each(|i| expr(&i.expression, take));
+        let rest = [&p.where_clause, &p.skip, &p.limit];
+        rest.into_iter().flatten().for_each(|x| expr(x, take));
+    }
+    fn set(items: &[SetItem], take: &mut Take) {
+        for item in items {
+            match item {
+                SetItem::Property { value, .. } => value.iter().for_each(|x| expr(x, take)),
+                SetItem::Map { value, .. } => expr(value, take),
+            }
+        }
+    }
     for c in &tree.clauses {
         match c {
             Clause::Match(m) => {
-                m.patterns.iter().for_each(&mut *take);
-                m.where_clause
-                    .iter()
-                    .for_each(|e| predicates(e, &mut inner));
+                m.patterns.iter().for_each(|p| path(p, take));
+                m.where_clause.iter().for_each(|x| expr(x, take));
+                if let Some(s) = &m.search {
+                    expr(&s.query, take);
+                    expr(&s.limit, take);
+                    let rest = [&s.filter, &s.skip];
+                    rest.into_iter().flatten().for_each(|x| expr(x, take));
+                }
             }
-            Clause::Create(c) => c.patterns.iter().for_each(&mut *take),
-            Clause::Merge(m) => take(&m.pattern),
-            Clause::With(p) | Clause::Return(p) => {
-                p.items
-                    .iter()
-                    .for_each(|i| predicates(&i.expression, &mut inner));
-                p.where_clause
-                    .iter()
-                    .for_each(|e| predicates(e, &mut inner));
-                p.order_by
-                    .iter()
-                    .for_each(|i| predicates(&i.expression, &mut inner));
+            Clause::Unwind(u) => expr(&u.expression, take),
+            Clause::With(p) | Clause::Return(p) => projection(p, take),
+            Clause::Call(c) => {
+                c.arguments.iter().for_each(|x| expr(x, take));
+                c.where_clause.iter().for_each(|x| expr(x, take));
             }
-            Clause::Unwind(u) => predicates(&u.expression, &mut inner),
-            _ => {}
+            Clause::Create(c) => c.patterns.iter().for_each(|p| path(p, take)),
+            Clause::Merge(m) => {
+                path(&m.pattern, take);
+                set(&m.on_create, take);
+                set(&m.on_match, take);
+            }
+            Clause::Set(s) => set(&s.items, take),
+            Clause::Delete(d) => d.targets.iter().for_each(|x| expr(x, take)),
         }
     }
-    inner.into_iter().for_each(take);
 }
 
 /// The relationship types that `tree` names in the patterns of its clauses.
@@ -584,4 +633,40 @@ pub fn deletes(tree: &crate::syntax::ast::Query) -> bool {
     tree.clauses
         .iter()
         .any(|c| matches!(c, crate::syntax::ast::Clause::Delete(_)))
+}
+
+#[cfg(test)]
+mod walk_tests {
+    /// A type named by a pattern in any place of an expression is found, bare or in braces.
+    #[test]
+    fn a_type_named_only_inside_an_expression_is_collected() {
+        for place in [
+            "MATCH (a:A {f: $P}) RETURN a",
+            "MATCH (a:A)-[:R {f: $P}]->() RETURN a",
+            "MATCH (a:A) WHERE $P RETURN a",
+            "MATCH (a:A) WITH a WHERE $P RETURN a",
+            "MATCH (a:A) RETURN $P",
+            "MATCH (a:A) RETURN a ORDER BY $P",
+            "UNWIND [1, $P] AS x RETURN x",
+            "RETURN CASE WHEN $P THEN 1 ELSE 2 END",
+            "MATCH (a:A) RETURN CASE a.x WHEN 1 THEN $P END",
+            "RETURN any(x IN [1] WHERE $P)",
+            "MATCH (a:A) RETURN a {.x, y: $P}",
+            "MATCH (a:A) RETURN [1, 2][toInteger($P)]",
+            "MATCH (a:A) RETURN EXISTS { (a) WHERE $P }",
+            "MATCH (a:A) RETURN COUNT { ({f: $P}) }",
+            "CREATE (:A {f: $P})",
+            "MERGE (a:A {f: $P})",
+            "MERGE (a:A {id: 1}) ON CREATE SET a.f = $P",
+            "MERGE (a:A {id: 1}) ON MATCH SET a += {f: $P}",
+            "MATCH (a:A) SET a.f = $P",
+            "CALL db.index.fulltext.queryNodes('i', $P) YIELD node RETURN node",
+        ] {
+            for pattern in ["()-[:T]->()", "EXISTS { ()-[:T]->() }"] {
+                let q = place.replace("$P", pattern);
+                let tree = crate::syntax::parse(&q).unwrap_or_else(|e| panic!("{q}: {e}"));
+                assert!(super::named_types(&tree).contains(&"T".to_owned()), "{q}");
+            }
+        }
+    }
 }

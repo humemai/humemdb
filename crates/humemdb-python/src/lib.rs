@@ -264,6 +264,7 @@ struct Opened {
     cache_entries: usize,
     durability: Durability,
     open_graph: bool,
+    duckdb: bool,
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
@@ -784,28 +785,31 @@ impl Connection {
     }
 
     /// End the transaction that `BEGIN` opened, taking it under one lock so that it is still the
-    /// one that was seen. `false` when none is open that `BEGIN` opened.
-    fn end_by_hand(&self, py: Python<'_>, commit: bool) -> PyResult<bool> {
+    /// one that was seen. `None` when it ended. With none open that `BEGIN` opened, what that same
+    /// look saw: whether the connection is open, and whether a transaction is open on it.
+    fn end_by_hand(&self, py: Python<'_>, commit: bool) -> PyResult<Option<(bool, bool)>> {
         self.check_fork()?;
-        let out = py.detach(|| -> Result<Option<humemdb::Result<()>>, Refusal> {
-            let tx = {
-                let mut st = lock(&self.state);
-                if !st.manual || st.tx.is_none() {
-                    return Ok(None);
-                }
-                if st.call {
-                    return Err(Refusal::Busy(
-                        "the transaction cannot end while an executemany of it is running",
-                    ));
-                }
-                st.manual = false;
-                st.tx.take().ok_or(Refusal::NoBlock)?
-            };
-            Ok(Some(if commit { tx.commit() } else { tx.rollback() }))
-        });
+        let out = py.detach(
+            || -> Result<Result<humemdb::Result<()>, (bool, bool)>, Refusal> {
+                let tx = {
+                    let mut st = lock(&self.state);
+                    if !st.manual || st.tx.is_none() {
+                        return Ok(Err((st.opened.is_some(), st.tx.is_some())));
+                    }
+                    if st.call {
+                        return Err(Refusal::Busy(
+                            "the transaction cannot end while an executemany of it is running",
+                        ));
+                    }
+                    st.manual = false;
+                    st.tx.take().ok_or(Refusal::NoBlock)?
+                };
+                Ok(Ok(if commit { tx.commit() } else { tx.rollback() }))
+            },
+        );
         match out {
-            Ok(Some(done)) => done.map(|()| true).map_err(|e| error(py, e)),
-            Ok(None) => Ok(false),
+            Ok(Ok(done)) => done.map(|()| None).map_err(|e| error(py, e)),
+            Ok(Err(seen)) => Ok(Some(seen)),
             Err(refusal) => Err(refusal.into_err()),
         }
     }
@@ -822,15 +826,13 @@ impl Connection {
     /// `with` block they are an error, since the block ends its own transaction, and with
     /// nothing open `commit` has nothing to do (each statement committed when it ran).
     fn end_manual(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
-        self.check_fork()?;
-        let (open, block, manual) = py.detach(|| self.peek());
+        let Some((open, block)) = self.end_by_hand(py, commit)? else {
+            return Ok(());
+        };
         if !open {
             return Err(closed());
         }
         let what = if commit { "commit" } else { "rollback" };
-        if manual && self.end_by_hand(py, commit)? {
-            return Ok(());
-        }
         if block {
             return Err(ProgrammingError::new_err(format!(
                 "{what}() inside a transaction block: the block commits when it ends, and an \
@@ -860,7 +862,7 @@ impl Connection {
             Control::Begin if manual => Err(Refusal::Nested.into_err()),
             Control::Begin if block => Ok(false),
             Control::Begin => self.begin_block(py, true).map(|()| true),
-            Control::End(commit) => self.end_by_hand(py, commit),
+            Control::End(commit) => Ok(self.end_by_hand(py, commit)?.is_none()),
         }
     }
 }
@@ -1441,13 +1443,17 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
 /// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
 /// then refused).
 ///
+/// `duckdb=False` keeps DuckDB off (added after 0.6.0): every read runs on SQLite, no copy of the file is built,
+/// DuckDB is never started, and the triggers and change log of an earlier copy are dropped at the open. DuckDB is on by
+/// default.
+///
 /// Connecting again to a file that is open in this process returns another handle on the same
 /// database. Options given must match the ones it was opened with; options left out take
 /// those. `":memory:"` opens a new database each time. A file is found under any name: symlinks
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
@@ -1455,6 +1461,7 @@ fn connect(
     cache_entries: Option<usize>,
     durability: Option<&str>,
     open_graph: Option<bool>,
+    duckdb: Option<bool>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1471,6 +1478,7 @@ fn connect(
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.open_graph = open_graph.unwrap_or(options.open_graph);
+    options.duckdb = duckdb.unwrap_or(options.duckdb);
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1483,6 +1491,7 @@ fn connect(
         cache_entries: options.cache_entries,
         durability: options.durability,
         open_graph: options.open_graph,
+        duckdb: options.duckdb,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1555,17 +1564,19 @@ fn connect(
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || durability.is_some_and(|d| d != opened.durability)
-                || open_graph.is_some_and(|o| o != opened.open_graph);
+                || open_graph.is_some_and(|o| o != opened.open_graph)
+                || duckdb.is_some_and(|d| d != opened.duckdb);
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}, duckdb={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
                     opened.open_graph,
+                    opened.duckdb,
                 )));
             }
             return Ok(opened);

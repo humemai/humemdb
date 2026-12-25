@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
+use crate::temporal::Form;
 use crate::{Error, Semantic};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
@@ -390,6 +391,8 @@ pub enum Func {
     /// `(n:Label)` on a table whose label is a column: a test of that column, written by the
     /// resolver, never by a statement.
     HasLabel,
+    /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
+    CountMatches,
     Coalesce,
     ToLower,
     ToUpper,
@@ -407,8 +410,9 @@ pub enum Func {
     VectorEuclidean,
     /// `vector(value, dimension, FLOAT32)`: the float32 blob that a vector property holds (#488).
     Vector,
-    /// The date of a date, datetime, or local datetime, on its own wall clock.
-    DateOf,
+    /// `date(x)`, `datetime(x)`, or `localdatetime(x)` of a date or datetime, on its own wall
+    /// clock (#966).
+    To(Form),
     /// A date or datetime plus or minus a duration: the value, 1 or -1, and each of
     /// [`crate::temporal::UNITS`] or null (#938).
     Shift,
@@ -838,13 +842,15 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             | Func::RTrim
             | Func::ToString
             | Func::Type => Type::String,
-            Func::Size | Func::ToInteger => Type::Integer,
+            Func::Size | Func::ToInteger | Func::CountMatches => Type::Integer,
             Func::ToFloat => Type::Float,
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
             Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
             Func::Vector => Type::Bytes,
-            Func::DateOf => Type::Date,
+            Func::To(Form::Date) => Type::Date,
+            Func::To(Form::DateTime) => Type::DateTime,
+            Func::To(Form::LocalDateTime) => Type::LocalDateTime,
             Func::Shift => t(&args[0]),
             Func::DurationPart | Func::DatePart => Type::Integer,
             Func::Substring | Func::Replace => Type::String,
@@ -912,6 +918,7 @@ pub fn resolve_with(
         unknown: Vec::new(),
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
+        dated_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -941,6 +948,9 @@ pub fn resolve_with(
                 let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let var = r.push(&u.variable.text, VarKind::Value(t), false);
                 r.vars[var].open_key = any;
+                if r.dated(&list) == (true, false) {
+                    r.dated_vars.insert(var);
+                }
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -1042,7 +1052,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
-const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
+const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; take date(x), datetime(x), or localdatetime(x) of one date or datetime, as in date(e.at); add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
 const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "db.index.fulltext.queryRelationships is not built yet: search the node table with db.index.fulltext.queryNodes, or a relationship vector index with db.index.vector.queryRelationships";
@@ -1067,7 +1077,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
     let any = |xs: &[ast::Expr]| xs.iter().any(|x| reads_other_variable(x, own));
     match &e.kind {
         K::Variable(v) => v != own,
-        K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => {
             reads_other_variable(b, own)
         }
@@ -1098,7 +1108,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
 fn reads_variable(e: &ast::Expr) -> bool {
     use ast::ExprKind as K;
     match &e.kind {
-        K::Variable(_) | K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Variable(_) | K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => reads_variable(b),
         K::Index(a, b) | K::Binary(_, a, b) => reads_variable(a) || reads_variable(b),
         K::List(xs) | K::Function { arguments: xs, .. } => xs.iter().any(reads_variable),
@@ -1147,6 +1157,9 @@ struct Resolver<'a> {
     in_aggregate: bool,
     /// Variables that hold a list whose elements mix types (see `mixed`).
     mixed_vars: BTreeSet<VarId>,
+    /// Variables whose value is a date on some rows and a datetime on others (or their
+    /// elements are), which their type `Any` does not say (#966).
+    dated_vars: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3044,8 +3057,68 @@ impl Resolver<'_> {
         }
     }
 
+    /// A pattern as a predicate, or the inside of `EXISTS { }` and `COUNT { }`, where the
+    /// patterns may name new variables, which end with the braces.
+    #[inline(never)]
+    fn braces(
+        &mut self,
+        patterns: &[ast::PathPattern],
+        where_clause: Option<&ast::Expr>,
+        predicate: bool,
+    ) -> Result<Expr, Error> {
+        let first = self.vars.len();
+        let scope = self.scope.clone();
+        let (paths, mut filter) = self.bind_paths(patterns, predicate)?;
+        if let Some(w) = where_clause {
+            let f = self.expr(w, false)?;
+            self.predicate(&f, w.span)?;
+            filter.push(f);
+        }
+        self.scope = scope;
+        // a property that no table has, read on a variable of the braces, is null there and
+        // asks nothing of the grouping keys or the projected columns
+        self.unknown.retain(|(v, _)| *v < first);
+        Ok(Expr::Exists(paths, conjunction(filter).map(Box::new)))
+    }
+
+    /// The hidden start and end of a relationship variable.
+    fn ends(&self, v: VarId) -> impl Iterator<Item = VarId> + use<> {
+        let ends = match self.vars[v].kind {
+            VarKind::Relationship { start, end, .. } => [start, end],
+            _ => [None, None],
+        };
+        ends.into_iter().flatten()
+    }
+
+    /// Whether two expressions with patterns differ at most in the ids of the variables that are
+    /// not in `outer`, which each binding of the braces makes anew.
+    fn same_pattern(&self, a: &Expr, b: &Expr, outer: &BTreeSet<VarId>) -> bool {
+        let canonical = |e: &Expr| {
+            let mut e = e.clone();
+            let mut local = Vec::new();
+            number(&mut e, outer, &mut local);
+            // what each stands for: a label is kept here and not in the expression
+            let mut kinds = Vec::new();
+            let mut at = 0;
+            while at < local.len() {
+                let mut kind = self.vars[local[at]].kind.clone();
+                if let VarKind::Relationship { start, end, .. } = &mut kind {
+                    for v in [start, end].into_iter().flatten() {
+                        renumber(v, outer, &mut local);
+                    }
+                }
+                kinds.push(kind);
+                at += 1;
+            }
+            (e, kinds)
+        };
+        reads_graph(a) && canonical(a) == canonical(b)
+    }
+
     fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
         let old = self.scope.clone();
+        // the variables of the clauses before have lower ids than any that this one makes
+        let first = self.vars.len();
         let mut written: Vec<(Expr, String)> = Vec::new();
         if p.star {
             for (name, &v) in &old {
@@ -3070,6 +3143,13 @@ impl Resolver<'_> {
         }
         // `*` comes first in `written` and reads no unknown property
         let star = written.len() - unknown.len();
+        // the hidden ends of the relationships in sight, which `startNode()` and `endNode()`
+        // read, with the relationship of each
+        let ends: Vec<(VarId, VarId)> = old
+            .values()
+            .flat_map(|&r| self.ends(r).map(move |v| (v, r)))
+            .collect();
+        let visible: Vec<(VarId, VarId)> = old.values().map(|&v| (v, v)).chain(ends).collect();
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
@@ -3093,6 +3173,9 @@ impl Resolver<'_> {
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
+            }
+            if self.dated(&expr) == (true, false) {
+                self.dated_vars.insert(var);
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -3130,7 +3213,7 @@ impl Resolver<'_> {
         let read_key =
             |r: &(VarId, String)| keys.contains(&Expr::Var(r.0)) || unknown_keys.contains(r);
         for (i, it) in items.iter().enumerate().filter(|(_, i)| i.aggregate) {
-            if !grouped(&it.expr, &keys) || !reads_of(i).iter().all(read_key) {
+            if !grouped(&it.expr, &keys, &visible) || !reads_of(i).iter().all(read_key) {
                 return Err(self.ambiguous(&it.name, p.span));
             }
         }
@@ -3138,12 +3221,21 @@ impl Resolver<'_> {
         let mut sort_scope = old.clone();
         sort_scope.extend(scope.clone());
         self.scope = sort_scope;
+        // all that a sort key can read from outside its own braces
+        let mut outer: BTreeSet<VarId> = (0..first).collect();
+        outer.extend(
+            new.iter()
+                .flat_map(|&v| std::iter::once(v).chain(self.ends(v))),
+        );
         let mut order_by = Vec::new();
         for s in &p.order_by {
             self.unknown.clear();
             let mut e = self.expr(&s.expression, true)?;
             let reads = std::mem::take(&mut self.unknown);
-            if let Some(it) = items.iter().find(|it| it.expr == e) {
+            if let Some(it) = items
+                .iter()
+                .find(|it| it.expr == e || self.same_pattern(&it.expr, &e, &outer))
+            {
                 e = Expr::Var(it.var);
             } else if aggregating || p.distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
@@ -3160,7 +3252,9 @@ impl Resolver<'_> {
                 }
                 let mut sort_keys = keys.clone();
                 sort_keys.extend(items.iter().map(|i| Expr::Var(i.var)));
-                if aggregating && !grouped(&e, &sort_keys) {
+                // a pattern here may read any variable, as in 0.6.0 (and Neo4j does for EXISTS
+                // and COUNT): the check of grouped() on them is for items only
+                if aggregating && !grouped(&e, &sort_keys, &[]) {
                     return Err(self.ambiguous("ORDER BY", s.expression.span));
                 }
             }
@@ -3228,6 +3322,9 @@ impl Resolver<'_> {
                             let kind = self.carry(&Expr::Var(v));
                             let h = self.push(name, kind, true);
                             self.vars[h].vector = self.vars[v].vector;
+                            if self.dated_vars.contains(&v) {
+                                self.dated_vars.insert(h);
+                            }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
                         }
@@ -3377,7 +3474,8 @@ impl Resolver<'_> {
                         ),
                     ));
                 }
-                let (a, b) = (self.moment_argument(a, agg)?, self.moment_argument(b, agg)?);
+                let (x, y) = (self.expr(a, agg)?, self.expr(b, agg)?);
+                let (a, b) = (self.moment(x, a.span)?, self.moment(y, b.span)?);
                 Expr::Call(
                     Func::DurationPart,
                     vec![Expr::Str(measure.into()), a, b, Expr::Str(key.text.clone())],
@@ -3406,6 +3504,9 @@ impl Resolver<'_> {
                     ));
                 }
                 let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+                if self.dated(&list) == (true, false) {
+                    self.dated_vars.insert(var);
+                }
                 self.vars[var].open_key =
                     lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let outer = self.scope.insert(variable.text.clone(), var);
@@ -3447,8 +3548,22 @@ impl Resolver<'_> {
                             e.span,
                         ));
                     }
-                    if t.is_temporal() {
-                        if !crate::temporal::DATE_PARTS.contains(&key.text.as_str()) {
+                    // a date on some rows and a datetime on others has the parts of a date too
+                    let (temporal, other) = match t {
+                        Type::Any => self.dated(&b),
+                        _ => (t.is_temporal(), false),
+                    };
+                    let date_part = crate::temporal::DATE_PARTS.contains(&key.text.as_str());
+                    // another key of a value that may be a map is read from the map
+                    if temporal && (date_part || !other) {
+                        if other {
+                            return Err(self.refuse(
+                                "read.temporal",
+                                e.span,
+                                "read a part of a value that is a date or a datetime on every row: give coalesce(), CASE, and lists only dates and datetimes",
+                            ));
+                        }
+                        if !date_part {
                             return Err(self.refuse(
                                 "read.temporal",
                                 e.span,
@@ -3531,9 +3646,18 @@ impl Resolver<'_> {
                 }
                 Expr::Case(subject, bs, otherwise)
             }
-            K::Pattern(p) => {
-                let (paths, filter) = self.bind_paths(std::slice::from_ref(&**p), true)?;
-                Expr::Exists(paths, conjunction(filter).map(Box::new))
+            K::Pattern(p) => self.braces(std::slice::from_ref(&**p), None, true)?,
+            K::Subquery {
+                count,
+                patterns,
+                where_clause,
+            } => {
+                let found = self.braces(patterns, where_clause.as_deref(), false)?;
+                if *count {
+                    Expr::Call(Func::CountMatches, vec![found])
+                } else {
+                    found
+                }
             }
             K::MapProjection { base, items } => {
                 let v = self.lookup(&base.text, base.span)?;
@@ -3839,35 +3963,111 @@ impl Resolver<'_> {
         }
     }
 
-    /// An argument of `duration.between()` and its kin: a date, a datetime, a local datetime, or
-    /// `date(x)` of one.
-    fn moment_argument(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
-        use ast::ExprKind as K;
-        let inner = match &e.kind {
-            K::Function {
-                name,
-                arguments,
-                distinct: false,
-            } if name.text.eq_ignore_ascii_case("date") && arguments.len() == 1 => {
-                Some(&arguments[0])
-            }
-            _ => None,
-        };
-        let value = self.expr(inner.unwrap_or(e), agg)?;
-        if inner.is_some()
-            && let Expr::Str(text) = &value
-        {
-            return self.temporal_literal("date", text, e.span);
+    /// Whether `e`, or an element of it, can be a date or a datetime, and whether it can be
+    /// something else that is not null.
+    fn dated(&self, e: &Expr) -> (bool, bool) {
+        fn any<'a>(of: impl Iterator<Item = (bool, bool)> + 'a) -> (bool, bool) {
+            of.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
         }
-        let value = self.moment(value, e.span)?;
-        let t = type_of(self.m, &self.vars, &value);
-        Ok(
-            if inner.is_some() && matches!(t, Type::DateTime | Type::LocalDateTime) {
-                Expr::Call(Func::DateOf, vec![value])
-            } else {
-                value
+        let of_type = |t: Type| match t {
+            Type::Null => (false, false),
+            t => (t.is_temporal(), !t.is_temporal()),
+        };
+        match e {
+            Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
+                any(xs.iter().map(|x| self.dated(x)))
+            }
+            // the element itself, where the list and the position are written out
+            Expr::Index(x, i) => match (x.as_ref(), i.as_ref()) {
+                (Expr::List(xs), Expr::Int(n)) => usize::try_from(*n)
+                    .ok()
+                    .and_then(|n| xs.get(n))
+                    .map_or((false, false), |x| self.dated(x)),
+                _ => self.dated(x),
             },
-        )
+            Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
+            Expr::Case(_, branches, otherwise) => any(branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .map(|x| self.dated(x))),
+            Expr::Var(v) if self.dated_vars.contains(v) => (true, false),
+            // a property may have another type on each table that the variable can be on
+            Expr::Prop(v, name) => {
+                let sources: Vec<&Vec<crate::mapping::Property>> = match &self.vars[*v].kind {
+                    VarKind::Node { labels } => labels
+                        .iter()
+                        .map(|&i| &self.m.nodes[i].properties)
+                        .collect(),
+                    VarKind::Relationship { sources, .. } => sources
+                        .iter()
+                        .map(|&i| &self.m.relationships[i].properties)
+                        .collect(),
+                    VarKind::Value(_) => Vec::new(),
+                };
+                let mut found = sources
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p.name == *name)
+                    .map(|p| of_type(Type::of(p.value_type)))
+                    .peekable();
+                match found.peek() {
+                    Some(_) => any(found),
+                    None => of_type(type_of(self.m, &self.vars, e)),
+                }
+            }
+            _ => match type_of(self.m, &self.vars, e) {
+                Type::List(element) => of_type(*element),
+                t => of_type(t),
+            },
+        }
+    }
+
+    /// `date(value)`, `datetime(value)`, or `localdatetime(value)`, with Neo4j's answers: null
+    /// for null, and a `TypeError` for a number, or for a datetime out of a date.
+    fn convert(&self, to: Form, value: Expr, span: Span) -> Result<Expr, Error> {
+        let t = type_of(self.m, &self.vars, &value);
+        let target = match to {
+            Form::Date => Type::Date,
+            Form::DateTime => Type::DateTime,
+            Form::LocalDateTime => Type::LocalDateTime,
+        };
+        match t {
+            Type::Null => return Ok(Expr::Null),
+            _ if t == target => return Ok(value),
+            Type::Date => {
+                return Err(self.type_error(
+                    "datetime() and localdatetime() take a value with a time of day",
+                    &t,
+                    "compare or return the date itself, or take date() of the other side",
+                    span,
+                ));
+            }
+            Type::DateTime | Type::LocalDateTime => {}
+            Type::Any if self.dated(&value) == (true, false) => {}
+            Type::Integer
+            | Type::Float
+            | Type::Boolean
+            | Type::Bytes
+            | Type::List(_)
+            | Type::Node
+            | Type::Relationship => {
+                return Err(self.type_error(
+                    "date(), datetime(), and localdatetime() take a date or a datetime",
+                    &t,
+                    "read a property declared with such a type",
+                    span,
+                ));
+            }
+            _ => {
+                return Err(self.refuse(
+                    "read.temporal",
+                    span,
+                    "date(), datetime(), and localdatetime() take a value that is a date or a datetime on every row, or one string literal: declare the column's type, or pass a date or datetime parameter, not text",
+                ));
+            }
+        }
+        Ok(Expr::Call(Func::To(to), vec![value]))
     }
 
     /// `value` when it is a date, a datetime, a local datetime, or null.
@@ -4117,12 +4317,22 @@ impl Resolver<'_> {
                 return Ok(Expr::Param(parameter.to_owned(), ty));
             }
         }
-        if !distinct
+        let to = match lower.as_str() {
+            "date" => Some(Form::Date),
+            "datetime" => Some(Form::DateTime),
+            "localdatetime" => Some(Form::LocalDateTime),
+            _ => None,
+        };
+        if let Some(to) = to
             && args.len() == 1
-            && matches!(lower.as_str(), "datetime" | "date" | "localdatetime")
-            && let Expr::Str(text) = self.expr(&args[0], false)?
         {
-            return self.temporal_literal(&lower, &text, name.span);
+            let value = self.expr(&args[0], agg)?;
+            return match value {
+                Expr::Str(text) => self.temporal_literal(&lower, &text, name.span),
+                // a map of components is not built here: the refusal below
+                Expr::Map(_) => Err(self.refuse("read.temporal", name.span, TEMPORAL_FIX)),
+                value => self.convert(to, value, name.span),
+            };
         }
         let temporal = [
             "datetime",
@@ -4412,28 +4622,82 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
 }
 
 /// Whether `e`, an item next to an aggregation, reads outside its aggregates only `keys` (a
-/// variable, or a property of a variable that is a key), literals, and parameters.
-fn grouped(e: &Expr, keys: &[Expr]) -> bool {
+/// variable, or a property of a variable that is a key), literals, and parameters. `outer` is
+/// what a pattern may read from outside it, each with the variable that stands for it as a key.
+fn grouped(e: &Expr, keys: &[Expr], outer: &[(VarId, VarId)]) -> bool {
     if keys.contains(e) {
         return true;
     }
     match e {
-        Expr::Agg(..) | Expr::Exists(..) => true,
+        Expr::Agg(..) => true,
+        // of the variables that a pattern reads, those from outside it
+        Expr::Exists(..) => outer
+            .iter()
+            .all(|&(v, of)| keys.contains(&Expr::Var(of)) || reads_keys(e, v, keys)),
         Expr::Quant(_, v, list, predicate) => {
             let mut inner = keys.to_vec();
             inner.push(Expr::Var(*v));
-            grouped(list, keys) && grouped(predicate, &inner)
+            grouped(list, keys, outer) && grouped(predicate, &inner, outer)
         }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
         Expr::MapProjection(v, _, es) => {
-            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys))
+            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys, outer))
         }
         // as in Neo4j, a map entry without an aggregate is read once per group
         Expr::Map(es) => es
             .iter()
-            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys)),
-        _ => children(e).into_iter().all(|x| grouped(x, keys)),
+            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys, outer)),
+        _ => children(e).into_iter().all(|x| grouped(x, keys, outer)),
+    }
+}
+
+/// Whether all that `e` reads of `v` are properties that are grouping keys.
+fn reads_keys(e: &Expr, v: VarId, keys: &[Expr]) -> bool {
+    match e {
+        Expr::Prop(x, _) if *x == v => keys.contains(e),
+        Expr::Var(x) | Expr::MapProjection(x, ..) if *x == v => false,
+        Expr::Exists(paths, f) => {
+            !paths
+                .iter()
+                .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
+                && f.as_deref().is_none_or(|x| reads_keys(x, v, keys))
+        }
+        _ => children(e).into_iter().all(|x| reads_keys(x, v, keys)),
+    }
+}
+
+fn renumber(v: &mut VarId, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
+    if outer.contains(v) {
+        return;
+    }
+    let at = local.iter().position(|x| x == v).unwrap_or_else(|| {
+        local.push(*v);
+        local.len() - 1
+    });
+    // from the top, where no variable of the statement is
+    *v = VarId::MAX - at;
+}
+
+/// Renumbers the variables of `e` that are not in `outer` in the order met.
+fn number(e: &mut Expr, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
+    match e {
+        Expr::Var(v) | Expr::Prop(v, _) | Expr::MapProjection(v, ..) | Expr::Quant(_, v, ..) => {
+            renumber(v, outer, local)
+        }
+        Expr::Exists(paths, _) => {
+            for p in paths {
+                renumber(&mut p.start, outer, local);
+                for s in &mut p.steps {
+                    renumber(&mut s.rel, outer, local);
+                    renumber(&mut s.node, outer, local);
+                }
+            }
+        }
+        _ => {}
+    }
+    for x in children_mut(e) {
+        number(x, outer, local);
     }
 }
 

@@ -35,7 +35,7 @@ M = [
     ("read.where", "WHERE with comparisons, AND, OR, XOR, NOT, IS NULL, IN", "first", ["WHERE", "IS NULL"], "", "three-valued logic"),
     ("read.where.string", "STARTS WITH, ENDS WITH, CONTAINS", "first", ["string predicate"], "yes", "never LIKE"),
     ("read.where.pattern", "pattern predicates in WHERE", "v0", ["pattern predicate"], "", "semi join"),
-    ("read.where.exists_subquery", "EXISTS { } subqueries", "later", ["exists subquery"], "", ""),
+    ("read.where.exists_subquery", "EXISTS { } subqueries", "v0", ["exists subquery"], "", "one pattern with an optional WHERE; a full subquery is refused"),
     ("read.where.regex", "regular expressions =~", "later", ["regex"], "yes", "SQLite has no REGEXP function of its own"),
     ("read.return", "RETURN of properties, aliases, DISTINCT", "first", ["DISTINCT"], "", ""),
     ("read.return.entity", "whole node and relationship values", "v0", [], "", "see the result values page"),

@@ -9,7 +9,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Area | What |
 |---|---|
 | Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
-| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
+| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name` |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
@@ -62,6 +62,30 @@ print(result.data())
 [{'name': 'Alan'}, {'name': 'Grace'}]
 [{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
+
+## EXISTS and COUNT
+
+`EXISTS { pattern }` is true when the pattern has a match, and `COUNT { pattern }` is the number of its matches. Each takes a `WHERE` of its own, and `MATCH` may be written before the pattern:
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person)
+    WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.name <> p.name }
+    RETURN p.name AS name, COUNT { MATCH (p)-[:knows]->() } AS friends
+    ORDER BY name
+    """
+)
+print(result.data())
+```
+
+```text
+[{'name': 'Ada', 'friends': 1}, {'name': 'Grace', 'friends': 1}]
+```
+
+`EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound (its variable cannot be written again inside), but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.
+
+The inside is one pattern with an optional `WHERE`. A `RETURN`, `WITH`, `UNION`, second `MATCH`, or write inside is refused (`read.where.exists_subquery`, `ext.count_subquery`). Two patterns separated by a comma need `MATCH` before them, and a path inside the braces takes no name.
 
 ## Path length and shortestPath
 
@@ -120,17 +144,19 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
 | Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
 | Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property |
-| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes for a property that is neither bytes nor a vector (a bytes property takes bytes and null alone under a key), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
+| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes for a property that is neither bytes nor a vector (a bytes property takes bytes and null alone under a key; bytes under a key were added after 0.6.0), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
-| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column | refused: another argument than [one string](dates.md#a-date-in-the-statement) (`read.temporal`), and a column of another type, with the fix: declare the column |
+| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column (added after 0.6.0: `date()`, `localdatetime()`, and any of the four in a read) | refused: another argument than [one string](dates.md#a-date-in-the-statement) or [a date or datetime](dates.md#the-date-of-a-datetime) (`read.temporal`, or `TypeError` for a number), and a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
 | Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
 
 #### Bytes in a list or a map parameter
+
+What the next paragraph says came after 0.6.0. In 0.6.0, a key of a row or a map cannot write bytes, and a statement that matches bytes there is not refused: it finds no rows and says nothing. Pass bytes that you match on as a parameter of their own.
 
 The rows of `UNWIND $rows`, another list or map parameter, or a node passed back may hold bytes or a float32 array, and a statement may write them as the value of a property from a key of a row or a map (`{hash: row.hash}`, `SET n.hash = row.hash`, `SET n += row`), not from a bare element of a list. It may not read or compare them there (a pattern of `MATCH` or `MERGE`, `WHERE`, `RETURN`, `WITH`, `ORDER BY`, a function): a list or a map is carried as JSON, which has no bytes, so the statement is refused (`read.params`). A key that the statement never reads may hold anything. Nor do `count(r)`, `r IS NULL`, `size($rows)`, and `WITH row AS x` read what a row holds; `count(DISTINCT r)`, `collect(r)`, and `RETURN r` do. To match on bytes, pass them as a parameter of their own (`{hash: $h}`), and run the statement once for each value.
 
@@ -438,7 +464,7 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
 
-Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day`, `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
 
 ## What is refused
 
@@ -481,7 +507,7 @@ for query in [
     "RETURN [x IN [1, 2] | x * 2] AS doubled",
     "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
-    "MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name",
+    "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
     "MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n",
     "RETURN time() AS now",
@@ -503,7 +529,7 @@ read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
 read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
 read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
-read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
+ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
 read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
 read.temporal | RETURN time() AS now
@@ -517,7 +543,7 @@ Not supported today:
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
 - List and pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
-- `EXISTS { }` subqueries and regular expressions with `=~`
+- `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - `UNION` and `UNION ALL`
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
@@ -599,7 +625,7 @@ print(near.data())
 
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
-A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key was added after 0.6.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
 
 ```python
 import struct

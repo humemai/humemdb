@@ -1,6 +1,6 @@
 # humemdb (Python)
 
-The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Early release: `0.6.0` is on PyPI, and the API will change ([#19](https://github.com/humemai/humemdb/issues/19)).
+The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Early release: `0.6.0` is on PyPI, and the API will change.
 
 ```python
 import humemdb
@@ -21,7 +21,7 @@ The latest release is `0.6.0`, on PyPI; it installs with `uv add humemdb`. CI bu
 
 From 0.6 the package has DuckDB inside, and a read that pays for it can run on a DuckDB copy of your tables ([limits](https://github.com/humemai/humemdb/blob/main/docs/limits.md)). A build from source therefore needs a C++ compiler and takes minutes longer.
 
-See the top-level README for the API and `examples/quickstart.py` for a runnable example.
+The documentation is at <https://docs.humem.ai/humemdb/>, and [a runnable example](https://github.com/humemai/humemdb/blob/main/crates/humemdb-python/examples/quickstart.py) is in the repository.
 
 ## Speed
 
@@ -32,7 +32,7 @@ uv build --wheel -o dist
 uv run --no-project --with dist/humemdb-*.whl --with pyarrow python -I bench/bench.py all
 ```
 
-Where the binding stands against the targets of the plan, and what the misses are, is in [the research note](../../docs/research/python-binding.md#where-the-binding-stands-against-the-targets). Those figures are an untimed screening on one laptop; the timed run on a quiet lane is the study.
+Where the binding stands against the targets of the plan, and what the misses are, is in [the research note](https://github.com/humemai/humemdb/blob/main/docs/research/python-binding.md#where-the-binding-stands-against-the-targets). Those figures are an untimed screening on one laptop; the timed run on a quiet lane is the study.
 
 Ctrl-C stops a long statement: a `KeyboardInterrupt` ends it within 100 ms (3 ms in a screening), the statement's transaction rolls back, and the connection goes on. SQLite calls a check every 10,000 instructions of a statement, and the check looks for a signal at most every 10 ms; it costs about 35 ns for each statement that runs.
 

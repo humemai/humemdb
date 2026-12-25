@@ -822,15 +822,15 @@ impl Connection {
     /// `with` block they are an error, since the block ends its own transaction, and with
     /// nothing open `commit` has nothing to do (each statement committed when it ran).
     fn end_manual(&self, py: Python<'_>, commit: bool) -> PyResult<()> {
-        self.check_fork()?;
-        let (open, block, manual) = py.detach(|| self.peek());
+        // ends what `BEGIN` opened under one lock; only the other cases look again
+        if self.end_by_hand(py, commit)? {
+            return Ok(());
+        }
+        let (open, block, _) = py.detach(|| self.peek());
         if !open {
             return Err(closed());
         }
         let what = if commit { "commit" } else { "rollback" };
-        if manual && self.end_by_hand(py, commit)? {
-            return Ok(());
-        }
         if block {
             return Err(ProgrammingError::new_err(format!(
                 "{what}() inside a transaction block: the block commits when it ends, and an \

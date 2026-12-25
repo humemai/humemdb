@@ -989,6 +989,31 @@ fn a_block_refuses_transaction_statements_and_goes_on() {
 }
 
 #[test]
+fn a_statement_humemdb_prepared_for_itself_is_still_refused_from_the_caller() {
+    // HumemDB keeps its own BEGIN, COMMIT, ROLLBACK, and savepoint statements prepared (#713), and SQLite asks
+    // the authorizer only when it prepares: the caller's same text must not find one of them
+    let db = one_row();
+    db.transaction(|tx| tx.cypher("MATCH (n:t) RETURN count(n) AS c", &[]))
+        .unwrap();
+    db.begin().unwrap().rollback().unwrap();
+    let tx = db.begin().unwrap();
+    tx.cypher("MATCH (n:t) RETURN count(n) AS c", &[]).unwrap();
+    for sql in [
+        "BEGIN IMMEDIATE",
+        "COMMIT",
+        "ROLLBACK",
+        "SAVEPOINT humemdb_program",
+        "RELEASE humemdb_program",
+    ] {
+        for ran in [tx.execute(sql, &[]).map(drop), tx.query(sql, &[]).map(drop)] {
+            assert!(matches!(ran, Err(Error::Misuse(_))), "{sql}: {ran:?}");
+        }
+        assert!(tx.is_open(), "{sql}");
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
 fn a_name_that_starts_with_file_is_refused_as_a_uri() {
     let f = TempFile::new("uri");
     let name = format!("file:{}", f.0.display());

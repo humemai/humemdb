@@ -659,7 +659,7 @@ source.close()
 
 | | `0.6.0` (on PyPI) | added since `0.4.1` |
 |---|---|---|
-| Table, document, key-value, time series | everything above | heavy reads of tables and rowid time series may run on a DuckDB copy; `import_file` for CSV, JSON, and JSON Lines files; `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3` |
+| Table, document, key-value, time series | everything above except `import_arrow` | heavy reads of tables and rowid time series may run on a DuckDB copy; `import_file` for CSV, JSON, and JSON Lines files; `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3` |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher | an index is dropped with its table and follows a rename |
 | Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | an index is dropped with its table and follows a rename |
 | Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()` with an upper bound | heavy reads may run on a DuckDB copy; `open_graph=True` for names nobody declared; `import_file` for nodes and relationships |

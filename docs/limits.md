@@ -25,7 +25,7 @@ What gains nothing:
 
 - Document reads that call `json_extract` stay on SQLite. Every document read of the routed runs ran on SQLite, so routing gained nothing on them.
 - `WITHOUT ROWID` tables are not in the copy, so reads of them stay on SQLite and gain nothing.
-- A read that names a column declared with a collation other than `BINARY` (`NOCASE`, `RTRIM`, or one of your own) stays on SQLite, and so does a `*` that includes such a column. So does a read with `COLLATE` written in it. Reads of other columns and other tables can use the copy. An index with a collation of its own changes nothing here.
+- A read that names a column declared with a collation other than `BINARY` (`NOCASE`, `RTRIM`, or one of your own) stays on SQLite, and so does a `*` that includes such a column. So does a read with `COLLATE` written in it. Reads of other columns and other tables can use the copy. An index with a collation of its own changes nothing here. In 0.6.0, one such column anywhere in the database keeps every read on SQLite.
 - In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
 
 What it costs:
@@ -108,7 +108,7 @@ Then delete `<file>-duckdb` and the files whose names start with it.
 
 ## Loading files
 
-- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); there is no Parquet or XML reader, but `conn.import_arrow` takes what pyarrow, Polars, pandas, or DuckDB read from a Parquet file ([Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet)) ([#751](https://github.com/humemai/humemdb/issues/751), [#943](https://github.com/humemai/humemdb/issues/943)).
+- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); there is no Parquet or XML reader, but `conn.import_arrow` (added after 0.6.0) takes what pyarrow, Polars, pandas, or DuckDB read from a Parquet file ([Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet)) ([#751](https://github.com/humemai/humemdb/issues/751), [#943](https://github.com/humemai/humemdb/issues/943)).
 
 ## Mapping
 
@@ -123,7 +123,7 @@ Then delete `<file>-duckdb` and the files whose names start with it.
 - SQLite does not check what a column holds. For a column of numbers that holds text, `<` and the other orderings give null, `ORDER BY`, `min()`, and `max()` sort the text first, and `sum()` and `avg()` raise, as Neo4j does ([the table](mapping.md#a-column-of-numbers-that-holds-text)); other mismatches of a stored value and its declared type are not checked.
 - A `NaN` parameter, and a list or dict parameter that holds `NaN` or an infinity, are refused, since they would arrive as null.
 - A result that is `NaN`, such as `0.0 / 0.0`, `Infinity - Infinity`, or the sum of both infinities, is refused, since SQLite stores `NaN` as null. So is an `avg()` that is not finite, and a division by a literal zero that Neo4j answers with an infinity or `NaN`. Test the operands first, as in `CASE WHEN d = 0 THEN null ELSE x / d END`. An infinite result stays one, in a list or a map too.
-- `DISTINCT` over maps or lists that differ only in `1` against `1.0` keeps both (Neo4j keeps one). Parts of a date other than `.year`, `.month`, and `.day` are refused. See [reads that differ from Neo4j](cypher.md#reads-that-differ-from-neo4j-821).
+- `DISTINCT` over maps or lists that differ only in `1` against `1.0` keeps both (Neo4j keeps one). Parts of a date other than `.year`, `.month`, and `.day` (added after 0.6.0) are refused. See [reads that differ from Neo4j](cypher.md#reads-that-differ-from-neo4j-821).
 - Dates and datetimes follow [one stored form](dates.md), with at most microseconds.
 - A value that the statement gives no type (a key of a map, an element of a list, a `CASE` over two types) is compared by its own type, as [Neo4j does](cypher.md#values-of-unknown-type-lists-and-nodes-in-lists). A node or relationship held in a list is compared with a matched one by its label and key properties; where the key is not a property, or the node spans several tables, the statement is refused.
 

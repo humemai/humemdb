@@ -124,13 +124,15 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
-| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column | refused: another argument than [one string](dates.md#a-date-in-the-statement) or [a date or datetime](dates.md#the-date-of-a-datetime) (`read.temporal`, or `TypeError` for a number), and a column of another type, with the fix: declare the column |
+| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column (added after 0.6.0: `date()`, `localdatetime()`, and any of the four in a read) | refused: another argument than [one string](dates.md#a-date-in-the-statement) or [a date or datetime](dates.md#the-date-of-a-datetime) (`read.temporal`, or `TypeError` for a number), and a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
 | Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
 
 #### Bytes in a list or a map parameter
+
+This section describes what came after 0.6.0, where a key of a row or a map cannot write bytes.
 
 The rows of `UNWIND $rows`, another list or map parameter, or a node passed back may hold bytes or a float32 array, and a statement may write them as the value of a property from a key of a row or a map (`{hash: row.hash}`, `SET n.hash = row.hash`, `SET n += row`), not from a bare element of a list. It may not read or compare them there (a pattern of `MATCH` or `MERGE`, `WHERE`, `RETURN`, `WITH`, `ORDER BY`, a function): a list or a map is carried as JSON, which has no bytes, so the statement is refused (`read.params`). A key that the statement never reads may hold anything. Nor do `count(r)`, `r IS NULL`, `size($rows)`, and `WITH row AS x` read what a row holds; `count(DISTINCT r)`, `collect(r)`, and `RETURN r` do. To match on bytes, pass them as a parameter of their own (`{hash: $h}`), and run the statement once for each value.
 
@@ -599,7 +601,7 @@ print(near.data())
 
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
-A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or, since after 0.6.0 for a buffer or `bytes`, under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
 
 ```python
 import struct

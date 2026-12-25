@@ -3779,6 +3779,10 @@ mod tests {
     // #1039: no checkpoint passes the snapshot of a build, so a build that the writes outrun gives it up
     #[test]
     fn a_build_gives_up_when_the_log_grows_past_its_limit_and_the_next_one_succeeds() {
+        // it asserts the automatic rule, which the shadow mode replaces
+        if crate::routing::shadow_mode() {
+            return;
+        }
         let (db, dir) = long_to_copy("1039-build", 1 << 20);
         let file = dir.join("a.db");
         let probe = db.copy_build_probe();
@@ -3900,6 +3904,10 @@ mod tests {
     // after a catch-up that the writes outran, a read that would repay one by itself waits its turn too
     #[test]
     fn a_read_does_not_catch_up_again_at_once_after_one_gave_up() {
+        // it asserts the automatic rule, which the shadow mode replaces
+        if crate::routing::shadow_mode() {
+            return;
+        }
         let (db, dir) = long_to_copy("1039-held", 64 << 10);
         duck_agrees(&db);
         db.set_route_observing(false);

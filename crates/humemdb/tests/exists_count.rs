@@ -433,3 +433,23 @@ fn a_count_that_reads_a_property_inside_is_ordered() {
     let q = "MATCH (p:person) RETURN sum(COUNT { (p)-[:knows]->(f) WHERE f.age > 26 })";
     assert_eq!(rows(&db, q), "2");
 }
+
+/// A type that only a property map names is read from the open graph too: `LIKES` has a
+/// relationship, so neither form is false, and no node has `f: true`.
+#[test]
+fn a_property_map_reads_the_open_graph() {
+    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+    db.cypher(
+        "CREATE (:Person {name: 'a', f: false})-[:LIKES]->(:Person {name: 'b', f: false})",
+        &[],
+    )
+    .unwrap();
+    for pattern in [
+        "()-[:LIKES]->()",
+        "EXISTS { ()-[:LIKES]->() }",
+        "COUNT { ()-[:LIKES]->() } = 1",
+    ] {
+        let q = format!("MATCH (p:Person {{f: {pattern}}}) RETURN p.name");
+        assert_eq!(rows(&db, &q), "", "{q}");
+    }
+}

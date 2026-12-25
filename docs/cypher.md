@@ -67,11 +67,20 @@ print(result.data())
 
 `EXISTS { pattern }` is true when the pattern has a match, and `COUNT { pattern }` is the number of its matches. Each takes a `WHERE` of its own, and `MATCH` may be written before the pattern:
 
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person)
+    WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.name <> p.name }
+    RETURN p.name AS name, COUNT { MATCH (p)-[:knows]->() } AS friends
+    ORDER BY name
+    """
+)
+print(result.data())
+```
+
 ```text
-MATCH (p:person)
-WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.age > p.age }
-RETURN p.name, COUNT { MATCH (p)-[:knows]->() } AS friends
-ORDER BY friends DESC
+[{'name': 'Ada', 'friends': 1}, {'name': 'Grace', 'friends': 1}]
 ```
 
 `EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound (its variable cannot be written again inside), but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.

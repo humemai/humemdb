@@ -227,6 +227,14 @@ impl Uses {
                 otherwise.iter().for_each(|x| self.expr(x));
             }
             K::Pattern(p) => self.path(p),
+            K::Subquery {
+                patterns,
+                where_clause,
+                ..
+            } => {
+                patterns.iter().for_each(|p| self.path(p));
+                where_clause.iter().for_each(|x| self.expr(x));
+            }
             K::MapProjection { items, .. } => {
                 for it in items {
                     if let ast::MapProjectionItem::Entry(_, x) = it {

@@ -597,6 +597,20 @@ fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
     vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
 }
 
+/// The statement from its first word on, past blanks and comments.
+fn after_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        sql = if let Some(line) = sql.strip_prefix("--") {
+            line.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(block) = sql.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, rest)| rest)
+        } else {
+            return sql;
+        };
+    }
+}
+
 /// The [`Kind`] of a text: its first word (ASCII letters, after white space), ignoring case. It
 /// allocates nothing and looks at the word once.
 fn sql_kind(sql: &str) -> Kind {
@@ -1091,7 +1105,7 @@ impl Database {
                     .into(),
             ));
         }
-        if self.writer_has_local() || self.writer_has_counter() {
+        if self.writer_has_local() {
             return Err(Error::Misuse(
                 "a read-only transaction runs on a connection of its own, which does not see the \
                  temp tables, views, and attached databases of this handle: drop or detach them \
@@ -1331,7 +1345,7 @@ impl Transaction<'_> {
 
     /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
     fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        let kind = sql_kind(sql);
+        let kind = sql_kind(after_comments(sql));
         if kind == Kind::Read {
             let asked = if vector_sql::mentions(sql) {
                 self.conn.vector_search(self.shared, sql)?
@@ -1463,6 +1477,10 @@ impl Transaction<'_> {
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         let sql = &*self.pgvector(sql)?;
+        // preparing a PRAGMA can already set it
+        if sql_kind(after_comments(sql)) != Kind::Read {
+            self.writable()?;
+        }
         self.sql(sql, || self.conn.declared_types(sql))
     }
 
@@ -2763,6 +2781,9 @@ struct Connection {
     seen: Arc<Seen>,
     /// The writer, not a reader.
     writer: bool,
+    /// A connection of the read-only transactions: its state may be older than the newest, so
+    /// what it reads of the mapping is not shared with other connections.
+    snapshot: Cell<bool>,
     /// The check that stops a statement ([`Options::progress`]), for work that runs none.
     progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
@@ -3098,6 +3119,7 @@ impl Connection {
             ended: RefCell::new(None),
             seen,
             writer,
+            snapshot: Cell::new(false),
             progress: progress.cloned(),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
@@ -4096,8 +4118,9 @@ impl Connection {
     /// alone reads nothing, so the state would be that of the first read.
     fn begin_read(&self, sh: &Shared) -> Result<()> {
         self.ended.replace(None);
-        // the mapping of the newest state is read and shared first, outside the snapshot, which
-        // may be old by the time a statement of the block compiles
+        self.snapshot.set(true);
+        // the mapping of the newest state is read and shared first, outside the snapshot, so
+        // that the Cypher of the block does not read it again for each statement
         match self.current_mapping(sh) {
             Err(e) if is_interrupt(&e) => return Err(e),
             _ => {}
@@ -4105,10 +4128,10 @@ impl Connection {
         self.conn.execute_batch("BEGIN")?;
         // reads the schema cookie, which takes the snapshot
         let version = self.mapping_version(sh)?;
-        // what an old snapshot compiles is shared only where the schema version says all of the
-        // mapping: not beside an open graph, whose rows also change it
+        // the programs compiled here are cached where the version says all of the mapping: not
+        // beside an open graph, whose rows also change it
         self.txn_start
-            .set(lock(&sh.watched).is_empty().then_some(version));
+            .set((!sh.open_graph && lock(&sh.watched).is_empty()).then_some(version));
         Ok(())
     }
 
@@ -4753,7 +4776,7 @@ impl Connection {
         clean: bool,
     ) -> Result<Program> {
         let load = || -> Result<Arc<Mapping>> {
-            if clean {
+            if clean && !self.snapshot.get() {
                 let held = lock(&sh.mapping)
                     .as_ref()
                     .filter(|(v, _)| *v == version)
@@ -4773,6 +4796,11 @@ impl Connection {
             } else {
                 // not the snapshot a later statement reads: it may be rolled back, so it neither
                 // tells nor clears the notice of the one that is held
+                if self.snapshot.get()
+                    && let Some((_, m)) = lock(&sh.mapping).as_ref().filter(|(v, _)| *v == version)
+                {
+                    return Ok(m.clone());
+                }
                 Ok(Arc::new(catalog::mapping(
                     &self.conn,
                     sh.declared.as_ref(),

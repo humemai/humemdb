@@ -99,13 +99,16 @@ fn a_read_only_transaction_refuses_writes_and_leaves_the_handle_usable() {
     );
     refused(tx.query("PRAGMA query_only = OFF", &[]).map(drop));
     refused(tx.query("COMMIT", &[]).map(drop));
+    refused(tx.query("/* a */ PRAGMA query_only = OFF", &[]).map(drop));
+    refused(tx.declared_types("PRAGMA query_only = OFF").map(drop));
     refused(tx.cypher("CREATE (:note {body: 'no'})", &[]).map(drop));
     refused(
         tx.cypher("CREATE INDEX i IF NOT EXISTS FOR (n:note) ON (n.body)", &[])
             .map(drop),
     );
     assert!(tx.is_open());
-    assert!(tx.query("SELECT * FROM note", &[]).unwrap().is_empty());
+    let commented = "-- notes\n /* all */ SELECT * FROM note";
+    assert!(tx.query(commented, &[]).unwrap().is_empty());
     tx.commit().unwrap();
 
     let failed: humemdb::Result<()> = db.read_transaction(|_| Err(Error::Misuse("stop".into())));

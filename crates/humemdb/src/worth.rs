@@ -292,6 +292,8 @@ struct Step {
     /// Equality columns, and whether a range follows them.
     eq: usize,
     range: bool,
+    /// An `EXISTS` that SQLite runs as a join: the loop ends at the first row, so what follows runs once.
+    first_only: bool,
 }
 
 fn parse(detail: &str) -> Option<Step> {
@@ -305,6 +307,10 @@ fn parse(detail: &str) -> Option<Step> {
         _ => (rest, ""),
     };
     let (name, using) = head.split_once(" USING ").unwrap_or((head, ""));
+    let (name, first_only) = match name.strip_suffix(" EXISTS") {
+        Some(name) => (name, true),
+        None => (name, false),
+    };
     let name = name
         .split(" AS ")
         .next()
@@ -333,6 +339,7 @@ fn parse(detail: &str) -> Option<Step> {
         rowid,
         eq,
         range,
+        first_only,
     })
 }
 
@@ -524,7 +531,9 @@ pub(crate) fn estimate(
             };
             est.touched += loops * per_loop;
             est.sqlite_ns += loops * per_loop * row_ns;
-            loops *= per_loop.max(1.0);
+            if !s.first_only {
+                loops *= per_loop.max(1.0);
+            }
             if read.insert(table) {
                 est.duck_rows += n;
             }
@@ -584,6 +593,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("not sized: {sql}"));
             assert_eq!(est.may_end_early, early, "{sql}");
         }
+        // SQLite runs this filter as a join and its plan says `SCAN t EXISTS`
+        let sql = "SELECT count(*) FROM k WHERE EXISTS (SELECT 1 FROM t WHERE t.y = k.id)";
+        let (_, facts) = db.facts().unwrap();
+        let sized = db.snapshot(|c| estimate(c, sql, &[], &facts)).unwrap();
+        assert!(sized.unwrap().is_some(), "not sized: {sql}");
     }
 
     /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.
@@ -637,6 +651,11 @@ mod tests {
         assert!(!s.search && s.covering);
         assert!(parse("USE TEMP B-TREE FOR ORDER BY").is_none());
         assert!(parse("SCAN CONSTANT ROW").is_some());
+        // SQLite's join form of `WHERE EXISTS (...)`
+        for line in ["SCAN t EXISTS", "SEARCH t EXISTS USING INDEX i (y=?)"] {
+            let s = parse(line).unwrap();
+            assert_eq!((s.name.as_str(), s.first_only), ("t", true), "{line}");
+        }
     }
 
     fn heavy() -> Estimate {

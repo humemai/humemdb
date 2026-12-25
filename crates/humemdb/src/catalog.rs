@@ -324,7 +324,11 @@ fn declared_type(db: &Connection, table: &str, column: &str) -> rusqlite::Result
 
 /// The collation a table declares a column with. SQLite gives none for a column of a view (nor
 /// for a table or column that is not there, which the statement itself then reports).
-fn collation(db: &Connection, table: &str, column: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn collation(
+    db: &Connection,
+    table: &str,
+    column: &str,
+) -> rusqlite::Result<Option<String>> {
     Ok(if_there(db.column_metadata(Some("main"), table, column))?
         .and_then(|(_, collation, ..)| collation.map(|c| c.to_string_lossy().into_owned())))
 }

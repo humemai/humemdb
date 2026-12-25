@@ -1,5 +1,6 @@
 # Unreleased
 
+- With the `analytics` feature, one column with a collation, or with a name such as `collateral`, no longer keeps every read of the database off the DuckDB copy. Only a read that names a column with a collation other than `BINARY`, or includes it with `*`, stays on SQLite for that reason ([#959](https://github.com/humemai/humemdb/issues/959)).
 - Cypher: a range filter against arithmetic on literals and parameters, such as `m.created > $now - 86400`, now uses the index of the column, in `MATCH`, `OPTIONAL MATCH`, `SEARCH ... WHERE`, and on a property of the open graph (there a literal bound too). It read the whole table before. The comparison gives the same rows and errors. As with a bound that is a parameter, a row that the index leaves out is no longer tested by the other conditions, so one that would raise there (`10 / m.x > 1`) no longer does ([#900](https://github.com/humemai/humemdb/issues/900)).
 
 # Changes in 0.6.0

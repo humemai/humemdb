@@ -18,8 +18,8 @@
 //! * the connection has temp objects or attached databases (the copy does not see them);
 //! * SQLite does not accept the statement as one read (the error then comes from SQLite);
 //! * a part of the statement is not shown to mean the same in DuckDB (the rules of `walk` and `rules`);
-//! * the schema declares a collation, or the statement names a column whose values the copy does not
-//!   hold as SQLite does (no declared type, NUMERIC affinity, DATE);
+//! * the statement names a column (`*` included) with a collation other than `BINARY`, or whose values
+//!   the copy does not hold as SQLite does (no declared type, NUMERIC affinity, DATE);
 //! * the copy cannot be brought up to date, or DuckDB fails on the statement;
 //! * (automatic choice only) the copy is missing or due for a rebuild: the read runs on SQLite, and one
 //!   background build starts when the savings missed, with this read, pass the build's price
@@ -847,8 +847,6 @@ pub struct Routed {
 /// What the schema says about the meaning of names, read once per schema version.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
-    /// Some table or index declares a collation: an ordering or equality that DuckDB does not share.
-    collation: bool,
     /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
     /// the bound values, so an estimate is kept per binding.
     by_binding: bool,
@@ -1048,9 +1046,6 @@ impl Database {
             let (version, facts) = self
                 .facts()
                 .map_err(|e| format!("the schema could not be read: {e}"))?;
-            if facts.collation {
-                return Err("the schema declares a collation, which DuckDB does not share".into());
-            }
             // SQLite names the columns and says whether it takes the statement as one read; only what it has
             // prepared is parsed
             let names = self
@@ -1574,15 +1569,6 @@ impl Database {
             {
                 return Ok((version, facts.clone()));
             }
-            let collation = c
-                .conn
-                .query_row(
-                    "SELECT 1 FROM main.sqlite_schema WHERE instr(lower(sql), 'collate') > 0 LIMIT 1",
-                    [],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
             let by_binding = c
                 .conn
                 .query_row(
@@ -1615,11 +1601,14 @@ impl Database {
                     (r.get(0)?, r.get(1)?, r.get(2)?);
                 // a hidden column of a virtual table is no column of `*`
                 if r.get::<_, i64>(3)? != 1 {
-                    catalog.add(table, name, &declared);
+                    // asked of SQLite, which has the schema of this snapshot once the statement above stepped;
+                    // no answer counts as another collation
+                    let binary = crate::catalog::collation(&c.conn, &table, &name)?
+                        .is_some_and(|name| name.eq_ignore_ascii_case("BINARY"));
+                    catalog.add(table, name, &declared, binary);
                 }
             }
             let facts = Arc::new(Facts {
-                collation,
                 by_binding,
                 plans: Default::default(),
                 names: Default::default(),
@@ -2044,11 +2033,10 @@ mod tests {
         let mut catalog = scope::Catalog::default();
         for table in ["t", "u", "facts", "big"] {
             for (name, declared) in columns {
-                catalog.add(table.into(), name.to_string(), declared);
+                catalog.add(table.into(), name.to_string(), declared, true);
             }
         }
         Facts {
-            collation: false,
             by_binding: false,
             catalog,
             verdicts: Default::default(),

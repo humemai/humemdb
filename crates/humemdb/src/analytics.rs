@@ -2627,11 +2627,21 @@ fn counts_agree(
     counts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     side.counted = None;
     for t in tables.iter().filter(|t| t.guarded) {
-        let in_sqlite: i64 = c.conn.query_row(
-            &format!("SELECT count(*) FROM main.{}", quote(&t.name)),
-            [],
-            |r| r.get(0),
-        )?;
+        let count = |hint: &str| {
+            c.conn.query_row(
+                &format!("SELECT count(*) FROM main.{}{hint}", quote(&t.name)),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        // SQLite counts by an index even when another program's collation, which is not here, orders it
+        // (#959): the table itself then
+        let in_sqlite = match count("") {
+            Err(e) if e.to_string().contains("no such collation sequence") => {
+                count(" NOT INDEXED")?
+            }
+            n => n?,
+        };
         let in_duck: i64 = side
             .duck
             .query_row(

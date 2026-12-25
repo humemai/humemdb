@@ -49,7 +49,7 @@ fn a_file_is_relaxed_by_default_with_the_settings_of_other_sqlite_users() {
     assert_eq!(pragma(&db, "mmap_size"), 0);
     assert_eq!(pragma(&db, "foreign_keys"), 1);
     assert_eq!(pragma(&db, "busy_timeout"), 5000);
-    assert_eq!(pragma(&db, "wal_autocheckpoint"), 1000);
+    assert_eq!(pragma(&db, "wal_autocheckpoint"), 4000);
 }
 
 #[test]

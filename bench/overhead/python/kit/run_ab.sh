@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Same-host before/after of the Python overhead audit of #575 (bench/overhead/python/audit.py): wheel A (the 0.3.0 commit the
-# #575 table used) against wheel B (current main). The Worker starts this in the kit folder as `OUT=<label> bash ./run_ab.sh`.
-# Output goes to results/<label>/.
-#   build    untimed: fetch both commits, build both abi3 wheels with maturin (via uvx), write build-info.txt
-#   smoke    untimed: the ABBA pass at scale smoke with both wheels; asserts rows > 0 for both. A setup check, never a result.
-#   audit-rN timed: the ABBA pass at full scale on two P cores (K_CPUS). Per operation of K_ONLY the audit runs four times,
-#            each in its own process: A, B, B, A (--only <op>), each wheel against its own sqlite3 baseline in the same
-#            process, so every ratio is a same-run ratio. Needs HUMEMOPS_RUN_SAMPLES; an attempt in which the cpus were
-#            throttled for more than HUMEMOPS_THROTTLE_MAX_PCT (default 1) percent of the time is INVALID (exit 3, results kept, never summarised)
-#   summary  untimed: summary.py over audit-r1..r3 -> results/summary/summary.md
-# Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 audit failed, 5 not confined to the cpus.
-# KIT_DRYRUN=1 skips the Worker-only checks (cpus, run samples) for a smoke on another host; a dry run is never a result.
+# The speed test of bench/overhead/python/audit.py on a bench host: every operation against plain sqlite3, for wheel B, and
+# for wheel A too when the kit holds two commits (before and after). The Worker starts this in the kit folder as
+# `OUT=<label> bash ./run_ab.sh`. Output goes to results/<label>/.
+#   build    untimed: fetch the commit(s), build the abi3 wheel(s) with maturin (via uvx), write build-info.txt
+#   smoke    untimed: one pass at scale smoke per wheel; fails on an error, an answer that differs, or no rows. Never a result.
+#   audit-rN timed: the pass at full scale. Per operation of K_ONLY one process per wheel (with two commits four: A, B, B, A),
+#            each wheel against its own sqlite3 baseline in the same process, so every ratio is a same-run ratio. Needs
+#            HUMEMOPS_RUN_SAMPLES; an attempt in which the cpus were throttled for more than HUMEMOPS_THROTTLE_MAX_PCT
+#            (default 1) percent of the time is INVALID (exit 3, results kept, never summarised)
+#   summary  untimed: summary.py over audit-r1..r3 -> results/summary/summary.md, one table sorted by ratio
+# Exit: 0 done, 2 usage / pin / setup wrong, 3 throttled (invalid), 4 audit failed.
+# The kit asks for no particular cpus: the claim gives a core type and a number of cores.
+# KIT_DRYRUN=1 skips the Worker-only check (run samples) for a smoke on another host; a dry run is never a result.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
@@ -30,6 +31,7 @@ W="${KIT_WORK:-$HERE/work}"
 mkdir -p "$W"
 export TMPDIR="$W/tmp"
 mkdir -p "$TMPDIR"
+if [ -n "$K_COMMIT_A" ]; then WHEELS="A B" ORDER="A B B A"; else WHEELS=B ORDER=B; fi
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
 pkg_temp() {
     local z
@@ -38,9 +40,10 @@ pkg_temp() {
     done
     echo unknown
 }
-throttle() { # throttle <tag>: throttled milliseconds of the pinned cpus (core and package), one line per cpu, with the clock
+allowed() { sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status; }
+throttle() { # throttle <tag>: throttled milliseconds of the allowed cpus (core and package), one line per cpu, with the clock
     local c d
-    for c in $(expand "$K_CPUS"); do
+    for c in $(expand "$(allowed)"); do
         d=/sys/devices/system/cpu/cpu$c/thermal_throttle
         printf 'throttle %s cpu%s core_ms %s package_ms %s at_ms %s\n' "$1" "$c" "$(cat "$d/core_throttle_total_time_ms" 2>/dev/null || echo unknown)" \
             "$(cat "$d/package_throttle_total_time_ms" 2>/dev/null || echo unknown)" "$(date +%s%3N)"
@@ -55,7 +58,7 @@ throttled_pct() { # throttled_pct <env file>: the largest share of the wall time
 env_header() {
     printf 'started %s\nhost %s\nkernel %s\nlabel %s\ndry %s\ncommits A %s B %s\n' "$(date -Is)" "$(hostname)" "$(uname -srm)" "$OUT" "$DRY" "$K_COMMIT_A" "$K_COMMIT_B"
     printf 'Cpus_allowed_list %s\nnproc %s\nHUMEM_HOST_CPUS=%s HUMEM_HOST_CPU=%s HUMEM_HOST_MEMORY_GB=%s\n' \
-        "$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)" "$(nproc)" "${HUMEM_HOST_CPUS:-}" "${HUMEM_HOST_CPU:-}" "${HUMEM_HOST_MEMORY_GB:-}"
+        "$(allowed)" "$(nproc)" "${HUMEM_HOST_CPUS:-}" "${HUMEM_HOST_CPU:-}" "${HUMEM_HOST_MEMORY_GB:-}"
     printf 'governor %s\nno_turbo %s\npkg_temp_milli_c %s\n' "$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)" \
         "$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || echo unknown)" "$(pkg_temp)"
     grep -m1 'model name' /proc/cpuinfo
@@ -79,13 +82,13 @@ run_audit() { # run_audit <A|B> <scale> <op> <out dir> [wrapper...]
     "$@" uv run --no-project -p "$K_PYTHON" --with "$w" --with numpy --with sqlite-vec --with pyarrow \
         python -I "$HERE/audit.py" --out "$out" --scale "$scale" --only "$only"
 }
-# ABBA over the operations: results go to $1/<op>-<pos>-<arm>/ (pos 1..4)
+# the wheels of ORDER over the operations: results go to $1/<op>-<pos>-<arm>/
 abba() { # abba <out> <scale> [wrapper...]
     local o="$1" scale="$2" op pos arm
     shift 2
     for op in ${K_ONLY//,/ }; do
         pos=0
-        for arm in A B B A; do
+        for arm in $ORDER; do
             pos=$((pos + 1))
             printf 'pass %s %s %s at %s\n' "$op" "$pos" "$arm" "$(date -Is)" >>"$o/run.log"
             run_audit "$arm" "$scale" "$op" "$o/$op-$pos-$arm" "$@" >>"$o/run.log" 2>&1 || return 4
@@ -97,7 +100,7 @@ build)
     command -v cargo >/dev/null && command -v uvx >/dev/null || { echo "needs cargo and uvx on PATH" >&2; exit 2; }
     env_header >"$O/env.txt"
     : >"$O/build-info.txt"
-    for arm in A B; do
+    for arm in $WHEELS; do
         c="K_COMMIT_$arm"
         src="$W/src-$arm"
         d="$W/wheel-$arm"
@@ -130,24 +133,14 @@ smoke)
         [ "$n" -gt 0 ] || { echo "smoke: 0 rows scored in $d" >&2; exit 4; }
         printf 'smoke rows %s %s\n' "$(basename "$d")" "$n" >>"$O/env.txt"
     done
-    for arm in A B; do
-        for op in cypher_create_node_in_txn cypher_unwind_create_10k; do
-            cat "$O"/*-?-"$arm"/results.jsonl | grep -q "\"op\": \"$op\"" || { echo "smoke: no row for $op under $arm" >&2; exit 4; }
-        done
-    done
     printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"
     ;;
 audit-r*)
-    allowed="$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status)"
     if [ "$DRY" != 1 ]; then
         samples="${HUMEMOPS_RUN_SAMPLES:-}"
         if [ -z "$samples" ] || [ ! -e "$samples" ]; then
             echo "refused: a timed claim needs HUMEMOPS_RUN_SAMPLES (got '$samples')" | tee "$O/REFUSED.txt" >&2
             exit 2
-        fi
-        if [ "$(expand "$allowed")" != "$(expand "$K_CPUS")" ]; then
-            printf 'refused: Cpus_allowed_list=%s, this kit needs %s (the claim sets cpus)\n' "$allowed" "$K_CPUS" | tee "$O/REFUSED.txt" >&2
-            exit 5
         fi
     fi
     env_header >"$O/env.txt"
@@ -165,7 +158,7 @@ audit-r*)
     pct="$(throttled_pct "$O/env.txt")"
     printf 'throttled_pct %s max %s\n' "$pct" "$max" >>"$O/env.txt"
     if [ "$pct" != unknown ] && awk -v p="$pct" -v m="$max" 'BEGIN { exit !(p > m) }'; then
-        printf 'INVALID: cpus %s were throttled for %s%% of this run (at most %s%%); redo it as a new kit folder\n' "$K_CPUS" "$pct" "$max" | tee "$O/INVALID.txt" >&2
+        printf 'INVALID: cpus %s were throttled for %s%% of this run (at most %s%%); redo it as a new kit folder\n' "$(allowed)" "$pct" "$max" | tee "$O/INVALID.txt" >&2
         exit 3
     fi
     ;;
@@ -176,7 +169,7 @@ summary)
         ls "$d"/*-?-[AB]/results.jsonl >/dev/null 2>&1 || { echo "no results in $d" >&2; exit 2; }
         [ ! -e "$d/INVALID.txt" ] && [ ! -e "$d/REFUSED.txt" ] || { echo "$d is invalid" >&2; exit 2; }
     done
-    uv run --no-project -p "$K_PYTHON" python -I "$HERE/summary.py" --prior "$HERE/prior-r2.jsonl" \
+    uv run --no-project -p "$K_PYTHON" python -I "$HERE/summary.py" \
         "$HERE/results/audit-r1" "$HERE/results/audit-r2" "$HERE/results/audit-r3" >"$O/summary.md.new" &&
         mv "$O/summary.md.new" "$O/summary.md"
     printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"

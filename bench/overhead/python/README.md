@@ -9,7 +9,24 @@ uv run --no-project -p 3.14 --with <wheel> --with numpy --with sqlite-vec --with
 uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 ```
 
-`--scale smoke` runs every operation at a few hundred rows (about a minute). The arms alternate in blocks (per-call operations) or per repetition (bulk operations), the setup of a bulk operation is outside the clock, and every result line holds the median and the 95th percentile of the repetitions or calls. `schema_scan.py`, `vector_cache.py` and `explain_writes.py` are the small experiments behind the issues named below.
+`--scale smoke` runs every operation at a few hundred rows (about a minute); CI runs it for errors and answers only, no time is read. Every result line needs a check that both sides gave the same answer (the rows a read returned, or the rows the writes left), and a difference ends the run. The arms alternate in blocks (per-call operations) or per repetition (bulk operations), the setup of a bulk operation is outside the clock, and every result line holds the median and the 95th percentile of the repetitions or calls. `schema_scan.py`, `vector_cache.py` and `explain_writes.py` are the small experiments behind the issues named below.
+
+## The speed test of every common action (#945)
+
+The operations of `audit.py` cover every data model; [`kit/`](kit/README.md) runs them on a bench host and `kit/summary.py` prints one table sorted by ratio, with the actions above 3 times plain SQLite marked. The same script reads a local run: `uv run python kit/summary.py results/audit-NAME`.
+
+| model | single | bulk | operations (`--only`) |
+|---|---|---|---|
+| table | insert, read by key, update, delete, grouped read | insert, update, delete | `writes`, `reads`, `table` |
+| document | insert, filter on an indexed field, change one field | insert, change one field | `document` |
+| graph | add a node, add a relationship (`CREATE`, `MERGE`), one hop, two hops, delete with relationships | add nodes, add relationships, delete with relationships | `cypher`, `cypher2`, `graph` |
+| vector | insert with the index kept, nearest 10, nearest 10 with a filter | insert with the index kept | `vec`, `vector` |
+| text search | insert with the index kept, one word, two words, a phrase | insert with the index kept | `fts`, `text` |
+| key-value | put, get, scan of a prefix | put | `kv` |
+| time series | append, a time window, an average per hour | append | `timeseries` |
+| files | | `import_file` into a table, documents, nodes, relationships, key-value, time series, a full-text indexed table, a vector indexed table | `import` |
+
+The plain side is the standard library `sqlite3` (vectors: sqlite-vec). The stdlib module has no `vec1`, so the filtered search, the bulk vector insert, and the vector import compare with hand-written SQL, `vec1`, and triggers run on the SQLite inside HumemDB.
 
 ## Setup of the committed run
 

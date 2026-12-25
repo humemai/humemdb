@@ -154,6 +154,14 @@ jobs:
             "$RUNNER_TEMP/uv/uv" run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
               --with pyarrow==26.0.1 --with polars==2.2.0 pytest crates/humemdb-python/tests/test_arrow.py
           done
+      # every action of the speed test (#945) runs and gives the same answer on both sides; no time is read
+      - name: The speed test at smoke scale, for errors and answers
+        run: |
+          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
+          AUDIT_DATA="$RUNNER_TEMP/speed-data" "$RUNNER_TEMP/uv/uv" run --no-project --python 3.14 --with "$wheel" \
+            --with numpy --with sqlite-vec --with pyarrow==26.0.1 \
+            python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/speed" --scale smoke
+          "$RUNNER_TEMP/uv/uv" run --no-project python bench/overhead/python/kit/summary.py "$RUNNER_TEMP/speed"
       # The runner of the agent memory task set (bench/agent-tasks, #226) on this wheel, with the
       # reference statements in place of model replies. It tests the runner and scores nothing.
       - name: The agent task runner, with the reference statements as replies

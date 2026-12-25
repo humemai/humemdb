@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Write the kit folder of the Python overhead rerun (humemai/humemdb#575) for one pinned main commit.
-# Usage: bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>
-# A = the commit the #575 table was measured on (fdecb92, 0.3.0), B = the main commit to judge. Both wheels are built by the build label.
-# The audit.py is the one of B and runs against both wheels. The folder gets run_ab.sh, summary.py, the audit and report of THAT commit, the committed run of #575 as the prior
-# (prior-r2.jsonl, a side column only), config.env (the pin) and SHA256SUMS over all of them. Nothing is built here: the `build` label builds the wheel.
+# Write the kit folder of the speed test (humemai/humemdb#945): every operation of audit.py for one commit, or for two commits side by side.
+# Usage: bash make_kit.sh <40-hex commit> <target folder>
+#        bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>     (A = before, B = after)
+# The audit.py is the one of the (last) commit and runs against every wheel. The folder gets run_ab.sh, summary.py, the audit of THAT
+# commit, config.env (the pin) and SHA256SUMS over all of them. Nothing is built here: the `build` label builds the wheels.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$HERE" rev-parse --show-toplevel)"
-commitA="${1:?usage: make_kit.sh <commit A> <commit B> <target folder>}"
-commit="${2:?usage: make_kit.sh <commit A> <commit B> <target folder>}"
-target="${3:?usage: make_kit.sh <commit A> <commit B> <target folder>}"
-for c in "$commitA" "$commit"; do
+usage='usage: make_kit.sh <commit> [<commit B>] <target folder>'
+if [ "$#" = 3 ]; then commitA="$1"; shift; else commitA=""; fi
+commit="${1:?$usage}"
+target="${2:?$usage}"
+for c in ${commitA:+"$commitA"} "$commit"; do
     [[ "$c" =~ ^[0-9a-f]{40}$ ]] || { echo "not a 40-hex commit: $c" >&2; exit 2; }
     git -C "$repo" cat-file -e "${c}^{commit}" || { echo "unknown commit $c (fetch first)" >&2; exit 2; }
 done
@@ -18,15 +19,15 @@ done
 mkdir -p "$target"
 cp "$HERE/run_ab.sh" "$HERE/summary.py" "$target/"
 git -C "$repo" show "$commit:bench/overhead/python/audit.py" >"$target/audit.py"
-git -C "$repo" show "$commit:bench/overhead/python/results/audit-20261215-r2/results.jsonl" >"$target/prior-r2.jsonl"
+# every operation of that audit.py: the names in its OPS table
+only="$(sed -n '/^OPS = {/,/^}/s/^ *"\([a-z0-9]*\)": op_.*/\1/p' "$target/audit.py" | paste -sd, -)"
+[ -n "$only" ] || { echo "no operations found in audit.py of $commit" >&2; exit 2; }
 {
     printf '# the pin of this kit (written by make_kit.sh, not by hand)\n'
     printf 'K_COMMIT_A=%s\nK_COMMIT_B=%s\n' "$commitA" "$commit"
     printf 'K_REPO=https://github.com/humemai/humemdb\n'
     printf 'K_PYTHON=3.14\nK_MATURIN=1.16.0\n'
-    printf '# operations of the audit that every audit-rN label runs: the Cypher writes of #575 (cypher: autocommit, SET, MERGE, DELETE, schema tables; cypher2: CREATE in a transaction, UNWIND)\n'
-    printf 'K_ONLY=cypher,cypher2\nK_SCALE=full\nK_SMOKE_ONLY=cypher,cypher2\n'
-    printf 'K_CPUS=%s\n' "${K_CPUS:-0-1}"
+    printf 'K_ONLY=%s\nK_SCALE=full\n' "$only"
 } >"$target/config.env"
-(cd "$target" && sha256sum run_ab.sh summary.py audit.py prior-r2.jsonl config.env >SHA256SUMS)
-echo "kit written to $target for A $commitA, B $commit"
+(cd "$target" && sha256sum run_ab.sh summary.py audit.py config.env >SHA256SUMS)
+echo "kit written to $target for ${commitA:+A $commitA, B }$commit"

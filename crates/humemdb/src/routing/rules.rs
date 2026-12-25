@@ -297,6 +297,34 @@ pub fn choice(branches: &[(Ex, bool)], summed: bool) -> R<(Ex, bool)> {
     )
 }
 
+/// The type that `CAST` to `to` makes of a value, and DuckDB's text for it around `x`. SQLite picks the affinity
+/// from the words of the type; a REAL to an INTEGER is truncated, where DuckDB rounds, and one that does not
+/// fit is clamped, where DuckDB raises.
+pub fn cast(to: &str, x: Ex, sql: &str) -> R<(Ex, String)> {
+    let to = to.to_ascii_uppercase();
+    let number = x.number() || matches!(x.t, T::Integer | T::Null);
+    match to.as_str() {
+        "INTEGER" | "INT" | "BIGINT" if number => {
+            let sql = if x.t == T::Real {
+                format!("CAST(trunc({sql}) AS BIGINT)")
+            } else {
+                format!("CAST({sql} AS BIGINT)")
+            };
+            Ok((Ex::new(T::Integer), sql))
+        }
+        "REAL" | "DOUBLE" | "FLOAT" if number => {
+            Ok((Ex::new(T::Real), format!("CAST({sql} AS DOUBLE)")))
+        }
+        // an INTEGER is written alike; a REAL is not
+        "TEXT" if matches!(x.t, T::Integer | T::Text) && !x.cond => {
+            Ok((Ex::new(T::Text), format!("CAST({sql} AS VARCHAR)")))
+        }
+        _ => Err(format!(
+            "`CAST` of this value to `{to}` does not mean the same in DuckDB"
+        )),
+    }
+}
+
 /// `round(x)` and `round(x, n)` of a number, which is a REAL also for an INTEGER. `digits`: the second
 /// argument, if any, is a written integer.
 pub fn round(x: Ex, digits: bool) -> R<Ex> {

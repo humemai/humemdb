@@ -378,6 +378,9 @@ const FUZZ_SCHEMA: &str = "
         ('15', x'00', x''), (NULL, NULL, x'5c'), ('5', x'c3a9', NULL);
     INSERT INTO tag VALUES ('a'), ('5'), (NULL);
     INSERT INTO bare VALUES (x'61');
+    CREATE TABLE days (id INTEGER PRIMARY KEY, d TEXT, v REAL);
+    INSERT INTO days (d, v) VALUES ('1995-03-15', 0.1), ('1996-02-29', 0.2), ('1996-12-31', 2.5), ('2000-01-01 23:59', -1.5),
+        ('1998-09-02T00:00:00', 7.25), (NULL, 1.0), ('1995-04-30', NULL), ('1995-07-04', 3.0);
 ";
 
 /// `IN` with a table name that is also a column, and BLOB values in and outside expressions.
@@ -507,7 +510,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 15] = [
+const TYPED_CLASSES: [(&str, &[&str]); 16] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -671,6 +674,18 @@ const TYPED_CLASSES: [(&str, &[&str]); 15] = [
             "SELECT substr(t, 1, 2) AS p, count(*) FROM e GROUP BY p ORDER BY p",
             "SELECT sum(CASE WHEN t LIKE '1%' THEN s ELSE 0 END), sum(CASE WHEN substr(t, 1, 1) = 'a' THEN 1 ELSE 0 END) FROM e",
             "SELECT id FROM e WHERE substr(t, 1, 1) IN ('a', '0', ' ') AND t LIKE '%' ORDER BY id",
+        ],
+    ),
+    (
+        "CAST and strftime",
+        &[
+            "SELECT id, CAST(r AS INTEGER), CAST(i AS REAL), CAST(i AS TEXT), CAST({n} AS INTEGER) FROM e ORDER BY id",
+            "SELECT id, strftime('%Y', d), strftime('%m', d), CAST(strftime('%d', d) AS INTEGER) FROM days ORDER BY id",
+            "SELECT CAST(strftime('%Y', d) AS INTEGER) AS y, count(*), sum(v), sum(v * (1 - v)) FROM days GROUP BY y ORDER BY y",
+            "SELECT CAST(sum(s) AS INTEGER), CAST(count(*) AS REAL) / 3, CAST(s * 2.5 AS INT) AS c FROM e GROUP BY c ORDER BY c",
+            "SELECT id FROM days WHERE CAST(strftime('%m', d) AS INTEGER) {o} 4 ORDER BY id",
+            "SELECT id FROM days WHERE strftime('%Y', d) {o} '1996' AND id <> {k} ORDER BY id",
+            "SELECT strftime('%Y', t), CAST(t AS INTEGER) FROM e ORDER BY id",
         ],
     ),
 ];
@@ -5104,6 +5119,56 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
         diff(&db, sql, &[], &mut t);
     }
     assert!(t.routed > t.kept, "routed {} kept {}", t.routed, t.kept);
+    // the dates that SQLite reads as written, and those it reads otherwise or not at all
+    db.execute_batch("CREATE TABLE days (id INTEGER PRIMARY KEY, d TEXT)")
+        .unwrap();
+    let dates = [
+        "2024-02-29",
+        "2023-02-28",
+        "2023-02-29",
+        "1900-02-29",
+        "2000-02-29",
+        "2023-04-31",
+        "2023-12-31",
+        "0000-01-01",
+        "9999-12-31",
+        "2023-01-01 23:59",
+        "2023-01-01T00:00:00",
+        "2023-12-31 24:00:00",
+        "2023-12-31 23:59:59.9999",
+        "2023-01-01Z",
+        " 2023-01-01",
+        "2023-1-1",
+        "now",
+        "2460000",
+        "",
+    ];
+    for d in dates {
+        db.execute("INSERT INTO days (d) VALUES (?1)", &[Value::from(d)])
+            .unwrap();
+    }
+    for id in 1..=dates.len() {
+        for f in ["%Y", "%m", "%d"] {
+            diff(
+                &db,
+                &format!(
+                    "SELECT strftime('{f}', d), CAST(strftime('{f}', d) AS INTEGER) FROM days WHERE id = {id}"
+                ),
+                &[],
+                &mut t,
+            );
+        }
+    }
+    for x in [
+        "2.9", "-2.9", "-0.0", "9.3e18", "-9.3e18", "9e999", "r", "i",
+    ] {
+        diff(
+            &db,
+            &format!("SELECT CAST({x} AS INTEGER), CAST({x} AS REAL) FROM w ORDER BY id"),
+            &[],
+            &mut t,
+        );
+    }
     // the copy does not follow the pragma, so the handle's reads stay on SQLite from then on
     db.execute("PRAGMA case_sensitive_like = ON", &[]).unwrap();
     let got = db

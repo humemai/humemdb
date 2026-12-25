@@ -12,6 +12,7 @@
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
 //! * `a / b` with a REAL among them is `humemdb_nan_null(a / NULLIF(b, 0))`;
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
+//! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
@@ -37,6 +38,8 @@ pub const MAX_DEPTH: usize = 200;
 const MAX_PATTERN: usize = 50_000;
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
+/// A date that SQLite and the text agree on: a day that its month has, and no time that rolls over to the next.
+const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?)?";
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
 /// The start of the names that the walk makes up. A statement that holds it is not walked (`parse.rs`).
@@ -234,6 +237,7 @@ fn constant(e: &Expr<'_>) -> bool {
         Expr::Variable(_) => true,
         Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, x) => constant(x),
         Expr::Parenthesized(v) => v.len() == 1 && constant(&v[0]),
+        Expr::Cast { expr, .. } => constant(expr),
         // DuckDB may know the value of a choice between constants, and of one that starts with a constant
         Expr::Case {
             when_then_pairs,
@@ -260,7 +264,9 @@ fn has_arithmetic(e: &Expr<'_>) -> bool {
     match e {
         Expr::Binary(_, Operator::Add | Operator::Subtract | Operator::Multiply, _) => true,
         Expr::Binary(l, _, r) => has_arithmetic(l) || has_arithmetic(r),
-        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) => has_arithmetic(x),
+        Expr::Unary(_, x) | Expr::IsNull(x) | Expr::NotNull(x) | Expr::Cast { expr: x, .. } => {
+            has_arithmetic(x)
+        }
         Expr::Parenthesized(v) => v.iter().any(has_arithmetic),
         Expr::FunctionCall { args, .. } => args.iter().flat_map(|a| a.iter()).any(has_arithmetic),
         Expr::Between {
@@ -324,6 +330,7 @@ fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
         Expr::InSelect { lhs, rhs, .. } => params_in(lhs, d)? + params_in_select(rhs, d)?,
         Expr::Exists(s) | Expr::Subquery(s) => params_in_select(s, d)?,
         Expr::FunctionCall { args, .. } => all(args.unwrap_or_default())?,
+        Expr::Cast { expr, .. } => params_in(expr, d)?,
         Expr::Like {
             lhs, rhs, escape, ..
         } => {
@@ -1097,6 +1104,7 @@ impl Walk<'_> {
             Expr::Exists(s) => self.exists(s, scope, depth),
             Expr::Subquery(s) => self.subquery(s, scope, depth),
             Expr::Like { .. } => self.like(e, scope),
+            Expr::Cast { .. } => self.cast(e, scope, depth),
             Expr::Case { .. } => Ok(self.case(e, false, scope, depth)?.0),
             Expr::FunctionCall { name, args, .. } if choosing(name.0) => Ok(self
                 .coalesce(name.0, args.unwrap_or_default(), false, scope, depth)?
@@ -1196,7 +1204,6 @@ impl Walk<'_> {
                     sql: format!("{}(*)", name.0),
                 }
             }
-            Expr::Cast { .. } => return Err("`CAST` does not mean the same in DuckDB".into()),
             Expr::Collate(..) => return Err("`COLLATE` does not mean the same in DuckDB".into()),
             Expr::InTable { .. } => {
                 return Err("`IN` with a table name reads a column of that name in DuckDB".into());
@@ -1366,13 +1373,17 @@ impl Walk<'_> {
             return Err("`ORDER BY` inside a function is not checked".into());
         }
         let scalar = name.0.to_ascii_lowercase();
-        if matches!(scalar.as_str(), "round" | "substr" | "substring") {
+        if matches!(
+            scalar.as_str(),
+            "round" | "substr" | "substring" | "strftime"
+        ) {
             if distinctness.is_some() {
                 return Err("`DISTINCT` in a function that is no aggregate".into());
             }
             let args = args.unwrap_or_default();
             return match scalar.as_str() {
                 "round" => self.round(args, scope, depth),
+                "strftime" => self.strftime(args, scope),
                 _ => self.substr(args, scope),
             };
         }
@@ -1650,6 +1661,46 @@ impl Walk<'_> {
                 "(CASE WHEN strpos({x}, chr(0)) > 0 THEN error('{GAVE_UP}a text with a NUL') ELSE substr({x}, {from}{length}) END)"
             ),
         })
+    }
+
+    /// `strftime('%Y' | '%m' | '%d', column)` of a date written `YYYY-MM-DD`, with or without `HH:MM[:SS]`: a part
+    /// of the text. SQLite reads many other texts as a time, and any other one gives up.
+    fn strftime(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let [Expr::Literal(Literal::String(format)), x] = args else {
+            return Err("`strftime` other than of one column with a written format".into());
+        };
+        let (from, length) = match *format {
+            "'%Y'" => (1, 4),
+            "'%m'" => (6, 2),
+            "'%d'" => (9, 2),
+            _ => return Err("`strftime` with a format other than '%Y', '%m', or '%d'".into()),
+        };
+        let x = self.text_column(x, scope)?;
+        Ok(Node {
+            ex: Ex::new(T::Text),
+            sql: format!(
+                "(CASE WHEN {x} IS NULL THEN NULL WHEN regexp_full_match({x}, '{DATE}') THEN substr({x}, {from}, {length}) ELSE error('{GAVE_UP}a text that is no date of the usual form') END)"
+            ),
+        })
+    }
+
+    fn cast(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
+        let Expr::Cast {
+            expr,
+            type_name: Some(to),
+        } = e
+        else {
+            return Err("an expression that has no rule".into());
+        };
+        let x = self.expr(expr, scope, depth)?;
+        // the digits that `strftime` gives are a number as they are
+        let digits = matches!(unbracketed(expr), Expr::FunctionCall { name, .. } if name.0.eq_ignore_ascii_case("strftime"));
+        if to.size.is_some() {
+            return Err("`CAST` to a type with a size".into());
+        }
+        let ex = if digits { Ex::new(T::Integer) } else { x.ex };
+        let (ex, sql) = rules::cast(&to.name, ex, &x.sql)?;
+        Ok(Node { ex, sql })
     }
 
     fn round(&mut self, args: &[Expr<'_>], scope: &Scope<'_>, depth: usize) -> R<Node> {

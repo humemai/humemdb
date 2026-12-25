@@ -3,6 +3,7 @@
 //!
 //! * `humemdb_sum_real(DOUBLE) -> DOUBLE` and `humemdb_avg_real(DOUBLE) -> DOUBLE`: [`RealState`].
 //! * `humemdb_sum_int(BIGINT) -> BIGINT` and `humemdb_avg_int(BIGINT) -> DOUBLE`: [`IntState`].
+//! * `humemdb_round(DOUBLE, BIGINT) -> DOUBLE`, a scalar function that asks SQLite ([`sqlite_round`]).
 //!
 //! The states are plain memory (no heap, no destructor), added to by `update` and merged by `combine` in
 //! any split and order, which DuckDB's threads need.

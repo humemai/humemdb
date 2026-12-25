@@ -438,6 +438,7 @@ fn each_pattern(
             }
             Clause::Set(s) => set(&s.items, take),
             Clause::Delete(d) => d.targets.iter().for_each(|x| expr(x, take)),
+            Clause::Union { .. } => {}
         }
     }
 }

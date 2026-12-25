@@ -274,6 +274,7 @@ impl Uses {
                     ast::SetItem::Map { value, .. } => u.expr(value),
                 }),
                 ast::Clause::Delete(d) => d.targets.iter().for_each(|t| u.expr(t)),
+                ast::Clause::Union { .. } => {}
                 ast::Clause::Call(c) => {
                     c.arguments.iter().for_each(|a| u.expr(a));
                     c.where_clause.iter().for_each(|w| u.expr(w));

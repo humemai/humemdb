@@ -194,6 +194,11 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    /// `UNION` (`all` false) or `UNION ALL` between the clauses of two parts of a read. Every one
+    /// of a statement has the same `all`.
+    Union {
+        all: bool,
+    },
     Match {
         optional: bool,
         paths: Vec<Path>,
@@ -487,9 +492,35 @@ pub struct Bound {
 }
 
 impl Bound {
-    /// The result columns: names and types.
+    /// The clauses of each part of a `UNION`; a statement without one is one part.
+    pub fn parts(&self) -> impl Iterator<Item = &[Clause]> {
+        self.clauses.split(|c| matches!(c, Clause::Union { .. }))
+    }
+
+    /// `all` of the `UNION` of the statement, `None` without one.
+    pub fn union_all(&self) -> Option<bool> {
+        self.clauses.iter().find_map(|c| match c {
+            Clause::Union { all } => Some(*all),
+            _ => None,
+        })
+    }
+
+    /// The result columns: names and types. Those of a `UNION` are the names of its first
+    /// part, each with a type that holds the values of every part.
     pub fn columns(&self, m: &Mapping) -> Vec<(String, Type)> {
-        match self.clauses.last() {
+        let mut parts = self.parts().map(|p| self.part_columns(m, p));
+        let mut out = parts.next().unwrap_or_default();
+        for part in parts {
+            for ((_, ty), (_, other)) in out.iter_mut().zip(part) {
+                // the resolver refused the statement when two types have no common one
+                *ty = union_type(ty, &other).unwrap_or(Type::Any);
+            }
+        }
+        out
+    }
+
+    fn part_columns(&self, m: &Mapping, clauses: &[Clause]) -> Vec<(String, Type)> {
+        match clauses.last() {
             Some(Clause::Project(p)) => p
                 .items
                 .iter()
@@ -556,6 +587,35 @@ impl Bound {
         })
     }
 }
+
+/// The type of a column of a `UNION` whose parts give `a` and `b`: one that reads the SQL values
+/// of both as they are, and under which SQL finds two of them equal only when Cypher does.
+/// `None` when there is none: a boolean is 0 or 1 to SQL, a date or a datetime is text, and a
+/// node, a map, or a list is JSON text, which a plain string is not.
+fn union_type(a: &Type, b: &Type) -> Option<Type> {
+    use Type as T;
+    let json = |t: &Type| matches!(t, T::Json | T::List(_) | T::Map);
+    let plain = |t: &Type| matches!(t, T::Integer | T::Float | T::String | T::Bytes | T::Any);
+    match (a, b) {
+        _ if a == b => Some(a.clone()),
+        (T::Null, t) | (t, T::Null) => Some(t.clone()),
+        _ if json(a) && json(b) => Some(T::Json),
+        _ if plain(a) && plain(b) => Some(T::Any),
+        _ => None,
+    }
+}
+
+/// Whether a value of this type is, or lists, a node or a relationship.
+fn holds_entity(t: &Type) -> bool {
+    match t {
+        Type::Node | Type::Relationship => true,
+        Type::List(t) => holds_entity(t),
+        _ => false,
+    }
+}
+
+const UNION_TYPES_FIX: &str = "give a column of a UNION one kind of value in every part (numbers and strings mix; a boolean, a date, a datetime, a node, a relationship, and a list or a map each go with their own kind or null): use two columns, or convert with toString()";
+const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships apart by what it returns: return their keys or properties, as in RETURN n.id AS id, or use UNION ALL, which keeps every row";
 
 /// Whether `e` reads a key of a JSON column of properties, or a value made from one.
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
@@ -924,8 +984,15 @@ pub fn resolve_with(
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
+    let mut union_at = None;
     for (i, c) in query.clauses.iter().enumerate() {
         clauses.push(match c {
+            ast::Clause::Union { all, span } => {
+                // the next part has variables of its own
+                r.scope.clear();
+                union_at = Some(*span);
+                Clause::Union { all: *all }
+            }
             ast::Clause::Match(mc) => r.match_clause(mc)?,
             ast::Clause::Unwind(u) => {
                 let list = r.expr(&u.expression, false)?;
@@ -960,17 +1027,47 @@ pub fn resolve_with(
             ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
-            ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
+            ast::Clause::Return(p) => {
+                // the last clause of the statement, or of a part of a UNION
+                let last = i + 1 == n
+                    || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
+                Clause::Project(r.projection(p, last)?)
+            }
         });
     }
-    Ok(Bound {
+    if let Some(span) = union_at {
+        r.same_columns(&mut clauses, span)?;
+    }
+    let bound = Bound {
         clauses,
         vars: r.vars,
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
         open_labels: r.open_labels.into_iter().collect(),
-    })
+    };
+    if let Some(span) = union_at {
+        let mut parts = bound.parts().map(|p| bound.part_columns(mapping, p));
+        let mut types = parts.next().unwrap_or_default();
+        for part in parts {
+            for ((name, ty), (_, other)) in types.iter_mut().zip(part) {
+                *ty = union_type(ty, &other).ok_or_else(|| {
+                    syntax::refuse_with(
+                        text,
+                        "read.union",
+                        span,
+                        format!(
+                            "the column `{name}` is {ty:?} in one part and {other:?} in another: {UNION_TYPES_FIX}"
+                        ),
+                    )
+                })?;
+            }
+        }
+        if bound.union_all() == Some(false) && types.iter().any(|(_, t)| holds_entity(t)) {
+            return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    Ok(bound)
 }
 
 /// The support matrix ids of `CREATE` of a node and of a relationship.
@@ -3113,6 +3210,52 @@ impl Resolver<'_> {
             (e, kinds)
         };
         reads_graph(a) && canonical(a) == canonical(b)
+    }
+
+    /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
+    /// (Neo4j 2026.10.2 matches them by name): put the items of each part in the order of the
+    /// first. Notices that two parts give are told once.
+    fn same_columns(&mut self, clauses: &mut [Clause], span: Span) -> Result<(), Error> {
+        let mut first: Option<Vec<String>> = None;
+        for part in clauses.split_mut(|c| matches!(c, Clause::Union { .. })) {
+            let Some(Clause::Project(p)) = part
+                .last_mut()
+                .filter(|c| matches!(c, Clause::Project(p) if p.last))
+            else {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "every part of a UNION ends with a RETURN".into(),
+                    span,
+                ));
+            };
+            let names: Vec<String> = p.items.iter().map(|i| i.name.clone()).collect();
+            let Some(want) = &first else {
+                first = Some(names);
+                continue;
+            };
+            let place = |i: &Item| want.iter().position(|n| *n == i.name);
+            if names.len() != want.len() || p.items.iter().any(|i| place(i).is_none()) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!(
+                        "all parts of a UNION must return the same column names: one returns ({}), another ({})",
+                        want.join(", "),
+                        names.join(", ")
+                    ),
+                    span,
+                ));
+            }
+            p.items.sort_by_key(place);
+        }
+        let mut told = Vec::new();
+        self.notices.retain(|n| {
+            let new = !told.contains(n);
+            if new {
+                told.push(n.clone());
+            }
+            new
+        });
+        Ok(())
     }
 
     fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {

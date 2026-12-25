@@ -77,11 +77,7 @@ struct Renderer {
 impl Renderer {
     fn select(&self, p: &Plan) -> String {
         match p {
-            Plan::Union { inputs } => inputs
-                .iter()
-                .map(|i| self.select(i))
-                .collect::<Vec<_>>()
-                .join(" UNION ALL "),
+            Plan::Union { inputs, distinct } => self.union(inputs, distinct.as_deref()),
             Plan::Limit { input, skip, limit } => {
                 let (core, keys) = match input.as_ref() {
                     Plan::Sort { input, keys } => (input.as_ref(), keys.as_slice()),
@@ -97,6 +93,52 @@ impl Renderer {
                 format!("SELECT *{}", self.tail(&f, &w))
             }
         }
+    }
+
+    /// `a UNION ALL b`, or `a UNION b`. A column of JSON text of any value writes an integer and
+    /// an equal real, and a null and no value, in two ways: with one, the rows of `UNION ALL` are
+    /// grouped by the value instead, as `DISTINCT` compares it.
+    fn union(&self, inputs: &[Plan], distinct: Option<&[bool]>) -> String {
+        let json = distinct.is_some_and(|d| d.contains(&true));
+        let how = if distinct.is_some() && !json {
+            " UNION "
+        } else {
+            " UNION ALL "
+        };
+        let parts: Vec<String> = inputs
+            .iter()
+            .map(|i| match i {
+                // a part with its own ORDER BY or LIMIT keeps them inside a table of its own
+                Plan::Sort { .. } | Plan::Limit { .. } => {
+                    format!("SELECT * FROM ({}) AS {}", self.select(i), quote("p"))
+                }
+                _ => self.select(i),
+            })
+            .collect();
+        let all = parts.join(how);
+        let names = inputs.first().and_then(crate::prune::top_names);
+        let (true, Some(distinct), Some(names)) = (json, distinct, names) else {
+            return all;
+        };
+        let keys: Vec<String> = names
+            .iter()
+            .zip(distinct)
+            .map(|(name, json)| {
+                let c = quote(name);
+                if *json {
+                    format!(
+                        "CASE WHEN json_valid({c}) THEN CASE json_type({c}) WHEN 'integer' THEN {c} ->> '$' WHEN 'real' THEN {c} ->> '$' WHEN 'null' THEN NULL ELSE {c} END ELSE {c} END"
+                    )
+                } else {
+                    c
+                }
+            })
+            .collect();
+        format!(
+            "SELECT * FROM ({all}) AS {} GROUP BY {}",
+            quote("u"),
+            keys.join(", ")
+        )
     }
 
     fn tail(&self, from: &str, wheres: &[String]) -> String {
@@ -287,7 +329,7 @@ impl Renderer {
         let Plan::Derived { input: u, alias: m } = at else {
             return None;
         };
-        let Plan::Union { inputs } = u.as_ref() else {
+        let Plan::Union { inputs, .. } = u.as_ref() else {
             return None;
         };
         if m != alias {

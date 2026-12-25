@@ -193,7 +193,7 @@ graph-ab	own.s14	same answer	1 rows
 graph-ab	own.used	same answer	1 rows
 graph-ab	hunt.float_text	same answer	1 rows
 graph-ab	hunt.case_simple_cross_type	same answer	1 rows
-graph-ab	hunt.union_distinct	refused with a named fix	read.union: run each part as its own query
+graph-ab	hunt.union_distinct	same answer	1 rows
 graph-ab	hunt.collect_skips_null	same answer	1 rows
 graph-ab	hunt.chained_comparison	same answer	2 rows
 graph-ab	hunt2.undirected_self_loop	same answer	3 rows
@@ -395,6 +395,15 @@ graph-ab	reads.toint_out_of_range	same error	TypeError
 graph-ab	reads.toint_boolean_map	same answer	2 rows
 graph-ab	reads.tofloat_boolean_map	same error	TypeError
 graph-ab	reads.int_real_big_equal	same answer	1 rows
+graph-ab	hunt.union_all	same answer	12 rows
+graph-ab	hunt.union_three	same answer	7 rows
+graph-ab	hunt.union_part_order	same answer	4 rows
+graph-ab	hunt.union_columns_by_name	same answer	2 rows
+graph-ab	hunt.union_null_and_numbers	same answer	2 rows
+graph-ab	hunt.union_empty_part	same answer	1 rows
+graph-ab	hunt.union_parameters	same answer	5 rows
+graph-ab	hunt.union_mixed	same error	SyntaxError
+graph-ab	hunt.union_column_names	same error	SyntaxError
 schema	schema.index_twice	same answer	0 rows
 schema	schema.index_composite_unnamed	same answer	0 rows
 schema	schema.index_relationship	same answer	0 rows

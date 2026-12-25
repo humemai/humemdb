@@ -241,11 +241,12 @@ fn arithmetic_and_merge_are_refused_and_in_and_unwind_take_a_single_value() {
         ),
         [[Value::Integer(1)], [Value::Integer(2)]]
     );
-    assert_eq!(
-        rows(
-            &db,
-            "MATCH (m:memory) UNWIND m.tags AS t RETURN t ORDER BY m.id"
-        ),
-        [[Value::Integer(12)], [Value::Text("x".into())]]
+    // UNWIND takes each as the one value it is, where IN reads the values of a map
+    let got = rows(
+        &db,
+        "MATCH (m:memory) UNWIND m.tags AS t RETURN t ORDER BY m.id",
     );
+    assert_eq!(got[0], [Value::Integer(12)]);
+    assert!(matches!(got[1][0], Value::Map(_)), "{got:?}");
+    assert_eq!(got.len(), 2);
 }

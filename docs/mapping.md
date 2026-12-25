@@ -257,7 +257,7 @@ SQL can put anything into such a column, and SQLite gives it NUMERIC affinity, s
 | `'null'` | null in `RETURN`, but `IS NULL` and `count()` see the stored text |
 | text that is not JSON | that text in `RETURN m.tags` and `RETURN m`. It fails with `malformed JSON` where the value is looked into (`size()`, `IN`, `UNWIND`, an index, or a key) or put into a list or a map (`collect()`, `properties()`, `[m.tags]`) |
 
-A JSON value that is no list, such as a number or a map, has `size()` 0 and no item at any index. `IN` and `UNWIND` differ: they take a number as a list of that one number, and a map as the list of its values. To find the rows that are not JSON: `SELECT * FROM memory WHERE tags IS NOT NULL AND NOT json_valid(tags)`.
+A JSON value that is no list, such as a number or a map, has `size()` 0 and no item at any index. `UNWIND` differs: it takes such a value as a list of that one value. `IN` does the same for a number, but reads a map as the list of its values. To find the rows that are not JSON: `SELECT * FROM memory WHERE tags IS NOT NULL AND NOT json_valid(tags)`.
 
 A JSON property equals a list. A stored value that is no list and no map, such as a number or text that is not JSON, is unequal to every list and map (`=` is false, `<>` is true, and null stays null). A comparison with a string still compares the stored JSON text. `ORDER BY`, `<`, `>`, `min()`, and `max()` of the whole value are refused, since SQL would order lists by their JSON text: use `size(m.tags)` or `m.tags[0]`.
 

@@ -224,7 +224,7 @@ None
 
 ## Time series
 
-A time series is a table with the key `(series, ts)`, declared `WITHOUT ROWID`, so the points of one series are stored together in time order. Use whole seconds (or milliseconds) in an integer column for `ts`. Reads of a `WITHOUT ROWID` table [always run on SQLite](limits.md#how-humemdb-picks-the-engine), so if grouped reads over many points matter more to you, keep the rowid: DuckDB can then run them.
+A time series is a table with the key `(series, ts)`, declared `WITHOUT ROWID`, so the points of one series are stored together in time order. Use whole seconds (or milliseconds) in an integer column for `ts`. Reads of a `WITHOUT ROWID` table [always run on SQLite](limits.md#how-humemdb-picks-the-engine), so if counts and averages over many points matter more to you, keep the rowid: DuckDB can then run them.
 
 ```python
 t0 = 1767225600  # 2026-01-01T00:00:00Z

@@ -9,11 +9,11 @@
 //! steps would refuse.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use humemdb_cypher::Program;
 use humemdb_cypher::write::{
-    Counters, Direct, DirectBatch, DirectColumn, DirectSource, Upsert, Want,
+    Counters, Direct, DirectBatch, DirectColumn, DirectSource, Relate, Upsert, Want,
 };
 use rusqlite::types::ValueRef;
 
@@ -629,6 +629,169 @@ impl Connection {
             nodes_created: made,
             nodes_deleted: removed,
             properties_set: properties,
+            ..Counters::default()
+        });
+        out.types = Some(program.column_types.clone());
+        Ok(Some(out))
+    }
+}
+
+impl Connection {
+    /// Run `program` by its relate plan (a `CREATE` or `MERGE` of a relationship between two
+    /// nodes found by their keys): its rows when it ran, `None` when nothing is written and the
+    /// steps must run. Every value is checked before the first write; whatever is in doubt, an
+    /// error of SQLite included, rolls the savepoint back.
+    pub(crate) fn run_relate(
+        &self,
+        program: &Program,
+        p: &Relate,
+        given: &Given<'_>,
+    ) -> Result<Option<Rows>> {
+        #[cfg(feature = "failpoints")]
+        if !crate::failpoints::direct_on() {
+            return Ok(None);
+        }
+        crate::failpoints::hit("program.step")?;
+        let Some(gathered) = gather(&p.columns, p.unwind.as_deref(), given) else {
+            return Ok(None);
+        };
+        let width = p.columns.len();
+        let Some(cells) = gathered.cells(&p.columns) else {
+            return Ok(None);
+        };
+        if let Some((named, on_create)) = p.once.filter(|_| gathered.count > 1) {
+            // the names of the relationships, each with the bytes of the first row that has it
+            let mut seen = HashMap::with_capacity(gathered.count);
+            for row in cells.chunks(width) {
+                let (mut name, mut given) = (Vec::new(), Vec::new());
+                for v in &row[..named] {
+                    key_bytes(v, &mut given);
+                    // `find` takes 1 and 1.0 as one value, so they name one relationship
+                    let v = match *v {
+                        ValueRef::Real(f)
+                            if f.fract() == 0.0
+                                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
+                                    .contains(&f) =>
+                        {
+                            ValueRef::Integer(f as i64)
+                        }
+                        v => v,
+                    };
+                    key_bytes(&v, &mut name);
+                }
+                if let Some(first) = seen.insert(name, given.clone())
+                    && (on_create || first != given)
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        for sql in &p.doubts {
+            let mut st = self.statements.take(&self.conn, sql)?;
+            if st.query([])?.next()?.is_some() {
+                return Ok(None);
+            }
+        }
+        // the number of relationships made, when every row ran
+        let done = (|| -> rusqlite::Result<Option<u64>> {
+            let mut find = p
+                .find
+                .as_deref()
+                .map(|sql| self.statements.take(&self.conn, sql))
+                .transpose()?;
+            let mut insert = Writing {
+                plain: None,
+                checked: None,
+            };
+            let mut made = 0;
+            for row in cells.chunks(width) {
+                if let Some(find) = &mut find {
+                    let count = find.parameter_count();
+                    for (i, c) in row.iter().take(count).enumerate() {
+                        find.raw_bind_parameter(i + 1, *c)?;
+                    }
+                    let mut found = find.raw_query();
+                    let mut hits = 0;
+                    while let Some(r) = found.next()? {
+                        // a relationship without a key cannot be addressed: the steps say so
+                        for i in 0..r.as_ref().column_count() {
+                            if matches!(r.get_ref(i)?, ValueRef::Null) {
+                                return Ok(None);
+                            }
+                        }
+                        hits += 1;
+                    }
+                    match hits {
+                        0 => {}
+                        1 => continue,
+                        _ => return Ok(None),
+                    }
+                }
+                // the two keys are compared, not stored: the node's own value is written
+                let careful = row
+                    .iter()
+                    .zip(&p.columns)
+                    .skip(2)
+                    .any(|(c, col)| !col.affinity.keeps(class(c)));
+                let checked = p.checked.as_deref().filter(|_| careful);
+                let n = match checked {
+                    None => self.write_row(&mut insert, (&p.insert, &p.insert), row, 0, false)?,
+                    Some(checked) => {
+                        if insert.checked.is_none() {
+                            insert.checked = Some(self.statements.take(&self.conn, checked)?);
+                        }
+                        let st = insert.checked.as_mut().expect("taken above");
+                        for (i, c) in row.iter().enumerate() {
+                            st.raw_bind_parameter(i + 1, *c)?;
+                        }
+                        let mut found = st.raw_query();
+                        let mut n = 0;
+                        while let Some(got) = found.next()? {
+                            for (i, c) in row[2..].iter().enumerate() {
+                                if got.get_ref(i)?.as_str()? != tag(c) {
+                                    return Ok(None);
+                                }
+                            }
+                            n += 1;
+                        }
+                        Some(n)
+                    }
+                };
+                match n {
+                    // a node that the pattern names is not there
+                    Some(0) => {}
+                    Some(1) => made += 1,
+                    _ => return Ok(None),
+                }
+            }
+            Ok(Some(made))
+        })();
+        let Ok(Some(made)) = done else {
+            // as in `run_upsert`
+            if let Err(e) = self.conn.execute_batch("ROLLBACK TO humemdb_program") {
+                return Err(done.err().unwrap_or(e).into());
+            }
+            if let Err(e @ rusqlite::Error::SqliteFailure(f, _)) = done
+                && f.code == rusqlite::ErrorCode::OperationInterrupted
+            {
+                return Err(e.into());
+            }
+            return Ok(None);
+        };
+        #[cfg(feature = "failpoints")]
+        crate::failpoints::direct_ran();
+        let mut out = Rows::with_columns(program.column_names.clone());
+        out.notices = program.notes.iter().map(notice).collect();
+        if made > 0 {
+            for n in &p.notices {
+                if !out.notices.contains(n) {
+                    out.notices.push(n.clone());
+                }
+            }
+        }
+        out.counters = Some(Counters {
+            relationships_created: made,
+            properties_set: made * (width as u64 - 2),
             ..Counters::default()
         });
         out.types = Some(program.column_types.clone());

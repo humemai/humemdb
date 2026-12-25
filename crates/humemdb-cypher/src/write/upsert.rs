@@ -82,18 +82,19 @@ pub struct Upsert {
 }
 
 /// The values of one statement, in the order of [`Upsert::columns`].
-struct Values<'x, 'a> {
-    typer: &'x Typer<'a>,
-    mapping: &'x Mapping,
-    table: &'x str,
-    unwind: &'x Option<String>,
-    columns: Vec<Column>,
-    lists: bool,
+pub(super) struct Values<'x, 'a> {
+    pub typer: &'x Typer<'a>,
+    pub mapping: &'x Mapping,
+    /// The table of the next value that [`Values::add`] takes.
+    pub table: &'x str,
+    pub unwind: &'x Option<String>,
+    pub columns: Vec<Column>,
+    pub lists: bool,
 }
 
 impl<'a> Values<'_, 'a> {
     /// Add the value of one property, and say where it is.
-    fn add(&mut self, property: &Property, value: &'a Expr, key: bool) -> Option<usize> {
+    pub(super) fn add(&mut self, property: &Property, value: &'a Expr, key: bool) -> Option<usize> {
         let want = match property.value_type {
             ValueType::Integer => Want::Integer,
             ValueType::Float => Want::Float,
@@ -251,7 +252,7 @@ pub(super) fn plan<'a>(
 }
 
 /// What a plan checks before it runs, in a query of the temporary schema and one of the table.
-fn guards(
+pub(super) fn guards(
     mapping: &Mapping,
     source: &NodeSource,
     names: &str,
@@ -284,7 +285,7 @@ fn guards(
 
 /// Whether the table of `source` is an ordinary one that the plan may write: no trigger the
 /// mapping knows, no dynamic columns, not where the open graph keeps names nobody declared.
-fn ordinary(mapping: &Mapping, index: usize) -> bool {
+pub(super) fn ordinary(mapping: &Mapping, index: usize) -> bool {
     let source = &mapping.nodes[index];
     !mapping.may_have_trigger(std::iter::once(source.table.as_str()))
         && mapping.dynamic_of(index).is_none()

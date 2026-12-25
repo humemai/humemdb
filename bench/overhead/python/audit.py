@@ -966,6 +966,68 @@ def op_cypher2(rec, sc):
             a.close()
 
 
+def op_relate(rec, sc):
+    """CREATE and MERGE of a relationship between two nodes found by key, one per commit and 10k at once (#942)."""
+    n = sc["cypher"]
+    pair = []
+    for k in ("hdb", "sqlite3"):
+        a = Arm(k, "rel%d" % n)
+        if k == "sqlite3":
+            a.conn.execute("pragma foreign_keys=on")
+        a.conn.execute("create table person(id integer primary key, name text)")
+        a.conn.execute(
+            "create table knows(a integer references person(id), b integer references person(id), primary key(a,b))"
+        )
+        with a.txn():
+            a.conn.executemany("insert into person values (?,?)", [(i, "p%d" % i) for i in range(n)])
+        pair.append(a)
+    match = "MATCH (a:person {id: %s}), (b:person {id: %s}) "
+    insert = "insert into knows values (?,?)"
+    for verb in ("CREATE", "MERGE"):
+        single = match % ("$i", "$j") + verb + " (a)-[:knows]->(b)"
+        plain = insert if verb == "CREATE" else insert + " on conflict do nothing"
+        # a distance of its own for each statement, so that every pair is new
+        gap = 1 if verb == "CREATE" else 2
+        done = {"hdb": 0, "sqlite3": 0}
+
+        def one(a, _):
+            i = done[a.kind]
+            done[a.kind] += 1
+            if a.kind == "hdb":
+                a.conn.cypher(single, {"i": i % n, "j": (i + gap) % n})
+            else:
+                a.conn.execute(plain, (i % n, (i + gap) % n))
+
+        h, b = per_call(pair, one, min(1000, n // 2), warm=20)
+        same_state(pair, "select a, b from knows order by a, b")
+        name = "cypher_%s_rel" % verb.lower()
+        rec.add(result(name + "_autocommit", n, h, b, "%s of one relationship per commit vs INSERT" % verb))
+        unwind = "UNWIND $rows AS r " + match % ("r.i", "r.j") + verb + " (a)-[:knows]->(b)"
+        count = min(10_000, n)
+        rows_ = [(i, (i + gap + 2) % n) for i in range(count)]
+
+        def make(k):
+            a = next(x for x in pair if x.kind == k)
+            a.conn.execute("delete from knows")
+            return a
+
+        def many(k, a):
+            with a.txn():
+                if k == "hdb":
+                    a.conn.cypher(unwind, {"rows": [{"i": i, "j": j} for i, j in rows_]})
+                else:
+                    a.conn.executemany(plain, rows_)
+
+        h, b = bulk(
+            make, many, 5, close_state=False, check=rows_of("select a, b from knows order by a, b"), ordered=True
+        )
+        rec.add(result(name + "_unwind_10k", count, h, b, "UNWIND $rows %s of relationships vs executemany" % verb))
+        for a in pair:
+            a.conn.execute("delete from knows")
+    for a in pair:
+        a.close()
+
+
 def op_fts(rec, sc):
     import random
 
@@ -2126,6 +2188,7 @@ OPS = {
     "reads": op_reads,
     "ddl": op_ddl,
     "cypher": op_cypher,
+    "relate": op_relate,
     "cypher2": op_cypher2,
     "fts": op_fts,
     "vec": op_vec,

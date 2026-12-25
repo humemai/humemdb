@@ -63,6 +63,11 @@ its query language. To search for it as plain words, use MATCH fts_text(?) in SQ
 humemdb.fts_text(text) (Python) or humemdb::fts_text(text) (Rust) as the parameter of a Cypher \
 search";
 
+/// What `malformed JSON` says to do (#1026).
+const JSON_TEXT_FIX: &str = "If Cypher read this from a column declared JSON, a row holds text \
+that is not JSON, which SQL wrote: find it with SELECT rowid, * FROM <table> WHERE <column> IS NOT \
+NULL AND NOT json_valid(<column>)";
+
 /// Whether FTS5 may have raised `e` for the text of a query. It does so while the statement runs,
 /// so the error has no place in the SQL, as most errors of preparing one have (`SqlInputError`).
 /// Not all: `UPDATE t SET nobody = 1` has none, which is why the advice starts with "if".
@@ -98,6 +103,11 @@ impl fmt::Display for Error {
                      foreign_keys = ON) and an existing file with rows that break one still \
                      opens and reads"
                 )
+            }
+            Error::Sqlite(e @ rusqlite::Error::SqliteFailure(_, Some(m)))
+                if m == "malformed JSON" =>
+            {
+                write!(f, "SQLite: {e}. {JSON_TEXT_FIX}")
             }
             Error::Sqlite(e) if from_search_text(e) => {
                 write!(f, "SQLite: {e}. {SEARCH_TEXT_FIX}")

@@ -2061,6 +2061,49 @@ impl<'a> Writer<'a> {
         syntax::refuse_with(self.text, self.feature, span, fix).into()
     }
 
+    /// The rules of a write to `p` of `table`, with every refusal of a column that is a number
+    /// only by SQLite's rules (`DATETIME`, `JSONB`) naming what it is declared (#1026).
+    fn name_declared(
+        &self,
+        table: &str,
+        p: &Property,
+        rules: Result<Vec<Rule>, String>,
+    ) -> Result<Vec<Rule>, String> {
+        let declared = self
+            .m
+            .numeric_names
+            .get(&(table.to_owned(), p.column.clone()))
+            .filter(|_| p.value_type == ValueType::Float);
+        let Some(declared) = declared else {
+            return rules;
+        };
+        let instead = if declared.contains("JSON") {
+            format!(
+                "declare the column JSON to write lists to it ({} has the same affinity)",
+                declared
+            )
+        } else {
+            format!(
+                "write the value in SQL, or say the property's type in CREATE PROPERTY GRAPH, as CAST({} AS DATE) or CAST({} AS TIMESTAMP)",
+                p.column, p.column
+            )
+        };
+        let fix = format!(
+            "the property {} is the column {} of {table}, declared {declared}, which HumemDB reads as a number (SQLite gives it NUMERIC affinity), so this value is not written: {instead}",
+            p.name, p.column
+        );
+        match rules {
+            Err(_) => Err(fix),
+            Ok(rules) => Ok(rules
+                .into_iter()
+                .map(|rule| match rule {
+                    Rule::Refuse(condition, _) => Rule::Refuse(condition, fix.clone()),
+                    other => other,
+                })
+                .collect()),
+        }
+    }
+
     fn facts(&self, table: &str, key: &[String], span: Span) -> Result<&'a TableFacts, Error> {
         let m: &'a Mapping = self.m;
         let Some(facts) = m.tables.get(table) else {
@@ -2176,7 +2219,10 @@ impl<'a> Writer<'a> {
             let rules = match self.typer.entry(value) {
                 Some(entry) => {
                     // SQLite does not find every such key in a JSON path
-                    if entry.key.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
+                    if entry
+                        .key
+                        .contains(|c: char| c == '"' || c == '\\' || c.is_control())
+                    {
                         return Err(self.refuse(
                             span,
                             format!("the value of {} is read under a key with a quote, a backslash, or a control character: rename the key", p.name),
@@ -2205,8 +2251,10 @@ impl<'a> Writer<'a> {
                         .rule(p.value_type, value, &certain, &held, &p.name)
                         .map(|r| vec![r])
                 }
-            }
-            .map_err(|fix| self.refuse(span, fix))?;
+            };
+            let rules = self
+                .name_declared(table, p, rules)
+                .map_err(|fix| self.refuse(span, fix))?;
             for r in rules {
                 match r {
                     Rule::None => {}
@@ -3297,7 +3345,7 @@ impl<'a> Writer<'a> {
                         let constructed = constructed.is_some();
                         entry_rules(p.value_type, &held, json, &p.name, name, constructed)
                     };
-                    let rules = match entry {
+                    let rules = match self.name_declared(&table, p, entry) {
                         Ok(rules) => rules,
                         // a map may leave the key out, or hold null
                         Err(fix) if matches!(op.change, Change::Map { .. }) => {
@@ -3335,11 +3383,12 @@ impl<'a> Writer<'a> {
                         });
                         rules
                     } else {
-                        vec![
-                            self.typer
-                                .rule(p.value_type, e, &certain, &held, &p.name)
-                                .map_err(|fix| self.refuse(op.span, fix))?,
-                        ]
+                        let rule = self
+                            .typer
+                            .rule(p.value_type, e, &certain, &held, &p.name)
+                            .map(|r| vec![r]);
+                        self.name_declared(&table, p, rule)
+                            .map_err(|fix| self.refuse(op.span, fix))?
                     };
                     for r in rules {
                         let (bad, code, message) = self.rule_parts(r, &p.name);

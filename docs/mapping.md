@@ -206,6 +206,7 @@ The type of a property comes from the declared type of its column, by SQLite's a
 
 | Declared type contains | Property type |
 |---|---|
+| `JSON`, as the whole name (added after 0.6.0) | JSON: a list or a map |
 | `INT` | integer |
 | `CHAR`, `CLOB`, or `TEXT` | string |
 | `BLOB` | bytes |
@@ -215,6 +216,47 @@ The type of a property comes from the declared type of its column, by SQLite's a
 | anything else, such as `NUMERIC` or `DATE` | float |
 
 The rules apply from the top. Dates and datetimes are never inferred. To compare them, [declare their types](dates.md).
+
+What a write in Cypher does with a column of each declared type (the `JSON` row is added after 0.6.0; up to 0.6.0 such a column is read as a float):
+
+| Declared as | Read as | `['x','y']` | `true` | `'s'` |
+|---|---|---|---|---|
+| `JSON` | what the JSON text holds, such as a list or a map | stored | refused | refused |
+| `JSONB`, `DATE`, `DATETIME`, `TIMESTAMP` | float | refused | refused | refused |
+| `BOOLEAN` | boolean | refused | stored | refused |
+| `TEXT`, `VARCHAR(20)` | string | refused | refused | stored |
+| no type | no declared type | refused | refused | stored |
+
+A refused write to a `JSONB` or date column says what the column is declared. `JSONB` is not read as JSON, because SQLite's `jsonb()` stores a blob: declare the column `JSON`.
+
+### A column declared JSON
+
+Added after 0.6.0. A column that `CREATE TABLE` declares `JSON` is a [list property](#a-list-column): lists go in, and `UNWIND`, `IN`, `size()`, and an index such as `tags[0]` work on it. Cypher writes lists only, and reads a map that SQL wrote as a map.
+
+```python
+tagged = humemdb.connect(":memory:")
+tagged.execute("CREATE TABLE memory(id INTEGER PRIMARY KEY, tags JSON)")
+tagged.cypher("CREATE (:memory {id: 1, tags: ['a', 'b']})")
+print(tagged.cypher("MATCH (m:memory) WHERE 'a' IN m.tags RETURN m.tags AS tags, size(m.tags) AS n").data())
+tagged.execute("INSERT INTO memory VALUES (2, '12'), (3, 'not json')")
+print(tagged.cypher("MATCH (m:memory) RETURN m.tags AS tags ORDER BY m.id").data())
+```
+
+```text
+[{'tags': ['a', 'b'], 'n': 2}]
+[{'tags': ['a', 'b']}, {'tags': 12}, {'tags': 'not json'}]
+```
+
+SQL can put anything into such a column, and SQLite gives it NUMERIC affinity, so this is how a value reads:
+
+| Stored by SQL | Read in Cypher as |
+|---|---|
+| `'["a"]'`, `'{"k": 1}'`, `'true'`, `'"s"'` | the list, the map, `true`, the string `s` |
+| `'12'` or `'1.5'` (SQLite stores them as numbers) | the number |
+| `NULL`, `'null'` | null |
+| text that is not JSON | that text in `RETURN`; a function that looks inside it (`size()`, `IN`, `UNWIND`, an index, or a key) fails with `malformed JSON` |
+
+A JSON value that is no list, such as a number or a map, has `size()` 0 and no item at any index. To find the rows that are not JSON: `SELECT rowid, * FROM memory WHERE tags IS NOT NULL AND NOT json_valid(tags)`. `ORDER BY` of the whole value is refused, since SQL would order lists by their JSON text: sort by `size(m.tags)` or `m.tags[0]`. A JSON property equals a list, not its JSON text.
 
 ### A column of numbers that holds text
 

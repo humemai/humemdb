@@ -2444,6 +2444,7 @@ fn read_copy(c: &Connection) -> Result<CopyRead> {
 }
 
 /// One call's work inside its read transaction: check, then catch up or rebuild.
+#[allow(clippy::too_many_arguments)] // the state of one catch-up, passed down as it is
 fn step(
     c: &Connection,
     path: &Path,

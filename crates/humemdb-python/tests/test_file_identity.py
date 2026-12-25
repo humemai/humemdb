@@ -746,6 +746,8 @@ sys.stdin.read()
 
 def test_a_slow_open_does_not_delay_the_open_of_another_file(tmp_path):
     busy = tmp_path / "busy.db"
+    # made now, so that its open below has no new file to write on a slow disk
+    humemdb.connect(tmp_path / "other.db").close()
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLD_EXCLUSIVE, str(busy)],
         stdin=subprocess.PIPE,
@@ -767,11 +769,11 @@ def test_a_slow_open_does_not_delay_the_open_of_another_file(tmp_path):
         thread.start()
         time.sleep(0.5)
         assert thread.is_alive(), f"connect() did not wait: {outcome}"
-        start = time.monotonic()
         other = humemdb.connect(tmp_path / "other.db")
+        # order, not seconds (#970): the slow open, which gives up after the busy timeout of 5 s, has not ended
+        assert thread.is_alive(), f"an open of another file waited for the slow one: {outcome}"
         other.execute("CREATE TABLE t(x)")
         other.close()
-        assert time.monotonic() - start < 2, "an open of another file waited for the slow one"
         thread.join(30)
     finally:
         holder.communicate(timeout=30)

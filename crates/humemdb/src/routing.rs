@@ -453,7 +453,11 @@ impl Memo {
         let entry = |key: &str| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
             map.get_mut(key).is_some_and(|j| {
-                if j.version == NOT_JUDGED {
+                // a shape can also stop being judged, when an index with a condition is made
+                if j.version == NOT_JUDGED || j.at.elapsed() >= self.window() * (1u32 << j.span) {
+                    j.version = NOT_JUDGED;
+                    j.stays = false;
+                    j.span = 0;
                     j.at = std::time::Instant::now();
                 }
                 change(j);
@@ -669,6 +673,7 @@ impl Memo {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         for j in map.values_mut() {
             j.seen = Default::default();
+            j.quick_ns = 0.0;
             j.suspect.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         self.suspects.store(0, std::sync::atomic::Ordering::Relaxed);

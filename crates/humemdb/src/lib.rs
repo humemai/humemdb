@@ -101,7 +101,7 @@ use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
 use humemdb_cypher::write::{self, GONE, HELD};
 use humemdb_cypher::{
-    Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step,
+    Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
 };
 use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::ValueRef;
@@ -4651,6 +4651,14 @@ impl Connection {
                     }
                 };
                 if let Some((code, message)) = check.violation(&p.name, value) {
+                    // "pass bytes" would not work where bytes under the key are refused too
+                    if let (
+                        ParameterCheck::MapEntries { list, bytes, .. },
+                        CheckedValue::Maps(Some(Unkept::NotBytes)),
+                    ) = (check, value)
+                    {
+                        value::check_read_bytes(p, &value::with_bytes(*list, bytes))?;
+                    }
                     return Err(stopped(code, message));
                 }
             }

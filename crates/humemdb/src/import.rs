@@ -21,6 +21,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::rc::Rc;
 
+use humemdb_cypher::mapping::RECORD_TABLE;
 use humemdb_cypher::traversal::ident as cypher_name;
 
 use crate::{Error, OwnedTransaction, Result, Transaction, Value};
@@ -138,6 +139,9 @@ pub enum ColumnType {
     Integer,
     /// [`Value::Real`].
     Float,
+    /// [`Value::Real`] that holds a 32-bit float: a text column and a document take the shortest
+    /// decimal that reads back as that float (`0.1`, not `0.10000000149011612`).
+    Float32,
     /// [`Value::Text`].
     Text,
     /// [`Value::Blob`].
@@ -362,7 +366,10 @@ enum Want {
     Real,
     Text,
     Bool,
-    /// A `BLOB` column takes a JSON array of numbers, made by `vec1_from_json`.
+    /// A `BLOB` column: bytes, or a JSON array of numbers, which `vec1_from_json` makes a
+    /// vector of. Any other text is stored as its UTF-8 bytes (#952).
+    Blob,
+    /// A `BLOB` column with a vector index: a vector only.
     Vector,
     /// No declared type, or one with no rule here: the value as it comes.
     Any,
@@ -377,7 +384,7 @@ fn want_of(decl: &str) -> Want {
     } else if d.contains("CHAR") || d.contains("CLOB") || d.contains("TEXT") {
         Want::Text
     } else if d.contains("BLOB") {
-        Want::Vector
+        Want::Blob
     } else if d.contains("REAL") || d.contains("FLOA") || d.contains("DOUB") {
         Want::Real
     } else {
@@ -391,10 +398,25 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Csv(s) | Cell::Text(s) | Cell::Json(s), Want::Text) => Ok(Value::Text(s)),
         (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
         (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
-        (Cell::Blob(b), Want::Vector | Want::Any) => Ok(Value::Blob(b)),
+        (Cell::Blob(b), Want::Blob | Want::Vector | Want::Any) => Ok(Value::Blob(b)),
+        (Cell::Text(s) | Cell::Csv(s) | Cell::Json(s), Want::Blob) => Ok(if numbers(&s) {
+            Value::Text(s)
+        } else {
+            Value::Blob(s.into_bytes())
+        }),
         (Cell::Blob(_), _) => Err("bytes and vectors go into a BLOB column".to_owned()),
         (cell, want) => coerce_other(cell, want),
     }
+}
+
+/// A JSON array of numbers, which is a vector in a `BLOB` column.
+fn numbers(s: &str) -> bool {
+    s.trim_start().starts_with('[') && serde_json::from_str::<Vec<f64>>(s).is_ok()
+}
+
+/// The double that is written with the digits of the shortest decimal of a 32-bit float.
+fn shortest(f: f32) -> f64 {
+    f.to_string().parse().unwrap_or_else(|_| f64::from(f))
 }
 
 fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
@@ -453,7 +475,14 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
             Value::Text(s.clone())
         }
         (_, Want::Vector) => {
-            return Err("the column holds vectors: give a JSON array of numbers".to_owned());
+            return Err(
+                "the column has a vector index: give a JSON array of numbers, or bytes".to_owned(),
+            );
+        }
+        (_, Want::Blob) => {
+            return Err(
+                "a BLOB column takes text, bytes, or a JSON array of numbers (a vector)".to_owned(),
+            );
         }
         _ => match text(&cell) {
             Some(s) => Value::Text(s),
@@ -1313,6 +1342,28 @@ fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
         .collect())
 }
 
+/// The columns of `table` that have a vector index, from the record of the schema commands.
+fn vector_columns<H: Host>(h: &H, table: &str) -> Result<Vec<String>> {
+    if find_table(h, RECORD_TABLE)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let rows = h.query(
+        &format!(
+            "SELECT columns FROM main.{RECORD_TABLE} WHERE kind = 'VECTOR' AND type = 'table' AND lower(tbl) = lower(?1)"
+        ),
+        &[Value::Text(table.to_owned())],
+    )?;
+    Ok(rows
+        .to_values()
+        .iter()
+        .filter_map(|r| match &r[0] {
+            Value::Text(t) => serde_json::from_str::<Vec<String>>(t).ok(),
+            _ => None,
+        })
+        .flatten()
+        .collect())
+}
+
 /// The table of that name: `None` when there is none. A table that differs only in case is an
 /// error, since SQLite would call it the same table and Cypher would not.
 fn find_table<H: Host>(h: &H, name: &str) -> Result<Option<()>> {
@@ -1455,7 +1506,7 @@ fn shape_of(columns: &[(String, ColumnType)], documents: bool) -> Result<Shape> 
                 ColumnType::Null => None,
                 ColumnType::Boolean => Some(Ty::Bool),
                 ColumnType::Integer => Some(Ty::Int),
-                ColumnType::Float => Some(Ty::Float),
+                ColumnType::Float | ColumnType::Float32 => Some(Ty::Float),
                 ColumnType::Text => Some(Ty::Text),
                 ColumnType::Bytes | ColumnType::Vector => Some(Ty::Blob),
                 ColumnType::Date => Some(Ty::Date),
@@ -1472,6 +1523,8 @@ fn shape_of(columns: &[(String, ColumnType)], documents: bool) -> Result<Shape> 
 /// A value of a row source as the cell that the import coerces.
 fn cell_of(v: Value) -> Result<Cell> {
     Ok(match v {
+        // SQLite stores a NaN as NULL in a number column, so it is NULL in a text column too
+        Value::Real(f) if f.is_nan() => Cell::Null,
         Value::Null => Cell::Null,
         Value::Boolean(b) => Cell::Bool(b),
         Value::Integer(i) => Cell::Int(i),
@@ -1498,12 +1551,13 @@ fn document(columns: &[(String, ColumnType)], row: Vec<Value>) -> Result<String>
     let mut doc = std::collections::BTreeMap::new();
     for ((name, ty), v) in columns.iter().zip(row) {
         let v = match v {
+            Value::Real(f) if *ty == ColumnType::Float32 => finite(name, shortest(f as f32))?,
             Value::Real(f) => finite(name, f)?,
             Value::Blob(b) if *ty == ColumnType::Vector => J::Array(
                 b.as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|c| finite(name, f64::from(f32::from_ne_bytes(*c))))
+                    .map(|c| finite(name, shortest(f32::from_ne_bytes(*c))))
                     .collect::<Result<_>>()?,
             ),
             Value::Blob(_) => {
@@ -1554,6 +1608,9 @@ fn show(v: &Value) -> String {
         Value::Text(s) => format!("'{s}'"),
         Value::Integer(i) => i.to_string(),
         Value::Real(f) => f.to_string(),
+        Value::Blob(b) if std::str::from_utf8(b).is_ok() => {
+            format!("b'{}'", String::from_utf8_lossy(b))
+        }
         other => format!("{other:?}"),
     }
 }
@@ -1752,6 +1809,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         .filter(|(_, d)| table_cols.iter().any(|t| &t.name == *d && t.pk > 0))
         .map(|(i, _)| i)
         .collect();
+    let indexed = vector_columns(h, name)?;
     let wants: Vec<Want> = dest
         .iter()
         .map(|d| {
@@ -1759,7 +1817,10 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                 .iter()
                 .find(|t| &t.name == d)
                 .expect("checked above");
-            want_of(&c.decl)
+            match want_of(&c.decl) {
+                Want::Blob if indexed.iter().any(|i| i.eq_ignore_ascii_case(d)) => Want::Vector,
+                w => w,
+            }
         })
         .collect();
     // bytes and vectors, which only a row source gives, go into a BLOB column or one with no
@@ -1769,7 +1830,11 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         .map(|d| {
             table_cols.iter().any(|t| {
                 let decl = t.decl.to_ascii_uppercase();
-                &t.name == d && (decl.is_empty() || decl == "ANY" || decl.contains("BLOB"))
+                // the names that a graph reads as bytes (BYTEA, BINARY, VARBINARY) too
+                &t.name == d
+                    && (decl.is_empty()
+                        || decl == "ANY"
+                        || ["BLOB", "BYTEA", "BINARY"].iter().any(|b| decl.contains(b)))
             })
         })
         .collect();
@@ -1787,14 +1852,16 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             .position(|f| *f == i)
             .map(|p| dest.len() + 1 + p)
     };
-    // a BLOB column takes the JSON text of a vector through vec1_from_json; bytes as they are
-    let binary: Vec<bool> = shape.types.iter().map(|t| *t == Some(Ty::Blob)).collect();
     let marks: Vec<String> = wants
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            let given = if *w == Want::Vector && !binary[i] {
-                format!("vec1_from_json(?{})", i + 1)
+            // the text that reaches a BLOB column is the JSON of a vector; bytes go as they are
+            let given = if matches!(w, Want::Blob | Want::Vector) {
+                format!(
+                    "CASE typeof(?{p}) WHEN 'text' THEN vec1_from_json(?{p}) ELSE ?{p} END",
+                    p = i + 1
+                )
             } else {
                 format!("?{}", i + 1)
             };
@@ -2028,7 +2095,14 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                     // each value is coerced where it is, with no other list per row
                     let mut row = row;
                     for (i, v) in row.iter_mut().enumerate() {
-                        *v = coerced(pos, i, cell_of(std::mem::replace(v, Value::Null))?)?;
+                        let mut cell = cell_of(std::mem::replace(v, Value::Null))?;
+                        if columns[i].1 == ColumnType::Float32
+                            && wants[i] == Want::Text
+                            && let Cell::Float(f, raw) = &mut cell
+                        {
+                            *raw = format!("{:?}", *f as f32);
+                        }
+                        *v = coerced(pos, i, cell)?;
                     }
                     row
                 };

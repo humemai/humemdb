@@ -502,6 +502,8 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 The result says what it did: `rows`, `name`, `created`, `skipped`, `columns` (each with the SQL type used), and `statement` (what made the table). A table that exists is used as it is: its declared types decide how a value is read (an `INTEGER` column takes `"12"` and refuses `"abc"` with the line), and a column of the file that the table lacks is an error that names the `ALTER TABLE` to run. A bad row stops the import and names its line in the file (a quoted CSV field may hold line breaks, so it is the line of the file, not the number of the record), and nothing is kept. Inside `with conn.transaction():` the import runs under a savepoint: if it fails, only it is undone and the block goes on.
 
+In a `BLOB` column of an existing table, a JSON array of numbers such as `[1, 0, 0]` becomes a vector, and any other text is stored as its UTF-8 bytes, so the [key-value](#key-value) table loads from a file. The one catch: a text that itself looks like `[1,2]` becomes a vector too. Write such a value with `INSERT` and a `bytes` parameter. A column with a vector index takes vectors (or the bytes of one) and refuses other text. Without an index, a wrong string in a column that you meant for vectors is stored as bytes, with no error.
+
 `on_conflict` says what a duplicate key does: `"fail"` (the default), `"ignore"` (the row is skipped and counted in `skipped`), or `"replace"` (an upsert: the columns of the file are written over the row, which keeps its relationships and the columns the file does not have; the table needs a primary key). In a JSON file a key that an object lacks is not `null`: `replace` leaves the stored value as it is, `null` writes `NULL`, and a new row takes the `DEFAULT` of the column for it. A graph relationship needs the nodes it joins, so load all nodes first; a missing end stops the import with the line and the key.
 
 The order of the load and its indexes, from [the study of #751](research/experiments/load-forms/results.md): load first and build the full-text index after (about a quarter of the time on an empty table). The other indexes made no measurable difference at the sizes measured. Do not drop an index of a table that has rows to make the load faster: dropping was never faster, and slower for documents and vectors. The import creates no index of its own: a table or documents table that it makes has only its key (a relationship table has its traversal indexes), so make the indexes you need after it.
@@ -566,12 +568,20 @@ Path("settings2.csv").write_text("ns,k,v\napp,theme,light\n")
 conn.import_file("settings.csv", table="setting")
 conn.import_file("settings2.csv", table="setting", on_conflict="replace")  # a put: the second value wins
 print(conn.execute("SELECT v FROM setting WHERE ns = 'app' AND k = 'theme'").fetchone())
+
+# the key-value table of the Key-value section, whose BLOB columns take the UTF-8 bytes of a text
+Path("kv.csv").write_text("ns,k,v\ncfg,theme,dark\n")
+Path("kv.jsonl").write_text('{"ns": "cfg", "k": "lang", "v": "en"}\n')
+conn.import_file("kv.csv", table="kv")
+conn.import_file("kv.jsonl", table="kv")
+print(conn.execute("SELECT k, v FROM kv WHERE ns = 'cfg' ORDER BY k").fetchall())
 ```
 
 ```text
 [{'id': 1}]
 2
 ('light',)
+[(b'lang', b'en'), (b'theme', b'dark')]
 ```
 
 A JSON object may leave a key out, which is not the same as `null`; and a number is kept as the file wrote it, in a column that holds text too and inside a document. A column named like a keyword (`primary`, `from`) is written quoted by the import, so it works as a node or relationship property.
@@ -625,7 +635,7 @@ A new table takes its types from the Arrow schema, not from the values:
 | Arrow type | Stored in a new table as |
 |---|---|
 | integers | `INTEGER` (an unsigned 64-bit value above the signed range is an error) |
-| floats | `REAL` (SQLite stores `NaN` as `NULL`) |
+| floats | `REAL` (`NaN` is `NULL`) |
 | boolean | `BOOLEAN` |
 | string, large string, string view, dictionary of strings | `TEXT` |
 | binary of any kind | `BLOB` |
@@ -635,7 +645,7 @@ A new table takes its types from the Arrow schema, not from the values:
 | fixed-size list of `float32` | a vector: a `BLOB` of 32-bit floats; a null or non-finite element is an error |
 | null | `TEXT`, every value `NULL` |
 
-A column of any other type (decimal, struct, variable-size list, time, duration, a list of `float64`) raises `ProgrammingError` with its name before anything is written: cast it, or leave it out. A null is `NULL`. A timestamp in nanoseconds is taken when it has whole microseconds. In a documents import each row is one JSON object of its columns, and a binary column is refused. An existing table keeps its declared types, as with a file, and a date or timestamp goes into it as its text above, whatever the column is for, as an `INSERT` of it would ([dates](dates.md#the-first-comparison-is-refused)). Inside a transaction block, the code that produces the stream (a Python generator behind a `RecordBatchReader`) cannot use the same connection, and must not wait for another thread that does.
+A column of any other type (decimal, struct, variable-size list, time, duration, a list of `float64`) raises `ProgrammingError` with its name before anything is written: cast it, or leave it out. A null is `NULL`. A timestamp in nanoseconds is taken when it has whole microseconds. In a documents import each row is one JSON object of its columns, and a binary column is refused. An existing table keeps its declared types, as with a file, and a `BLOB` column takes strings as [a file's text](#load-a-csv-or-json-file): UTF-8 bytes, or a vector for a JSON array of numbers, so the key-value table loads from Parquet. A `float32` that goes into a `TEXT` column or a document is written with the shortest digits that read back as it (`0.1`, not `0.10000000149011612`), and a `NaN` is `NULL` in a `TEXT` column too. The vectors of a Cypher result come as fixed-size lists of `float32`, so they load back as vectors. A date or timestamp goes into it as its text above, whatever the column is for, as an `INSERT` of it would ([dates](dates.md#the-first-comparison-is-refused)). Inside a transaction block, the code that produces the stream (a Python generator behind a `RecordBatchReader`) cannot use the same connection, and must not wait for another thread that does.
 
 The stream can come from HumemDB itself, so this example needs no other library. It copies a result of one database into a table of another:
 

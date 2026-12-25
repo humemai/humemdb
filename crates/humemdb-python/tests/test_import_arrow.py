@@ -445,3 +445,81 @@ def test_bytes_do_not_go_into_a_column_of_another_type(pa, tmp_path, declared):
             with pytest.raises(humemdb.DataError, match="go into a BLOB column"):
                 c.import_arrow(pa.table({"v": data}), table="t")
         assert c.execute("SELECT count(*) FROM t").fetchone()[0] == 0
+
+
+# --- what loading stores (#952, #967)
+
+
+def test_the_key_value_table_loads_from_parquet_and_text_is_bytes(conn, pa, tmp_path):
+    pq = pytest.importorskip("pyarrow.parquet")
+    conn.execute(
+        "CREATE TABLE kv(ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, expires REAL, "
+        "PRIMARY KEY (ns, k)) WITHOUT ROWID"
+    )
+    pq.write_table(pa.table({"ns": ["app"], "k": ["user:7"], "v": ["Ada"]}), tmp_path / "kv.parquet")
+    conn.import_arrow(pq.read_table(tmp_path / "kv.parquet"), table="kv")
+    assert conn.execute("SELECT k, v FROM kv").fetchall() == [(b"user:7", b"Ada")]
+
+
+def test_a_float32_in_a_text_column_and_a_document(conn, pa):
+    values = pa.array(array.array("f", [0.1, float("nan"), 1.0]), pa.float32(), from_pandas=False)
+    conn.execute("CREATE TABLE t(s TEXT, r REAL)")
+    conn.import_arrow(pa.table({"s": values, "r": values}), table="t")
+    wide = struct.unpack("f", floats(0.1))[0]
+    assert conn.execute("SELECT s, r FROM t").fetchall() == [("0.1", wide), (None, None), ("1.0", 1.0)]
+    conn.import_arrow(
+        pa.table({"x": values.slice(0, 1), "v": pa.array([[0.1, 0.2]], pa.list_(pa.float32(), 2))}),
+        documents="d",
+    )
+    assert conn.execute("SELECT doc FROM d").fetchone() == ('{"v":[0.1,0.2],"x":0.1}',)
+
+
+def test_the_vectors_of_a_cypher_result_are_loaded_as_vectors(conn, pa):
+    conn.cypher("CREATE NODE TABLE note(id INT64, e BLOB, PRIMARY KEY (id))")
+    conn.cypher("CREATE VECTOR INDEX note_e IF NOT EXISTS FOR (n:note) ON n.e")
+    conn.cypher("CREATE (:note {id: 1, e: $e})", e=vector(1, 0))
+    conn.cypher("CREATE (:note {id: 2})")
+    read = "MATCH (n:note) RETURN n.id AS id, n.e AS e ORDER BY id"
+    out = pa.table(conn.cypher(read))
+    assert out.schema.field("e").type == pa.list_(pa.float32(), 2)
+    assert out.column("e").to_pylist() == [[1.0, 0.0], None]
+    conn.import_arrow(conn.cypher(read), table="copy")
+    assert conn.execute("SELECT e FROM copy ORDER BY id").fetchall() == [(floats(1, 0),), (None,)]
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["no-index", "vector-index"])
+def test_vector_of_a_float32_array_in_a_row(conn, indexed):
+    conn.cypher("CREATE NODE TABLE note(id INT64, e BLOB, PRIMARY KEY (id))")
+    if indexed:
+        conn.cypher("CREATE VECTOR INDEX note_e IF NOT EXISTS FOR (n:note) ON n.e")
+    conn.cypher(
+        "UNWIND $rows AS r CREATE (:note {id: r.id, e: vector(r.v, 2, FLOAT32)})",
+        rows=[{"id": 1, "v": vector(1, 0)}],
+    )
+    conn.cypher(
+        "UNWIND $rows AS r MATCH (n:note {id: r.id}) SET n.e = vector(r.v, 2, FLOAT32)",
+        rows=[{"id": 1, "v": vector(0, 1)}],
+    )
+    assert conn.execute("SELECT e FROM note").fetchall() == [(floats(0, 1),)]
+    with pytest.raises(humemdb.DatabaseError):
+        conn.cypher(
+            "UNWIND $rows AS r MATCH (n:note {id: r.id}) SET n.e = vector(r.v, 2, FLOAT32)",
+            rows=[{"id": 1, "v": vector(1, 2, 3)}],
+        )
+
+
+@pytest.mark.parametrize("declared", ["BYTEA", "BINARY(16)", "VARBINARY"])
+def test_bytes_go_into_a_column_that_a_graph_reads_as_bytes(conn, pa, declared):
+    conn.execute(f"CREATE TABLE t (v {declared})")
+    conn.import_arrow(pa.table({"v": pa.array([b"ab"], pa.binary())}), table="t")
+    assert conn.execute("SELECT v FROM t").fetchall() == [(b"ab",)]
+
+
+def test_a_merge_on_bytes_of_a_row_says_what_works(conn):
+    conn.cypher("CREATE NODE TABLE doc(hash BLOB, PRIMARY KEY (hash))")
+    merge = "UNWIND $rows AS r MERGE (n:doc {hash: r.h})"
+    for h in ("text", b"ab"):
+        with pytest.raises(humemdb.NotSupportedError, match="as a parameter of their own"):
+            conn.cypher(merge, rows=[{"h": h}])
+    conn.cypher("MERGE (n:doc {hash: $h})", h=b"ab")
+    assert count(conn, "doc") == 1

@@ -133,6 +133,9 @@ impl Reads {
             return;
         }
         match e {
+            // `vector(row.v, n, FLOAT32)` writes the floats of its value, whose check takes a
+            // float32 array
+            Expr::Call(Func::Vector, args) => self.write(&args[0]),
             Expr::Map(entries) => entries.iter().for_each(|(_, x)| self.write(x)),
             e => self.read(e),
         }

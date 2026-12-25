@@ -396,14 +396,70 @@ fn a_json_array_of_numbers_goes_into_an_existing_vector_column() {
     );
     let c = put(&d, "m.csv", "id,embedding\n3,\"[0, 0, 1]\"\n");
     db.import_file(&c, &table("m", None)).unwrap();
+    // without a vector index, other text is bytes, and a number is still refused
+    let t = put(&d, "t.csv", "id,embedding\n4,oops\n5,\"[1, x]\"\n");
+    db.import_file(&t, &table("m", None)).unwrap();
+    assert_eq!(
+        q(&db, "SELECT embedding FROM m WHERE id > 3 ORDER BY id"),
+        vec![vec![blob("oops")], vec![blob("[1, x]")]]
+    );
+    let n = put(&d, "n.jsonl", "{\"id\": 6, \"embedding\": 7}\n");
     let e = db
-        .import_file(
-            put(&d, "x.csv", "id,embedding\n4,oops\n"),
-            &table("m", None),
-        )
+        .import_file(&n, &table("m", None))
         .unwrap_err()
         .to_string();
-    assert!(e.contains("line 2") && e.contains("vectors"), "{e}");
+    assert!(e.contains("line 1") && e.contains("text, bytes"), "{e}");
+
+    // with one, the column takes vectors only
+    db.execute_batch("DELETE FROM m WHERE id > 3").unwrap();
+    db.execute("CREATE VECTOR INDEX m_e ON m(embedding)", &[])
+        .unwrap();
+    let x = put(&d, "x.csv", "id,embedding\n4,oops\n");
+    let e = db
+        .import_file(&x, &table("m", None))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("line 2") && e.contains("vector index"), "{e}");
+    let ok = put(&d, "ok.csv", "id,embedding\n4,\"[1, 1, 0]\"\n");
+    db.import_file(&ok, &table("m", None)).unwrap();
+    assert_eq!(
+        q(
+            &db,
+            "SELECT typeof(embedding), length(embedding) FROM m WHERE id = 4"
+        ),
+        vec![vec![text("blob"), int(12)]]
+    );
+}
+
+fn blob(s: &str) -> Value {
+    Value::Blob(s.as_bytes().to_vec())
+}
+
+#[test]
+fn the_documented_key_value_table_loads_from_csv_and_json_lines() {
+    let d = dir("kv");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE kv(ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, expires REAL, \
+         PRIMARY KEY (ns, k)) WITHOUT ROWID",
+    )
+    .unwrap();
+    let c = put(&d, "kv.csv", "ns,k,v\napp,user:7,Ada\napp,7,\"\"\n");
+    db.import_file(&c, &table("kv", None)).unwrap();
+    let j = put(
+        &d,
+        "kv.jsonl",
+        "{\"ns\": \"app\", \"k\": \"user:9\", \"v\": {\"a\": 1}}\n",
+    );
+    db.import_file(&j, &table("kv", None)).unwrap();
+    assert_eq!(
+        q(&db, "SELECT k, v FROM kv ORDER BY k"),
+        vec![
+            vec![blob("7"), blob("")],
+            vec![blob("user:7"), blob("Ada")],
+            vec![blob("user:9"), blob("{\"a\":1}")],
+        ]
+    );
 }
 
 #[test]

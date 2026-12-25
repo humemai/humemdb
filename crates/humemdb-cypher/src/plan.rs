@@ -1625,8 +1625,10 @@ impl Planner<'_> {
         let mut out = Columns::new();
         self.origin(e, &mut out);
         let forms: BTreeSet<Form> = out.iter().map(|(_, _, f)| *f).collect();
-        if forms.len() > 1
-            && (matches!(e, Expr::Case(..)) || self.b.type_of(self.m, e) == Type::Any)
+        // a CASE of one temporal type has that type on every row, whatever columns it reads,
+        // as in `date(e.at)` beside a date column (#966)
+        let of = self.b.type_of(self.m, e);
+        if forms.len() > 1 && (of == Type::Any || matches!(e, Expr::Case(..)) && !of.is_temporal())
         {
             return Err(self.refuse(
                 "read.temporal",

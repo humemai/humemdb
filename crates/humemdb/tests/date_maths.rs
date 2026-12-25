@@ -840,3 +840,42 @@ fn what_date_and_datetime_do_not_take() {
         assert!(e.contains(part), "{q}: {e}");
     }
 }
+
+#[test]
+fn another_key_of_a_value_that_is_a_map_or_a_date_is_read_from_the_map() {
+    let db = days();
+    for of in [
+        "head([{name: 'x'}, e.at])",
+        "coalesce({name: 'x'}, e.at)",
+        "CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END",
+    ] {
+        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.name");
+        assert_eq!(column(&db, &q, &[]), "x", "{q}");
+        // a part of a date is not read from it
+        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.year");
+        let e = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("every row"), "{q}: {e}");
+    }
+}
+
+#[test]
+fn a_case_of_dates_from_two_columns_is_grouped_ordered_and_compared() {
+    let db = days();
+    let of = "CASE WHEN e.n = 1 THEN date(e.at) ELSE e.day END";
+    for (q, want) in [
+        (
+            format!("MATCH (e:E) RETURN {of} AS d, count(*) ORDER BY d"),
+            "2026-03-01 null",
+        ),
+        (
+            format!("MATCH (e:E) RETURN e.n ORDER BY {of}, e.n"),
+            "1 2 3 4 5",
+        ),
+        (
+            format!("MATCH (e:E) WHERE {of} = date('2026-03-01') RETURN e.n ORDER BY e.n"),
+            "1 2",
+        ),
+    ] {
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+}

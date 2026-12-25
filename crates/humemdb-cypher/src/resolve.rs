@@ -3473,7 +3473,9 @@ impl Resolver<'_> {
                         Type::Any => self.dated(&b),
                         _ => (t.is_temporal(), false),
                     };
-                    if temporal {
+                    let date_part = crate::temporal::DATE_PARTS.contains(&key.text.as_str());
+                    // another key of a value that may be a map is read from the map
+                    if temporal && (date_part || !other) {
                         if other {
                             return Err(self.refuse(
                                 "read.temporal",
@@ -3481,7 +3483,7 @@ impl Resolver<'_> {
                                 "read a part of a value that is a date or a datetime on every row: give coalesce(), CASE, and lists only dates and datetimes",
                             ));
                         }
-                        if !crate::temporal::DATE_PARTS.contains(&key.text.as_str()) {
+                        if !date_part {
                             return Err(self.refuse(
                                 "read.temporal",
                                 e.span,

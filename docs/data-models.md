@@ -157,7 +157,7 @@ The first field has no index. The second has one, on `doc ->> '$.kind'`, so the 
 
 - It takes SQL and Cypher, and covers ordinary columns, JSON fields, and the properties of nodes and relationships. In Rust it is `Database::advise`, and on the command line `humemdb memory.db --advise "..."`.
 - Each suggestion is made on a copy of the tables and indexes, without the rows, and SQLite's plan there uses it. HumemDB never creates the index: you do, or not. Every index costs each write and disk space, and one on a value that most rows share may be slower than none.
-- It suggests indexes for `=`, `IN`, `IS NULL`, ranges, joins, and `ORDER BY`. It says nothing about the two sides of an `OR`, about `LIKE`, about what a view reads inside, or about the lookup of a `MERGE`. For an array member or for words in a text, see above and [text search](#text-search).
+- It suggests indexes for `=`, `IN`, `IS NULL`, ranges, joins, and `ORDER BY`. It says nothing about the two sides of an `OR`, about `LIKE`, about what a view reads inside, or about the lookup of a `MERGE`, and it refuses a statement on a table of an attached database. For an array member or for words in a text, see above and [text search](#text-search).
 
 ## Key-value
 

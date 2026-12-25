@@ -309,3 +309,137 @@ fn two_properties_of_the_open_graph() {
     db.execute(&found[0].1, &[]).unwrap();
     assert_eq!(advise(&db, query), []);
 }
+
+/// `events()` with an index, and what `advise` says of a statement that it serves or not.
+fn with(index: &str) -> Database {
+    let db = events();
+    db.execute_batch(index).unwrap();
+    db
+}
+
+#[test]
+fn p01_a_schema_before_the_table() {
+    let db = with("CREATE INDEX k ON event(at, kind)");
+    let sql = "SELECT * FROM main.event WHERE kind = ? AND at = ?";
+    assert_eq!(statements(&db, sql), [""; 0]);
+    let db = events();
+    let found = statements(&db, "SELECT * FROM main.event WHERE main.event.kind = ?");
+    assert_eq!(
+        found,
+        ["CREATE INDEX IF NOT EXISTS event_kind ON event (kind)"]
+    );
+}
+
+#[test]
+fn p02_subqueries_and_ctes_anywhere() {
+    for sql in [
+        "SELECT id FROM event e WHERE NOT EXISTS (SELECT 1 FROM knows k WHERE k.dst = e.id)",
+        "SELECT id FROM event WHERE id NOT IN (SELECT src FROM knows WHERE dst = ?)",
+        "SELECT (SELECT count(*) FROM knows WHERE dst = e.id) FROM event e",
+        "UPDATE event SET at = (SELECT count(*) FROM knows WHERE dst = event.id)",
+        "WITH x AS (SELECT src FROM knows WHERE dst = ?) UPDATE event SET at = 0 \
+         WHERE id IN x",
+        "WITH x AS (SELECT src FROM knows WHERE dst = ?) DELETE FROM event WHERE id IN x",
+    ] {
+        let found = statements(&events(), sql);
+        assert!(
+            found.iter().any(|s| s.contains("ON knows (dst")),
+            "{sql}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn p03_a_unique_column_that_many_rows_may_match() {
+    let db = with("CREATE UNIQUE INDEX u ON event(doc)");
+    for sql in [
+        "SELECT * FROM event WHERE doc IS NULL AND kind = ?",
+        "SELECT * FROM event WHERE doc IN (?, ?, ?) AND kind = ?",
+    ] {
+        let found = statements(&db, sql);
+        assert!(found.iter().any(|s| s.contains("kind")), "{sql}: {found:?}");
+    }
+}
+
+#[test]
+fn p04_a_sort_of_the_last_terms_is_a_sort() {
+    let db = events();
+    let sql = "SELECT * FROM event WHERE at > ? ORDER BY at, kind";
+    assert_eq!(
+        statements(&db, sql),
+        ["CREATE INDEX IF NOT EXISTS event_at_kind ON event (at, kind)"]
+    );
+}
+
+#[test]
+fn p05_an_order_in_other_directions() {
+    let db = with("CREATE INDEX k ON event(kind, at, doc)");
+    let sql = "SELECT * FROM event WHERE kind = ? ORDER BY at DESC, doc";
+    let found = statements(&db, sql);
+    assert_eq!(found.len(), 1, "{found:?}");
+    db.execute(&found[0], &[]).unwrap();
+    assert!(!plan(&db, sql).contains("TEMP B-TREE"));
+    assert_eq!(statements(&db, sql), [""; 0]);
+    let both = "SELECT * FROM event WHERE kind = ? ORDER BY at DESC, doc DESC";
+    assert_eq!(statements(&db, both), [""; 0]);
+}
+
+#[test]
+fn p06_an_attached_database_is_named() {
+    let db = events();
+    db.execute_batch("ATTACH ':memory:' AS other; CREATE TABLE other.t(x)")
+        .unwrap();
+    let e = db
+        .advise("SELECT * FROM other.t WHERE x = ?", &[])
+        .unwrap_err();
+    assert!(e.to_string().contains("attached database"), "{e}");
+}
+
+#[test]
+fn p07_joins_by_using_and_natural() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE a(k INTEGER, x); CREATE TABLE b(k INTEGER, y)")
+        .unwrap();
+    for sql in [
+        "SELECT * FROM a JOIN b USING (k) WHERE a.x = ?",
+        "SELECT * FROM a NATURAL JOIN b WHERE a.x = ?",
+    ] {
+        let found = statements(&db, sql);
+        assert!(
+            found.iter().any(|s| s.contains("ON b (k)")),
+            "{sql}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn p08_a_renamed_column_of_a_subquery() {
+    let found = statements(
+        &events(),
+        "SELECT x FROM (SELECT kind AS x FROM event) WHERE x = ?",
+    );
+    assert_eq!(
+        found,
+        ["CREATE INDEX IF NOT EXISTS event_kind ON event (kind)"]
+    );
+}
+
+#[test]
+fn p09_one_table_read_twice() {
+    let db = with("CREATE INDEX k ON event(at, kind)");
+    let sql = "SELECT id FROM event UNION ALL SELECT id FROM event WHERE kind = ? AND at = ?";
+    assert_eq!(statements(&db, sql), [""; 0]);
+}
+
+#[test]
+fn p10_the_tables_of_a_cypher_write_are_left_alone() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TEMP TABLE humemdb_held(c INTEGER); CREATE TABLE n(k INTEGER)")
+        .unwrap();
+    let sql = "SELECT * FROM n, humemdb_held AS h WHERE h.c = n.k AND n.k = ?";
+    let found = statements(&db, sql);
+    assert!(
+        !found.iter().any(|s| s.contains("ON humemdb_held")),
+        "{found:?}"
+    );
+}

@@ -12,8 +12,8 @@ use humemdb_cypher::{Access, Step, open_graph, write};
 use sqlite3_parser::{
     Bump,
     ast::{
-        As, Cmd, Expr, FromClause, InsertBody, JoinConstraint, OneSelect, Operator, ResultColumn,
-        Select, SelectTable, SortOrder, Stmt,
+        As, Cmd, Expr, FromClause, InsertBody, JoinConstraint, JoinOperator, OneSelect, Operator,
+        QualifiedName, ResultColumn, Select, SelectTable, SortOrder, Stmt, With,
     },
     dialect::TokenType,
     lexer::{
@@ -72,7 +72,9 @@ impl Connection {
         if is_sql(statement) {
             let sql = pgvector(statement)?;
             // a statement that SQLite refuses is an error here too
-            plan(&copy, &sql)?;
+            if let Err(e) = plan(&copy, &sql) {
+                return Err(self.not_copied(e));
+            }
             examine(&copy, &sql, true, &mut found)?;
         } else {
             let version = self.mapping_version(sh)?;
@@ -118,6 +120,23 @@ impl Connection {
             rows.end_row()?;
         }
         Ok(rows)
+    }
+
+    /// What to say when SQLite cannot plan on the copy a statement: the copy has no attached
+    /// database.
+    fn not_copied(&self, e: Error) -> Error {
+        let attached: rusqlite::Result<Option<String>> = self.conn.query_row(
+            "SELECT group_concat(name, ', ') FROM pragma_database_list \
+             WHERE name NOT IN ('main', 'temp')",
+            [],
+            |r| r.get(0),
+        );
+        match attached {
+            Ok(Some(names)) => Error::Misuse(format!(
+                "advise does not look at the tables of an attached database ({names}): {e}"
+            )),
+            _ => e,
+        }
     }
 
     /// A database in memory with the tables, indexes, and views of this one, no rows, and the
@@ -293,6 +312,10 @@ struct Key {
     json: Option<String>,
     /// The expression as the statement writes it, when it came from a statement.
     written: Option<String>,
+    /// Compared by `=`, which a unique index answers with one row.
+    one: bool,
+    /// Descending in the index it is a key of.
+    desc: bool,
 }
 
 /// Whether the first `(` closes at the end.
@@ -360,12 +383,17 @@ fn key(text: &str, columns: &[String]) -> Key {
         same: words.join(" "),
         json,
         written: None,
+        one: false,
+        desc: false,
     }
 }
 
 /// A table that the statement reads, under the name it reads it by.
 struct Source {
     alias: String,
+    /// The name the plan reads it by: with the schema, when the statement names it so and gives
+    /// no other name.
+    planned: String,
     table: String,
     columns: Vec<String>,
     /// Filtered by a value known before the table is read.
@@ -446,29 +474,37 @@ impl Walk<'_> {
         match stmt {
             Stmt::Select(select) => self.select(select),
             Stmt::Insert {
+                with,
                 body: InsertBody::Select(select, _),
                 ..
-            } => self.select(select),
+            } => {
+                self.ctes(with.as_ref());
+                self.select(select);
+            }
             Stmt::Delete {
+                with,
                 tbl_name,
                 where_clause,
                 ..
             } => {
-                let alias = tbl_name.alias.as_ref().unwrap_or(&tbl_name.name).0;
+                self.ctes(with.as_ref());
                 let mut own = Vec::new();
-                own.extend(self.source(tbl_name.name.0, alias));
+                own.extend(self.named(tbl_name, tbl_name.alias.as_ref().map(|a| a.0)));
                 self.filters(&mut own, where_clause.iter());
                 self.out.append(&mut own);
             }
             Stmt::Update {
+                with,
                 tbl_name,
+                sets,
                 from,
                 where_clause,
                 ..
             } => {
-                let alias = tbl_name.alias.as_ref().unwrap_or(&tbl_name.name).0;
+                self.ctes(with.as_ref());
+                sets.iter().for_each(|set| self.nested(&set.expr));
                 let mut own = Vec::new();
-                own.extend(self.source(tbl_name.name.0, alias));
+                own.extend(self.named(tbl_name, tbl_name.alias.as_ref().map(|a| a.0)));
                 let mut on = Vec::new();
                 if let Some(from) = from {
                     self.from(from, &mut own, &mut on);
@@ -482,6 +518,12 @@ impl Walk<'_> {
 
     fn source(&self, table: &str, alias: &str) -> Option<Source> {
         let table = unquote(table);
+        if [write::HELD, write::GONE]
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(table))
+        {
+            return None;
+        }
         // a view or a virtual table takes no index
         let real: bool = self
             .copy
@@ -507,6 +549,7 @@ impl Walk<'_> {
             .ok()?;
         Some(Source {
             alias: unquote(alias).to_owned(),
+            planned: unquote(alias).to_owned(),
             table: table.to_owned(),
             columns,
             equal: Vec::new(),
@@ -525,11 +568,7 @@ impl Walk<'_> {
     }
 
     fn select_in(&mut self, select: &Select<'_>) {
-        if let Some(with) = &select.with {
-            for cte in with.ctes {
-                self.select(cte.select);
-            }
-        }
+        self.ctes(select.with.as_ref());
         let mut own = self.one(&select.body.select);
         match &select.body.compounds {
             Some(compounds) => {
@@ -568,7 +607,10 @@ impl Walk<'_> {
 
     fn one(&mut self, one: &OneSelect<'_>) -> Vec<Source> {
         let OneSelect::Select {
-            from, where_clause, ..
+            columns,
+            from,
+            where_clause,
+            ..
         } = one
         else {
             return Vec::new();
@@ -579,7 +621,81 @@ impl Walk<'_> {
             self.from(from, &mut own, &mut on);
         }
         self.filters(&mut own, where_clause.iter().copied().chain(on));
+        for column in *columns {
+            if let ResultColumn::Expr(e, _) = column {
+                self.nested(e);
+            }
+        }
         own
+    }
+
+    /// The table `name` of a statement, under `alias` if it has one.
+    fn named(&self, name: &QualifiedName<'_>, alias: Option<&str>) -> Option<Source> {
+        let mut source = self.source(name.name.0, alias.unwrap_or(name.name.0))?;
+        if let (Some(schema), None) = (&name.db_name, alias) {
+            source.planned = format!("{}.{}", unquote(schema.0), source.alias);
+        }
+        Some(source)
+    }
+
+    /// A join of the last table of `own` with the one before it that has the column too.
+    fn join_on(&self, own: &mut [Source], column: &str) {
+        let has = |s: &Source| s.columns.iter().any(|c| c.eq_ignore_ascii_case(column));
+        let Some((last, before)) = own.split_last_mut() else {
+            return;
+        };
+        if let Some(other) = before.iter_mut().find(|s| has(s)).filter(|_| has(last)) {
+            other.join.push(key(column, &other.columns));
+            last.join.push(key(column, &last.columns));
+        }
+    }
+
+    /// The subqueries inside an expression that filters nothing by itself.
+    fn nested(&mut self, e: &Expr<'_>) {
+        match e {
+            Expr::Exists(select) | Expr::Subquery(select) => self.select(select),
+            Expr::InSelect { lhs, rhs, .. } => {
+                self.nested(lhs);
+                self.select(rhs);
+            }
+            Expr::Unary(_, x) | Expr::Collate(x, _) | Expr::Cast { expr: x, .. } => self.nested(x),
+            Expr::IsNull(x) | Expr::NotNull(x) => self.nested(x),
+            Expr::Binary(l, _, r) | Expr::Like { lhs: l, rhs: r, .. } => {
+                self.nested(l);
+                self.nested(r);
+            }
+            Expr::Between {
+                lhs, start, end, ..
+            } => [lhs, start, end].into_iter().for_each(|x| self.nested(x)),
+            Expr::InList { lhs, rhs, .. } => {
+                self.nested(lhs);
+                rhs.iter().copied().flatten().for_each(|x| self.nested(x));
+            }
+            Expr::Parenthesized(inner) => inner.iter().for_each(|x| self.nested(x)),
+            Expr::FunctionCall { args, .. } => {
+                args.iter().copied().flatten().for_each(|x| self.nested(x));
+            }
+            Expr::Case {
+                base,
+                when_then_pairs,
+                else_expr,
+            } => {
+                base.iter()
+                    .chain(else_expr.iter())
+                    .for_each(|x| self.nested(x));
+                for (when, then) in *when_then_pairs {
+                    self.nested(when);
+                    self.nested(then);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ctes(&mut self, with: Option<&With<'_>>) {
+        for cte in with.into_iter().flat_map(|w| w.ctes) {
+            self.select(cte.select);
+        }
     }
 
     fn from<'b>(
@@ -588,20 +704,24 @@ impl Walk<'_> {
         own: &mut Vec<Source>,
         on: &mut Vec<&'b Expr<'b>>,
     ) {
-        let tables = from.select.into_iter().map(|t| (t, None)).chain(
-            from.joins
-                .iter()
-                .flatten()
-                .map(|j| (&j.table, j.constraint.as_ref())),
-        );
-        for (table, constraint) in tables {
+        // the parser keeps to itself whether a join is `NATURAL`; the print of its type says so
+        let joins = from.joins.iter().flatten().map(|j| {
+            let natural = matches!(j.operator, JoinOperator::TypedJoin(Some(t))
+                if format!("{t:?}").contains("NATURAL"));
+            (&j.table, j.constraint.as_ref(), natural)
+        });
+        let tables = from
+            .select
+            .into_iter()
+            .map(|t| (t, None, false))
+            .chain(joins);
+        for (table, constraint, natural) in tables {
             match table {
                 SelectTable::Table(name, alias, _) => {
-                    let alias = match alias {
-                        Some(As::As(n) | As::Elided(n)) => n.0,
-                        None => name.name.0,
-                    };
-                    own.extend(self.source(name.name.0, alias));
+                    let alias = alias.as_ref().map(|a| match a {
+                        As::As(n) | As::Elided(n) => n.0,
+                    });
+                    own.extend(self.named(name, alias));
                 }
                 SelectTable::Select(select, alias) => {
                     let alias = alias.as_ref().map(|a| match a {
@@ -614,8 +734,18 @@ impl Walk<'_> {
                 SelectTable::Sub(inner, _) => self.from(inner, own, on),
                 SelectTable::TableCall(..) => {}
             }
-            if let Some(JoinConstraint::On(e)) = constraint {
-                on.push(e);
+            match constraint {
+                Some(JoinConstraint::On(e)) => on.push(e),
+                Some(JoinConstraint::Using(names)) => {
+                    for name in names.iter() {
+                        self.join_on(own, unquote(name.0));
+                    }
+                }
+                None => {}
+            }
+            if natural {
+                let columns = own.last().map(|s| s.columns.clone()).unwrap_or_default();
+                columns.iter().for_each(|c| self.join_on(own, c));
             }
         }
     }
@@ -691,8 +821,15 @@ impl Walk<'_> {
         let t = tokens(&text).unwrap_or_default();
         let mut out = String::new();
         let (mut i, mut from) = (0, 0);
-        while i + 2 < t.len() {
-            if t[i + 1].text == "."
+        while i < t.len() {
+            let dot = |at: usize| t.get(at).is_some_and(|x| x.text == ".");
+            let alone = !dot(i + 1) && !(i > 0 && dot(i - 1));
+            if alone && let Some(d) = self.derived(None, t[i].text) {
+                out.push_str(&text[from..t[i].start]);
+                out.push_str(&d.text);
+                from = t[i].end;
+            } else if i + 2 < t.len()
+                && dot(i + 1)
                 && let Some(d) = self.derived(Some(t[i].text), t[i + 2].text)
             {
                 out.push_str(&text[from..t[i].start]);
@@ -713,9 +850,10 @@ impl Walk<'_> {
             match e {
                 Expr::Binary(l, Operator::And, r) => todo.extend([*r, *l]),
                 Expr::Parenthesized(inner) if inner.len() == 1 => todo.push(&inner[0]),
-                Expr::Binary(l, Operator::Equals | Operator::Is, r) => {
-                    self.compare(own, l, r, true);
-                    self.compare(own, r, l, true);
+                Expr::Binary(l, op @ (Operator::Equals | Operator::Is), r) => {
+                    self.compare(own, l, r, Some(matches!(op, Operator::Equals)));
+                    self.compare(own, r, l, Some(matches!(op, Operator::Equals)));
+                    self.nested(e);
                 }
                 Expr::Binary(
                     l,
@@ -725,8 +863,9 @@ impl Walk<'_> {
                     | Operator::GreaterEquals,
                     r,
                 ) => {
-                    self.compare(own, l, r, false);
-                    self.compare(own, r, l, false);
+                    self.compare(own, l, r, None);
+                    self.compare(own, r, l, None);
+                    self.nested(e);
                 }
                 Expr::Between {
                     lhs,
@@ -735,26 +874,27 @@ impl Walk<'_> {
                     end,
                 } => {
                     if matches!(self.reads(end, own), Reads::Nothing) {
-                        self.compare(own, lhs, start, false);
+                        self.compare(own, lhs, start, None);
                     }
+                    self.nested(e);
                 }
                 Expr::InList {
                     lhs, not: false, ..
-                } => self.filtered(own, lhs),
-                Expr::InSelect {
-                    lhs,
-                    not: false,
-                    rhs,
+                }
+                | Expr::InSelect {
+                    lhs, not: false, ..
+                }
+                | Expr::InTable {
+                    lhs, not: false, ..
                 } => {
                     self.filtered(own, lhs);
-                    self.select(rhs);
+                    self.nested(e);
                 }
-                Expr::InTable {
-                    lhs, not: false, ..
-                } => self.filtered(own, lhs),
-                Expr::IsNull(inner) => self.filtered(own, inner),
-                Expr::Exists(select) | Expr::Subquery(select) => self.select(select),
-                _ => {}
+                Expr::IsNull(inner) => {
+                    self.filtered(own, inner);
+                    self.nested(e);
+                }
+                _ => self.nested(e),
             }
         }
     }
@@ -766,25 +906,30 @@ impl Walk<'_> {
         }
     }
 
-    /// `side` compared with `other`.
-    fn compare(&mut self, own: &mut [Source], side: &Expr<'_>, other: &Expr<'_>, equal: bool) {
-        if let Expr::Subquery(select) = other {
-            self.select(select);
-        }
+    /// `side` compared with `other`: `equal` for `=` and `IS`, saying whether it is `=`; `None`
+    /// for a range.
+    fn compare(
+        &mut self,
+        own: &mut [Source],
+        side: &Expr<'_>,
+        other: &Expr<'_>,
+        equal: Option<bool>,
+    ) {
         let Reads::One(i) = self.reads(side, own) else {
             return;
         };
         let joined = match self.reads(other, own) {
             Reads::Nothing => false,
-            Reads::One(j) if j != i && equal => true,
+            Reads::One(j) if j != i && equal.is_some() => true,
             _ => return,
         };
-        let k = self.key_of(side, &own[i]);
+        let mut k = self.key_of(side, &own[i]);
+        k.one = equal == Some(true);
         let source = &mut own[i];
         match (joined, equal) {
             (true, _) => source.join.push(k),
-            (false, true) => source.equal.push(k),
-            (false, false) => source.range.push(k),
+            (false, Some(_)) => source.equal.push(k),
+            (false, None) => source.range.push(k),
         }
     }
 
@@ -851,6 +996,13 @@ impl Walk<'_> {
         let (mut i, mut from) = (0, 0);
         while i + 1 < t.len() {
             let name = unquote(t[i].text);
+            let schema = name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("temp");
+            if schema && t[i + 1].text == "." && t.get(i + 3).is_some_and(|x| x.text == ".") {
+                bare.push_str(&text[from..t[i].start]);
+                from = t[i + 1].end;
+                i += 2;
+                continue;
+            }
             if t[i + 1].text == "." && name.eq_ignore_ascii_case(&source.alias) {
                 bare.push_str(&text[from..t[i].start]);
                 from = t[i + 1].end;
@@ -901,10 +1053,10 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
             |r| r.get(0),
         )?;
         let mut st = copy.prepare(
-            "SELECT name, coll FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno",
+            "SELECT name, coll, \"desc\" FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno",
         )?;
-        let columns: Vec<(Option<String>, String)> = st
-            .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let columns: Vec<(Option<String>, String, bool)> = st
+            .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let bump = Bump::new();
         let parsed = sql
@@ -927,7 +1079,7 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
         let keys = columns
             .into_iter()
             .enumerate()
-            .map(|(i, (column, collation))| {
+            .map(|(i, (column, collation, desc))| {
                 // a column in an order other than its own serves no plain comparison
                 let other = column.as_deref().is_some_and(|c| {
                     let own = copy.column_metadata(None::<&str>, source.table.as_str(), c);
@@ -941,6 +1093,7 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
                     .or_else(|| parsed.as_ref().and_then(|p| p.get(i).cloned()))
                     .unwrap_or_default();
                 let mut k = key(&text, &source.columns);
+                k.desc = desc;
                 if other {
                     k.same = format!("{} collate {collation}", k.same);
                 }
@@ -952,29 +1105,47 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
     Ok(out)
 }
 
-/// How many terms of the filter the plan's index searches for `alias` hold, and whether the plan
-/// sorts for `ORDER BY`. Two parts of a statement may read a table under one name: the one that
-/// is served least counts.
-fn held(plan: &[String], alias: &str) -> (usize, bool) {
-    let terms = plan
-        .iter()
+/// The terms of the filter that each read of `table` searches an index by, in the plan's order.
+/// Two parts of a statement may read a table under one name, so a read is compared with itself.
+fn reads_of<'a>(plan: &'a [String], table: &str) -> Vec<(usize, &'a str)> {
+    plan.iter()
         .filter_map(|l| {
             let (kind, rest) = l.split_once(' ')?;
-            let rest = rest.strip_prefix(alias)?;
+            let rest = rest.strip_prefix(table)?;
             if !(rest.is_empty() || rest.starts_with(' ')) {
                 return None;
             }
             match kind {
-                "SCAN" => Some(0),
-                "SEARCH" if rest.contains("AUTOMATIC") => Some(0),
-                "SEARCH" => Some(rest.matches('?').count()),
+                "SEARCH" if !rest.contains("AUTOMATIC") => {
+                    Some((rest.matches('?').count(), l.as_str()))
+                }
+                "SCAN" | "SEARCH" => Some((0, l.as_str())),
                 _ => None,
             }
         })
-        .min()
-        .unwrap_or(0);
-    let sorts = plan.iter().any(|l| l == "USE TEMP B-TREE FOR ORDER BY");
-    (terms, sorts)
+        .collect()
+}
+
+/// The read of `table` that the index `name` serves better in `after` than `before`: the terms
+/// it holds now and held then.
+fn gain(before: &[String], after: &[String], table: &str, name: &str) -> Option<(usize, usize)> {
+    let before = reads_of(before, table);
+    reads_of(after, table)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, line))| used(&[(*line).to_owned()], name).is_some())
+        .map(|(i, (now, _))| (now, before.get(i).map_or(0, |r| r.0)))
+        .filter(|(now, then)| now > then)
+        .max()
+}
+
+/// How much of `ORDER BY` the plan sorts for itself: all, the last terms, or none.
+fn sorting(plan: &[String]) -> u8 {
+    plan.iter()
+        .filter(|l| l.starts_with("USE TEMP B-TREE FOR ") && l.ends_with("ORDER BY"))
+        .map(|l| if l.contains("LAST") { 1 } else { 2 })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The terms that the index `name` is searched by, `None` when the plan does not use it.
@@ -1031,8 +1202,10 @@ fn index_name(copy: &rusqlite::Connection, table: &str, keys: &[&Key]) -> Result
 
 /// The candidate to keep so far for one table.
 struct Best {
+    /// The terms held by the read that it serves better, now and before.
+    gained: Option<(usize, usize)>,
     /// The terms of the filter it holds, then whether it removes the sort, then fewer columns.
-    score: (usize, bool, Reverse<usize>),
+    score: (usize, u8, Reverse<usize>),
     name: String,
     ddl: String,
     list: Vec<String>,
@@ -1049,13 +1222,18 @@ fn examine(
     let mut made: Vec<(String, Advice)> = Vec::new();
     for source in sources(copy, sql) {
         let before = plan(copy, sql)?;
-        let (terms, sorts) = held(&before, &source.alias);
+        let sorts = sorting(&before);
         let have = indexes(copy, &source)?;
-        if own && rewrite(copy, sql, &source, &have, terms, found)? {
+        if own && rewrite(copy, sql, &source, &have, found)? {
             continue;
         }
         // a lookup by a unique key reads one row, and nothing holds it better
-        let equal: Vec<&str> = source.equal.iter().map(|k| k.same.as_str()).collect();
+        let equal: Vec<&str> = source
+            .equal
+            .iter()
+            .filter(|k| k.one)
+            .map(|k| k.same.as_str())
+            .collect();
         if have.iter().any(|i| {
             i.unique
                 && !i.keys.is_empty()
@@ -1066,9 +1244,17 @@ fn examine(
         let mut best: Option<Best> = None;
         for keys in candidates(&source) {
             let names: Vec<&Key> = keys.iter().map(|(k, _)| *k).collect();
+            // there already: the same keys, and for the order, all as written or all the other way
             if have.iter().any(|i| {
+                let mut turned = i.keys.iter().zip(&keys).filter_map(|(a, (b, desc))| {
+                    let ordered = source.order.iter().any(|(k, _)| k.same == b.same)
+                        && !source.equal.iter().any(|k| k.same == b.same);
+                    ordered.then_some(a.desc != *desc)
+                });
+                let first = turned.next();
                 i.keys.len() >= names.len()
                     && i.keys.iter().zip(&names).all(|(a, b)| a.same == b.same)
+                    && turned.all(|t| Some(t) == first)
             }) {
                 continue;
             }
@@ -1118,10 +1304,14 @@ fn examine(
                 let Some(uses) = used(&after, &name) else {
                     continue;
                 };
-                let ordered = sorts && !held(&after, &source.alias).1;
+                let gained = gain(&before, &after, &source.planned, &name);
+                let ordered = sorts.saturating_sub(sorting(&after));
                 let score = (uses, ordered, Reverse(list.len()));
-                if (uses > terms || ordered) && best.as_ref().is_none_or(|b| score > b.score) {
+                if (gained.is_some() || ordered > 0)
+                    && best.as_ref().is_none_or(|b| score > b.score)
+                {
                     best = Some(Best {
+                        gained,
                         score,
                         name,
                         ddl,
@@ -1131,21 +1321,22 @@ fn examine(
             }
         }
         if let Some(Best {
-            score: (uses, ..),
+            gained,
             name,
             ddl,
             list,
+            ..
         }) = best
         {
             // kept on the copy, so that the next table is planned with it
             copy.execute_batch(&ddl)?;
             let table = &source.table;
-            let why = if uses <= terms {
+            let why = if gained.is_none() {
                 format!(
                     "{table}: the rows are sorted for ORDER BY; an index on {} gives them in order",
                     list.join(", ")
                 )
-            } else if terms == 0 {
+            } else if gained.is_some_and(|(_, then)| then == 0) {
                 format!(
                     "{table}: no index serves the filter on {}, so the whole table is read",
                     list.join(", ")
@@ -1256,7 +1447,6 @@ fn rewrite(
     sql: &str,
     source: &Source,
     have: &[Index],
-    terms: usize,
     found: &mut Vec<Advice>,
 ) -> Result<bool> {
     for filtered in source.equal.iter().chain(&source.range).chain(&source.join) {
@@ -1295,8 +1485,8 @@ fn rewrite(
         // the same words may stand where no filter is, as in the list of a `SELECT`: a place is
         // rewritten only when the plan then holds more of the filter by the index
         let mut statement = sql.to_owned();
-        let mut holds = terms;
         loop {
+            let held = plan(copy, &statement)?;
             let all = tokens(&statement)?;
             let better = spans(&all, &t).into_iter().find_map(|(start, end)| {
                 let text = format!(
@@ -1305,15 +1495,20 @@ fn rewrite(
                     in_place(&all, start, end, &form),
                     &statement[end..]
                 );
-                let uses = used(&plan(copy, &text).ok()?, &index.name)?;
-                (uses > holds).then_some((uses, text))
+                gain(
+                    &held,
+                    &plan(copy, &text).ok()?,
+                    &source.planned,
+                    &index.name,
+                )?;
+                Some(text)
             });
-            let Some((uses, text)) = better else {
+            let Some(text) = better else {
                 break;
             };
-            (holds, statement) = (uses, text);
+            statement = text;
         }
-        if holds == terms {
+        if statement == sql {
             continue;
         }
         let why = format!(

@@ -48,7 +48,7 @@ fn ids(db: &Database, sql: &str, text: &str) -> Vec<i64> {
 fn each_piece_is_a_quoted_phrase_and_the_pieces_are_joined_with_or() {
     assert_eq!(
         fts_text("what's up-to-date?"),
-        r#""what's" OR "up-to-date?""#
+        r#""what's" OR "up-to-date""#
     );
     assert_eq!(
         fts_text(" say \"hi\"\t\0now "),
@@ -110,6 +110,12 @@ fn plain_text_is_no_syntax_error_and_finds_rows() {
         let long = "memory ".repeat(2_000);
         assert_eq!(ids(&db, SEARCH, &long).len(), 2, "{tokenizer}");
     }
+}
+
+#[test]
+fn a_question_mark_after_a_word_does_not_hide_it_from_a_trigram_index() {
+    let db = database("trigram");
+    assert_eq!(ids(&db, SEARCH, "memory?!"), [1, 2]);
 }
 
 #[test]

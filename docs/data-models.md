@@ -376,14 +376,15 @@ print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH fts_text
 ```
 
 ```text
-"what's" OR "the" OR "apple-pie" OR "recipe," OR "or" OR "a" OR "pear" OR "tart?"
+"what's" OR "the" OR "apple-pie" OR "recipe" OR "or" OR "a" OR "pear" OR "tart"
 [(2,), (1,)]
 ```
 
 - Each piece between spaces is put in double quotes, and the pieces are joined with `OR`. A row needs one of them, and `bm25` ranks a row with more of them, and with rarer ones, first. Common words such as `the` count too, so use `LIMIT`.
 - A piece that the tokenizer splits, such as `apple-pie`, is a phrase: its parts must be next to each other. `NOT`, `NEAR`, `*`, and `name:` have no special meaning.
+- `. , ; : ! ?` at the end of a piece is cut off, so `memory?` finds `memory` on every tokenizer.
 - Text with no letter or digit finds nothing and is no error. `fts_text(NULL)` is `NULL`, which `MATCH` refuses as a syntax error.
-- Chinese and Japanese are written without spaces, and `unicode61` (also with `porter`) keeps a run of such characters as one token, so a word inside a sentence is not found. On a `trigram` index (`cjk`), each piece must be at least 3 characters long and is found as a part of the text, punctuation included: `memory?` does not find `memory`, and a whole sentence without spaces must be in the row as it is.
+- Chinese and Japanese are written without spaces, and `unicode61` (also with `porter`) keeps a run of such characters as one token, so a word inside a sentence is not found. On a `trigram` index (`cjk`), each piece must be at least 3 characters long and is found as a part of the text, punctuation included (`(memory)` does not find `memory`), so a whole sentence without spaces must be in the row as it is.
 
 In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [parameter of the search](cypher.md#keyword-and-vector-search). To use FTS5's query language, pass your own query as before.
 

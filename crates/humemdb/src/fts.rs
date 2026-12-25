@@ -6,13 +6,16 @@ use rusqlite::types::ValueRef;
 /// The FTS5 query that searches `text` as plain words: each piece between whitespace goes in
 /// double quotes, so that FTS5 reads none of it as its query language, and the pieces are joined
 /// with `OR`, so that a row needs one of them and `bm25` ranks a row with more of them first. A
-/// piece that the tokenizer splits, such as `up-to-date`, is a phrase. A piece with no letter or
-/// digit is left out. Text with no word at all gives a query that matches nothing. The same as
-/// the SQL function `fts_text`, for a parameter of a Cypher search.
+/// piece that the tokenizer splits, such as `up-to-date`, is a phrase. `. , ; : ! ?` at the end of
+/// a piece is cut off, and a piece with no letter or digit is left out. Text with no word at all
+/// gives a query that matches nothing. The same as the SQL function `fts_text`, for a parameter of
+/// a Cypher search.
 pub fn fts_text(text: &str) -> String {
     // FTS5 reads a NUL as the end of the query, inside quotes too
     let words: Vec<String> = text
         .split(|c: char| c.is_whitespace() || c == '\0')
+        // a `trigram` index reads punctuation as text, and people type questions
+        .map(|w| w.trim_end_matches(['.', ',', ';', ':', '!', '?']))
         .filter(|w| w.chars().any(char::is_alphanumeric))
         .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
         .collect();

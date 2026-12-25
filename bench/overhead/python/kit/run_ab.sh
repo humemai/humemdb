@@ -32,7 +32,13 @@ mkdir -p "$W"
 export TMPDIR="$W/tmp"
 mkdir -p "$TMPDIR"
 # the database files of audit.py, and SQLite's temporary files, stay in memory and off the host's disk
-export AUDIT_DATA="${AUDIT_DATA:-/dev/shm/humemdb-speed}"
+# A folder of this label's own, removed when the script ends, also after a killed pass
+if [ -z "${AUDIT_DATA:-}" ]; then
+    AUDIT_DATA="$(mktemp -d /dev/shm/humemdb-speed-XXXXXX)"
+    export AUDIT_DATA
+    trap 'rm -rf "$AUDIT_DATA"' EXIT
+    trap 'exit 143' INT TERM
+fi
 mkdir -p "$AUDIT_DATA"
 export SQLITE_TMPDIR="$AUDIT_DATA"
 if [ -n "$K_COMMIT_A" ]; then WHEELS="A B" ORDER="A B B A"; else WHEELS=B ORDER=B; fi
@@ -176,10 +182,11 @@ summary)
         d="$HERE/results/audit-r$r"
         ls "$d"/*-?-[AB]/results.jsonl >/dev/null 2>&1 || { echo "no results in $d" >&2; exit 2; }
         [ ! -e "$d/INVALID.txt" ] && [ ! -e "$d/REFUSED.txt" ] || { echo "$d is invalid" >&2; exit 2; }
+        grep -q '^finished .* rc 0 ' "$d/env.txt" || { echo "$d did not finish" >&2; exit 2; }
     done
     uv run --no-project -p "$K_PYTHON" python -I "$HERE/summary.py" \
-        "$HERE/results/audit-r1" "$HERE/results/audit-r2" "$HERE/results/audit-r3" >"$O/summary.md.new" &&
-        mv "$O/summary.md.new" "$O/summary.md"
+        "$HERE/results/audit-r1" "$HERE/results/audit-r2" "$HERE/results/audit-r3" >"$O/summary.md.new"
+    mv "$O/summary.md.new" "$O/summary.md"
     printf 'finished %s\n' "$(date -Is)" >>"$O/env.txt"
     ;;
 esac

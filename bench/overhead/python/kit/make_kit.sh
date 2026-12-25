@@ -8,7 +8,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$HERE" rev-parse --show-toplevel)"
 usage='usage: make_kit.sh <commit> [<commit B>] <target folder>'
-if [ "$#" = 3 ]; then commitA="$1"; shift; else commitA=""; fi
+if [ "$#" = 3 ]; then commitA="${1:?$usage}"; shift; else commitA=""; fi
 commit="${1:?$usage}"
 target="${2:?$usage}"
 [[ ! "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "the target folder is missing: $usage" >&2; exit 2; }

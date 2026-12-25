@@ -2,7 +2,7 @@
 
 A HumemDB database is one SQLite file, and SQLite runs every write; from 0.6 a read can also run on a DuckDB copy kept beside the file ([limits](limits.md#duckdb-in-the-python-package)). Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the `vec1` functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
-Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.5.2` has that `0.4.1` lacked.
+Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.6.0` has that `0.4.1` lacked.
 
 | Model | What to create | Language | The one rule |
 |---|---|---|---|
@@ -609,11 +609,11 @@ What it leaves out: no Parquet or XML (read a Parquet file in Python and give th
 
 ## What the released version does
 
-| | `0.5.2` (on PyPI) | added since `0.4.1` |
+| | `0.6.0` (on PyPI) | added since `0.4.1` |
 |---|---|---|
-| Table, document, key-value, time series | everything above | `import_file` for CSV, JSON, and JSON Lines files; `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3` |
+| Table, document, key-value, time series | everything above | heavy reads of tables and rowid time series may run on a DuckDB copy; `import_file` for CSV, JSON, and JSON Lines files; `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3` |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher | an index is dropped with its table and follows a rename |
 | Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | an index is dropped with its table and follows a rename |
-| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()` with an upper bound | `open_graph=True` for names nobody declared; `import_file` for nodes and relationships |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()` with an upper bound | heavy reads may run on a DuckDB copy; `open_graph=True` for names nobody declared; `import_file` for nodes and relationships |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

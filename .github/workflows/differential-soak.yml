@@ -114,13 +114,13 @@ jobs:
       - name: The whole suite of humemdb with the copy shadowing every read
         env:
           HUMEMDB_SHADOW: "1"
-        # not routing.rs, route_memo.rs and analytics.rs: they assert the automatic rule itself (the break-even choice,
+        # not routing.rs, route_memo.rs, route_quick.rs and analytics.rs: they assert the automatic rule itself (the break-even choice,
         # what is remembered of it, the state of the log), which the shadow mode replaces; differential.rs is the fuzz job's
         run: |
           targets=()
           for f in crates/humemdb/tests/*.rs; do
             n=$(basename "$f" .rs)
-            case "$n" in routing | route_memo | analytics | differential) continue ;; esac
+            case "$n" in routing | route_memo | route_quick | analytics | differential) continue ;; esac
             targets+=(--test "$n")
           done
           # --no-fail-fast: without it the first failing file hides every file after it

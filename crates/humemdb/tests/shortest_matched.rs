@@ -114,6 +114,40 @@ fn keys_of_two_columns() {
 }
 
 #[test]
+fn equal_keys_in_two_tables_are_two_nodes() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE Company(id INT64, PRIMARY KEY (id));
+         CREATE REL TABLE AT(FROM Person TO Company);
+         INSERT INTO Person(id) VALUES (1);
+         INSERT INTO Company(id) VALUES (1);
+         INSERT INTO AT(src, dst) VALUES (1, 1);",
+    )
+    .unwrap();
+    // each end may be on either table, so there is one search for each pair of tables
+    let q = "MATCH (a)-[:AT]-(b) MATCH p = shortestPath((a)-[:AT*]-(b)) RETURN length(p)";
+    let one = vec![Value::Integer(1)];
+    assert_eq!(rows(&db, q), vec![one.clone(), one]);
+}
+
+#[test]
+fn the_same_node_raises_with_no_relationship_into_its_table() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE City(id INT64, PRIMARY KEY (id));
+         CREATE REL TABLE LIVES_IN(FROM Person TO City);
+         INSERT INTO Person(id) VALUES (1);",
+    )
+    .unwrap();
+    let q = "MATCH (a:Person {id: 1}), (b:Person {id: 1}) \
+             MATCH p = shortestPath((a)-[:LIVES_IN*]->(b)) RETURN length(p)";
+    let e = db.cypher(q, &[]).expect_err(q).to_string();
+    assert!(e.contains("start and end nodes are the same"), "{e}");
+}
+
+#[test]
 fn what_is_still_refused() {
     let db = graph();
     for q in [

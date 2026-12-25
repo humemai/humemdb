@@ -6282,7 +6282,7 @@ impl Planner<'_> {
         let mut out = Vec::new();
         for ls in self.labels(spec.start).to_vec() {
             for le in self.labels(spec.end).to_vec() {
-                if !spec.edges.iter().any(|e| e.to_label == le) && !(spec.lo == 0 && ls == le) {
+                if ls != le && !spec.edges.iter().any(|e| e.to_label == le) {
                     continue;
                 }
                 out.push(self.reach_select(spec, (ls, le), &start_tests, &end_tests, shapes)?);
@@ -6306,7 +6306,7 @@ impl Planner<'_> {
         let mut searches = Vec::new();
         for ls in self.labels(spec.start).to_vec() {
             for le in self.labels(spec.end).to_vec() {
-                if !spec.edges.iter().any(|e| e.to_label == le) && !(spec.lo == 0 && ls == le) {
+                if ls != le && !spec.edges.iter().any(|e| e.to_label == le) {
                     continue;
                 }
                 searches.push(self.reach_from_row(spec, (ls, le))?);
@@ -6380,25 +6380,34 @@ impl Planner<'_> {
             .collect();
         items.push((SExpr::Int(ls as i64), "t".to_string()));
         items.extend((0..spec.width).map(|j| (padded(j), format!("k{}", j + 1))));
-        let mut tests: Vec<SExpr> = stable.into_iter().collect();
-        if spec.lo >= 1 && ls == le {
-            // Neo4j raises for a start that is also an end, unless the length may be 0
-            let same = and(skeys
+        // no search starts for a pair whose ids are not of these tables, or whose end is null
+        let mut tests: Vec<SExpr> = stable.iter().chain(&etable).cloned().collect();
+        tests.extend(
+            ekeys
                 .iter()
-                .zip(&ekeys)
-                .map(|(a, b)| eq(a.clone(), b.clone()))
+                .map(|k| SExpr::IsNull(true, Box::new(k.clone()))),
+        );
+        if spec.lo >= 1 && ls == le {
+            // Neo4j raises for a start that is also an end, unless the length may be 0. The
+            // table tests are part of it, since SQLite may call it before the ones beside it
+            let same = and(stable
+                .iter()
+                .chain(&etable)
+                .cloned()
+                .chain(
+                    skeys
+                        .iter()
+                        .zip(&ekeys)
+                        .map(|(a, b)| eq(a.clone(), b.clone())),
+                )
                 .collect());
             tests.push(SExpr::Call(SqlFn::SameEnds, vec![same]));
         }
-        let mut seed = Plan::Unit;
-        if !tests.is_empty() {
-            seed = Plan::Filter {
-                input: Box::new(seed),
-                predicate: and(tests),
-            };
-        }
         let seed = Plan::Project {
-            input: Box::new(seed),
+            input: Box::new(Plan::Filter {
+                input: Box::new(Plan::Unit),
+                predicate: and(tests),
+            }),
             items,
             distinct: false,
         };

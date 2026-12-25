@@ -162,6 +162,28 @@ fn vector_of_a_nested_key_does_not_take_bytes() {
 }
 
 #[test]
+fn vector_of_a_row_that_is_not_of_a_parameter_itself_does_not_take_bytes() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, e BLOB)")
+        .unwrap();
+    let batch = rows(&[("id", Value::Integer(1)), ("v", floats(&[1.0, 2.0]))]);
+    for query in [
+        "UNWIND $b[0] AS r CREATE (:note {e: vector(r.v, 8, FLOAT32)})",
+        "WITH $b[0][0] AS r CREATE (:note {e: vector(r.v, 8, FLOAT32)})",
+    ] {
+        let e = db
+            .cypher(query, &[("b", Value::List(vec![batch.clone()]))])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("as a parameter of their own"), "{query}: {e}");
+    }
+    assert_eq!(
+        q(&db, "SELECT count(*) FROM note"),
+        vec![vec![Value::Integer(0)]]
+    );
+}
+
+#[test]
 fn a_merge_that_compares_bytes_of_a_row_says_what_works() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE doc(hash BLOB PRIMARY KEY)")

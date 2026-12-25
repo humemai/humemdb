@@ -16,6 +16,8 @@ struct Reads {
     /// The variables that stand for a value of a parameter: an element of it
     /// (`UNWIND $rows AS row`), or what `WITH row AS x` carries on.
     elements: BTreeMap<VarId, Source>,
+    /// The variables that are a row of `UNWIND $rows`, under this name or one that `WITH` gave.
+    rows: BTreeSet<VarId>,
     found: BTreeMap<String, BTreeSet<Read>>,
 }
 
@@ -108,6 +110,9 @@ impl Reads {
                 && matches!(item.expr, Expr::Var(_) | Expr::Param(..));
             match self.source(&item.expr) {
                 Some(source) if alias => {
+                    if matches!(item.expr, Expr::Var(v) if self.rows.contains(&v)) {
+                        self.rows.insert(item.var);
+                    }
                     self.elements.insert(item.var, source);
                 }
                 _ => self.read(&item.expr),
@@ -120,25 +125,24 @@ impl Reads {
             .for_each(|e| self.read(e));
     }
 
-    /// `e` is one key of a map parameter or of a row of it, which is what that check looks under.
-    /// A key with a quote, a backslash, or a control character is not one.
+    /// `e` is one key of a map parameter, or of a row of `UNWIND $rows`, which the check of the
+    /// statement's writes is sure to look under. A key with a quote, a backslash, or a control
+    /// character is not one.
     fn one_key(&self, e: &Expr) -> bool {
-        let direct = |base: &Expr| matches!(base, Expr::Param(..) | Expr::Var(_));
-        let plain = match e {
-            Expr::Prop(..) => true,
-            Expr::Field(base, _) => direct(base),
-            Expr::Index(base, index) => direct(base) && matches!(**index, Expr::Str(_)),
+        let direct = |base: &Expr| match base {
+            Expr::Param(..) => true,
+            Expr::Var(v) => self.rows.contains(v),
             _ => false,
         };
-        plain
-            && self.source(e).is_some_and(|(_, path)| {
-                path.iter().flatten().count() == 1
-                    && path.last().is_some_and(|k| {
-                        k.as_ref().is_some_and(|k| {
-                            !k.contains(|c: char| c == '"' || c == '\\' || c.is_control())
-                        })
-                    })
-            })
+        let plain = |k: &str| !k.contains(|c: char| c == '"' || c == '\\' || c.is_control());
+        match e {
+            Expr::Prop(v, key) => self.rows.contains(v) && plain(key),
+            Expr::Field(base, key) => direct(base) && plain(key),
+            Expr::Index(base, index) => {
+                direct(base) && matches!(&**index, Expr::Str(k) if plain(k))
+            }
+            _ => false,
+        }
     }
 
     /// `e` is the value of a property that is written. Only a value under a key goes to SQLite as
@@ -189,7 +193,12 @@ impl Reads {
     fn clause(&mut self, clause: &Clause) {
         match clause {
             Clause::Match { filter, .. } => filter.iter().for_each(|e| self.read(e)),
-            Clause::Unwind { list, var } => self.element(*var, list),
+            Clause::Unwind { list, var } => {
+                if matches!(list, Expr::Param(..)) {
+                    self.rows.insert(*var);
+                }
+                self.element(*var, list);
+            }
             Clause::Project(p) => self.project(p),
             Clause::Search(s) => {
                 self.read(&s.query);

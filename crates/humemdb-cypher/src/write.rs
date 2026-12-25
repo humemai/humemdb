@@ -3364,7 +3364,7 @@ impl<'a> Writer<'a> {
         let (value, dimensions) = match value {
             Expr::Call(Func::Vector, args)
                 if matches!(p.value_type, ValueType::Vector | ValueType::Bytes)
-                    && self.typer.entry(&args[0]).is_some() =>
+                    && self.typer.entry(&args[0]).is_some_and(|e| !odd_key(e.key)) =>
             {
                 match args[1] {
                     Expr::Int(n) => (&args[0], Some(n)),
@@ -3384,7 +3384,6 @@ impl<'a> Writer<'a> {
                 NewValue::Entry(entry.base, vec![entry.key], json, dimensions)
             }
             _ => {
-                self.vector_of_entry(value);
                 let list = matches!(
                     self.typer.certain(value),
                     Some(Certain::Is(Type::List(_) | Type::Json))
@@ -3399,6 +3398,7 @@ impl<'a> Writer<'a> {
     fn vector_of_entry(&mut self, value: &'a Expr) {
         if let Expr::Call(Func::Vector, args) = value
             && let Some(entry) = self.typer.entry(&args[0])
+            && !odd_key(entry.key)
         {
             self.map_parameter(
                 entry.parameter,

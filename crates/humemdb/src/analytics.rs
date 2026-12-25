@@ -134,6 +134,13 @@ pub(crate) enum CopyState {
     Busy,
 }
 
+/// How long routed reads go by the last look at who may read the copy.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a routed read's last look at that found: when, for which mode and group of the database, and why the read
+/// stays off the copy, if so.
+type Look = (std::time::Instant, (u32, u32), Option<String>);
+
 /// What the background thread of the copy does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -143,6 +150,8 @@ enum Work {
     PaidBuild,
     /// Drop the triggers and the log of a copy that only a rebuild can help.
     DropLog,
+    /// Remove what [`Database::check_copy_readers`] found, for a routed read.
+    Remove,
 }
 
 /// The copy that this process has open, if any.
@@ -165,6 +174,8 @@ pub(crate) struct State(
     std::sync::atomic::AtomicBool,
     /// The size of what a build copies, with the schema version and the step of the file's size it was taken at.
     Mutex<Option<((i64, i64), Size)>>,
+    /// What routed reads remember about who may read the copy.
+    Mutex<Option<Look>>,
 );
 
 impl State {
@@ -449,10 +460,75 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn remove_copy(path: &Path) {
-    for p in [path.to_owned(), duck_beside(path, ".wal")] {
-        let _ = std::fs::remove_file(p);
+/// What the files of the copy are named after: the copy, the build's staging file, and the file it is made in.
+const COPY_STAGES: [&str; 3] = ["", ".building", ".making"];
+const COPY_LOGS: [&str; 3] = [".wal", ".wal.checkpoint", ".wal.recovery"];
+
+/// DuckDB's temporary files of the copy at `path` and of the files it is built in, which a killed process leaves.
+fn temp_files(path: &Path) -> Vec<PathBuf> {
+    COPY_STAGES
+        .iter()
+        .filter_map(|stage| std::fs::read_dir(duck_beside(&with_suffix(path, stage), ".tmp")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("duckdb_temp_"))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Every file of the copy at `path` that can hold rows.
+fn copy_files(path: &Path) -> Vec<PathBuf> {
+    let mut files = temp_files(path);
+    for stage in COPY_STAGES {
+        let base = with_suffix(path, stage);
+        files.extend(COPY_LOGS.map(|log| duck_beside(&base, log)));
+        files.push(base);
     }
+    files
+}
+
+/// Remove the files of the copy at `path`, under its lock ([`Error::Busy`] when another process holds it). As
+/// everywhere, a file that is not shown to be of this code stays; the others go, and then the call says so. All stay
+/// while another process has the copy open, whose queries may have temporary files.
+fn discard_copy(path: &Path) -> Result<()> {
+    let _lock = lock_file(path)?;
+    let mut stays = Ok(());
+    for p in [path.to_owned(), with_suffix(path, ".building")] {
+        match open_existing(&p, true) {
+            Ok(Some(old)) => {
+                drop(old);
+                remove_copy(&p);
+            }
+            Ok(None) => {}
+            Err(e @ Error::Busy(_)) => return Err(e),
+            Err(e) => stays = stays.and(Err(e)),
+        }
+    }
+    // ours by its name (#787)
+    remove_copy(&with_suffix(path, ".making"));
+    for file in temp_files(path) {
+        let _ = std::fs::remove_file(file);
+    }
+    for stage in COPY_STAGES {
+        let base = with_suffix(path, stage);
+        if !base.exists() {
+            remove_logs(&base);
+        }
+        // the folder goes only when nothing else is in it
+        let _ = std::fs::remove_dir(duck_beside(&base, ".tmp"));
+    }
+    stays
+}
+
+/// The logs of the file at `path`, also those of a checkpoint that a kill cut short.
+fn remove_logs(path: &Path) {
+    for log in COPY_LOGS {
+        let _ = std::fs::remove_file(duck_beside(path, log));
+    }
+}
+
+fn remove_copy(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    remove_logs(path);
 }
 
 /// The copy's file, opened for writing, with the exact aggregates of #678 registered.
@@ -618,6 +694,73 @@ impl Database {
         Ok(file)
     }
 
+    /// Called before the copy of `file` is used: whether this process may use it ([`crate::copy_mode`]). What is
+    /// readable by more users than the database is removed, and so is the capture of a database that has no copy and
+    /// may get none; a private copy that another process keeps stays. With `inline` false, for a routed read, the
+    /// removal runs on the background thread, so that the read waits for no writer. Routed reads look once in
+    /// [`LOOK_EVERY`] while the database's mode and group stay the same, as a look makes a file and can start that
+    /// thread; a forced read and a build ([`Database::sync`]) always look.
+    pub(crate) fn check_copy_readers(&self, file: &Path, inline: bool) -> Result<()> {
+        use crate::copy_mode::Verdict;
+        let key = crate::copy_mode::key(file);
+        // the ordinary database: one stat, and nothing else is looked at
+        if crate::copy_mode::everyone_reads(key) {
+            return Ok(());
+        }
+        let path = sidecar_path(file);
+        if !inline
+            && let Some((at, k, why)) = lock(&self.shared.analytics.9).clone()
+            && Some(k) == key
+            && at.elapsed() < LOOK_EVERY
+        {
+            return why.map_or(Ok(()), |why| Err(Error::Open(why)));
+        }
+        let refused = match crate::copy_mode::verdict(file, &path) {
+            Verdict::Allowed => None,
+            Verdict::Refused(why) => Some(why),
+            Verdict::Unknown(why) => return Err(Error::Open(why)),
+        };
+        let remove = crate::copy_mode::any_wider(file, &copy_files(&path))
+            || (refused.is_some()
+                && !path.exists()
+                && self.snapshot(|c| Ok(read_copy(c)?.present))?);
+        if remove {
+            if !inline && self.shared.readers.max > 0 {
+                let _ = self.start_work(Work::Remove, None);
+            } else {
+                let free = match self.shared.analytics.0.try_lock() {
+                    Ok(slot) => Some(slot),
+                    Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                    // another thread is at work on the copy, and the next use comes back here
+                    Err(std::sync::TryLockError::WouldBlock) => None,
+                };
+                if let Some(mut slot) = free {
+                    *slot = None;
+                    if refused.is_some() {
+                        // the read stays off the copy whatever becomes of its files: the refusal is its answer
+                        let _ = self.drop_capture(&path, &mut slot);
+                        let _ = discard_copy(&path);
+                    } else {
+                        discard_copy(&path)?;
+                    }
+                }
+            }
+        }
+        // a routed read stays off a wider copy, which may be there until the removal is done
+        let wider = (remove && !inline).then(|| {
+            format!(
+                "{}: a copy that more users can read than the database was found, and is not used",
+                crate::copy_mode::REFUSED
+            )
+        });
+        let why = refused.or(wider);
+        if !inline {
+            *lock(&self.shared.analytics.9) =
+                key.map(|k| (std::time::Instant::now(), k, why.clone()));
+        }
+        why.map_or(Ok(()), |why| Err(Error::Open(why)))
+    }
+
     /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
     /// holds it (the router has seen that the read saves more than that catch-up costs, #748).
     pub(crate) fn analytical_gated_at(
@@ -649,6 +792,10 @@ impl Database {
                  committed data, so call it outside the block"
                     .into(),
             ));
+        }
+        // a gated read is the router's, which has just asked
+        if gate.is_none() {
+            self.check_copy_readers(file, true)?;
         }
         if !surely_one_statement(sql) && statement_count(sql)? != 1 {
             return Err(Error::Misuse(
@@ -1071,7 +1218,7 @@ impl Database {
             (Build::Running(_), _) => return Started::Building,
             (Build::Failed(_), Some(f)) if f.at < 0 => {
                 // nothing is built again, but a log that nothing can use is still dropped (#867)
-                if work != Work::DropLog || f.log_stays {
+                if work != Work::Remove && (work != Work::DropLog || f.log_stays) {
                     return Started::Failed(f.why);
                 }
                 Some(f)
@@ -1086,7 +1233,7 @@ impl Database {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let mut unrepaid = 0;
-        if work != Work::DropLog {
+        if !matches!(work, Work::DropLog | Work::Remove) {
             // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
             unrepaid = self
                 .shared
@@ -1116,6 +1263,12 @@ impl Database {
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
+                } else if work == Work::Remove {
+                    // the refusal it returns is for reads; what it cannot remove is tried again later
+                    if let Some(file) = db.path() {
+                        let _ = db.check_copy_readers(file, true);
+                    }
+                    Ok(())
                 } else if work == Work::DropLog {
                     db.drop_useless_log()
                 } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
@@ -1136,25 +1289,33 @@ impl Database {
                     Some(f) => Build::Failed(f),
                     None => Build::Idle,
                 };
+                // nor was it work that no read used (#867); unless a read has set the count to 0 meanwhile
+                let not_unused = || {
+                    if work != Work::DropLog {
+                        let _ = db.shared.judged.unrepaid.compare_exchange(
+                            unrepaid,
+                            unrepaid - 1,
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                };
                 *build = match outcome {
                     Ok(()) => done_or_as_before(before),
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
                     // wrong with the copy, so a later read starts a build again
                     Err(e) if busy(&e) => {
-                        // nor was it work that no read used (#867); unless a read has set the count to 0 meanwhile
-                        if work != Work::DropLog {
-                            let _ = db.shared.judged.unrepaid.compare_exchange(
-                                unrepaid,
-                                unrepaid - 1,
-                                std::sync::atomic::Ordering::Relaxed,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                        }
+                        not_unused();
                         db.shared
                             .judged
                             .build_busy_gen
                             .store(build_gen, std::sync::atomic::Ordering::Relaxed);
+                        done_or_as_before(before)
+                    }
+                    // the permissions, which may be changed back: nothing is wrong with the copy
+                    Err(Error::Open(why)) if why.starts_with(crate::copy_mode::REFUSED) => {
+                        not_unused();
                         done_or_as_before(before)
                     }
                     // other statements changed the schema all along: the next read is another try
@@ -1389,6 +1550,22 @@ impl Database {
         abandon: &dyn Fn() -> bool,
         gate: Option<Gate<'_>>,
     ) -> Result<Option<String>> {
+        // asked again before rows are written: the permissions or the umask may have changed since the read that
+        // wanted this work was judged, or another process may have left a wider file
+        if gate.is_none()
+            && let Some(file) = self.path()
+            && !crate::copy_mode::everyone_reads(crate::copy_mode::key(file))
+        {
+            use crate::copy_mode::Verdict;
+            match crate::copy_mode::verdict(file, path) {
+                Verdict::Allowed => {}
+                Verdict::Refused(why) | Verdict::Unknown(why) => return Err(Error::Open(why)),
+            }
+            if crate::copy_mode::any_wider(file, &copy_files(path)) {
+                *slot = None;
+                discard_copy(path)?;
+            }
+        }
         for _ in 0..4 {
             // a gated read never waits for SQLite's write lock; the others wait as any write does
             let mark = |prev: &str| self.mark_token(prev, gate.is_none());
@@ -2663,11 +2840,11 @@ fn rebuild(
         remove_copy(path);
     }
     // a log of the copy that was deleted (a kill inside a catch-up leaves one) would be replayed onto the new file
-    let _ = std::fs::remove_file(duck_beside(path, ".wal"));
+    remove_logs(path);
     crate::failpoints::hit("rebuild.swap")?;
     std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
     crate::failpoints::hit("rebuild.after_swap")?;
-    let _ = std::fs::remove_file(duck_beside(&new, ".wal"));
+    remove_logs(&new);
     let duck = open_duck(path).map_err(duck_error)?;
     *slot = Some(Sidecar {
         epoch: epoch.to_owned(),

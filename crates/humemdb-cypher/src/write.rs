@@ -1309,6 +1309,30 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
     out
 }
 
+/// Whether the row `r` is none of those that the statement keeps the keys of, each key column of
+/// `r` with its held column. `NOT IN` of a list that is read once: the held table has no index,
+/// and `NOT EXISTS` read all of it for every row (#1005). A row with a null in its key is none of
+/// them, as no `=` finds it.
+fn not_among_held(rows: &[(String, String)]) -> String {
+    let of_row: Vec<String> = rows
+        .iter()
+        .map(|(column, _)| format!("r.{}", quote(column)))
+        .collect();
+    let held: Vec<String> = rows
+        .iter()
+        .map(|(_, held)| format!("c.{}", quote(held)))
+        .collect();
+    let null: Vec<String> = of_row.iter().map(|c| format!("{c} IS NULL")).collect();
+    let known: Vec<String> = held.iter().map(|c| format!("{c} IS NOT NULL")).collect();
+    format!(
+        "({} OR ({}) NOT IN (SELECT {} FROM {HELD_SQL} AS c WHERE {}))",
+        null.join(" OR "),
+        of_row.join(", "),
+        held.join(", "),
+        known.join(" AND ")
+    )
+}
+
 /// The checks that no row already names a node that the statement created, which would give the
 /// node a relationship that Neo4j would not: a dangling reference left by a deferred or switched
 /// off foreign key, or by a relationship that no foreign key enforces. Each is a fix with the
@@ -1348,16 +1372,7 @@ fn dangling(
             let own: Vec<String> = created
                 .iter()
                 .filter(|(source, _)| *source == j)
-                .map(|(_, rows)| {
-                    let same: Vec<String> = rows
-                        .iter()
-                        .map(|(column, held)| format!("r.{} = c.{}", quote(column), quote(held)))
-                        .collect();
-                    format!(
-                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS c WHERE {})",
-                        same.join(" AND ")
-                    )
-                })
+                .map(|(_, rows)| not_among_held(rows))
                 .collect();
             let conditions: Vec<&str> = only
                 .into_iter()

@@ -713,9 +713,10 @@ impl Connection {
 
 impl Connection {
     /// Run `program` by its relate plan (a `CREATE` or `MERGE` of a relationship between two
-    /// nodes found by their keys): its rows when it ran, `None` when nothing is written and the
-    /// steps must run. Every value is checked before the first write; whatever is in doubt, an
-    /// error of SQLite included, rolls the savepoint back.
+    /// nodes found by their keys, or a `CREATE` that makes one or both of them too): its rows
+    /// when it ran, `None` when nothing is written and the steps must run. Every value is checked
+    /// before the first write; whatever is in doubt, an error of SQLite included, rolls the
+    /// savepoint back.
     pub(crate) fn run_relate(
         &self,
         program: &Program,

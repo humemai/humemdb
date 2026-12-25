@@ -51,6 +51,8 @@ pub(crate) struct Live {
     duck: Mutex<Vec<Arc<duckdb::InterruptHandle>>>,
     lite: Mutex<Vec<rusqlite::InterruptHandle>>,
     hooked: AtomicBool,
+    /// Set when the thread is about to drop its handle of the database.
+    leaving: AtomicBool,
 }
 
 static LIVE: Mutex<Vec<Arc<Live>>> = Mutex::new(Vec::new());
@@ -166,6 +168,7 @@ impl Guard {
             duck: Mutex::new(Vec::new()),
             lite: Mutex::new(Vec::new()),
             hooked: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
         });
         list.push(live.clone());
         LISTED.store(list.len(), Ordering::Relaxed);
@@ -178,6 +181,12 @@ impl Guard {
     /// Called first on the thread: its connections are interrupted by [`stop_all`] from now on.
     pub(crate) fn attach(&self) {
         CURRENT.with(|c| *c.borrow_mut() = Some(self.0.clone()));
+    }
+
+    /// Called on the thread before it drops its handle: from then on a close waits for its entry to go before it
+    /// counts ([`closes`]).
+    pub(crate) fn leaving(&self) {
+        self.0.leaving.store(true, Ordering::SeqCst);
     }
 }
 
@@ -237,6 +246,40 @@ pub(crate) fn lite_used(handle: rusqlite::InterruptHandle) {
     }
 }
 
+/// Whether the handle being dropped is the last one but those of the threads of the database at `key`, so that the
+/// database closes with it. `handles` counts them all. Each listed thread holds one, except for a thread that is
+/// ending, which is waited for: it may have dropped its handle and not yet left the list.
+fn closes(key: usize, handles: impl Fn() -> usize) -> bool {
+    fence(Ordering::Acquire);
+    if LISTED.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let pid = std::process::id();
+    let mine = |l: &&Arc<Live>| l.pid == pid && l.key == key;
+    let deadline = Instant::now() + MAX_WAIT;
+    let mut list = lock(&LIVE);
+    loop {
+        // read before the flags: a handle that a thread dropped shows with its flag set
+        let handles = handles();
+        fence(Ordering::Acquire);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero()
+            && list
+                .iter()
+                .filter(mine)
+                .any(|l| l.leaving.load(Ordering::SeqCst))
+        {
+            list = GONE
+                .wait_timeout(list, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            continue;
+        }
+        let threads = list.iter().filter(mine).count();
+        return threads > 0 && handles <= threads + 1;
+    }
+}
+
 /// Stop the threads of the database at `key` (all of them for `None`), and wait until they are gone or [`MAX_WAIT`]
 /// has passed. Does nothing on a background thread (it would wait for itself).
 pub(crate) fn stop_all(key: Option<usize>) {
@@ -280,9 +323,14 @@ pub(crate) fn stop_all(key: Option<usize>) {
 
 impl Drop for Database {
     fn drop(&mut self) {
-        // this handle and the thread's are the only ones: the database is closed, and the thread has nothing left to do
-        if Arc::strong_count(&self.shared) == 2 {
-            stop_all(Some(Arc::as_ptr(&self.shared) as usize));
+        // a thread of the copy closes nothing: `stop_all` does nothing there, and `closes` would wait for itself
+        if current().is_some() {
+            return;
+        }
+        // this handle and those of the threads are the only ones: the database is closed, and they have nothing left to do
+        let key = Arc::as_ptr(&self.shared) as usize;
+        if closes(key, || Arc::strong_count(&self.shared)) {
+            stop_all(Some(key));
         }
     }
 }
@@ -292,6 +340,24 @@ mod tests {
     use std::sync::TryLockError;
 
     use super::*;
+
+    // A thread that has dropped its handle and not left the list is not counted beside a live one.
+    #[test]
+    fn a_thread_that_is_leaving_is_not_counted() {
+        // no database is at this address
+        let key = 1;
+        let (ending, live) = (Guard::enter(key), Guard::enter(key));
+        ending.leaving();
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(ending);
+        });
+        // two handles of the user and the live thread's: dropping one of the two closes nothing
+        assert!(!closes(key, || 3));
+        assert!(closes(key, || 2));
+        gone.join().unwrap();
+        drop(live);
+    }
 
     // What a forked child needs: no other thread is inside the list while the locks for a fork are held.
     #[test]

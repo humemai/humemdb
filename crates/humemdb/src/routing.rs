@@ -1088,10 +1088,13 @@ impl Database {
             let gate = |pending: i64| {
                 let gate_at = timer.map(|_| std::time::Instant::now());
                 let out = (|| {
-                    let e = est.as_ref()?;
+                    // a gate is passed only with an estimate
+                    let Some(e) = est.as_ref() else {
+                        return Ok(std::time::Duration::ZERO);
+                    };
                     let v = worth::decide(e, pending, self.shared.missed.get());
                     if pending > 0 && parse::plain_full_read(sql) {
-                        return Some(PLAIN_READ.to_string());
+                        return Err(PLAIN_READ.to_string());
                     }
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
@@ -1101,7 +1104,7 @@ impl Database {
                         } else if peek_note() == Some(Note::DuckClean) {
                             note(None);
                         }
-                        None
+                        Ok(std::time::Duration::from_nanos(v.saving as u64))
                     } else {
                         // the backlog grew since the check above: this read stays on SQLite, a miss too
                         if v.saving > 0.0 {
@@ -1110,7 +1113,7 @@ impl Database {
                                 lite: worth::cost::SQLITE_FIXED_NS + e.sqlite_ns,
                             }));
                         }
-                        Some(v.reason)
+                        Err(v.reason)
                     }
                 })();
                 if let (Some(t), Some(at)) = (timer, gate_at) {
@@ -1286,6 +1289,14 @@ impl Database {
             return Err(PLAIN_READ.into());
         }
         if building {
+            // a verdict that depends on the bound values has no estimate yet
+            let pre = match pre {
+                Some(e) => Some(e),
+                None => self
+                    .snapshot(|c| worth::estimate(c, sql, params, facts))
+                    .ok()
+                    .and_then(|e| e.ok()),
+            };
             // a read that saves more than the predicted price of the whole catch-up that runs waits for it on the lock, and
             // then the copy is fresh (#748). The price is a prediction: the lock has no deadline, so a catch-up that runs
             // longer than predicted holds the read for as long
@@ -1399,16 +1410,8 @@ impl Database {
             }
             self.shared.missed.reset();
             note(Some(Note::Seen));
-            let price = &self.shared.judged.catch_up_price_ns;
-            price.store(
-                worth::cost::catchup_ns(est.duck_rows, pending) as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            let started = self.start_build();
-            if !matches!(started, Started::Building) {
-                price.store(0, std::sync::atomic::Ordering::Relaxed);
-            }
-            return Err(match started {
+            let price = worth::cost::catchup_ns(est.duck_rows, pending) as u64;
+            return Err(match self.start_build(price) {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),
                 Started::Failed(why) => last_work_failed(&why),
@@ -1473,14 +1476,12 @@ impl Database {
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,
                     // and the next batch of writes would make the copy stale again before a read used it
                     self.shared.missed.reset();
-                    let store = &self.shared.judged.catch_up_price_ns;
-                    store.store(price as u64, std::sync::atomic::Ordering::Relaxed);
                     // no longer than the read saves; the price is a prediction, and a busy or slow machine takes many
                     // times as long
                     let limit = std::time::Duration::from_nanos(
                         verdict.saving.min(PAID_WAIT_NS.max(10.0 * price)) as u64,
                     );
-                    return match self.build_and_wait(limit) {
+                    return match self.build_and_wait(price as u64, limit) {
                         Ok(generation) => Ok((
                             format!(
                                 "DuckDB pays after a rebuild of the copy (predicted wait {:.2} ms, predicted saving {:.2} ms)",
@@ -1529,11 +1530,7 @@ impl Database {
                 }
                 self.shared.missed.reset();
                 // a read that comes meanwhile and saves more than this waits for it
-                self.shared
-                    .judged
-                    .catch_up_price_ns
-                    .store(price as u64, std::sync::atomic::Ordering::Relaxed);
-                Err(match self.start_build() {
+                Err(match self.start_build(price as u64) {
                     Started::Building => format!(
                         "SQLite: copy building (the copy is missing or due for a rebuild; a build runs in the background). If it were ready: {}",
                         verdict.reason

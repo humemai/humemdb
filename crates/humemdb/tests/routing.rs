@@ -779,6 +779,8 @@ fn sized(name: &str, n: i64) -> (Database, PathBuf) {
         &[],
     )
     .unwrap();
+    // the tests of what a read does with a backlog keep the background catch-ups (#941) out of the way
+    db.set_copy_keep_every(u64::MAX);
     // builds the copy: an automatic read never waits for a build
     let built = db
         .query_on("SELECT count(*) FROM big", &[], Engine::DuckDb)
@@ -2784,6 +2786,178 @@ fn a_catch_up_that_failed_on_a_value_is_not_tried_again_until_the_table_changes(
     let _ = std::fs::remove_dir_all(dir);
 }
 
+// ---- the copy that reads use is kept current in the background (#941) ----
+
+fn idle(db: &Database) {
+    while db.copy_is_building() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// `rows` new rows in `big` by one statement, then the end of the background work that the write started.
+fn append(db: &Database, rows: u64) {
+    db.execute(
+        &format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {rows}) \
+             INSERT INTO big (grp, amount) SELECT x % 7, x * 0.25 FROM c"
+        ),
+        &[],
+    )
+    .unwrap();
+    idle(db);
+}
+
+/// A copy that a routed read has used, with a background catch-up after every `every` changed rows.
+fn read_once(name: &str, every: u64) -> (Database, PathBuf) {
+    let (db, dir) = sized(name, 60_000);
+    db.set_route_observing(false);
+    db.set_copy_keep_every(every);
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    (db, dir)
+}
+
+#[test]
+fn a_copy_that_reads_use_is_caught_up_as_the_writes_come() {
+    let (db, dir) = read_once("keep-up", 500);
+    let start = db.copy_work();
+    // 22 writes of 100 rows, through every way of writing: a catch-up after every fifth
+    for i in 0..22 {
+        match i % 3 {
+            0 => append(&db, 100),
+            1 => db
+                .transaction(|tx| {
+                    tx.execute("UPDATE big SET amount = amount + 1 WHERE id <= 100", &[])
+                })
+                .map(|_| idle(&db))
+                .unwrap(),
+            _ => {
+                let tx = db.begin().unwrap();
+                tx.execute(
+                    "DELETE FROM big WHERE id IN (SELECT id FROM big ORDER BY id DESC LIMIT 100)",
+                    &[],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+                idle(&db);
+            }
+        }
+    }
+    let kept = db.copy_work();
+    assert_eq!(kept.background_catch_ups - start.background_catch_ups, 4);
+    assert_eq!(kept.background_changes - start.background_changes, 2000);
+    assert_eq!(db.copy_builds_started(), 0, "a catch-up is not a build");
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    // the read applied only what came after the last catch-up
+    assert_eq!(db.copy_work().read_changes - start.read_changes, 200);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_copy_that_no_read_uses_is_not_caught_up() {
+    // the copy is built by a forced read: no routed read has used it
+    let (db, dir) = sized("keep-up-unread", 60_000);
+    db.set_copy_keep_every(100);
+    for _ in 0..10 {
+        append(&db, 500);
+    }
+    let w = db.copy_work();
+    assert_eq!((w.background_catch_ups, w.background_changes), (0, 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn one_read_pays_for_a_bounded_number_of_background_catch_ups() {
+    let (db, dir) = read_once("keep-up-bounded", 100);
+    for _ in 0..80 {
+        append(&db, 100);
+    }
+    assert_eq!(db.copy_work().background_catch_ups, 64);
+    // the next read that the copy answers pays for more
+    let got = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    append(&db, 100);
+    assert_eq!(db.copy_work().background_catch_ups, 65);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_large_backlog_is_left_to_the_read_that_needs_it() {
+    // 5000 changes are more than 20 times the 100 after which a background catch-up starts
+    let (db, dir) = read_once("keep-up-large", 100);
+    append(&db, 5000);
+    append(&db, 100);
+    let w = db.copy_work();
+    assert_eq!((w.background_catch_ups, w.background_changes), (0, 0));
+    let got = db.query_routed(AGG, &[]).unwrap();
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_row_that_another_program_replaced_is_found_after_a_background_catch_up() {
+    let dir = scratch("keep-up-replace");
+    let file = dir.join("a.db");
+    let db = Database::open(&file).unwrap();
+    db.set_route_observing(false);
+    db.set_copy_keep_every(100);
+    db.execute_batch(
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL, u INTEGER UNIQUE)",
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 60000) \
+         INSERT INTO big (grp, amount, u) SELECT x % 7, x * 0.5, x FROM c",
+        &[],
+    )
+    .unwrap();
+    db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    // with `recursive_triggers` off, the row that the REPLACE removes is in no log entry
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute("INSERT OR REPLACE INTO big VALUES (100000, 1, 1.0, 5)", [])
+        .unwrap();
+    for i in 0..100 {
+        db.execute(
+            "INSERT INTO big (grp, amount, u) VALUES (2, 1.0, ?)",
+            &[Value::Integer(200_000 + i)],
+        )
+        .unwrap();
+    }
+    idle(&db);
+    assert!(db.copy_work().background_catch_ups > 0);
+    // the background catch-up counted, found the copy wrong, and the read does not answer from it
+    let got = db.query_routed(AGG, &[]).unwrap();
+    same(AGG, &sqlite_rows(&db), &got.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_catch_up_that_failed_on_a_value_does_not_end_the_background_ones() {
+    let (db, dir) = read_once("keep-up-after-failure", 500);
+    // a text in an INTEGER column: the copy cannot hold it, and the catch-up of the next read fails
+    db.execute("UPDATE big SET grp = 'x' WHERE id = 1", &[])
+        .unwrap();
+    let failed = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(failed.engine, Engine::Sqlite, "{}", failed.reason);
+    db.execute("UPDATE big SET grp = 1 WHERE id = 1", &[])
+        .unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    let before = db.copy_work().background_catch_ups;
+    for _ in 0..12 {
+        append(&db, 100);
+    }
+    assert!(db.copy_work().background_catch_ups > before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // `Options::duckdb` off (#984): no read gets a copy, forced or not, and nothing of one is left on the file.
 #[test]
 fn with_duckdb_off_every_read_runs_on_sqlite_and_no_copy_is_made() {
@@ -2864,6 +3038,220 @@ fn a_copy_whose_capture_an_open_with_duckdb_off_dropped_is_built_anew() {
     let on = Database::open(&file).unwrap();
     let want = answers(&on, Engine::Sqlite);
     assert_eq!(answers(&on, Engine::DuckDb), want);
+}
+
+#[test]
+fn a_routed_read_does_not_wait_for_a_block_that_a_background_catch_up_met() {
+    let (db, dir) = read_once("keep-up-block", 500);
+    // the write starts a background catch-up, and the block takes the writer before it can write its token
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    probe.release();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let asked = std::time::Instant::now();
+            let got = db.query_routed(AGG, &[]).unwrap();
+            let took = asked.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(3),
+                "{took:?}: {}",
+                got.reason
+            );
+        });
+    });
+    block.commit().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_catch_up_that_could_not_write_is_tried_again_after_a_pause() {
+    let (db, dir) = read_once("keep-up-busy", 500);
+    let start = db.copy_work().background_catch_ups;
+    let probe = db.copy_build_probe();
+    probe.hold_at_catch_up();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    probe.release();
+    // it gives up while the block holds the writer
+    idle(&db);
+    block.commit().unwrap();
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    // writes right after it start none
+    for _ in 0..3 {
+        db.execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+            .unwrap();
+        assert!(!db.copy_is_building());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    idle(&db);
+    assert_eq!(db.copy_work().background_catch_ups, start + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rows_that_were_rolled_back_start_no_background_catch_up() {
+    let (db, dir) = read_once("keep-up-rolled-back", 500);
+    let start = db.copy_work().background_catch_ups;
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    block.rollback().unwrap();
+    append(&db, 1);
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    // and what is really there still counts in full
+    append(&db, 600);
+    assert_eq!(db.copy_work().background_catch_ups, start + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_catch_up_takes_the_row_counts_for_the_next_read() {
+    let dir = scratch("keep-up-counts");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.set_route_observing(false);
+    db.set_copy_keep_every(100);
+    db.execute_batch(
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL, u INTEGER UNIQUE)",
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 60000) \
+         INSERT INTO big (grp, amount, u) SELECT x % 7, x * 0.5, x FROM c",
+        &[],
+    )
+    .unwrap();
+    db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    let first = db.copy_count_checks();
+    db.execute(
+        "INSERT INTO big (grp, amount) SELECT grp, amount FROM big LIMIT 200",
+        &[],
+    )
+    .unwrap();
+    idle(&db);
+    let kept = db.copy_count_checks();
+    assert!(kept > first, "{first} and {kept}");
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    assert_eq!(db.copy_count_checks(), kept);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_trim_of_a_background_catch_up_holds_no_read_back_and_waits_shortly() {
+    let (db, dir) = read_once("keep-up-trim", 500);
+    let logged = || {
+        let n = db
+            .query_on(
+                "SELECT count(*) FROM humemdb_analytics_log",
+                &[],
+                Engine::Sqlite,
+            )
+            .unwrap()
+            .rows
+            .to_values();
+        match n[0][0] {
+            Value::Integer(n) => n,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    // the copy is fresh, and the thread has the trim still to do
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    // no read waits for the trim, or for the writer that the block holds, whether the thread is at it or not
+    let timed_read = || {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let asked = std::time::Instant::now();
+                let got = db.query_routed(AGG, &[]).unwrap();
+                let took = asked.elapsed();
+                assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+                assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+            });
+        });
+    };
+    timed_read();
+    probe.release();
+    timed_read();
+    // far longer than the trim waits for the writer, far shorter than the busy timeout: it is left to the next one
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    block.commit().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(logged() > 500, "{}", logged());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_close_waits_for_the_thread_that_is_still_trimming() {
+    let (db, dir) = read_once("keep-up-close", 500);
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    // enough for another catch-up: the same thread is to take it, not a second one
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    let closing = std::thread::spawn(move || drop(db));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!closing.is_finished(), "the close left a thread behind");
+    probe.release();
+    closing.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_block_that_outlives_the_database_closes_it_and_waits_for_the_thread() {
+    let (db, dir) = read_once("keep-up-close-block", 500);
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    let block = db.begin().unwrap();
+    drop(db);
+    let closing = std::thread::spawn(move || block.commit().unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!closing.is_finished(), "the close left a thread behind");
+    probe.release();
+    closing.join().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_forced_read_that_caught_the_copy_up_leaves_nothing_for_a_background_catch_up() {
+    let (db, dir) = read_once("keep-up-forced", u64::MAX);
+    append(&db, 1000);
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    db.set_copy_keep_every(500);
+    let start = db.copy_work().background_catch_ups;
+    append(&db, 1);
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // Plain reads of a whole table have nothing to filter, group, or sort: they start no copy and add nothing to what pays

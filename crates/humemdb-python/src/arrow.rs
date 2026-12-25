@@ -215,14 +215,15 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
             }
         }
         Type::Json | Type::Map | Type::Node | Type::Relationship => Kind::Json,
-        // the dimension is that of the first vector: a column with none has no size to give
+        // the dimension is that of the first vector: a column with none has no size to give,
+        // and goes as bytes, so that `import_arrow` makes a `BLOB` column for it (#977)
         Type::Vector => values
             .iter()
             .find_map(|v| match v {
                 CellRef::Other(Value::List(x)) => i32::try_from(x.len()).ok().filter(|n| *n > 0),
                 _ => None,
             })
-            .map_or(Kind::Json, Kind::Vector),
+            .map_or(Kind::Bytes, Kind::Vector),
         Type::List(element) => {
             let items: Vec<CellRef<'_>> = values
                 .iter()

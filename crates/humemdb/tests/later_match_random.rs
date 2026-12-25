@@ -283,7 +283,7 @@ impl Writer<'_> {
             0 => format!("MATCH ({v}:{label})"),
             1 => match kind {
                 Kind::Person | Kind::Message => format!("MATCH ({v}:{label} {{id: {n}}})"),
-                Kind::Tag => format!("MATCH ({v}:{label} {{a: {n}}})"),
+                Kind::Tag => format!("MATCH ({v}:{label} {{a: {n}, b: 't{}'}})", n % 3),
                 Kind::Word => format!("MATCH ({v}:{label} {{w: 'w1'}})"),
                 Kind::Idea => format!("MATCH ({v}:{label} {{n: {n}}})"),
             },
@@ -365,7 +365,13 @@ impl Writer<'_> {
                 self.vars = vec![self.vars[keep].clone()];
                 let carried = self.carried();
                 self.values.push(n.clone());
-                format!("WITH {carried}, {agg} AS {n}")
+                // one row per node that is kept: under the LIMIT that makes rows few
+                let limit = if self.rng.chance(50) {
+                    " LIMIT 1000"
+                } else {
+                    ""
+                };
+                format!("WITH {carried}, {agg} AS {n}{limit}")
             }
         }
     }
@@ -436,8 +442,15 @@ fn read(rng: &mut Rng, people: usize) -> Read {
         };
     }
     let mut clauses = vec![w.start()];
+    // the start is one node pattern, at most 400 rows: a LIMIT of 1000 keeps them all
     if w.rng.chance(35) {
-        clauses.push(w.with());
+        let first = w.with();
+        let few = w.rng.chance(60) && first.ends_with("LIMIT 100000");
+        clauses.push(if few {
+            first.replace("LIMIT 100000", "LIMIT 1000")
+        } else {
+            first
+        });
     }
     for _ in 0..1 + w.rng.next(3) {
         if w.vars.len() < 6 {

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mapping::{Affinity, Collation, Mapping};
+use crate::mapping::{Affinity, Collation, Mapping, RelationshipOrigin};
 use crate::plan::{Plan, SExpr, SqlFn, SqlOp};
 use crate::prune::{each_expr, each_plan, expr_each, parts, read_by, refs, top_names};
 
@@ -121,7 +121,8 @@ fn restrict_join(
         let read = read_by(e);
         !*outer && !read.is_empty() && read.iter().all(|(a, _)| aliases.contains(a))
     };
-    if !bounded(left) && !above.iter().any(|t| earlier_only(t) && finds(t)) {
+    let moved: Vec<&SExpr> = above.iter().filter(|t| earlier_only(t)).collect();
+    if !few(left, &moved, m) {
         return;
     }
     // a pattern that looks a value up starts from it, which may be far less than the earlier rows
@@ -187,42 +188,195 @@ fn restrict_join(
     }
 }
 
-/// Whether the rows of `p` are few however large the graph is: a `LIMIT`, a search, earlier rows
-/// that already were, or a value looked up. A range, or no filter at all, is not: the rows may be
-/// most of a table, and then reading the pattern once costs no more than searching from each.
-fn bounded(p: &mut Plan) -> bool {
-    match p {
-        Plan::Limit { .. } | Plan::Search { .. } | Plan::Reach { .. } => true,
-        Plan::Scan { table, .. } => table.starts_with(ROWS),
-        // the filters inside the relation of a MATCH only join its tables
-        Plan::Derived { alias, .. } if alias.starts_with('m') => false,
-        Plan::Filter { input, predicate } => {
-            let mut terms = Vec::new();
-            conjuncts(predicate, &mut terms);
-            terms.into_iter().any(finds) || bounded(input)
-        }
-        _ => parts(p).1.into_iter().any(bounded),
+/// The largest literal `LIMIT` that makes the rows before it few.
+const MAX_FEW: i64 = 1000;
+
+/// Whether the rows of `p`, under the `WHERE` terms `above` it, are few however large the graph
+/// is: each part of them holds a node found by a whole unique key, or is what a `LIMIT` of at
+/// most [`MAX_FEW`] leaves, and everything else is reached from those. A range, an `IN` list, or
+/// any other equality may keep most of a table, and then the pattern is read whole.
+fn few(p: &Plan, above: &[&SExpr], m: &Mapping) -> bool {
+    let mut graph = Joined::default();
+    for t in above {
+        conjuncts(t, &mut graph.terms);
     }
+    graph.read(p) && graph.all_found(m)
+}
+
+/// The tables that the earlier rows read and the terms that join them.
+#[derive(Default)]
+struct Joined<'p> {
+    /// Each alias that reads rows, with its table where it is one of the database.
+    sources: BTreeMap<&'p str, Option<&'p str>>,
+    /// The columns of each relation that another one is made of.
+    relations: BTreeMap<&'p str, Vec<&'p [(SExpr, String)]>>,
+    terms: Vec<&'p SExpr>,
+    /// The aliases whose rows are few by themselves.
+    few: BTreeSet<&'p str>,
+}
+
+impl<'p> Joined<'p> {
+    /// Collects `p`; `false` for a part that may give any number of rows.
+    fn read(&mut self, p: &'p Plan) -> bool {
+        match p {
+            Plan::Unit => true,
+            Plan::Scan { table, alias } => {
+                if table.starts_with(ROWS) {
+                    self.few.insert(ROWS);
+                    self.sources.insert(ROWS, None);
+                } else {
+                    self.sources.insert(alias, Some(table));
+                }
+                true
+            }
+            Plan::Expand {
+                input,
+                table,
+                alias,
+                on,
+            } => {
+                self.sources.insert(alias, Some(table));
+                conjuncts(on, &mut self.terms);
+                self.read(input)
+            }
+            Plan::Join {
+                left, right, on, ..
+            } => {
+                conjuncts(on, &mut self.terms);
+                self.read(left) && self.read(right)
+            }
+            Plan::Filter { input, predicate } => {
+                conjuncts(predicate, &mut self.terms);
+                self.read(input)
+            }
+            Plan::Derived { input, alias } => {
+                if let Plan::Limit {
+                    limit: Some(SExpr::Int(n)),
+                    ..
+                } = input.as_ref()
+                    && *n <= MAX_FEW
+                {
+                    self.sources.insert(alias, None);
+                    self.few.insert(alias);
+                    return true;
+                }
+                let mut columns = Vec::new();
+                let read = self.body(input, &mut columns);
+                self.relations.insert(alias, columns);
+                read
+            }
+            Plan::Walk { alias, .. } | Plan::Reach { alias, .. } => {
+                self.sources.insert(alias, None);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The `SELECT`s of a relation, with the columns that each gives.
+    fn body(&mut self, p: &'p Plan, columns: &mut Vec<&'p [(SExpr, String)]>) -> bool {
+        match p {
+            Plan::Project { input, items, .. } | Plan::Aggregate { input, items, .. } => {
+                columns.push(items);
+                self.read(input)
+            }
+            Plan::Sort { input, .. } | Plan::Limit { input, .. } => self.body(input, columns),
+            Plan::Filter { input, predicate } => {
+                conjuncts(predicate, &mut self.terms);
+                self.body(input, columns)
+            }
+            Plan::Union { inputs, .. } => inputs.iter().all(|i| self.body(i, columns)),
+            _ => false,
+        }
+    }
+
+    /// The columns of the sources that `e` reads, through the relations between; `plain` passes
+    /// only those that a relation gives as they are.
+    fn columns(&self, e: &SExpr, plain: bool, out: &mut Vec<(&'p str, String)>) {
+        for (alias, name) in read_by(e) {
+            if let Some((&source, _)) = self.sources.get_key_value(alias.as_str()) {
+                out.push((source, name));
+            } else if let Some(selects) = self.relations.get(alias.as_str()) {
+                for items in selects {
+                    for (item, _) in items.iter().filter(|(_, n)| *n == name) {
+                        if !plain || matches!(item, SExpr::Column { .. }) {
+                            self.columns(item, plain, out);
+                        }
+                    }
+                }
+            } else if let Some((&rows, _)) = self.sources.get_key_value(ROWS) {
+                out.push((rows, name));
+            }
+        }
+    }
+
+    /// Whether every source is few, or joined to one that is.
+    fn all_found(&self, m: &Mapping) -> bool {
+        let mut links = Vec::new();
+        let mut held: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for term in &self.terms {
+            let mut read = Vec::new();
+            if let SExpr::Binary(SqlOp::Eq, a, b) = term {
+                for (column, value) in [(a, b), (b, a)] {
+                    if matches!(**value, SExpr::Param(_) | SExpr::Int(_) | SExpr::Str(_)) {
+                        // a column as it is, of each way that a relation is matched
+                        let mut at = Vec::new();
+                        if matches!(**column, SExpr::Column { .. }) {
+                            self.columns(column, true, &mut at);
+                        }
+                        for (alias, name) in at {
+                            held.entry(alias).or_default().insert(name);
+                        }
+                    }
+                }
+            }
+            self.columns(term, false, &mut read);
+            links.push(read.into_iter().map(|(a, _)| a).collect::<Vec<_>>());
+        }
+        let mut found = self.few.clone();
+        for (alias, columns) in held {
+            if let Some(Some(table)) = self.sources.get(alias)
+                && whole_key(m, table, &columns)
+            {
+                found.extend(self.sources.get_key_value(alias).map(|(a, _)| *a));
+            }
+        }
+        loop {
+            let before = found.len();
+            for link in &links {
+                if link.iter().any(|a| found.contains(a)) {
+                    found.extend(link.iter().copied());
+                }
+            }
+            if found.len() == before {
+                break;
+            }
+        }
+        self.sources.keys().all(|a| found.contains(a))
+    }
+}
+
+/// Whether `columns` of `table` name one node, or the few that a unique key allows: the key or a
+/// unique index of a node table, or the columns by which a relationship refers to a node, which
+/// is what a lookup becomes where the pattern does not read the node's own table.
+fn whole_key(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
+    let held = |key: &[String]| !key.is_empty() && key.iter().all(|c| columns.contains(c));
+    let unique = m.tables.get(table).map(|f| f.unique.as_slice());
+    let of_node = m
+        .nodes
+        .iter()
+        .filter(|n| n.table == table)
+        .any(|n| held(&n.key) || unique.unwrap_or_default().iter().any(|u| held(u)));
+    of_node
+        || m.relationships.iter().any(|r| {
+            let (RelationshipOrigin::Table { table: holder, .. }
+            | RelationshipOrigin::ForeignKey { table: holder }) = &r.origin;
+            holder == table && (held(&r.from.columns) || held(&r.to.columns))
+        })
 }
 
 fn ordered(p: &mut Plan) -> bool {
     matches!(p, Plan::Sort { .. } | Plan::Search { .. }) || parts(p).1.into_iter().any(ordered)
-}
-
-/// Whether `t` looks a value up: a column equal to a constant, a parameter, or an element of an
-/// `UNWIND`, or to one of a list of them.
-fn finds(t: &SExpr) -> bool {
-    let given = |e: &SExpr| {
-        let read = read_by(e);
-        read.iter().all(|(a, _)| a.starts_with('u')) && (!read.is_empty() || has_constant(e))
-    };
-    let column = |e: &SExpr| !given(e) && !read_by(e).is_empty();
-    match t {
-        SExpr::Binary(SqlOp::Eq, a, b) => (column(a) && given(b)) || (column(b) && given(a)),
-        SExpr::InList(x, list, _) => column(x) && given(list),
-        SExpr::InValues(x, items) => column(x) && items.iter().all(given),
-        _ => false,
-    }
 }
 
 fn has_constant(e: &SExpr) -> bool {

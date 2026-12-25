@@ -141,8 +141,7 @@ fn graph(rng: &mut Rng, name: u64) -> Graph {
     }
     sql += "COMMIT;";
     on.execute_batch(&sql).unwrap();
-    // names that no table declares: the open graph. It goes before the property graph, as 0.6.0
-    // refuses a first relationship of a new type beside a declared graph.
+    // names that no table declares: the open graph
     for i in 0..people.min(20) {
         let by: Value = (rng.skewed(1 + i) as i64).into();
         on.cypher("CREATE (:idea {n: $n})", &[("n", (i as i64).into())])

@@ -64,7 +64,7 @@ def main():
                 "{:,}".format(r["size"]) if r["size"] else "",
                 us(r["hdb"]["median"]),
                 us(r["hdb"]["p95"]),
-                us(r["base"]["median"]),
+                us(r["base"]["median"]) + (" (bundled)" if r.get("plain") == "bundled" else ""),
                 us(r["base"]["p95"]),
                 r["ratio"],
             )

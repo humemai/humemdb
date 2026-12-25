@@ -205,14 +205,19 @@ def bulk(make, run, reps, kinds=("hdb", "sqlite3"), close_state=True, check=None
             if close and close_state:
                 close()
     if check:
-        same("after the bulk action", got["hdb"], got["sqlite3"], ordered=True)
+        # as a set: the order of a query without ORDER BY is not fixed, on either side
+        same("after the bulk action", got["hdb"], got["sqlite3"])
     return out["hdb"], out["sqlite3"]
 
 
 def matches(k, a):
-    """The rows the full-text index finds, the index under its name on each side."""
+    """The rows written, how many the full-text index holds, and which it finds, under its name on each side."""
     t = "humemdb_fts_ft" if k == "hdb" else "ft"
-    return a.conn.execute("select rowid from %s where %s match 'w7' order by rowid" % (t, t)).fetchall()
+    return [
+        *a.conn.execute("select id, body from doc").fetchall(),
+        a.conn.execute("select count(*) from %s_docsize" % t).fetchone(),
+        *a.conn.execute("select rowid from %s where %s match 'w7'" % (t, t)).fetchall(),
+    ]
 
 
 def indexed(rows_sql, hdb_index, plain_index):
@@ -1408,13 +1413,17 @@ def op_document(rec, sc):
         "many documents in one transaction",
         reset=lambda a: a.conn.execute("delete from event where id >= 10000000"),
     )
-    changes = [("b", i * 7919 % n) for i in range(batch)]
+    # another value in every repetition: SQLite does not rewrite a row that does not change
+    changes = [[("b%d" % r, i * 7919 % n) for i in range(batch)] for r in range(5)]
+    done = counter()
     timed_bulk(
         rec,
         "doc_update_field_bulk",
         batch,
         arms,
-        lambda a: a.conn.executemany("update event set doc = json_set(doc, '$.kind', ?) where id=?", changes),
+        lambda a: a.conn.executemany(
+            "update event set doc = json_set(doc, '$.kind', ?) where id=?", changes[done(a) - 1]
+        ),
         state[0],
         "one field of many documents in one transaction",
     )

@@ -79,14 +79,14 @@ A value that JSON holds exactly is plain JSON. Any other value is an object with
 | null, boolean, text, list, map | itself |
 | integer up to 2^53, finite float | a number |
 | larger integer | `{"$int": "9007199254740993"}` |
-| infinity | `{"$float": "Infinity"}` |
+| infinity, or a float that must stay one | `{"$float": "Infinity"}`, `{"$float": "1.0"}` |
 | bytes | `{"$bytes": "<base64>"}` |
-| float32 vector | `{"$vector": [0.1, 0.2]}` |
+| float32 vector | `{"$vector": [0.1, 0.2]}`; a parameter in both languages, and a result of Cypher. SQL gives a vector column back as bytes, as the library does |
 | date, datetime | `{"$date": "2026-12-25"}`, `{"$datetime": "2026-12-25T11:00:00Z"}` |
 | node, relationship | the map that the Python package gives today, with `_labels` or `_type` |
 | a map of the user with a key that starts with `$` | `{"$map": {...}}` |
 
-An integer and a float stay apart: `1` is an integer and `1.0` is a float. Every type gets a round-trip test through the server.
+An integer and a float stay apart: `1` is an integer and `1.0` is a float. JavaScript writes the float `1.0` as `1`, so its clients use `$float` where the difference matters (`$x / 2`). Every type gets a round-trip test through the server.
 
 ## Errors and limits
 
@@ -100,6 +100,8 @@ An error has one shape on every route, for a wrong token as for a wrong query: `
 | size of an answer | 32 MiB over HTTP, 50,000 characters over MCP | the rows that fit, and `"truncated": true` |
 | wait for the writer | 5 s | refused, code `busy`, nothing was written |
 
+A statement that writes is never cut in the middle: it runs to its end and is saved, and only the rows of its answer are cut, with `"truncated": true` and the full counters of what was written.
+
 The operator sets the limits at the start, and a request may only lower them. The start values are proposals, not measurements. Writes wait in one line, first come first served, and a write that the client gave up on may still have been saved: the docs say so, and `/v1/batch` keeps a field `request_id` free for a later safe retry.
 
 ## Safety
@@ -108,7 +110,7 @@ The engine enforces the rules, not a check of the text or of the route. Others t
 
 | What happened | Rule here |
 |---|---|
-| rqlite's read-only route let a caller [open any file on the server](https://github.com/rqlite/rqlite/security/advisories/GHSA-j62w-8865-2h7x) with `ATTACH` | on every connection of the server, also with the full token: no `ATTACH`, no `VACUUM INTO`, no loading of extensions, no `PRAGMA` outside a short list. DuckDB already reaches no file and no network |
+| rqlite's read-only route let a caller [open any file on the server](https://github.com/rqlite/rqlite/security/advisories/GHSA-j62w-8865-2h7x) with `ATTACH` | on every connection of the server, also with the full token: no `ATTACH`, no `VACUUM INTO`, no loading of extensions, no `PRAGMA` outside a short list, and no temporary tables, views, or triggers, which would change what every other client sees. DuckDB already reaches no file and no network |
 | Chroma's server ran [code from a request before the login](https://github.com/advisories/GHSA-f4j7-r4q5-qw2c) | a request never names code, a model, or a path |
 | Milvus let a caller [skip the login with a header](https://github.com/advisories/GHSA-mhjq-8c7m-3f7p) | one token check in front of all routes but `/health`, no exception for "internal" callers |
 | a read-only MCP server was left with [`COMMIT; DROP SCHEMA`](https://securitylabs.datadoghq.com/articles/mcp-vulnerability-case-study-SQL-injection-in-the-postgresql-mcp-server/) | one statement in each string, and read requests run on connections that cannot write |
@@ -127,7 +129,17 @@ The current MCP version keeps no session, so it fits a server without open trans
 
 ## Python client
 
-`connect(url)` gives the same methods and the same exception classes as the embedded connection. There is also an async form. `batch([...])` works on both. `transaction()` on a server connection raises an error that names `batch()`.
+`connect(url)` gives a connection with the same exception classes as the embedded one, and an async form. Moving to a server changes the `connect` line and, where the table says so, the call:
+
+| Embedded method | On a server connection, first version |
+|---|---|
+| `execute`, `executemany`, `cypher`, `explain` | the same |
+| `batch([...])` | the same; new in both forms |
+| `import_file`, `import_arrow` | the same: the client reads the file and sends the rows. The server never opens a path that a request names |
+| `transaction()`, `execute("BEGIN")`, `commit()`, `rollback()`, `with conn:` | an error that names `batch()` |
+| `property_graph`, `enable_checksums`, `advise`, `executescript` | an error that says to run it embedded, or at the start of the server |
+
+`last_insert_rowid()` and `changes()` as SQL functions belong to one connection, which the clients share. Their values come back with each answer, and in a batch `RETURNING` with `$step` gives the id.
 
 The same engine sits on both sides, so the answers are equal by construction; types, errors, and limits are not. The conformance cases therefore run through both forms and the results are compared.
 
@@ -139,7 +151,7 @@ Read on `main` at `8a4c3ff1`:
 
 | Today | Needed |
 |---|---|
-| a read-only connection exists inside the library, but no public call uses it | a public read that can never write, for SQL, Cypher, and a list of reads in one state of the data |
+| reads already run on read-only connections, but a public call moves to the writer when the statement writes, so no public call promises that nothing is written | a public read that can never write, for SQL, Cypher, and a list of reads in one state of the data |
 | `ATTACH`, `VACUUM INTO`, and most `PRAGMA`s are allowed, which is right for a library | an option that forbids them for all connections of a database |
 | the hook that stops a statement is set when the file is opened | a time limit for each call, which also covers the wait for a free reader |
 | results are built whole in memory | a row limit and a size limit that stop the work early |

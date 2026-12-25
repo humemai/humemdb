@@ -375,3 +375,34 @@ fn the_patterns_in_braces_read_the_open_graph() {
     let q = "MATCH (p:Person) RETURN p.name, COUNT { (p)-[:KNOWS]->(f:Person) WHERE f.name = 'b' }, EXISTS { (p)-[:LIKES]->() } ORDER BY p.name";
     assert_eq!(rows(&db, q), "a,1,false; b,0,false");
 }
+
+/// A type that only the `WHERE` of a `CALL ... YIELD` names is read from the open graph too.
+#[test]
+fn the_where_of_a_search_call_reads_the_open_graph() {
+    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT);
+         INSERT INTO doc VALUES (1, 'rust'), (2, 'rust sql');",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX d IF NOT EXISTS FOR (d:doc) ON EACH [d.body]",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "MATCH (a:doc {id: 1}), (b:doc {id: 2}) CREATE (a)-[:LIKES]->(b)",
+        &[],
+    )
+    .unwrap();
+    for w in [
+        "(node)-[:LIKES]->()",
+        "EXISTS { (node)-[:LIKES]->() }",
+        "COUNT { (node)-[:LIKES]->() } = 1",
+    ] {
+        let q = format!(
+            "CALL db.index.fulltext.queryNodes('d', 'rust') YIELD node WHERE {w} RETURN node.id"
+        );
+        assert_eq!(rows(&db, &q), "1", "{w}");
+    }
+}

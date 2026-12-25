@@ -395,6 +395,10 @@ fn each_pattern(
                     .for_each(|i| predicates(&i.expression, &mut inner));
             }
             Clause::Unwind(u) => predicates(&u.expression, &mut inner),
+            Clause::Call(c) => c
+                .where_clause
+                .iter()
+                .for_each(|e| predicates(e, &mut inner)),
             _ => {}
         }
     }

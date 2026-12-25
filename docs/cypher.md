@@ -74,7 +74,7 @@ RETURN p.name, COUNT { MATCH (p)-[:knows]->() } AS friends
 ORDER BY friends DESC
 ```
 
-`EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound, but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.
+`EXISTS { }` stands wherever a boolean may, and `COUNT { }` wherever a number may, in `WHERE`, `RETURN`, `WITH`, and `ORDER BY`. A variable of the statement is that node inside the braces, and a name that is new inside them ends with them. A relationship pattern inside may match a relationship that the outer `MATCH` bound (its variable cannot be written again inside), but two relationship patterns inside one pair of braces never match the same relationship. When the outer node is null, `EXISTS` is false and `COUNT` is 0. They compile as a pattern predicate does, so they use the same indexes.
 
 The inside is one pattern with an optional `WHERE`. A `RETURN`, `WITH`, `UNION`, second `MATCH`, or write inside is refused (`read.where.exists_subquery`, `ext.count_subquery`). Two patterns separated by a comma need `MATCH` before them, and a path inside the braces takes no name.
 

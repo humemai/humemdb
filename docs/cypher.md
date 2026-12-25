@@ -511,7 +511,8 @@ Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
-- List and pattern comprehensions, `reduce`, and `all`, `any`, `none`, and `single` with no `WHERE` (`any(x IN list WHERE ...)` works)
+- List and pattern comprehensions, and `reduce`
+- `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `EXISTS { }` subqueries and regular expressions with `=~`
 - `UNION` and `UNION ALL`
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)

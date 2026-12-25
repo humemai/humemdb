@@ -137,7 +137,7 @@ Why this layout: in the storage study an indexed filter was 13,634 times faster 
 
 ## Key-value
 
-HumemDB has no key-value API. A key-value store is a convention: one table of key and `BLOB` value, declared `WITHOUT ROWID`, with a column for the namespace and one for expiry ([#383](https://github.com/humemai/humemdb/issues/383)). A test of agent-written code found this form and a `kv(namespace)` handle equal. The storage study found `WITHOUT ROWID` smaller (0.85 of the file) and faster (`get` 0.78 and 0.88 of the time) than an ordinary table with a key index.
+HumemDB has no key-value API. A key-value store is a convention: one table of key and `BLOB` value, declared `WITHOUT ROWID`, with a column for the namespace and one for expiry ([#383](https://github.com/humemai/humemdb/issues/383)). A test of agent-written code found this form and a `kv(namespace)` handle equal. The storage study found `WITHOUT ROWID` smaller (0.85 of the file) and faster (`get` 0.78 and 0.88 of the time) than an ordinary table with a key index. Reads of a `WITHOUT ROWID` table always run on SQLite, so counts and sums over the store get [no speed-up from DuckDB](limits.md#how-humemdb-picks-the-engine).
 
 ```python
 import time
@@ -224,7 +224,7 @@ None
 
 ## Time series
 
-A time series is a table with the key `(series, ts)`, declared `WITHOUT ROWID`, so the points of one series are stored together in time order. Use whole seconds (or milliseconds) in an integer column for `ts`.
+A time series is a table with the key `(series, ts)`, declared `WITHOUT ROWID`, so the points of one series are stored together in time order. Use whole seconds (or milliseconds) in an integer column for `ts`. Reads of a `WITHOUT ROWID` table [always run on SQLite](limits.md#how-humemdb-picks-the-engine), so if grouped reads over many points matter more to you, keep the rowid: DuckDB can then run them.
 
 ```python
 t0 = 1767225600  # 2026-01-01T00:00:00Z

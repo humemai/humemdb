@@ -161,8 +161,9 @@ enum Work {
     DropLog,
     /// Remove what [`Database::check_copy_readers`] found, for a routed read.
     Remove,
-    /// Apply the changes waiting to a copy that reads use (`Database::note_writes`): never a setup or a build.
-    KeepUp,
+    /// Apply the changes waiting to a copy that reads use (`Database::note_writes`): never a setup or a build. With the
+    /// predicted time of that catch-up, ns.
+    KeepUp(u64),
 }
 
 /// The copy that this process has open, if any.
@@ -231,8 +232,9 @@ impl Counts {
 #[doc(hidden)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CopyWork {
-    /// Time that calls which used the copy spent before their query: the wait for a catch-up or build of the
-    /// background, and their own catch-up, row counts, log trim, and build.
+    /// Time that calls which used the copy spent before their query: the wait for a catch-up of the background that
+    /// they joined, and their own catch-up, row counts, log trim, and build (not the wait for a rebuild that a routed
+    /// read asked the background thread for).
     pub read_wait_ns: u64,
     /// Catch-ups that a call made itself, their time, and the log entries they applied.
     pub read_catch_ups: u64,
@@ -907,6 +909,13 @@ impl Database {
             }
         }
         *lock(&self.shared.analytics.6) = (-1, -1);
+        // the writes of this handle that the copy will hold: those that commit while the query runs are not in it
+        let held = self
+            .shared
+            .analytics
+            .11
+            .written
+            .load(std::sync::atomic::Ordering::Relaxed);
         let synced = self.sync(&path, &mut slot, &|| false, gate, None);
         self.shared
             .analytics
@@ -958,7 +967,7 @@ impl Database {
                     use std::sync::atomic::Ordering::Relaxed;
                     let keep = &self.shared.analytics.11;
                     keep.rows.store(side.rows, Relaxed);
-                    keep.mark.store(keep.written.load(Relaxed), Relaxed);
+                    keep.mark.store(held, Relaxed);
                     keep.left.store(KEEP_TIMES, Relaxed);
                 }
                 Ok(Gated::Rows(rows, side.schema_version))
@@ -1339,14 +1348,26 @@ impl Database {
             _ => None,
         };
         *build = Build::Running(before);
+        // a background catch-up is no build: it counts no new one, so that a read that the copy answered while one ran
+        // still repays the work before it, and its price is set here, under the lock, so that it never replaces the price
+        // of other work
+        let new = if let Work::KeepUp(price) = work {
+            self.shared
+                .judged
+                .catch_up_price_ns
+                .store(price, std::sync::atomic::Ordering::Relaxed);
+            0
+        } else {
+            1
+        };
         let build_gen = self
             .shared
             .judged
             .build_gen
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
+            .fetch_add(new, std::sync::atomic::Ordering::Relaxed)
+            + new;
         let mut unrepaid = 0;
-        if !matches!(work, Work::DropLog | Work::Remove | Work::KeepUp) {
+        if !matches!(work, Work::DropLog | Work::Remove | Work::KeepUp(_)) {
             // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
             unrepaid = self
                 .shared
@@ -1384,7 +1405,7 @@ impl Database {
                     Ok(())
                 } else if work == Work::DropLog {
                     db.drop_useless_log()
-                } else if work == Work::KeepUp {
+                } else if matches!(work, Work::KeepUp(_)) {
                     db.keep_up();
                     Ok(())
                 } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
@@ -1574,9 +1595,19 @@ impl Database {
         }
         let every = keep.every();
         // a row that the copy holds counts twice: the row, and the entry its trigger writes to the log
-        if total - mark < every.saturating_mul(2)
-            // other work on the copy, or one that failed: looked at again at a later write
-            || !matches!(*lock(&self.shared.analytics.2), Build::Idle)
+        let waiting = (total - mark) / 2;
+        if waiting < every
+            // work on the copy that runs, or a build that failed: looked at again at a later write. A catch-up that
+            // failed on a value was at an older position of the log, and these writes may have mended it
+            || !matches!(
+                *lock(&self.shared.analytics.2),
+                Build::Idle | Build::Failed(Failure { at: 0.., .. })
+            )
+            // a read holds the copy: a read that joined a catch-up now would wait for that read too
+            || matches!(
+                self.shared.analytics.0.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
         {
             return;
         }
@@ -1585,15 +1616,10 @@ impl Database {
         keep.left
             .store(keep.left.load(Relaxed).saturating_sub(1), Relaxed);
         // a read that arrives meanwhile and saves more than this waits for it
-        let price = &self.shared.judged.catch_up_price_ns;
         let rows = keep.rows.load(Relaxed).max(0) as f64;
-        price.store(
-            crate::worth::cost::catchup_ns(rows, i64::try_from(every).unwrap_or(i64::MAX)) as u64,
-            Relaxed,
-        );
-        if !matches!(self.start_work(Work::KeepUp, None), Started::Building) {
-            price.store(0, Relaxed);
-        }
+        let price =
+            crate::worth::cost::catchup_ns(rows, i64::try_from(waiting).unwrap_or(i64::MAX));
+        let _ = self.start_work(Work::KeepUp(price as u64), None);
     }
 
     /// The background catch-up of [`Database::note_writes`]. It applies the log to a copy that is there and usable, and

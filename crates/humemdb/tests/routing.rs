@@ -779,6 +779,8 @@ fn sized(name: &str, n: i64) -> (Database, PathBuf) {
         &[],
     )
     .unwrap();
+    // the tests of what a read does with a backlog keep the background catch-ups (#941) out of the way
+    db.set_copy_keep_every(u64::MAX);
     // builds the copy: an automatic read never waits for a build
     let built = db
         .query_on("SELECT count(*) FROM big", &[], Engine::DuckDb)
@@ -2933,5 +2935,25 @@ fn a_row_that_another_program_replaced_is_found_after_a_background_catch_up() {
     // the read counts before it answers, although the background catch-up left nothing to apply
     let got = db.query_routed(AGG, &[]).unwrap();
     same(AGG, &sqlite_rows(&db), &got.rows);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_catch_up_that_failed_on_a_value_does_not_end_the_background_ones() {
+    let (db, dir) = read_once("keep-up-after-failure", 500);
+    // a text in an INTEGER column: the copy cannot hold it, and the catch-up of the next read fails
+    db.execute("UPDATE big SET grp = 'x' WHERE id = 1", &[])
+        .unwrap();
+    let failed = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(failed.engine, Engine::Sqlite, "{}", failed.reason);
+    db.execute("UPDATE big SET grp = 1 WHERE id = 1", &[])
+        .unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    let before = db.copy_work().background_catch_ups;
+    for _ in 0..12 {
+        append(&db, 100);
+    }
+    assert!(db.copy_work().background_catch_ups > before);
     let _ = std::fs::remove_dir_all(dir);
 }

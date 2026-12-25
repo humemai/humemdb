@@ -2382,11 +2382,16 @@ fn open_sqlite_at(
         // changes an answer. Memory-mapped reads stay off: the checksum VFS refuses them anyway
         // (`cksmFetch`), and an I/O error under mmap is a signal that ends the process.
         conn.execute_batch(&format!(
-            "PRAGMA journal_size_limit = {LOG_LIMIT}; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0"
+            "PRAGMA journal_size_limit = {LOG_LIMIT}; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0; \
+             PRAGMA wal_autocheckpoint = {CHECKPOINT_PAGES}"
         ))?;
     }
     Ok(conn)
 }
+
+/// The pages in the log after which a commit also copies the log into the database file. SQLite's own default is 1,000;
+/// with 4,000 fewer commits pay for that copy (#911).
+const CHECKPOINT_PAGES: i64 = 4_000;
 
 /// The size that SQLite cuts the log file back to when the log restarts.
 const LOG_LIMIT: i64 = 64 << 20;

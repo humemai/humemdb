@@ -814,11 +814,16 @@ fn build_time(a: &[String]) -> R<()> {
                 remove(&["-duckdb", "-duckdb.wal"]);
                 let (work, cpu, other) = (db.copy_work(), cpu_ns("/proc/self/stat"), others());
                 let t = Instant::now();
-                db.analytical_internal("SELECT 1", &[])?;
+                // a build that the writer outruns gives up (humemdb#1039): that is a result, not a failed run
+                let gave_up = match db.analytical_internal("SELECT 1", &[]) {
+                    Ok(_) => false,
+                    Err(e) if e.to_string().contains("SQLite's log grew too large") => true,
+                    Err(e) => return Err(e.into()),
+                };
                 let wall = t.elapsed().as_nanos() as u64;
                 let cpu = (cpu_ns("/proc/self/stat") - cpu).saturating_sub(others() - other);
                 let build = db.copy_work().build_ns - work.build_ns;
-                if build == 0 {
+                if build == 0 && !gave_up {
                     return Err("no build was made".into());
                 }
                 let (tables, sized_rows, value_bytes) = db.copy_size_now()?;
@@ -829,7 +834,7 @@ fn build_time(a: &[String]) -> R<()> {
                 };
                 writeln!(
                     out,
-                    "{{\"k\":\"build\",\"table\":\"{shape}\",\"rows\":{rows},\"beside\":{beside},\"rep\":{rep},\"wall_ns\":{wall},\"build_ns\":{build},\"cpu_ns\":{cpu},\"tables\":{tables},\"sized_rows\":{sized_rows},\"value_bytes\":{value_bytes},\"sqlite_bytes\":{},\"copy_bytes\":{},\"peak_rss_kib\":{}}}",
+                    "{{\"k\":\"build\",\"table\":\"{shape}\",\"rows\":{rows},\"beside\":{beside},\"rep\":{rep},\"gave_up\":{gave_up},\"wall_ns\":{wall},\"build_ns\":{build},\"cpu_ns\":{cpu},\"tables\":{tables},\"sized_rows\":{sized_rows},\"value_bytes\":{value_bytes},\"sqlite_bytes\":{},\"copy_bytes\":{},\"peak_rss_kib\":{}}}",
                     size("") + size("-wal"),
                     size("-duckdb") + size("-duckdb.wal"),
                     vm_hwm_kib()

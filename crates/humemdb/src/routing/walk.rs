@@ -11,14 +11,16 @@
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
 //! * `a / b` with a REAL among them is `humemdb_nan_null(a / NULLIF(b, 0))`;
+//! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
 //! * `round` is `humemdb_round`, which asks SQLite;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, Literal, Name,
-    NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator,
+    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, LikeOperator,
+    Literal, Name, NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder,
+    UnaryOperator,
 };
 
 use super::{
@@ -31,6 +33,10 @@ use crate::exact_sum::GAVE_UP;
 
 /// Deeper than this, the statement stays on SQLite (#857: the walk is recursive, the parser is not).
 pub const MAX_DEPTH: usize = 200;
+/// SQLite refuses a `LIKE` pattern longer than this many bytes.
+const MAX_PATTERN: usize = 50_000;
+const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
 /// The start of the names that the walk makes up. A statement that holds it is not walked (`parse.rs`).
@@ -318,6 +324,12 @@ fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
         Expr::InSelect { lhs, rhs, .. } => params_in(lhs, d)? + params_in_select(rhs, d)?,
         Expr::Exists(s) | Expr::Subquery(s) => params_in_select(s, d)?,
         Expr::FunctionCall { args, .. } => all(args.unwrap_or_default())?,
+        Expr::Like {
+            lhs, rhs, escape, ..
+        } => {
+            let escape = escape.map_or(Ok(0), |e| params_in(e, d))?;
+            params_in(lhs, d)? + params_in(rhs, d)? + escape
+        }
         Expr::Case {
             base,
             when_then_pairs,
@@ -1084,6 +1096,7 @@ impl Walk<'_> {
             Expr::InSelect { .. } => self.in_select(e, scope, depth),
             Expr::Exists(s) => self.exists(s, scope, depth),
             Expr::Subquery(s) => self.subquery(s, scope, depth),
+            Expr::Like { .. } => self.like(e, scope),
             Expr::Case { .. } => Ok(self.case(e, false, scope, depth)?.0),
             Expr::FunctionCall { name, args, .. } if choosing(name.0) => Ok(self
                 .coalesce(name.0, args.unwrap_or_default(), false, scope, depth)?
@@ -1182,11 +1195,6 @@ impl Walk<'_> {
                     ex: Ex::new(T::Integer),
                     sql: format!("{}(*)", name.0),
                 }
-            }
-            Expr::Like { .. } => {
-                return Err(
-                    "`LIKE`, `GLOB`, `REGEXP`, and `MATCH` do not mean the same in DuckDB".into(),
-                );
             }
             Expr::Cast { .. } => return Err("`CAST` does not mean the same in DuckDB".into()),
             Expr::Collate(..) => return Err("`COLLATE` does not mean the same in DuckDB".into()),
@@ -1357,11 +1365,16 @@ impl Walk<'_> {
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
         }
-        if name.0.eq_ignore_ascii_case("round") {
+        let scalar = name.0.to_ascii_lowercase();
+        if matches!(scalar.as_str(), "round" | "substr" | "substring") {
             if distinctness.is_some() {
                 return Err("`DISTINCT` in a function that is no aggregate".into());
             }
-            return self.round(args.unwrap_or_default(), scope, depth);
+            let args = args.unwrap_or_default();
+            return match scalar.as_str() {
+                "round" => self.round(args, scope, depth),
+                _ => self.substr(args, scope),
+            };
         }
         let f = rules::aggregate_name(name.0)?;
         self.seen.aggregate = true;
@@ -1496,7 +1509,11 @@ impl Walk<'_> {
             let mut sql = head.clone();
             for ((lead, value), (_, zero)) in parts.iter().zip(&branches) {
                 sql.push_str(lead);
-                sql.push_str(if without_zeros && *zero { "NULL" } else { value });
+                sql.push_str(if without_zeros && *zero {
+                    "NULL"
+                } else {
+                    value
+                });
             }
             sql.push_str(" END");
             sql
@@ -1552,6 +1569,87 @@ impl Walk<'_> {
             },
             rest,
         ))
+    }
+
+    /// The column of TEXT that `LIKE` and `substr` read: a column alone, since its text is written more than
+    /// once, which a `?` or a long expression would not stand.
+    fn text_column(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<String> {
+        if !matches!(
+            unbracketed(e),
+            Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..)
+        ) {
+            return Err("`LIKE` and `substr` are checked for a column alone".into());
+        }
+        let node = self.leaf(unbracketed(e), scope)?;
+        if node.ex.t != T::Text {
+            return Err("`LIKE` and `substr` of a value that is not known to be TEXT".into());
+        }
+        Ok(node.sql)
+    }
+
+    /// `x [NOT] LIKE 'pattern'`. SQLite folds the case of ASCII letters alone and reads a text up to its first
+    /// NUL: both sides are written in lower case ASCII, and a text with a NUL gives up.
+    fn like(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<Node> {
+        let Expr::Like {
+            lhs,
+            not,
+            op: LikeOperator::Like,
+            rhs,
+            escape: None,
+        } = e
+        else {
+            return Err("`GLOB`, `REGEXP`, `MATCH`, and `LIKE` with `ESCAPE` do not mean the same in DuckDB".into());
+        };
+        let pattern = match unbracketed(rhs) {
+            Expr::Literal(Literal::String(p)) if p.len() < MAX_PATTERN && !p.contains('\0') => p,
+            _ => return Err("a `LIKE` pattern that is not a short written text".into()),
+        };
+        let x = self.text_column(lhs, scope)?;
+        let folded = if pattern.chars().any(|c| c.is_ascii_alphabetic()) {
+            format!("translate({x}, '{UPPER}', '{LOWER}')")
+        } else {
+            x.clone()
+        };
+        self.seen.folds = true;
+        Ok(Node {
+            ex: Ex::CONDITION,
+            sql: format!(
+                "(CASE WHEN strpos({x}, chr(0)) > 0 THEN error('{GAVE_UP}a text with a NUL') ELSE {folded} {}LIKE {} END)",
+                if *not { "NOT " } else { "" },
+                pattern.to_ascii_lowercase()
+            ),
+        })
+    }
+
+    /// `substr(column, start[, length])` with written integers, `start` from 1: characters in both engines. SQLite
+    /// reads a text up to its first NUL, so one with a NUL gives up.
+    fn substr(&mut self, args: &[Expr<'_>], scope: &Scope<'_>) -> R<Node> {
+        let written = |e: &Expr<'_>, least: u32| match e {
+            Expr::Literal(Literal::Numeric(n)) => n
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (least..1 << 30).contains(v)),
+            _ => None,
+        };
+        let (x, from, length) = match args {
+            [x, from] => (x, written(from, 1), None),
+            [x, from, length] => (x, written(from, 1), Some(written(length, 0))),
+            _ => return Err("`substr` with another number of arguments".into()),
+        };
+        let (Some(from), Some(length)) = (from, length.map_or(Some(None), |l| l.map(Some))) else {
+            return Err(
+                "`substr` that does not start and stop at written integers, the start at 1 or more"
+                    .into(),
+            );
+        };
+        let x = self.text_column(x, scope)?;
+        let length = length.map(|l| format!(", {l}")).unwrap_or_default();
+        Ok(Node {
+            ex: Ex::new(T::Text),
+            sql: format!(
+                "(CASE WHEN strpos({x}, chr(0)) > 0 THEN error('{GAVE_UP}a text with a NUL') ELSE substr({x}, {from}{length}) END)"
+            ),
+        })
     }
 
     fn round(&mut self, args: &[Expr<'_>], scope: &Scope<'_>, depth: usize) -> R<Node> {

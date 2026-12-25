@@ -1034,6 +1034,12 @@ impl Database {
                     .into(),
             );
         }
+        if self.writer_has_case_like() {
+            return Err(
+                "this handle set `PRAGMA case_sensitive_like`, which the copy does not follow"
+                    .into(),
+            );
+        }
         // the build that was last started when this read began: a build that starts after it was not used by this read
         let started_builds = self
             .shared

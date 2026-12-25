@@ -546,9 +546,7 @@ fn sqlite_round(x: f64, n: i64) -> rusqlite::Result<f64> {
         static DB: rusqlite::Result<rusqlite::Connection> = rusqlite::Connection::open_in_memory();
     }
     DB.with(|db| {
-        let db = db
-            .as_ref()
-            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let db = db.as_ref().map_err(|_| rusqlite::Error::InvalidQuery)?;
         db.prepare_cached("SELECT round(?1, ?2)")?
             .query_row((x, n), |r| r.get(0))
     })
@@ -598,10 +596,7 @@ unsafe extern "C" fn round(
     if !matches!(done, Ok(Ok(()))) {
         // SAFETY: `info` is the pointer DuckDB passed to this call; the text is static
         unsafe {
-            ffi::duckdb_scalar_function_set_error(
-                info,
-                c"internal error in humemdb_round".as_ptr(),
-            )
+            ffi::duckdb_scalar_function_set_error(info, c"internal error in humemdb_round".as_ptr())
         };
     }
 }

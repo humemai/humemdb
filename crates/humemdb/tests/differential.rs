@@ -507,7 +507,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 14] = [
+const TYPED_CLASSES: [(&str, &[&str]); 15] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -660,6 +660,17 @@ const TYPED_CLASSES: [(&str, &[&str]); 14] = [
             "SELECT CASE WHEN count(*) {o} 3 THEN 'many' ELSE 'few' END, CASE WHEN {n} THEN t END AS c FROM e GROUP BY c ORDER BY c",
             "SELECT id FROM e WHERE CASE WHEN i > 0 THEN t ELSE '' END {o} 'a' ORDER BY id",
             "SELECT sum(i) * CASE WHEN 1 THEN 2 ELSE 3 END FROM e",
+        ],
+    ),
+    (
+        "LIKE and substr",
+        &[
+            "SELECT id, t LIKE 'a%', t NOT LIKE '%B', t LIKE '_', t LIKE '%é%', t LIKE '0_' FROM e ORDER BY id",
+            "SELECT count(*) FROM e WHERE t LIKE '%A%' OR t LIKE ''",
+            "SELECT id, substr(t, 1), substr(t, 2, 1), substr(t, 9), substring(t, 1, 0) FROM e ORDER BY id",
+            "SELECT substr(t, 1, 2) AS p, count(*) FROM e GROUP BY p ORDER BY p",
+            "SELECT sum(CASE WHEN t LIKE '1%' THEN s ELSE 0 END), sum(CASE WHEN substr(t, 1, 1) = 'a' THEN 1 ELSE 0 END) FROM e",
+            "SELECT id FROM e WHERE substr(t, 1, 1) IN ('a', '0', ' ') AND t LIKE '%' ORDER BY id",
         ],
     ),
 ];
@@ -4952,4 +4963,156 @@ fn a_grouped_expression_used_again_is_answered_by_the_copy_as_by_sqlite() {
         assert_eq!(copy.engine, Engine::DuckDb, "{sql}: {}", copy.reason);
         assert_eq!(sqlite.rows.to_values(), copy.rows.to_values(), "{sql}");
     }
+}
+
+/// The edge values of the rules that widened the router: `LIKE` (ASCII case, `_` of one character, a NUL), `substr`
+/// (characters, a NUL), a `CASE` or `coalesce` in a sum that meets no REAL (the INTEGER 0), a division of REALs,
+/// `round` at its halves and limits, and sums of expressions that overflow or have no value.
+#[test]
+fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
+    let dir = scratch("widened");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch("CREATE TABLE w (id INTEGER PRIMARY KEY, s TEXT, r REAL, i INTEGER)")
+        .unwrap();
+    let texts = [
+        "",
+        "a",
+        "A",
+        "abc",
+        "aBc",
+        "é",
+        "É",
+        "e\u{301}",
+        "👍a",
+        "ß",
+        "İ",
+        "K",
+        "a%c",
+        "a_c",
+        "a\\c",
+        "a\nc",
+        "a\0b",
+        "\0",
+        "special 1 requests",
+        "PROMO BRASS",
+    ];
+    let reals = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        2.5,
+        -2.5,
+        1.005,
+        2.675,
+        4503599627370495.5,
+        4503599627370497.0,
+        1e300,
+        -1e300,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        5e-324,
+        0.1,
+        123456.789012345,
+    ];
+    for (n, t) in texts.iter().enumerate() {
+        let r = Value::Real(reals[n % reals.len()]);
+        db.execute(
+            "INSERT INTO w (s, r, i) VALUES (?1, ?2, ?3)",
+            &[Value::from(*t), r, int(n as i64 - 3)],
+        )
+        .unwrap();
+    }
+    db.execute("INSERT INTO w (s, r, i) VALUES (NULL, NULL, NULL)", &[])
+        .unwrap();
+    let mut t = Tally::default();
+    let patterns = [
+        "%",
+        "_",
+        "__",
+        "a%",
+        "%C",
+        "%b%",
+        "a_c",
+        "é",
+        "É",
+        "e_",
+        "a\\%c",
+        "a\\c",
+        "a\n%",
+        "k",
+        "%s",
+        "%special%requests%",
+        "PROMO%",
+        "%brass",
+        "👍_",
+        "i",
+    ];
+    // one row at a time too, so that a row that gives up (a NUL) does not hide the others
+    for id in 1..=texts.len() as i64 + 1 {
+        for p in patterns {
+            let sql = format!("SELECT s LIKE '{p}', s NOT LIKE '{p}' FROM w WHERE id = {id}");
+            diff(&db, &sql, &[], &mut t);
+        }
+        for args in ["1", "2", "1, 0", "1, 1", "2, 2", "3, 100", "100"] {
+            diff(
+                &db,
+                &format!("SELECT substr(s, {args}) FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+        }
+        for sql in [
+            "round(r), round(r, 0), round(r, 1), round(r, 2), round(r, 15), round(r, 30), round(r, 99), round(i, 2)",
+            "r / r, r / 0.0, r / -0.0, 1.0 / r, i / r, r / i, (r - r) / 2.0",
+            "coalesce(r, 0.5), CASE WHEN r THEN 'y' ELSE 'n' END, CASE r WHEN 0.5 THEN i END",
+        ] {
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+        }
+        for sql in [
+            "sum(CASE WHEN i > 100 THEN r ELSE 0 END)",
+            "sum(CASE WHEN i > 0 THEN r ELSE 0 END)",
+            "sum(coalesce(r, 0)), avg(coalesce(r, 0))",
+            "sum(r * r), sum(r - r), sum(r * 0), avg(r * (1 - r)), sum(i * i), sum(r / i)",
+        ] {
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id = {id}"),
+                &[],
+                &mut t,
+            );
+            diff(
+                &db,
+                &format!("SELECT {sql} FROM w WHERE id <= {id}"),
+                &[],
+                &mut t,
+            );
+        }
+    }
+    for sql in [
+        "SELECT sum(CASE WHEN s = 'a' THEN r ELSE 0 END) FROM w WHERE s = 'b'",
+        "SELECT i / 2 AS g, sum(CASE WHEN i > 100 THEN r ELSE 0 END) FROM w GROUP BY g ORDER BY g",
+        "SELECT sum(i) * coalesce(2, i) FROM w",
+        "SELECT count(*) FROM w WHERE substr(s, 1, 1) = 'a'",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    assert!(t.routed > t.kept, "routed {} kept {}", t.routed, t.kept);
+    // the copy does not follow the pragma, so the handle's reads stay on SQLite from then on
+    db.execute("PRAGMA case_sensitive_like = ON", &[]).unwrap();
+    let got = db
+        .query_on(
+            "SELECT count(*) FROM w WHERE s LIKE 'A%'",
+            &[],
+            Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -239,7 +239,10 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
             } else if number(a) && number(b) && (a.t == T::Real || b.t == T::Real) {
                 Ok(Ex::new(T::Real))
             } else {
-                Err("a `/` of values that are not two integers, or numbers with a REAL among them".into())
+                Err(
+                    "a `/` of values that are not two integers, or numbers with a REAL among them"
+                        .into(),
+                )
             }
         }
         O::Modulus => Err("`%` does not mean the same in DuckDB".into()),
@@ -288,7 +291,10 @@ pub fn choice(branches: &[(Ex, bool)], summed: bool) -> R<(Ex, bool)> {
     if summed && real && typed().all(|(e, zero)| e.t == T::Real || *zero) {
         return Ok((Ex::new(T::Real), true));
     }
-    Err("a CASE or coalesce whose branches have different types, which SQLite keeps row by row".into())
+    Err(
+        "a CASE or coalesce whose branches have different types, which SQLite keeps row by row"
+            .into(),
+    )
 }
 
 /// `round(x)` and `round(x, n)` of a number, which is a REAL also for an INTEGER. `digits`: the second

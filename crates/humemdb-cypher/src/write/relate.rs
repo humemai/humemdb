@@ -7,17 +7,21 @@
 //! for each of them. A node that is not there gives no row to insert, as the `MATCH` of the steps
 //! gives none.
 //!
+//! A `CREATE` can also make one or both of the two nodes (#987), as in `MATCH (t:M {key: $j})
+//! CREATE (:L {key: $i})-[:R]->(t)`: each new node is one insert, as in [`super::direct`], before
+//! the relationship's. A matched node that is not there leaves nothing, so the runner rolls back.
+//!
 //! Like [`super::direct::Direct`], the plan never decides that something is allowed that the
 //! program refuses: on any doubt (a value of another type, a null, a trigger, two rows that the
 //! pattern finds, an error of SQLite) the runner rolls back to the savepoint of the statement and
 //! runs the steps, which give the rows or the error.
 
-use super::direct::{Affinity, Column, literal};
+use super::direct::{Affinity, Column, MOST_REFERRING, NewRow, literal, new_node};
 use super::merging::{Last, Made};
 use super::upsert::{Values, guards, ordinary};
-use super::{Insert, Link, Mapping, Part, TableFacts, Typer, quote};
+use super::{Compiled, Insert, Link, Mapping, Part, TableFacts, Typer, quote};
 use crate::mapping::{Collation, End, NodeSource, RelationshipOrigin};
-use crate::resolve::{BinaryOp, Clause, Expr, NewRel, VarId, VarKind};
+use crate::resolve::{BinaryOp, Clause, Expr, NewNode, NewRel, VarId, VarKind};
 
 /// The plan: see the module.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +51,15 @@ pub struct Relate {
     pub doubts: Vec<String>,
     /// The notices of a relationship that a `MERGE` makes.
     pub notices: Vec<String>,
+    /// The new nodes of a `CREATE` that makes one or both ends with the relationship (#987), in
+    /// the order of the pattern. Their values are those of `columns` after the relationship's.
+    pub nodes: Vec<NewRow>,
+    /// How many of the values of a row are the relationship's: the two keys and its properties.
+    pub width: usize,
+    /// For a matched node in a table that also gets a new node: a query that returns a row when
+    /// the node is there, `?1` its key, and which of the two keys that is. It is asked for every
+    /// row before anything is written, as the `MATCH` reads before the `CREATE` writes.
+    pub present: Vec<(usize, String)>,
 }
 
 /// Whether the column `key` of a table holds no value twice.
@@ -89,13 +102,14 @@ struct Found<'m, 'a> {
 }
 
 /// What the `MATCH` clauses bind: each of `vars` found by an equality on the key of its one
-/// table, and nothing else.
+/// table, and nothing else. An end that is not in `vars` is `None`.
 fn matched<'m, 'a>(
     typer: &Typer<'a>,
     clauses: &'a [Clause],
     mapping: &'m Mapping,
-    vars: [VarId; 2],
-) -> Option<[Found<'m, 'a>; 2]> {
+    ends: [VarId; 2],
+    vars: &[VarId],
+) -> Option<[Option<Found<'m, 'a>>; 2]> {
     let mut paths = Vec::new();
     let mut filters = Vec::new();
     for c in clauses {
@@ -117,9 +131,9 @@ fn matched<'m, 'a>(
             conjuncts(f, &mut filters);
         }
     }
-    if vars[0] == vars[1]
-        || paths.len() != 2
-        || filters.len() != 2
+    if ends[0] == ends[1]
+        || paths.len() != vars.len()
+        || filters.len() != vars.len()
         || vars.iter().any(|v| !paths.contains(v))
     {
         return None;
@@ -157,7 +171,44 @@ fn matched<'m, 'a>(
             value,
         })
     };
-    Some([end(vars[0])?, end(vars[1])?])
+    let [a, b] = ends.map(|v| {
+        if vars.contains(&v) {
+            end(v).map(Some)
+        } else {
+            Some(None)
+        }
+    });
+    Some([a?, b?])
+}
+
+/// A new node at one end of the relationship, found by the key value that it is written with.
+fn made<'m, 'a>(mapping: &'m Mapping, node: &'a NewNode) -> Option<Found<'m, 'a>> {
+    let source = &mapping.nodes[node.source];
+    let [key] = source.key.as_slice() else {
+        return None;
+    };
+    let facts = mapping.tables.get(&source.table)?;
+    if !ordinary(mapping, node.source)
+        || !node.open.is_empty()
+        || node.pattern_open > 0
+        || !unique(facts, &source.key)
+        || !collated_as_declared(mapping, &source.table, facts)
+    {
+        return None;
+    }
+    let (property, value) = node.properties.iter().find_map(|(p, value)| {
+        let property = &source.properties[*p];
+        property
+            .column
+            .eq_ignore_ascii_case(key)
+            .then_some((property, value))
+    })?;
+    Some(Found {
+        source,
+        key,
+        property,
+        value,
+    })
 }
 
 pub(super) fn plan<'a>(
@@ -182,8 +233,10 @@ pub(super) fn plan<'a>(
         rest => (None, rest),
     };
     let (write, reading) = rest.split_last()?;
-    // the relationship, its insert, and how many of its properties the pattern of a MERGE has
-    let (rel, insert, merge): (&NewRel, &Insert, _) = match (write, parts) {
+    // the relationship, its insert, how many of its properties the pattern of a MERGE has, and
+    // the nodes that a CREATE makes with it
+    let none: &[(&NewNode, Compiled)] = &[];
+    let (rel, insert, merge, new): (&NewRel, &Insert, _, _) = match (write, parts) {
         (
             Clause::Create {
                 nodes,
@@ -202,9 +255,13 @@ pub(super) fn plan<'a>(
             linked.as_slice(),
         ) {
             ([rel], [Link::Row(insert)], [linked])
-                if nodes.is_empty() && compiled.is_empty() && linked.notices.is_empty() =>
+                if nodes.len() == compiled.len()
+                    && compiled
+                        .iter()
+                        .all(|(n, _)| n.var == rel.from || n.var == rel.to)
+                    && linked.notices.is_empty() =>
             {
-                (rel, insert, None)
+                (rel, insert, None, compiled.as_slice())
             }
             _ => return None,
         },
@@ -222,7 +279,12 @@ pub(super) fn plan<'a>(
             else {
                 return None;
             };
-            (rel, insert, Some((*pattern, from, &merging.step.notices)))
+            (
+                rel,
+                insert,
+                Some((*pattern, from, &merging.step.notices)),
+                none,
+            )
         }
         _ => return None,
     };
@@ -247,7 +309,21 @@ pub(super) fn plan<'a>(
     {
         return None;
     }
-    let [from, to] = matched(typer, reading, mapping, [rel.from, rel.to])?;
+    let vars: Vec<VarId> = [rel.from, rel.to]
+        .into_iter()
+        .filter(|v| new.iter().all(|(n, _)| n.var != *v))
+        .collect();
+    let [from, to] = matched(typer, reading, mapping, [rel.from, rel.to], &vars)?;
+    let fresh = [from.is_none(), to.is_none()];
+    let made_of = |var: VarId| made(mapping, new.iter().find(|(n, _)| n.var == var)?.0);
+    let from = match from {
+        Some(found) => found,
+        None => made_of(rel.from)?,
+    };
+    let to = match to {
+        Some(found) => found,
+        None => made_of(rel.to)?,
+    };
     let list = unwind.clone();
     let mut values = Values {
         typer,
@@ -301,7 +377,18 @@ pub(super) fn plan<'a>(
         values.add(property, value, false)?;
         written.push(quote(&column.column));
     }
-    if unwind.is_some() && !values.lists {
+    let width = values.columns.len();
+    // the new nodes: their values follow the relationship's
+    let (mut columns, mut lists) = (values.columns, values.lists);
+    let mut nodes = Vec::new();
+    for (node, compiled) in new {
+        let row = new_node(typer, mapping, node, &compiled.insert, &unwind, &mut lists)?;
+        columns.extend(row.columns.iter().cloned());
+        nodes.push(row);
+    }
+    // the lookups of all the new nodes are kept prepared together
+    let lookups: usize = nodes.iter().map(|n: &NewRow| n.referring.len()).sum();
+    if lookups > MOST_REFERRING || (unwind.is_some() && !lists) {
         return None;
     }
     // a column that the statement leaves out gets a literal default or none
@@ -373,7 +460,28 @@ pub(super) fn plan<'a>(
         )
     });
     let (shadow, from_null) = guards(mapping, from.source, names, from.key);
-    let (_, to_null) = guards(mapping, to.source, names, to.key);
+    // the shadow query names the table whose triggers it finds: each end that is made has one
+    let (to_shadow, to_null) = guards(mapping, to.source, names, to.key);
+    let present = [&from, &to]
+        .into_iter()
+        .enumerate()
+        .filter(|(i, end)| {
+            !fresh[*i]
+                && new.iter().any(|(n, _)| {
+                    mapping.nodes[n.source]
+                        .table
+                        .eq_ignore_ascii_case(&end.source.table)
+                })
+        })
+        .map(|(i, end)| {
+            let c = quote(end.key);
+            let sql = format!(
+                "SELECT 1 FROM main.{} WHERE {c} = ?1 AND {c} = ?1 COLLATE BINARY",
+                quote(&end.source.table)
+            );
+            (i, sql)
+        })
+        .collect();
     let trigger = format!(
         "SELECT 1 FROM temp.sqlite_schema WHERE type = 'trigger' AND tbl_name COLLATE NOCASE = {} LIMIT 1",
         super::text(table)
@@ -396,13 +504,24 @@ pub(super) fn plan<'a>(
         }
         _ => None,
     };
-    let doubts = [Some(shadow), Some(trigger), from_null, to_null, edge_null]
-        .into_iter()
-        .flatten()
-        .collect();
+    let to_shadow = fresh[1].then_some(to_shadow);
+    let doubts = [
+        Some(shadow),
+        to_shadow,
+        Some(trigger),
+        from_null,
+        to_null,
+        edge_null,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     Some(Relate {
         unwind,
-        columns: values.columns,
+        columns,
+        width,
+        nodes,
+        present,
         find,
         insert: sql,
         checked,

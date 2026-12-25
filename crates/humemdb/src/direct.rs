@@ -468,7 +468,7 @@ impl Connection {
         if asks(&u.shadow)?
             || u.null_key
                 .as_deref()
-                .map(&asks)
+                .map(asks)
                 .transpose()?
                 .unwrap_or(false)
         {

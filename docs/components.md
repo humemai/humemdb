@@ -48,7 +48,7 @@ Pins that move together:
 | DuckDB | 2.0.1 | MIT | `=1.20001.0` in `crates/humemdb/Cargo.toml` (normal; exact requirement; features `bundled`, `json`; default features off). Update rule: Optional (feature `analytics`). Pinned exactly, the version the harness of #431 and the notes measured; `bundled` compiles DuckDB, so no system library is needed. No default features: the default `download-lib` builds `ureq` and `webpki-roots` (CDLA-Permissive-2.0, which deny.toml does not allow) to fetch a prebuilt library, and an embedded copy needs no network. `json` compiles DuckDB's own JSON extension in (#872): the copy installs and loads none, so what is not compiled in is not there. Behind the `analytics` feature, which the Python package turns on, see below. |
 | tiervec, through the vector contract | not in the tree |  | first needed: later (see humemai/tiervec#499, #500 and #479) |
 | `pyo3` | 0.30.1 | MIT OR Apache-2.0 | `=0.30.1` in `crates/humemdb-python/Cargo.toml` (normal; exact requirement; features `abi3-py311`). Update rule: Pinned exactly; the stable ABI of CPython 3.11 and later, one wheel per platform (decided 2026-12-01, docs/README.md). Dependabot proposes each new release; a bump keeps abi3-py311 unless the lowest Python moves. |
-| Rust toolchain | 1.100.1 |  | `rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` 1.94 in the workspace `Cargo.toml` is the floor for a build with another compiler |
+| Rust toolchain | 1.101.0 |  | `rust-toolchain.toml` names this exact release, and CI installs it from that file; `rust-version` 1.94 in the workspace `Cargo.toml` is the floor for a build with another compiler |
 
 ## SQLite compile options
 

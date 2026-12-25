@@ -58,6 +58,44 @@ refused inside a block
     - Outside a block, a read sees the last commit, and a write raises `ProgrammingError`, because the call holds the writer. In a `:memory:` database a read raises `ProgrammingError` too.
     - Inside a block, a read sees the rows inserted so far, and a write is part of the call. The block cannot end, and no second `executemany` with more than one chunk can start in it, until the call ends.
 
+## Read-only transactions
+
+A block takes the write lock, so writers wait until it ends. When several reads have to fit together and nothing is written, such as a memory, its relationships, and its history, use a read-only one:
+
+```python
+import humemdb
+
+conn = humemdb.connect("snapshot.db")
+writer = humemdb.connect("snapshot.db")
+conn.execute("CREATE TABLE memory(id INTEGER PRIMARY KEY, body TEXT)")
+
+with conn.transaction(read_only=True):
+    print(conn.execute("SELECT count(*) FROM memory").fetchone()[0])
+    writer.execute("INSERT INTO memory(body) VALUES ('new')")
+    print(conn.cypher("MATCH (m:memory) RETURN count(*) AS n").single()["n"])
+    try:
+        conn.execute("DELETE FROM memory")
+    except humemdb.ProgrammingError:
+        print("a write is refused")
+print(conn.execute("SELECT count(*) FROM memory").fetchone()[0])
+```
+
+```text
+0
+0
+a write is refused
+1
+```
+
+- The block sees the database as it was when it began, whoever commits meanwhile, another process too. It takes no write lock.
+- It takes `SELECT`, `WITH`, and `VALUES` statements that only read, and Cypher reads. Anything else raises `ProgrammingError`, and the block goes on.
+- Its reads run on SQLite, also where the DuckDB copy would answer outside it.
+- It runs on a read-only connection of its own, apart from the pool of readers. So it needs a database in a file, and it is refused while the handle has temp tables, temp views, or attached databases.
+- Keep it short. While it is open, SQLite cannot restart the WAL file, so the file grows with every write and does not shrink.
+- In Rust it is `db.read_transaction(|tx| ...)`, or `db.begin_read()` for one that you end yourself.
+
+A single `SELECT` or Cypher query needs no block: it already sees one state.
+
 ## Begin by hand
 
 Code written for `sqlite3` begins a transaction with `execute("BEGIN")` and ends it with `commit()` or `rollback()`. That works here, and it is the same transaction as `with conn.transaction():`.

@@ -429,6 +429,9 @@ struct Shared {
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
+    /// The read-only connections of the read-only transactions ([`Database::begin_read`]): apart
+    /// from `readers`, so that a block that lasts never leaves a read waiting for a reader.
+    snapshots: Pool,
     /// The transaction block that holds the writer: a call on the `Database` from its thread
     /// that needs the writer would wait for itself.
     holder: Mutex<Option<Hold>>,
@@ -705,6 +708,7 @@ impl Database {
         }
         self.shared.writer.drain();
         self.shared.readers.drain();
+        self.shared.snapshots.drain();
         if !self.checksums()? {
             return Err(Error::Open(
                 "the file has no checksums after VACUUM: it was rewritten with another page \
@@ -775,6 +779,13 @@ impl Database {
                 ),
                 readers: Pool::new(
                     readers,
+                    true,
+                    options.progress.clone(),
+                    options.checksums,
+                    options.durability,
+                ),
+                snapshots: Pool::new(
+                    usize::MAX,
                     true,
                     options.progress,
                     options.checksums,
@@ -877,37 +888,18 @@ impl Database {
         {
             conn.take_settings(&self.shared)?;
             // a read only statement leaves nothing for the writer's after-statement steps
-            if let Some(found) = self.read_checked(&conn, sql, kind, params)? {
+            if let Some(found) = conn.read_checked(sql, kind, params)? {
                 return Ok(found);
             }
             return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
         }
         if plain_read
             && let Some(reader) = self.reader()?
-            && let Some(found) = self.read_checked(&reader, sql, kind, params)?
+            && let Some(found) = reader.read_checked(sql, kind, params)?
         {
             return Ok(found);
         }
         self.on_writer(|c| c.query_with(&self.shared, sql, kind, params))
-    }
-
-    /// A read on `c`, a reader or the idle writer, when the statement is read only and does not
-    /// read the connection's own state; `None` when it is not, and the writer has to run it.
-    fn read_checked(
-        &self,
-        c: &Connection,
-        sql: &str,
-        kind: Kind,
-        params: &[Value],
-    ) -> Result<Option<Rows>> {
-        c.seen.state.store(false, Ordering::Relaxed);
-        let mut st = c.prepare_as(sql, kind)?;
-        if st.readonly() && !c.seen.state.load(Ordering::Relaxed) {
-            return rows(&mut st, params).map(Some);
-        }
-        // not a read after all: this statement is not kept
-        st.discard();
-        Ok(None)
     }
 
     /// The declared type of each column of a SQL statement in its table (SQLite's
@@ -1058,6 +1050,60 @@ impl Database {
         tx.conn().begin(&self.shared)?;
         *lock(&self.shared.holder) = Some(hold);
         Ok(tx)
+    }
+
+    /// Run `f` in one read-only transaction: every SQL and Cypher read in it sees the database as
+    /// it was when the block began, also while this or another process commits. It runs on a
+    /// read-only connection of its own and never holds the write lock, so writers go on. A write
+    /// in it fails with [`Error::Misuse`], and every read in it runs on SQLite, not on the DuckDB
+    /// copy. While it is open, SQLite cannot restart the WAL file, so a long one lets that file
+    /// grow. It needs a database in a file.
+    pub fn read_transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let conn = self.read_snapshot()?;
+        // the drop of `conn` rolls back, which ends a read
+        f(&Transaction {
+            conn: &conn,
+            shared: &self.shared,
+        })
+    }
+
+    /// [`Database::read_transaction`] for a caller that cannot pass a closure, such as Python's
+    /// `with conn.transaction(read_only=True):`. It ends at [`OwnedTransaction::commit`],
+    /// [`OwnedTransaction::rollback`], or its drop.
+    pub fn begin_read(&self) -> Result<OwnedTransaction> {
+        let conn = self.read_snapshot()?.into_inner();
+        Ok(OwnedTransaction {
+            shared: self.shared.clone(),
+            conn: Some(conn),
+            // no [`Hold`]: it does not hold the writer
+            block: u64::MAX,
+        })
+    }
+
+    /// A read-only connection in a read transaction that has its snapshot.
+    fn read_snapshot(&self) -> Result<Lease<'_>> {
+        let sh = &*self.shared;
+        if sh.path.is_none() {
+            return Err(Error::Misuse(
+                "a read-only transaction needs a database in a file: a database in memory has no \
+                 WAL, so no connection can keep one state while another writes. Use a transaction \
+                 that can write instead"
+                    .into(),
+            ));
+        }
+        if self.writer_has_local() || self.writer_has_counter() {
+            return Err(Error::Misuse(
+                "a read-only transaction runs on a connection of its own, which does not see the \
+                 temp tables, views, and attached databases of this handle: drop or detach them \
+                 first, or use a transaction that can write"
+                    .into(),
+            ));
+        }
+        self.solo();
+        let conn = sh.snapshots.get(&sh.target, true, &sh.file_id, None)?;
+        conn.take_settings(sh)?;
+        conn.begin_read(sh)?;
+        Ok(conn)
     }
 
     /// The analytical copy's entry point (#22, feature `analytics`), for the tests and the smoke
@@ -1275,8 +1321,34 @@ impl Transaction<'_> {
         pgvector(sql)
     }
 
+    /// Refuse, in a read-only transaction, what writes.
+    fn writable(&self) -> Result<()> {
+        if self.conn.writer {
+            return Ok(());
+        }
+        Err(Error::Misuse(READ_ONLY.into()))
+    }
+
+    /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
+    fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let kind = sql_kind(sql);
+        if kind == Kind::Read {
+            let asked = if vector_sql::mentions(sql) {
+                self.conn.vector_search(self.shared, sql)?
+            } else {
+                None
+            };
+            let sql = asked.as_deref().unwrap_or(sql);
+            if let Some(rows) = self.conn.read_checked(sql, kind, params)? {
+                return Ok(rows);
+            }
+        }
+        Err(Error::Misuse(READ_ONLY.into()))
+    }
+
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        self.writable()?;
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_with(self.shared, sql, params))
     }
@@ -1284,6 +1356,7 @@ impl Transaction<'_> {
     /// Run SQL statements separated by semicolons, without parameters. A transaction
     /// statement among them is refused, as [`Database::transaction`] says.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.writable()?;
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_batch_with(self.shared, sql))
     }
@@ -1292,6 +1365,9 @@ impl Transaction<'_> {
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || {
+            if !self.conn.writer {
+                return self.read(sql, params);
+            }
             self.conn
                 .query_with(self.shared, sql, sql_kind(sql), params)
         })
@@ -1322,12 +1398,14 @@ impl Transaction<'_> {
             }
             return Ok((changes, last));
         }
+        self.writable()?;
         self.sql(sql, || self.conn.change_many(sql, batch))
     }
 
     /// Import a file in the transaction, under a savepoint: a failed import undoes only itself
     /// ([`Database::import_file`]).
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        self.writable()?;
         import::import_file(self, path.as_ref(), options)
     }
 
@@ -1338,6 +1416,7 @@ impl Transaction<'_> {
         rows: &mut dyn RowSource,
         options: &ImportOptions,
     ) -> Result<Imported> {
+        self.writable()?;
         import::import_rows(self, rows, options)
     }
 
@@ -1354,6 +1433,7 @@ impl Transaction<'_> {
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
     #[doc(hidden)]
     pub fn begin_call(&self) -> Result<()> {
+        self.writable()?;
         self.conn.block_open()?;
         self.conn.execute_batch("SAVEPOINT humemdb_call")?;
         Ok(())
@@ -1395,9 +1475,14 @@ impl Transaction<'_> {
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         self.statement(query, || {
-            self.conn
-                .cypher(self.shared, query, params, false, None)
-                .and_then(Ran::rows)
+            let read_only = !self.conn.writer;
+            match self
+                .conn
+                .cypher(self.shared, query, params, read_only, None)?
+            {
+                Ran::NotRead(..) if read_only => Err(Error::Misuse(READ_ONLY.into())),
+                ran => ran.rows(),
+            }
         })
     }
 
@@ -1534,6 +1619,7 @@ impl OwnedTransaction {
 
     /// Import a file in the transaction, as [`Transaction::import_file`].
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        self.tx().writable()?;
         import::import_file(self, path.as_ref(), options)
     }
 
@@ -1544,6 +1630,7 @@ impl OwnedTransaction {
         rows: &mut dyn RowSource,
         options: &ImportOptions,
     ) -> Result<Imported> {
+        self.tx().writable()?;
         import::import_rows(self, rows, options)
     }
 
@@ -1616,7 +1703,11 @@ impl Drop for OwnedTransaction {
             *holder = None;
         }
         drop(holder);
-        self.shared.writer.put(self.conn.take());
+        let pool = match &self.conn {
+            Some(c) if !c.writer => &self.shared.snapshots,
+            _ => &self.shared.writer,
+        };
+        pool.put(self.conn.take());
     }
 }
 
@@ -2756,6 +2847,12 @@ const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and
      statement out, and end the block to commit or roll back (return Ok or Err from \
      Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
      in Python, leave the `with` block, or raise an exception in it)";
+
+/// Why a read-only transaction refused a statement.
+const READ_ONLY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
+     WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
+     total_changes()), and Cypher reads. Write outside the block, or in a transaction that is not \
+     read-only";
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -3995,6 +4092,39 @@ impl Connection {
         Ok(())
     }
 
+    /// Begin a read transaction on a read-only connection and take its snapshot now: `BEGIN`
+    /// alone reads nothing, so the state would be that of the first read.
+    fn begin_read(&self, sh: &Shared) -> Result<()> {
+        self.ended.replace(None);
+        // the mapping of the newest state is read and shared first, outside the snapshot, which
+        // may be old by the time a statement of the block compiles
+        match self.current_mapping(sh) {
+            Err(e) if is_interrupt(&e) => return Err(e),
+            _ => {}
+        }
+        self.conn.execute_batch("BEGIN")?;
+        // reads the schema cookie, which takes the snapshot
+        let version = self.mapping_version(sh)?;
+        // what an old snapshot compiles is shared only where the schema version says all of the
+        // mapping: not beside an open graph, whose rows also change it
+        self.txn_start
+            .set(lock(&sh.watched).is_empty().then_some(version));
+        Ok(())
+    }
+
+    /// A read, when the statement is read only and does not read the connection's own state;
+    /// `None` when it is not, and the writer has to run it.
+    fn read_checked(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Option<Rows>> {
+        self.seen.state.store(false, Ordering::Relaxed);
+        let mut st = self.prepare_as(sql, kind)?;
+        if st.readonly() && !self.seen.state.load(Ordering::Relaxed) {
+            return rows(&mut st, params).map(Some);
+        }
+        // not a read after all: this statement is not kept
+        st.discard();
+        Ok(None)
+    }
+
     /// Record that SQLite rolled the block's transaction back at this statement.
     fn end_block_at(&self, text: &str) {
         let text = text.trim();
@@ -4436,7 +4566,8 @@ impl Connection {
             return Ok(Ran::NotRead(version, program));
         }
         #[cfg(feature = "analytics")]
-        if program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
+        // inside a transaction the read stays on SQLite: the copy may hold another state
+        if program.scan && reads_only && was_auto && sh.path.is_some() && !self.route_off.get() {
             return Ok(Ran::Heavy(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))

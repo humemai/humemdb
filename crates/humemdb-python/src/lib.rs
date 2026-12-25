@@ -728,7 +728,7 @@ impl Connection {
         }
     }
 
-    fn begin_block(&self, py: Python<'_>, manual: bool) -> PyResult<()> {
+    fn begin_block(&self, py: Python<'_>, manual: bool, read_only: bool) -> PyResult<()> {
         self.check_fork()?;
         let out = py.detach(|| -> Result<humemdb::Result<()>, Refusal> {
             let db = {
@@ -740,7 +740,11 @@ impl Connection {
             };
             // wait for the writer without holding the state, which other threads may need to
             // end what holds the writer
-            let tx = match db.begin() {
+            let tx = match if read_only {
+                db.begin_read()
+            } else {
+                db.begin()
+            } {
                 Ok(tx) => tx,
                 Err(e) => return Ok(Err(e)),
             };
@@ -861,7 +865,7 @@ impl Connection {
         match ctl {
             Control::Begin if manual => Err(Refusal::Nested.into_err()),
             Control::Begin if block => Ok(false),
-            Control::Begin => self.begin_block(py, true).map(|()| true),
+            Control::Begin => self.begin_block(py, true, false).map(|()| true),
             Control::End(commit) => Ok(self.end_by_hand(py, commit)?.is_none()),
         }
     }
@@ -1825,12 +1829,18 @@ impl Connection {
 
     /// A context manager that runs its block in one transaction: committed when the block ends,
     /// rolled back when it raises.
-    fn transaction(slf: Py<Self>) -> Transaction {
-        Transaction { conn: slf }
+    /// With `read_only=True`, the block sees one state of the database, takes no write lock, and
+    /// refuses writes.
+    #[pyo3(signature = (*, read_only=false))]
+    fn transaction(slf: Py<Self>, read_only: bool) -> Transaction {
+        Transaction {
+            conn: slf,
+            read_only,
+        }
     }
 
     fn __enter__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<Self>> {
-        slf.get().begin_block(py, false)?;
+        slf.get().begin_block(py, false, false)?;
         Ok(slf)
     }
 
@@ -1977,12 +1987,13 @@ impl Connection {
 #[pyclass(frozen, module = "humemdb")]
 struct Transaction {
     conn: Py<Connection>,
+    read_only: bool,
 }
 
 #[pymethods]
 impl Transaction {
     fn __enter__(&self, py: Python<'_>) -> PyResult<Py<Connection>> {
-        self.conn.get().begin_block(py, false)?;
+        self.conn.get().begin_block(py, false, self.read_only)?;
         Ok(self.conn.clone_ref(py))
     }
 

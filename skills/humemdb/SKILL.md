@@ -22,12 +22,12 @@ It prints nothing for a new file. In Cypher, a table is a label and its columns 
 A recipe, not a feature of the engine. Change the columns to fit. `replaced_by` is the id of the newer memory, and NULL while a memory is current.
 
 ```bash
-humemdb memory.db "CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, text TEXT NOT NULL, kind TEXT, source TEXT, agent TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), replaced_by INTEGER)"
+humemdb memory.db "CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, kind TEXT, source TEXT, agent TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), replaced_by INTEGER)"
 humemdb memory.db --cypher "CREATE FULLTEXT INDEX memory_text IF NOT EXISTS FOR (m:memory) ON EACH [m.text]"
 humemdb memory.db "SELECT DISTINCT name, kind, tbl, columns FROM humemdb_objects"
 ```
 
-The last statement lists the search indexes (its table exists once there is one). The index follows every write by itself.
+The last statement lists the indexes and constraints that HumemDB made (its table exists once there is one). The index follows every write by itself.
 
 **Remember.** Pass values as parameters, never pasted into the statement. SQL takes `?` marks, one `--param` each, in order.
 
@@ -35,7 +35,7 @@ The last statement lists the search indexes (its table exists once there is one)
 humemdb memory.db "INSERT INTO memory(text, kind, source, agent) VALUES (?, ?, ?, ?) RETURNING id" --param "The staging server listens on port 8080." --param fact --param "user, in chat" --param claude
 ```
 
-It prints the new row, `{"id": 1}`. A `--param` value is read as JSON when it parses and as text otherwise: `5` is a number, `null` is NULL, and `'"5"'` is the text `5`.
+It prints the new row, `{"id": 1}`. A `--param` value is read as JSON when it parses and as text otherwise: `5` is a number, `null` is NULL, and `'"5"'` is the text `5`. For text that you did not write yourself, use Python, which takes each value as it is.
 
 **Recall.** Text search takes [FTS5's query syntax](https://sqlite.org/fts5.html#full_text_query_syntax), so plain words with punctuation fail. Put each word in double quotes and join them with `OR`. Cypher takes `$name` marks and `--param name=value`.
 
@@ -78,10 +78,13 @@ print(recall("Which port is staging on?"))
 ```python
 def replace(old_id, text, agent):
     with conn.transaction():
-        new_id = conn.execute(
+        rows = conn.execute(
             "INSERT INTO memory(text, kind, source, agent) SELECT ?, kind, source, ? FROM memory WHERE id = ? RETURNING id",
             (text, agent, old_id),
-        ).fetchall()[0][0]
+        ).fetchall()
+        if not rows:
+            raise ValueError(f"no memory {old_id}")
+        new_id = rows[0][0]
         changed = conn.execute("UPDATE memory SET replaced_by = ? WHERE id = ? AND replaced_by IS NULL", (new_id, old_id))
         if changed.rowcount != 1:
             raise ValueError(f"memory {old_id} was already replaced")
@@ -97,7 +100,7 @@ print(recall("staging port"))
 [{'id': 2, 'text': 'The staging server listens on port 9090.'}]
 ```
 
-**Forget** a memory and the older ones that it replaced, only when the user asks. Deleted bytes can stay in the file for a while, so this is not a secure erase.
+**Forget** a memory and the older ones that it replaced, only when the user asks. Deleted bytes can stay in the file for a while, so this is not a secure erase; a `memory.db-duckdb` copy beside the file, if there is one, can hold them too ([limits](https://docs.humem.ai/humemdb/limits/#what-a-write-costs-while-the-duckdb-copy-exists)).
 
 ```bash
 humemdb memory.db "WITH RECURSIVE gone(id) AS (SELECT ? UNION SELECT m.id FROM memory m JOIN gone ON m.replaced_by = gone.id) DELETE FROM memory WHERE id IN (SELECT id FROM gone)" --param 2
@@ -114,13 +117,14 @@ humemdb memory.db "SELECT kind, count(*) AS n FROM memory GROUP BY kind"
 
 ## Vectors
 
-A vector is a BLOB of 32-bit floats; `vec1_from_json` makes one from JSON text. Use one embedding model, and so one length, per column.
+A vector is a BLOB of 32-bit floats; `vec1_from_json` makes one from JSON text. Use one embedding model, and so one length, per column. Add the column once: check the schema first.
 
 ```python
 import json
 
 conn.execute("ALTER TABLE memory ADD COLUMN embedding BLOB")
-conn.execute("UPDATE memory SET embedding = vec1_from_json(?)", (json.dumps([0.9, 0.1]),))
+new_id = conn.execute("SELECT id FROM memory WHERE kind = 'preference'").fetchone()[0]
+conn.execute("UPDATE memory SET embedding = vec1_from_json(?) WHERE id = ?", (json.dumps([0.9, 0.1]), new_id))
 nearest = conn.execute(
     "SELECT text FROM memory WHERE embedding IS NOT NULL AND replaced_by IS NULL "
     "ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 5",

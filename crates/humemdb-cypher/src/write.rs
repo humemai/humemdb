@@ -4093,6 +4093,12 @@ fn compile_part(
                 .filter(|e| !before.contains(e) && !created.contains(e));
             for e in unbound {
                 if read.iter().any(|x| resolve::mentions(x, e)) {
+                    if carrying {
+                        return Err(chain::refuse(
+                            text_,
+                            "a WITH after a write does not read the ends of a relationship: name the nodes in the pattern, and pass them on",
+                        ));
+                    }
                     return Err(w.refuse(
                         Span::default(),
                         "RETURN after a write does not read the ends of a relationship: name the nodes in the pattern, and return them".to_owned(),
@@ -4764,20 +4770,19 @@ fn compile_part(
     let mut binds: Vec<Bind> = planned.reading_binds.clone();
     if let Some((plan, b)) = &planned.returning {
         let sql = render::render(plan, dialect);
-        // A node or relationship whose key is null would be null to the part that reads it.
-        // What this statement made has a key, so a row elsewhere in its table refuses nothing.
+        // A node or relationship is read back by its key, and one whose key is null would read
+        // as nulls. What this statement made has a key, so a row elsewhere in its table refuses
+        // nothing.
         for (v, _) in &returned {
-            if created.contains(v) || link.is_some_and(|l| l.made.contains(v)) {
+            if created.contains(v)
+                || deleted.contains(v)
+                || link.is_some_and(|l| l.made.contains(v))
+            {
                 continue;
             }
             let (table, key) = match &bound.vars[*v].kind {
-                VarKind::Value(_) => continue,
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let source = &mapping.nodes[labels[0]];
-                    // the `RETURN` of the last part reads a key of one column as any write does
-                    if !carrying && (link.is_none() || source.key.len() == 1) {
-                        continue;
-                    }
                     // the next part finds the node again by its key, and would find every row
                     // that shares one
                     if carrying {
@@ -4785,20 +4790,37 @@ fn compile_part(
                     }
                     (source.table.clone(), source.key.clone())
                 }
-                _ if carrying => {
+                // the next part finds it again too, so its table must take what a write needs
+                VarKind::Relationship { .. } if carrying => {
                     let entity = w.entity(*v, Span::default())?;
                     (entity.table, vec![entity.key])
                 }
+                // a `RETURN` only reads the row, which may be of a view
+                VarKind::Relationship { sources, .. } => match sources.as_slice() {
+                    [source] => match &mapping.relationships[*source].origin {
+                        RelationshipOrigin::Table { table, key } => (table.clone(), key.clone()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                },
                 _ => continue,
             };
             for column in &key {
-                steps.push(check_step(refusal(
+                let check = check_step(refusal(
                     SET_PROPERTY,
                     &format!(
                         "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
                     ),
-                    &format!("FROM main.{} WHERE {} IS NULL", quote(&table), quote(column)),
-                )));
+                    &format!(
+                        "FROM main.{} WHERE {} IS NULL",
+                        quote(&table),
+                        quote(column)
+                    ),
+                ));
+                // two variables may be rows of one table
+                if !steps.contains(&check) {
+                    steps.push(check);
+                }
             }
         }
         if carrying {

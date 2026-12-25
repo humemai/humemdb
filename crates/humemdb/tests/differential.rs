@@ -5094,6 +5094,8 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
             "sum(CASE WHEN i > 100 THEN r ELSE 0 END)",
             "sum(CASE WHEN i > 0 THEN r ELSE 0 END)",
             "sum(coalesce(r, 0)), avg(coalesce(r, 0))",
+            "sum(coalesce(0, r)), sum(coalesce(r, 0, i * 1.5)), avg(coalesce(0, r))",
+            "sum(r / r / 2.0), sum(r / 2.0 * r / r), min(1.0 / r / r)",
             "sum(r * r), sum(r - r), sum(r * 0), avg(r * (1 - r)), sum(i * i), sum(r / i)",
         ] {
             diff(
@@ -5114,6 +5116,11 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
         "SELECT sum(CASE WHEN s = 'a' THEN r ELSE 0 END) FROM w WHERE s = 'b'",
         "SELECT i / 2 AS g, sum(CASE WHEN i > 100 THEN r ELSE 0 END) FROM w GROUP BY g ORDER BY g",
         "SELECT sum(i) * coalesce(2, i) FROM w",
+        "SELECT i * i * coalesce(NULL, 1000000) FROM w",
+        "SELECT i * i * CASE WHEN 1 THEN 1000000 ELSE id END FROM w",
+        "SELECT c * i * id FROM (SELECT coalesce(NULL, 1000000000000) AS c, i, id FROM w) q",
+        "SELECT r / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 / 2.0 FROM w ORDER BY id",
+        "SELECT round(round(round(round(round(round(round(round(round(round(r * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1) * 1 FROM w ORDER BY id",
         "SELECT count(*) FROM w WHERE substr(s, 1, 1) = 'a'",
     ] {
         diff(&db, sql, &[], &mut t);
@@ -5159,6 +5166,13 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
             );
         }
     }
+    // grouped by the expression itself
+    let sql = "SELECT strftime('%Y', d), count(*) FROM days GROUP BY strftime('%Y', d) ORDER BY strftime('%Y', d)";
+    db.execute_batch(
+        "DELETE FROM days; INSERT INTO days (d) VALUES ('2023-01-01'), ('2024-02-29')",
+    )
+    .unwrap();
+    assert!(matches!(check(&db, sql, &[]), Outcome::Routed), "{sql}");
     for x in [
         "2.9", "-2.9", "-0.0", "9.3e18", "-9.3e18", "9e999", "r", "i",
     ] {

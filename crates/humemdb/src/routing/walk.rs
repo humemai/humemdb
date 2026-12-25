@@ -10,7 +10,7 @@
 //!   SQLite's bits or raise (#678); `sum` of an INTEGER is `humemdb_sum_int` (#627);
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
-//! * `a / b` with a REAL among them is `humemdb_nan_null(a / NULLIF(b, 0))`;
+//! * `a / b` with a REAL among them is `a / NULLIF(b, 0)`, a part of such a chain;
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
 //! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
@@ -39,7 +39,9 @@ const MAX_PATTERN: usize = 50_000;
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 /// A date that SQLite and the text agree on: a day that its month has, and no time that rolls over to the next.
-const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?)?";
+const DATE: &str = "([0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)([ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]){0,1}){0,1}";
+/// The most `humemdb_nan_null` that the text inside another one may hold.
+const MAX_WRAPS: usize = 8;
 const TOO_DEEP: &str = "the statement is nested too deeply to check";
 
 /// The start of the names that the walk makes up. A statement that holds it is not walked (`parse.rs`).
@@ -242,20 +244,6 @@ fn constant(e: &Expr<'_>) -> bool {
         Expr::Unary(UnaryOperator::Negative | UnaryOperator::Positive, x) => constant(x),
         Expr::Parenthesized(v) => v.len() == 1 && constant(&v[0]),
         Expr::Cast { expr, .. } => constant(expr),
-        // DuckDB may know the value of a choice between constants, and of one that starts with a constant
-        Expr::Case {
-            when_then_pairs,
-            else_expr,
-            ..
-        } => {
-            when_then_pairs.iter().all(|(_, t)| constant(t))
-                && else_expr.is_none_or(|e| constant(e))
-        }
-        Expr::FunctionCall {
-            name,
-            args: Some(args),
-            ..
-        } => choosing(name.0) && args.first().is_some_and(constant),
         Expr::Binary(l, Operator::Add | Operator::Subtract | Operator::Multiply, r) => {
             constant(l) && constant(r)
         }
@@ -1039,6 +1027,7 @@ impl Walk<'_> {
                 self.seen.int_sum |= c.seen.int_sum;
                 self.seen.arithmetic |= c.seen.arithmetic;
                 self.seen.named |= c.seen.arithmetic;
+                self.seen.choice |= c.seen.choice;
                 let sql = format!("{}.{}", quoted(&source.name), quoted(&name));
                 self.loose
                     .push((std::ptr::from_ref(s) as usize, sql.clone()));
@@ -1399,6 +1388,7 @@ impl Walk<'_> {
         let mut texts = Vec::new();
         let mark = self.loose.len();
         let folds = self.seen.folds;
+        let choice = self.seen.choice;
         // the values of `sum`'s argument that are no written `0`, when it holds some beside REALs
         let mut reals = None;
         let summed = matches!(f, "sum" | "avg") && args.len() == 1;
@@ -1442,6 +1432,10 @@ impl Walk<'_> {
         self.loose.truncate(mark);
         // what an argument holds cannot make DuckDB leave out the aggregate that reads it
         self.seen.folds = folds;
+        // DuckDB does not know a `count`, `sum`, or `avg` before it reads the rows
+        if matches!(f, "count" | "sum" | "avg") {
+            self.seen.choice = choice;
+        }
         let distinct = *distinctness == Some(Distinctness::Distinct);
         let ex = rules::aggregate(f, &types, distinct)?;
         let call = match (f, types.first().map(|a| a.t)) {
@@ -1463,6 +1457,10 @@ impl Walk<'_> {
         if let (Some(rest), "sum") = (reals, f) {
             if params_in(&args[0], depth)? > 0 {
                 return Err("a sum over a CASE with a `0` beside REALs and a parameter".into());
+            }
+            // the argument is written three times, which subqueries inside one another would multiply
+            if texts[0].contains("SELECT ") {
+                return Err("a sum over a CASE with a `0` beside REALs and a subquery".into());
             }
             sql = format!(
                 "CASE WHEN count({rest}) = 0 AND count({}) > 0 THEN error('{GAVE_UP}a sum of zeros is an INTEGER in SQLite') ELSE {sql} END",
@@ -1490,8 +1488,10 @@ impl Walk<'_> {
         else {
             return Err("an expression that has no rule".into());
         };
-        // DuckDB may decide it without its other parts
+        // DuckDB may decide it without its other parts, or know its value before it reads a row
         self.seen.folds = true;
+        self.seen.choice = true;
+        self.seen.arithmetic = true;
         let mut head = String::from("CASE");
         let base = match base {
             Some(b) => {
@@ -1558,6 +1558,8 @@ impl Walk<'_> {
             return Err(format!("`{name}` with another number of arguments"));
         }
         self.seen.folds = true;
+        self.seen.choice = true;
+        self.seen.arithmetic = true;
         let mut texts = Vec::new();
         let mut branches = Vec::new();
         for a in args {
@@ -1566,21 +1568,18 @@ impl Walk<'_> {
             texts.push(node.sql);
         }
         let (ex, mixed) = rules::choice(&branches, summed)?;
-        let written = |without_zeros: bool| {
-            let values: Vec<&str> = texts
-                .iter()
-                .zip(&branches)
-                .map(|(t, (_, zero))| if without_zeros && *zero { "NULL" } else { t })
-                .collect();
+        // a row that SQLite gives a written `0` reaches no argument after it, so the REALs that it met are
+        // those of the arguments before the first `0`
+        let rest = mixed.then(|| {
+            let before = branches.iter().take_while(|(_, zero)| !zero).count();
+            let mut values = texts[..before].to_vec();
+            values.push("NULL".into());
             format!("coalesce({})", values.join(", "))
-        };
-        // a row that SQLite gives a `0` is one where the arguments before it are NULL, so the values without
-        // the zeros are the REALs that it met
-        let rest = mixed.then(|| written(true));
+        });
         Ok((
             Node {
                 ex,
-                sql: written(false),
+                sql: format!("coalesce({})", texts.join(", ")),
             },
             rest,
         ))
@@ -1735,10 +1734,12 @@ impl Walk<'_> {
         let arithmetic = matches!(op, Operator::Add | Operator::Subtract | Operator::Multiply);
         // what each side holds, apart, and then both as part of what is around
         let outer = std::mem::take(&mut self.seen);
-        self.chain = arithmetic;
+        // NaN passes through a division too: `x / NULLIF(NaN, 0)` is NaN
+        let in_chain = arithmetic || op == Operator::Divide;
+        self.chain = in_chain;
         let a = self.expr(l, scope, depth)?;
         let left = std::mem::take(&mut self.seen);
-        self.chain = arithmetic;
+        self.chain = in_chain;
         let b = self.expr(r, scope, depth)?;
         let right = std::mem::replace(&mut self.seen, outer);
         self.seen.add(left);
@@ -1777,6 +1778,9 @@ impl Walk<'_> {
             if (folded(l, left) && constant(r)) || (folded(r, right) && constant(l)) {
                 return Err("integer arithmetic times a constant: DuckDB may fold the product without computing it, where SQLite turns an overflow into a REAL".into());
             }
+            if ex.t == T::Integer && (left.choice || right.choice) {
+                return Err("an integer product with a CASE or coalesce, whose value DuckDB may know and regroup, where SQLite turns an overflow into a REAL".into());
+            }
             // the factors behind a name are not counted below, and DuckDB sees them all
             if ex.t == T::Integer && (left.named || right.named) {
                 return Err("an integer product with a name that stands for arithmetic: DuckDB may regroup the factors, where SQLite turns an overflow into a REAL".into());
@@ -1807,14 +1811,18 @@ impl Walk<'_> {
         // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises. Of a
         // REAL it gives NULL for a zero divisor too, and for `inf / inf`, where DuckDB gives `inf` and NaN
         let sql = if op == Operator::Divide && ex.t == T::Real {
-            format!("humemdb_nan_null({} / NULLIF({}, 0))", a.sql, b.sql)
+            format!("({} / NULLIF({}, 0))", a.sql, b.sql)
         } else if op == Operator::Divide {
             format!("({} // NULLIF({}, 0))", a.sql, b.sql)
         } else {
             format!("({} {text} {})", a.sql, b.sql)
         };
         // a REAL with no value: the whole chain is wrapped once (#737)
-        let sql = if arithmetic && !chain && ex.t == T::Real {
+        let sql = if (arithmetic || op == Operator::Divide) && !chain && ex.t == T::Real {
+            // the macro writes its argument twice, so wraps inside wraps double the text that DuckDB binds
+            if sql.matches("humemdb_nan_null").count() >= MAX_WRAPS {
+                return Err(TOO_DEEP.into());
+            }
             format!("humemdb_nan_null{sql}")
         } else {
             sql

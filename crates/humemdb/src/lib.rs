@@ -1280,8 +1280,7 @@ impl Database {
         Ok(Some(conn))
     }
 
-    /// Whether the writer's connection may have temp objects or attached databases, which a
-    /// reader does not see.
+    /// Whether a statement set `case_sensitive_like` on the writer ([`Seen::case_like`]).
     #[cfg(feature = "analytics")]
     fn writer_has_case_like(&self) -> bool {
         self.shared
@@ -1291,6 +1290,8 @@ impl Database {
             .is_some_and(|s| s.case_like.load(Ordering::Relaxed))
     }
 
+    /// Whether the writer's connection may have temp objects or attached databases, which a
+    /// reader does not see.
     fn writer_has_local(&self) -> bool {
         self.shared
             .writer

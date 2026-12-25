@@ -21,7 +21,7 @@ type Refs = BTreeMap<String, BTreeSet<String>>;
 pub(crate) type StandIns = BTreeMap<String, Vec<(String, SExpr)>>;
 
 /// The expressions of one plan node and its child plans.
-fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
+pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
     match p {
         Plan::Unit | Plan::Scan { .. } => (Vec::new(), Vec::new()),
         Plan::Expand { input, on, .. } => (vec![on], vec![input.as_mut()]),
@@ -57,6 +57,13 @@ fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
         ),
         Plan::Union { inputs, .. } => (Vec::new(), inputs.iter_mut().collect()),
         Plan::Derived { input, .. } => (Vec::new(), vec![input.as_mut()]),
+        Plan::With { rows, body } => (
+            Vec::new(),
+            rows.iter_mut()
+                .map(|(_, p)| p)
+                .chain(std::iter::once(body.as_mut()))
+                .collect(),
+        ),
         Plan::Reach { .. } => (Vec::new(), Vec::new()),
         Plan::Walk { walk, .. } => (
             Vec::new(),
@@ -101,6 +108,7 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
         | SExpr::Neg(x)
         | SExpr::Unindexed(x)
         | SExpr::IsNull(_, x)
+        | SExpr::InRows(x, _)
         | SExpr::Exact(x, _)
         | SExpr::Collate(x, _) => vec![x.as_mut()],
         SExpr::Binary(_, a, b) | SExpr::InList(a, b, _) | SExpr::NumberGuard(a, b) => {
@@ -137,7 +145,7 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
 }
 
 /// Calls `f` on every expression of the plan, inside `EXISTS` and `COUNT` too, the inner ones first.
-fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
+pub(crate) fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
     let (es, ps) = parts(p);
     for e in es {
         expr_each(e, f);
@@ -147,8 +155,8 @@ fn each_expr(p: &mut Plan, f: &mut dyn FnMut(&mut SExpr)) {
     }
 }
 
-fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
-    if let SExpr::Exists(p) | SExpr::Scalar(p) = e {
+pub(crate) fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
+    if let SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) = e {
         each_expr(p, f);
     }
     for x in subexprs(e) {
@@ -158,7 +166,7 @@ fn expr_each(e: &mut SExpr, f: &mut dyn FnMut(&mut SExpr)) {
 }
 
 /// Calls `f` on every plan node, inside `EXISTS` and `COUNT` too, the outer ones first.
-fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
+pub(crate) fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
     f(p);
     let (es, ps) = parts(p);
     for e in es {
@@ -170,7 +178,7 @@ fn each_plan(p: &mut Plan, f: &mut dyn FnMut(&mut Plan)) {
 }
 
 fn exists_each(e: &mut SExpr, f: &mut dyn FnMut(&mut Plan)) {
-    if let SExpr::Exists(p) | SExpr::Scalar(p) = e {
+    if let SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) = e {
         each_plan(p, f);
     }
     for x in subexprs(e) {
@@ -179,7 +187,7 @@ fn exists_each(e: &mut SExpr, f: &mut dyn FnMut(&mut Plan)) {
 }
 
 /// The columns the plan reads, by alias. Aliases are unique in a plan, so this is per table.
-fn refs(p: &mut Plan) -> Refs {
+pub(crate) fn refs(p: &mut Plan) -> Refs {
     let mut r = Refs::new();
     each_expr(p, &mut |e| {
         if let SExpr::Column { alias, name } = e {
@@ -438,7 +446,7 @@ fn take_out_once<V>(p: &mut Plan, gone: &BTreeMap<String, V>) -> usize {
 }
 
 /// The columns an expression reads.
-fn read_by(e: &SExpr) -> Vec<(String, String)> {
+pub(crate) fn read_by(e: &SExpr) -> Vec<(String, String)> {
     let mut out = Vec::new();
     expr_each(&mut e.clone(), &mut |x| {
         if let SExpr::Column { alias, name } = x {

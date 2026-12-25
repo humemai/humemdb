@@ -21,6 +21,7 @@ mod reads;
 pub mod render;
 pub mod resolve;
 mod schema;
+mod seed;
 pub mod syntax;
 pub mod temporal;
 pub mod traversal;

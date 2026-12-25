@@ -85,6 +85,11 @@ pub enum Plan {
         inputs: Vec<Plan>,
         distinct: Option<Vec<bool>>,
     },
+    /// The statement `body` after the tables of rows it names, each computed once (#1037).
+    With {
+        rows: Vec<(String, Plan)>,
+        body: Box<Plan>,
+    },
     /// A projection used as a table.
     Derived {
         input: Box<Plan>,
@@ -166,6 +171,10 @@ pub fn may_scan(plan: &Plan) -> bool {
             | Plan::Sort { input, .. }
             | Plan::Limit { input, .. }
             | Plan::Derived { input, .. } => walk(input, s),
+            Plan::With { rows, body } => {
+                rows.iter().for_each(|(_, p)| walk(p, s));
+                walk(body, s);
+            }
             Plan::Aggregate { input, .. } => {
                 s.aggregate = true;
                 walk(input, s);
@@ -363,6 +372,8 @@ pub enum SExpr {
     InList(Box<SExpr>, Box<SExpr>, Option<&'static str>),
     InValues(Box<SExpr>, Vec<SExpr>),
     Exists(Box<Plan>),
+    /// `x IN` the one column of a query: the keys that the earlier rows of a read hold (#1037).
+    InRows(Box<SExpr>, Box<Plan>),
     /// A query of one row and one column, as a value: the count of `COUNT { }`.
     Scalar(Box<Plan>),
     /// `any`, `all`, `none`, or `single` over the elements of a JSON list, which `alias.value`
@@ -706,6 +717,14 @@ const UNREAD_PRODUCT_FEATURE: &str = "read.match.unread_product";
 
 thread_local! {
     static SELECTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PATTERNS_WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For the test that compares the two forms of a read: the plans this thread builds while `whole`
+/// is set read every later pattern whole (see `crate::seed`).
+#[doc(hidden)]
+pub fn read_patterns_whole(whole: bool) {
+    PATTERNS_WHOLE.with(|w| w.set(whole));
 }
 
 /// How many `SELECT`s of a pattern this thread has built so far. A test reads it to show that a
@@ -754,6 +773,7 @@ impl<'a> Planner<'a> {
             strict: false,
             key_seeded: false,
             walked: false,
+            shared: BTreeSet::new(),
         }
     }
 
@@ -1220,6 +1240,7 @@ pub(crate) fn plan_write(
         distinct: false,
     };
     p.prune(&mut read)?;
+    p.restrict_later(&mut read);
     let reading_binds = std::mem::take(&mut p.binds);
     let returning = match returning {
         None => None,
@@ -1505,6 +1526,9 @@ struct Planner<'a> {
     /// to be built over a column that holds a value of another, so a column of numbers never holds
     /// text there and the tests that SQLite's dynamic types need are left out.
     strict: bool,
+    /// The columns of later patterns that hold a variable of the rows before them (see
+    /// [`crate::seed`]).
+    shared: crate::seed::Shared,
     /// Some equality of a node key with a constant or a parameter was planned (see [`may_scan`]).
     key_seeded: bool,
     /// A walk was planned (see [`Planned::walked`]).
@@ -1950,6 +1974,7 @@ impl Planner<'_> {
         let Some(all) = b.union_all() else {
             let mut plan = self.run(&b.clauses)?;
             self.prune(&mut plan)?;
+            self.restrict_later(&mut plan);
             return Ok(plan);
         };
         self.union_dedup = !all;
@@ -1976,7 +2001,17 @@ impl Planner<'_> {
         }
         self.entities = entities.unwrap_or_default();
         let distinct = (!all).then(|| self.union_types.iter().map(|t| *t == Type::Json).collect());
-        Ok(Plan::Union { inputs, distinct })
+        let mut plan = Plan::Union { inputs, distinct };
+        self.restrict_later(&mut plan);
+        Ok(plan)
+    }
+
+    /// Start each later pattern from the rows before it (see [`crate::seed`]). The plan for the
+    /// analytical copy stays as it is: it reads whole tables well.
+    fn restrict_later(&mut self, plan: &mut Plan) {
+        if !self.strict && !PATTERNS_WHOLE.with(|w| w.get()) {
+            crate::seed::later_patterns(plan, &self.shared, self.m);
+        }
     }
 
     /// The check of the unread patterns collected so far (see [`MAX_UNREAD_PRODUCT`]).
@@ -2242,6 +2277,9 @@ impl Planner<'_> {
         let mut on = Vec::new();
         for (v, lay) in &lays {
             if let Some(old) = self.cols.get(v) {
+                if let SExpr::Column { alias, name } = &lay.id {
+                    self.shared.insert((alias.clone(), name.clone()));
+                }
                 on.push(eq(old.id.clone(), lay.id.clone()));
             }
         }

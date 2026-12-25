@@ -1999,6 +1999,9 @@ struct Writer<'a> {
     /// The held columns of values written to a vector column, with the dimensions of its index.
     /// and the target whose absence leaves the value unpacked (none for a created row).
     packs: BTreeMap<String, (Option<i64>, Option<VarId>)>,
+    /// The held columns of a key of a map inside `vector(.., n, FLOAT32)` in a `SET`, with `n`:
+    /// packed to it first, as the constructor does in a `CREATE`.
+    constructed: BTreeMap<String, i64>,
     /// The held columns of values that a key of a map gives to a bytes property: the JSON list
     /// of the bytes is packed back to a blob.
     bytes: BTreeSet<String>,
@@ -3099,6 +3102,9 @@ impl<'a> Writer<'a> {
                 p.value_type = ValueType::Vector;
             }
             let p = &p;
+            if let Some(n) = dimensions {
+                self.constructed.insert(format!("s{s}_{i}_{c}"), n);
+            }
             let Some(facts_column) = facts
                 .columns
                 .iter()
@@ -3184,8 +3190,7 @@ impl<'a> Writer<'a> {
                 self.packs.insert(
                     held.clone(),
                     (
-                        dimensions
-                            .or_else(|| self.m.vector_dimensions(&table, &p.column).flatten()),
+                        self.m.vector_dimensions(&table, &p.column).flatten(),
                         (!every).then_some(target),
                     ),
                 );
@@ -3902,6 +3907,7 @@ pub(crate) fn compile(
         feature: CREATE_NODE,
         keys: BTreeSet::new(),
         packs: BTreeMap::new(),
+        constructed: BTreeMap::new(),
         bytes: BTreeSet::new(),
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
@@ -4351,6 +4357,10 @@ pub(crate) fn compile(
             Some((d, target)) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
                 // a MERGE binds its node while it runs: no reading column to test
                 let target = target.filter(|t| !merged.contains(t));
+                let k = match w.constructed.get(&name) {
+                    Some(n) => Keep::Vector(Box::new(k), Some(*n), target),
+                    None => k,
+                };
                 (Keep::Vector(Box::new(k), *d, target), name)
             }
             _ if w.bytes.contains(&name) => (Keep::Bytes(Box::new(k)), name),

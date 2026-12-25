@@ -536,7 +536,17 @@ pub fn compile_with_types(
         )
     }) {
         let mut program = write::compile(query, &bound, mapping, dialect)?;
-        let mut reads = reads::of(&bound);
+        let vectors = program
+            .parameters
+            .iter()
+            .filter_map(|p| match &p.check {
+                Some(ParameterCheck::MapEntries { list, vectors, .. }) => {
+                    Some((p.name.clone(), (*list, vectors.clone())))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut reads = reads::of(&bound, vectors);
         for p in &mut program.parameters {
             p.reads = reads.remove(&p.name).unwrap_or_default();
         }
@@ -588,7 +598,7 @@ pub fn compile_with_types(
     let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
     let scan = options.copy_form && !planned.key_seeded && plan::may_scan(&planned.plan);
-    let mut reads = reads::of(&bound);
+    let mut reads = reads::of(&bound, reads::Vectors::new());
     let parameters = bound
         .parameters
         .iter()

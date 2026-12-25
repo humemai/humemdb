@@ -90,9 +90,19 @@ fn bytes_go_into_a_column_that_a_graph_reads_as_bytes() {
             &[("v", ColumnType::Bytes)],
             vec![vec![Value::Blob(vec![1, 2])]],
         );
+        // and text, as into a BLOB column
+        load(
+            &db,
+            table(&name),
+            &[("v", ColumnType::Text)],
+            vec![vec![text("7")]],
+        );
         assert_eq!(
             q(&db, &format!("SELECT v FROM {name}")),
-            vec![vec![Value::Blob(vec![1, 2])]]
+            vec![
+                vec![Value::Blob(vec![1, 2])],
+                vec![Value::Blob(b"7".to_vec())]
+            ]
         );
     }
 }
@@ -180,6 +190,88 @@ fn vector_of_a_row_that_is_not_of_a_parameter_itself_does_not_take_bytes() {
     assert_eq!(
         q(&db, "SELECT count(*) FROM note"),
         vec![vec![Value::Integer(0)]]
+    );
+}
+
+/// Every form that writes `vector(r.v, n, FLOAT32)`, into a column with a vector index, a BLOB
+/// column, and one with no type. The floats are stored, or the statement is refused: never the
+/// bytes of the array as numbers, which `n` = 8 asks for with two floats.
+#[test]
+fn vector_of_a_row_stores_the_floats_or_is_refused() {
+    let given = floats(&[1.0, 2.0]);
+    let forms = [
+        "UNWIND $rows AS r MATCH (t:note {id: r.id}) SET t.P = V",
+        "UNWIND $rows AS r MERGE (t:note {id: r.id}) ON MATCH SET t.P = V",
+        "UNWIND $rows AS r MATCH (t:note {id: r.id}) SET t += {P: V}",
+        "UNWIND $rows AS r CREATE (:note {id: r.new, P: V})",
+        "UNWIND $rows AS r MERGE (t:note {id: r.new}) ON CREATE SET t.P = V",
+    ];
+    let mut written = Vec::new();
+    for n in [2, 8] {
+        for property in ["e", "b", "x"] {
+            for form in forms {
+                let db = Database::open_in_memory().unwrap();
+                db.execute_batch(
+                    "CREATE TABLE note(id INTEGER PRIMARY KEY, e BLOB, b BLOB, x); \
+                     INSERT INTO note(id) VALUES (1)",
+                )
+                .unwrap();
+                db.execute(
+                    &format!("CREATE VECTOR INDEX note_e ON note(e) WITH (dimensions = {n})"),
+                    &[],
+                )
+                .unwrap();
+                let query = form
+                    .replace('P', property)
+                    .replace('V', &format!("vector(r.v, {n}, FLOAT32)"));
+                let row = rows(&[
+                    ("id", Value::Integer(1)),
+                    ("new", Value::Integer(2)),
+                    ("v", given.clone()),
+                ]);
+                let done = db.cypher(&query, &[("rows", row)]);
+                let stored = q(
+                    &db,
+                    &format!("SELECT {property} FROM note WHERE {property} IS NOT NULL"),
+                );
+                match done {
+                    Ok(_) => {
+                        assert_eq!(n, 2, "{query}: {stored:?}");
+                        assert_eq!(stored, vec![vec![given.clone()]], "{query}");
+                        written.push((property, form));
+                    }
+                    Err(_) => assert!(stored.is_empty(), "{query}: {stored:?}"),
+                }
+            }
+        }
+    }
+    // the vector and the BLOB property take it in the forms that write one
+    for property in ["e", "b"] {
+        for form in forms {
+            assert!(written.contains(&(property, form)), "{property}: {form}");
+        }
+    }
+}
+
+#[test]
+fn a_dimension_that_differs_from_the_index_is_said_as_in_create() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY, e BLOB); INSERT INTO note VALUES (1, NULL)",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX note_e ON note(e) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let message = |query: &str| {
+        let row = rows(&[("v", floats(&[1.0, 2.0, 3.0]))]);
+        db.cypher(query, &[("rows", row)]).unwrap_err().to_string()
+    };
+    assert_eq!(
+        message("UNWIND $rows AS r MATCH (n:note {id: 1}) SET n.e = vector(r.v, 3, FLOAT32)"),
+        message("UNWIND $rows AS r CREATE (:note {id: 2, e: vector(r.v, 3, FLOAT32)})"),
     );
 }
 

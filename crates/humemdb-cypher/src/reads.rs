@@ -16,8 +16,9 @@ struct Reads {
     /// The variables that stand for a value of a parameter: an element of it
     /// (`UNWIND $rows AS row`), or what `WITH row AS x` carries on.
     elements: BTreeMap<VarId, Source>,
-    /// The variables that are a row of `UNWIND $rows`, under this name or one that `WITH` gave.
-    rows: BTreeSet<VarId>,
+    /// For each map parameter that the writes mark keys of as vectors: whether it is a list of
+    /// maps, and those keys.
+    vectors: Vectors,
     found: BTreeMap<String, BTreeSet<Read>>,
 }
 
@@ -110,9 +111,6 @@ impl Reads {
                 && matches!(item.expr, Expr::Var(_) | Expr::Param(..));
             match self.source(&item.expr) {
                 Some(source) if alias => {
-                    if matches!(item.expr, Expr::Var(v) if self.rows.contains(&v)) {
-                        self.rows.insert(item.var);
-                    }
                     self.elements.insert(item.var, source);
                 }
                 _ => self.read(&item.expr),
@@ -125,22 +123,18 @@ impl Reads {
             .for_each(|e| self.read(e));
     }
 
-    /// `e` is one key of a map parameter, or of a row of `UNWIND $rows`, which the check of the
-    /// statement's writes is sure to look under. A key with a quote, a backslash, or a control
-    /// character is not one.
-    fn one_key(&self, e: &Expr) -> bool {
-        let direct = |base: &Expr| match base {
-            Expr::Param(..) => true,
-            Expr::Var(v) => self.rows.contains(v),
-            _ => false,
+    /// `e` is a key that the check of the statement's writes holds to a vector, so that a runner
+    /// gives its float32 array to SQL as the floats it holds: a key of a map parameter, or of the
+    /// maps of a list of them. The marks of the writes are the only ones that count.
+    fn marked(&self, e: &Expr) -> bool {
+        let Some((name, path)) = self.source(e) else {
+            return false;
         };
-        let plain = |k: &str| !k.contains(|c: char| c == '"' || c == '\\' || c.is_control());
-        match e {
-            Expr::Prop(v, key) => self.rows.contains(v) && plain(key),
-            Expr::Field(base, key) => direct(base) && plain(key),
-            Expr::Index(base, index) => {
-                direct(base) && matches!(&**index, Expr::Str(k) if plain(k))
-            }
+        let Some((list, keys)) = self.vectors.get(&name) else {
+            return false;
+        };
+        match (list, path.as_slice()) {
+            (false, [Some(key)]) | (true, [None, Some(key)]) => keys.contains(key),
             _ => false,
         }
     }
@@ -160,7 +154,7 @@ impl Reads {
         match e {
             // `vector(row.v, n, FLOAT32)` writes the floats of its value, whose check takes a
             // float32 array
-            Expr::Call(Func::Vector, args) if self.one_key(&args[0]) => {}
+            Expr::Call(Func::Vector, args) if self.marked(&args[0]) => {}
             Expr::Map(entries) => entries.iter().for_each(|(_, x)| self.write(x)),
             e => self.read(e),
         }
@@ -193,12 +187,7 @@ impl Reads {
     fn clause(&mut self, clause: &Clause) {
         match clause {
             Clause::Match { filter, .. } => filter.iter().for_each(|e| self.read(e)),
-            Clause::Unwind { list, var } => {
-                if matches!(list, Expr::Param(..)) {
-                    self.rows.insert(*var);
-                }
-                self.element(*var, list);
-            }
+            Clause::Unwind { list, var } => self.element(*var, list),
             Clause::Project(p) => self.project(p),
             Clause::Search(s) => {
                 self.read(&s.query);
@@ -242,9 +231,16 @@ impl Reads {
     }
 }
 
+/// The vector keys of each map parameter, as the program's checks have them: whether it is a list
+/// of maps, and the keys.
+pub(crate) type Vectors = BTreeMap<String, (bool, Vec<String>)>;
+
 /// The paths of each parameter that the statement reads.
-pub(crate) fn of(bound: &Bound) -> BTreeMap<String, Vec<Read>> {
-    let mut reads = Reads::default();
+pub(crate) fn of(bound: &Bound, vectors: Vectors) -> BTreeMap<String, Vec<Read>> {
+    let mut reads = Reads {
+        vectors,
+        ..Reads::default()
+    };
     bound.clauses.iter().for_each(|c| reads.clause(c));
     reads
         .found

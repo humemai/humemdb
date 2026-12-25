@@ -375,6 +375,14 @@ enum Want {
     Any,
 }
 
+/// A declared type, in upper case, that holds bytes: `BLOB`, and the names that a graph reads as
+/// bytes (not Oracle's `BINARY_FLOAT` and `BINARY_DOUBLE`, which are numbers).
+fn bytes_decl(d: &str) -> bool {
+    d.contains("BLOB")
+        || (["BYTEA", "BINARY"].iter().any(|b| d.contains(b))
+            && !["FLOA", "DOUB"].iter().any(|n| d.contains(n)))
+}
+
 fn want_of(decl: &str) -> Want {
     let d = decl.to_ascii_uppercase();
     if d.contains("BOOL") {
@@ -383,7 +391,7 @@ fn want_of(decl: &str) -> Want {
         Want::Int
     } else if d.contains("CHAR") || d.contains("CLOB") || d.contains("TEXT") {
         Want::Text
-    } else if d.contains("BLOB") {
+    } else if bytes_decl(&d) {
         Want::Blob
     } else if d.contains("REAL") || d.contains("FLOA") || d.contains("DOUB") {
         Want::Real
@@ -1830,11 +1838,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         .map(|d| {
             table_cols.iter().any(|t| {
                 let decl = t.decl.to_ascii_uppercase();
-                // the names that a graph reads as bytes (BYTEA, BINARY, VARBINARY) too
-                &t.name == d
-                    && (decl.is_empty()
-                        || decl == "ANY"
-                        || ["BLOB", "BYTEA", "BINARY"].iter().any(|b| decl.contains(b)))
+                &t.name == d && (decl.is_empty() || decl == "ANY" || bytes_decl(&decl))
             })
         })
         .collect();

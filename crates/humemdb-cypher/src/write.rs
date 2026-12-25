@@ -4743,7 +4743,7 @@ fn compile_part(
         // A node or relationship whose key is null would be null to the part that reads it.
         // What this statement made has a key, so a row elsewhere in its table refuses nothing.
         for (v, _) in &returned {
-            if created.contains(v) {
+            if created.contains(v) || link.is_some_and(|l| l.made.contains(v)) {
                 continue;
             }
             let (table, key) = match &bound.vars[*v].kind {
@@ -4753,6 +4753,11 @@ fn compile_part(
                     // the `RETURN` of the last part reads a key of one column as any write does
                     if !carrying && (link.is_none() || source.key.len() == 1) {
                         continue;
+                    }
+                    // the next part finds the node again by its key, and would find every row
+                    // that shares one
+                    if carrying {
+                        w.facts(&source.table, &source.key, Span::default())?;
                     }
                     (source.table.clone(), source.key.clone())
                 }

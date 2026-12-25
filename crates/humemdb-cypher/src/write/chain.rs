@@ -29,6 +29,37 @@ pub(super) struct Link {
     /// The variables that the part starts from, and their columns of [`CARRIED`]: `None` for the
     /// first part.
     pub seed: Option<Vec<(VarId, String)>>,
+    /// The nodes and relationships that earlier parts made, under every name they have now.
+    pub made: BTreeSet<VarId>,
+}
+
+/// Add to `made` what the clauses make, and the names that a `WITH` gives to what is in it.
+fn note_made(made: &mut BTreeSet<VarId>, clauses: &[Clause]) {
+    for c in clauses {
+        match c {
+            Clause::Create {
+                nodes,
+                relationships,
+            } => {
+                made.extend(nodes.iter().map(|n| n.var));
+                made.extend(relationships.iter().map(|r| r.var));
+            }
+            Clause::Merge { node, .. } => {
+                made.insert(node.var);
+            }
+            Clause::MergeRelationship { rel, .. } => {
+                made.insert(rel.var);
+            }
+            Clause::Project(p) => {
+                for item in &p.items {
+                    if matches!(item.expr, Expr::Var(v) if made.contains(&v)) {
+                        made.insert(item.var);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn refuse(text: &str, what: &str) -> Error {
@@ -94,6 +125,7 @@ pub(super) fn compile(
     let mut program: Option<Program> = None;
     let mut seed: Option<Vec<(VarId, String)>> = None;
     let mut start = 0;
+    let mut made = BTreeSet::new();
     let ends = cuts.iter().map(|&i| i + 1).chain([bound.clauses.len()]);
     for end in ends {
         let mut part = bound.clone();
@@ -111,8 +143,12 @@ pub(super) fn compile(
             &part,
             mapping,
             dialect,
-            Some(&Link { seed: seed.take() }),
+            Some(&Link {
+                seed: seed.take(),
+                made: made.clone(),
+            }),
         )?;
+        note_made(&mut made, &part.clauses);
         program = Some(match program {
             None => compiled,
             Some(first) => join(first, compiled),

@@ -637,6 +637,15 @@ fn a_null_in_a_key_refuses_only_what_would_read_it() {
         &[],
     )
     .unwrap();
+    // what an earlier part made is still what the statement made, under another name too
+    db.cypher(
+        "CREATE (n:c {k1: 'm', k2: 4}) WITH n AS m CREATE (:c {k1: 'n', k2: m.k2}) \
+         WITH m AS o CREATE (:c {k1: 'o', k2: o.k2}) RETURN o.k2",
+        &[],
+    )
+    .unwrap();
+    db.cypher("CREATE (n:c {k1: 'p', k2: 6}) WITH n RETURN n.k2", &[])
+        .unwrap();
     for query in [
         "MATCH (n:c {k2: 1}) CREATE (:c {k1: 'a', k2: 1}) WITH n CREATE (:c {k1: 'b', k2: n.k2})",
         "CREATE (:c {k1: 'a', k2: 5}) WITH 1 AS one MATCH (n:c {k2: 1}) \
@@ -647,6 +656,27 @@ fn a_null_in_a_key_refuses_only_what_would_read_it() {
             other => panic!("{query}: {other:?}"),
         }
     }
+}
+
+/// A node is read again by its key in the part after a `WITH`: a key that nothing keeps
+/// unique would give a row for each node that shares it, and so write too often.
+#[test]
+fn a_node_whose_key_nothing_keeps_unique_does_not_pass_a_with_after_a_write() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(k TEXT, x INTEGER);
+         CREATE TABLE log(id INTEGER PRIMARY KEY, x INTEGER);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (t KEY (k) LABEL t PROPERTIES ALL COLUMNS, \
+         log LABEL log PROPERTIES ALL COLUMNS);
+         INSERT INTO t VALUES ('a', 1), ('a', 2)",
+    )
+    .unwrap();
+    let query = "MATCH (n:t) CREATE (:log) WITH n CREATE (:log {x: n.x})";
+    match db.cypher(query, &[]) {
+        Err(Error::Refused { fix, .. }) => assert!(fix.contains("unique"), "{fix}"),
+        other => panic!("{query}: {other:?}, {:?}", count(&db, "log")),
+    }
+    assert_eq!(count(&db, "log"), Value::from(0));
 }
 
 /// What an OPTIONAL MATCH did not find is still null after a write, also where its key has
@@ -704,6 +734,20 @@ fn a_second_run_of_a_statement_that_goes_on_after_a_write_changes_no_schema() {
         vec![vec![Value::from("a"), Value::from("ab")]]
     );
     assert_eq!(version(&db), first);
+}
+
+/// A parameter passes a `WITH` after a write as the type of its value allows.
+#[test]
+fn a_parameter_passes_a_with_after_a_write_by_the_type_of_its_value() {
+    let (_file, db) = database();
+    let query = "CREATE (:note {body: 'a'}) WITH $name AS name CREATE (:note {body: name})";
+    db.cypher(query, &[("name", Value::from("x"))]).unwrap();
+    assert_eq!(count(&db, "note"), Value::from(2));
+    let map = Value::Map([("a".to_owned(), Value::from(1))].into());
+    match db.cypher(query, &[("name", map)]) {
+        Err(Error::Refused { feature, .. }) => assert_eq!(feature, "write.multipart"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

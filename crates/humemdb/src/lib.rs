@@ -2773,12 +2773,25 @@ impl Connection {
                 let check = p.check.clone();
                 #[cfg(feature = "analytics")]
                 {
-                    // the clock is looked at more often than a caller with a long `every` asks for its check
+                    // the clock is looked at more often than a caller with a long `every` asks for its check, and
+                    // less often than one with a short: a rollback after the time was up is not stopped too
+                    let asked = i64::from(p.every);
                     let every = p.every.min(routing::LIMIT_EVERY_MAX);
-                    let (calls, mut call) = ((p.every - 1) / every + 1, 0);
+                    let (mut to_check, mut to_look) = (0i64, 0i64);
                     let look = move || {
-                        call = (call + 1) % calls;
-                        (call == 0 && check()) || routing::time_is_up()
+                        to_check += i64::from(every);
+                        to_look += i64::from(every);
+                        if to_check >= asked {
+                            to_check -= asked;
+                            if check() {
+                                return true;
+                            }
+                        }
+                        if to_look < i64::from(routing::LIMIT_EVERY) {
+                            return false;
+                        }
+                        to_look = 0;
+                        routing::time_is_up()
                     };
                     conn.progress_handler(every, Some(look))?;
                 }

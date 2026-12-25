@@ -126,6 +126,8 @@ pub(crate) mod cost {
     /// How often that share halves for a shape whose reads did not end within it, down to 1/32: a shape that is always
     /// wide pays 3% and not 25%.
     pub const QUICK_HALVED_MAX: u32 = 3;
+    /// After this many reads in a row that ended after their time, the shape is chosen by cost alone.
+    pub const QUICK_LATE_MAX: u32 = 3;
     /// The least time SQLite gets: a few rows by an index take 0.02 ms, whatever the share came down to.
     pub const QUICK_MIN_NS: f64 = 100_000.0;
 
@@ -161,6 +163,8 @@ pub(crate) struct Observed {
     pub duck_ns: Option<f64>,
     /// How many reads in a row did not end within the time that SQLite got first (#947).
     pub lost: u32,
+    /// How many of them in a row could not be stopped and ended after that time.
+    pub late: u32,
 }
 
 /// A new observation joins the smoothed one with this weight (one slow outlier moves the figure by half).
@@ -679,6 +683,7 @@ mod tests {
             lite_ns: Some(600e6),
             duck_ns: Some(20e6),
             lost: 0,
+            late: 0,
         });
         assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
         // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
@@ -687,6 +692,7 @@ mod tests {
             lite_ns: Some(120e6),
             duck_ns: Some(20e6),
             lost: 0,
+            late: 0,
         });
         assert!(!decide(&small, 100_000, 0.0).duckdb);
         // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
@@ -694,6 +700,7 @@ mod tests {
             lite_ns: Some(600e6),
             duck_ns: Some(900e6),
             lost: 0,
+            late: 0,
         });
         assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
     }

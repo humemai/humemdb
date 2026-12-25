@@ -228,10 +228,10 @@ fn stored_lists_and_writes() {
             ),
         ],
     );
-    ok(
-        "MATCH (p:n {id: 1}) SET p.tags = [x IN p.tags WHERE x <> $t]",
-        &[("t", Value::Text("a".into()))],
-    );
+    // a value read from an open node is not written back, filtered or not
+    let q = "MATCH (p:n {id: 1}) SET p.tags = [x IN p.tags WHERE x <> 'a']";
+    let got = run(&db, q, &[]);
+    assert!(got.contains("write.set.property"), "{got}");
     ok(
         "MATCH (p:n {id: 2}) SET p.tags = [x IN $l | x * 2]",
         &[("l", Value::List(vec![Value::Integer(4)]))],
@@ -241,7 +241,7 @@ fn stored_lists_and_writes() {
         &db,
         &[(
             "MATCH (p:n) RETURN p.tags AS v ORDER BY p.id",
-            "['b','c']; [8]; null; [true,false]; [2,4]",
+            "['a','b','c']; [8]; null; [true,false]; [2,4]",
         )],
     );
 }

@@ -264,6 +264,7 @@ struct Opened {
     cache_entries: usize,
     durability: Durability,
     open_graph: bool,
+    duckdb: bool,
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
@@ -1442,13 +1443,17 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
 /// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
 /// then refused).
 ///
+/// `duckdb=False` keeps DuckDB off (added after 0.6.0): every read runs on SQLite, no copy of the file is built,
+/// DuckDB is never started, and the triggers and change log of an earlier copy are dropped at the open. DuckDB is on by
+/// default.
+///
 /// Connecting again to a file that is open in this process returns another handle on the same
 /// database. Options given must match the ones it was opened with; options left out take
 /// those. `":memory:"` opens a new database each time. A file is found under any name: symlinks
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None))]
 fn connect(
     py: Python<'_>,
     database: PathBuf,
@@ -1456,6 +1461,7 @@ fn connect(
     cache_entries: Option<usize>,
     durability: Option<&str>,
     open_graph: Option<bool>,
+    duckdb: Option<bool>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1472,6 +1478,7 @@ fn connect(
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.open_graph = open_graph.unwrap_or(options.open_graph);
+    options.duckdb = duckdb.unwrap_or(options.duckdb);
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1484,6 +1491,7 @@ fn connect(
         cache_entries: options.cache_entries,
         durability: options.durability,
         open_graph: options.open_graph,
+        duckdb: options.duckdb,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1556,17 +1564,19 @@ fn connect(
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || durability.is_some_and(|d| d != opened.durability)
-                || open_graph.is_some_and(|o| o != opened.open_graph);
+                || open_graph.is_some_and(|o| o != opened.open_graph)
+                || duckdb.is_some_and(|d| d != opened.duckdb);
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}, duckdb={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
                     opened.open_graph,
+                    opened.duckdb,
                 )));
             }
             return Ok(opened);

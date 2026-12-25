@@ -316,7 +316,13 @@ impl Database {
         // the read starts here: what a statement before it noted on this thread is not its own
         crate::routing::note(None);
         // a statement that is not a read is refused whatever the engine
-        let (version, program, input) = self.heavy_input(query, params)?;
+        let (version, program, mut input) = self.heavy_input(query, params)?;
+        // with DuckDB off no program has a form for the copy: the reason is the option, not the query
+        if !self.shared.duckdb
+            && let Err(why) = self.copy_home()
+        {
+            input = Err(why.into());
+        }
         if engine == Engine::Sqlite {
             return Ok(Routed {
                 rows: self.cypher_sqlite(query, params)?,

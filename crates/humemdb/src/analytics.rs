@@ -665,6 +665,11 @@ impl Database {
 
     /// The database's file, when a copy can be kept beside it, else why there is none.
     pub(crate) fn copy_home(&self) -> std::result::Result<&Path, String> {
+        // the one place that keeps DuckDB off: no read, forced or not, gets a copy, the open drops a capture it
+        // finds (`drop_stray_capture`), and no file is opened with DuckDB to be removed (`drop_capture`)
+        if !self.shared.duckdb {
+            return Err("DuckDB is off for this database (`duckdb` is false)".into());
+        }
         let Some(file) = self.path() else {
             return Err(
                 "the analytical copy is a file next to the database file: a database in memory has none"

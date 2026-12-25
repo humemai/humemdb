@@ -327,3 +327,24 @@ def test_the_command_line_runs_sql_and_cypher_and_prints_json_lines(path):
     # an error names the fix, goes to standard error, and ends with status 1
     out = run("SELECT * FROM nothing")
     assert out.returncode == 1 and out.stdout == "" and out.stderr.startswith("humemdb: ")
+
+
+def test_duckdb_off_makes_no_copy_and_is_checked_on_a_second_connect(tmp_path):
+    path = tmp_path / "off.db"
+    db = humemdb.connect(path, duckdb=False)
+    try:
+        db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)")
+        db.executemany("INSERT INTO t (g) VALUES (?)", [(n % 3,) for n in range(300)])
+        sql = "SELECT g, count(*) FROM t GROUP BY g ORDER BY g"
+        engine, reason = db._engine_on_copy(sql)
+        assert engine == "sqlite" and "DuckDB is off" in reason, reason
+        assert db.execute(sql).fetchall() == [(0, 100), (1, 100), (2, 100)]
+        assert db.execute("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'").fetchall() == [(0,)]
+        assert not list(tmp_path.glob("*duckdb*"))
+        for same in (humemdb.connect(path), humemdb.connect(path, duckdb=False)):
+            assert same._engine_on_copy(sql)[0] == "sqlite"
+            same.close()
+        with pytest.raises(humemdb.ProgrammingError, match="duckdb=false"):
+            humemdb.connect(path, duckdb=True)
+    finally:
+        db.close()

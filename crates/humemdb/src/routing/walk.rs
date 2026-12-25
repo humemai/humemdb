@@ -19,9 +19,9 @@
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Distinctness, Expr, FromClause, JoinConstraint, JoinOperator, JoinType, LikeOperator,
-    Literal, Name, NullsOrder, OneSelect, Operator, ResultColumn, Select, SelectTable, SortOrder,
-    UnaryOperator,
+    As, Distinctness, Expr, FromClause, FunctionTail, JoinConstraint, JoinOperator, JoinType,
+    LikeOperator, Literal, Name, NullsOrder, OneSelect, Operator, ResultColumn, Select,
+    SelectTable, SortOrder, UnaryOperator,
 };
 
 use super::{
@@ -343,7 +343,10 @@ fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
         Expr::InList { lhs, rhs, .. } => params_in(lhs, d)? + all(rhs.unwrap_or_default())?,
         Expr::InSelect { lhs, rhs, .. } => params_in(lhs, d)? + params_in_select(rhs, d)?,
         Expr::Exists(s) | Expr::Subquery(s) => params_in_select(s, d)?,
-        Expr::FunctionCall { args, .. } => all(args.unwrap_or_default())?,
+        Expr::FunctionCall {
+            args, filter_over, ..
+        } => all(args.unwrap_or_default())? + params_in_tail(filter_over.as_ref(), d)?,
+        Expr::FunctionCallStar { filter_over, .. } => params_in_tail(filter_over.as_ref(), d)?,
         Expr::Cast { expr, .. } => params_in(expr, d)?,
         Expr::Like {
             lhs, rhs, escape, ..
@@ -368,6 +371,12 @@ fn params_in(e: &Expr<'_>, depth: usize) -> R<usize> {
         // the other nodes have no rule: the walk refuses the statement
         _ => 0,
     })
+}
+
+/// The `?` of the `FILTER` behind a call; a statement with one inside `OVER` is refused.
+fn params_in_tail(tail: Option<&FunctionTail<'_>>, depth: usize) -> R<usize> {
+    tail.and_then(|t| t.filter_clause)
+        .map_or(Ok(0), |e| params_in(e, depth))
 }
 
 fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
@@ -1125,6 +1134,9 @@ impl Walk<'_> {
                 .coalesce(name.0, args.unwrap_or_default(), false, scope, depth)?
                 .0),
             Expr::FunctionCall { .. } => self.call(e, scope, depth),
+            Expr::FunctionCallStar { name, filter_over } => {
+                self.count_star(name.0, filter_over.as_ref(), scope, depth)
+            }
             _ => self.leaf(e, scope),
         }?;
         // a whole expression that `GROUP BY` names is grouped, whatever columns of this `SELECT` it holds;
@@ -1205,20 +1217,6 @@ impl Walk<'_> {
                 }
             }
             Expr::Parenthesized(_) => return Err("a row value is not checked".into()),
-            Expr::FunctionCallStar { name, filter_over } => {
-                if filter_over.is_some() {
-                    return Err("`FILTER` and `OVER` do not mean the same in DuckDB".into());
-                }
-                let f = rules::aggregate_name(name.0)?;
-                if f != "count" {
-                    return Err(format!("`{f}(*)` is not checked"));
-                }
-                self.seen.aggregate = true;
-                Node {
-                    ex: Ex::new(T::Integer),
-                    sql: format!("{}(*)", name.0),
-                }
-            }
             Expr::Collate(..) => return Err("`COLLATE` does not mean the same in DuckDB".into()),
             Expr::InTable { .. } => {
                 return Err("`IN` with a table name reads a column of that name in DuckDB".into());
@@ -1226,6 +1224,67 @@ impl Walk<'_> {
             Expr::Raise(..) => return Err("`RAISE` is not checked".into()),
             _ => return Err("an expression that has no rule".into()),
         })
+    }
+
+    /// `count(*)`, alone or with `FILTER`.
+    fn count_star(
+        &mut self,
+        name: &str,
+        tail: Option<&FunctionTail<'_>>,
+        scope: &Scope<'_>,
+        depth: usize,
+    ) -> R<Node> {
+        let (filter, over) = tail.map_or((None, None), |t| (t.filter_clause, t.over_clause));
+        if over.is_some() {
+            return Err("`OVER` does not mean the same in DuckDB".into());
+        }
+        let f = rules::aggregate_name(name)?;
+        if f != "count" {
+            return Err(format!("`{f}(*)` is not checked"));
+        }
+        self.seen.aggregate = true;
+        // the condition is a part of the aggregate, as an argument is
+        let (folds, choice) = (self.seen.folds, self.seen.choice);
+        let mark = self.loose.len();
+        let filter = self.part(|w| w.filter(filter, scope, depth))?.0;
+        self.seen.folds = folds;
+        self.seen.choice = choice;
+        self.own_columns(mark, scope)?;
+        Ok(Node {
+            ex: Ex::new(T::Integer),
+            sql: format!("{name}(*){filter}"),
+        })
+    }
+
+    /// The text of ` FILTER (WHERE ...)`, empty without one. Both engines give an aggregate the rows whose
+    /// condition is true, so the rules of a condition in `WHERE` are the rules here.
+    fn filter(&mut self, cond: Option<&Expr<'_>>, scope: &Scope<'_>, depth: usize) -> R<String> {
+        let Some(cond) = cond else {
+            return Ok(String::new());
+        };
+        let node = self.expr(cond, scope, depth)?;
+        rules::condition(node.ex)?;
+        if node.sql.contains("SELECT ") {
+            return Err("a subquery inside `FILTER` is not checked".into());
+        }
+        Ok(format!(" FILTER (WHERE {})", node.sql))
+    }
+
+    /// Take from `loose` the columns named since `mark`, which the aggregate takes. SQLite computes an aggregate
+    /// of a column of a `SELECT` around this one there.
+    fn own_columns(&mut self, mark: usize, scope: &Scope<'_>) -> R<()> {
+        let mut around = std::iter::successors(scope.parent, |s| s.parent);
+        if around.any(|s| {
+            let of = std::ptr::from_ref(s) as usize;
+            self.loose[mark..].iter().any(|(from, _)| *from == of)
+        }) {
+            return Err(
+                "an aggregate of a column of a SELECT around this one: SQLite computes it there"
+                    .into(),
+            );
+        }
+        self.loose.truncate(mark);
+        Ok(())
     }
 
     fn is_null(&mut self, x: &Expr<'_>, not: bool, scope: &Scope<'_>, depth: usize) -> R<Node> {
@@ -1381,8 +1440,11 @@ impl Walk<'_> {
         else {
             return Err("an expression that has no rule".into());
         };
-        if filter_over.is_some() {
-            return Err("`FILTER` and `OVER` do not mean the same in DuckDB".into());
+        let (filter, over) = filter_over
+            .as_ref()
+            .map_or((None, None), |t| (t.filter_clause, t.over_clause));
+        if over.is_some() {
+            return Err("`OVER` does not mean the same in DuckDB".into());
         }
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
@@ -1392,6 +1454,9 @@ impl Walk<'_> {
             scalar.as_str(),
             "round" | "substr" | "substring" | "strftime"
         ) {
+            if filter.is_some() {
+                return Err("`FILTER` behind a function that is no aggregate".into());
+            }
             if distinctness.is_some() {
                 return Err("`DISTINCT` in a function that is no aggregate".into());
             }
@@ -1414,6 +1479,7 @@ impl Walk<'_> {
         // the values of `sum`'s argument that are no written `0`, when it holds some beside REALs
         let mut reals = None;
         let summed = matches!(f, "sum" | "avg") && args.len() == 1;
+        let mut filtered = String::new();
         self.part(|w| {
             for a in args {
                 let node = match unbracketed(a) {
@@ -1438,20 +1504,12 @@ impl Walk<'_> {
                 types.push(node.ex);
                 texts.push(node.sql);
             }
+            filtered = w.filter(filter, scope, depth)?;
             Ok(())
         })?;
-        // what the arguments, and the subqueries in them, take from a `SELECT` around the one of this call
-        let mut around = std::iter::successors(scope.parent, |s| s.parent);
-        if around.any(|s| {
-            let of = std::ptr::from_ref(s) as usize;
-            self.loose[mark..].iter().any(|(from, _)| *from == of)
-        }) {
-            return Err(
-                "an aggregate of a column of a SELECT around this one: SQLite computes it there"
-                    .into(),
-            );
-        }
-        self.loose.truncate(mark);
+        // what the arguments, the condition, and the subqueries in them take from a `SELECT` around the one of
+        // this call
+        self.own_columns(mark, scope)?;
         // DuckDB does not know a `count`, `sum`, or `avg` before it reads the rows, whatever its argument holds,
         // while it may know a `min` or `max` of a NULL to be NULL
         if matches!(f, "count" | "sum" | "avg") {
@@ -1471,12 +1529,15 @@ impl Walk<'_> {
             _ => name.0,
         };
         let mut sql = format!(
-            "{call}({}{})",
+            "{call}({}{}){filtered}",
             if distinct { "DISTINCT " } else { "" },
             texts.join(", ")
         );
         // SQLite's `sum` of written zeros alone is the INTEGER 0, and DuckDB's is a REAL
         if let (Some(rest), "sum") = (reals, f) {
+            if !filtered.is_empty() {
+                return Err("a sum over a CASE with a `0` beside REALs, with `FILTER`".into());
+            }
             if params_in(&args[0], depth)? > 0 {
                 return Err("a sum over a CASE with a `0` beside REALs and a parameter".into());
             }

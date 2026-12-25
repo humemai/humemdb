@@ -510,7 +510,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 16] = [
+const TYPED_CLASSES: [(&str, &[&str]); 17] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -675,6 +675,19 @@ const TYPED_CLASSES: [(&str, &[&str]); 16] = [
             "SELECT substr(t, 1, 2) AS p, count(*) FROM e GROUP BY p ORDER BY p",
             "SELECT sum(CASE WHEN t LIKE '1%' THEN s ELSE 0 END), sum(CASE WHEN substr(t, 1, 1) = 'a' THEN 1 ELSE 0 END) FROM e",
             "SELECT id FROM e WHERE substr(t, 1, 1) IN ('a', '0', ' ') AND t LIKE '%' ORDER BY id",
+        ],
+    ),
+    (
+        "FILTER",
+        &[
+            "SELECT count(*) FILTER (WHERE i {o} 1), count({c}) FILTER (WHERE {n}), count(DISTINCT t) FILTER (WHERE j > 0) FROM e",
+            "SELECT sum({n}) FILTER (WHERE i {o} 1), avg({n}) FILTER (WHERE t {o} 'a'), min({c}) FILTER (WHERE r IS NOT NULL), max({c}) FILTER (WHERE r > 0.5 OR s < 0) FROM e",
+            "SELECT t, count(*) FILTER (WHERE j {o} {k}), sum(s) FILTER (WHERE id % 2 = 0 AND i > 0), sum(s) FILTER (WHERE id {o} 7) FROM e GROUP BY t ORDER BY t",
+            "SELECT i, sum(j) FILTER (WHERE r {o} 1.0), avg(j) FILTER (WHERE s BETWEEN 0 AND 10) FROM e GROUP BY i ORDER BY i",
+            "SELECT t FROM e GROUP BY t HAVING count(*) FILTER (WHERE i {o} 1) > 1 ORDER BY count(*) FILTER (WHERE j > 0), t",
+            "SELECT sum(CASE WHEN i {o} 1 THEN 1 ELSE 0 END) FILTER (WHERE t LIKE '%a%'), sum(coalesce(r, 0.5)) FILTER (WHERE NOT (i {o} j)) FROM e",
+            "SELECT count(*) FILTER (WHERE substr(t, 1, 1) = 'a'), sum(i) FILTER (WHERE 0), max(r) FILTER (WHERE NULL), avg(s) FILTER (WHERE j) FROM e",
+            "SELECT sum(s) FILTER (WHERE i {o} 1) / count(*) FILTER (WHERE r IS NULL), round(avg(r) FILTER (WHERE id > {k}), 2) FROM e",
         ],
     ),
     (

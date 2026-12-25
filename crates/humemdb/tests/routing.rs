@@ -3329,3 +3329,34 @@ fn rows_say_which_engine_answered() {
     assert_eq!(db.cypher(tags, &[]).unwrap().engine(), "sqlite");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn filter_may_use_the_copy_only_where_its_rows_are_sqlites() {
+    let dir = scratch("filter");
+    let db = Database::open(dir.join("f.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(9), 60);
+    let sql = "SELECT agent, count(*) FILTER (WHERE hits > 2), sum(hits) FILTER (WHERE kind = 'plan'), \
+               avg(importance) FILTER (WHERE kind IS NULL) FROM memories GROUP BY agent ORDER BY agent";
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    same(sql, &db.query(sql, &[]).unwrap(), &got.rows);
+    for (sql, why) in [
+        // SQLite reads a text by the number it starts with, DuckDB casts it to BOOLEAN
+        (
+            "SELECT count(*) FILTER (WHERE kind) FROM memories",
+            "used as a condition",
+        ),
+        (
+            "SELECT count(*) FILTER (WHERE hits > (SELECT min(score) FROM notes)) FROM memories",
+            "a subquery inside `FILTER`",
+        ),
+        (
+            "SELECT sum(CASE WHEN hits > 1 THEN importance ELSE 0 END) FILTER (WHERE id > 3) FROM memories",
+            "with `FILTER`",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

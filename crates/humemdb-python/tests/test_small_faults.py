@@ -169,3 +169,14 @@ def test_lastrowid_of_an_insert_behind_a_with(mem):
     assert cursor.lastrowid == 3
     cursor.execute("WITH x(v) AS (SELECT 1) UPDATE t SET k = k + 100 WHERE k IN (SELECT v FROM x)")
     assert cursor.lastrowid == 3 and cursor.rowcount == 1
+
+
+def test_a_refused_second_statement_changes_no_setting(tmp_path):
+    # SQLite applies some PRAGMAs while it prepares them (#1024)
+    conn = humemdb.connect(tmp_path / "second.db")
+    conn.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)")
+    for sql in ("SELECT 1; PRAGMA foreign_keys = OFF", "SELECT 1; PRAGMA case_sensitive_like = ON"):
+        with pytest.raises(humemdb.ProgrammingError, match="one statement at a time"):
+            conn.execute(sql)
+    assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
+    assert conn.execute("SELECT 'a' LIKE 'A'").fetchone() == (1,)

@@ -3521,6 +3521,43 @@ impl Planner<'_> {
         })
     }
 
+    /// The list whose elements `UNWIND` and the brackets of a list bind. A stored value that is
+    /// no list is a list of that one value, with its own JSON type: of a property of an open
+    /// node or relationship, or of a JSON column. [`Planner::unwound`] does the rest.
+    fn elements_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        // a vector column always holds a list
+        if self.is_vector_prop(e) {
+            return self.unwound(e);
+        }
+        let open = matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e);
+        // (the variable of an open list is typed by its items, which `unwound` reads)
+        if !open && (self.b.type_of(self.m, e) != Type::Json || self.b.is_open_key(self.m, e)) {
+            return self.unwound(e);
+        }
+        // a JSON column is its own JSON text; a key of an open node is read with `->`
+        let j = if open { self.json(e)? } else { self.value(e)? };
+        let kind = SExpr::Call(SqlFn::JsonType, vec![j.clone()]);
+        let word = |w: &str| SExpr::Str(w.into());
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![
+                (
+                    SExpr::Binary(
+                        SqlOp::Or,
+                        Box::new(SExpr::IsNull(false, Box::new(kind.clone()))),
+                        Box::new(eq(kind.clone(), word("null"))),
+                    ),
+                    SExpr::Null,
+                ),
+                (eq(kind, word("array")), j.clone()),
+            ],
+            otherwise: Some(Box::new(SExpr::Call(
+                SqlFn::JsonArray,
+                vec![SExpr::Call(SqlFn::Json, vec![j])],
+            ))),
+        })
+    }
+
     /// Binds `v` to the elements of `list`, the rows of `json_each` under `alias`: of `UNWIND`,
     /// or inside the brackets of a list. Gives the list as SQL, null for a null list.
     fn bind_element(&mut self, v: VarId, list: &Expr, alias: &str) -> Result<SExpr, Error> {
@@ -3532,7 +3569,7 @@ impl Planner<'_> {
         self.origin(list, &mut from);
         self.origins.insert(v, from);
         self.kinds.insert(v, self.kinds(list));
-        let list = self.unwound(list)?;
+        let list = self.elements_of(list)?;
         let mut lay = Layout::value(col(alias, "value"));
         if self.b.vars[v].open_key {
             // what json_each says each element is, so that true stays apart from 1

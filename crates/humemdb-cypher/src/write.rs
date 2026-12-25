@@ -45,7 +45,7 @@ use crate::render::{self, quote};
 use crate::resolve::{
     self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
     Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY,
-    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
+    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind, drop_empty_lists,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -1444,11 +1444,20 @@ fn number(c: &Certain) -> bool {
     matches!(c, Certain::Is(Type::Integer | Type::Float))
 }
 
+/// A number, or nothing but null: the element of an empty list.
+fn number_or_null(c: &Certain) -> bool {
+    number(c) || *c == Certain::Is(Type::Null)
+}
+
 /// The one thing certain of a value that is any one of `values`.
 fn unify(values: impl IntoIterator<Item = Option<Certain>>) -> Option<Certain> {
+    let mut values = values.into_iter().collect::<Option<Vec<_>>>()?;
+    drop_empty_lists(&mut values, |v| match v {
+        Certain::Is(t) => Some(t),
+        _ => None,
+    });
     let mut out = Certain::Is(Type::Null);
     for v in values {
-        let v = v?;
         let storable = |c: &Certain| {
             matches!(
                 c,
@@ -1519,8 +1528,8 @@ impl<'a> Typer<'a> {
                 Source::Value(e) => self.map_of(e),
                 Source::Element(list) => match self.parameter_of(list)? {
                     (name, Type::Null) => Some((name, true)),
-                    // `Any` is the element of an empty list
-                    (name, Type::List(t)) if matches!(**t, Type::Map | Type::Any) => {
+                    // `Null` is the element of an empty list
+                    (name, Type::List(t)) if matches!(**t, Type::Map | Type::Any | Type::Null) => {
                         Some((name, true))
                     }
                     _ => None,
@@ -1573,9 +1582,12 @@ impl<'a> Typer<'a> {
     fn element(&self, list: &Expr) -> Option<Certain> {
         match self.certain(list)? {
             Certain::Is(Type::Null) => Some(Certain::Is(Type::Null)),
-            Certain::Is(Type::List(t)) if scalar(&t) || t.is_temporal() => Some(Certain::Is(*t)),
-            // a list parameter that is empty, or whose numbers and strings differ in type: it
-            // holds no boolean, list, or date, which its type would name
+            // the elements of an empty list parameter are of the type `Null`
+            Certain::Is(Type::List(t)) if scalar(&t) || t.is_temporal() || *t == Type::Null => {
+                Some(Certain::Is(*t))
+            }
+            // a list parameter whose numbers and strings differ in type: it holds no boolean,
+            // list, or date, which its type would name
             Certain::Is(Type::List(t)) if *t == Type::Any => Some(Certain::Stored),
             _ => None,
         }
@@ -1680,7 +1692,7 @@ impl<'a> Typer<'a> {
             // a date or datetime moved by a duration stays what it was
             Func::Shift => self.certain(args.first()?),
             Func::DurationPart | Func::DatePart => is(Type::Integer),
-            Func::Abs => self.certain(args.first()?).filter(number),
+            Func::Abs => self.certain(args.first()?).filter(number_or_null),
             Func::Size => match self.certain(args.first()?)? {
                 Certain::Is(Type::String | Type::List(_) | Type::Null) => is(Type::Integer),
                 _ => None,
@@ -1778,10 +1790,14 @@ impl<'a> Typer<'a> {
             Expr::Agg(a, _, arg) => match (a, arg) {
                 (Agg::Count, _) | (_, None) => is(Type::Integer),
                 (Agg::Avg, _) => is(Type::Float),
-                (Agg::Sum, Some(x)) => self.certain(x).filter(number),
+                (Agg::Sum, Some(x)) => match self.certain(x).filter(number_or_null)? {
+                    // the sum of no values is 0
+                    Certain::Is(Type::Null) => is(Type::Integer),
+                    number => Some(number),
+                },
                 (Agg::Min | Agg::Max, Some(x)) => self.certain(x),
                 (Agg::Collect, Some(x)) => match self.certain(x)? {
-                    Certain::Is(t) if scalar(&t) || t.is_temporal() => list(t),
+                    Certain::Is(t) if scalar(&t) || t.is_temporal() || t == Type::Null => list(t),
                     _ => None,
                 },
             },

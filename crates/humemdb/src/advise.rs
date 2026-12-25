@@ -75,6 +75,7 @@ impl Connection {
             // it reads no table of the caller's, and some take effect as soon as they are read
         } else if is_sql(statement) {
             let sql = pgvector(statement)?;
+            crate::one_statement(&sql)?;
             // a statement that SQLite refuses is an error here too
             if let Err(e) = plan(&copy, &sql) {
                 return Err(self.not_copied(e));

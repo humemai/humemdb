@@ -12,8 +12,9 @@ use humemdb_cypher::{Access, Step, open_graph, write};
 use sqlite3_parser::{
     Bump,
     ast::{
-        As, Cmd, Expr, FromClause, InsertBody, JoinConstraint, JoinOperator, OneSelect, Operator,
-        QualifiedName, ResultColumn, Select, SelectTable, SortOrder, Stmt, With,
+        As, Cmd, CreateTableBody, Expr, FromClause, InsertBody, JoinConstraint, JoinOperator,
+        OneSelect, Operator, QualifiedName, ResultColumn, Select, SelectTable, SortOrder, Stmt,
+        With,
     },
     dialect::TokenType,
     lexer::{
@@ -69,7 +70,10 @@ impl Connection {
         crate::check_params(params)?;
         let copy = self.schema_copy()?;
         let mut found = Vec::new();
-        if is_sql(statement) {
+        let statement = unexplained(statement);
+        if first_word(statement) == "pragma" {
+            // it reads no table of the caller's, and some take effect as soon as they are read
+        } else if is_sql(statement) {
             let sql = pgvector(statement)?;
             // a statement that SQLite refuses is an error here too
             if let Err(e) = plan(&copy, &sql) {
@@ -193,18 +197,40 @@ impl Connection {
     }
 }
 
-/// Whether the text is SQL: Cypher starts with none of these words, but for `WITH`.
-fn is_sql(text: &str) -> bool {
+/// The first word of the text in lower case; empty when there is none.
+fn first_word(text: &str) -> String {
     let mut scanner = Scanner::new(Tokenizer::new());
-    let Ok((start, token, end)) = scanner.scan(text.as_bytes()) else {
-        return false;
-    };
-    if token.is_none() {
-        return true;
+    match scanner.scan(text.as_bytes()) {
+        Ok((start, Some(_), end)) => text[start..end].to_ascii_lowercase(),
+        _ => String::new(),
     }
-    match text[start..end].to_ascii_lowercase().as_str() {
-        "select" | "insert" | "update" | "delete" | "replace" | "values" => true,
-        "with" => pgvector(text).is_ok_and(|sql| {
+}
+
+/// The SQL statement that an `EXPLAIN` or `EXPLAIN QUERY PLAN` is about, else the text itself.
+fn unexplained(text: &str) -> &str {
+    let Ok(t) = tokens(text) else {
+        return text;
+    };
+    let word = |i: usize, w: &str| t.get(i).is_some_and(|x| x.text.eq_ignore_ascii_case(w));
+    if !word(0, "explain") {
+        return text;
+    }
+    let skip = if word(1, "query") && word(2, "plan") {
+        3
+    } else {
+        1
+    };
+    match t.get(skip).map(|x| &text[x.start..]) {
+        Some(rest) if is_sql(rest) || first_word(rest) == "pragma" => rest,
+        _ => text,
+    }
+}
+
+/// Whether the text is SQL: Cypher starts with none of these words, but for `WITH` and `CREATE`.
+fn is_sql(text: &str) -> bool {
+    match first_word(text).as_str() {
+        "" | "select" | "insert" | "update" | "delete" | "replace" | "values" => true,
+        "with" | "create" => pgvector(text).is_ok_and(|sql| {
             let bump = Bump::new();
             Parser::new(&bump, sql.as_bytes()).next().is_ok()
         }),
@@ -395,6 +421,9 @@ struct Source {
     /// no other name.
     planned: String,
     table: String,
+    /// `Some("main")` for a table that the statement reads as `main.` under a temporary table of
+    /// the same name; SQLite finds any other by its name alone.
+    schema: Option<&'static str>,
     columns: Vec<String>,
     /// Filtered by a value known before the table is read.
     equal: Vec<Key>,
@@ -481,6 +510,10 @@ impl Walk<'_> {
                 self.ctes(with.as_ref());
                 self.select(select);
             }
+            Stmt::CreateTable {
+                body: CreateTableBody::AsSelect(select),
+                ..
+            } => self.select(select),
             Stmt::Delete {
                 with,
                 tbl_name,
@@ -516,7 +549,7 @@ impl Walk<'_> {
         }
     }
 
-    fn source(&self, table: &str, alias: &str) -> Option<Source> {
+    fn source(&self, table: &str, alias: &str, schema: Option<&'static str>) -> Option<Source> {
         let table = unquote(table);
         if [write::HELD, write::GONE]
             .iter()
@@ -540,10 +573,10 @@ impl Walk<'_> {
         }
         let mut st = self
             .copy
-            .prepare("SELECT name FROM pragma_table_xinfo(?1)")
+            .prepare("SELECT name FROM pragma_table_xinfo(?1, ?2)")
             .ok()?;
         let columns = st
-            .query_map([table], |r| r.get(0))
+            .query_map((table, schema), |r| r.get(0))
             .ok()?
             .collect::<std::result::Result<_, _>>()
             .ok()?;
@@ -551,6 +584,7 @@ impl Walk<'_> {
             alias: unquote(alias).to_owned(),
             planned: unquote(alias).to_owned(),
             table: table.to_owned(),
+            schema,
             columns,
             equal: Vec::new(),
             range: Vec::new(),
@@ -569,6 +603,13 @@ impl Walk<'_> {
 
     fn select_in(&mut self, select: &Select<'_>) {
         self.ctes(select.with.as_ref());
+        for column in select.order_by.into_iter().flatten() {
+            self.nested(&column.expr);
+        }
+        if let Some(limit) = select.limit {
+            self.nested(&limit.expr);
+            limit.offset.iter().for_each(|x| self.nested(x));
+        }
         let mut own = self.one(&select.body.select);
         match &select.body.compounds {
             Some(compounds) => {
@@ -606,15 +647,26 @@ impl Walk<'_> {
     }
 
     fn one(&mut self, one: &OneSelect<'_>) -> Vec<Source> {
-        let OneSelect::Select {
-            columns,
-            from,
-            where_clause,
-            ..
-        } = one
-        else {
-            return Vec::new();
+        let (columns, from, where_clause, group_by, having) = match one {
+            OneSelect::Select {
+                columns,
+                from,
+                where_clause,
+                group_by,
+                having,
+                ..
+            } => (columns, from, where_clause, group_by, having),
+            OneSelect::Values(rows) => {
+                rows.iter().flatten().for_each(|x| self.nested(x));
+                return Vec::new();
+            }
         };
+        group_by
+            .iter()
+            .copied()
+            .flatten()
+            .for_each(|x| self.nested(x));
+        having.iter().for_each(|x| self.nested(x));
         let mut own = Vec::new();
         let mut on = Vec::new();
         if let Some(from) = from {
@@ -631,7 +683,23 @@ impl Walk<'_> {
 
     /// The table `name` of a statement, under `alias` if it has one.
     fn named(&self, name: &QualifiedName<'_>, alias: Option<&str>) -> Option<Source> {
-        let mut source = self.source(name.name.0, alias.unwrap_or(name.name.0))?;
+        let hidden = name
+            .db_name
+            .as_ref()
+            .is_some_and(|s| unquote(s.0).eq_ignore_ascii_case("main"))
+            && self
+                .copy
+                .query_row(
+                    "SELECT count(*) FROM temp.sqlite_schema WHERE name = ?1 COLLATE NOCASE",
+                    [unquote(name.name.0)],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+        let mut source = self.source(
+            name.name.0,
+            alias.unwrap_or(name.name.0),
+            hidden.then_some("main"),
+        )?;
         if let (Some(schema), None) = (&name.db_name, alias) {
             source.planned = format!("{}.{}", unquote(schema.0), source.alias);
         }
@@ -987,9 +1055,14 @@ impl Walk<'_> {
 
     /// The key that `e` filters `source` by.
     fn key_of(&self, e: &Expr<'_>, source: &Source) -> Key {
-        let printed = e.to_string();
-        let written = written_in(self.sql, &self.written, &printed);
         let text = self.text_of(e);
+        // of a column of a flattened subquery, the place to rewrite is what that selects; any
+        // other expression is rewritten where it stands, `s.doc` and all
+        let printed = match e {
+            Expr::Id(_) | Expr::Name(_) | Expr::Qualified(..) => text.clone(),
+            _ => e.to_string(),
+        };
+        let written = written_in(self.sql, &self.written, &printed);
         // without the table's name, which `CREATE INDEX` does not take
         let t = tokens(&text).unwrap_or_default();
         let mut bare = String::new();
@@ -1029,10 +1102,10 @@ struct Index {
 fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
     let mut out = Vec::new();
     let mut st = copy.prepare(
-        "SELECT name FROM pragma_table_info(?1) WHERE pk = 1 AND upper(type) = 'INTEGER' \
-         AND (SELECT count(*) FROM pragma_table_info(?1) WHERE pk > 0) = 1",
+        "SELECT name FROM pragma_table_info(?1, ?2) WHERE pk = 1 AND upper(type) = 'INTEGER' \
+         AND (SELECT count(*) FROM pragma_table_info(?1, ?2) WHERE pk > 0) = 1",
     )?;
-    for name in st.query_map([&source.table], |r| r.get::<_, String>(0))? {
+    for name in st.query_map((&source.table, source.schema), |r| r.get::<_, String>(0))? {
         out.push(Index {
             name: String::new(),
             unique: true,
@@ -1040,23 +1113,29 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
         });
     }
     let mut st =
-        copy.prepare("SELECT name, \"unique\" FROM pragma_index_list(?1) WHERE partial = 0")?;
+        copy.prepare("SELECT name, \"unique\" FROM pragma_index_list(?1, ?2) WHERE partial = 0")?;
     let listed: Vec<(String, bool)> = st
-        .query_map([&source.table], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map((&source.table, source.schema), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<std::result::Result<_, _>>()?;
     for (name, unique) in listed {
         // the expressions are only in the text of the index
         let sql: Option<String> = copy.query_row(
-            "SELECT max(sql) FROM (SELECT name, sql FROM sqlite_schema UNION ALL \
-             SELECT name, sql FROM temp.sqlite_schema) WHERE name = ?1",
-            [&name],
+            "SELECT max(sql) FROM (SELECT 'main' AS s, name, sql FROM sqlite_schema UNION ALL \
+             SELECT 'temp', name, sql FROM temp.sqlite_schema) \
+             WHERE name = ?1 AND s = coalesce(?2, s)",
+            (&name, source.schema),
             |r| r.get(0),
         )?;
         let mut st = copy.prepare(
-            "SELECT name, coll, \"desc\" FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno",
+            "SELECT name, coll, \"desc\" FROM pragma_index_xinfo(?1, ?2) WHERE key = 1 \
+             ORDER BY seqno",
         )?;
         let columns: Vec<(Option<String>, String, bool)> = st
-            .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map((&name, source.schema), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<std::result::Result<_, _>>()?;
         let bump = Bump::new();
         let parsed = sql
@@ -1082,7 +1161,7 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
             .map(|(i, (column, collation, desc))| {
                 // a column in an order other than its own serves no plain comparison
                 let other = column.as_deref().is_some_and(|c| {
-                    let own = copy.column_metadata(None::<&str>, source.table.as_str(), c);
+                    let own = copy.column_metadata(source.schema, source.table.as_str(), c);
                     own.is_ok_and(|m| {
                         m.1.is_some_and(|own| {
                             !own.to_string_lossy().eq_ignore_ascii_case(&collation)
@@ -1285,7 +1364,8 @@ fn examine(
             let options = if open.is_empty() {
                 let name = index_name(copy, &source.table, &names)?;
                 let ddl = format!(
-                    "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+                    "CREATE INDEX IF NOT EXISTS {}{} ON {} ({})",
+                    source.schema.map_or("", |_| "main."),
                     quote(&name),
                     quote(&source.table),
                     list.join(", ")

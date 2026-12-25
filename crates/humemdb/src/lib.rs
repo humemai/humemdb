@@ -68,6 +68,7 @@ mod exact_sum;
 mod fileid;
 #[cfg(feature = "analytics")]
 mod fork_safe;
+mod fts;
 mod import;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -110,6 +111,7 @@ use rusqlite::types::ValueRef;
 pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
 pub use error::Error;
+pub use fts::fts_text;
 pub use humemdb_cypher::mapping::Mapping;
 /// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
 pub use humemdb_cypher::resolve::Type;
@@ -2134,6 +2136,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
             }
         })?;
     }
+    fts::register(conn)?;
     Ok(())
 }
 
@@ -4795,7 +4798,7 @@ impl Connection {
                     // "pass bytes" would not work where bytes under the key are refused too
                     if let (
                         ParameterCheck::MapEntries { list, bytes, .. },
-                        CheckedValue::Maps(Some(Unkept::NotBytes)),
+                        CheckedValue::Maps(Some(Unkept::NotBytes | Unkept::TwoKinds)),
                     ) = (check, value)
                     {
                         value::check_read_bytes(p, &value::with_bytes(v, *list, bytes))?;

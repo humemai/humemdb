@@ -443,3 +443,73 @@ fn p10_the_tables_of_a_cypher_write_are_left_alone() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_main_table_under_a_temporary_table_of_the_same_name() {
+    let db = events();
+    db.execute("CREATE TEMP TABLE event(id INTEGER, kind TEXT)", &[])
+        .unwrap();
+    let q = "SELECT * FROM main.event WHERE kind = ?1";
+    let found = statements(&db, q);
+    assert_eq!(found.len(), 1, "{found:?}");
+    db.execute(&found[0], &[]).unwrap();
+    assert!(plan(&db, q).contains("INDEX event_kind"));
+    assert_eq!(advise(&db, q), []);
+}
+
+#[test]
+fn a_subquery_in_any_clause_is_looked_at() {
+    let db = events();
+    let sub = "(SELECT id FROM event WHERE kind = ?1)";
+    for q in [
+        format!("INSERT INTO knows(src) VALUES ({sub})"),
+        format!("VALUES ({sub})"),
+        format!("SELECT count(*) FROM knows GROUP BY src HAVING count(*) > {sub}"),
+        format!("SELECT count(*) FROM knows GROUP BY dst + {sub}"),
+        format!("SELECT src FROM knows ORDER BY {sub}"),
+        format!("SELECT src FROM knows LIMIT {sub}"),
+        format!("SELECT src FROM knows LIMIT 1 OFFSET {sub}"),
+    ] {
+        assert_eq!(
+            statements(&db, &q),
+            ["CREATE INDEX IF NOT EXISTS event_kind ON event (kind)"],
+            "{q}"
+        );
+    }
+}
+
+#[test]
+fn sql_that_starts_with_explain_create_or_pragma_is_read_as_sql() {
+    let db = events();
+    let select = "SELECT id FROM event WHERE kind = ?1";
+    for q in [
+        format!("EXPLAIN {select}"),
+        format!("explain query plan {select}"),
+        "CREATE TABLE picked AS SELECT id FROM event WHERE kind = 'a'".to_owned(),
+    ] {
+        assert_eq!(
+            statements(&db, &q),
+            ["CREATE INDEX IF NOT EXISTS event_kind ON event (kind)"],
+            "{q}"
+        );
+    }
+    assert_eq!(advise(&db, "CREATE INDEX i ON event(at)"), []);
+    assert_eq!(advise(&db, "PRAGMA table_info(event)"), []);
+    assert_eq!(advise(&db, "EXPLAIN PRAGMA table_info(event)"), []);
+}
+
+#[test]
+fn an_indexed_json_field_filtered_through_a_subquery_is_rewritten() {
+    let db = events();
+    db.execute("CREATE INDEX a ON event((doc ->> '$.a'))", &[])
+        .unwrap();
+    for q in [
+        "SELECT x FROM (SELECT json_extract(doc, '$.a') AS x FROM event) WHERE x = ?1",
+        "SELECT * FROM (SELECT id, doc FROM event) AS s WHERE json_extract(s.doc, '$.a') = ?1",
+    ] {
+        let found = advise(&db, q);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "rewrite", "{found:?}");
+        assert!(plan(&db, &found[0].1).contains("INDEX a"), "{found:?}");
+    }
+}

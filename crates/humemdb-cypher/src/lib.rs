@@ -829,6 +829,9 @@ mod tests {
             "MATCH (p:Person {id: 7})-[:KNOWS]->(f) RETURN count(f) AS n",
             "MATCH (p:Person) WHERE p.id = $id RETURN count(*) AS n",
             "MATCH (p:Person {id: $id})-[:KNOWS]->(f)-[:KNOWS]->(g) RETURN count(g) AS n",
+            // an OR of keys, and a key beside an OR
+            "MATCH (p:Person) WHERE p.id = 1 OR p.id = 2 RETURN count(*) AS n",
+            "MATCH (p:Person) WHERE p.id = 1 AND (p.age = 2 OR p.age = 3) RETURN count(*) AS n",
         ] {
             let p = program(q);
             assert!(!p.scan && p.copy.is_none(), "{q}");
@@ -837,6 +840,10 @@ mod tests {
         for q in [
             "MATCH (p:Person {name: 'x'}) RETURN count(*) AS n",
             "MATCH (p:Person) WHERE p.age = $a RETURN count(*) AS n",
+            // the key does not fix the rows under one side of an OR, or under a NOT
+            "MATCH (p:Person) WHERE p.id = 1 OR p.age = $a RETURN count(*) AS n",
+            "MATCH (p:Person) WHERE p.age = $a OR p.id = 1 RETURN count(*) AS n",
+            "MATCH (p:Person) WHERE NOT p.id = 1 RETURN count(*) AS n",
         ] {
             assert!(program(q).scan, "{q}");
         }

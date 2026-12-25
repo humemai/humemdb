@@ -460,6 +460,16 @@ pub(crate) fn estimate(
     // does not tell, and a shape that is always wide soon pays 1/32 of DuckDB's time
     est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
         || groups.values().all(|steps| steps[0].search);
+    // SQLite counts a whole table in one instruction, which no clock can stop: a statement that does that and loops over
+    // nothing else gets no time first, a `LIMIT` or not (#951)
+    if est.may_end_early && words.iter().any(|w| w == "count") {
+        let ops: Vec<String> = c
+            .prepare(&format!("EXPLAIN {sql}"))?
+            .query_map(params_from_iter(params.iter()), |r| r.get(1))?
+            .collect::<rusqlite::Result<_>>()?;
+        let loops = |op: &String| matches!(op.as_str(), "Next" | "Prev" | "VNext" | "SorterNext");
+        est.may_end_early = !ops.iter().any(|op| op == "Count") || ops.iter().any(loops);
+    }
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
@@ -555,6 +565,11 @@ mod tests {
             ("SELECT max(ts) FROM t", true),
             ("SELECT max(id) FROM t", true),
             ("SELECT * FROM t LIMIT 10", true),
+            ("SELECT count(*) FROM t LIMIT 1", false),
+            (
+                "SELECT id, (SELECT count(*) FROM k) FROM t ORDER BY id LIMIT 10",
+                true,
+            ),
             ("SELECT * FROM t ORDER BY ts DESC LIMIT 10", true),
             (
                 "SELECT * FROM k WHERE n = 'a' OR EXISTS (SELECT 1 FROM t WHERE t.y = k.id)",

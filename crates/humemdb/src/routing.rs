@@ -461,7 +461,8 @@ impl Memo {
     }
 
     /// Changes the entry of this shape. One whose verdict depends on the bound values is never judged for the map: it
-    /// gets an entry here that holds only what the reads that SQLite got first left, for one window after the last.
+    /// gets an entry here that holds only what the reads that SQLite got first left, for one window from when it was made or
+    /// from the last read that ended in time: a loss alone does not renew it (#951).
     fn quick_entry(&self, sql: &str, change: impl Fn(&mut Judged)) {
         let entry = |key: &str| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
@@ -471,7 +472,7 @@ impl Memo {
                 if over {
                     j.seen.lost = 0;
                 }
-                if j.version == NOT_JUDGED || over {
+                if over {
                     j.version = NOT_JUDGED;
                     j.stays = false;
                     j.span = 0;
@@ -492,6 +493,9 @@ impl Memo {
     /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
     fn set_quick(&self, sql: &str, ns: f64) {
         self.quick_entry(sql, |j| {
+            if j.version == NOT_JUDGED {
+                j.at = std::time::Instant::now();
+            }
             j.quick_ns = ns;
             j.seen.lost = 0;
         });
@@ -1826,6 +1830,31 @@ mod tests {
             .store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(memo.quick(LOOKUP), None);
         assert_eq!(memo.seen(LOOKUP).lost, 0);
+    }
+
+    /// Losses alone do not keep an entry: reads that come often would hold one slow run against SQLite for ever.
+    #[test]
+    fn a_loss_does_not_renew_the_entry_of_a_shape_that_is_never_judged() {
+        let memo = Memo::default();
+        // the entry is made this much earlier, of a window of one second
+        let older = || {
+            super::with_key(LOOKUP, |key| {
+                let mut map = memo.map.write().unwrap();
+                map.get_mut(key).unwrap().at -= std::time::Duration::from_millis(600);
+            });
+        };
+        memo.lost_quick(LOOKUP);
+        older();
+        memo.lost_quick(LOOKUP);
+        assert_eq!(memo.seen(LOOKUP).lost, 2);
+        older();
+        assert_eq!(memo.seen(LOOKUP).lost, 0);
+        // a read that ended in time does renew it
+        memo.set_quick(LOOKUP, 1e6);
+        older();
+        memo.set_quick(LOOKUP, 1e6);
+        older();
+        assert_eq!(memo.quick(LOOKUP), Some(1e6));
     }
 
     #[test]

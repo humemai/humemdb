@@ -135,3 +135,34 @@ fn a_stop_of_the_caller_in_that_time_is_an_error() {
     assert_eq!(db.query(sql, &[]).unwrap().to_values().len(), 50);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// SQLite leaves `temp.sqlite_sequence` behind, which is no temporary table of the caller (#951).
+#[test]
+fn a_dropped_temporary_table_with_autoincrement_leaves_the_copy_in_use() {
+    let (db, dir) = made("sequence");
+    db.execute_batch(
+        "CREATE TEMP TABLE s (id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO s DEFAULT VALUES; \
+         DROP TABLE temp.s",
+    )
+    .unwrap();
+    let got = db
+        .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    // the temporary counter answers as before, under both names and on every thread, and never from the copy
+    for sql in [
+        "SELECT count(*) FROM sqlite_sequence",
+        "SELECT count(*) FROM temp.sqlite_sequence",
+    ] {
+        let read = || {
+            let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+            assert_eq!(got.engine, Engine::Sqlite, "{sql}: {}", got.reason);
+            db.query(sql, &[]).unwrap().to_values()[0][0].clone()
+        };
+        assert_eq!(read(), Value::Integer(0), "{sql}");
+        std::thread::scope(|s| {
+            assert_eq!(s.spawn(read).join().unwrap(), Value::Integer(0), "{sql}");
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

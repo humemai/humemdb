@@ -25,7 +25,7 @@ The release is `0.6.0`, on PyPI: the API will change. `0.6.0` has DuckDB inside 
 | [Transactions](transactions.md) that SQL and Cypher share | works |
 | Loading [CSV, JSON Lines, and JSON files](data-models.md#load-a-csv-or-json-file) with `import_file` | works from 0.5 |
 | Loading [Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet) with `import_arrow`, and [date maths in Cypher](dates.md#the-time-now-and-durations) | added after 0.6.0 |
-| DuckDB for analytics: the maintained copy and the automatic choice of the engine (in the Python package from 0.6; in Rust `Database::query` with the cargo feature `analytics`, off by default) run a read on DuckDB only when SQLite's answer is certain to be the same and the predicted saving beats the catch-up wait; `query_routed` says which engine ran it and why, and in Python `cursor.engine` and `result.engine` say which engine ran it (from 0.7.0). Not built yet: DuckDB for more forms of statements ([#857](https://github.com/humemai/humemdb/issues/857)) | works from 0.6 |
+| DuckDB for analytics: the maintained copy and the automatic choice of the engine (in the Python package from 0.6; in Rust `Database::query` with the cargo feature `analytics`, off by default) run a read on DuckDB only when SQLite's answer is certain to be the same and the predicted saving beats the catch-up wait; `query_routed` says which engine ran it and why, and in Python `cursor.engine` and `result.engine` name the engine (from 0.7.0). Not built yet: DuckDB for more forms of statements ([#857](https://github.com/humemai/humemdb/issues/857)) | works from 0.6 |
 
 ## One file
 

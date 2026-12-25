@@ -1,0 +1,93 @@
+//! What `date(x)` and the parts of a date still refused or missed (#974).
+
+use humemdb::{Database, Value};
+use humemdb_cypher::temporal::{Form, index_ddl};
+
+fn db(statements: &[&str]) -> Database {
+    let db = Database::open_in_memory().unwrap();
+    for sql in statements {
+        db.execute(sql, &[]).unwrap();
+    }
+    db
+}
+
+fn events() -> Database {
+    let db = db(&[
+        "CREATE TABLE event(id INTEGER PRIMARY KEY, day TEXT, at TEXT)",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL Event PROPERTIES (\
+         CAST(day AS DATE) AS day, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))",
+        "INSERT INTO event VALUES (1, NULL, '2026-03-01T10:00:00+00:00')",
+    ]);
+    for (column, form) in [("at", Form::DateTime), ("day", Form::Date)] {
+        db.execute(&index_ddl("event", column, form), &[]).unwrap();
+    }
+    db
+}
+
+fn rows(db: &Database, query: &str) -> Vec<Vec<Value>> {
+    db.cypher(query, &[])
+        .unwrap_or_else(|e| panic!("{query}: {e}"))
+        .to_values()
+}
+
+#[test]
+fn a_date_read_from_a_map_has_its_parts() {
+    let db = events();
+    let query = "MATCH (e:Event) RETURN {d: coalesce(e.day, e.at)}.d.year";
+    assert_eq!(rows(&db, query), [[Value::Integer(2026)]]);
+}
+
+#[test]
+fn datetime_of_a_date_property_is_null_for_null_and_an_error_for_a_date() {
+    let db = events();
+    for query in [
+        "MATCH (e:Event) RETURN datetime(e.day)",
+        "MATCH (e:Event) RETURN localdatetime(e.day)",
+    ] {
+        assert_eq!(rows(&db, query), [[Value::Null]], "{query}");
+    }
+    db.execute("UPDATE event SET day = '2026-03-01'", &[])
+        .unwrap();
+    for query in [
+        "MATCH (e:Event) RETURN datetime(e.day)",
+        "RETURN datetime(date('2026-03-01'))",
+    ] {
+        let error = db.cypher(query, &[]).unwrap_err().to_string();
+        assert!(error.contains("time of day"), "{query}: {error}");
+    }
+}
+
+#[test]
+fn a_computed_duration_unit_keeps_the_index_range() {
+    let db = events();
+    db.execute("CREATE INDEX event_at ON event(at)", &[])
+        .unwrap();
+    let query = "MATCH (e:Event) \
+                 WHERE date(e.at) = date('2026-02-27') + duration({days: 1 + 1}) \
+                 RETURN e.at.day";
+    assert_eq!(rows(&db, query), [[Value::Integer(1)]]);
+    let explain = db.explain(query, &[]).unwrap();
+    let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
+    // EXPLAIN QUERY PLAN takes no binds: the date written in the statement goes into the text
+    let sql = step.sql.as_deref().unwrap().replace("?1", "'2026-02-27'");
+    let plan = db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[]).unwrap();
+    let plan = format!("{:?}", plan.to_values());
+    assert!(plan.contains("at>? AND at<?"), "{plan}");
+}
+
+#[test]
+fn a_dynamic_property_that_is_not_declared_counts_for_date() {
+    let db = db(&[
+        "CREATE TABLE a(id INTEGER PRIMARY KEY, d TEXT)",
+        "CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT)",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL N PROPERTIES (CAST(d AS DATE) AS d), \
+         thing LABEL N PROPERTIES (id) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))",
+        "INSERT INTO thing VALUES (1, 'Other', '{\"d\": 5}')",
+    ]);
+    let query = "MATCH (x:N) RETURN date(x.d) AS d";
+    let error = db.cypher(query, &[]).unwrap_err().to_string();
+    assert!(error.contains("TypeError"), "{error}");
+    db.execute("UPDATE thing SET props = '{\"d\": \"2026-03-01\"}'", &[])
+        .unwrap();
+    assert_eq!(rows(&db, query), [[Value::Text("2026-03-01".into())]]);
+}

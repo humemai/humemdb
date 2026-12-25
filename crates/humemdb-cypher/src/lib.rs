@@ -17,6 +17,7 @@ pub mod mapping;
 pub mod open_graph;
 pub mod plan;
 mod prune;
+mod reads;
 pub mod render;
 pub mod resolve;
 mod schema;
@@ -227,6 +228,10 @@ pub struct Parameter {
     /// When set, the runner applies it to the value before the first step, and raises its
     /// error instead of running the program ([`ParameterCheck::violation`]).
     pub check: Option<ParameterCheck>,
+    /// What the statement reads or compares of the value. JSON, which carries a list or a map,
+    /// has no bytes, so the runner refuses a list, map, or node parameter that holds bytes where
+    /// one of these reads them.
+    pub reads: Vec<Read>,
 }
 
 impl Parameter {
@@ -236,8 +241,19 @@ impl Parameter {
             name: name.into(),
             json,
             check: None,
+            reads: Vec::new(),
         }
     }
+}
+
+/// A part of a parameter's value that a statement reads.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Read {
+    /// The keys into the value; `None` is each element of a list.
+    pub path: Vec<Option<String>>,
+    /// Whether what the value there holds is read too, and not only the value itself (which
+    /// `UNWIND` reads where it is bytes and no list).
+    pub deep: bool,
 }
 
 /// A rule for a parameter's value that the SQL cannot apply itself, so the runner applies it
@@ -256,11 +272,18 @@ pub enum ParameterCheck {
     /// A write takes values from the maps of this parameter, under `keys`. The SQL reads them
     /// from JSON text, which cannot say that a value was a date, a datetime, or bytes, so the
     /// value is null or a map (with `list`, null or a list of maps and nulls) that holds none of
-    /// these under the keys ([`CheckedValue::Maps`]). Anything else is a refusal: the code of
+    /// these under the keys ([`CheckedValue::Maps`]). Bytes are the exception where the
+    /// property says what they are: a key of `bytes` holds bytes or null, and a key of
+    /// `vectors` may hold bytes of whole 32-bit floats, which the runner passes on as the list
+    /// of the floats. A key that is in both holds null alone. Anything else is a refusal: the code of
     /// [`ParameterCheck::violation`] starts with [`REFUSAL_PREFIX`].
     MapEntries {
         list: bool,
         keys: Vec<String>,
+        /// The keys that are written to a bytes property.
+        bytes: Vec<String>,
+        /// The keys that are written to a vector property.
+        vectors: Vec<String>,
         /// The support matrix id of the write.
         feature: &'static str,
     },
@@ -273,6 +296,10 @@ pub enum Unkept {
     Temporal,
     /// Bytes, which would be written as a list.
     Bytes,
+    /// Anything but bytes under a key that is written to a bytes property.
+    NotBytes,
+    /// Bytes under a vector's key that are not whole 32-bit floats.
+    NotFloats,
 }
 
 /// What a runner knows of a parameter's value when it applies a [`ParameterCheck`].
@@ -298,6 +325,7 @@ impl ParameterCheck {
                 list,
                 keys,
                 feature,
+                ..
             } => {
                 let shape = if *list { "a list of maps" } else { "a map" };
                 let keys = keys.join(", ");
@@ -305,6 +333,12 @@ impl ParameterCheck {
                     CheckedValue::Null | CheckedValue::Maps(None) => return None,
                     CheckedValue::Maps(Some(Unkept::Temporal)) => format!(
                         "a map of ${name} holds a date or a datetime under a key that the statement writes ({keys}), and it would be written as a string: pass it as a parameter of its own"
+                    ),
+                    CheckedValue::Maps(Some(Unkept::NotBytes)) => format!(
+                        "a map of ${name} holds a value that is not bytes under a key that the statement writes to a bytes property ({keys}): pass bytes, or null. A key that is also written to a property of another kind takes null alone: use two keys"
+                    ),
+                    CheckedValue::Maps(Some(Unkept::NotFloats)) => format!(
+                        "a map of ${name} holds bytes under a key that the statement writes to a vector ({keys}), and their number is not a multiple of 4: a vector takes whole 32-bit floats"
                     ),
                     CheckedValue::Maps(Some(Unkept::Bytes)) => format!(
                         "a map of ${name} holds bytes under a key that the statement writes ({keys}), and they would be written as a list: pass them as a parameter of their own"
@@ -502,6 +536,10 @@ pub fn compile_with_types(
         )
     }) {
         let mut program = write::compile(query, &bound, mapping, dialect)?;
+        let mut reads = reads::of(&bound);
+        for p in &mut program.parameters {
+            p.reads = reads.remove(&p.name).unwrap_or_default();
+        }
         program.searches = searches(&bound, mapping);
         // a lookup of open nodes by a key is served by an index, made in the transaction of the
         // statement (it rolls back with it), once: a key that has one adds nothing
@@ -550,6 +588,7 @@ pub fn compile_with_types(
     let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
     let scan = options.copy_form && !planned.key_seeded && plan::may_scan(&planned.plan);
+    let mut reads = reads::of(&bound);
     let parameters = bound
         .parameters
         .iter()
@@ -560,6 +599,7 @@ pub fn compile_with_types(
                 .count_parameters
                 .contains(name)
                 .then_some(ParameterCheck::NonNegativeInteger),
+            reads: reads.remove(name).unwrap_or_default(),
         })
         .collect();
     let mut steps: Vec<Step> = planned
@@ -713,7 +753,11 @@ mod tests {
             [Parameter {
                 name: "ids".into(),
                 json: true,
-                check: None
+                check: None,
+                reads: vec![Read {
+                    path: Vec::new(),
+                    deep: true
+                }]
             }]
         );
         let Step::Query { sql, binds } = &p.steps[0] else {

@@ -114,6 +114,8 @@ pub use humemdb_cypher::mapping::Mapping;
 pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
+#[doc(hidden)]
+pub use import::{ColumnType, RowSource};
 pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
 #[cfg(feature = "analytics")]
 pub use routing::{Engine, Routed};
@@ -1000,6 +1002,20 @@ impl Database {
         Ok(out)
     }
 
+    /// [`Database::import_file`] of rows that the caller holds in typed columns (the Arrow data
+    /// of the Python package, #943).
+    #[doc(hidden)]
+    pub fn import_rows(
+        &self,
+        rows: &mut dyn RowSource,
+        options: &ImportOptions,
+    ) -> Result<Imported> {
+        let tx = self.begin()?;
+        let out = tx.import_rows(rows, options)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// Begin a transaction that owns the writer until [`OwnedTransaction::commit`] or
     /// [`OwnedTransaction::rollback`], or until it is dropped, which rolls back: the same
     /// transaction as [`Database::transaction`], for a caller that cannot pass a closure, such as
@@ -1253,6 +1269,16 @@ impl Transaction<'_> {
         import::import_file(self, path.as_ref(), options)
     }
 
+    /// [`Database::import_rows`] in the transaction, under a savepoint.
+    #[doc(hidden)]
+    pub fn import_rows(
+        &self,
+        rows: &mut dyn RowSource,
+        options: &ImportOptions,
+    ) -> Result<Imported> {
+        import::import_rows(self, rows, options)
+    }
+
     /// Look for what the caller's [`Progress`] check would stop (a Ctrl-C), where no statement
     /// runs for it to be called: an error that stops the call when it says so. For the import,
     /// whose first pass reads the file with no SQL.
@@ -1447,6 +1473,16 @@ impl OwnedTransaction {
     /// Import a file in the transaction, as [`Transaction::import_file`].
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
         import::import_file(self, path.as_ref(), options)
+    }
+
+    /// [`Database::import_rows`] in the transaction, under a savepoint.
+    #[doc(hidden)]
+    pub fn import_rows(
+        &self,
+        rows: &mut dyn RowSource,
+        options: &ImportOptions,
+    ) -> Result<Imported> {
+        import::import_rows(self, rows, options)
     }
 
     /// Look for an interrupt, as [`Transaction::poll_progress`].
@@ -4541,7 +4577,11 @@ impl Connection {
                 filled.push((p.name.clone(), value::bound(&v).into_owned()));
             }
         }
-        Ok(Given { params, filled })
+        Ok(Given {
+            params,
+            unpacked: Vec::new(),
+            filled,
+        })
     }
 
     /// The number of rows that the filter inside a `SEARCH` selects, counted up to one more than
@@ -4560,12 +4600,13 @@ impl Connection {
     /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
     /// then the steps in order; a check that returns a row stops it with that row's error.
     fn run(&self, program: &Program, params: &[(&str, Value)]) -> Result<Rows> {
-        let given = self.collect_params(program, params)?;
+        let mut given = self.collect_params(program, params)?;
         for p in &program.parameters {
             let Some(v) = given.get(&p.name) else {
                 return Err(Error::ParameterMissing(p.name.clone()));
             };
             let v = &*v;
+            value::check_read_bytes(p, v)?;
             if let Some(check) = &p.check {
                 let value = match check {
                     ParameterCheck::NonNegativeInteger => match v {
@@ -4573,9 +4614,13 @@ impl Connection {
                         Value::Null => CheckedValue::Null,
                         _ => CheckedValue::Other,
                     },
-                    ParameterCheck::MapEntries { list, keys, .. } => {
-                        value::checked_maps(v, *list, keys)
-                    }
+                    ParameterCheck::MapEntries {
+                        list,
+                        keys,
+                        bytes,
+                        vectors,
+                        ..
+                    } => value::checked_maps(v, *list, keys, bytes, vectors),
                     other => {
                         return Err(Error::Program(format!(
                             "a parameter check this version cannot apply: {other:?}"
@@ -4587,7 +4632,6 @@ impl Connection {
                 }
             }
         }
-        let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
         let mut rows = Rows::with_columns(program.column_names.clone());
         let mut counters = (program.access == Access::Write).then(Counters::default);
         let mut notices: Vec<String> = program.notes.iter().map(|n| self.notice(n)).collect();
@@ -4608,6 +4652,21 @@ impl Connection {
         {
             return Ok(done);
         }
+        // the steps read a map's keys from JSON text: a float32 array under a vector's key goes
+        // there as the list of its floats (the paths above take the values as they are)
+        let unpacked: Vec<(String, Value)> = program
+            .parameters
+            .iter()
+            .filter_map(|p| match &p.check {
+                Some(ParameterCheck::MapEntries { vectors, .. }) if !vectors.is_empty() => {
+                    let unpacked = value::unpacked_vectors(&*given.get(&p.name)?, vectors)?;
+                    Some((p.name.clone(), unpacked))
+                }
+                _ => None,
+            })
+            .collect();
+        given.unpacked = unpacked;
+        let binds = |b: &[humemdb_cypher::plan::Bind]| bind_values(&given, b);
         for step in &program.steps {
             if program.access == Access::Write {
                 failpoints::hit("program.step")?;
@@ -4792,6 +4851,8 @@ impl Connection {
 /// that the runner fills (a clock reading, the literals of the statement).
 struct Given<'a> {
     params: &'a [(&'a str, Value)],
+    /// Parameters that are bound in another form than the caller gave.
+    unpacked: Vec<(String, Value)>,
     filled: Vec<(String, Value)>,
 }
 
@@ -4799,6 +4860,9 @@ impl Given<'_> {
     /// The value a name binds, as the program binds it: the first of the caller's, else a
     /// filled one.
     fn get(&self, name: &str) -> Option<std::borrow::Cow<'_, Value>> {
+        if let Some((_, v)) = self.unpacked.iter().find(|(n, _)| n == name) {
+            return Some(std::borrow::Cow::Borrowed(v));
+        }
         match self.params.iter().find(|(n, _)| *n == name) {
             Some((_, v)) => Some(value::bound(v)),
             None => self
@@ -5999,6 +6063,7 @@ mod key_and_bind_tests {
             .collect();
         let filled = vec![("f".to_owned(), Value::Text("filled".into()))];
         let given = Given {
+            unpacked: Vec::new(),
             params: &params,
             filled,
         };

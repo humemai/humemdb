@@ -363,8 +363,8 @@ fn plain(v: &Value) -> Value {
 
 /// What `ParameterCheck::MapEntries` asks of a parameter in the README's tagged JSON: whether it
 /// is null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
-/// `keys` holds a date or a datetime. JSON has no bytes.
-fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
+/// `keys` holds a date or a datetime. JSON has no bytes, so a key of `bytes` takes null alone.
+fn checked_maps(v: &Value, list: bool, keys: &[String], bytes: &[String]) -> CheckedValue {
     fn tagged(o: &serde_json::Map<String, Value>) -> bool {
         o.len() == 1 && o.keys().all(|k| k.starts_with('$'))
     }
@@ -388,6 +388,9 @@ fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
             Value::Object(o) if !tagged(o) => {
                 if keys.iter().filter_map(|k| o.get(k)).any(temporal) {
                     found = Some(Unkept::Temporal);
+                }
+                if bytes.iter().filter_map(|k| o.get(k)).any(|v| !v.is_null()) {
+                    found = Some(Unkept::NotBytes);
                 }
             }
             _ => return CheckedValue::Other,
@@ -801,9 +804,9 @@ impl Compiler {
                     None if v.is_null() => CheckedValue::Null,
                     None => CheckedValue::Other,
                 },
-                ParameterCheck::MapEntries { list, keys, .. } => {
-                    checked_maps(&params[&p.name], *list, keys)
-                }
+                ParameterCheck::MapEntries {
+                    list, keys, bytes, ..
+                } => checked_maps(&params[&p.name], *list, keys, bytes),
                 other => {
                     return Err(Response::Error {
                         class: "Program".into(),

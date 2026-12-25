@@ -447,6 +447,8 @@ pub enum SqlFn {
     Shift,
     DurationPart,
     DatePart,
+    /// A JSON list of bytes as the blob of them (`functions::BYTES_BLOB`).
+    BytesBlob,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
     NumberOnly,
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
@@ -991,6 +993,8 @@ pub(crate) enum Keep<'a> {
     /// number for `None`) and checked. With a target, only on the rows where that node or
     /// relationship exists: no row of an absent target is packed (OPTIONAL MATCH).
     Vector(Box<Keep<'a>>, Option<i64>, Option<VarId>),
+    /// The bytes that a key of a map gives, packed from the JSON list of them to a blob.
+    Bytes(Box<Keep<'a>>),
 }
 
 /// A value that a write computes while it runs, from the held row and the tables as they are.
@@ -1072,6 +1076,7 @@ pub(crate) fn plan_write(
                     None => packed,
                 }
             }
+            Keep::Bytes(inner) => SExpr::Call(SqlFn::BytesBlob, vec![kept(p, inner)?]),
         })
     }
     for (k, name) in keep {

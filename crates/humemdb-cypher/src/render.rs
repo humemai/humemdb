@@ -1096,6 +1096,7 @@ impl Renderer {
             SqlFn::VectorText => named(functions::VECTOR_TEXT),
             SqlFn::VectorList => named(functions::VECTOR_LIST),
             SqlFn::VectorBlob => named(functions::VECTOR_BLOB),
+            SqlFn::BytesBlob => named(functions::BYTES_BLOB),
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),
             SqlFn::CheckedNeg => named(functions::NEG),

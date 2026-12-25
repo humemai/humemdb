@@ -1947,11 +1947,9 @@ fn entry_rules(
                 "the property {name} is a date or a datetime, and a key of a map cannot say that its value is one: pass it as a parameter of its own"
             ));
         }
-        ValueType::Bytes => {
-            return Err(format!(
-                "the property {name} is bytes, which a key of a map does not keep: pass them as a parameter of their own"
-            ));
-        }
+        // the parameter's check holds the value under the key to bytes or null, which the JSON
+        // text carries as the list of the bytes, packed back as it is held (`Keep::Bytes`)
+        ValueType::Bytes => ("bytes", format!("({t} = 'array')"), "bytes"),
         ValueType::Point => {
             return Err(format!(
                 "the property {name} is a point, which is not written yet"
@@ -1991,9 +1989,10 @@ struct Writer<'a> {
     m: &'a Mapping,
     typer: Typer<'a>,
     notices: Vec<Notice>,
-    /// The parameters whose maps the writes read: whether each is a list, the keys read, and
-    /// the support matrix id of the first write that reads one.
-    entries: BTreeMap<String, (bool, BTreeSet<String>, &'static str)>,
+    /// The parameters whose maps the writes read: whether each is a list, the keys read with
+    /// what each is written to ([`BYTES_KEY`] and the others, or'ed), and the support matrix id
+    /// of the first write that reads one.
+    entries: BTreeMap<String, (bool, BTreeMap<String, u8>, &'static str)>,
     /// The support matrix id of the write being compiled.
     feature: &'static str,
     /// The nodes and relationships whose keys the writes need.
@@ -2001,6 +2000,24 @@ struct Writer<'a> {
     /// The held columns of values written to a vector column, with the dimensions of its index.
     /// and the target whose absence leaves the value unpacked (none for a created row).
     packs: BTreeMap<String, (Option<i64>, Option<VarId>)>,
+    /// The held columns of values that a key of a map gives to a bytes property: the JSON list
+    /// of the bytes is packed back to a blob.
+    bytes: BTreeSet<String>,
+}
+
+/// A key of a parameter's map that is written to a bytes property.
+const BYTES_KEY: u8 = 1;
+/// A key that is written to a vector property.
+const VECTOR_KEY: u8 = 2;
+/// A key that is written anywhere else.
+const OTHER_KEY: u8 = 4;
+
+fn key_use(declared: ValueType) -> u8 {
+    match declared {
+        ValueType::Bytes => BYTES_KEY,
+        ValueType::Vector => VECTOR_KEY,
+        _ => OTHER_KEY,
+    }
 }
 
 impl<'a> Writer<'a> {
@@ -2125,8 +2142,15 @@ impl<'a> Writer<'a> {
                             format!("the value of {} is read under a key with a quote, a backslash, or a control character: rename the key", p.name),
                         ));
                     }
-                    self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
+                    self.map_parameter(
+                        entry.parameter,
+                        entry.list,
+                        vec![(entry.key.to_owned(), key_use(p.value_type))],
+                    );
                     let json = held_type(var, i);
+                    if p.value_type == ValueType::Bytes {
+                        self.bytes.insert(held.clone());
+                    }
                     entry_rules(p.value_type, &held, &json, &p.name, entry.key)
                 }
                 None => {
@@ -2199,7 +2223,11 @@ impl<'a> Writer<'a> {
                             format!("the value of {name} is read under a key with a quote, a backslash, or a control character: rename the key"),
                         ));
                     }
-                    self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
+                    self.map_parameter(
+                        entry.parameter,
+                        entry.list,
+                        vec![(entry.key.to_owned(), OTHER_KEY)],
+                    );
                     json_type = format!("h.{}", quote(&held_type(var, i)));
                     open_entry(&held, &held_type(var, i), name)
                 }
@@ -2999,6 +3027,18 @@ impl<'a> Writer<'a> {
                         "the map is read under a key with a quote, a backslash, or a control character: rename the key".to_owned(),
                     ));
                 }
+                let read = read
+                    .into_iter()
+                    .map(|k| {
+                        // a map under one key (`row.properties`) is read as anything else
+                        let written_to = entity
+                            .properties
+                            .iter()
+                            .find(|p| path.is_empty() && p.name == k)
+                            .map_or(OTHER_KEY, |p| key_use(p.value_type));
+                        (k, written_to)
+                    })
+                    .collect();
                 self.map_parameter(parameter, list, read);
                 let map = format!("m{s}_{i}");
                 let kind = format!("mt{s}_{i}");
@@ -3192,7 +3232,16 @@ impl<'a> Writer<'a> {
                             read: r,
                         });
                         Ok(rules)
+                    } else if p.value_type == ValueType::Bytes && keys.len() > 1 {
+                        // bytes are told apart by the parameter's check, which looks under one key
+                        Err(format!(
+                            "the property {} is bytes, which a key of a key of a map does not keep: pass them as a parameter of their own",
+                            p.name
+                        ))
                     } else {
+                        if p.value_type == ValueType::Bytes {
+                            self.bytes.insert(held.clone());
+                        }
                         entry_rules(p.value_type, &held, json, &p.name, name)
                     };
                     let rules = match entry {
@@ -3305,7 +3354,11 @@ impl<'a> Writer<'a> {
         }
         match self.typer.entry(value) {
             Some(entry) if !odd_key(entry.key) => {
-                self.map_parameter(entry.parameter, entry.list, vec![entry.key.to_owned()]);
+                self.map_parameter(
+                    entry.parameter,
+                    entry.list,
+                    vec![(entry.key.to_owned(), key_use(p.value_type))],
+                );
                 NewValue::Entry(entry.base, vec![entry.key], json)
             }
             _ => {
@@ -3318,13 +3371,16 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn map_parameter(&mut self, parameter: &str, list: bool, keys: Vec<String>) {
+    fn map_parameter(&mut self, parameter: &str, list: bool, keys: Vec<(String, u8)>) {
         let feature = self.feature;
-        self.entries
+        let read = &mut self
+            .entries
             .entry(parameter.to_owned())
-            .or_insert((list, BTreeSet::new(), feature))
-            .1
-            .extend(keys);
+            .or_insert((list, BTreeMap::new(), feature))
+            .1;
+        for (key, written_to) in keys {
+            *read.entry(key).or_default() |= written_to;
+        }
     }
 
     fn no_property(&self, table: &str, name: &str, span: Span) -> Error {
@@ -3809,6 +3865,7 @@ pub(crate) fn compile(
         feature: CREATE_NODE,
         keys: BTreeSet::new(),
         packs: BTreeMap::new(),
+        bytes: BTreeSet::new(),
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
     // whether an earlier clause changes properties, so a value read before the first write
@@ -4259,6 +4316,7 @@ pub(crate) fn compile(
                 let target = target.filter(|t| !merged.contains(t));
                 (Keep::Vector(Box::new(k), *d, target), name)
             }
+            _ if w.bytes.contains(&name) => (Keep::Bytes(Box::new(k)), name),
             _ => (k, name),
         })
         .collect();
@@ -4691,17 +4749,30 @@ pub(crate) fn compile(
         .map(|name| Parameter {
             name: name.clone(),
             json: binds.iter().any(|b| b.parameter == *name && b.json),
+            // filled by `compile_with_types`, from the statement as a whole
+            reads: Vec::new(),
             // a SKIP or LIMIT takes an integer, so such a parameter is no map
             check: if bound.count_parameters.contains(name) {
                 Some(ParameterCheck::NonNegativeInteger)
             } else {
-                w.entries
-                    .get(name)
-                    .map(|(list, keys, feature)| ParameterCheck::MapEntries {
+                w.entries.get(name).map(|(list, keys, feature)| {
+                    let with = |wanted: fn(u8) -> bool| {
+                        keys.iter()
+                            .filter(|(_, u)| wanted(**u))
+                            .map(|(k, _)| k.clone())
+                            .collect()
+                    };
+                    ParameterCheck::MapEntries {
                         list: *list,
-                        keys: keys.iter().cloned().collect(),
+                        keys: keys.keys().cloned().collect(),
+                        bytes: with(|u| u & BYTES_KEY != 0),
+                        // bytes and something else under one key: in both, so null alone
+                        vectors: with(|u| {
+                            u == VECTOR_KEY || (u & BYTES_KEY != 0 && u != BYTES_KEY)
+                        }),
                         feature,
-                    })
+                    }
+                })
             },
         })
         .collect();

@@ -515,10 +515,68 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
     }
 }
 
+/// A list, a map, or a node parameter reaches SQLite as JSON, which has no bytes: they would
+/// arrive as a list of numbers. So bytes (a float32 array too) may stand only where the statement
+/// writes them, never under a path that it reads ([`humemdb_cypher::Parameter::reads`], #954).
+pub(crate) fn check_read_bytes(p: &humemdb_cypher::Parameter, v: &Value) -> crate::Result<()> {
+    fn holds(v: &Value) -> bool {
+        match v {
+            Value::Blob(_) => true,
+            Value::List(items) => items.iter().any(holds),
+            Value::Map(m) => m.values().any(holds),
+            Value::Entity(e) => e.properties().any(|(_, x)| holds(x)),
+            _ => false,
+        }
+    }
+    fn read(v: &Value, path: &[Option<String>], deep: bool) -> bool {
+        let Some((step, rest)) = path.split_first() else {
+            return matches!(v, Value::Blob(_)) || (deep && holds(v));
+        };
+        match (v, step) {
+            (Value::List(items), None) => items.iter().any(|x| read(x, rest, deep)),
+            // a list on the way to a key stands for each of its elements
+            (Value::List(items), Some(_)) => items.iter().any(|x| read(x, path, deep)),
+            // `UNWIND` of what is no list gives that value
+            (_, None) => read(v, rest, deep),
+            (Value::Map(m), Some(key)) => m.get(key).is_some_and(|x| read(x, rest, deep)),
+            (Value::Entity(e), Some(key)) => {
+                e.properties().any(|(k, x)| k == key && read(x, rest, deep))
+            }
+            _ => false,
+        }
+    }
+    // a single value of bytes that is compared or returned is bound as a blob
+    let bound =
+        |r: &humemdb_cypher::Read| r.deep && r.path.is_empty() && matches!(v, Value::Blob(_));
+    if !p
+        .reads
+        .iter()
+        .any(|r| !bound(r) && read(v, &r.path, r.deep))
+    {
+        return Ok(());
+    }
+    Err(crate::Error::Refused {
+        feature: "read.params".to_owned(),
+        fix: format!(
+            "pass the bytes as a parameter of their own, as in {{hash: $h}}: the statement reads \
+             bytes, or a float32 array, inside ${}, which would arrive as a list of numbers. A \
+             list, map, or node parameter may hold them only as values that are written",
+            p.name
+        ),
+    })
+}
+
 /// What `humemdb_cypher::ParameterCheck::MapEntries` asks of a parameter's value: whether it is
 /// null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
-/// `keys` holds a date, a datetime, or bytes.
-pub(crate) fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedValue {
+/// `keys` holds a date, a datetime, or bytes that its property does not take, or is something
+/// else than the bytes that a key of `bytes` takes.
+pub(crate) fn checked_maps(
+    v: &Value,
+    list: bool,
+    keys: &[String],
+    bytes: &[String],
+    vectors: &[String],
+) -> CheckedValue {
     fn unkept(v: &Value) -> Option<Unkept> {
         match v {
             Value::Date(_) | Value::DateTime(_) => Some(Unkept::Temporal),
@@ -534,17 +592,61 @@ pub(crate) fn checked_maps(v: &Value, list: bool, keys: &[String]) -> CheckedVal
         Value::Map(_) if !list => std::slice::from_ref(v),
         _ => return CheckedValue::Other,
     };
+    let under = |key: &String, v: &Value| match (bytes.contains(key), vectors.contains(key)) {
+        (true, false) => match v {
+            Value::Null | Value::Blob(_) => None,
+            _ => Some(Unkept::NotBytes),
+        },
+        (true, true) => (*v != Value::Null).then_some(Unkept::NotBytes),
+        (false, true) if matches!(v, Value::Blob(_)) => {
+            matches!(v, Value::Blob(b) if b.len() % 4 != 0).then_some(Unkept::NotFloats)
+        }
+        _ => unkept(v),
+    };
     let mut found = None;
     for map in maps {
         match map {
             Value::Null => {}
             Value::Map(m) => {
-                found = found.or_else(|| keys.iter().filter_map(|k| m.get(k)).find_map(unkept));
+                found = found.or_else(|| keys.iter().find_map(|k| under(k, m.get(k)?)));
             }
             _ => return CheckedValue::Other,
         }
     }
     CheckedValue::Maps(found)
+}
+
+/// A parameter's maps with the bytes under the keys of `vectors` as the lists of the 32-bit
+/// floats they are, which is how JSON text carries a vector to the SQL that reads the key
+/// (#943). `None` when no map holds bytes there.
+pub(crate) fn unpacked_vectors(v: &Value, vectors: &[String]) -> Option<Value> {
+    let holds = |map: &Value| matches!(map, Value::Map(m) if vectors.iter().any(|k| matches!(m.get(k), Some(Value::Blob(_)))));
+    let unpack = |map: &Value| {
+        let mut map = map.clone();
+        if let Value::Map(m) = &mut map {
+            for key in vectors {
+                if let Some(v) = m.get_mut(key)
+                    && let Value::Blob(b) = v
+                {
+                    *v = Value::List(
+                        b.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|c| Value::Real(f64::from(f32::from_ne_bytes(*c))))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        map
+    };
+    match v {
+        Value::List(items) => items
+            .iter()
+            .any(holds)
+            .then(|| Value::List(items.iter().map(unpack).collect())),
+        map => holds(map).then(|| unpack(map)),
+    }
 }
 
 /// A parameter of a Cypher statement as it is bound: each datetime, inside lists and maps too, as

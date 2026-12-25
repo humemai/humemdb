@@ -190,7 +190,8 @@ jobs:
               python crates/humemdb-python/examples/quickstart.py
             if [ "${{ matrix.arrow }}" = true ]; then
               uv run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
-                --with pyarrow==26.0.1 pytest crates/humemdb-python/tests/test_arrow.py
+                --with pyarrow==26.0.1 pytest crates/humemdb-python/tests/test_arrow.py \
+                crates/humemdb-python/tests/test_import_arrow.py
             fi
           done
       # Gate 3 of #226 on every target: the pages of the documentation run on this wheel, in a clean

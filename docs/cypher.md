@@ -67,7 +67,7 @@ print(result.data())
 
 `EXISTS { pattern }` is true when the pattern has a match, and `COUNT { pattern }` is the number of its matches. Each takes a `WHERE` of its own, and `MATCH` may be written before the pattern:
 
-```cypher
+```text
 MATCH (p:person)
 WHERE EXISTS { (p)-[:knows]->(f:person) WHERE f.age > p.age }
 RETURN p.name, COUNT { MATCH (p)-[:knows]->() } AS friends
@@ -135,7 +135,7 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
 | Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
 | Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property |
-| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date, a datetime, or bytes, a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
+| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes for a property that is neither bytes nor a vector (a bytes property takes bytes and null alone under a key), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
@@ -144,6 +144,10 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
 | Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
+
+#### Bytes in a list or a map parameter
+
+The rows of `UNWIND $rows`, another list or map parameter, or a node passed back may hold bytes or a float32 array, and a statement may write them as the value of a property from a key of a row or a map (`{hash: row.hash}`, `SET n.hash = row.hash`, `SET n += row`), not from a bare element of a list. It may not read or compare them there (a pattern of `MATCH` or `MERGE`, `WHERE`, `RETURN`, `WITH`, `ORDER BY`, a function): a list or a map is carried as JSON, which has no bytes, so the statement is refused (`read.params`). A key that the statement never reads may hold anything. Nor do `count(r)`, `r IS NULL`, `size($rows)`, and `WITH row AS x` read what a row holds; `count(DISTINCT r)`, `collect(r)`, and `RETURN r` do. To match on bytes, pass them as a parameter of their own (`{hash: $h}`), and run the statement once for each value.
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. `Result.counters` in Python and `Rows::counters` in Rust count what a write changed as Neo4j does: nodes and relationships created and deleted, and properties set. It is `None` for a statement that is not a write.
 
@@ -610,7 +614,7 @@ print(near.data())
 
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
-A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes. `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
 
 ```python
 import struct

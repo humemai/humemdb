@@ -38,7 +38,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 /// The name the Arrow PyCapsule interface gives a stream's capsule.
-const STREAM: &CStr = c"arrow_array_stream";
+pub(crate) const STREAM: &CStr = c"arrow_array_stream";
 
 /// An Arrow column type, as this module builds it.
 #[derive(Clone, Debug, PartialEq)]

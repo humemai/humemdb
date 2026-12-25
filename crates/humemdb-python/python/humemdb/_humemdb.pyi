@@ -119,6 +119,26 @@ class Connection:
         file is one. An existing one keeps its declared types, and a column it lacks is an error
         that names the fix. `on_conflict` is what a duplicate key does. A bad row raises DataError
         with its line. Inside `with conn.transaction():` it runs under a savepoint."""
+    def import_arrow(
+        self,
+        data: object,
+        *,
+        table: str | None = None,
+        documents: str | None = None,
+        node: str | None = None,
+        relationship: str | None = None,
+        key: str | None = None,
+        source: str | None = None,
+        target: str | None = None,
+        source_key: str | None = None,
+        target_key: str | None = None,
+        on_conflict: Literal["fail", "ignore", "replace"] = "fail",
+    ) -> ImportResult:
+        """`import_file` for data in memory: any object with `__arrow_c_stream__` (a pyarrow table
+        or RecordBatchReader, a Polars or pandas DataFrame, a DuckDB result). The rows are read in
+        Rust, a batch at a time, with the same targets, `on_conflict`, and transaction as
+        `import_file`. A new table takes its types from the Arrow schema, and a fixed-size list of
+        float32 is a vector. A column of another type raises ProgrammingError with its name."""
     def property_graph(self) -> str:
         """The graph mapping now in force as one `CREATE PROPERTY GRAPH` statement: inferred from
         the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text back
@@ -220,7 +240,7 @@ class ImportResult:
 
     @property
     def rows(self) -> int:
-        """Rows the file held."""
+        """Rows the file or the stream held."""
     @property
     def name(self) -> str:
         """The table that holds the rows."""

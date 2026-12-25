@@ -118,6 +118,11 @@ impl Connection {
         {
             return Err(Error::ParameterMissing(p.name.clone()));
         }
+        for p in &program.parameters {
+            if let Some(v) = given.get(&p.name) {
+                crate::value::check_read_bytes(p, &v)?;
+            }
+        }
         let values = bind_values(&given, binds);
         let values = order
             .into_iter()

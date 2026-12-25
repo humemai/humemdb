@@ -1,4 +1,4 @@
-//! `shortestPath()` between two nodes that an earlier clause matched (#939).
+//! `shortestPath()` between two nodes that an earlier clause, or the same `MATCH`, matched (#939).
 
 use humemdb::{Database, Value};
 
@@ -87,6 +87,64 @@ fn one_search_for_each_row() {
     assert_eq!(rows(&db, q), vec![vec![Value::Null]]);
 }
 
+/// The nodes and the path in one `MATCH`, and one end new: each is the statement that matches the
+/// nodes first. Neo4j 2026.10.2 gives these answers.
+#[test]
+fn ends_of_the_same_match() {
+    let db = graph();
+    let int = Value::Integer;
+    let nodes = "MATCH (a:Person {id: 1}), (b:Person {id: 4})";
+    for (q, want) in [
+        (
+            "MATCH (a:Person {id: 1}), (b:Person {id: 4}), p = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(p)".to_string(),
+            vec![vec![int(3)]],
+        ),
+        (
+            "MATCH p = shortestPath((a)-[:KNOWS*]->(b)), (a:Person {id: 1}), (b:Person {id: 4}) RETURN length(p)".to_string(),
+            vec![vec![int(3)]],
+        ),
+        (
+            format!("{nodes}, p = shortestPath((a)-[:KNOWS*]->(b)), q = shortestPath((b)-[:KNOWS*]->(a)) RETURN length(p), length(q)"),
+            vec![vec![int(3), int(1)]],
+        ),
+        // the path may use the relationship of the other pattern, the only one out of 1
+        (
+            "MATCH (a:Person {id: 1})-[:KNOWS]->(b:Person), p = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(p)".to_string(),
+            vec![vec![int(1)]],
+        ),
+        // no path, no row
+        (
+            "MATCH (a:Person {id: 1}), (b:Person {id: 9}), p = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(p)".to_string(),
+            vec![],
+        ),
+        // one end matched earlier, one new, with and without a name
+        (
+            "MATCH (a:Person {id: 1}) MATCH p = shortestPath((a)-[:KNOWS*]->(b:Person {id: 4})) RETURN b.name, length(p)".to_string(),
+            vec![vec![Value::Text("d".into()), int(3)]],
+        ),
+        (
+            "MATCH (a:Person {id: 1}) MATCH p = shortestPath((:Person {id: 4})-[:KNOWS*]->(a)) RETURN length(p)".to_string(),
+            vec![vec![int(1)]],
+        ),
+        // the tests of the ends choose the pairs before a search runs: a pair of the same node
+        // would raise
+        (
+            "MATCH (a:Person), (b:Person), p = shortestPath((a)-[:KNOWS*]->(b)) WHERE a.id < b.id AND b.id < 4 RETURN a.id, b.id, length(p) ORDER BY a.id, b.id".to_string(),
+            vec![
+                vec![int(1), int(2), int(1)],
+                vec![int(1), int(3), int(2)],
+                vec![int(2), int(3), int(1)],
+            ],
+        ),
+        (
+            "MATCH (a:Person {id: 1}) MATCH p = shortestPath((a)-[:KNOWS*]->(b:Person)) WHERE b <> a AND b.name <> 'd' RETURN b.id, length(p) ORDER BY b.id".to_string(),
+            vec![vec![int(2), int(1)], vec![int(3), int(2)]],
+        ),
+    ] {
+        assert_eq!(rows(&db, &q), want, "{q}");
+    }
+}
+
 #[test]
 fn the_same_node_twice_raises() {
     let db = graph();
@@ -168,10 +226,11 @@ fn only_the_end_filtered_searches_from_the_end() {
 fn what_is_still_refused() {
     let db = graph();
     for q in [
-        // one end from an earlier clause, one new
-        "MATCH (a:Person {id: 1}) MATCH p = shortestPath((a)-[:KNOWS*]->(b:Person {id: 4})) RETURN length(p)",
-        // both matched in the same clause as the path
-        "MATCH (a:Person {id: 1}), (b:Person {id: 4}), p = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(p)",
+        // an OPTIONAL MATCH is one clause: its nodes and its path are all there, or all null
+        "OPTIONAL MATCH (a:Person {id: 1}), (b:Person {id: 4}), p = shortestPath((a)-[:KNOWS*]->(b)) RETURN length(p)",
+        "MATCH (a:Person {id: 1}) OPTIONAL MATCH p = shortestPath((a)-[:KNOWS*]->(b:Person {id: 4})) RETURN length(p)",
+        // a test on the length would choose among the paths
+        "MATCH (a:Person {id: 1}), (b:Person {id: 4}), p = shortestPath((a)-[:KNOWS*]->(b)) WHERE length(p) > 3 RETURN length(p)",
         "MATCH (a:Person {id: 1}), (b:Person {id: 4}) MATCH p = shortestPath((a)-[:KNOWS*]->(b)) WHERE length(p) > 3 RETURN length(p)",
     ] {
         let e = db.cypher(q, &[]).expect_err(q).to_string();

@@ -5905,9 +5905,9 @@ impl Planner<'_> {
     }
 }
 
-const SHORTEST_ENDS_FIX: &str = "give shortestPath() two different nodes that are both new, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*]->(b:Person {id: $b})), or both matched by an earlier clause, as in MATCH (a:Person {id: $a}), (b:Person {id: $b}) MATCH path = shortestPath((a)-[:KNOWS*]->(b))";
+const SHORTEST_ENDS_FIX: &str = "give shortestPath() two different nodes, and in an OPTIONAL MATCH match both before it, as in MATCH (a:Person {id: $a}), (b:Person {id: $b}) OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]->(b))";
 const SHORTEST_MAPPING_FIX: &str = "shortestPath() follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key, and declare each reference column with the type of the key that it references";
-const SHORTEST_ONE_FIX: &str = "put shortestPath() in a MATCH of its own, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})), and join its rows to other patterns with WITH";
+const SHORTEST_ONE_FIX: &str = "in an OPTIONAL MATCH put shortestPath() with no other pattern: match the rest first, as in MATCH (a:Person {id: $a}), (b:Person {id: $b}) OPTIONAL MATCH path = shortestPath((a)-[:KNOWS*]->(b))";
 
 /// What a path answered by the search needs to know.
 struct ReachSpec {

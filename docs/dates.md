@@ -188,7 +188,7 @@ for row in conn.cypher(
 1969 7 20
 ```
 
-`n` is an integer. As in Neo4j, a null is an error here, not a null, so leave the rows without a number out first (`WHERE p.birthday IS NOT NULL`). Other keys, such as `nanosecond` or `timezone` beside these, are refused.
+`n` is an integer. As in Neo4j, a null is an error here, not a null, so leave the rows without a number out first (`WHERE p.birthday IS NOT NULL`). Other keys, such as `nanosecond` or `timezone` beside these, are refused. One limit: in the `WHERE` of an `OPTIONAL MATCH`, a guard such as `$n IS NOT NULL AND e.at >= datetime({epochMillis: $n})` does not keep the call from running when `e.at` has an index, so a null `n` raises there; `duration({days: $n})` does the same.
 
 ## Between two dates
 

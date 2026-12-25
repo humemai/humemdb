@@ -196,26 +196,169 @@ fn a_statement_whose_meaning_differs_runs_on_sqlite_with_the_reason() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `sql` runs on the copy and gives what SQLite gives.
+fn on_the_copy(db: &Database, sql: &str) {
+    let want = db.query_on(sql, &[], Engine::Sqlite).unwrap();
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+    same(sql, &want.rows, &got.rows);
+}
+
+const COLLATED: &str = "
+    CREATE TABLE t (id INTEGER PRIMARY KEY, kind TEXT, v INTEGER, collateral INTEGER);
+    CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT COLLATE NOCASE UNIQUE, pad TEXT Collate \"RTrim\",
+                    plain TEXT COLLATE BINARY, n INTEGER,
+                    same TEXT AS (email), folded TEXT COLLATE NOCASE AS (plain));
+    INSERT INTO t (kind, v, collateral) VALUES ('a', 1, 2), ('A', 3, 4), ('a ', 5, 6);
+    INSERT INTO u (email, pad, plain, n) VALUES
+        ('x@y', 'a', 'a', 1), ('Z@y', 'a ', 'A', 2), ('b@y', 'B', 'a ', 3);
+";
+
 #[test]
-fn a_declared_collation_keeps_every_read_on_sqlite() {
+fn a_collation_keeps_only_the_reads_that_name_its_column_on_sqlite() {
     let dir = scratch("collate");
     let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(COLLATED).unwrap();
+    db.execute_batch("CREATE VIEW seen AS SELECT email AS e, n FROM u")
+        .unwrap();
+    // another table, a name that only holds the word, and the other columns of the same table
+    for sql in [
+        "SELECT kind, count(*), sum(v) FROM t GROUP BY kind ORDER BY kind",
+        "SELECT * FROM t ORDER BY id",
+        "SELECT collateral FROM t ORDER BY collateral",
+        "SELECT count(*) FROM u",
+        "SELECT plain, n FROM u ORDER BY plain, n",
+        "SELECT DISTINCT plain FROM u ORDER BY 1",
+        "SELECT min(plain), max(plain) FROM u",
+        // a generated column compares by its own collation, not by that of what it is made of
+        "SELECT same FROM u ORDER BY same",
+        "SELECT count(*) FROM u WHERE same = 'X@Y'",
+        "SELECT count(*) FROM u a JOIN u b ON a.plain = b.plain",
+        "SELECT count(*) FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.n = t.id)",
+    ] {
+        on_the_copy(&db, sql);
+    }
+    for sql in [
+        "SELECT email FROM u ORDER BY id",
+        "SELECT \"EMAIL\" FROM u ORDER BY id",
+        "SELECT count(*) FROM u WHERE email = 'X@Y'",
+        "SELECT count(*) FROM u WHERE pad = 'a'",
+        "SELECT count(*) FROM u WHERE plain = email",
+        "SELECT n FROM u ORDER BY email",
+        "SELECT pad, count(*) FROM u GROUP BY pad ORDER BY 1",
+        "SELECT count(DISTINCT pad) FROM u",
+        "SELECT min(email), max(email) FROM u",
+        "SELECT folded, count(*) FROM u GROUP BY folded ORDER BY 1",
+        "SELECT * FROM u ORDER BY id",
+        "SELECT u.* FROM u ORDER BY id",
+        "SELECT n FROM (SELECT * FROM u) ORDER BY n",
+        "SELECT x.e FROM (SELECT email AS e FROM u) x ORDER BY 1",
+        "SELECT count(*) FROM t WHERE EXISTS (SELECT * FROM u)",
+        "SELECT count(*) FROM t WHERE kind IN (SELECT email FROM u)",
+        "SELECT count(*) FROM t WHERE kind IN (SELECT pad FROM u)",
+        "SELECT count(*) FROM u a JOIN u b ON a.email = b.email",
+        "SELECT plain AS email FROM u GROUP BY email ORDER BY 1",
+    ] {
+        stays_on_sqlite(&db, sql, &[], "a collation other than BINARY");
+    }
+    for (sql, why) in [
+        ("SELECT count(*) FROM u a JOIN u b USING (email)", "USING"),
+        ("SELECT count(*) FROM u a NATURAL JOIN u b", "NATURAL"),
+        ("SELECT count(*) FROM seen", "no table of the schema"),
+        ("SELECT e FROM seen ORDER BY n", "no table of the schema"),
+        (
+            "SELECT count(*) FROM t WHERE kind = 'A' COLLATE NOCASE",
+            "`COLLATE`",
+        ),
+        ("SELECT kind COLLATE NOCASE FROM t ORDER BY id", "`COLLATE`"),
+        (
+            "SELECT id FROM t ORDER BY kind COLLATE NOCASE, id",
+            "`COLLATE`",
+        ),
+        (
+            "SELECT count(*) FROM t GROUP BY kind COLLATE RTRIM ORDER BY 1",
+            "`COLLATE`",
+        ),
+        ("SELECT min(kind COLLATE NOCASE) FROM t", "`COLLATE`"),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    // a `REPLACE` that the column's own collation takes for a conflict: the copy drops the replaced row
+    db.execute_batch("INSERT OR REPLACE INTO u (email, pad, plain, n) VALUES ('X@Y', 'c', 'c', 4)")
+        .unwrap();
+    on_the_copy(&db, "SELECT id, plain, n FROM u ORDER BY id");
     db.execute_batch(
-        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT COLLATE NOCASE);
-         INSERT INTO tagged (tag) VALUES ('work'), ('Work'), ('home')",
+        "UPDATE u SET email = 'x@Y' WHERE email = 'x@y'; DELETE FROM u WHERE email = 'z@y'",
     )
     .unwrap();
-    let sql = "SELECT count(*) FROM tagged WHERE tag = 'work'";
-    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-    assert_eq!(got.engine, Engine::Sqlite);
-    assert!(got.reason.contains("collation"));
-    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(2)]]);
-    // the schema changes: without the collation the copy answers again (a new schema version)
-    db.execute_batch("DROP TABLE tagged; CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT); INSERT INTO tagged (tag) VALUES ('work'), ('Work')")
+    on_the_copy(&db, "SELECT id, plain, n FROM u ORDER BY id");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_index_with_its_own_collation_changes_no_answer() {
+    let dir = scratch("collate-index");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, kind TEXT, v INTEGER);
+         CREATE TABLE k (name TEXT, PRIMARY KEY (name COLLATE NOCASE));
+         CREATE INDEX t_kind ON t(kind COLLATE NOCASE, v);
+         CREATE INDEX t_v ON t(v, kind COLLATE RTRIM);
+         INSERT INTO t (kind, v) VALUES ('b', 1), ('A', 2), ('a', 3), ('a ', 4), ('B', 5), (NULL, 6);
+         INSERT INTO k VALUES ('b'), ('A'), ('c ');",
+    )
+    .unwrap();
+    for sql in [
+        "SELECT kind FROM t ORDER BY kind",
+        "SELECT kind, count(*), sum(v) FROM t GROUP BY kind ORDER BY kind",
+        "SELECT DISTINCT kind FROM t ORDER BY 1",
+        "SELECT count(DISTINCT kind), min(kind), max(kind) FROM t",
+        "SELECT count(*) FROM t WHERE kind = 'a'",
+        "SELECT v FROM t WHERE kind > 'A' ORDER BY v",
+        "SELECT kind FROM t WHERE v > 1 ORDER BY kind LIMIT 3",
+        "SELECT name FROM k ORDER BY name",
+        "SELECT count(*) FROM k WHERE name = 'a'",
+        "SELECT min(name), max(name) FROM k",
+    ] {
+        on_the_copy(&db, sql);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_collation_of_a_program_s_own_and_one_added_by_another_connection_are_seen() {
+    let dir = scratch("collate-other");
+    let file = dir.join("c.db");
+    // a file as a program with a collation of its own leaves it: this one registers none, so the name is
+    // written into the schema
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE theirs (word TEXT COLLATE NOCASE, n INTEGER);
+             INSERT INTO theirs VALUES ('a', 1), ('b', 2);
+             CREATE TABLE t (kind TEXT); INSERT INTO t VALUES ('a'), ('A');
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = replace(sql, 'NOCASE', 'THEIRS') WHERE name = 'theirs';",
+        )
         .unwrap();
-    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
-    assert_eq!(got.engine, Engine::DuckDb);
-    assert_eq!(got.rows.to_values(), vec![vec![Value::Integer(1)]]);
+    let other = rusqlite::Connection::open(&file).unwrap();
+    let db = Database::open(&file).unwrap();
+    on_the_copy(&db, "SELECT n FROM theirs ORDER BY n");
+    let got = db
+        .query_on("SELECT word FROM theirs ORDER BY n", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(got.engine, Engine::Sqlite);
+    assert!(got.reason.contains("collation"), "{}", got.reason);
+    let sql = "SELECT count(*) FROM t WHERE kind = 'a'";
+    on_the_copy(&db, sql);
+    // the schema changes under the handle: its facts are of one schema version
+    other
+        .execute_batch(
+            "DROP TABLE t; CREATE TABLE t (kind TEXT COLLATE NOCASE); INSERT INTO t VALUES ('a'), ('A')",
+        )
+        .unwrap();
+    let want = stays_on_sqlite(&db, sql, &[], "collation");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

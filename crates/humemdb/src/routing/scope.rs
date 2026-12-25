@@ -111,6 +111,8 @@ pub struct Col {
     pub ex: Ex,
     /// The copy holds the values as SQLite does (`Ty::faithful`); true for a computed column.
     pub faithful: bool,
+    /// The column's declared collation is `BINARY`, the only one DuckDB compares by; true for a computed column.
+    pub binary: bool,
     /// What a column of a subquery holds; nothing for a column of a table.
     pub seen: Seen,
 }
@@ -123,7 +125,7 @@ pub struct Catalog {
 
 impl Catalog {
     /// Add a column of a table; the names are lowercase.
-    pub fn add(&mut self, table: String, name: String, declared: &str) {
+    pub fn add(&mut self, table: String, name: String, declared: &str, binary: bool) {
         let faithful = Ty::faithful(declared);
         // what `analytics.rs` (`convert`) accepts when it builds or catches up the copy
         let t = match Ty::of(declared) {
@@ -138,6 +140,7 @@ impl Catalog {
             name,
             ex: Ex::new(t),
             faithful,
+            binary,
             seen: Seen::default(),
         });
     }

@@ -557,6 +557,7 @@ impl Walk<'_> {
                             name,
                             ex: node.ex,
                             faithful: true,
+                            binary: true,
                             seen,
                         });
                     }
@@ -948,6 +949,11 @@ impl Walk<'_> {
                 if !c.faithful {
                     return Err(format!(
                         "column `{name}` is held in the copy with another type than SQLite's"
+                    ));
+                }
+                if !c.binary {
+                    return Err(format!(
+                        "column `{name}` has a collation other than BINARY, which DuckDB does not share"
                     ));
                 }
                 if c.ex.t == T::Blob && !blob_as_it_is {
@@ -1497,6 +1503,11 @@ fn star(
             if !c.faithful {
                 return Err(
                     "`*` would include a column that the copy holds with another type".into(),
+                );
+            }
+            if !c.binary {
+                return Err(
+                    "`*` would include a column with a collation other than BINARY, which DuckDB does not share".into(),
                 );
             }
             // `EXISTS (SELECT * ...)` hands no value out

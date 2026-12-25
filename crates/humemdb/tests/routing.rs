@@ -3062,3 +3062,60 @@ fn a_background_catch_up_takes_the_row_counts_for_the_next_read() {
     assert_eq!(db.copy_count_checks(), kept);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_trim_of_a_background_catch_up_holds_no_read_back_and_waits_shortly() {
+    let (db, dir) = read_once("keep-up-trim", 500);
+    let logged = || {
+        let n = db
+            .query_on(
+                "SELECT count(*) FROM humemdb_analytics_log",
+                &[],
+                Engine::Sqlite,
+            )
+            .unwrap()
+            .rows
+            .to_values();
+        match n[0][0] {
+            Value::Integer(n) => n,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let probe = db.copy_build_probe();
+    probe.hold_at_trim();
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    probe.wait_parked();
+    // the copy is fresh and no work on it is marked as running
+    assert!(!db.copy_is_building());
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    probe.release();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let got = db.query_routed(AGG, &[]).unwrap();
+            assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+        });
+    });
+    // far longer than the trim waits for the writer, far shorter than the busy timeout: it is left to the next one
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    block.commit().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(logged() > 500, "{}", logged());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_forced_read_that_caught_the_copy_up_leaves_nothing_for_a_background_catch_up() {
+    let (db, dir) = read_once("keep-up-forced", u64::MAX);
+    append(&db, 1000);
+    let forced = db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    db.set_copy_keep_every(500);
+    let start = db.copy_work().background_catch_ups;
+    append(&db, 1);
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    let _ = std::fs::remove_dir_all(dir);
+}

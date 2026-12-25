@@ -15,6 +15,7 @@
 - With the `analytics` feature, plain reads of a handle that one thread uses no longer get slower after the DuckDB copy has been built, caught up, or dropped in the background. The copy's own thread counted as a second thread of the program, so every later read went to a reader connection, whose cache each commit empties ([#916](https://github.com/humemai/humemdb/issues/916)).
 - With the `analytics` feature, `sum` and `avg` of a column written after the name of its source, as in `avg(f.importance)`, may now run on the DuckDB copy, so a grouped join that asks for them no longer stays on SQLite for that reason. The answers are SQLite's, as for a column written alone ([#857](https://github.com/humemai/humemdb/issues/857)).
 - With the `analytics` feature, a statement in which the same join stands twice could get a wrong answer from the DuckDB copy, without an error. The cause is an optimizer step of DuckDB (`common_subplan`), which the copy now runs without ([#929](https://github.com/humemai/humemdb/issues/929)).
+- With the `analytics` feature, a read that SQLite ends after a few rows no longer goes to the DuckDB copy, where it took far longer: the newest rows by an index (`ORDER BY ts DESC LIMIT 10`), a short range, `max` and `min` of an indexed column, and any other read whose plan says only the most it can touch. SQLite gets such a read first, for at most a quarter of the time that DuckDB is expected to take ([#947](https://github.com/humemai/humemdb/issues/947)).
 
 # Changes in 0.5.2
 

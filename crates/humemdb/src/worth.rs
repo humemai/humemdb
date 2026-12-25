@@ -119,6 +119,11 @@ pub(crate) mod cost {
     /// the share of a table a range on an index returns (its own default, one in four).
     pub const DEFAULT_EQ_ROWS: f64 = 10.0;
     pub const RANGE_SHARE: f64 = 0.25;
+
+    /// The share of DuckDB's time that SQLite gets first for a read that may end early (`Estimate::may_end_early`,
+    /// #947). Whichever engine is the right one, such a read takes at most 1.25 times DuckDB's time, and at most
+    /// 5 times SQLite's.
+    pub const QUICK_SHARE: f64 = 0.25;
 }
 
 /// What the plan of one statement says.
@@ -133,6 +138,10 @@ pub(crate) struct Estimate {
     /// What this statement shape really took on DuckDB (a read with no changes to catch up), ns, when it was
     /// observed (#748); it replaces the prediction.
     pub duck_observed_ns: Option<f64>,
+    /// `sqlite_ns` is the most the plan can take, and SQLite may end long before (#947): the statement starts from a
+    /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
+    /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
+    pub may_end_early: bool,
 }
 
 /// What the router saw of one statement shape: the whole time of its reads on each engine, smoothed, ns.
@@ -435,6 +444,8 @@ pub(crate) fn estimate(
     if groups.is_empty() {
         return Ok(Ok(None));
     }
+    est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
+        || groups.values().all(|steps| steps[0].search);
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
@@ -501,6 +512,43 @@ pub(crate) fn estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a plan that starts from a whole table, with no `LIMIT` and no `EXISTS`, is sure to read what it says (#947).
+    #[test]
+    fn the_plan_says_which_reads_may_end_early() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, ts INTEGER, y INTEGER); CREATE INDEX t_ts ON t (ts); \
+             CREATE TABLE k (id INTEGER PRIMARY KEY, n TEXT)",
+        )
+        .unwrap();
+        for (sql, early) in [
+            ("SELECT y, count(*) FROM t GROUP BY y", false),
+            (
+                "SELECT k.n, count(*) FROM t CROSS JOIN k ON k.id = t.y GROUP BY 1",
+                false,
+            ),
+            ("SELECT * FROM t WHERE ts >= 5", true),
+            ("SELECT y, count(*) FROM t WHERE id >= 5 GROUP BY y", true),
+            ("SELECT * FROM t WHERE ts = 5", true),
+            ("SELECT max(ts) FROM t", true),
+            ("SELECT max(id) FROM t", true),
+            ("SELECT * FROM t LIMIT 10", true),
+            ("SELECT * FROM t ORDER BY ts DESC LIMIT 10", true),
+            (
+                "SELECT * FROM k WHERE EXISTS (SELECT 1 FROM t WHERE t.y = k.id)",
+                true,
+            ),
+        ] {
+            let (_, facts) = db.facts().unwrap();
+            let est = db
+                .snapshot(|c| estimate(c, sql, &[], &facts))
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(est.may_end_early, early, "{sql}");
+        }
+    }
 
     /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.
     #[test]

@@ -2766,9 +2766,18 @@ impl Connection {
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
         conn.set_prepared_statement_cache_capacity(STATEMENTS);
-        if let Some(p) = progress {
-            let check = p.check.clone();
-            conn.progress_handler(p.every, Some(move || check()))?;
+        // the caller's check comes first: a stop that it asked for is an error, and never the end of a time limit
+        match progress {
+            Some(p) => {
+                let check = p.check.clone();
+                #[cfg(feature = "analytics")]
+                let check = move || check() || routing::time_is_up();
+                conn.progress_handler(p.every, Some(move || check()))?;
+            }
+            #[cfg(feature = "analytics")]
+            None => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
+            #[cfg(not(feature = "analytics"))]
+            None => {}
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),

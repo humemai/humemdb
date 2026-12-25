@@ -31,7 +31,7 @@ HUMEMDB_TOKEN=... humemdb serve memory.db     # a token that stays the same
 uvx humemdb serve memory.db                   # the same with uv, without installing humemdb first
 ```
 
-The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a Rust program with the same command and the same engine, DuckDB included (the `analytics` feature), for machines without Python.
+The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a Rust program for machines without Python. It has `humemdb serve` only, not `humemdb FILE STATEMENT`, and the same engine, DuckDB included (the `analytics` feature).
 
 ```python
 conn = humemdb.connect("memory.db")                           # embedded
@@ -39,6 +39,8 @@ conn = humemdb.connect("http://localhost:8080", token="...")  # server
 ```
 
 - **A token is always needed**, also on the local machine. Without `HUMEMDB_TOKEN` the server makes one and prints it. Tokens come from the environment or a file, never from a command-line argument, which other users of the machine can read.
+- It listens on 127.0.0.1 unless `--listen ADDRESS:PORT` says otherwise. The container image sets it to `0.0.0.0:8080`, since a published port reaches nothing else. The check of `Host` accepts `localhost`, `127.0.0.1`, and the names given with `--allow-host`.
+- Ctrl-C and SIGTERM are handled in Rust, because Python's own handler does not run while the server does: the running write finishes, then the file is closed. The test starts the server through the Python command.
 - `HUMEMDB_READ_TOKEN` is a second, optional token that can only read. Read-only then belongs to each client, not to the whole server.
 - A second server on the same file stops at once with an error that names the first. When an embedded program fails because the file is busy, the error says that `humemdb serve` shares a file.
 - One server serves one file. Whoever needs separate memories that cannot see each other runs one server for each: a column with the agent's name is not a wall when the agent writes its own SQL.

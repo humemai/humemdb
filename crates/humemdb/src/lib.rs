@@ -162,7 +162,7 @@ fn is_interrupt(e: &Error) -> bool {
 /// (a Python binding that has to see Ctrl-C, #161): `check` is called every `every` instructions of
 /// the statement's virtual machine, on the thread that runs it, and a `true` stops the statement
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
-/// database.
+/// database. With the feature `analytics`, an `every` above 10,000 is counted over the statements of a connection.
 ///
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;

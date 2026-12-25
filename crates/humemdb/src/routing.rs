@@ -292,8 +292,8 @@ pub(crate) fn time_is_up() -> bool {
 }
 
 /// Runs `read` on SQLite for at most `ns`: `None` when the time was up. A stop that the caller asked for is an error.
-/// The clock is looked at between instructions, and one of them can run long (a count of a whole table), so a read can
-/// end after its time: its rows are good, and the `bool` says whether it ended in time.
+/// The clock is looked at between instructions, and one of them can run long (a sort), so a read can end after its time:
+/// its rows are good, and the `bool` says whether it ended in time.
 fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<(T, bool)>> {
     struct Reset;
     impl Drop for Reset {
@@ -304,11 +304,18 @@ fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<(T, boo
     let _reset = Reset;
     let time = std::time::Duration::from_nanos(ns as u64);
     LIMIT.with(|l| l.set(Limit::For(time)));
-    let started = std::time::Instant::now();
     match read() {
         // a statement of a compile that was stopped, and the compile went on without it
         Ok(_) if peek_note() == Some(Note::Stopped) => Err(crate::interrupted()),
-        Ok(v) => Ok(Some((v, started.elapsed() < time))),
+        Ok(v) => {
+            // a read that ended before the first look ran a few instructions, however long it waited for its connection
+            let in_time = match LIMIT.with(std::cell::Cell::get) {
+                Limit::Until(end) => std::time::Instant::now() < end,
+                Limit::For(_) => true,
+                Limit::Over | Limit::Off => false,
+            };
+            Ok(Some((v, in_time)))
+        }
         Err(e)
             if crate::is_interrupt(&e)
                 && LIMIT.with(std::cell::Cell::get) == Limit::Over
@@ -347,7 +354,7 @@ impl Database {
         if let Some(ns) = known {
             let ended = within(ns, &lite)?;
             if !matches!(ended, Some((_, true))) {
-                judged.lost_quick(sql, ended.is_some());
+                judged.lost_quick(sql);
             }
             if let Some((rows, _)) = ended {
                 return Ok(First::Quick(rows));
@@ -361,7 +368,7 @@ impl Database {
         let ended = within(ns, &lite)?;
         match ended {
             Some((_, true)) => judged.set_quick(sql, ns),
-            _ => judged.lost_quick(sql, ended.is_some()),
+            _ => judged.lost_quick(sql),
         }
         if let Some((rows, _)) = ended {
             return Ok(First::Quick(rows));
@@ -477,21 +484,14 @@ impl Memo {
         self.quick_entry(sql, |j| {
             j.quick_ns = ns;
             j.seen.lost = 0;
-            j.seen.late = 0;
         });
     }
 
     /// A read of this shape did not end in the time that SQLite got first: the next one is chosen anew and gets less.
-    /// `late`: it could not be stopped, and ended after its time.
-    fn lost_quick(&self, sql: &str, late: bool) {
+    fn lost_quick(&self, sql: &str) {
         self.quick_entry(sql, |j| {
             j.quick_ns = 0.0;
             j.seen.lost = j.seen.lost.saturating_add(1);
-            j.seen.late = if late {
-                j.seen.late.saturating_add(1)
-            } else {
-                0
-            };
         });
     }
 
@@ -530,9 +530,8 @@ impl Memo {
             self.any_gave_up
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        // a new judgement keeps what the reads of the shape took, and forgets the late ones
-        let mut seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
-        seen.late = 0;
+        // a new judgement keeps what the reads of the shape took
+        let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
         // a slow time that waits for a second one goes with the shape while it stays on SQLite, and no longer
         let mut suspect = map
             .get(&key)
@@ -579,14 +578,7 @@ impl Memo {
     pub(crate) fn seen(&self, sql: &str) -> worth::Observed {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-            map.get(key).map_or_else(Default::default, |j| {
-                let mut seen = j.seen;
-                // late reads are forgotten with the judgement: a busy machine does not turn the first try off for good
-                if j.at.elapsed() >= self.window() * (1u32 << j.span) {
-                    seen.late = 0;
-                }
-                seen
-            })
+            map.get(key).map(|j| j.seen).unwrap_or_default()
         })
     }
 
@@ -1200,7 +1192,6 @@ impl Database {
         let quick_first = |e: &Estimate| {
             let first = !tried
                 && e.may_end_early
-                && seen.late < worth::cost::QUICK_LATE_MAX
                 && self
                     .shared
                     .judged
@@ -1808,39 +1799,46 @@ mod tests {
     fn what_was_lost_is_counted_for_a_shape_that_is_never_judged() {
         let memo = Memo::default();
         for n in 1..=3 {
-            memo.lost_quick(LOOKUP, true);
-            assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (n, n));
+            memo.lost_quick(LOOKUP);
+            assert_eq!(memo.seen(LOOKUP).lost, n);
         }
         // the entry holds the count alone: no estimate, no verdict, no times
         assert!(memo.fresh(LOOKUP).is_none() && !memo.stays(LOOKUP));
         memo.observe(LOOKUP, true, 2e6);
         assert_eq!(memo.seen(LOOKUP).duck_ns, None);
-        // one that was stopped ends the row of late ones, and one in time ends both
-        memo.lost_quick(LOOKUP, false);
-        assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (4, 0));
-        memo.lost_quick(LOOKUP, true);
         memo.set_quick(LOOKUP, 1e6);
-        assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (0, 0));
+        assert_eq!(memo.seen(LOOKUP).lost, 0);
         assert_eq!(memo.quick(LOOKUP), Some(1e6));
-        // a shape that is never judged keeps a quick read too, for a window
-        let memo = Memo::default();
-        memo.set_quick(LOOKUP, 1e6);
-        assert_eq!(memo.quick(LOOKUP), Some(1e6));
-        memo.lost_quick(LOOKUP, true);
+        // for one window
         memo.window_ns
             .store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(memo.quick(LOOKUP), None);
-        assert_eq!((memo.seen(LOOKUP).lost, memo.seen(LOOKUP).late), (1, 0));
     }
 
     #[test]
-    fn a_read_that_ends_after_its_time_keeps_its_rows() {
-        let slow = |ms| {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+    fn the_time_of_a_first_try_starts_at_the_first_look() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(5));
+        // no look: a few instructions, after a wait for a connection
+        let waited = within(1e6, || {
+            wait();
             Ok(7)
-        };
-        assert_eq!(within(1e6, || slow(5)).unwrap(), Some((7, false)));
-        assert_eq!(within(6e10, || slow(0)).unwrap(), Some((7, true)));
+        });
+        assert_eq!(waited.unwrap(), Some((7, true)));
+        // a step that no look can stop ends after its time, and its rows are kept
+        let slow = within(1e6, || {
+            assert!(!time_is_up());
+            wait();
+            Ok(7)
+        });
+        assert_eq!(slow.unwrap(), Some((7, false)));
+        let stopped = within(1e6, || {
+            assert!(!time_is_up());
+            wait();
+            assert!(time_is_up() && time_is_up());
+            Err::<i32, _>(crate::interrupted())
+        });
+        assert_eq!(stopped.unwrap(), None);
+        assert!(!time_is_up());
     }
 
     /// What `observe_sqlite` does after a read of a remembered lookup that took `ns` by the test's own clock.

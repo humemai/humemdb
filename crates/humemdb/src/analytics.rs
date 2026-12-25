@@ -1061,7 +1061,6 @@ impl Database {
                 lite_ns,
                 duck_ns,
                 lost: 0,
-                late: 0,
             },
         );
     }

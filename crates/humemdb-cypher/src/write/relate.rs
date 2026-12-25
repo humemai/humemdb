@@ -505,17 +505,21 @@ pub(super) fn plan<'a>(
         _ => None,
     };
     let to_shadow = fresh[1].then_some(to_shadow);
-    let doubts = [
+    let asked = [
         Some(shadow),
         to_shadow,
         Some(trigger),
         from_null,
         to_null,
         edge_null,
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    ];
+    // two ends of one table ask the same question
+    let mut doubts: Vec<String> = Vec::new();
+    for query in asked.into_iter().flatten() {
+        if !doubts.contains(&query) {
+            doubts.push(query);
+        }
+    }
     Some(Relate {
         unwind,
         columns,

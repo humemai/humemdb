@@ -183,3 +183,129 @@ fn a_property_of_the_open_graph() {
     db.execute(&found[0].1, &[]).unwrap();
     assert_eq!(advise(&db, query), []);
 }
+
+/// A column of a flattened subquery is known to its own `SELECT` only.
+#[test]
+fn a_subquery_in_one_arm_is_not_seen_by_the_next() {
+    let db = events();
+    let sql = "SELECT x.kind FROM knows k, (SELECT id, kind FROM event) AS x WHERE x.id = k.dst \
+               UNION SELECT kind FROM event WHERE kind = ?";
+    assert!(
+        statements(&db, sql)
+            .iter()
+            .any(|s| s.contains("event_kind"))
+    );
+}
+
+#[test]
+fn a_cypher_write_is_advised_for_its_lookup() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+        .unwrap();
+    for query in [
+        "MATCH (p:person {name: $n}) SET p.age = 1",
+        "MATCH (p:person {name: $n}) DELETE p",
+    ] {
+        let found = statements(&db, query);
+        assert!(
+            found.iter().any(|s| s.contains("(name)")),
+            "{query}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_label_is_not_a_path() {
+    let db = events();
+    db.execute("CREATE INDEX p ON event(doc ->> '$.a.b')", &[])
+        .unwrap();
+    let found = advise(
+        &db,
+        "SELECT id FROM event WHERE json_extract(doc, '$.\"a.b\"') = ?",
+    );
+    assert!(found.iter().all(|f| f.0 == "create index"), "{found:?}");
+}
+
+#[test]
+fn a_rewrite_changes_the_filter_alone_and_keeps_its_meaning() {
+    let db = events();
+    db.execute("CREATE INDEX u ON event(doc ->> '$.u')", &[])
+        .unwrap();
+    assert_eq!(
+        statements(
+            &db,
+            "SELECT json_extract(doc, '$.u') FROM event WHERE json_extract(doc, '$.u') = ?"
+        ),
+        ["SELECT json_extract(doc, '$.u') FROM event WHERE doc ->> '$.u' = ?"]
+    );
+    assert_eq!(
+        statements(
+            &db,
+            "SELECT id FROM event WHERE json_extract(doc, '$.u') >= ? \
+                         AND json_extract(doc, '$.u') < ?"
+        ),
+        ["SELECT id FROM event WHERE doc ->> '$.u' >= ? AND doc ->> '$.u' < ?"]
+    );
+    assert_eq!(
+        statements(
+            &db,
+            "SELECT id FROM event WHERE 'x' || json_extract(doc, '$.u') = kind \
+                         AND json_extract(doc, '$.u') = ?"
+        ),
+        [
+            "SELECT id FROM event WHERE 'x' || json_extract(doc, '$.u') = kind \
+          AND doc ->> '$.u' = ?"
+        ]
+    );
+}
+
+#[test]
+fn an_index_in_another_order_does_not_serve() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE u(id INTEGER PRIMARY KEY, email TEXT);
+         CREATE UNIQUE INDEX e ON u(email COLLATE NOCASE);",
+    )
+    .unwrap();
+    let found = statements(&db, "SELECT * FROM u WHERE email = ?");
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+#[test]
+fn temporary_tables_and_pgvector_text() {
+    let db = events();
+    db.execute("CREATE TEMP TABLE event(id INTEGER, kind TEXT)", &[])
+        .unwrap();
+    assert_eq!(
+        statements(&db, "SELECT * FROM temp.event WHERE kind = ?").len(),
+        1
+    );
+    assert_eq!(
+        statements(&db, "SELECT * FROM main.knows WHERE src = ?").len(),
+        1
+    );
+    let sql = "WITH c AS (SELECT * FROM knows WHERE src = ?) SELECT * FROM c \
+               ORDER BY dst <=> ?";
+    assert_eq!(statements(&db, sql).len(), 1);
+}
+
+#[test]
+fn an_expression_that_starts_and_ends_with_a_parenthesis() {
+    let db = events();
+    let sql = "SELECT id FROM event WHERE (at + 1) * (id + 1) = ?";
+    assert_eq!(statements(&db, sql).len(), 1);
+}
+
+#[test]
+fn two_properties_of_the_open_graph() {
+    let options = humemdb::Options::default().with_open_graph(true);
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.cypher("CREATE (:City {name: 'a', code: 'x'})", &[])
+        .unwrap();
+    let query = "MATCH (c:City) WHERE c.name = 'a' AND c.code = 'x' RETURN c.name";
+    let found = advise(&db, query);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(!found[0].2.contains("code"), "{found:?}");
+    db.execute(&found[0].1, &[]).unwrap();
+    assert_eq!(advise(&db, query), []);
+}

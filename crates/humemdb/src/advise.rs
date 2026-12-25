@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 
 use fallible_iterator::FallibleIterator as _;
-use humemdb_cypher::{Access, Step, open_graph};
+use humemdb_cypher::{Access, Step, open_graph, write};
 use sqlite3_parser::{
     Bump,
     ast::{
@@ -24,7 +24,7 @@ use sqlite3_parser::{
 
 use crate::{
     Connection, Database, Error, OwnedTransaction, Result, Rows, Shared, Transaction, Value,
-    pgvector, register_functions, register_vec1, value_type, vector_sql,
+    WriteHost, pgvector, register_functions, register_vec1, value_type, vector_sql,
 };
 
 impl Database {
@@ -89,13 +89,19 @@ impl Connection {
                         | Step::Check { sql, .. } => vec![sql],
                         Step::Choose(c) => vec![&c.probe, &c.scan],
                         Step::Delete(d) => d.removals.iter().map(|r| r.sql.as_str()).collect(),
+                        // the temporary tables that hold the rows of a write, for the steps after
+                        Step::Hold { columns } => {
+                            write::hold(&mut WriteHost(&copy), columns)?;
+                            Vec::new()
+                        }
+                        Step::Gone { columns } => {
+                            write::hold_gone(&mut WriteHost(&copy), columns)?;
+                            Vec::new()
+                        }
                         _ => Vec::new(),
                     };
                     for sql in sqls {
-                        // the temporary tables that hold the rows of a write, for the steps after
-                        if sql.starts_with("CREATE TEMP") {
-                            let _ = copy.execute_batch(sql);
-                        } else if plan(&copy, sql).is_ok() {
+                        if plan(&copy, sql).is_ok() {
                             examine(&copy, sql, false, &mut found)?;
                         }
                     }
@@ -121,7 +127,8 @@ impl Connection {
         register_vec1(&copy)?;
         register_functions(&copy)?;
         vector_sql::register(&copy)?;
-        for schema in ["temp", "main"] {
+        // `main` first: an index names its table alone, which is the temporary one when there is one
+        for schema in ["main", "temp"] {
             let mut st = self.conn.prepare(&format!(
                 "SELECT sql FROM {schema}.sqlite_schema WHERE sql IS NOT NULL \
                  AND type IN ('table', 'index', 'view') \
@@ -131,7 +138,16 @@ impl Connection {
             while let Some(row) = found.next()? {
                 // what cannot be made again (a shadow table of a virtual table, which is made
                 // with it, or `sqlite_sequence`) is left out
-                let _ = copy.execute_batch(&row.get::<_, String>(0)?);
+                let mut sql: String = row.get(0)?;
+                // SQLite stores `CREATE TEMP TABLE` as `CREATE TABLE`
+                if schema == "temp" {
+                    for kind in ["TABLE", "VIEW"] {
+                        if let Some(rest) = sql.strip_prefix(&format!("CREATE {kind} ")) {
+                            sql = format!("CREATE TEMP {kind} {rest}");
+                        }
+                    }
+                }
+                let _ = copy.execute_batch(&sql);
             }
         }
         let analyzed: bool = self.conn.query_row(
@@ -160,18 +176,19 @@ impl Connection {
 
 /// Whether the text is SQL: Cypher starts with none of these words, but for `WITH`.
 fn is_sql(text: &str) -> bool {
-    let Ok(tokens) = tokens(text) else {
+    let mut scanner = Scanner::new(Tokenizer::new());
+    let Ok((start, token, end)) = scanner.scan(text.as_bytes()) else {
         return false;
     };
-    let Some(first) = tokens.first() else {
+    if token.is_none() {
         return true;
-    };
-    match first.text.to_ascii_lowercase().as_str() {
+    }
+    match text[start..end].to_ascii_lowercase().as_str() {
         "select" | "insert" | "update" | "delete" | "replace" | "values" => true,
-        "with" => {
+        "with" => pgvector(text).is_ok_and(|sql| {
             let bump = Bump::new();
-            Parser::new(&bump, text.as_bytes()).next().is_ok()
-        }
+            Parser::new(&bump, sql.as_bytes()).next().is_ok()
+        }),
         _ => false,
     }
 }
@@ -212,6 +229,26 @@ fn unquote(name: &str) -> &str {
         }
         _ => name,
     }
+}
+
+/// Where `wanted` stands in the statement, as byte ranges: a word in any case, a string as written.
+fn spans(statement: &[Token<'_>], wanted: &[Token<'_>]) -> Vec<(usize, usize)> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    statement
+        .windows(wanted.len())
+        .filter(|w| {
+            w.iter().zip(wanted).all(|(a, b)| {
+                if a.text.starts_with('\'') {
+                    a.text == b.text
+                } else {
+                    a.text.eq_ignore_ascii_case(b.text)
+                }
+            })
+        })
+        .map(|w| (w[0].start, w[w.len() - 1].end))
+        .collect()
 }
 
 fn lines_of(sql: &str, columns: &[String]) -> Vec<String> {
@@ -258,18 +295,52 @@ struct Key {
     written: Option<String>,
 }
 
+/// Whether the first `(` closes at the end.
+fn wrapped(words: &[String]) -> bool {
+    let mut depth = 0i32;
+    for (i, w) in words.iter().enumerate() {
+        match w.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i > 0 && i + 1 == words.len();
+        }
+    }
+    false
+}
+
+/// A JSON path without the quotes that no label of it needs: `$."a"` is `$.a`, and `$."a.b"`,
+/// one label, stays apart from `$.a.b`, two.
+fn bare_path(path: &str) -> String {
+    let plain = |l: &str| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let parts: Vec<&str> = path.split('"').collect();
+    let mut out = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i % 2 == 0 || plain(part) {
+            out.push_str(part);
+        } else {
+            out.push('"');
+            out.push_str(part);
+            out.push('"');
+        }
+    }
+    out
+}
+
 fn key(text: &str, columns: &[String]) -> Key {
     let mut text = text;
     let mut words = lines_of(text, columns);
     // `((doc ->> '$.a'))` is the same index as `(doc ->> '$.a')`
-    while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-        text = inner;
+    while wrapped(&words) {
+        text = &text[1..text.len() - 1];
         words = lines_of(text, columns);
     }
     let path = |p: &str| {
         let p = p.strip_prefix('\'')?.strip_suffix('\'')?;
         let p = match p.strip_prefix('$') {
-            Some(rest) => rest.replace('"', ""),
+            Some(rest) => bare_path(rest),
             None if !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_') => {
                 format!(".{p}")
             }
@@ -357,17 +428,8 @@ struct Derived {
 /// The expression as `sql` writes it, found by its tokens, since the tree keeps no positions.
 fn written_in(sql: &str, tokens_of_sql: &[Token<'_>], printed: &str) -> Option<String> {
     let wanted = tokens(printed).ok()?;
-    if wanted.is_empty() {
-        return None;
-    }
-    tokens_of_sql
-        .windows(wanted.len())
-        .find(|w| {
-            w.iter()
-                .zip(&wanted)
-                .all(|(a, b)| a.text.eq_ignore_ascii_case(b.text))
-        })
-        .map(|w| sql[w[0].start..w[w.len() - 1].end].to_owned())
+    let (start, end) = *spans(tokens_of_sql, &wanted).first()?;
+    Some(sql[start..end].to_owned())
 }
 
 /// Which table of the `FROM` an expression reads.
@@ -454,7 +516,15 @@ impl Walk<'_> {
         })
     }
 
+    /// A `SELECT` with a scope of its own: what one flattens is not seen by another, whose
+    /// tables are numbered on their own.
     fn select(&mut self, select: &Select<'_>) {
+        let outer = std::mem::take(&mut self.derived);
+        self.select_in(select);
+        self.derived = outer;
+    }
+
+    fn select_in(&mut self, select: &Select<'_>) {
         if let Some(with) = &select.with {
             for cte in with.ctes {
                 self.select(cte.select);
@@ -465,6 +535,7 @@ impl Walk<'_> {
             Some(compounds) => {
                 self.out.append(&mut own);
                 for c in compounds {
+                    self.derived.clear();
                     let mut own = self.one(&c.select);
                     self.out.append(&mut own);
                 }
@@ -829,10 +900,11 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
             [&name],
             |r| r.get(0),
         )?;
-        let mut st =
-            copy.prepare("SELECT name FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno")?;
-        let columns: Vec<Option<String>> = st
-            .query_map([&name], |r| r.get(0))?
+        let mut st = copy.prepare(
+            "SELECT name, coll FROM pragma_index_xinfo(?1) WHERE key = 1 ORDER BY seqno",
+        )?;
+        let columns: Vec<(Option<String>, String)> = st
+            .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let bump = Bump::new();
         let parsed = sql
@@ -855,11 +927,24 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
         let keys = columns
             .into_iter()
             .enumerate()
-            .map(|(i, column)| {
+            .map(|(i, (column, collation))| {
+                // a column in an order other than its own serves no plain comparison
+                let other = column.as_deref().is_some_and(|c| {
+                    let own = copy.column_metadata(None::<&str>, source.table.as_str(), c);
+                    own.is_ok_and(|m| {
+                        m.1.is_some_and(|own| {
+                            !own.to_string_lossy().eq_ignore_ascii_case(&collation)
+                        })
+                    })
+                });
                 let text = column
                     .or_else(|| parsed.as_ref().and_then(|p| p.get(i).cloned()))
                     .unwrap_or_default();
-                key(&text, &source.columns)
+                let mut k = key(&text, &source.columns);
+                if other {
+                    k.same = format!("{} collate {collation}", k.same);
+                }
+                k
             })
             .collect();
         out.push(Index { name, unique, keys });
@@ -868,17 +953,25 @@ fn indexes(copy: &rusqlite::Connection, source: &Source) -> Result<Vec<Index>> {
 }
 
 /// How many terms of the filter the plan's index searches for `alias` hold, and whether the plan
-/// sorts for `ORDER BY`.
+/// sorts for `ORDER BY`. Two parts of a statement may read a table under one name: the one that
+/// is served least counts.
 fn held(plan: &[String], alias: &str) -> (usize, bool) {
     let terms = plan
         .iter()
-        .filter(|l| {
-            l.strip_prefix("SEARCH ")
-                .and_then(|l| l.strip_prefix(alias))
-                .is_some_and(|l| l.starts_with(' ') && !l.contains("AUTOMATIC"))
+        .filter_map(|l| {
+            let (kind, rest) = l.split_once(' ')?;
+            let rest = rest.strip_prefix(alias)?;
+            if !(rest.is_empty() || rest.starts_with(' ')) {
+                return None;
+            }
+            match kind {
+                "SCAN" => Some(0),
+                "SEARCH" if rest.contains("AUTOMATIC") => Some(0),
+                "SEARCH" => Some(rest.matches('?').count()),
+                _ => None,
+            }
         })
-        .map(|l| l.matches('?').count())
-        .max()
+        .min()
         .unwrap_or(0);
     let sorts = plan.iter().any(|l| l == "USE TEMP B-TREE FOR ORDER BY");
     (terms, sorts)
@@ -990,41 +1083,51 @@ fn examine(
                     if *desc { format!("{text} DESC") } else { text }
                 })
                 .collect();
-            // the open graph knows its own index by its name, and says nothing once it is there
-            let (name, ddl) = match open_key(&source, &names) {
-                Some(key) => (
-                    open_graph::index_name(&[&key]),
-                    open_graph::index_ddl(&[&key]),
-                ),
-                None => {
-                    let name = index_name(copy, &source.table, &names)?;
-                    let ddl = format!(
-                        "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-                        quote(&name),
-                        quote(&source.table),
-                        list.join(", ")
-                    );
-                    (name, ddl)
+            // the open graph knows its own indexes by their names, and holds one property in each
+            let open: Vec<(String, String, Vec<String>)> = open_keys(&source, &names)
+                .into_iter()
+                .map(|(property, text)| {
+                    let property = [property.as_str()];
+                    let list = vec!["kind".to_owned(), text];
+                    (
+                        open_graph::index_name(&property),
+                        open_graph::index_ddl(&property),
+                        list,
+                    )
+                })
+                .collect();
+            let options = if open.is_empty() {
+                let name = index_name(copy, &source.table, &names)?;
+                let ddl = format!(
+                    "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+                    quote(&name),
+                    quote(&source.table),
+                    list.join(", ")
+                );
+                vec![(name, ddl, list)]
+            } else {
+                open
+            };
+            for (name, ddl, list) in options {
+                // an index that is there, or an expression that no index may hold (`random()`)
+                if have.iter().any(|i| i.name == name) || copy.execute_batch(&ddl).is_err() {
+                    continue;
                 }
-            };
-            // an expression that no index may hold, such as `random()`
-            if copy.execute_batch(&ddl).is_err() {
-                continue;
-            }
-            let after = plan(copy, sql)?;
-            copy.execute_batch(&format!("DROP INDEX {}", quote(&name)))?;
-            let Some(uses) = used(&after, &name) else {
-                continue;
-            };
-            let ordered = sorts && !held(&after, &source.alias).1;
-            let score = (uses, ordered, Reverse(list.len()));
-            if (uses > terms || ordered) && best.as_ref().is_none_or(|b| score > b.score) {
-                best = Some(Best {
-                    score,
-                    name,
-                    ddl,
-                    list,
-                });
+                let after = plan(copy, sql)?;
+                copy.execute_batch(&format!("DROP INDEX {}", quote(&name)))?;
+                let Some(uses) = used(&after, &name) else {
+                    continue;
+                };
+                let ordered = sorts && !held(&after, &source.alias).1;
+                let score = (uses, ordered, Reverse(list.len()));
+                if (uses > terms || ordered) && best.as_ref().is_none_or(|b| score > b.score) {
+                    best = Some(Best {
+                        score,
+                        name,
+                        ddl,
+                        list,
+                    });
+                }
             }
         }
         if let Some(Best {
@@ -1073,18 +1176,20 @@ fn examine(
     Ok(())
 }
 
-/// The property that an index of the open graph's nodes would be on.
-fn open_key(source: &Source, keys: &[&Key]) -> Option<String> {
+/// The properties that an index of the open graph's nodes could be on, each with the expression.
+fn open_keys(source: &Source, keys: &[&Key]) -> Vec<(String, String)> {
     if !source.table.eq_ignore_ascii_case("humemdb_open_node") {
-        return None;
+        return Vec::new();
     }
-    keys.iter().find_map(|k| {
-        k.json.as_deref()?.strip_prefix("props .")?;
-        // as `open_graph::index_ddl` writes it: json_extract(props, '$."key"')
-        let (_, path) = k.text.split_once("'$.\"")?;
-        let (key, _) = path.rsplit_once("\"'")?;
-        Some(key.replace("''", "'").replace("\\\"", "\""))
-    })
+    keys.iter()
+        .filter_map(|k| {
+            k.json.as_deref()?.strip_prefix("props .")?;
+            // as `open_graph::index_ddl` writes it: json_extract(props, '$."key"')
+            let (_, path) = k.text.split_once("'$.\"")?;
+            let (key, _) = path.rsplit_once("\"'")?;
+            Some((key.replace("''", "'").replace("\\\"", "\""), k.text.clone()))
+        })
+        .collect()
 }
 
 /// The indexes to try for one table, each a list of expressions with "descending".
@@ -1123,6 +1228,26 @@ fn candidates(source: &Source) -> Vec<Vec<(&Key, bool)>> {
     }
     out.retain(|c| !c.is_empty());
     out
+}
+
+/// `form` for the bytes `start..end` of a statement: in parentheses when it is an operator
+/// expression and what stands beside it could take a part of it.
+fn in_place(statement: &[Token<'_>], start: usize, end: usize, form: &str) -> String {
+    const SAFE: [&str; 20] = [
+        "where", "and", "or", "not", "on", "(", ")", ",", "=", "==", "<", "<=", ">", ">=", "in",
+        "is", "between", "order", "group", "limit",
+    ];
+    let safe = |t: Option<&Token<'_>>| {
+        t.is_none_or(|t| SAFE.contains(&t.text.to_ascii_lowercase().as_str()))
+    };
+    let call = form.trim_end().ends_with(')');
+    let before = statement.iter().rev().find(|t| t.end <= start);
+    let after = statement.iter().find(|t| t.start >= end);
+    if call || (safe(before) && safe(after)) {
+        form.to_owned()
+    } else {
+        format!("({form})")
+    }
 }
 
 /// An index that is there for a field the statement reads another way: say how to write it.
@@ -1167,11 +1292,28 @@ fn rewrite(
             form.push_str(token.text);
             from = token.end;
         }
-        let statement = sql.replace(written.as_str(), &form);
-        let Ok(after) = plan(copy, &statement) else {
-            continue;
-        };
-        if used(&after, &index.name).is_none_or(|uses| uses <= terms) {
+        // the same words may stand where no filter is, as in the list of a `SELECT`: a place is
+        // rewritten only when the plan then holds more of the filter by the index
+        let mut statement = sql.to_owned();
+        let mut holds = terms;
+        loop {
+            let all = tokens(&statement)?;
+            let better = spans(&all, &t).into_iter().find_map(|(start, end)| {
+                let text = format!(
+                    "{}{}{}",
+                    &statement[..start],
+                    in_place(&all, start, end, &form),
+                    &statement[end..]
+                );
+                let uses = used(&plan(copy, &text).ok()?, &index.name)?;
+                (uses > holds).then_some((uses, text))
+            });
+            let Some((uses, text)) = better else {
+                break;
+            };
+            (holds, statement) = (uses, text);
+        }
+        if holds == terms {
             continue;
         }
         let why = format!(

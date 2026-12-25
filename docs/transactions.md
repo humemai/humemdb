@@ -191,6 +191,20 @@ strict.close()
 (2,)
 ```
 
+## Deleted rows
+
+From 0.7.0, HumemDB opens a database with `PRAGMA secure_delete = ON`: what a delete or an update frees in the file is overwritten with zeros. SQLite's own default, and HumemDB's before 0.7.0, leaves those bytes there until the space is used again. `PRAGMA secure_delete = OFF` (in Rust with `execute_batch`) turns it off for the connection that writes; the setting is not kept in the file, so it is `ON` again after the database is closed and opened, or after `enable_checksums`. The cost is that freed pages are written too, which shows most when you delete large values or drop a table or an index.
+
+Other places can still hold a deleted row. To remove its data completely, after the delete:
+
+1. Optimize each full-text index that held it: `INSERT INTO humemdb_fts_<name>(humemdb_fts_<name>) VALUES('optimize')` for an index named `<name>`, or the same statement with the name of your own FTS5 table.
+2. Build each vector index that held it again: `DROP INDEX <name>`, which is a Cypher statement (`cypher()`), also for an index made in SQL, then the `CREATE VECTOR INDEX` statement that made it.
+3. If you have run `ANALYZE`, run it again: its statistics can hold sample values of indexed columns.
+4. Run `VACUUM` once if the row was deleted by a version before 0.7.0, or with the setting off.
+5. If there are `-duckdb` files beside the database, they hold DuckDB's own copy, also one left from a time when DuckDB was on. Close the database and delete them: with DuckDB on, they are built again from the database.
+6. Run `PRAGMA wal_checkpoint(TRUNCATE)` last (in Rust with `query`): until then the `-wal` file can hold old pages. The first number of its answer is 0 when it finished, and 1 when a reader or a writer was in the way.
+7. Delete or replace the backups and copies made before: they keep what they had.
+
 ## Page checksums
 
 SQLite keeps no checksum of a page of its database file, so a flipped bit in a value is read back as the flipped value, and `PRAGMA integrity_check` does not notice. In a test of 300 random one-bit flips in a HumemDB file, 18 gave a wrong answer with a clean `integrity_check`. So a file that HumemDB creates keeps an 8-byte checksum at the end of each page, with SQLite's own checksum VFS (`cksumvfs`, built into HumemDB), and every page read from the file is verified. A page that fails is never an answer: the call raises an error that says what to do (`DatabaseError` in Python, `Error::Corrupt` in Rust). The same 300 flips are all refused now.

@@ -5967,13 +5967,25 @@ fn date_bounds(e: &SExpr) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one.
+/// date of one. A unit of the duration may be arithmetic on these.
 fn given(e: &SExpr) -> bool {
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
-        SExpr::Call(SqlFn::Shift | SqlFn::DatePart | SqlFn::DateOfColumn, args) => {
-            args.iter().all(given)
+        SExpr::Neg(x) => given(x),
+        SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
+            given(a) && given(b)
         }
+        SExpr::Call(
+            SqlFn::Shift
+            | SqlFn::DatePart
+            | SqlFn::DateOfColumn
+            | SqlFn::CheckedAdd
+            | SqlFn::CheckedSub
+            | SqlFn::CheckedMul
+            | SqlFn::CheckedDiv
+            | SqlFn::CheckedNeg,
+            args,
+        ) => args.iter().all(given),
         _ => false,
     }
 }

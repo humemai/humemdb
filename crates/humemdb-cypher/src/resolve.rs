@@ -4198,6 +4198,17 @@ impl Resolver<'_> {
                     .map_or((false, false), |x| self.dated(x)),
                 _ => self.dated(x),
             },
+            // an entry of a map that the statement writes
+            Expr::Field(base, key) if matches!(**base, Expr::Map(_)) => {
+                let Expr::Map(entries) = base.as_ref() else {
+                    unreachable!("tested above")
+                };
+                entries
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map_or((false, false), |(_, x)| self.dated(x))
+            }
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()
@@ -4223,6 +4234,8 @@ impl Resolver<'_> {
                     .flatten()
                     .filter(|p| p.name == *name)
                     .map(|p| of_type(Type::of(p.value_type)))
+                    // a table may keep the name among its dynamic properties, with any value
+                    .chain(self.may_be_dynamic(*v, name).then_some((false, true)))
                     .peekable();
                 match found.peek() {
                     Some(_) => any(found),
@@ -4233,6 +4246,21 @@ impl Resolver<'_> {
                 Type::List(element) => of_type(*element),
                 t => of_type(t),
             },
+        }
+    }
+
+    /// Whether `v` may be on a table that does not declare `name` and keeps dynamic properties.
+    fn may_be_dynamic(&self, v: VarId, name: &str) -> bool {
+        let lacks = |ps: &[crate::mapping::Property]| !ps.iter().any(|p| p.name == name);
+        match &self.vars[v].kind {
+            VarKind::Node { labels } => labels.iter().any(|&i| {
+                self.m.dynamic_of(i).is_some_and(|d| d.properties.is_some())
+                    && lacks(&self.m.nodes[i].properties)
+            }),
+            VarKind::Relationship { sources, .. } => sources.iter().any(|&i| {
+                opens_properties(self.m, i) && lacks(&self.m.relationships[i].properties)
+            }),
+            VarKind::Value(_) => false,
         }
     }
 
@@ -4247,8 +4275,11 @@ impl Resolver<'_> {
         };
         match t {
             Type::Null => return Ok(Expr::Null),
-            _ if t == target => return Ok(value),
-            Type::Date => {
+            // unchanged, unless some table may hold another value under the name
+            _ if t == target && self.dated(&value) != (true, true) => return Ok(value),
+            // a date written in the statement or passed to it is never null: refuse it now.
+            // One read from a row is looked at row by row, and null gives null
+            Type::Date if to != Form::Date && matches!(value, Expr::Param(..)) => {
                 return Err(self.type_error(
                     "datetime() and localdatetime() take a value with a time of day",
                     &t,
@@ -4256,7 +4287,7 @@ impl Resolver<'_> {
                     span,
                 ));
             }
-            Type::DateTime | Type::LocalDateTime => {}
+            Type::Date | Type::DateTime | Type::LocalDateTime => {}
             Type::Any if self.dated(&value) == (true, false) => {}
             Type::Integer
             | Type::Float

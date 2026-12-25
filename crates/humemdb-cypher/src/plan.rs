@@ -3501,7 +3501,13 @@ impl Planner<'_> {
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
-            Expr::Unary(UnaryOp::Not, x) => SExpr::Not(Box::new(self.value(x)?)),
+            Expr::Unary(UnaryOp::Not, x) => {
+                // a key under a NOT fixes nothing
+                let seeded = self.key_seeded;
+                let x = self.value(x)?;
+                self.key_seeded = seeded;
+                SExpr::Not(Box::new(x))
+            }
             Expr::Unary(UnaryOp::Negate, x) => match &**x {
                 // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
                 // fold), and its negation does not fit: the checked negation raises `long overflow`
@@ -4408,7 +4414,18 @@ impl Planner<'_> {
                 ));
             }
         }
-        let (x, y) = (self.value(a)?, self.value(b)?);
+        // under an OR, a key fixes the rows only when each side fixes one (#951)
+        let before = std::mem::take(&mut self.key_seeded);
+        let x = self.value(a)?;
+        let left = std::mem::take(&mut self.key_seeded);
+        let y = self.value(b)?;
+        let right = self.key_seeded;
+        self.key_seeded = before
+            || if matches!(op, B::Or | B::Xor) {
+                left && right
+            } else {
+                left || right
+            };
         // a stored vector reads as floats, so the list beside it is read the same way: 1 equals 1.0
         let (x, y) = match op {
             B::Eq | B::Ne => match (self.is_vector_prop(a), self.is_vector_prop(b)) {

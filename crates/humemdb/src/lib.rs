@@ -843,8 +843,10 @@ impl Database {
         let kind = sql_kind(sql);
         // a statement that may be a vector search is answered from an index by the writer, which
         // reads what the index is
-        let plain_read =
-            kind == Kind::Read && !vector_sql::mentions(sql) && !self.writer_has_local();
+        let plain_read = kind == Kind::Read
+            && !vector_sql::mentions(sql)
+            && !self.writer_has_local()
+            && !self.writer_has_counter();
         // While one thread uses the handle, its idle writer answers a plain read (#713). Every
         // commit empties the page cache of a reader (SQLite drops what it cached when another
         // connection committed), so a reader reads its pages again from the log and the file and
@@ -898,6 +900,7 @@ impl Database {
         let sql = &*pgvector(sql)?;
         if sql_kind(sql) == Kind::Read
             && !self.writer_has_local()
+            && !self.writer_has_counter()
             && let Some(reader) = self.reader()?
         {
             return reader.declared_types(sql);
@@ -1159,6 +1162,15 @@ impl Database {
             .seen
             .as_ref()
             .is_some_and(|s| s.local.load(Ordering::Relaxed))
+    }
+
+    /// Whether a reader could answer a SQL read of `sqlite_sequence` otherwise than the writer ([`TEMP_COUNTER`]).
+    fn writer_has_counter(&self) -> bool {
+        self.shared
+            .writer
+            .seen
+            .as_ref()
+            .is_some_and(|s| s.counter.load(Ordering::Relaxed))
     }
 
     /// Run a call on the writer as its own transaction: a transaction that the call began and
@@ -2587,6 +2599,8 @@ struct Seen {
     local: AtomicBool,
     /// A statement created or dropped one since the last recheck.
     recheck: AtomicBool,
+    /// The last recheck found [`TEMP_COUNTER`].
+    counter: AtomicBool,
     /// The last statement prepared calls a function that reads the connection's own state.
     state: AtomicBool,
     /// A Cypher write is running, whose temporary table of held rows is HumemDB's own: it
@@ -2615,8 +2629,14 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name NOT IN ('humemdb_held', 'humemdb_gone')) \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'sqlite_sequence')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
+
+/// Whether the writer's connection has `temp.sqlite_sequence`, which SQLite keeps after the last temporary table with
+/// `AUTOINCREMENT` is dropped. It is not one of the [`LOCAL_OBJECTS`], which keep the copy and Cypher away; SQL reads
+/// stay on the writer, where the name `sqlite_sequence` means this table (#951).
+const TEMP_COUNTER: &str =
+    "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE name = 'sqlite_sequence')";
 
 /// The authorizer of a connection, called while SQLite prepares a statement: it notes what
 /// makes the writer's connection differ from a reader's, on the writer it denies the PRAGMAs
@@ -2793,6 +2813,7 @@ impl Connection {
         // a new connection has no temp objects or attached databases
         seen.local.store(false, Ordering::Relaxed);
         seen.recheck.store(false, Ordering::Relaxed);
+        seen.counter.store(false, Ordering::Relaxed);
         #[cfg(feature = "analytics")]
         seen.log_limit.store(false, Ordering::Relaxed);
         let hook = seen.clone();
@@ -2984,6 +3005,8 @@ impl Connection {
             // kept when the recheck fails: a read on the writer is right either way
             let local = ask(LOCAL_OBJECTS).unwrap_or(true);
             self.seen.local.store(local, Ordering::Relaxed);
+            let counter = ask(TEMP_COUNTER).unwrap_or(true);
+            self.seen.counter.store(counter, Ordering::Relaxed);
         }
         if self.seen.foreign_keys.swap(false, Ordering::Relaxed)
             && let Ok(on) = ask("PRAGMA foreign_keys")

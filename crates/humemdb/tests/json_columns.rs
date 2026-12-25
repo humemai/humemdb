@@ -165,3 +165,87 @@ fn an_import_and_a_full_text_index_work_on_a_json_column() {
         [[texts(&["apple", "pear"])]]
     );
 }
+
+#[test]
+fn a_value_that_is_no_list_is_unequal_to_a_list_and_no_error() {
+    let db = memory();
+    db.execute_batch(
+        "INSERT INTO memory VALUES (1, '[\"a\"]'), (2, '12'), (3, '1.5'), (4, 'not json'), \
+         (5, NULL), (6, '{\"k\": 1}')",
+    )
+    .unwrap();
+    let ids = |filter: &str| -> Vec<Value> {
+        rows(
+            &db,
+            &format!("MATCH (m:memory) {filter} RETURN m.id ORDER BY m.id"),
+        )
+        .into_iter()
+        .map(|mut r| r.remove(0))
+        .collect()
+    };
+    let n = |ids: &[i64]| ids.iter().map(|i| Value::Integer(*i)).collect::<Vec<_>>();
+    assert_eq!(ids("WHERE m.tags = ['a']"), n(&[1]));
+    assert_eq!(ids("WHERE m.tags <> ['a']"), n(&[2, 3, 4, 6]));
+    assert_eq!(ids("WHERE m.tags = {k: 1}"), n(&[6]));
+    assert_eq!(
+        rows(&db, "MATCH (m:memory {tags: ['a']}) RETURN m.id"),
+        [[Value::Integer(1)]]
+    );
+    // two columns: each value equals itself, whatever it is
+    assert_eq!(ids("WHERE m.tags = m.tags"), n(&[1, 2, 3, 4, 6]));
+}
+
+#[test]
+fn sum_and_avg_refuse_a_value_that_is_no_number() {
+    for stored in ["'[\"a\"]'", "'{}'", "'abc'"] {
+        let db = memory();
+        db.execute_batch(&format!(
+            "INSERT INTO memory VALUES (1, '5'), (2, {stored})"
+        ))
+        .unwrap();
+        for query in [
+            "MATCH (m:memory) RETURN sum(m.tags)",
+            "MATCH (m:memory) RETURN avg(m.tags)",
+            "MATCH (m:memory) WITH m.tags AS t RETURN sum(t)",
+        ] {
+            let error = db.cypher(query, &[]).expect_err(query).to_string();
+            assert!(error.contains("take numbers"), "{stored} {query}: {error}");
+        }
+    }
+    let db = memory();
+    db.execute_batch("INSERT INTO memory VALUES (1, '5'), (2, '1.5'), (3, NULL)")
+        .unwrap();
+    assert_eq!(
+        rows(&db, "MATCH (m:memory) RETURN sum(m.tags), avg(m.tags)"),
+        [[Value::Real(6.5), Value::Real(3.25)]]
+    );
+}
+
+#[test]
+fn arithmetic_and_merge_are_refused_and_in_and_unwind_take_a_single_value() {
+    let db = memory();
+    db.execute_batch("INSERT INTO memory VALUES (1, '12'), (2, '{\"k\": \"x\"}')")
+        .unwrap();
+    for op in ["+", "-", "*", "/", "%"] {
+        let query = format!("MATCH (m:memory) RETURN m.tags {op} 1");
+        let error = db.cypher(&query, &[]).expect_err(&query).to_string();
+        assert!(error.contains("REAL or INTEGER"), "{query}: {error}");
+    }
+    let query = "MERGE (m:memory {id: 3, tags: 1.5})";
+    let error = db.cypher(query, &[]).expect_err(query).to_string();
+    println!("{error}");
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (m:memory) WHERE 12 IN m.tags OR 'x' IN m.tags RETURN m.id ORDER BY m.id"
+        ),
+        [[Value::Integer(1)], [Value::Integer(2)]]
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (m:memory) UNWIND m.tags AS t RETURN t ORDER BY m.id"
+        ),
+        [[Value::Integer(12)], [Value::Text("x".into())]]
+    );
+}

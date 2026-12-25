@@ -693,6 +693,7 @@ impl<'a> Planner<'a> {
             origins: BTreeMap::new(),
             kinds: BTreeMap::new(),
             sure_numbers: BTreeSet::new(),
+            json_values: BTreeSet::new(),
             compared: BTreeSet::new(),
             node_columns: false,
             entities: Vec::new(),
@@ -1409,6 +1410,8 @@ struct Planner<'a> {
     kinds: BTreeMap<VarId, Kinds>,
     /// Value variables that hold a number read only from columns that cannot hold text (#432).
     sure_numbers: BTreeSet<VarId>,
+    /// The variables of a `WITH` whose value comes from a column of JSON ([`Planner::reads_json_column`]).
+    json_values: BTreeSet<VarId>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
     compared: Columns,
     /// Return a node or relationship of the last projection as typed columns.
@@ -3199,6 +3202,9 @@ impl Planner<'_> {
                         && !self.reads_column(&it.expr)
                     {
                         self.sure_numbers.insert(it.var);
+                    }
+                    if !it.aggregate && self.reads_json_column(&it.expr) {
+                        self.json_values.insert(it.var);
                     }
                     let mut lay = Layout::value(SExpr::Out(name));
                     lay.props.extend(carried);
@@ -5038,6 +5044,30 @@ impl Planner<'_> {
         matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float) && self.reads_column(e)
     }
 
+    /// Whether `sum()` and `avg()` test that each value of `e` is a number: a column of numbers
+    /// that may hold text, or a column of JSON, which holds lists and maps as text (#1026).
+    fn sums_stored_values(&self, e: &Expr) -> bool {
+        self.reads_numeric_column(e)
+            || (!self.strict
+                && self.b.type_of(self.m, e) == Type::Json
+                && self.reads_json_column(e))
+    }
+
+    /// Whether `e` reads a whole column of JSON, itself or through a `WITH`.
+    fn reads_json_column(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Prop(..) => {
+                !self.b.is_open_key(self.m, e) && self.b.type_of(self.m, e) == Type::Json
+            }
+            Expr::Var(v) => self.json_values.contains(v),
+            // what a pattern reads is read inside it, and its answer is a boolean or a count
+            Expr::Exists(..) => false,
+            _ => crate::resolve::children(e)
+                .into_iter()
+                .any(|x| self.reads_json_column(x)),
+        }
+    }
+
     /// Whether `e` reads a column, or a value that went through WITH, that may hold text.
     fn reads_column(&self, e: &Expr) -> bool {
         // what a pattern reads is read inside it, and its answer is a boolean or a count
@@ -5099,7 +5129,7 @@ impl Planner<'_> {
             Agg::Sum => {
                 let v = self.value(x)?;
                 let v = self.expect_kind(x, v, &["n"], "sum() and avg() take numbers")?;
-                let v = if self.reads_numeric_column(x) {
+                let v = if self.sums_stored_values(x) {
                     SExpr::Call(SqlFn::NumberOnly, vec![v])
                 } else {
                     v
@@ -5115,7 +5145,7 @@ impl Planner<'_> {
             Agg::Avg => {
                 let v = self.value(x)?;
                 let v = self.expect_kind(x, v, &["n"], "sum() and avg() take numbers")?;
-                let v = if self.reads_numeric_column(x) {
+                let v = if self.sums_stored_values(x) {
                     SExpr::Call(SqlFn::NumberOnly, vec![v])
                 } else {
                     v

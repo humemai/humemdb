@@ -4170,11 +4170,12 @@ impl Resolver<'_> {
             B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo
                 if ta.is_json() || tb.is_json() =>
             {
-                Err(self.refuse(
-                    "read.map_list",
-                    span,
-                    "build the list in the host, or collect() the values",
-                ))
+                let fix = if ta == Type::Json || tb == Type::Json {
+                    "build the list in the host, or collect() the values (for numbers in a column declared JSON, declare the column REAL or INTEGER)"
+                } else {
+                    "build the list in the host, or collect() the values"
+                };
+                Err(self.refuse("read.map_list", span, fix))
             }
             _ => Ok(()),
         }

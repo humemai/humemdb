@@ -370,19 +370,23 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         name: JSON_EQUAL,
         arity: 2,
-        call: |a| match (a[0], a[1]) {
-            (Arg::Text(x), Arg::Text(y)) => {
-                let (x, y) = (
-                    json::parse(x).map_err(refused)?,
-                    json::parse(y).map_err(refused)?,
-                );
-                Ok(match json::equal(&x, &y).map_err(refused)? {
-                    Some(b) => Out::Integer(i64::from(b)),
-                    None => Out::Null,
-                })
-            }
-            (Arg::Null, _) | (_, Arg::Null) => Ok(Out::Null),
-            _ => Err(refused("compare lists and maps that are JSON text")),
+        call: |a| {
+            // a column declared JSON holds what SQL wrote: a number, or text that is not JSON,
+            // is the value that a read gives, so it is unequal to every list and map (#1026)
+            let side = |v| match v {
+                Arg::Null => Ok(None),
+                Arg::Text(t) => json::stored(t).map(Some).map_err(refused),
+                Arg::Integer(i) => Ok(Some(json::Value::Int(i))),
+                Arg::Real(f) => Ok(Some(json::Value::Real(f))),
+                Arg::Blob(_) => Err(refused("compare lists and maps that are JSON text")),
+            };
+            let (Some(x), Some(y)) = (side(a[0])?, side(a[1])?) else {
+                return Ok(Out::Null);
+            };
+            Ok(match json::equal(&x, &y).map_err(refused)? {
+                Some(b) => Out::Integer(i64::from(b)),
+                None => Out::Null,
+            })
         },
     },
     Function {
@@ -441,7 +445,7 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| match a[0] {
             Arg::Null | Arg::Integer(_) | Arg::Real(_) => Ok(a[0].into()),
             _ => Err(type_error(
-                "sum() and avg() take numbers, and this column of numbers holds a value that is not one: correct the value in the table",
+                "sum() and avg() take numbers, and this column holds a value that is not one: correct the value in the table",
             )),
         },
     },
@@ -965,6 +969,14 @@ mod json {
     const SYNTAX: Bad = "compare lists and maps that are JSON text";
     const DEEP: Bad = "a list or map nested deeper than 1000 levels cannot be compared";
     const SURROGATE: Bad = "a text with a lone surrogate cannot be compared";
+
+    /// [`parse`], with text that is not JSON as the string that it is.
+    pub fn stored(text: &str) -> Result<Value, Bad> {
+        match parse(text) {
+            Err(SYNTAX) => Ok(Value::Text(text.to_owned())),
+            read => read,
+        }
+    }
 
     pub fn parse(text: &str) -> Result<Value, Bad> {
         let mut p = Parser {

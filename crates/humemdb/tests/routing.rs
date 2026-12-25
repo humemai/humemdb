@@ -2932,7 +2932,7 @@ fn a_row_that_another_program_replaced_is_found_after_a_background_catch_up() {
     }
     idle(&db);
     assert!(db.copy_work().background_catch_ups > 0);
-    // the read counts before it answers, although the background catch-up left nothing to apply
+    // the background catch-up counted, found the copy wrong, and the read does not answer from it
     let got = db.query_routed(AGG, &[]).unwrap();
     same(AGG, &sqlite_rows(&db), &got.rows);
     let _ = std::fs::remove_dir_all(dir);
@@ -3038,4 +3038,109 @@ fn a_copy_whose_capture_an_open_with_duckdb_off_dropped_is_built_anew() {
     let on = Database::open(&file).unwrap();
     let want = answers(&on, Engine::Sqlite);
     assert_eq!(answers(&on, Engine::DuckDb), want);
+}
+
+#[test]
+fn a_routed_read_does_not_wait_for_a_block_that_a_background_catch_up_met() {
+    let (db, dir) = read_once("keep-up-block", 500);
+    // the write starts a background catch-up, and the block takes the writer before it can write its token
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let asked = std::time::Instant::now();
+            let got = db.query_routed(AGG, &[]).unwrap();
+            let took = asked.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(3),
+                "{took:?}: {}",
+                got.reason
+            );
+        });
+    });
+    block.commit().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_catch_up_that_could_not_write_is_tried_again_after_a_pause() {
+    let (db, dir) = read_once("keep-up-busy", 500);
+    let start = db.copy_work().background_catch_ups;
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    // it gives up while the block holds the writer
+    idle(&db);
+    block.commit().unwrap();
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    // writes right after it start none
+    for _ in 0..3 {
+        db.execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+            .unwrap();
+        assert!(!db.copy_is_building());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    db.execute("UPDATE big SET amount = amount + 1 WHERE id = 1", &[])
+        .unwrap();
+    idle(&db);
+    assert_eq!(db.copy_work().background_catch_ups, start + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rows_that_were_rolled_back_start_no_background_catch_up() {
+    let (db, dir) = read_once("keep-up-rolled-back", 500);
+    let start = db.copy_work().background_catch_ups;
+    let block = db.begin().unwrap();
+    block
+        .execute("UPDATE big SET amount = amount + 1 WHERE id <= 600", &[])
+        .unwrap();
+    block.rollback().unwrap();
+    append(&db, 1);
+    assert_eq!(db.copy_work().background_catch_ups, start);
+    // and what is really there still counts in full
+    append(&db, 600);
+    assert_eq!(db.copy_work().background_catch_ups, start + 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_background_catch_up_takes_the_row_counts_for_the_next_read() {
+    let dir = scratch("keep-up-counts");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.set_route_observing(false);
+    db.set_copy_keep_every(100);
+    db.execute_batch(
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, grp INTEGER, amount REAL, u INTEGER UNIQUE)",
+    )
+    .unwrap();
+    db.execute(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 60000) \
+         INSERT INTO big (grp, amount, u) SELECT x % 7, x * 0.5, x FROM c",
+        &[],
+    )
+    .unwrap();
+    db.query_on(AGG, &[], Engine::DuckDb).unwrap();
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    let first = db.copy_count_checks();
+    db.execute(
+        "INSERT INTO big (grp, amount) SELECT grp, amount FROM big LIMIT 200",
+        &[],
+    )
+    .unwrap();
+    idle(&db);
+    let kept = db.copy_count_checks();
+    assert!(kept > first, "{first} and {kept}");
+    let got = db.query_routed(AGG, &[]).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    assert_eq!(db.copy_count_checks(), kept);
+    let _ = std::fs::remove_dir_all(dir);
 }

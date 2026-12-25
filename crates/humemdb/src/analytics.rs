@@ -88,6 +88,12 @@ const KEEP_TIMES: u32 = 64;
 /// A backlog of more than this many times `KEEP_EVERY` is left to the read that needs it, which weighs the wait: so a
 /// background catch-up holds a bounded number of changes in memory.
 const KEEP_MOST: u64 = 20;
+/// How long a background catch-up waits for its turn to write its token, SQLite's lock included: a read that joined it
+/// waits for it, and waits for no writer longer than this.
+const KEEP_TURN: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long after a background catch-up that could not write no other one starts, so that a writer that stays busy does
+/// not have one started at every write.
+const KEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 const LOG: &str = "humemdb_analytics_log";
 /// The position of the log: the last entry ever written (#823). The counter of `sqlite_sequence` alone is not
 /// enough, because any program may reset it (`DELETE FROM sqlite_sequence` restarts AUTOINCREMENT), and the entries
@@ -203,6 +209,12 @@ struct Keep {
     /// The writer's `total_changes` after its last write, and the one from which the changes are counted.
     written: std::sync::atomic::AtomicU64,
     mark: std::sync::atomic::AtomicU64,
+    /// `written` when the last background catch-up started: what `mark` becomes when it succeeds.
+    started: std::sync::atomic::AtomicU64,
+    /// The position of the log that the copy was last seen to hold.
+    at: std::sync::atomic::AtomicI64,
+    /// Until when no background catch-up starts, after one that could not write.
+    pause: std::sync::Mutex<Option<std::time::Instant>>,
     /// Test only: stands for `KEEP_EVERY` when not zero.
     every: std::sync::atomic::AtomicU64,
 }
@@ -973,6 +985,7 @@ impl Database {
                     let keep = &self.shared.analytics.11;
                     keep.rows.store(side.rows, Relaxed);
                     keep.mark.store(held, Relaxed);
+                    keep.at.store(side.watermark, Relaxed);
                     keep.left.store(KEEP_TIMES, Relaxed);
                 }
                 Ok(Gated::Rows(rows, side.schema_version))
@@ -1344,11 +1357,14 @@ impl Database {
             // the build and the read that asks for it would both need the one writer
             return Started::NoReader;
         }
-        // before the lock below: it reads the schema
-        let failure = self.failure_now();
+        // before the lock below: it reads the schema. A background catch-up reads none: the writer that starts it may
+        // hold the writer, and reads wait for a reader
+        let keep_up = matches!(work, Work::KeepUp(_));
+        let failure = if keep_up { None } else { self.failure_now() };
         let mut build = lock(&self.shared.analytics.2);
         let before = match (&*build, failure) {
             (Build::Running(_), _) => return Started::Building,
+            (Build::Failed(f), _) if keep_up => Some(f.clone()),
             (Build::Failed(_), Some(f)) if f.at < 0 => {
                 // nothing is built again, but a log that nothing can use is still dropped (#867)
                 if work != Work::Remove && (work != Work::DropLog || f.log_stays) {
@@ -1405,6 +1421,8 @@ impl Database {
                 let db = db;
                 // the schema this is tried at; one that cannot be read matches none, so a failure is tried again
                 let schema = db.snapshot_ending(false, schema_mark).unwrap_or_default();
+                // whether a background catch-up succeeded
+                let mut caught = false;
                 // the start after `GIVE_UP_AFTER` unused ones is not paid for with another refresh: the capture goes
                 let outcome = if crate::copy_life::stopping() {
                     Ok(())
@@ -1417,7 +1435,7 @@ impl Database {
                 } else if work == Work::DropLog {
                     db.drop_useless_log()
                 } else if matches!(work, Work::KeepUp(_)) {
-                    db.keep_up();
+                    caught = db.keep_up();
                     Ok(())
                 } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
@@ -1449,6 +1467,7 @@ impl Database {
                     }
                 };
                 *build = match outcome {
+                    Ok(()) if caught => Build::Idle,
                     Ok(()) => done_or_as_before(before),
                     // another connection held SQLite's write lock for longer than the busy timeout
                     // when the build wanted to record its token (or set up the log): nothing is
@@ -1619,13 +1638,25 @@ impl Database {
                 self.shared.analytics.0.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             )
+            || lock(&keep.pause).is_some_and(|until| std::time::Instant::now() < until)
         {
             return;
         }
-        keep.mark.store(total, Relaxed);
-        // only a writer takes one off, and the writer is one connection
-        keep.left
-            .store(keep.left.load(Relaxed).saturating_sub(1), Relaxed);
+        // what the log holds and the copy does not: rows that were rolled back, or written to a table with no log, are
+        // in `total_changes` and not here
+        let Ok(high) = c
+            .conn
+            .query_row(&format!("SELECT {POSITION}"), [], |r| r.get::<_, i64>(0))
+        else {
+            return;
+        };
+        let waiting = u64::try_from(high - keep.at.load(Relaxed)).unwrap_or(0);
+        if waiting < every {
+            // look again when the rest could be there
+            keep.mark.store(total.saturating_sub(2 * waiting), Relaxed);
+            return;
+        }
+        keep.started.store(total, Relaxed);
         // a read that arrives meanwhile and saves more than this waits for it
         let rows = keep.rows.load(Relaxed).max(0) as f64;
         let price =
@@ -1634,18 +1665,27 @@ impl Database {
     }
 
     /// The background catch-up of [`Database::note_writes`]. It applies the log to a copy that is there and usable, and
-    /// does nothing else: a setup or a rebuild is for a read to ask for. A failure ends the background catch-ups until
-    /// the next read that the copy answers; the read that meets the same failure handles it as before.
-    fn keep_up(&self) {
-        let most = self.shared.analytics.11.every().saturating_mul(KEEP_MOST);
+    /// does nothing else: a setup or a rebuild is for a read to ask for. Only one that succeeded is counted against the
+    /// read that pays for it, and true is its answer. One that could not write is tried again after `KEEP_PAUSE`; any
+    /// other failure ends the background catch-ups until the next read that the copy answers, which handles it as before.
+    fn keep_up(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let keep = &self.shared.analytics.11;
+        let most = keep.every().saturating_mul(KEEP_MOST);
         let kept = self.run_copy_work(Some(i64::try_from(most).unwrap_or(i64::MAX)));
-        if !matches!(kept, Ok(None)) && !kept.as_ref().is_err_and(busy) {
-            self.shared
-                .analytics
-                .11
-                .left
-                .store(0, std::sync::atomic::Ordering::Relaxed);
+        match &kept {
+            Ok(None) => {
+                keep.mark.store(keep.started.load(Relaxed), Relaxed);
+                // only this thread takes one off, and only one of them runs at a time
+                keep.left
+                    .store(keep.left.load(Relaxed).saturating_sub(1), Relaxed);
+            }
+            Err(e) if busy(e) => {
+                *lock(&keep.pause) = Some(std::time::Instant::now() + KEEP_PAUSE);
+            }
+            _ => keep.left.store(0, Relaxed),
         }
+        matches!(kept, Ok(None))
     }
 
     /// Test only: a background catch-up after this many changed rows, not `KEEP_EVERY`.
@@ -1674,7 +1714,7 @@ impl Database {
             crate::copy_life::duck_opened(open.duck.interrupt_handle());
         }
         // the thread's own handle is one; any other means the database is still in use
-        self.sync(
+        let done = self.sync(
             &path,
             &mut slot,
             &|| {
@@ -1694,7 +1734,15 @@ impl Database {
             },
             None,
             keep,
-        )
+        );
+        drop(slot);
+        if keep.is_some() && matches!(done, Ok(None)) {
+            // a read that joined this catch-up does not wait for the trim, which waits for the writer. A failure leaves
+            // the entries for the next call
+            let at = &self.shared.analytics.11.at;
+            let _ = self.trim_log(at.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        done
     }
 
     /// The state of the copy for the router: the changes pending beyond its watermark and the log's
@@ -1792,14 +1840,21 @@ impl Database {
             }
         }
         for _ in 0..4 {
-            // a gated read never waits for SQLite's write lock; the others wait as any write does
-            let mark = |prev: &str| self.mark_token(prev, gate.is_none());
+            // a gated read never waits for SQLite's write lock, a background catch-up only shortly, and the others as
+            // long as any write does
+            let wait = match (gate.is_some(), keep) {
+                (true, _) => None,
+                (false, Some(_)) => Some(KEEP_TURN),
+                (false, None) => Some(crate::BUSY_TIMEOUT),
+            };
+            let mark = |prev: &str| self.mark_token(prev, wait);
             match self.snapshot(|c| {
                 let state = &self.shared.analytics;
                 step(c, path, slot, abandon, gate, keep, state, &mark)
             })? {
                 Step::Done { trim } => {
-                    if let Some(watermark) = trim {
+                    // a background catch-up trims after it gives the copy back (`run_copy_work`)
+                    if let Some(watermark) = trim.filter(|_| keep.is_none()) {
                         // the entries the copy has taken: a failure leaves them for the next call
                         let _ = self.trim_log(watermark);
                     }
@@ -1819,21 +1874,21 @@ impl Database {
     /// still a state of its own file and is caught up. A backup of the SQLite file carries the
     /// tokens of its time; a copy that has moved on since holds a token that the backup does not
     /// have, and is rebuilt. It runs on a connection of its own (the caller holds a read
-    /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
-    /// which gives the copy up for this call instead.
-    fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
+    /// transaction, maybe on the writer) and waits `wait` at most for its turn and SQLite's write lock; with none (a gated
+    /// read) it does not wait, and gives the copy up for this call.
+    fn mark_token(&self, prev: &str, wait: Option<std::time::Duration>) -> Result<String> {
         let conn = self.open_beside_writer()?;
-        if !wait {
+        if wait.is_none() {
             conn.busy_timeout(std::time::Duration::ZERO)?;
         }
         let token: String =
             conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         // behind the handle's writer, not beside it: SQLite's busy handler sleeps between its tries, so a writer that
-        // takes the lock again at once starves it until "database is locked". One `BUSY_TIMEOUT` covers the turn and
+        // takes the lock again at once starves it until "database is locked". One `wait` covers the turn and
         // SQLite's lock. No turn to be had (the time is over, or this thread's own block holds the writer): SQLite's
         // lock decides in what is left. Without readers the caller's snapshot holds the writer already
-        let deadline = std::time::Instant::now() + crate::BUSY_TIMEOUT;
-        let _turn = if wait && self.shared.readers.max > 0 {
+        let deadline = std::time::Instant::now() + wait.unwrap_or_default();
+        let _turn = if wait.is_some() && self.shared.readers.max > 0 {
             match self.writer_next(deadline) {
                 Ok(lease) => Some(lease),
                 Err(Error::Busy(_) | Error::Misuse(_)) => None,
@@ -1842,7 +1897,7 @@ impl Database {
         } else {
             None
         };
-        if wait {
+        if wait.is_some() {
             conn.busy_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
         }
         conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -2586,14 +2641,6 @@ fn step(
             state.10.add(at + 1, started.elapsed().as_nanos() as u64);
             state.10.add(at + 2, (high - from) as u64);
         }
-        // A background catch-up takes no counts: the next read that uses the copy counts before it answers, as it does
-        // after its own catch-up.
-        if keep.is_some() {
-            side.counted = None;
-            return Ok(Step::Done {
-                trim: applied.then_some(high),
-            });
-        }
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
         // the insert (or update) of the same statement is logged, in the same commit, so such a
@@ -2610,6 +2657,12 @@ fn step(
         }
         if skip || counts_agree(c, side, &tables, &state.5)? {
             side.counted = Some(high);
+            if keep.is_some() {
+                state
+                    .11
+                    .at
+                    .store(high, std::sync::atomic::Ordering::Relaxed);
+            }
             // entries at or below the watermark that are still there (a trim that failed before)
             // are taken again; a log that is already clear is not written
             return Ok(Step::Done {
@@ -2617,9 +2670,9 @@ fn step(
             });
         }
     }
-    if gate.is_some() {
-        // the catch-up left the copy and SQLite disagreeing: a rebuild is due, and a read never waits
-        // for one. Mark the copy so that `copy_pending` reports `Rebuild` and the router starts a build.
+    if gate.is_some() || keep.is_some() {
+        // the catch-up left the copy and SQLite disagreeing: a rebuild is due, and neither a read nor a background
+        // catch-up waits for one. Mark the copy so that `copy_pending` reports `Rebuild` and the router starts a build.
         if let Some(side) = slot.as_mut() {
             side.schema_version = -1;
         }

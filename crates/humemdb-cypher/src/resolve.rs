@@ -407,10 +407,15 @@ pub enum Func {
     VectorEuclidean,
     /// `vector(value, dimension, FLOAT32)`: the float32 blob that a vector property holds (#488).
     Vector,
-    /// The date of a date, datetime, or local datetime: the first ten characters of its text.
+    /// The date of a date, datetime, or local datetime, on its own wall clock.
     DateOf,
-    /// `duration.inDays(a, b).days` of two dates: the whole days from `a` to `b`.
-    DaysBetween,
+    /// A date or datetime plus or minus a duration: the value, 1 or -1, and each of
+    /// [`crate::temporal::UNITS`] or null (#938).
+    Shift,
+    /// `duration.between(a, b).days` and its kin: the function, `a`, `b`, and the part.
+    DurationPart,
+    /// The year, month, or day of a date or datetime: the value and the part.
+    DatePart,
     Floor,
     Round,
     Substring,
@@ -712,6 +717,40 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
     }
 }
 
+/// The argument of `duration(x)`.
+fn duration_of(e: &ast::Expr) -> Option<&ast::Expr> {
+    match &e.kind {
+        ast::ExprKind::Function {
+            name,
+            distinct: false,
+            arguments,
+        } if name.text.eq_ignore_ascii_case("duration") && arguments.len() == 1 => {
+            Some(&arguments[0])
+        }
+        _ => None,
+    }
+}
+
+/// The name in lower case and the two arguments of `duration.between(a, b)` and its kin.
+fn measure_of(e: &ast::Expr) -> Option<(&'static str, &ast::Expr, &ast::Expr)> {
+    let ast::ExprKind::Function {
+        name,
+        distinct: false,
+        arguments,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let lower = name.text.to_ascii_lowercase();
+    let (_, measure) = crate::temporal::Measure::ALL
+        .into_iter()
+        .find(|(_, n)| *n == lower)?;
+    match arguments.as_slice() {
+        [a, b] => Some((measure, a, b)),
+        _ => None,
+    }
+}
+
 fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
     let t = |x: &Expr| type_of(m, vars, x);
     match e {
@@ -806,7 +845,8 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Floor | Func::Round | Func::VectorCosine | Func::VectorEuclidean => Type::Float,
             Func::Vector => Type::Bytes,
             Func::DateOf => Type::Date,
-            Func::DaysBetween => Type::Integer,
+            Func::Shift => t(&args[0]),
+            Func::DurationPart | Func::DatePart => Type::Integer,
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
@@ -874,7 +914,6 @@ pub fn resolve_with(
         mixed_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
-        writing: false,
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
@@ -1003,7 +1042,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
-const TEMPORAL_FIX: &str = "pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text";
+const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
 const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "db.index.fulltext.queryRelationships is not built yet: search the node table with db.index.fulltext.queryNodes, or a relationship vector index with db.index.vector.queryRelationships";
@@ -1112,9 +1151,6 @@ struct Resolver<'a> {
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
     merged: BTreeSet<VarId>,
-    /// An expression is the value that a write puts into a property, where `datetime()` and
-    /// `timestamp()` are read from the clock of the statement (see [`Resolver::written_value`]).
-    writing: bool,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -1366,7 +1402,7 @@ impl Resolver<'_> {
                     "ON CREATE SET changes what its MERGE writes: write another change as a SET after the MERGE",
                 ));
             }
-            let mut value = self.written_value(written)?;
+            let mut value = self.expr(written, false)?;
             if reads_graph(&value) {
                 return Err(self.refuse(
                     feature,
@@ -1459,7 +1495,7 @@ impl Resolver<'_> {
         written: &ast::Expr,
         new: &[VarId],
     ) -> Result<Expr, Error> {
-        let value = self.written_value(written)?;
+        let value = self.expr(written, false)?;
         if self.created.iter().chain(new).any(|&v| mentions(&value, v)) {
             return Err(self.refuse(
                 feature,
@@ -1912,7 +1948,7 @@ impl Resolver<'_> {
                 ));
             }
             let value = match written {
-                Some(written) => self.written_value(written)?,
+                Some(written) => self.expr(written, false)?,
                 None => Expr::Null,
             };
             if self.created.contains(&target) || self.created.iter().any(|&v| mentions(&value, v)) {
@@ -3296,17 +3332,6 @@ impl Resolver<'_> {
         es.iter().map(|e| self.expr(e, agg)).collect()
     }
 
-    /// The value that a `CREATE`, a `MERGE`, or a `SET` puts into a property. Only here are
-    /// `datetime()` and `timestamp()` read: one clock reading for the statement, as a parameter
-    /// that the runner fills ([`crate::temporal::NOW_DATETIME`]). Anywhere else they stay
-    /// refused (`read.temporal`).
-    fn written_value(&mut self, written: &ast::Expr) -> Result<Expr, Error> {
-        let outer = std::mem::replace(&mut self.writing, true);
-        let value = self.expr(written, false);
-        self.writing = outer;
-        value
-    }
-
     fn boxed(&mut self, e: &ast::Expr, agg: bool) -> Result<Box<Expr>, Error> {
         Ok(Box::new(self.expr(e, agg)?))
     }
@@ -3339,18 +3364,24 @@ impl Resolver<'_> {
                 }
                 Expr::Var(v)
             }
-            // `duration.inDays(date(a), date(b)).days`: the one use of a duration that is built
-            K::Property(base, key)
-                if key.text == "days"
-                    && matches!(&base.kind, K::Function { name, arguments, .. }
-                        if name.text.eq_ignore_ascii_case("duration.indays") && arguments.len() == 2) =>
-            {
-                let K::Function { arguments, .. } = &base.kind else {
-                    unreachable!("matched above")
-                };
-                let a = self.day_argument(&arguments[0])?;
-                let b = self.day_argument(&arguments[1])?;
-                Expr::Call(Func::DaysBetween, vec![a, b])
+            // a part of `duration.between(a, b)` and its kin
+            K::Property(base, key) if measure_of(base).is_some() => {
+                let (measure, a, b) = measure_of(base).expect("tested above");
+                if !crate::temporal::DURATION_PARTS.contains(&key.text.as_str()) {
+                    return Err(self.refuse_with(
+                        "read.temporal",
+                        key.span,
+                        format!(
+                            "read one of the parts of a duration: {}",
+                            crate::temporal::DURATION_PARTS.join(", ")
+                        ),
+                    ));
+                }
+                let (a, b) = (self.moment_argument(a, agg)?, self.moment_argument(b, agg)?);
+                Expr::Call(
+                    Func::DurationPart,
+                    vec![Expr::Str(measure.into()), a, b, Expr::Str(key.text.clone())],
+                )
             }
             K::Quantifier {
                 kind,
@@ -3417,11 +3448,15 @@ impl Resolver<'_> {
                         ));
                     }
                     if t.is_temporal() {
-                        return Err(self.refuse(
-                            "read.temporal",
-                            e.span,
-                            "read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them",
-                        ));
+                        if !crate::temporal::DATE_PARTS.contains(&key.text.as_str()) {
+                            return Err(self.refuse(
+                                "read.temporal",
+                                e.span,
+                                "of the parts of a date or datetime, read .year, .month, or .day",
+                            ));
+                        }
+                        let part = Expr::Str(key.text.clone());
+                        return Ok(Expr::Call(Func::DatePart, vec![b, part]));
                     }
                     Expr::Field(Box::new(b), key.text.clone())
                 }
@@ -3443,6 +3478,15 @@ impl Resolver<'_> {
                     }
                 }
                 Expr::Unary(*op, x)
+            }
+            K::Binary(ast::BinaryOp::Add, a, b) if duration_of(b).is_some() => {
+                self.shift(a, duration_of(b).expect("tested above"), 1, agg)?
+            }
+            K::Binary(ast::BinaryOp::Add, a, b) if duration_of(a).is_some() => {
+                self.shift(b, duration_of(a).expect("tested above"), 1, agg)?
+            }
+            K::Binary(ast::BinaryOp::Subtract, a, b) if duration_of(b).is_some() => {
+                self.shift(a, duration_of(b).expect("tested above"), -1, agg)?
             }
             K::Binary(op, a, b) => {
                 let (a, b) = (self.boxed(a, agg)?, self.boxed(b, agg)?);
@@ -3659,7 +3703,11 @@ impl Resolver<'_> {
                 Err(self.type_error(
                     "-, *, /, % and ^ take numbers",
                     t,
-                    "convert the operand with toInteger() or toFloat()",
+                    if t.is_temporal() {
+                        "add or subtract a duration(), or take a part of duration.between()"
+                    } else {
+                        "convert the operand with toInteger() or toFloat()"
+                    },
                     span,
                 ))
             }
@@ -3685,7 +3733,7 @@ impl Resolver<'_> {
                 Err(self.type_error(
                     "+ does not add to a date or a datetime here",
                     t,
-                    "compute the time in the host and pass it as a parameter",
+                    "add a duration(), as in date() + duration({days: 7})",
                     span,
                 ))
             }
@@ -3791,44 +3839,118 @@ impl Resolver<'_> {
         }
     }
 
-    /// An argument of `duration.inDays(a, b).days`: `date('...')`, `date(x)` of a date, datetime,
-    /// or local datetime, or a value that is a date.
-    fn day_argument(&mut self, e: &ast::Expr) -> Result<Expr, Error> {
+    /// An argument of `duration.between()` and its kin: a date, a datetime, a local datetime, or
+    /// `date(x)` of one.
+    fn moment_argument(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
         use ast::ExprKind as K;
-        let fix = "write both arguments as date(x) of a date, datetime, or local datetime, or as date('2026-01-31'): the other forms of a duration are not built";
         let inner = match &e.kind {
             K::Function {
                 name,
                 arguments,
-                distinct,
-                ..
-            } if !distinct && name.text.eq_ignore_ascii_case("date") && arguments.len() == 1 => {
-                &arguments[0]
+                distinct: false,
+            } if name.text.eq_ignore_ascii_case("date") && arguments.len() == 1 => {
+                Some(&arguments[0])
             }
-            _ => e,
+            _ => None,
         };
-        let value = self.expr(inner, false)?;
-        if let Expr::Str(text) = &value {
+        let value = self.expr(inner.unwrap_or(e), agg)?;
+        if inner.is_some()
+            && let Expr::Str(text) = &value
+        {
             return self.temporal_literal("date", text, e.span);
         }
-        match type_of(self.m, &self.vars, &value) {
-            Type::Date | Type::Null => Ok(value),
-            // a datetime parameter or literal with an offset is bound as a sort key, not as the
-            // text of its local date
-            Type::DateTime
-                if matches!(&value, Expr::Param(n, _)
-                    if !n.starts_with(crate::temporal::LITERAL)
-                        || !(n.ends_with('Z') || n.ends_with("+00:00"))) =>
-            {
-                Err(self.refuse_with(
-                    "read.temporal",
-                    e.span,
-                    "pass the date to compare as a date, or write the datetime in UTC (ending in Z): a datetime parameter or an offset other than zero is not built here".to_owned(),
-                ))
-            }
-            Type::DateTime | Type::LocalDateTime => Ok(Expr::Call(Func::DateOf, vec![value])),
-            _ => Err(self.refuse_with("read.temporal", e.span, fix.to_owned())),
+        let value = self.moment(value, e.span)?;
+        let t = type_of(self.m, &self.vars, &value);
+        Ok(
+            if inner.is_some() && matches!(t, Type::DateTime | Type::LocalDateTime) {
+                Expr::Call(Func::DateOf, vec![value])
+            } else {
+                value
+            },
+        )
+    }
+
+    /// `value` when it is a date, a datetime, a local datetime, or null.
+    fn moment(&self, value: Expr, span: Span) -> Result<Expr, Error> {
+        let t = type_of(self.m, &self.vars, &value);
+        if t.is_temporal() || t == Type::Null {
+            return Ok(value);
         }
+        Err(self.refuse(
+            "read.temporal",
+            span,
+            "date maths takes a date, a datetime, or a local datetime: a property declared with that type, datetime(), date(), a literal such as date('2026-01-31'), or a date or datetime parameter, not text or a number",
+        ))
+    }
+
+    /// `value + duration(written)` when `sign` is 1, and `value - duration(written)` when -1.
+    fn shift(
+        &mut self,
+        value: &ast::Expr,
+        written: &ast::Expr,
+        sign: i64,
+        agg: bool,
+    ) -> Result<Expr, Error> {
+        use ast::ExprKind as K;
+        let at = value.span;
+        let value = self.expr(value, agg)?;
+        let value = self.moment(value, at)?;
+        let mut units = vec![Expr::Null; crate::temporal::UNITS.len()];
+        match &written.kind {
+            K::String(text) => {
+                let Some(parts) = crate::temporal::parse_duration(text) else {
+                    return Err(self.refuse(
+                        "read.temporal",
+                        written.span,
+                        "write the duration as P1Y2M3W4DT5H6M7.5S, with whole numbers but for the seconds, which take up to six digits after the point",
+                    ));
+                };
+                units = parts.into_iter().map(Expr::Int).collect();
+            }
+            K::Map(entries) => {
+                for (key, x) in entries {
+                    let Some(i) = crate::temporal::UNITS.iter().position(|u| *u == key.text) else {
+                        return Err(self.refuse_with(
+                            "read.temporal",
+                            key.span,
+                            format!(
+                                "name the units of a duration among {}",
+                                crate::temporal::UNITS.join(", ")
+                            ),
+                        ));
+                    };
+                    let x_value = self.expr(x, agg)?;
+                    if !matches!(
+                        type_of(self.m, &self.vars, &x_value),
+                        Type::Integer | Type::Null | Type::Any
+                    ) {
+                        return Err(self.refuse(
+                            "read.temporal",
+                            x.span,
+                            "give each unit of a duration a whole number, in a smaller unit for a fraction",
+                        ));
+                    }
+                    units[i] = x_value;
+                }
+                if units.iter().all(|u| *u == Expr::Null) {
+                    return Err(self.semantic(
+                        "ArgumentError",
+                        "a duration takes at least one unit that is not null".into(),
+                        written.span,
+                    ));
+                }
+            }
+            _ => {
+                return Err(self.refuse(
+                    "read.temporal",
+                    written.span,
+                    "write duration() with a text such as 'P7D' or a map such as {days: 7}; a parameter goes into the map, as in duration({days: $days})",
+                ));
+            }
+        }
+        let mut args = vec![value, Expr::Int(sign)];
+        args.extend(units);
+        Ok(Expr::Call(Func::Shift, args))
     }
 
     /// `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('...')` with one
@@ -3980,10 +4102,14 @@ impl Resolver<'_> {
                 span,
             ));
         }
-        if self.writing && args.is_empty() && !distinct {
+        // one clock reading for the statement, as parameters that the runner fills
+        if args.is_empty() && !distinct {
+            use crate::temporal::{NOW_DATE, NOW_DATETIME, NOW_LOCALDATETIME, NOW_TIMESTAMP};
             let clock = match lower.as_str() {
-                "datetime" => Some((crate::temporal::NOW_DATETIME, Type::DateTime)),
-                "timestamp" => Some((crate::temporal::NOW_TIMESTAMP, Type::Integer)),
+                "datetime" => Some((NOW_DATETIME, Type::DateTime)),
+                "date" => Some((NOW_DATE, Type::Date)),
+                "localdatetime" => Some((NOW_LOCALDATETIME, Type::LocalDateTime)),
+                "timestamp" => Some((NOW_TIMESTAMP, Type::Integer)),
                 _ => None,
             };
             if let Some((parameter, ty)) = clock {
@@ -4582,7 +4708,7 @@ pub(crate) mod tests {
             "read.match.unlabeled"
         );
         assert_eq!(
-            refused("MATCH (n:Person) WHERE n.age > datetime() RETURN n").0,
+            refused("MATCH (n:Person) WHERE n.age > time() RETURN n").0,
             "read.temporal"
         );
         assert_eq!(

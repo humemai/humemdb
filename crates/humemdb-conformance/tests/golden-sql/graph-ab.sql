@@ -781,10 +781,12 @@ SELECT 1 AS "c1", NULL AS "c2", 0 AS "c3", 1 AS "c4";
 -- refused: read.aggregation
 
 -- case reads.date_year (fixture toy)
--- refused: read.temporal
+-- query, binds ?1=$humemdb.literal.date:2024-01-01
+SELECT humemdb_date_part(?1, 'year') AS "c1";
 
 -- case reads.date_year_with (fixture toy)
--- refused: read.temporal
+-- query, binds ?1=$humemdb.literal.date:2024-01-01
+SELECT humemdb_date_part("w2"."c1", 'year') AS "c3", humemdb_date_part("w2"."c1", 'month') AS "c4" FROM (SELECT ?1 AS "c1") AS "w2";
 
 -- case reads.add_text_boolean (fixture toy)
 -- query

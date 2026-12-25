@@ -133,6 +133,14 @@ pub const TRY_DIV: &str = "humemdb_try_div";
 pub const TRY_POW: &str = "humemdb_try_pow";
 pub const TRY_NEG: &str = "humemdb_try_neg";
 pub const TRY_MOD: &str = "humemdb_try_mod";
+/// A date or datetime plus or minus a duration: the value, 1 or -1, and one number or null for
+/// each of [`crate::temporal::UNITS`] (#938).
+pub const SHIFT: &str = "humemdb_shift";
+/// A part of `duration.between()` and its kin: the function, its two values, and the part.
+pub const DURATION_PART: &str = "humemdb_duration_part";
+/// The year, month, or day of a date or datetime, or its date as text (`date`): the value and the
+/// part.
+pub const DATE_PART: &str = "humemdb_date_part";
 /// `*`, as [`ADD`].
 pub const MUL: &str = "humemdb_mul";
 /// `^` with a literal exponent from 1 to 16: the base times itself that many times, from the
@@ -193,6 +201,80 @@ pub const REFUSE_SCALAR: &str = "humemdb_refuse_scalar";
 fn or_null(name: &str, args: &[Arg<'_>]) -> Result<Out, Raised> {
     let f = FUNCTIONS.iter().find(|f| f.name == name);
     Ok(f.and_then(|f| (f.call)(args).ok()).unwrap_or(Out::Null))
+}
+
+/// The text of a date or datetime, or `None` for null.
+fn temporal<'a>(a: Arg<'a>) -> Result<Option<&'a str>, Raised> {
+    match a {
+        Arg::Null => Ok(None),
+        Arg::Text(t) => Ok(Some(t)),
+        _ => Err(type_error(NOT_TEMPORAL)),
+    }
+}
+
+const NOT_TEMPORAL: &str = "date maths takes a date, a datetime, or a local datetime, stored in its standard form, such as 2026-01-31T09:30:00+00:00";
+
+fn shift(a: &[Arg<'_>]) -> Result<Out, Raised> {
+    let mut parts = [0i64; 9];
+    let mut any = false;
+    for (part, value) in parts.iter_mut().zip(&a[2..]) {
+        match value {
+            // Neo4j leaves a null unit of a duration out, and wants one that is not
+            Arg::Null => {}
+            Arg::Integer(i) => {
+                *part = *i;
+                any = true;
+            }
+            _ => return Err(type_error("a unit of a duration takes a whole number")),
+        }
+    }
+    if !any {
+        return Err(Raised {
+            code: ARGUMENT_ERROR,
+            message: "a duration takes at least one unit that is not null".into(),
+        });
+    }
+    let Some(text) = temporal(a[0])? else {
+        return Ok(Out::Null);
+    };
+    let subtract = a[1] == Arg::Integer(-1);
+    let by = crate::temporal::amount(parts).ok_or_else(overflow)?;
+    match crate::temporal::shift(text, by, subtract) {
+        Some(Ok(t)) => Ok(Out::Text(t)),
+        Some(Err(_)) => Err(Raised {
+            code: ARITHMETIC_ERROR,
+            message: "a date outside the years 0000 to 9999".into(),
+        }),
+        None => Err(type_error(NOT_TEMPORAL)),
+    }
+}
+
+fn duration_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
+    let (x, y) = (temporal(a[1])?, temporal(a[2])?);
+    let (Some(x), Some(y)) = (x, y) else {
+        return Ok(Out::Null);
+    };
+    let (Arg::Text(measure), Arg::Text(part)) = (a[0], a[3]) else {
+        return Err(type_error(NOT_TEMPORAL));
+    };
+    let amount = crate::temporal::Measure::named(measure)
+        .and_then(|m| crate::temporal::between(m, x, y))
+        .ok_or_else(|| type_error(NOT_TEMPORAL))?;
+    crate::temporal::duration_part(amount, part)
+        .map(Out::Integer)
+        .ok_or_else(overflow)
+}
+
+fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
+    let (Some(text), Arg::Text(part)) = (temporal(a[0])?, a[1]) else {
+        return Ok(Out::Null);
+    };
+    if part == "date" {
+        crate::temporal::date_of(text).map(Out::Text)
+    } else {
+        crate::temporal::date_part(text, part).map(Out::Integer)
+    }
+    .ok_or_else(|| type_error(NOT_TEMPORAL))
 }
 
 /// Every function the SQL of a program may call.
@@ -463,6 +545,21 @@ pub const FUNCTIONS: &[Function] = &[
         name: TRY_NEG,
         arity: 1,
         call: |a| or_null(NEG, a),
+    },
+    Function {
+        name: SHIFT,
+        arity: 11,
+        call: shift,
+    },
+    Function {
+        name: DURATION_PART,
+        arity: 4,
+        call: duration_part,
+    },
+    Function {
+        name: DATE_PART,
+        arity: 2,
+        call: date_part,
     },
 ];
 

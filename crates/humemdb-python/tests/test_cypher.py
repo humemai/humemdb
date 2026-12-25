@@ -74,7 +74,7 @@ def test_errors_and_notices(people):
         people.cypher("MATCH (p:person) WHERE p.id = $id RETURN p")
     assert missing.value.code == "Neo.ClientError.Statement.ParameterMissing"
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
-        people.cypher("RETURN date() AS d")
+        people.cypher("RETURN time() AS t")
     result = people.cypher("MATCH (x:Nope) RETURN x")
     assert len(result) == 0 and "Nope" in result.notices[0]
 
@@ -513,7 +513,7 @@ def test_datetime_and_timestamp_are_written_as_values(knowledge):
     stored = knowledge.execute("SELECT met FROM person WHERE id = 1").fetchall()[0][0]
     assert stored.endswith("+00:00") and "T" in stored
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
-        knowledge.cypher("MATCH (p:Person) RETURN datetime() AS now")
+        knowledge.cypher("MATCH (p:Person) RETURN datetime.realtime() AS now")
 
 
 def test_explain_describes_a_statement_and_runs_nothing(mem):
@@ -541,7 +541,7 @@ def test_explain_describes_a_statement_and_runs_nothing(mem):
         mem.execute("CREATE TABLE sight(id INTEGER PRIMARY KEY, what TEXT)")
         assert mem.explain("MATCH (s:sight) RETURN s.what AS what")["notices"] == []
     with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
-        mem.explain("MATCH (t:town) RETURN datetime() AS now")
+        mem.explain("MATCH (t:town) RETURN time() AS now")
 
 
 def test_the_keys_of_a_result_are_made_once_and_each_dict_is_its_own(people):

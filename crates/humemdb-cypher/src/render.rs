@@ -1087,11 +1087,9 @@ impl Renderer {
             SqlFn::ToFloat => named(functions::TO_FLOAT),
             SqlFn::JsonEqual => named(functions::JSON_EQUAL),
             SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
-            SqlFn::DaysBetween => format!(
-                "CAST(round(julianday({}) - julianday({})) AS INTEGER)",
-                a(1),
-                a(0)
-            ),
+            SqlFn::Shift => named(functions::SHIFT),
+            SqlFn::DurationPart => named(functions::DURATION_PART),
+            SqlFn::DatePart => named(functions::DATE_PART),
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::VectorText => named(functions::VECTOR_TEXT),

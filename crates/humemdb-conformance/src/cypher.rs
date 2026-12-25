@@ -827,6 +827,11 @@ impl Compiler {
         id_columns: &[usize],
     ) -> Response {
         let filled = with_literals(program, params);
+        let filled = match with_clock(program, &filled, db) {
+            Ok(Ok(filled)) => filled,
+            Ok(Err(response)) => return response,
+            Err(e) => return sqlite_error(&e, "the clock"),
+        };
         let params = &filled;
         // a search starts with checks, run inside the savepoint a runner opens (which also makes
         // a vec1 search see the rows its own transaction wrote)
@@ -1011,36 +1016,8 @@ pub(crate) fn write(
     let failed = |e: rusqlite::Error| write_error(&e, "the transaction");
     let filled = with_literals(program, params);
     let params = &filled;
-    // `datetime()` and `timestamp()`: one clock reading for the whole statement
-    let with_clock;
-    let params = if program
-        .parameters
-        .iter()
-        .any(|p| humemdb_cypher::temporal::is_clock(&p.name))
-    {
-        let millis: i64 = db
-            .query_row(humemdb_cypher::temporal::CLOCK_SQL, [], |r| r.get(0))
-            .map_err(failed)?;
-        let Some(text) = humemdb_cypher::temporal::now_text(millis * 1000) else {
-            return Err(Response::Error {
-                class: "Clock".into(),
-                message: "the clock of SQLite is outside the years 0000 to 9999".into(),
-            });
-        };
-        let mut map = params.as_object().cloned().unwrap_or_default();
-        map.insert(
-            humemdb_cypher::temporal::NOW_DATETIME.into(),
-            serde_json::json!({ "$datetime": text }),
-        );
-        map.insert(
-            humemdb_cypher::temporal::NOW_TIMESTAMP.into(),
-            serde_json::json!(millis),
-        );
-        with_clock = Value::Object(map);
-        &with_clock
-    } else {
-        params
-    };
+    let with_clock = with_clock(program, params, db).map_err(failed)??;
+    let params = &with_clock;
     let own = db.is_autocommit();
     if own {
         db.execute_batch("BEGIN IMMEDIATE").map_err(failed)?;
@@ -1271,6 +1248,48 @@ impl Subject for Compiler {
         }
         self.answer(&case.statement, &case.params, &ad, db)
     }
+}
+
+/// The parameters with the clock of the statement, as `humemdb` fills them: one reading for
+/// `date()`, `datetime()`, `localdatetime()`, and `timestamp()`.
+fn with_clock(
+    program: &Program,
+    params: &Value,
+    db: &Connection,
+) -> rusqlite::Result<Result<Value, Response>> {
+    if !program
+        .parameters
+        .iter()
+        .any(|p| humemdb_cypher::temporal::is_clock(&p.name))
+    {
+        return Ok(Ok(params.clone()));
+    }
+    let millis: i64 = db.query_row(humemdb_cypher::temporal::CLOCK_SQL, [], |r| r.get(0))?;
+    let Some(text) = humemdb_cypher::temporal::now_text(millis * 1000) else {
+        return Ok(Err(Response::Error {
+            class: "Clock".into(),
+            message: "the clock of SQLite is outside the years 0000 to 9999".into(),
+        }));
+    };
+    let mut map = params.as_object().cloned().unwrap_or_default();
+    // the day and the time of the same reading in UTC
+    map.insert(
+        humemdb_cypher::temporal::NOW_DATE.into(),
+        serde_json::json!(&text[..10]),
+    );
+    map.insert(
+        humemdb_cypher::temporal::NOW_LOCALDATETIME.into(),
+        serde_json::json!({ "$localdatetime": text.trim_end_matches("+00:00") }),
+    );
+    map.insert(
+        humemdb_cypher::temporal::NOW_DATETIME.into(),
+        serde_json::json!({ "$datetime": text }),
+    );
+    map.insert(
+        humemdb_cypher::temporal::NOW_TIMESTAMP.into(),
+        serde_json::json!(millis),
+    );
+    Ok(Ok(Value::Object(map)))
 }
 
 /// The parameters of a program with those that stand for `datetime('...')` and the like bound to

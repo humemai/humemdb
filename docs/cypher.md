@@ -124,7 +124,7 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
-| `datetime()` and `timestamp()` with no argument, as a value of `CREATE`, `MERGE`, and `SET`: the statement reads the clock once, so every row gets the same value. `datetime()` goes into a column declared `datetime` in the stored form, `timestamp()` (milliseconds since 1970) into an integer column | refused (`read.temporal`) anywhere else (in a `WHERE` or a `RETURN`, with an argument that is not one string literal, and `date()`, `localdatetime()`, `datetime.realtime()`), and in a column of another type, with the fix: declare the column |
+| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column | refused: another argument than [one string](dates.md#a-date-in-the-statement) (`read.temporal`), and a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
@@ -434,7 +434,7 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
 
-Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, `date(...).year` (use the function that reads that part), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day`, `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
 
 ## What is refused
 
@@ -480,7 +480,7 @@ for query in [
     "MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name",
     "MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name",
     "MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n",
-    "RETURN date() AS day",
+    "RETURN time() AS now",
     "CALL db.labels()",
     "SHOW INDEXES",
 ]:
@@ -502,7 +502,7 @@ read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 read.where.exists_subquery | MATCH (p:person) WHERE EXISTS { (p)-[:knows]->() } RETURN p.name
 read.where.regex | MATCH (p:person) WHERE p.name =~ 'A.*' RETURN p.name
 read.union | MATCH (p:person) RETURN p.name AS n UNION MATCH (p:person) RETURN p.name AS n
-read.temporal | RETURN date() AS day
+read.temporal | RETURN time() AS now
 read.call | CALL db.labels()
 schema.show | SHOW INDEXES
 ```
@@ -514,7 +514,7 @@ Not supported today:
 - List and pattern comprehensions, `reduce`, and `all`, `any`, `none`, and `single` with no `WHERE` (`any(x IN list WHERE ...)` works)
 - `EXISTS { }` subqueries and regular expressions with `=~`
 - `UNION` and `UNION ALL`
-- Temporal functions, such as `date()` with no argument and `duration()` ([#938](https://github.com/humemai/humemdb/issues/938)). These work: `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string [as a value](dates.md#a-date-in-the-statement); `datetime()` and `timestamp()` as a value in a write; and [`duration.inDays(date(a), date(b)).days`](dates.md#days-between-two-dates)
+- Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
 - `CALL` of any procedure other than the two search procedures below
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`

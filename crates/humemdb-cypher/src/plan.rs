@@ -441,8 +441,10 @@ pub enum SqlFn {
     VectorList,
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
     VectorBlob,
-    /// The whole days from the first date to the second.
-    DaysBetween,
+    /// Date maths (`functions::SHIFT`, `DURATION_PART`, and `DATE_PART`).
+    Shift,
+    DurationPart,
+    DatePart,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
     NumberOnly,
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
@@ -1534,6 +1536,9 @@ impl Planner<'_> {
                     }
                 }
             }
+            // a part of a date or a duration is a number, and its function reads any form of a
+            // date and raises on what is none
+            Expr::Call(Func::DurationPart | Func::DatePart, _) => {}
             Expr::Call(_, args) => args.iter().for_each(|x| self.origin(x, out)),
             // a count is a number
             Expr::Agg(Agg::Count, ..) => {}
@@ -4677,13 +4682,26 @@ impl Planner<'_> {
                 SExpr::Call(SqlFn::VectorBlob, vec![value, SExpr::Int(dimension)])
             }
             Func::DateOf => SExpr::Call(
-                SqlFn::Substr,
-                vec![self.value(&args[0])?, SExpr::Int(1), SExpr::Int(10)],
+                SqlFn::DatePart,
+                vec![self.value(&args[0])?, SExpr::Str("date".into())],
             ),
-            Func::DaysBetween => SExpr::Call(
-                SqlFn::DaysBetween,
-                vec![self.value(&args[0])?, self.value(&args[1])?],
-            ),
+            Func::Shift | Func::DurationPart | Func::DatePart => {
+                let f = match f {
+                    Func::Shift => SqlFn::Shift,
+                    Func::DurationPart => SqlFn::DurationPart,
+                    _ => SqlFn::DatePart,
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for (i, a) in args.iter().enumerate() {
+                    let mut v = self.value(a)?;
+                    if f == SqlFn::Shift && i >= 2 {
+                        let m = "a unit of a duration takes a whole number";
+                        v = self.expect_kind(a, v, &["n"], m)?;
+                    }
+                    values.push(v);
+                }
+                SExpr::Call(f, values)
+            }
             Func::Floor => one(SqlFn::Floor, self)?,
             Func::Round => one(SqlFn::Round, self)?,
             Func::Substring => {

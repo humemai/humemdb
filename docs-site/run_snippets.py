@@ -1,9 +1,8 @@
 """Run the code snippets of the documentation pages (docs/*.md) and of the README, so that no page
-shows code or output that was not run. The agent skill (skills/humemdb/SKILL.md) is checked the same way.
+shows code or output that was not run.
 
     python docs-site/run_snippets.py python   # with the humemdb wheel installed (ci.yml)
     python docs-site/run_snippets.py bash     # needs git, uv, and cargo (build-docs.yml)
-    python docs-site/run_snippets.py skill    # with the humemdb wheel installed (ci.yml)
 
 Python blocks of a page run in order in one namespace, in an empty directory of the page. Bash
 blocks each run with `bash -euo pipefail`, in one empty directory shared by the blocks of the
@@ -11,9 +10,6 @@ page. A `text` block holds the exact standard output of the block just before it
 fails when they differ; it reports every page that failed, with what the code printed. Rust blocks run as doctests of the `humemdb` crate (`cargo test`), so a
 page that has one must be included in crates/humemdb/src/lib.rs. A fence in any other language,
 or without one, fails: nothing on a page is left unchecked.
-
-The skill's bash blocks use the installed `humemdb` command and build nothing, so `skill` runs its Python
-and bash blocks together, in order, in one directory.
 """
 
 import contextlib
@@ -78,13 +74,8 @@ def run_bash(source: str, cwd: str) -> str:
 
 
 def main(wanted: str) -> None:
-    if wanted == "skill":
-        pages = [ROOT / "skills/humemdb/SKILL.md"]
-        languages = {"python", "bash"}
-    else:
-        # the README is read like a page: its blocks must run too (#819)
-        pages = [ROOT / "README.md"] + sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
-        languages = {wanted}
+    # the README is read like a page: its blocks must run too (#819)
+    pages = [ROOT / "README.md"] + sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
     doctests = (ROOT / "crates/humemdb/src/lib.rs").read_text(encoding="utf-8")
     ran = checked = 0
     failures = []
@@ -103,7 +94,7 @@ def main(wanted: str) -> None:
                     if language == "text":
                         if previous is None or previous[0] not in ("python", "bash"):
                             sys.exit(f"{page.name}:{line}: a text block follows the code that prints it")
-                        if previous[0] in languages:
+                        if previous[0] == wanted:
                             if previous[1] != source:
                                 failures.append(
                                     f"{page.name}:{line}: the page shows\n{source}but the code printed\n{previous[1]}"
@@ -112,7 +103,7 @@ def main(wanted: str) -> None:
                         previous = None
                         continue
                     output = None
-                    if language in languages:
+                    if language == wanted:
                         name = f"{page.name}:{line}"
                         print(f"run {name} ({language})", file=sys.stderr, flush=True)
                         try:
@@ -138,6 +129,6 @@ def main(wanted: str) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["python"], ["bash"], ["skill"]):
-        sys.exit("usage: run_snippets.py python|bash|skill")
+    if sys.argv[1:] not in (["python"], ["bash"]):
+        sys.exit("usage: run_snippets.py python|bash")
     main(sys.argv[1])

@@ -19,7 +19,7 @@ The operations of `audit.py` cover every data model; [`kit/`](kit/README.md) run
 |---|---|---|---|
 | table | insert, read by key, update, delete, grouped read | insert, update, delete | `writes`, `reads`, `table` |
 | document | insert, filter on an indexed field, change one field | insert, change one field | `document` |
-| graph | add a node, add a relationship (`CREATE`, `MERGE`), one hop, two hops, delete with relationships | add nodes, add relationships, delete with relationships | `cypher`, `cypher2`, `graph`, `relate` |
+| graph | add a node, add a relationship (`CREATE`, `MERGE`), add a node with its relationship, one hop, two hops, delete with relationships | add nodes, add relationships, add nodes with their relationships, delete with relationships | `cypher`, `cypher2`, `graph`, `relate` |
 | vector | insert with the index kept, nearest 10, nearest 10 with a filter | insert with the index kept | `vec`, `vector` |
 | text search | insert with the index kept, one word, two words, a phrase | insert with the index kept | `fts`, `text` |
 | key-value | put, get, scan of a prefix | put | `kv` |

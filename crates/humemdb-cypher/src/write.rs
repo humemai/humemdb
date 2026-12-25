@@ -29,7 +29,8 @@ mod upsert;
 pub use chain::CARRIED;
 pub(crate) use chain::column as carried_column;
 pub use direct::{
-    Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, Source as DirectSource, Want,
+    Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, NewRow as DirectRow,
+    Source as DirectSource, Want,
 };
 pub use linking::{Fill, Link};
 use merging::Last;

@@ -4771,10 +4771,12 @@ impl Planner<'_> {
 
     /// Whether `e` reads a column, or a value that went through WITH, that may hold text.
     fn reads_column(&self, e: &Expr) -> bool {
-        self.may_hold_text(e)
-            || crate::resolve::children(e)
-                .into_iter()
-                .any(|x| self.reads_column(x))
+        // what a pattern reads is read inside it, and its answer is a boolean or a count
+        !matches!(e, Expr::Exists(..))
+            && (self.may_hold_text(e)
+                || crate::resolve::children(e)
+                    .into_iter()
+                    .any(|x| self.reads_column(x)))
     }
 
     /// A property of a column that can hold text, or a value variable that may come from one.
@@ -4788,6 +4790,10 @@ impl Planner<'_> {
 
     /// The properties that `e` reads from columns of numbers.
     fn numeric_properties<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        // inside a pattern the variables have columns there only
+        if matches!(e, Expr::Exists(..)) {
+            return;
+        }
         let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
         if (matches!(e, Expr::Prop(..)) || value)
             && self.may_hold_text(e)

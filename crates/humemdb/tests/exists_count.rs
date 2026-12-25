@@ -406,3 +406,30 @@ fn the_where_of_a_search_call_reads_the_open_graph() {
         assert_eq!(rows(&db, &q), "1", "{w}");
     }
 }
+
+/// Ordering a count, or a predicate, whose braces read a property: the property is read inside
+/// the braces only.
+#[test]
+fn a_count_that_reads_a_property_inside_is_ordered() {
+    let db = db();
+    for (w, want) in [
+        (
+            "COUNT { (p)-[:knows]->(f) WHERE f.age > 26 } > 0",
+            "Cid; Eve",
+        ),
+        ("COUNT { (p)-[:knows {since: 2020}]->() } >= 1", "Ann"),
+        (
+            "0 < COUNT { (p)-[r:knows]->() WHERE r.since < 2022 }",
+            "Ann; Eve",
+        ),
+        (
+            "p.age < COUNT { (p)-[:knows]->(f) WHERE f.age > 0 } * 100",
+            "Ann; Eve",
+        ),
+    ] {
+        let q = format!("MATCH (p:person) WHERE {w} RETURN p.name ORDER BY p.name");
+        assert_eq!(rows(&db, &q), want, "{w}");
+    }
+    let q = "MATCH (p:person) RETURN sum(COUNT { (p)-[:knows]->(f) WHERE f.age > 26 })";
+    assert_eq!(rows(&db, q), "2");
+}

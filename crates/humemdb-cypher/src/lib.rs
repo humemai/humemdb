@@ -446,7 +446,8 @@ pub struct Program {
     /// the plan of the direct path, which a runner may take instead of the steps (see
     /// [`write::Upsert`]).
     pub upsert: Option<write::Upsert>,
-    /// For a `CREATE` or `MERGE` of one relationship between two nodes found by their keys: the
+    /// For a `CREATE` or `MERGE` of one relationship between two nodes found by their keys, or
+    /// a `CREATE` that makes one or both of the nodes with the relationship (#987): the
     /// plan of the direct path, which a runner may take instead of the steps (see
     /// [`write::Relate`]).
     pub relate: Option<write::Relate>,

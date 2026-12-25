@@ -276,6 +276,13 @@ pub enum ExprKind {
         list: Box<Expr>,
         predicate: Box<Expr>,
     },
+    /// `[x IN list WHERE predicate | projection]`, both parts optional.
+    ListComprehension {
+        variable: Name,
+        list: Box<Expr>,
+        predicate: Option<Box<Expr>>,
+        projection: Option<Box<Expr>>,
+    },
     /// A pattern used as a predicate in `WHERE`.
     Pattern(Box<PathPattern>),
     /// `EXISTS { pattern [WHERE predicate] }`, or `COUNT { .. }` when `count`; `MATCH` may be

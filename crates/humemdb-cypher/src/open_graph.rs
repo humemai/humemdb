@@ -386,6 +386,16 @@ fn each_pattern(
                 expr(list, take);
                 expr(predicate, take);
             }
+            ExprKind::ListComprehension {
+                list,
+                predicate,
+                projection,
+                ..
+            } => {
+                expr(list, take);
+                predicate.iter().for_each(|x| expr(x, take));
+                projection.iter().for_each(|x| expr(x, take));
+            }
             ExprKind::MapProjection { items, .. } => {
                 for item in items {
                     match item {

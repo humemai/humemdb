@@ -907,6 +907,23 @@ impl Renderer {
             }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
             SExpr::Scalar(p) => format!("({})", self.select(p)),
+            SExpr::Comprehension {
+                list,
+                alias,
+                pred,
+                item,
+            } => {
+                let l = self.expr(list);
+                let item = self.expr(item);
+                let pred = pred
+                    .as_ref()
+                    .map_or(String::new(), |p| format!(" WHERE {}", self.expr(p)));
+                // the FILTER, always true, names the element's table: without it SQLite gives an
+                // aggregate that reads only outer columns to the outer query
+                format!(
+                    "CASE WHEN {l} IS NULL THEN NULL ELSE (SELECT json_group_array({item}) FILTER (WHERE {alias}.type IS NOT NULL) FROM json_each({l}) AS {alias}{pred}) END"
+                )
+            }
             SExpr::Quant {
                 kind,
                 list,

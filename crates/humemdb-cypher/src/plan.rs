@@ -338,6 +338,14 @@ pub enum SExpr {
         alias: String,
         pred: Box<SExpr>,
     },
+    /// `item` of each element of a JSON list that passes `pred`, as a JSON list in the same
+    /// order; null for a null list. `alias.value` names the element.
+    Comprehension {
+        list: Box<SExpr>,
+        alias: String,
+        pred: Option<Box<SExpr>>,
+        item: Box<SExpr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1647,6 +1655,11 @@ impl Planner<'_> {
             }
             // true or false; its own comparisons are noted where they are planned
             Expr::Exists(..) | Expr::Quant(..) => {}
+            // its elements come from the list's columns or from the item's
+            Expr::Comprehension(_, list, _, item) => {
+                self.origin(list, out);
+                self.origin(item, out);
+            }
             Expr::MapProjection(v, all, entries) => {
                 if *all {
                     self.columns_of(*v, None, out);
@@ -1672,6 +1685,8 @@ impl Planner<'_> {
                 .collect(),
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => any_of(xs),
             Expr::Index(x, _) => self.kinds(x),
+            Expr::Comprehension(v, list, _, item) if **item == Expr::Var(*v) => self.kinds(list),
+            Expr::Comprehension(_, _, _, item) => self.kinds(item),
             Expr::Case(_, branches, otherwise) => branches
                 .iter()
                 .map(|(_, then)| then)
@@ -1758,6 +1773,9 @@ impl Planner<'_> {
                 .any(|a| matches!(a, Expr::Var(v) if self.has_temporal(*v))),
             Expr::Var(v) => self.tagged.contains(v),
             Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(|x| self.tagged_inside(x)),
+            Expr::Comprehension(_, list, _, item) => {
+                self.tagged_inside(list) || self.tagged_inside(item)
+            }
             Expr::Agg(_, _, Some(x))
             | Expr::Field(x, _)
             | Expr::Index(x, _)
@@ -3427,6 +3445,30 @@ impl Planner<'_> {
         })
     }
 
+    /// What `plan` gives where the element variable `v` of a list is the column `value` of
+    /// `json_each` under a new alias, which is returned with it.
+    fn with_element<T>(
+        &mut self,
+        v: VarId,
+        plan: impl FnOnce(&mut Self, &str) -> Result<T, Error>,
+    ) -> Result<(String, T), Error> {
+        self.quantifiers += 1;
+        let alias = format!("q{}", self.quantifiers);
+        let mut lay = Layout::value(col(&alias, "value"));
+        if self.b.vars[v].open_key {
+            // what json_each says each element is, so that true stays apart from 1
+            lay.props
+                .push((OPEN_JSON_TYPE.to_owned(), col(&alias, "type")));
+        }
+        let outer = self.cols.insert(v, lay);
+        let out = plan(self, &alias);
+        match outer {
+            Some(o) => self.cols.insert(v, o),
+            None => self.cols.remove(&v),
+        };
+        Ok((alias, out?))
+    }
+
     /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
     fn list(&mut self, e: &Expr) -> Result<SExpr, Error> {
         match e {
@@ -3632,33 +3674,30 @@ impl Planner<'_> {
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
                 let list = self.list(list)?;
-                self.quantifiers += 1;
-                let alias = format!("q{}", self.quantifiers);
-                let col = SExpr::Column {
-                    alias: alias.clone(),
-                    name: "value".into(),
-                };
-                let mut lay = Layout::value(col);
-                if self.b.vars[*v].open_key {
-                    lay.props.push((
-                        OPEN_JSON_TYPE.to_owned(),
-                        SExpr::Column {
-                            alias: alias.clone(),
-                            name: "type".into(),
-                        },
-                    ));
-                }
-                let outer = self.cols.insert(*v, lay);
-                let pred = self.value(predicate);
-                match outer {
-                    Some(o) => self.cols.insert(*v, o),
-                    None => self.cols.remove(v),
-                };
+                let (alias, pred) = self.with_element(*v, |p, _| p.value(predicate))?;
                 SExpr::Quant {
                     kind: *kind,
                     list: Box::new(list),
                     alias,
-                    pred: Box::new(pred?),
+                    pred: Box::new(pred),
+                }
+            }
+            Expr::Comprehension(v, list, predicate, item) => {
+                // as UNWIND reads it: a null list is null, and a value that is no list is one
+                let tagged = self.tagged_inside(list);
+                let list = self.unwound(list)?;
+                if tagged {
+                    self.tagged.insert(*v);
+                }
+                let (alias, (pred, item)) = self.with_element(*v, |p, _| {
+                    let pred = predicate.as_deref().map(|x| p.value(x)).transpose()?;
+                    Ok((pred.map(Box::new), p.json(item)?))
+                })?;
+                SExpr::Comprehension {
+                    list: Box::new(list),
+                    alias,
+                    pred,
+                    item: Box::new(item),
                 }
             }
             Expr::MapProjection(v, all, entries) => {

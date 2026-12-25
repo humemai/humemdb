@@ -620,13 +620,18 @@ impl Renderer {
                     "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} AND sql LIKE '%trigram%')",
                     string(table)
                 );
+                // the words that a short query is read by: a query that is one quoted piece, as
+                // `fts_text` makes of one word, by the text inside its quotes (#1007)
+                let words = format!(
+                    "CASE WHEN length({q}) > 2 AND substr({q}, 1, 1) = '\"' AND substr({q}, -1) = '\"' AND instr(replace(substr({q}, 2, length({q}) - 2), '\"\"', ''), '\"') = 0 THEN replace(substr({q}, 2, length({q}) - 2), '\"\"', '\"') ELSE {q} END"
+                );
                 // FTS5 parses the query even where it matches nothing, so a short query on a
                 // trigram table goes in as one quoted phrase, which matches no row
                 let matched = format!(
-                    "CASE WHEN length({q}) < 3 AND {trigram} THEN '\"' || replace({q}, '\"', '\"\"') || '\"' ELSE {q} END"
+                    "CASE WHEN length({words}) < 3 AND {trigram} THEN '\"' || replace({words}, '\"', '\"\"') || '\"' ELSE {q} END"
                 );
                 let pattern = format!(
-                    "'%' || replace(replace(replace({q}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'"
+                    "'%' || replace(replace(replace({words}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'"
                 );
                 let like = columns
                     .iter()
@@ -651,7 +656,7 @@ impl Renderer {
                     }
                 };
                 format!(
-                    "SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", -bm25({t}) AS \"score\" FROM {from} WHERE {t} MATCH {matched}{live} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", 0.0 AS \"score\" FROM {from} WHERE length({q}) < 3 AND {trigram} AND ({like}){live} ORDER BY {t}.rowid LIMIT {lim})"
+                    "SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", -bm25({t}) AS \"score\" FROM {from} WHERE {t} MATCH {matched}{live} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", 0.0 AS \"score\" FROM {from} WHERE length({words}) < 3 AND {trigram} AND ({like}){live} ORDER BY {t}.rowid LIMIT {lim})"
                 )
             }
             SearchPlan::Vector {

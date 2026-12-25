@@ -1437,6 +1437,13 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
         .map_err(|e| error(py, e))
 }
 
+/// The full-text query that searches `text` as plain words: the SQL function `fts_text`, for a
+/// parameter of a Cypher search.
+#[pyfunction]
+fn fts_text(text: &str) -> String {
+    humemdb::fts_text(text)
+}
+
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
 /// `open_graph=True` lets Cypher writes use labels, relationship types, and properties that
@@ -3032,6 +3039,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("paramstyle", "qmark")?;
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(fts_text, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;

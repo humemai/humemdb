@@ -9,8 +9,8 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Area | What |
 |---|---|
 | Patterns | `MATCH` and `OPTIONAL MATCH`, directed and undirected relationships, chains, several patterns in one `MATCH`, type alternation `[:A\|B]`, labels `(n:A:B)`, variable length with an upper bound `*m..n`, a named path read as `length(path)` or `size(relationships(path))`, and `shortestPath()` with an upper bound ([how](#path-length-and-shortestpath)) |
-| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and `any`, `all`, `none`, and `single` over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
-| Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, indexing, map projection |
+| Filters | `WHERE` with comparisons, `AND`, `OR`, `XOR`, `NOT`, `IS NULL`, `IN`, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, pattern predicates, [`EXISTS { }` and `COUNT { }`](#exists-and-count), and [`any`, `all`, `none`, and `single`](#lists-comprehensions-and-list-predicates) over a list (`any(c IN cs WHERE c CONTAINS 'x')`, with Neo4j's answer for a null element or an empty list) |
+| Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
@@ -119,6 +119,56 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 | The rows of `UNION` come in no fixed order, also where a part has `ORDER BY`, which still says which rows its `LIMIT` keeps | |
 | `UNION` returns no nodes or relationships, also not in a list or a map (nor a value read from one that holds them) | refused: return their keys or properties, or use `UNION ALL` |
 | A node or relationship column of `UNION ALL` has the same properties in every part, as from one table | refused: return the properties |
+
+## Lists: comprehensions and list predicates
+
+A list comprehension builds a list from a list, in reads and in the values that a write sets. The elements keep their order and their type: `true` stays a boolean and `1.0` a float.
+
+| Written as | Gives |
+|---|---|
+| `[x IN xs]` | the elements of `xs` |
+| `[x IN xs WHERE x > 0]` | the elements for which the predicate is true; a null predicate leaves the element out |
+| `[x IN xs \| x * 2]` | a value for each element, null elements included |
+| `[x IN xs WHERE x > 0 \| x * 2]` | both |
+
+A null list gives null. The variable hides an outer one of the same name and is not known outside the brackets. Comprehensions nest.
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person)
+    WITH p ORDER BY p.id
+    WITH collect(p) AS people
+    RETURN [x IN people WHERE x.name STARTS WITH 'A' | x.name] AS names
+    """
+)
+print(result.data())
+```
+
+```text
+[{'names': ['Ada', 'Alan']}]
+```
+
+`any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
+
+A list that is a stored value is read as `UNWIND` reads it:
+
+| The stored value | Read as |
+|---|---|
+| SQL `NULL` or missing | null |
+| the JSON text `null` in a JSON column | a list of one null |
+| a number or a boolean | a list of that one value; `true` in an open node or relationship reads as 1 |
+| a map in a JSON column | the list of its values, so `SET p.meta = [x IN p.meta]` puts that list in place of the map |
+| a string in a JSON column | a list of that one string |
+| a string in an open node or relationship | an error, `malformed JSON` |
+
+| Refused | Write instead |
+|---|---|
+| `collect()` or another aggregation inside the brackets, as in `[x IN collect(n) \| x.name]` | `WITH collect(n) AS ns RETURN [x IN ns \| x.name]` |
+| a list that mixes booleans, lists, or maps with other values | a list of one kind |
+| a column that the mapping gives one value (a string, a number) as the list | a list property of an open node, a list parameter, `split()`, or `collect()` |
+| writing back a value read from an open node or relationship, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
+| a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
 ## Path length and shortestPath
 
@@ -566,7 +616,6 @@ for query in [
     "MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)",
     "MATCH (p:person) SET p:Admin",
     "MATCH p = (a:person)-[:knows]->(b:person) RETURN p",
-    "RETURN [x IN [1, 2] | x * 2] AS doubled",
     "RETURN any(x IN [1, 2]) AS found",
     "RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total",
     "MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }",
@@ -587,7 +636,6 @@ for query in [
 write.merge.rel | MATCH (a:person), (b:person) MERGE (a)-[:knows]-(b)
 write.set.label | MATCH (p:person) SET p:Admin
 read.named_path | MATCH p = (a:person)-[:knows]->(b:person) RETURN p
-read.list_comprehension | RETURN [x IN [1, 2] | x * 2] AS doubled
 read.quantifier | RETURN any(x IN [1, 2]) AS found
 read.reduce | RETURN reduce(s = 0, x IN [1, 2] | s + x) AS total
 ext.count_subquery | MATCH (p:person) RETURN COUNT { MATCH (p)-[:knows]->(f) RETURN f }
@@ -601,7 +649,7 @@ Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
-- List and pattern comprehensions, and `reduce`
+- Pattern comprehensions, and `reduce`
 - `all`, `any`, `none`, and `single` with no `WHERE`. With one they work (`any(x IN list WHERE ...)`), over a list such as `[1, 2]`, a parameter, `collect()`, or `split()`
 - `CALL { }` and `COLLECT { }` subqueries, `EXISTS { }` and `COUNT { }` with more than [a pattern and a `WHERE`](#exists-and-count), and regular expressions with `=~`
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))

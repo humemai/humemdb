@@ -29,7 +29,7 @@ type R<T> = Result<T, Refusal>;
 const WRITE_FIX: Option<&str> = Some(
     "of the writes, CREATE, MERGE, SET, REMOVE, DELETE, and DETACH DELETE are built; write to the mapped table in SQL, in the same transaction if you like",
 );
-const MULTIPART_FIX: &str = "end the statement after its writes and an optional RETURN: split it into statements in one transaction block";
+const MULTIPART_FIX: &str = "put a WITH between the write and this read, which runs it as one statement (WITH 1 AS one, or the variables that the rest uses), or split it into statements in one transaction block";
 
 fn sp(s: decypher::Span) -> Span {
     Span::new(s.start, s.end)
@@ -1409,13 +1409,12 @@ fn expr(e: &de::Expression) -> R<Expr> {
                 .collect::<R<Vec<_>>>()?,
             otherwise: c.default.as_deref().map(boxed).transpose()?,
         },
-        E::ListComprehension(_) => {
-            return Err(Refusal::Feature(
-                "read.list_comprehension",
-                span,
-                Some("UNWIND the list and collect() the values in a WITH"),
-            ));
-        }
+        E::ListComprehension(c) => ExprKind::ListComprehension {
+            variable: var(&c.variable),
+            list: Box::new(expr(&c.collection)?),
+            predicate: c.filter.as_deref().map(boxed).transpose()?,
+            projection: c.map.as_ref().map(boxed).transpose()?,
+        },
         E::PatternComprehension(_) => {
             return Err(Refusal::Feature(
                 "read.pattern_comprehension",

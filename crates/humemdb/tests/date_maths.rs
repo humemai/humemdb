@@ -813,7 +813,7 @@ fn what_date_and_datetime_do_not_take() {
         ),
         (
             "MATCH (e:E) RETURN localdatetime(e.day)",
-            "a time of day, not a Date",
+            "a time of day, not a date",
         ),
         (
             "MATCH (e:E) RETURN datetime(coalesce(e.day, e.at))",

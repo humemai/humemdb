@@ -160,7 +160,7 @@ graph-ab	var.cycle	same answer	12 rows
 graph-ab	var.undirected	same answer	12 rows
 graph-ab	var.unbounded	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 graph-ab	var.zero	same answer	1 rows
-graph-ab	var.rel_list	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
+graph-ab	var.rel_list	refused with a named fix	read.var_length.bounded: leave the relationship of a variable-length pattern unnamed
 graph-ab	var.long_chain	refused with a named fix	read.var_length.unbounded: give an upper bound, as in *1..5: a MATCH has at most 64 branches, one for each path length and each combination of relationship types, directions, and tables
 graph-ab	uniq.one_pattern	same answer	10 rows
 graph-ab	uniq.comma	same answer	1 rows
@@ -322,7 +322,7 @@ graph-ab	rows.map_form_1	same answer	0 rows
 graph-ab	rows.map_form_2	same answer	1 rows
 graph-ab	rows.map_form_3	same answer	0 rows
 graph-ab	rows.map_form_4	same answer	6 rows
-graph-ab	rows.map_form_5	refused with a named fix	read.quantifier: test a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
+graph-ab	rows.map_form_5	refused with a named fix	read.quantifier: read a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text
 graph-ab	rows.map_form_6	same answer	0 rows
 graph-ab	rows.map_form_7	same answer	0 rows
 graph-ab	rows.map_form_8	same answer	4 rows

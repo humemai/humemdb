@@ -192,7 +192,7 @@ def per_call(arms, fn, calls, warm=200):
     return out["hdb"], out["sqlite3"]
 
 
-def bulk(make, run, reps, kinds=("hdb", "sqlite3"), close_state=True, check=None):
+def bulk(make, run, reps, kinds=("hdb", "sqlite3"), close_state=True, check=None, ordered=False):
     """make(kind) -> state (untimed); run(kind, state) timed; the arms alternate each repetition.
     check(kind, state) -> the answer of the last repetition, compared between the arms, untimed."""
     out = {k: [] for k in kinds}
@@ -210,8 +210,8 @@ def bulk(make, run, reps, kinds=("hdb", "sqlite3"), close_state=True, check=None
             if close and close_state:
                 close()
     if check:
-        # as a set: the order of a query without ORDER BY is not fixed, on either side
-        same("after the bulk action", got["hdb"], got["sqlite3"])
+        # as a set unless ordered: the order of a query without ORDER BY is not fixed, on either side
+        same("after the bulk action", got["hdb"], got["sqlite3"], ordered)
     return out["hdb"], out["sqlite3"]
 
 
@@ -410,7 +410,7 @@ def op_reads(rec, sc):
             def run(k, a, sql=sql, fetch=fetch):
                 return fetch(a.conn.execute(sql))
 
-            h, b = bulk(make, run, reps, close_state=False, check=run)
+            h, b = bulk(make, run, reps, close_state=False, check=run, ordered="order by" in sql)
             rec.add(result(name, n, h, b, sql))
         try:
             import pyarrow as pa
@@ -1222,8 +1222,12 @@ def op_conc(rec, sc):
                     try:
                         while not stop.is_set():
                             t = time.perf_counter()
-                            c.execute("select a, b, s from m where id=?", (i * 7919 % n,)).fetchone()
+                            j = i * 7919 % n
+                            row = c.execute("select a, b, s from m where id=?", (j,)).fetchone()
                             lat.append(time.perf_counter() - t)
+                            if row != (j % 97, j * 0.5, "t%d" % j):
+                                errors.append("reader: row %d is %r" % (j, row))
+                                stop.set()
                             i += 1
                             counts["r"] += 1
                     except Exception as e:
@@ -1506,11 +1510,11 @@ def op_graph(rec, sc):
         new = [{"a": x, "b": y} for x, y in (far(j, step) for j in range(size))]
         query = "UNWIND $rows AS r MATCH (a:Person {id: r.a}), (b:Person {id: r.b}) " + clause
 
-        def run(a, new=new, query=query, sql=sql):
+        def run(a, new=new, query=query, sql=sql, tuples=[(p["a"], p["b"]) for p in new]):
             if a.kind == "hdb":
                 a.conn.cypher(query, {"rows": new})
             else:
-                a.conn.executemany(sql, [(p["a"], p["b"]) for p in new])
+                a.conn.executemany(sql, tuples)
 
         def reset(a, step=step):
             a.conn.execute("delete from knows where (dst - src + ?) % ? = ?", (people, people, step % people))
@@ -1540,6 +1544,7 @@ def op_graph(rec, sc):
     arms = graph_pair("detb", people)
     size = min(batch, people // 2)
     gone = [{"id": i} for i in range(size)]
+    gone_ids = [(i,) for i in range(size)]
 
     def refill(a):
         a.conn.executemany("insert or ignore into person values (?,?)", [(i, "p%d" % i) for i in range(size)])
@@ -1552,10 +1557,14 @@ def op_graph(rec, sc):
             a.conn.cypher("UNWIND $rows AS r MATCH (p:Person {id: r.id}) DETACH DELETE p", {"rows": gone})
         else:
             for sql in unlink:
-                a.conn.executemany(sql, [(p["id"],) for p in gone])
+                a.conn.executemany(sql, gone_ids)
 
     note = "many nodes and their relationships in one statement vs executemany"
-    timed_bulk(rec, "cypher_unwind_detach_delete", size, arms, detach_many, state[0], note, reset=refill)
+
+    def left(k, a):
+        return [row for q in state for row in a.conn.execute(q).fetchall()]
+
+    timed_bulk(rec, "cypher_unwind_detach_delete", size, arms, detach_many, left, note, reset=refill)
     for a in arms:
         a.close()
 

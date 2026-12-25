@@ -68,24 +68,28 @@ def compare(per_run):
     return "%.2f | %.3f | %s" % (st.median(ra), med, verdict)
 
 
-def throughput(runs, keys):
-    """The readers beside a writer: reads and writes per second of B, and SQLite's rate over HumemDB's."""
+def per_second(runs, k, arm, side, what):
+    return st.median(st.mean(x["throughput"][side][what] for x in r[k][arm]) for r in runs)
+
+
+def throughput(runs, keys, two):
+    """The readers beside a writer: reads and writes per second of B (and of A), and SQLite's rate over HumemDB's."""
     keys = [k for k in keys if "throughput" in runs[0][k]["B"][0]]
     if not keys:
         return
-    print("\n| action | what | HumemDB per second | SQLite per second | SQLite / HumemDB | above 3 times |")
-    print("|---|---|---|---|---|---|")
+    head = ["action", "what", "HumemDB per second", "SQLite per second", "SQLite / HumemDB", "above 3 times"]
+    head += ["HumemDB A per second"] if two else []
+    print("\n| %s |" % " | ".join(head))
+    print("|%s" % ("---|" * len(head)))
     for k in keys:
         for what in ("reads_s", "writes_s"):
-            rate = [
-                st.median(st.mean(x["throughput"][side][what] for x in r[k]["B"]) for r in runs)
-                for side in ("hdb", "sqlite3")
-            ]
+            rate = [per_second(runs, k, "B", side, what) for side in ("hdb", "sqlite3")]
             if not rate[1]:  # no writer in this case
                 continue
             x = rate[1] / rate[0] if rate[0] else float("inf")
             mark = "**yes**" if x > MARK else ""
-            print("| %s | %s | %.0f | %.0f | %.2f | %s |" % (k[0], what[:-2], *rate, x, mark))
+            before = " %.0f |" % per_second(runs, k, "A", "hdb", what) if two else ""
+            print("| %s | %s | %.0f | %.0f | %.2f | %s |%s" % (k[0], what[:-2], *rate, x, mark, before))
 
 
 def main():
@@ -121,7 +125,7 @@ def main():
     for x, (op, size), group, cells, per_run in rows:
         line = [op, group, "{:,}".format(size) if size else "", *cells, "%.2f" % x, "**yes**" if x > MARK else ""]
         print("| %s |%s" % (" | ".join(line), " %s |" % compare(per_run) if two else ""))
-    throughput(runs, keys)
+    throughput(runs, keys, two)
     left = [k for k in every if k not in keys]
     if left:
         print("\nLeft out (not scored in every arm of every run): %s" % ", ".join("%s/%s" % k for k in left))

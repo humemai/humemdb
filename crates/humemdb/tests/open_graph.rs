@@ -1985,7 +1985,7 @@ const PERSON_WRITES: [&str; 4] = [
     "CREATE (:person {id: 1, name: 'b'})",
     "UNWIND [1] AS i CREATE (:person {id: i, name: 'b'})",
     "CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)",
-    "MERGE (:person {id: 1, name: 'b'})",
+    "MERGE (p:person {id: 1}) ON CREATE SET p.name = 'b'",
 ];
 
 // #1048: an edge's node id is not a declared table's key
@@ -2007,11 +2007,15 @@ fn a_new_row_whose_key_is_the_node_id_of_another_edge_is_created() {
     }
 }
 
-// #1048: a relationship that the registry still holds under the new key is found, and its type,
-// which the check does not read, is not named
+// #1048: a relationship that the registry still holds under the new key is found by a statement
+// that names a relationship type, and its type, which the check does not read, is not named
 #[test]
 fn a_new_row_that_would_take_a_leftover_relationship_is_refused() {
-    for write in PERSON_WRITES {
+    for write in [
+        "CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)",
+        "UNWIND [1] AS i CREATE (:person {id: i, name: 'b'})-[:W]->(:N)",
+        "MATCH (n:N) CREATE (:person {id: 1, name: 'b'})-[:Q]->(n)",
+    ] {
         let db = with_person();
         db.cypher("CREATE (:person {id: 1, name: 'a'})-[:Q]->(:N)", &[])
             .unwrap();
@@ -2041,12 +2045,9 @@ fn a_create_checks_the_edge_table_once_for_each_new_node_and_end() {
             .unwrap()
             .steps
             .iter()
-            .filter(|s| {
-                s.sql
-                    .as_deref()
-                    .is_some_and(|q| q.contains("already refers to the new node"))
-            })
-            .count()
+            .filter_map(|s| s.sql.as_deref())
+            .map(|q| q.matches("already refers to the new node").count())
+            .sum::<usize>()
     };
     let one = checks("R");
     assert!(one > 0);

@@ -301,7 +301,8 @@ fn keys_of_different_types_stay_apart() {
              up TEXT NOT NULL REFERENCES tag(code), PRIMARY KEY (child, up));
          INSERT INTO person VALUES (1);
          INSERT INTO tag VALUES ('7'), ('007'), ('x');
-         INSERT INTO tagged VALUES (1, '7');
+         INSERT INTO person VALUES (2);
+         INSERT INTO tagged VALUES (1, '7'), (2, '007');
          INSERT INTO parent VALUES ('007', 'x');
          CREATE PROPERTY GRAPH g NODE TABLES (person, tag)
              EDGE TABLES (
@@ -319,6 +320,15 @@ fn keys_of_different_types_stay_apart() {
         .unwrap()
         .to_values();
     assert_eq!(got, vec![vec![Value::from("7")]]);
+    // and a key that looks like a number keeps its text on the way through the walk
+    let got = db
+        .cypher(
+            "MATCH (:person {id: 2})-[:tagged|parent*]->(t:tag) RETURN t.code ORDER BY t.code",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(got, vec![vec![Value::from("007")], vec![Value::from("x")]]);
 }
 
 #[test]
@@ -345,6 +355,20 @@ fn an_open_graph_walks_too() {
     // the typed hop and the walk read the same edge table: one relationship, not walked back
     let back = rows(&db, "MATCH (x:N {i: 1})-[:R]->(y)-[*]-(z) RETURN z.i");
     assert_eq!(back, vec![vec![3], vec![4]]);
+    // a label is no reason to start a walk at an end: the walk starts where the property is
+    let plan = db
+        .explain("MATCH (a:N)-[:R*]->(b:N {i: 3}) RETURN a.i", &[])
+        .unwrap();
+    let sql: Vec<&str> = plan.steps.iter().filter_map(|s| s.sql.as_deref()).collect();
+    let seed = sql[0].split(" UNION ALL ").next().unwrap();
+    assert!(
+        seed.contains("$.\"i\"") || seed.contains("'$.i'") || seed.contains(" = 3"),
+        "{seed}"
+    );
+    assert_eq!(
+        rows(&db, "MATCH (a:N)-[:R*]->(b:N {i: 3}) RETURN a.i"),
+        vec![vec![1], vec![2]]
+    );
 }
 
 #[test]

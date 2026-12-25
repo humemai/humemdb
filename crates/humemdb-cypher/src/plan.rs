@@ -561,6 +561,9 @@ pub struct Planned {
     /// Some node is fixed by an equality of its key with a constant or a parameter: a read from
     /// one node, which is not a scan ([`may_scan`]).
     pub key_seeded: bool,
+    /// A path without an upper bound is walked somewhere in the statement, an `EXISTS` or a
+    /// `COUNT` included: its SQL is SQLite's, so the statement gets no copy form.
+    pub walked: bool,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
     /// of the error to raise (a temporal column that a comparison reads and that may hold
     /// another form, a search index whose table or extension is missing).
@@ -748,6 +751,7 @@ impl<'a> Planner<'a> {
             pushdown: None,
             strict: false,
             key_seeded: false,
+            walked: false,
         }
     }
 
@@ -1030,6 +1034,7 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
+        walked: p.walked,
         checks,
     })
 }
@@ -1053,6 +1058,7 @@ pub fn plan_searching(
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
+        walked: p.walked,
         checks,
     })
 }
@@ -1499,6 +1505,8 @@ struct Planner<'a> {
     strict: bool,
     /// Some equality of a node key with a constant or a parameter was planned (see [`may_scan`]).
     key_seeded: bool,
+    /// A walk was planned (see [`Planned::walked`]).
+    walked: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -2694,11 +2702,24 @@ impl Planner<'_> {
                 .collect()
         };
         let (lt, rt) = (tests_of(left), tests_of(step.node));
-        // how far the tests of an end narrow the start states
-        let narrow = |v: VarId, label: usize, tests: &[&Expr]| match tests {
-            [] => 0,
-            _ if self.anchored(v, label, tests) => 2,
-            _ => 1,
+        // how far the tests of an end narrow the start states: the whole key, then an equality,
+        // then any other test. A test of a label alone, as the open graph has for each label
+        // that a pattern names, narrows nothing worth starting from
+        let narrow = |v: VarId, label: usize, tests: &[&Expr]| {
+            if self.anchored(v, label, tests) {
+                3
+            } else if tests
+                .iter()
+                .any(|t| matches!(t, Expr::Binary(BinaryOp::Eq, _, _)))
+            {
+                2
+            } else {
+                i32::from(
+                    tests
+                        .iter()
+                        .any(|t| !matches!(t, Expr::Call(Func::HasLabel, _))),
+                )
+            }
         };
         let back = narrow(step.node, r.1, &rt) > narrow(left, l.1, &lt);
         let (from, to, tests) = if back {
@@ -2725,6 +2746,7 @@ impl Planner<'_> {
         let numbered =
             |prefix: &str| -> Vec<String> { (1..=width).map(|j| format!("{prefix}{j}")).collect() };
         let (starts, keys) = (numbered("s"), numbered("k"));
+        self.walked = true;
         let cte = self.name("humemdb_walk");
         let undirected = step.choices.iter().any(|c| {
             step.choices.contains(&RelChoice {

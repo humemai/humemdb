@@ -607,7 +607,10 @@ pub fn compile_with_types(
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
     let probe = plan::search_probe(query, &bound, mapping)?;
     let sql = render::render(&planned.plan, dialect);
-    let scan = options.copy_form && !planned.key_seeded && plan::may_scan(&planned.plan);
+    let scan = options.copy_form
+        && !planned.key_seeded
+        && !planned.walked
+        && plan::may_scan(&planned.plan);
     let mut reads = reads::of(&bound, reads::Vectors::new());
     let parameters = bound
         .parameters

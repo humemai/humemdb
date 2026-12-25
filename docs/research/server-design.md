@@ -9,8 +9,8 @@ Several agents, or several programs, share one memory. HumemDB is a library, so 
 With the server, one process owns the file and everyone else asks it:
 
 ```text
-embedded   program + engine                     -> memory.db
-server     program or agent -> humemdb serve     -> memory.db
+embedded   program + engine                             -> memory.db
+server     program or agent -> humemdb serve + engine   -> memory.db
 ```
 
 ## Decided
@@ -28,10 +28,10 @@ server     program or agent -> humemdb serve     -> memory.db
 ```text
 humemdb serve memory.db                       # listens on 127.0.0.1:8080 and prints a new token
 HUMEMDB_TOKEN=... humemdb serve memory.db     # a token that stays the same
-uvx humemdb serve memory.db                   # the same, with nothing installed before
+uvx humemdb serve memory.db                   # the same with uv, without installing humemdb first
 ```
 
-The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a small Rust program with the same command, for machines without Python.
+The package already has the command `humemdb FILE STATEMENT`. `serve` as the first word starts the server; a file with that name is written `./serve`. The container image and the file on GitHub Releases hold a Rust program with the same command and the same engine, DuckDB included (the `analytics` feature), for machines without Python.
 
 ```python
 conn = humemdb.connect("memory.db")                           # embedded
@@ -179,7 +179,7 @@ Known limits that stay, and that the docs must name: four SQLite reads run at on
 2. The server with HTTP: token, routes, values, limits.
 3. MCP on the same server.
 4. The Python client, the async form, and the conformance cases through both.
-5. The server in the wheels of `humemdb`, the container image, and setup lines to copy for Claude Code and Cursor. The growth of the wheels is measured: it is expected to be a few MiB, since the engine is not doubled.
+5. The server in the wheels of `humemdb`, the container image, the program as a file on GitHub Releases, and setup lines to copy for Claude Code and Cursor. The growth of the wheels is measured: it is expected to be a few MiB, since the engine is not doubled.
 6. A security review of the whole before the release.
 
 The cost of the network layer is measured on a bench host before the release, against the same calls on the embedded library.

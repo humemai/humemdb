@@ -2531,9 +2531,10 @@ fn step(
             state.10.add(at + 1, started.elapsed().as_nanos() as u64);
             state.10.add(at + 2, (high - from) as u64);
         }
-        // A background catch-up takes no counts: `counted` stays at an older position, so the next read that uses the
-        // copy counts before it answers, as it does after its own catch-up.
+        // A background catch-up takes no counts: the next read that uses the copy counts before it answers, as it does
+        // after its own catch-up.
         if keep.is_some() {
+            side.counted = None;
             return Ok(Step::Done {
                 trim: applied.then_some(high),
             });
@@ -2545,6 +2546,13 @@ fn step(
         // copy is at `high` after the catch-up, so equal positions mean no commit changed a row
         // between the two snapshots. The first call on a copy has `counted == None` and counts.
         let skip = side.counted == Some(high);
+        // a read that counts says nothing of what DuckDB takes for its statement, though nothing waited for it
+        if gate.is_some()
+            && side.counted.is_none()
+            && crate::routing::peek_note() == Some(crate::routing::Note::DuckClean)
+        {
+            crate::routing::note(None);
+        }
         if skip || counts_agree(c, side, &tables, &state.5)? {
             side.counted = Some(high);
             // entries at or below the watermark that are still there (a trim that failed before)

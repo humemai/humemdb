@@ -16,6 +16,9 @@ struct Reads {
     /// The variables that stand for a value of a parameter: an element of it
     /// (`UNWIND $rows AS row`), or what `WITH row AS x` carries on.
     elements: BTreeMap<VarId, Source>,
+    /// For each map parameter that the writes mark keys of as vectors: whether it is a list of
+    /// maps, and those keys.
+    vectors: Vectors,
     found: BTreeMap<String, BTreeSet<Read>>,
 }
 
@@ -120,6 +123,22 @@ impl Reads {
             .for_each(|e| self.read(e));
     }
 
+    /// `e` is a key that the check of the statement's writes holds to a vector, so that a runner
+    /// gives its float32 array to SQL as the floats it holds: a key of a map parameter, or of the
+    /// maps of a list of them. The marks of the writes are the only ones that count.
+    fn marked(&self, e: &Expr) -> bool {
+        let Some((name, path)) = self.source(e) else {
+            return false;
+        };
+        let Some((list, keys)) = self.vectors.get(&name) else {
+            return false;
+        };
+        match (list, path.as_slice()) {
+            (false, [Some(key)]) | (true, [None, Some(key)]) => keys.contains(key),
+            _ => false,
+        }
+    }
+
     /// `e` is the value of a property that is written. Only a value under a key goes to SQLite as
     /// the bytes it is: an element of a list (`h` of `UNWIND $hashes AS h`, or `$hashes[0]`) and
     /// a whole list or map would arrive as numbers, so they count as read.
@@ -133,6 +152,9 @@ impl Reads {
             return;
         }
         match e {
+            // `vector(row.v, n, FLOAT32)` writes the floats of its value, whose check takes a
+            // float32 array
+            Expr::Call(Func::Vector, args) if self.marked(&args[0]) => {}
             Expr::Map(entries) => entries.iter().for_each(|(_, x)| self.write(x)),
             e => self.read(e),
         }
@@ -209,9 +231,16 @@ impl Reads {
     }
 }
 
+/// The vector keys of each map parameter, as the program's checks have them: whether it is a list
+/// of maps, and the keys.
+pub(crate) type Vectors = BTreeMap<String, (bool, Vec<String>)>;
+
 /// The paths of each parameter that the statement reads.
-pub(crate) fn of(bound: &Bound) -> BTreeMap<String, Vec<Read>> {
-    let mut reads = Reads::default();
+pub(crate) fn of(bound: &Bound, vectors: Vectors) -> BTreeMap<String, Vec<Read>> {
+    let mut reads = Reads {
+        vectors,
+        ..Reads::default()
+    };
     bound.clauses.iter().for_each(|c| reads.clause(c));
     reads
         .found

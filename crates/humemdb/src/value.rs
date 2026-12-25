@@ -566,6 +566,28 @@ pub(crate) fn check_read_bytes(p: &humemdb_cypher::Parameter, v: &Value) -> crat
     })
 }
 
+/// A map (with `list`, a list of one) with bytes under each of the `keys` that hold something
+/// else in `v`: what [`check_read_bytes`] says of it is what it would say of the bytes that are
+/// asked for.
+pub(crate) fn with_bytes(v: &Value, list: bool, keys: &[String]) -> Value {
+    let maps = match v {
+        Value::List(items) => items.as_slice(),
+        v => std::slice::from_ref(v),
+    };
+    let other = |k: &&String| {
+        maps.iter().any(|m| {
+            matches!(m, Value::Map(m) if m.get(*k).is_some_and(|x| !matches!(x, Value::Null | Value::Blob(_))))
+        })
+    };
+    let map = Value::Map(
+        keys.iter()
+            .filter(other)
+            .map(|k| (k.clone(), Value::Blob(Vec::new())))
+            .collect(),
+    );
+    if list { Value::List(vec![map]) } else { map }
+}
+
 /// What `humemdb_cypher::ParameterCheck::MapEntries` asks of a parameter's value: whether it is
 /// null, or a map (with `list`, a list of maps and nulls), and whether a value under one of
 /// `keys` holds a date, a datetime, or bytes that its property does not take, or is something

@@ -6,8 +6,9 @@
 //!
 //! - Cypher: the column's type in the compiled program (integer to `int64`, float to `float64`,
 //!   string to `string`, bytes to `binary`, boolean to `bool`, date to `date32`, datetime to
-//!   `timestamp[us]`, a list to a `list` of its element's type, and a map, node, relationship, or
-//!   JSON value to `string` holding JSON text). A datetime column is `timestamp[us, UTC]` when every
+//!   `timestamp[us]`, a list to a `list` of its element's type, a vector to a fixed-size list of
+//!   `float32`, and a map, node, relationship, or JSON value to `string` holding JSON text).
+//!   A datetime column is `timestamp[us, UTC]` when every
 //!   value carries an offset and `timestamp[us]` without a zone when none does. A column whose
 //!   values do not all fit the planned type (SQLite does not check what a column holds), and a
 //!   column of type `Any`, take the rule for stored values below.
@@ -25,11 +26,13 @@ use std::ffi::CStr;
 use std::sync::Arc;
 
 use arrow_array::builder::{
-    BinaryBuilder, BooleanBuilder, Date32Builder, Float64Builder, Int64Builder, StringBuilder,
-    TimestampMicrosecondBuilder,
+    BinaryBuilder, BooleanBuilder, Date32Builder, Float32Builder, Float64Builder, Int64Builder,
+    StringBuilder, TimestampMicrosecondBuilder,
 };
 use arrow_array::ffi_stream::FFI_ArrowArrayStream;
-use arrow_array::{ArrayRef, ListArray, NullArray, RecordBatch, RecordBatchIterator};
+use arrow_array::{
+    ArrayRef, FixedSizeListArray, ListArray, NullArray, RecordBatch, RecordBatchIterator,
+};
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef, TimeUnit};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
@@ -56,6 +59,8 @@ enum Kind {
     },
     /// Maps, nodes, relationships, and JSON values: JSON text.
     Json,
+    /// A vector of this many 32-bit floats.
+    Vector(i32),
     List(Box<Kind>),
 }
 
@@ -72,6 +77,10 @@ impl Kind {
             Kind::DateTime { zoned } => {
                 DataType::Timestamp(TimeUnit::Microsecond, zoned.then(|| "UTC".into()))
             }
+            Kind::Vector(n) => DataType::FixedSizeList(
+                Arc::new(Field::new_list_field(DataType::Float32, true)),
+                *n,
+            ),
             Kind::List(k) => DataType::List(Arc::new(Field::new_list_field(k.data_type(), true))),
         }
     }
@@ -86,6 +95,12 @@ impl Kind {
             (Kind::Date, CellRef::Text(s)) => date(s).is_some(),
             (Kind::DateTime { zoned }, CellRef::Text(s)) => {
                 datetime(s).is_some_and(|(_, z)| z == *zoned)
+            }
+            (Kind::Vector(n), CellRef::Other(Value::List(items))) => {
+                usize::try_from(*n) == Ok(items.len())
+                    && items
+                        .iter()
+                        .all(|x| matches!(x, Value::Real(_) | Value::Integer(_)))
             }
             (Kind::List(k), CellRef::Other(Value::List(items))) => {
                 items.iter().all(|x| k.fits(CellRef::from(x)))
@@ -199,7 +214,15 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
                 _ => return stored(values),
             }
         }
-        Type::Json | Type::Vector | Type::Map | Type::Node | Type::Relationship => Kind::Json,
+        Type::Json | Type::Map | Type::Node | Type::Relationship => Kind::Json,
+        // the dimension is that of the first vector: a column with none has no size to give
+        Type::Vector => values
+            .iter()
+            .find_map(|v| match v {
+                CellRef::Other(Value::List(x)) => i32::try_from(x.len()).ok().filter(|n| *n > 0),
+                _ => None,
+            })
+            .map_or(Kind::Json, Kind::Vector),
         Type::List(element) => {
             let items: Vec<CellRef<'_>> = values
                 .iter()
@@ -216,6 +239,9 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
     };
     if values.iter().all(|v| planned.fits(*v)) {
         planned
+    } else if *t == Type::Vector {
+        // vectors of other lengths have no Arrow type of one size: JSON text, not a list of floats
+        Kind::Json
     } else {
         stored(values)
     }
@@ -314,6 +340,36 @@ fn array(kind: &Kind, values: &[CellRef<'_>]) -> Result<ArrayRef, ArrowError> {
                 });
             }
             Arc::new(b.finish())
+        }
+        Kind::Vector(dimensions) => {
+            let size = usize::try_from(*dimensions).unwrap_or(0);
+            let mut items = Float32Builder::with_capacity(n * size);
+            let mut valid = Vec::with_capacity(n);
+            for v in values {
+                match v {
+                    CellRef::Other(Value::List(xs)) => {
+                        for x in xs {
+                            items.append_value(match x {
+                                Value::Real(f) => *f as f32,
+                                Value::Integer(i) => *i as f32,
+                                _ => 0.0,
+                            });
+                        }
+                        valid.push(true);
+                    }
+                    _ => {
+                        // a null still takes its places in the values
+                        items.append_value_n(0.0, size);
+                        valid.push(false);
+                    }
+                }
+            }
+            Arc::new(FixedSizeListArray::try_new(
+                Arc::new(Field::new_list_field(DataType::Float32, true)),
+                *dimensions,
+                Arc::new(items.finish()),
+                Some(NullBuffer::from(valid)),
+            )?)
         }
         Kind::List(element) => {
             let mut offsets = Vec::with_capacity(n + 1);

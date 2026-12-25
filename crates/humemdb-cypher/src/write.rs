@@ -2003,6 +2003,9 @@ struct Writer<'a> {
     /// The held columns of values written to a vector column, with the dimensions of its index.
     /// and the target whose absence leaves the value unpacked (none for a created row).
     packs: BTreeMap<String, (Option<i64>, Option<VarId>)>,
+    /// The held columns of a key of a map inside `vector(.., n, FLOAT32)` in a `SET`, with `n`:
+    /// packed to it first, as the constructor does in a `CREATE`.
+    constructed: BTreeMap<String, i64>,
     /// The held columns of values that a key of a map gives to a bytes property: the JSON list
     /// of the bytes is packed back to a blob.
     bytes: BTreeSet<String>,
@@ -2157,6 +2160,7 @@ impl<'a> Writer<'a> {
                     entry_rules(p.value_type, &held, &json, &p.name, entry.key)
                 }
                 None => {
+                    self.vector_of_entry(value);
                     let Some(certain) = self.typer.certain(value) else {
                         return Err(self.refuse(
                             span,
@@ -2636,9 +2640,9 @@ fn holds(t: &Type) -> bool {
 enum NewValue<'a> {
     /// Null: `REMOVE`, the literal null, and what `=` leaves out of its map.
     Null,
-    /// A key of a map, read before the first write: the map, the path of keys from it, and the
-    /// held column of the JSON type.
-    Entry(&'a Expr, Vec<&'a str>, String),
+    /// A key of a map, read before the first write: the map, the path of keys from it, the
+    /// held column of the JSON type, and the `n` of `vector(row.v, n, FLOAT32)` around the key.
+    Entry(&'a Expr, Vec<&'a str>, String, Option<i64>),
     /// A value computed while the statement runs, from the tables as they are then.
     Computed(&'a Expr, bool),
 }
@@ -3085,7 +3089,7 @@ impl<'a> Writer<'a> {
                     let named = format!("h.{} IS NOT NULL", quote(&json));
                     assigned.push((
                         p.clone(),
-                        NewValue::Entry(base, keys, json),
+                        NewValue::Entry(base, keys, json, None),
                         present,
                         named,
                         false,
@@ -3093,8 +3097,18 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        for (c, (p, value, present, named, opened)) in assigned.into_iter().enumerate() {
+        for (c, (mut p, value, present, named, opened)) in assigned.into_iter().enumerate() {
+            let dimensions = match value {
+                NewValue::Entry(.., n) => n,
+                _ => None,
+            };
+            if dimensions.is_some() {
+                p.value_type = ValueType::Vector;
+            }
             let p = &p;
+            if let Some(n) = dimensions {
+                self.constructed.insert(format!("s{s}_{i}_{c}"), n);
+            }
             let Some(facts_column) = facts
                 .columns
                 .iter()
@@ -3221,7 +3235,7 @@ impl<'a> Writer<'a> {
             }
             match &value {
                 NewValue::Null => {}
-                NewValue::Entry(base, keys, json) => {
+                NewValue::Entry(base, keys, json, _) => {
                     item.keeps
                         .push((Keep::Entry(base, keys.clone()), held.clone()));
                     item.keeps
@@ -3355,14 +3369,28 @@ impl<'a> Writer<'a> {
         if *value == Expr::Null {
             return NewValue::Null;
         }
+        // `vector(row.v, n, FLOAT32)` of a key of a map is held and packed as a vector of n
+        let (value, dimensions) = match value {
+            Expr::Call(Func::Vector, args)
+                if matches!(p.value_type, ValueType::Vector | ValueType::Bytes)
+                    && self.typer.entry(&args[0]).is_some_and(|e| !odd_key(e.key)) =>
+            {
+                match args[1] {
+                    Expr::Int(n) => (&args[0], Some(n)),
+                    _ => (value, None),
+                }
+            }
+            _ => (value, None),
+        };
         match self.typer.entry(value) {
             Some(entry) if !odd_key(entry.key) => {
+                let written_to = dimensions.map_or(key_use(p.value_type), |_| VECTOR_KEY);
                 self.map_parameter(
                     entry.parameter,
                     entry.list,
-                    vec![(entry.key.to_owned(), key_use(p.value_type))],
+                    vec![(entry.key.to_owned(), written_to)],
                 );
-                NewValue::Entry(entry.base, vec![entry.key], json)
+                NewValue::Entry(entry.base, vec![entry.key], json, dimensions)
             }
             _ => {
                 let list = matches!(
@@ -3371,6 +3399,21 @@ impl<'a> Writer<'a> {
                 ) || p.value_type == ValueType::Json;
                 NewValue::Computed(value, list)
             }
+        }
+    }
+
+    /// `vector(row.v, n, FLOAT32)` as a written value: its key may hold a float32 array, as a key
+    /// that is written to a vector property as it is.
+    fn vector_of_entry(&mut self, value: &'a Expr) {
+        if let Expr::Call(Func::Vector, args) = value
+            && let Some(entry) = self.typer.entry(&args[0])
+            && !odd_key(entry.key)
+        {
+            self.map_parameter(
+                entry.parameter,
+                entry.list,
+                vec![(entry.key.to_owned(), VECTOR_KEY)],
+            );
         }
     }
 
@@ -3516,7 +3559,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
             let mut inputs = vec![i.to_string()];
             match &c.value {
                 NewValue::Null => {}
-                NewValue::Entry(_, _, json) => {
+                NewValue::Entry(_, _, json, _) => {
                     inputs.push(exact(&c.assigned.held));
                     inputs.push(exact(json));
                 }
@@ -3868,6 +3911,7 @@ pub(crate) fn compile(
         feature: CREATE_NODE,
         keys: BTreeSet::new(),
         packs: BTreeMap::new(),
+        constructed: BTreeMap::new(),
         bytes: BTreeSet::new(),
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
@@ -4317,6 +4361,10 @@ pub(crate) fn compile(
             Some((d, target)) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
                 // a MERGE binds its node while it runs: no reading column to test
                 let target = target.filter(|t| !merged.contains(t));
+                let k = match w.constructed.get(&name) {
+                    Some(n) => Keep::Vector(Box::new(k), Some(*n), target),
+                    None => k,
+                };
                 (Keep::Vector(Box::new(k), *d, target), name)
             }
             _ if w.bytes.contains(&name) => (Keep::Bytes(Box::new(k)), name),

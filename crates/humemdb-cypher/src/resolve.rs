@@ -4234,8 +4234,6 @@ impl Resolver<'_> {
                     .flatten()
                     .filter(|p| p.name == *name)
                     .map(|p| of_type(Type::of(p.value_type)))
-                    // a table may keep the name among its dynamic properties, with any value
-                    .chain(self.may_be_dynamic(*v, name).then_some((false, true)))
                     .peekable();
                 match found.peek() {
                     Some(_) => any(found),
@@ -4275,8 +4273,13 @@ impl Resolver<'_> {
         };
         match t {
             Type::Null => return Ok(Expr::Null),
-            // unchanged, unless some table may hold another value under the name
-            _ if t == target && self.dated(&value) != (true, true) => return Ok(value),
+            // unchanged, unless a table may keep the name among its dynamic properties, with
+            // any value: then each row is looked at
+            _ if t == target
+                && !matches!(&value, Expr::Prop(v, name) if self.may_be_dynamic(*v, name)) =>
+            {
+                return Ok(value);
+            }
             // a date written in the statement or passed to it is never null: refuse it now.
             // One read from a row is looked at row by row, and null gives null
             Type::Date if to != Form::Date && matches!(value, Expr::Param(..)) => {

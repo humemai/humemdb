@@ -124,7 +124,11 @@ def main():
     print("|%s" % ("---|" * len(head)))
     for x, (op, size), group, cells, per_run in rows:
         line = [op, group, "{:,}".format(size) if size else "", *cells, "%.2f" % x, "**yes**" if x > MARK else ""]
-        print("| %s |%s" % (" | ".join(line), " %s |" % compare(per_run) if two else ""))
+        before = " %s |" % compare(per_run) if two else ""
+        if two and cells[2].endswith("(bundled)"):
+            # the plain side runs on each wheel's own SQLite, so B/A says nothing about HumemDB alone
+            before = before.rsplit("|", 2)[0] + "| own plain side |"
+        print("| %s |%s" % (" | ".join(line), before))
     throughput(runs, keys, two)
     left = [k for k in every if k not in keys]
     if left:

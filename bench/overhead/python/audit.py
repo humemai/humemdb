@@ -8,7 +8,8 @@ a file: connect and reopen, autocommit and batched writes, point and bulk reads,
 against the hand-written SQL, full-text search, vector search, and one writer beside readers.
 The baseline of every operation is the closest plain equivalent through the standard library
 `sqlite3` on the same kind of file: WAL, synchronous=NORMAL (FULL for the strict arm), one
-connection, the same schema and the same rows. Vectors are compared with sqlite-vec.
+connection, the same schema and the same rows. Vectors are compared with sqlite-vec; the rows marked plain="bundled" compare
+with SQL on the SQLite inside HumemDB, the one that has vec1. Each line needs a check that both sides gave the same answer.
 
 Each result is one JSON line: op, size, per-arm median and p95 in seconds (a per-call op is
 timed call by call; a bulk op is timed once per repetition on fresh data, setup outside the

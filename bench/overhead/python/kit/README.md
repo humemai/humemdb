@@ -9,6 +9,8 @@ bash make_kit.sh <40-hex commit> <target folder>
 bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>
 ```
 
+Both wheels run every operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row has no verdict, since its plain side runs on each wheel's own SQLite.
+
 Writes `run_ab.sh`, `summary.py`, the `audit.py` of the (last) commit, `config.env` (the commits and the operations) and `SHA256SUMS`. `run_ab.sh` refuses to start when a file differs from the sums, and every label needs a fresh results folder.
 
 ## Labels

@@ -10,7 +10,7 @@ HumemDB is a database of its own. It ships and always uses its own bundled SQLit
 
 A HumemDB file is a normal SQLite file. You can open an existing SQLite database with HumemDB and query its tables with SQL and Cypher, and other programs can still read the file. A SQLite tool without `vec1` can read the ordinary tables but not the vector table (inferred, not tested). Do not open the same file in the same process with a second SQLite library, such as Python's `sqlite3`: in a test that lost acknowledged commits ([analytics note](docs/research/analytics-path.md#1-two-copies-of-sqlite-in-one-process-lose-commits)).
 
-The idea behind it: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries over a copy, `vec1` serves vector search (tiervec may replace it later, [#479](https://github.com/humemai/humemdb/issues/479)), `humemdb-cypher` gives Cypher over ordinary tables, and Rust code handles concurrency, failure safety, and routing. The research notes below test this idea, and each decision is open to change: see the [state of the research](docs/README.md).
+The idea behind it: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries over a copy, `vec1` serves vector search, `humemdb-cypher` gives Cypher over ordinary tables, and Rust code handles concurrency, failure safety, and routing. The research notes below test this idea, and each decision is open to change: see the [state of the research](docs/README.md).
 
 ## One repository, four crates
 
@@ -140,7 +140,7 @@ HumemDB:
 | [Routing and dialect](docs/research/routing-and-dialect.md) | [#11](https://github.com/humemai/humemdb/issues/11) | Which engine runs a query, and which SQL users write |
 | [DuckDB integration](docs/research/duckdb-integration.md) | [#22](https://github.com/humemai/humemdb/issues/22), [#11](https://github.com/humemai/humemdb/issues/11) | How to connect DuckDB and how to route to it, measured on CI (provisional) |
 | [Concurrency and durability](docs/research/concurrency-and-durability.md) | [#13](https://github.com/humemai/humemdb/issues/13), [#17](https://github.com/humemai/humemdb/issues/17) | Writer, readers, checkpoints, and durability classes |
-| [Vector path](docs/research/vector-path.md) | [#14](https://github.com/humemai/humemdb/issues/14) | `vec1`, tiervec, or both |
+| [Vector path](docs/research/vector-path.md) | [#14](https://github.com/humemai/humemdb/issues/14) | which vector index |
 | [Embedding the engines](docs/research/embedding-engines.md) | [#16](https://github.com/humemai/humemdb/issues/16) | Builds, linking, size, minimum Rust version, and licences |
 | [Crash testing](docs/research/crash-testing.md) | [#18](https://github.com/humemai/humemdb/issues/18) | Invariants, fault layers, fault points, and the first kill test against the crate |
 | [API surface](docs/research/api-surface.md) | [#19](https://github.com/humemai/humemdb/issues/19) | Draft for Rust, Python, C, and a command line |

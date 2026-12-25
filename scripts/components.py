@@ -113,7 +113,6 @@ Pins that move together:
 
 # Components the plans name that are not in the tree yet: (what, first needed, issues).
 PLANNED = {
-    "tiervec": ("tiervec, through the vector contract", "later", "see humemai/tiervec#499, #500 and #479"),
     "pyo3": ("the Python glue: the binding crate (`pyo3`) and its build tool", "M2 bindings", "#51"),
 }
 

@@ -562,6 +562,7 @@ fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
          MATCH (q:p) WHERE q.born = x[0] CREATE (:p)",
         "MATCH (a:p) SET a.id = a.id WITH [[a.born, 1]] AS x CREATE (:p {born: x[0][0]})",
         "MATCH (a:p) SET a.id = a.id WITH $born AS born CREATE (:p {born: born})",
+        "MATCH (a:p) SET a.id = a.id WITH [[1, 2]] AS m CREATE (:p) RETURN m",
     ] {
         match db.cypher(query, &[]) {
             Err(Error::Refused { feature, .. }) => {
@@ -619,6 +620,37 @@ fn a_with_after_a_write_passes_on_a_node_with_a_key_of_several_columns() {
         copies,
         ["copy3:three", "y1:one", "y2:two", "z1:one", "z2:two"].map(Value::from)
     );
+}
+
+/// What an OPTIONAL MATCH did not find is still null after a write, also where its key has
+/// several columns, and it has no type.
+#[test]
+fn a_node_or_relationship_that_was_not_found_passes_on_as_null() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, x INTEGER);
+         CREATE TABLE c(k1 TEXT, k2 INTEGER, PRIMARY KEY (k1, k2));
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), \
+         b INTEGER REFERENCES p(id));
+         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL p PROPERTIES ALL COLUMNS, \
+         c LABEL c PROPERTIES ALL COLUMNS) \
+         EDGE TABLES (knows SOURCE KEY (a) REFERENCES p DESTINATION KEY (b) REFERENCES p \
+         LABEL knows PROPERTIES ALL COLUMNS);
+         INSERT INTO p VALUES (1, 0)",
+    )
+    .unwrap();
+    let null = vec![Value::Null, Value::from(true), Value::Null, Value::Null];
+    for query in [
+        "MATCH (a:p) OPTIONAL MATCH (n:c {k1: 'none'}) SET a.x = 1 WITH n \
+         RETURN n, n IS NULL AS missing, labels(n) AS l, n.k2 AS k",
+        "MATCH (a:p) SET a.x = 1 WITH a OPTIONAL MATCH (n:c {k1: 'none'}) SET a.x = 2 \
+         RETURN n, n IS NULL AS missing, labels(n) AS l, n.k2 AS k",
+        "MATCH (a:p) OPTIONAL MATCH (a)-[r:knows]->() SET a.x = 1 WITH r \
+         RETURN r, r IS NULL AS missing, type(r) AS t, r.id AS k",
+    ] {
+        let rows = db.cypher(query, &[]).unwrap();
+        assert_eq!(rows.to_values(), vec![null.clone()], "{query}");
+    }
 }
 
 /// The temporary tables of a statement that goes on after a write keep one set of columns, so

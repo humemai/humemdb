@@ -812,7 +812,11 @@ impl<'a> Planner<'a> {
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let n = &m.nodes[labels[0]];
                     let t = self.name("n");
-                    let lay = self.node_layout(*v, &t, labels[0]);
+                    let mut lay = self.node_layout(*v, &t, labels[0]);
+                    // the array of the columns of a key is not null where no row was found
+                    if n.key.len() > 1 {
+                        lay.id = null_if_absent(&self.read(&n.table, &t, &n.key[0]), lay.id);
+                    }
                     rel = Plan::Join {
                         left: Box::new(rel),
                         right: Box::new(Plan::Scan {
@@ -844,7 +848,9 @@ impl<'a> Planner<'a> {
                         let own = self.read(table, &t, &key[0]);
                         let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
                         let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
-                        let lay = self.rel_layout(*v, &at);
+                        let mut lay = self.rel_layout(*v, &at);
+                        // the type is a constant, which a relationship that is not there lacks
+                        lay.label = null_if_absent(&lay.id, lay.label);
                         rel = Plan::Join {
                             left: Box::new(rel),
                             right: Box::new(Plan::Scan {
@@ -1203,6 +1209,11 @@ fn col(alias: &str, name: &str) -> SExpr {
 fn key_column(id: &SExpr, i: usize) -> SExpr {
     match id {
         SExpr::Call(SqlFn::JsonArray, columns) => columns[i].clone(),
+        // the id of a node that may not be there: its columns are null then
+        SExpr::Case {
+            otherwise: Some(id),
+            ..
+        } => key_column(id, i),
         id => SExpr::Call(
             SqlFn::JsonGet,
             vec![id.clone(), SExpr::Str(format!("$[{i}]"))],

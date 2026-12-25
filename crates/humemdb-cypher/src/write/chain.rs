@@ -210,7 +210,8 @@ fn plain(t: &Type) -> bool {
         Type::Null | Type::Boolean | Type::Integer | Type::Float | Type::String | Type::Bytes => {
             true
         }
-        Type::List(x) => plain(x),
+        // as `RETURN` after a write reads them: a list in a list is not one
+        Type::List(x) => !matches!(**x, Type::List(_)) && plain(x),
         _ => false,
     }
 }

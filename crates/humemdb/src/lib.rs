@@ -4594,6 +4594,11 @@ impl Connection {
         {
             return Ok(done);
         }
+        if let Some(p) = &program.relate
+            && let Some(done) = self.run_relate(program, p, &given)?
+        {
+            return Ok(done);
+        }
         for step in &program.steps {
             if program.access == Access::Write {
                 failpoints::hit("program.step")?;

@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod direct;
 mod linking;
 mod merging;
+mod relate;
 mod removal;
 mod upsert;
 
@@ -30,6 +31,7 @@ pub use direct::{
 pub use linking::{Fill, Link};
 use merging::Last;
 pub use merging::{Made, Merge, merge};
+pub use relate::Relate;
 pub use removal::{Delete, GONE, Removal, delete};
 pub use upsert::{Creation, Update as DirectUpdate, Upsert};
 
@@ -4721,6 +4723,14 @@ pub(crate) fn compile(
         &names,
         returning.is_some(),
     );
+    let relate = relate::plan(
+        &w.typer,
+        &bound.clauses,
+        mapping,
+        &parts,
+        &names,
+        returning.is_some(),
+    );
     let mut program = Program::new(
         fold_checks(steps),
         parameters,
@@ -4738,5 +4748,6 @@ pub(crate) fn compile(
     );
     program.direct = direct;
     program.upsert = upsert;
+    program.relate = relate;
     Ok(program)
 }

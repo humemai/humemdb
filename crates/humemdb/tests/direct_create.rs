@@ -416,6 +416,71 @@ const WORLDS: &[World] = &[
         sorted: false,
     },
     World {
+        name: "relate two nodes",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY, v INTEGER); \
+                 CREATE TABLE k(a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w REAL, s TEXT DEFAULT 'd', PRIMARY KEY(a, b)); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+                 EDGE TABLES (k SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+        single: &[
+            "MATCH (x:P {id: $id}), (y:P {id: $a}) CREATE (x)-[:K]->(y)",
+            "MATCH (x:P {id: $id}), (y:P {id: $a}) CREATE (x)<-[:K {w: $b, s: $s}]-(y)",
+            "MATCH (x:P {id: $id}) MATCH (y:P {id: $a}) MERGE (x)-[:K]->(y)",
+            "MATCH (x:P), (y:P) WHERE y.id = $a AND x.id = $id MERGE (x)-[:K {w: $b}]->(y)",
+            "MATCH (x:P {id: $id}), (y:P {id: $a}) MERGE (x)-[r:K]->(y) ON CREATE SET r.s = $s",
+            "MATCH (x:P {id: $id}), (y:P {id: 2}) CREATE (x)-[:K {s: 'lit'}]->(y)",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:P {id: r.a}) CREATE (x)-[:K]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:P {id: r.a}) CREATE (x)-[:K {w: r.b, s: r.s}]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:P {id: r.a}) MERGE (x)-[:K]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:P {id: r.a}) MERGE (x)-[:K {w: r.b}]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:P {id: r.a}) MERGE (x)-[e:K]->(y) ON CREATE SET e.s = r.s",
+        ],
+        tables: &[("k", &["a", "b", "w", "s"])],
+        keys: &["id", "a", "b", "s"],
+        changes: &[
+            "CREATE TRIGGER kt AFTER INSERT ON k BEGIN UPDATE k SET s = 't' WHERE a = new.a AND b = new.b; END",
+            "DROP TRIGGER IF EXISTS kt",
+            "CREATE TEMP TRIGGER ktt AFTER INSERT ON main.k BEGIN UPDATE k SET w = 1 WHERE a = new.a AND b = new.b; END",
+            "DROP TRIGGER IF EXISTS temp.ktt",
+            "CREATE TEMP TABLE p(id)",
+            "DROP TABLE IF EXISTS temp.p",
+            "DELETE FROM k",
+            "DELETE FROM k",
+            "DELETE FROM k",
+        ],
+        seed: "INSERT INTO p VALUES (0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7)",
+        merging: true,
+        sorted: false,
+    },
+    World {
+        name: "relate by text keys, a generated relationship key",
+        schema: "CREATE TABLE p(id INTEGER PRIMARY KEY); \
+                 CREATE TABLE m(t TEXT PRIMARY KEY COLLATE NOCASE); \
+                 CREATE TABLE l(id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id), m TEXT REFERENCES m(t), n INTEGER, c TEXT NOT NULL DEFAULT 'c'); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, m LABEL M) \
+                 EDGE TABLES (l KEY (id) SOURCE KEY (p) REFERENCES p (id) DESTINATION KEY (m) REFERENCES m (t) LABEL L)",
+        single: &[
+            "MATCH (x:P {id: $id}), (y:M {t: $s}) CREATE (x)-[:L]->(y)",
+            "MATCH (x:P {id: $id}), (y:M {t: $s}) CREATE (x)-[:L {n: $a}]->(y)",
+            "MATCH (x:P {id: $id}), (y:M {t: $s}) MERGE (x)-[:L]->(y)",
+            "MATCH (x:P {id: $id}), (y:M {t: $s}) MERGE (x)-[:L {n: $a}]->(y)",
+            "MATCH (x:P {id: $id}), (y:M {t: $s}) MERGE (x)-[r:L]->(y) ON CREATE SET r.c = $s",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:M {t: r.s}) CREATE (x)-[:L {n: r.a}]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:M {t: r.s}) MERGE (x)-[:L]->(y)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.id}), (y:M {t: r.s}) MERGE (x)-[:L {n: r.a}]->(y)",
+        ],
+        tables: &[("l", &["id", "p", "m", "n", "c"])],
+        keys: &["id", "a", "s"],
+        changes: &["DELETE FROM l"],
+        seed: "INSERT INTO p VALUES (0), (1), (2), (3), (4), (5), (6), (7); \
+               INSERT INTO m VALUES ('abc'), ('K'), (''), ('x'), ('5')",
+        merging: true,
+        sorted: false,
+    },
+    World {
         name: "delete with ON DELETE actions and a nocase text key",
         schema: "CREATE TABLE a(k TEXT PRIMARY KEY COLLATE NOCASE, v INTEGER); \
                  CREATE TABLE b(k TEXT PRIMARY KEY, v INTEGER) STRICT; \
@@ -1391,5 +1456,210 @@ fn a_delete_by_key_is_direct_only_where_no_relationship_is_attached() {
             q.push(s);
             let _ = std::fs::remove_file(q);
         }
+    }
+}
+
+#[test]
+fn relationships_between_nodes_found_by_key_keep_their_meaning_on_the_direct_path() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = std::env::temp_dir().join(format!("humemdb-relate-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY); \
+         CREATE TABLE k(a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w INTEGER, PRIMARY KEY(a, b)); \
+         INSERT INTO p VALUES (1), (2), (3); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+         EDGE TABLES (k SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+    )
+    .unwrap();
+    let pairs = |list: &[(i64, i64)]| {
+        Value::List(
+            list.iter()
+                .map(|&(i, j)| {
+                    Value::Map(BTreeMap::from([
+                        ("i".to_owned(), Value::Integer(i)),
+                        ("j".to_owned(), Value::Integer(j)),
+                    ]))
+                })
+                .collect(),
+        )
+    };
+    let count = || db.query("SELECT count(*) FROM k", &[]).unwrap().to_values()[0][0].clone();
+    failpoints::set_direct(true);
+    let before = failpoints::direct_runs();
+    let q = "UNWIND $rows AS r MATCH (a:P {id: r.i}), (b:P {id: r.j}) ";
+    // the same pair twice in one list is one relationship; a node that is not there gives nothing
+    let r = db
+        .cypher(
+            &format!("{q}MERGE (a)-[:K]->(b)"),
+            &[("rows", pairs(&[(1, 2), (1, 2), (1, 9), (2, 3)]))],
+        )
+        .unwrap();
+    assert_eq!(r.counters.unwrap().relationships_created, 2);
+    assert_eq!(count(), Value::Integer(2));
+    let r = db
+        .cypher(
+            "MATCH (a:P {id: $i}), (b:P {id: $j}) CREATE (a)-[:K {w: 7}]->(b)",
+            &[("i", Value::Integer(9)), ("j", Value::Integer(1))],
+        )
+        .unwrap();
+    assert_eq!(r.counters.unwrap().relationships_created, 0);
+    let r = db
+        .cypher(
+            &format!("{q}CREATE (a)-[:K {{w: 5}}]->(b)"),
+            &[("rows", pairs(&[(3, 1), (3, 2)]))],
+        )
+        .unwrap();
+    let c = r.counters.unwrap();
+    assert_eq!((c.relationships_created, c.properties_set), (2, 2));
+    assert_eq!(failpoints::direct_runs() - before, 3);
+    // a row that fails leaves nothing of the statement
+    assert!(
+        db.cypher(
+            &format!("{q}CREATE (a)-[:K]->(b)"),
+            &[("rows", pairs(&[(2, 1), (1, 2)]))],
+        )
+        .is_err()
+    );
+    assert_eq!(count(), Value::Integer(4));
+    failpoints::set_direct(false);
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+/// What the direct path of a relationship must hand to the steps: each statement is refused, and
+/// leaves nothing.
+#[test]
+fn relationships_that_the_steps_refuse_are_refused_on_the_direct_path_too() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let list = |rows: &[(i64, Value, &str)]| {
+        Value::List(
+            rows.iter()
+                .map(|(i, w, s)| {
+                    Value::Map(BTreeMap::from([
+                        ("i".to_owned(), Value::Integer(*i)),
+                        ("w".to_owned(), w.clone()),
+                        ("s".to_owned(), Value::Text((*s).to_owned())),
+                    ]))
+                })
+                .collect(),
+        )
+    };
+    // (name, schema and rows, statement, parameters)
+    let cases = [
+        (
+            "one-and-one-point-zero",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w, s TEXT); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (id) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.i}), (y:P {id: 2}) MERGE (x)-[e:K {w: r.w}]->(y) ON CREATE SET e.s = r.s",
+            vec![(
+                "rows",
+                list(&[(1, Value::Integer(1), "x"), (1, Value::Real(1.0), "y")]),
+            )],
+        ),
+        (
+            "a-huge-integer-and-its-real",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (id) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.i}), (y:P {id: 2}) MERGE (x)-[:K {w: r.w}]->(y)",
+            vec![(
+                "rows",
+                list(&[
+                    (1, Value::Integer(9_223_000_000_000_000_000), "x"),
+                    (1, Value::Real(9.223e18), "x"),
+                ]),
+            )],
+        ),
+        (
+            "the-smallest-integer-and-its-real",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (id) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.i}), (y:P {id: 2}) MERGE (x)-[:K {w: r.w}]->(y)",
+            vec![(
+                "rows",
+                list(&[
+                    (1, Value::Integer(i64::MIN), "x"),
+                    (1, Value::Real(i64::MIN as f64), "x"),
+                ]),
+            )],
+        ),
+        (
+            "one-and-one-point-zero-in-the-pattern",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), w, s TEXT); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (id) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "UNWIND $rows AS r MATCH (x:P {id: r.i}), (y:P {id: 2}) MERGE (x)-[:K {w: r.w}]->(y)",
+            vec![(
+                "rows",
+                list(&[(1, Value::Integer(1), "x"), (1, Value::Real(1.0), "x")]),
+            )],
+        ),
+        (
+            "a-null-key-elsewhere",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(uid TEXT PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id)); \
+             INSERT INTO k VALUES (NULL, 2, 1); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (uid) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "MATCH (x:P {id: 1}), (y:P {id: 2}) MERGE (x)-[:K {uid: $s}]->(y)",
+            vec![("s", Value::Text("u1".to_owned()))],
+        ),
+        (
+            "null-in-the-key",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), seq INTEGER, PRIMARY KEY(a, b, seq)); \
+             INSERT INTO k VALUES (1, 2, NULL); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+            "MATCH (x:P {id: 1}), (y:P {id: 2}) MERGE (x)-[e:K]->(y) ON CREATE SET e.seq = $s",
+            vec![("s", Value::Integer(3))],
+        ),
+        (
+            "index-under-another-collation",
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1); \
+             CREATE TABLE m(t TEXT COLLATE NOCASE NOT NULL); CREATE UNIQUE INDEX m_t ON m(t COLLATE BINARY); \
+             INSERT INTO m VALUES ('abc'), ('ABC'); \
+             CREATE TABLE l(id INTEGER PRIMARY KEY, p INTEGER, m TEXT); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P, m KEY (t) LABEL M) \
+             EDGE TABLES (l KEY (id) SOURCE KEY (p) REFERENCES p (id) DESTINATION KEY (m) REFERENCES m (t) LABEL L)",
+            "MATCH (x:P {id: 1}), (y:M {t: 'abc'}) CREATE (x)-[:L]->(y)",
+            vec![],
+        ),
+    ];
+    for (name, schema, statement, params) in cases {
+        let path =
+            std::env::temp_dir().join(format!("humemdb-relate-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Database::open(&path).unwrap();
+        db.execute_batch(schema).unwrap();
+        let edge = if name == "index-under-another-collation" {
+            "l"
+        } else {
+            "k"
+        };
+        let rows = || {
+            db.query(&format!("SELECT * FROM {edge}"), &[])
+                .unwrap()
+                .to_values()
+        };
+        let before = rows();
+        failpoints::set_direct(false);
+        let steps = run(&db, statement, &params);
+        failpoints::set_direct(true);
+        let direct = run(&db, statement, &params);
+        failpoints::set_direct(false);
+        assert!(steps.is_err(), "{name}: {steps:?}");
+        assert_eq!(direct, steps, "{name}");
+        assert_eq!(rows(), before, "{name}");
+        drop(db);
+        let _ = std::fs::remove_file(path);
     }
 }

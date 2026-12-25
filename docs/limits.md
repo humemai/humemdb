@@ -25,7 +25,7 @@ What gains nothing:
 
 - Document reads that call `json_extract` stay on SQLite. Every document read of the routed runs ran on SQLite, so routing gained nothing on them.
 - `WITHOUT ROWID` tables are not in the copy, so reads of them stay on SQLite and gain nothing.
-- A read that names a column declared with a collation other than `BINARY` (`NOCASE`, `RTRIM`, or one of your own) stays on SQLite, and so does a `*` that includes such a column. So does a read with `COLLATE` written in it. Reads of other columns and other tables can use the copy. An index with a collation of its own changes nothing here. In 0.6.0, one such column anywhere in the database keeps every read on SQLite.
+- A read that names a column declared with a collation other than `BINARY` (`NOCASE`, `RTRIM`, or one of your own) stays on SQLite, and so does a `*` that includes such a column. So does a read with `COLLATE` written in it. Reads of other columns and other tables can use the copy. An index with a collation of its own changes nothing here. In 0.6.0, any schema text that holds `collate`, such as a collated column or index or a table named `collateral`, keeps every read on SQLite.
 - In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
 
 What it costs:

@@ -39,6 +39,5 @@ HumemDB ships its own SQLite, with FTS5 and `vec1` built in, so search never loa
 - [Using each data model](data-models.md): table, document, key-value, time series, text, vector, and graph, with tested examples
 - [Tables as a graph](mapping.md)
 - [Limits](limits.md)
-- [A skill for coding agents](https://github.com/humemai/humemdb/blob/main/skills/humemdb/SKILL.md): in Claude Code, copy its folder to `~/.claude/skills/humemdb` or a project's `.claude/skills/humemdb`
 
 The source, the issues, and the research notes behind the design are in [humemai/humemdb](https://github.com/humemai/humemdb). HumemDB is licensed under Apache-2.0.

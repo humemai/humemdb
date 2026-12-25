@@ -1041,16 +1041,7 @@ pub fn resolve_with(
                         u.variable.span,
                     ));
                 }
-                // the elements of an empty list written out are none: nothing to carry
-                let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
-                let var = r.push(&u.variable.text, VarKind::Value(t), false);
-                r.vars[var].open_key = any;
-                if r.dated(&list) == (true, false) {
-                    r.dated_vars.insert(var);
-                }
-                if r.carries_entity(&list) {
-                    r.entity_vars.insert(var);
-                }
+                let var = r.push_element(&u.variable.text, &list, t, false);
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -1136,6 +1127,12 @@ fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
 /// Whether an expression matches a pattern, and so reads the graph.
 fn reads_graph(e: &Expr) -> bool {
     matches!(e, Expr::Exists(..)) || children(e).into_iter().any(reads_graph)
+}
+
+/// Whether `e` has brackets over a list, which bind a variable of their own each time written.
+fn binds_element(e: &Expr) -> bool {
+    matches!(e, Expr::Quant(..) | Expr::Comprehension(..))
+        || children(e).into_iter().any(binds_element)
 }
 
 const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
@@ -3260,7 +3257,7 @@ impl Resolver<'_> {
             }
             (e, kinds)
         };
-        reads_graph(a) && canonical(a) == canonical(b)
+        (reads_graph(a) || binds_element(a)) && canonical(a) == canonical(b)
     }
 
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
@@ -3629,6 +3626,7 @@ impl Resolver<'_> {
             Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
             Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
             Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
+            Expr::Comprehension(_, _, _, item) => inside(item),
             Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
             _ => false,
         }
@@ -3995,13 +3993,25 @@ impl Resolver<'_> {
                 "read a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
             ));
         }
-        let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+        Ok(self.push_element(&variable.text, list, lt.element(), true))
+    }
+
+    /// A value variable of the type `t` for the elements of `list`, of `UNWIND` or of the
+    /// brackets of a list.
+    fn push_element(&mut self, name: &str, list: &Expr, t: Type, hidden: bool) -> VarId {
+        // an element of a list of several types (`Json` in a list inside a parameter) brings its
+        // JSON type along; the elements of an empty list written out are none
+        let open =
+            matches!(t, Type::Any | Type::Json) && !matches!(list, Expr::List(xs) if xs.is_empty());
+        let var = self.push(name, VarKind::Value(t), hidden);
+        self.vars[var].open_key = open;
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
         }
-        self.vars[var].open_key =
-            lt.element() == Type::Any && !matches!(list, Expr::List(xs) if xs.is_empty());
-        Ok(var)
+        if self.carries_entity(list) {
+            self.entity_vars.insert(var);
+        }
+        var
     }
 
     /// `read` with the element variable in scope under its name, which hides an outer one.

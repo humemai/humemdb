@@ -133,13 +133,23 @@ A list comprehension builds a list from a list, in reads and in the values that 
 
 A null list gives null. The variable hides an outer one of the same name and is not known outside the brackets. Comprehensions nest.
 
-```cypher
+```text
 MATCH (p:person) WHERE p.id = 1
 WITH collect(p) AS people
 RETURN [x IN people WHERE x.age > 20 | x.name] AS names
 ```
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
+
+A list that is a stored value is read as `UNWIND` reads it:
+
+| The stored value | Read as |
+|---|---|
+| null or missing | null |
+| a number or a boolean | a list of that one value; `true` in an open node or relationship reads as 1 |
+| a map in a JSON column | the list of its values, so `SET p.meta = [x IN p.meta]` puts that list in place of the map |
+| a string in a JSON column | a list of that one string |
+| a string in an open node or relationship | an error, `malformed JSON` |
 
 | Refused | Write instead |
 |---|---|

@@ -1926,25 +1926,10 @@ impl Planner<'_> {
                     self.match_clause(rel, *optional, paths, filter.as_ref(), set_only)?
                 }
                 Clause::Unwind { list, var } => {
-                    if self.tagged_inside(list) {
-                        self.tagged.insert(*var);
-                    }
-                    let mut from = Columns::new();
-                    self.origin(list, &mut from);
-                    self.origins.insert(*var, from);
-                    self.kinds.insert(*var, self.kinds(list));
-                    let list = self.unwound(list)?;
                     let alias = self.name("u");
-                    let mut lay = Layout::value(col(&alias, "value"));
-                    if self.b.vars[*var].open_key {
-                        // what json_each says each element is, so that true stays apart from 1
-                        lay.props
-                            .push((OPEN_JSON_TYPE.to_owned(), col(&alias, "type")));
-                    }
-                    self.cols.insert(*var, lay);
                     Plan::Unwind {
                         input: Box::new(rel),
-                        list,
+                        list: self.bind_element(*var, list, &alias)?,
                         alias,
                     }
                 }
@@ -3530,28 +3515,42 @@ impl Planner<'_> {
         })
     }
 
-    /// What `plan` gives where the element variable `v` of a list is the column `value` of
-    /// `json_each` under a new alias, which is returned with it.
-    fn with_element<T>(
-        &mut self,
-        v: VarId,
-        plan: impl FnOnce(&mut Self, &str) -> Result<T, Error>,
-    ) -> Result<(String, T), Error> {
-        self.quantifiers += 1;
-        let alias = format!("q{}", self.quantifiers);
-        let mut lay = Layout::value(col(&alias, "value"));
+    /// Binds `v` to the elements of `list`, the rows of `json_each` under `alias`: of `UNWIND`,
+    /// or inside the brackets of a list. Gives the list as SQL, null for a null list.
+    fn bind_element(&mut self, v: VarId, list: &Expr, alias: &str) -> Result<SExpr, Error> {
+        if self.tagged_inside(list) {
+            self.tagged.insert(v);
+        }
+        // what a comparison of the variable is checked against
+        let mut from = Columns::new();
+        self.origin(list, &mut from);
+        self.origins.insert(v, from);
+        self.kinds.insert(v, self.kinds(list));
+        let list = self.unwound(list)?;
+        let mut lay = Layout::value(col(alias, "value"));
         if self.b.vars[v].open_key {
             // what json_each says each element is, so that true stays apart from 1
             lay.props
-                .push((OPEN_JSON_TYPE.to_owned(), col(&alias, "type")));
+                .push((OPEN_JSON_TYPE.to_owned(), col(alias, "type")));
         }
-        let outer = self.cols.insert(v, lay);
-        let out = plan(self, &alias);
-        match outer {
-            Some(o) => self.cols.insert(v, o),
-            None => self.cols.remove(&v),
-        };
-        Ok((alias, out?))
+        self.cols.insert(v, lay);
+        Ok(list)
+    }
+
+    /// What `plan` gives where `v` is bound to the elements of `list` under a new alias, with the
+    /// list and the alias. `v` is unbound again after it.
+    fn with_element<T>(
+        &mut self,
+        v: VarId,
+        list: &Expr,
+        plan: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<(SExpr, String, T), Error> {
+        self.quantifiers += 1;
+        let alias = format!("q{}", self.quantifiers);
+        let list = self.bind_element(v, list, &alias)?;
+        let out = plan(self);
+        self.cols.remove(&v);
+        Ok((list, alias, out?))
     }
 
     /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
@@ -3758,9 +3757,7 @@ impl Planner<'_> {
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
-                // a parameter that is null arrives as JSON `null`, one element to json_each
-                let list = self.unwound(list)?;
-                let (alias, pred) = self.with_element(*v, |p, _| p.value(predicate))?;
+                let (list, alias, pred) = self.with_element(*v, list, |p| p.value(predicate))?;
                 SExpr::Quant {
                     kind: *kind,
                     list: Box::new(list),
@@ -3769,13 +3766,7 @@ impl Planner<'_> {
                 }
             }
             Expr::Comprehension(v, list, predicate, item) => {
-                // as UNWIND reads it: a null list is null, and a value that is no list is one
-                let tagged = self.tagged_inside(list);
-                let list = self.unwound(list)?;
-                if tagged {
-                    self.tagged.insert(*v);
-                }
-                let (alias, (pred, item)) = self.with_element(*v, |p, _| {
+                let (list, alias, (pred, item)) = self.with_element(*v, list, |p| {
                     let pred = predicate.as_deref().map(|x| p.value(x)).transpose()?;
                     Ok((pred.map(Box::new), p.json(item)?))
                 })?;
@@ -5073,7 +5064,10 @@ impl Planner<'_> {
             return;
         }
         let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
-        if (matches!(e, Expr::Prop(..)) || value)
+        // the variable of a list inside `e` has no columns outside its brackets
+        let bound = !matches!(e, Expr::Var(v) if !self.cols.contains_key(v));
+        if bound
+            && (matches!(e, Expr::Prop(..)) || value)
             && self.may_hold_text(e)
             && matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float)
         {

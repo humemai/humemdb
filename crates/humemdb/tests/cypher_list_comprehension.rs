@@ -17,6 +17,16 @@ fn db() -> Database {
         &[],
     )
     .unwrap();
+    // a date of a column is compared only where an index finds the values stored in another form
+    let error = db
+        .cypher(
+            "MATCH (p:person) WHERE p.born > date('2000-01-01') RETURN p.id",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    db.execute_batch(&error[error.find("CREATE INDEX").unwrap()..])
+        .unwrap();
     db
 }
 
@@ -281,4 +291,78 @@ fn a_json_column_is_read_and_written() {
             "2",
         )],
     );
+}
+
+/// The variable of a list is typed and checked as the variable of `UNWIND` is.
+#[test]
+fn the_element_is_as_the_variable_of_unwind() {
+    let db = db();
+    // an ordering of numbers beside another one does not plan the element outside its brackets
+    check(
+        &db,
+        &[
+            ("RETURN size([x IN [1, 2, 3] WHERE x > 1]) > 1 AS v", "true"),
+            (
+                "RETURN any(x IN [1, 2, 3] WHERE x > 1) > false AS v",
+                "true",
+            ),
+            (
+                "RETURN size([y IN [1] WHERE any(x IN [1, 2] WHERE x > y)]) >= 1 AS v",
+                "true",
+            ),
+            // dates of two forms are refused, as after UNWIND
+            (
+                "MATCH (p:person) WHERE p.id = 1
+                 RETURN any(x IN [p.born, datetime('2000-01-01T00:00:00Z')] WHERE x > date()) AS v",
+                "error: read.temporal",
+            ),
+            (
+                "MATCH (p:person) WITH collect(p.born) AS bs
+                 RETURN any(x IN bs WHERE x > date('2020-06-01')) AS v",
+                "true",
+            ),
+            // a list of nodes stays refused by UNION through the brackets
+            (
+                "MATCH (p:person) WITH collect(p) AS ps RETURN [x IN ps] AS v
+                 UNION MATCH (p:person) WITH collect(p) AS ps RETURN [x IN ps] AS v",
+                "error: UNION cannot tell two nodes",
+            ),
+            (
+                "MATCH (p:person) RETURN DISTINCT size([x IN [p.id] | x]) AS n
+                 ORDER BY size([x IN [p.id] | x])",
+                "1",
+            ),
+            (
+                "MATCH (p:person) RETURN DISTINCT any(x IN [p.id] WHERE x > 1) AS n
+                 ORDER BY any(x IN [p.id] WHERE x > 1)",
+                "false; true",
+            ),
+        ],
+    );
+    // a list inside a list parameter may mix booleans and strings with other values
+    for (a, b, want) in [
+        (Value::Integer(1), Value::Boolean(true), "[[1,true]]"),
+        (
+            Value::Boolean(true),
+            Value::Text("a".into()),
+            "[[true,'a']]",
+        ),
+    ] {
+        let p = [("l", Value::List(vec![Value::List(vec![a, b])]))];
+        assert_eq!(run(&db, "RETURN [y IN $l | [z IN y | z]] AS v", &p), want);
+        assert_eq!(
+            run(&db, "UNWIND $l AS y RETURN [z IN y | z] AS v", &p),
+            want[1..want.len() - 1]
+        );
+    }
+    // a key of the rows that the brackets do not read may hold bytes
+    let row = [
+        ("id".to_owned(), Value::Integer(5)),
+        ("blob".to_owned(), Value::Blob(vec![1])),
+    ];
+    let rows = [(
+        "rows",
+        Value::List(vec![Value::Map(row.into_iter().collect())]),
+    )];
+    assert_eq!(run(&db, "RETURN [r IN $rows | r.id] AS v", &rows), "[5]");
 }

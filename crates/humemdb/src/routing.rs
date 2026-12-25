@@ -1273,6 +1273,14 @@ impl Database {
             Some(raw)
         };
         if building {
+            // a verdict that depends on the bound values has no estimate yet
+            let pre = match pre {
+                Some(e) => Some(e),
+                None => self
+                    .snapshot(|c| worth::estimate(c, sql, params, facts))
+                    .ok()
+                    .and_then(|e| e.ok()),
+            };
             // a read that saves more than the predicted price of the whole catch-up that runs waits for it on the lock, and
             // then the copy is fresh (#748). The price is a prediction: the lock has no deadline, so a catch-up that runs
             // longer than predicted holds the read for as long

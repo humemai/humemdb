@@ -995,6 +995,8 @@ impl Database {
             shared: &self.shared,
         })?;
         conn.commit_block()?;
+        #[cfg(feature = "analytics")]
+        self.note_writes(&conn);
         Ok(value)
     }
 
@@ -1191,6 +1193,8 @@ impl Database {
     ) -> Result<T> {
         let out = run(&conn);
         conn.after_write(&self.shared);
+        #[cfg(feature = "analytics")]
+        self.note_writes(&conn);
         if conn.in_transaction() {
             let undone = conn.rollback();
             out?;
@@ -1547,7 +1551,13 @@ impl OwnedTransaction {
     /// transaction back by itself (see [`Database::transaction`]), nothing is committed and
     /// this returns [`Error::Rollback`].
     pub fn commit(self) -> Result<()> {
-        self.conn().commit_block()
+        self.conn().commit_block()?;
+        #[cfg(feature = "analytics")]
+        Database {
+            shared: self.shared.clone(),
+        }
+        .note_writes(self.conn());
+        Ok(())
     }
 
     /// Roll back, and give the writer back; `Ok` too when SQLite already rolled it back.

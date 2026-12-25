@@ -79,6 +79,15 @@ use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
 /// every write in that time paid for the log; one more would make the writes pay for a copy that reads have not
 /// wanted since it was made.
 const GIVE_UP_AFTER: u32 = 3;
+/// A copy that a routed read used is kept current in the background (#941): after this many changed rows, or after one
+/// per thousand rows of the copy when that is more (each catch-up also costs time for each row of the copy), the
+/// thread of the copy applies them, so that the next read does not wait for them.
+const KEEP_EVERY: u64 = 10_000;
+/// The background catch-ups that one read answered by the copy pays for: with no read after them, none follows.
+const KEEP_TIMES: u32 = 64;
+/// A backlog of more than this many times `KEEP_EVERY` is left to the read that needs it, which weighs the wait: so a
+/// background catch-up holds a bounded number of changes in memory.
+const KEEP_MOST: u64 = 20;
 const LOG: &str = "humemdb_analytics_log";
 /// The position of the log: the last entry ever written (#823). The counter of `sqlite_sequence` alone is not
 /// enough, because any program may reset it (`DELETE FROM sqlite_sequence` restarts AUTOINCREMENT), and the entries
@@ -152,6 +161,8 @@ enum Work {
     DropLog,
     /// Remove what [`Database::check_copy_readers`] found, for a routed read.
     Remove,
+    /// Apply the changes waiting to a copy that reads use (`Database::note_writes`): never a setup or a build.
+    KeepUp,
 }
 
 /// The copy that this process has open, if any.
@@ -177,14 +188,39 @@ pub(crate) struct State(
     /// What routed reads remember about who may read the copy.
     Mutex<Option<Look>>,
     /// What keeping the copy current has cost ([`CopyWork`]).
-    Work8,
+    Counts,
+    /// The background catch-ups of a copy that reads use (#941).
+    Keep,
 );
+
+#[derive(Default)]
+struct Keep {
+    /// How many background catch-ups the last read that the copy answered still pays for.
+    left: std::sync::atomic::AtomicU32,
+    /// The rows of the copy at that read.
+    rows: std::sync::atomic::AtomicI64,
+    /// The writer's `total_changes` after its last write, and the one from which the changes are counted.
+    written: std::sync::atomic::AtomicU64,
+    mark: std::sync::atomic::AtomicU64,
+    /// Test only: stands for `KEEP_EVERY` when not zero.
+    every: std::sync::atomic::AtomicU64,
+}
+
+impl Keep {
+    fn every(&self) -> u64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        match self.every.load(Relaxed) {
+            0 => KEEP_EVERY.max(self.rows.load(Relaxed).max(0) as u64 / 1000),
+            test => test,
+        }
+    }
+}
 
 /// The counters behind [`CopyWork`], in the order of its fields.
 #[derive(Default)]
-struct Work8([std::sync::atomic::AtomicU64; 8]);
+struct Counts([std::sync::atomic::AtomicU64; 8]);
 
-impl Work8 {
+impl Counts {
     fn add(&self, at: usize, n: u64) {
         self.0[at].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     }
@@ -871,7 +907,7 @@ impl Database {
             }
         }
         *lock(&self.shared.analytics.6) = (-1, -1);
-        let synced = self.sync(&path, &mut slot, &|| false, gate);
+        let synced = self.sync(&path, &mut slot, &|| false, gate, None);
         self.shared
             .analytics
             .10
@@ -916,7 +952,17 @@ impl Database {
         }
         let side = slot.as_mut().expect("sync leaves a copy");
         match self.run_duck_stoppable(&mut side.duck, sql, params) {
-            Ok(rows) => Ok(Gated::Rows(rows, side.schema_version)),
+            Ok(rows) => {
+                // a routed read used the copy: it is kept current for a while (#941)
+                if gate.is_some() {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let keep = &self.shared.analytics.11;
+                    keep.rows.store(side.rows, Relaxed);
+                    keep.mark.store(keep.written.load(Relaxed), Relaxed);
+                    keep.left.store(KEEP_TIMES, Relaxed);
+                }
+                Ok(Gated::Rows(rows, side.schema_version))
+            }
             Err(e) if crate::exact_sum::gave_up(&e) => {
                 Ok(Gated::GaveUp(e, side.watermark, side.schema_version))
             }
@@ -1300,7 +1346,7 @@ impl Database {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let mut unrepaid = 0;
-        if !matches!(work, Work::DropLog | Work::Remove) {
+        if !matches!(work, Work::DropLog | Work::Remove | Work::KeepUp) {
             // the work is not repaid until a read is answered by the copy (`Memo::backoff`, #748)
             unrepaid = self
                 .shared
@@ -1338,6 +1384,9 @@ impl Database {
                     Ok(())
                 } else if work == Work::DropLog {
                     db.drop_useless_log()
+                } else if work == Work::KeepUp {
+                    db.keep_up();
+                    Ok(())
                 } else if work == Work::Build && unrepaid > GIVE_UP_AFTER {
                     db.give_up_capture()
                 } else {
@@ -1506,9 +1555,80 @@ impl Database {
         Ok(())
     }
 
+    /// After a write on the writer's connection `c`: when a read that the copy answered pays for it, and enough rows
+    /// have changed since, the thread of the copy applies them (#941). With no such read it only notes the count.
+    pub(crate) fn note_writes(&self, c: &Connection) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let keep = &self.shared.analytics.11;
+        // the writes of this handle only: what another process writes waits for a read, as before
+        let total = c.conn.total_changes();
+        keep.written.store(total, Relaxed);
+        if keep.left.load(Relaxed) == 0 {
+            return;
+        }
+        let mark = keep.mark.load(Relaxed);
+        // a new connection counts from 0
+        if mark > total {
+            keep.mark.store(total, Relaxed);
+            return;
+        }
+        let every = keep.every();
+        // a row that the copy holds counts twice: the row, and the entry its trigger writes to the log
+        if total - mark < every.saturating_mul(2)
+            // other work on the copy, or one that failed: looked at again at a later write
+            || !matches!(*lock(&self.shared.analytics.2), Build::Idle)
+        {
+            return;
+        }
+        keep.mark.store(total, Relaxed);
+        // only a writer takes one off, and the writer is one connection
+        keep.left
+            .store(keep.left.load(Relaxed).saturating_sub(1), Relaxed);
+        // a read that arrives meanwhile and saves more than this waits for it
+        let price = &self.shared.judged.catch_up_price_ns;
+        let rows = keep.rows.load(Relaxed).max(0) as f64;
+        price.store(
+            crate::worth::cost::catchup_ns(rows, i64::try_from(every).unwrap_or(i64::MAX)) as u64,
+            Relaxed,
+        );
+        if !matches!(self.start_work(Work::KeepUp, None), Started::Building) {
+            price.store(0, Relaxed);
+        }
+    }
+
+    /// The background catch-up of [`Database::note_writes`]. It applies the log to a copy that is there and usable, and
+    /// does nothing else: a setup or a rebuild is for a read to ask for. A failure ends the background catch-ups until
+    /// the next read that the copy answers; the read that meets the same failure handles it as before.
+    fn keep_up(&self) {
+        let most = self.shared.analytics.11.every().saturating_mul(KEEP_MOST);
+        let kept = self.run_copy_work(Some(i64::try_from(most).unwrap_or(i64::MAX)));
+        if !matches!(kept, Ok(None)) && !kept.as_ref().is_err_and(busy) {
+            self.shared
+                .analytics
+                .11
+                .left
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Test only: a background catch-up after this many changed rows, not `KEEP_EVERY`.
+    #[doc(hidden)]
+    pub fn set_copy_keep_every(&self, rows: u64) {
+        self.shared
+            .analytics
+            .11
+            .every
+            .store(rows, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn build_copy(&self) -> Result<()> {
+        self.run_copy_work(None).map(|_| ())
+    }
+
+    /// A build or catch-up on the thread of the copy; with `keep`, a catch-up only (see [`Database::sync`]).
+    fn run_copy_work(&self, keep: Option<i64>) -> Result<Option<String>> {
         let Some(file) = self.path() else {
-            return Ok(());
+            return Ok(None);
         };
         let path = sidecar_path(file);
         let mut slot = lock(&self.shared.analytics.0);
@@ -1536,8 +1656,8 @@ impl Database {
                 gone
             },
             None,
+            keep,
         )
-        .map(|_| ())
     }
 
     /// The state of the copy for the router: the changes pending beyond its watermark and the log's
@@ -1616,6 +1736,7 @@ impl Database {
         slot: &mut Option<Sidecar>,
         abandon: &dyn Fn() -> bool,
         gate: Option<Gate<'_>>,
+        keep: Option<i64>,
     ) -> Result<Option<String>> {
         // asked again before rows are written: the permissions or the umask may have changed since the read that
         // wanted this work was judged, or another process may have left a wider file
@@ -1636,9 +1757,10 @@ impl Database {
         for _ in 0..4 {
             // a gated read never waits for SQLite's write lock; the others wait as any write does
             let mark = |prev: &str| self.mark_token(prev, gate.is_none());
-            match self
-                .snapshot(|c| step(c, path, slot, abandon, gate, &self.shared.analytics, &mark))?
-            {
+            match self.snapshot(|c| {
+                let state = &self.shared.analytics;
+                step(c, path, slot, abandon, gate, keep, state, &mark)
+            })? {
                 Step::Done { trim } => {
                     if let Some(watermark) = trim {
                         // the entries the copy has taken: a failure leaves them for the next call
@@ -2302,6 +2424,8 @@ fn step(
     slot: &mut Option<Sidecar>,
     abandon: &dyn Fn() -> bool,
     gate: Option<Gate<'_>>,
+    // a background catch-up of at most this many changes (`Database::keep_up`)
+    keep: Option<i64>,
     state: &State,
     mark: &dyn Fn(&str) -> Result<String>,
 ) -> Result<Step> {
@@ -2312,7 +2436,11 @@ fn step(
     state.set_keeps_log(read.present);
     let schema_version = read.version;
     if !read.present || read.triggers.as_deref() != Some(&schema_version.to_string()) {
-        return Ok(gate.map_or(Step::Setup, |_| Step::Refused(NEEDS_WORK.into())));
+        return Ok(if gate.is_none() && keep.is_none() {
+            Step::Setup
+        } else {
+            Step::Refused(NEEDS_WORK.into())
+        });
     }
     let epoch = read
         .epoch
@@ -2357,12 +2485,19 @@ fn step(
             return Ok(Step::Refused(why));
         }
     }
+    if let Some(most) = keep
+        && !slot
+            .as_ref()
+            .is_some_and(|s| usable && high - s.watermark <= most)
+    {
+        return Ok(Step::Refused(NEEDS_WORK.into()));
+    }
     // nothing to apply, and the counts agreed at this position of the log: the list of the tables, which only the
     // catch-up, the counts and a rebuild read, is not taken (#616)
     if usable
         && slot
             .as_ref()
-            .is_some_and(|s| s.watermark == high && s.counted == Some(high))
+            .is_some_and(|s| s.watermark == high && (keep.is_some() || s.counted == Some(high)))
     {
         return Ok(Step::Done {
             trim: low.is_some_and(|l| l < high).then_some(high),
@@ -2395,6 +2530,13 @@ fn step(
             state.10.add(at, 1);
             state.10.add(at + 1, started.elapsed().as_nanos() as u64);
             state.10.add(at + 2, (high - from) as u64);
+        }
+        // A background catch-up takes no counts: `counted` stays at an older position, so the next read that uses the
+        // copy counts before it answers, as it does after its own catch-up.
+        if keep.is_some() {
+            return Ok(Step::Done {
+                trim: applied.then_some(high),
+            });
         }
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but

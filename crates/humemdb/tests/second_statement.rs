@@ -54,6 +54,12 @@ fn a_refused_second_statement_changes_nothing() {
         "INSERT INTO t VALUES (1); PRAGMA foreign_keys = OFF",
         ";; SELECT ';' -- ;\n ; /* ; */ PRAGMA foreign_keys = OFF;",
         "SELECT 1; \u{feff}PRAGMA foreign_keys = OFF",
+        // a `;` in quoted text, then what looks like the start of a comment
+        "SELECT ';--'; PRAGMA foreign_keys = OFF",
+        "SELECT ';/*'; PRAGMA foreign_keys = OFF",
+        // to SQLite a variable takes its parentheses with it, quotes and comment marks too
+        "SELECT $a('); PRAGMA foreign_keys = OFF",
+        "SELECT :a(--); PRAGMA foreign_keys = OFF",
     ] {
         refused(db.query(sql, &[]));
         refused(db.execute(sql, &[]));
@@ -114,4 +120,24 @@ fn one_statement_with_semicolons_still_runs() {
     ] {
         assert_eq!(value(db.query(sql, &[])), Value::Integer(3), "{sql}");
     }
+}
+
+#[test]
+fn a_statement_is_one_as_sqlite_reads_it() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE t(x)", &[]).unwrap();
+    // a byte-order mark is a blank, as in a text read from a file
+    db.execute_batch(
+        "\u{feff}INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); INSERT INTO t VALUES (3)",
+    )
+    .unwrap();
+    let count = "SELECT count(*) FROM t;\u{feff}";
+    assert_eq!(value(db.query(count, &[])), Value::Integer(3));
+    db.execute(
+        "\u{feff}CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END",
+        &[],
+    )
+    .unwrap();
+    let one = Value::Integer(1);
+    assert_eq!(value(db.query("SELECT $a(;x)", &[one.clone()])), one);
 }

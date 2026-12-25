@@ -267,6 +267,9 @@ thread_local! {
 /// has no check of its own.
 pub(crate) const LIMIT_EVERY: i32 = 1000;
 
+/// The most instructions between two looks, whatever the caller's check asks for ([`crate::Progress::every`]).
+pub(crate) const LIMIT_EVERY_MAX: i32 = 10_000;
+
 /// Asked by SQLite while a statement runs: whether the time it got first is up.
 pub(crate) fn time_is_up() -> bool {
     LIMIT.with(|l| match l.get() {
@@ -291,6 +294,8 @@ fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
     let end = std::time::Instant::now() + std::time::Duration::from_nanos(ns as u64);
     LIMIT.with(|l| l.set(Limit::Until(end)));
     match read() {
+        // a statement of a compile that was stopped, and the compile went on without it
+        Ok(_) if peek_note() == Some(Note::Stopped) => Err(crate::interrupted()),
         Ok(v) => Ok(Some(v)),
         Err(e)
             if crate::is_interrupt(&e)
@@ -328,10 +333,12 @@ impl Database {
     ) -> Result<First<T>> {
         let judged = &self.shared.judged;
         let known = automatic.then(|| judged.quick(sql)).flatten();
-        if let Some(ns) = known
-            && let Some(rows) = within(ns, &lite)?
-        {
-            return Ok(First::Quick(rows));
+        if let Some(ns) = known {
+            if let Some(rows) = within(ns, &lite)? {
+                return Ok(First::Quick(rows));
+            }
+            // another value of a parameter: the next read of this text is chosen anew, with what DuckDB takes by then
+            judged.set_quick(sql, 0.0);
         }
         let copy = self.try_copy(sql, params, automatic, known.is_some());
         let (Err(_), Some(Note::Quick(ns))) = (&copy, peek_note()) else {
@@ -423,7 +430,8 @@ impl Memo {
         })
     }
 
-    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
+    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice. Zero: one that
+    /// started there did not.
     fn set_quick(&self, sql: &str, ns: f64) {
         with_key(sql, |key| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
@@ -1118,8 +1126,9 @@ impl Database {
         facts: &Facts,
         tried: bool,
     ) -> std::result::Result<(String, Estimate, Option<u64>), String> {
-        // SQLite first, for a share of what DuckDB takes with the wait for the copy (#947)
-        let quick_first = |e: &Estimate, wait: f64| {
+        // SQLite first, for a share of what DuckDB takes (#947). A wait for the copy is not in it: a read that takes
+        // longer than that share is one that a fresh copy wins, and the choice below goes on to the wait or the catch-up
+        let quick_first = |e: &Estimate| {
             let first = !tried
                 && e.may_end_early
                 && self
@@ -1128,9 +1137,7 @@ impl Database {
                     .observing
                     .load(std::sync::atomic::Ordering::Relaxed);
             if first {
-                note(Some(Note::Quick(
-                    worth::cost::QUICK_SHARE * (e.duck_ns() + wait),
-                )));
+                note(Some(Note::Quick(worth::cost::QUICK_SHARE * e.duck_ns())));
             }
             first
         };
@@ -1199,7 +1206,7 @@ impl Database {
                 && v.saving > price
             {
                 let est = pre.expect("pre").expect("sized").with_observed(seen);
-                if quick_first(&est, price) {
+                if quick_first(&est) {
                     return Err(QUICK.into());
                 }
                 return Ok((
@@ -1286,7 +1293,7 @@ impl Database {
         let missed = self.shared.missed.get();
         let wait = worth::cost::catchup_ns(est.duck_rows, pending);
         let held_back = verdict.catch_up && !worth::due(verdict.saving, missed, wait, debt);
-        if (verdict.duckdb || verdict.catch_up) && !held_back && quick_first(&est, wait) {
+        if (verdict.duckdb || verdict.catch_up) && !held_back && quick_first(&est) {
             return Err(QUICK.into());
         }
         if verdict.catch_up && !held_back && rebuild.is_none() {

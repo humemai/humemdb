@@ -140,7 +140,8 @@ pub(crate) struct Estimate {
     pub duck_observed_ns: Option<f64>,
     /// `sqlite_ns` is the most the plan can take, and SQLite may end long before (#947): the statement starts from a
     /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
-    /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
+    /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table, and
+    /// so does one `SELECT` that sorts or groups the whole table before its `LIMIT`.
     pub may_end_early: bool,
 }
 
@@ -429,10 +430,16 @@ pub(crate) fn estimate(
     let mut rows = plan.query(params_from_iter(params.iter()))?;
     // the steps by parent: the steps of one parent are one nested loop
     let mut groups: BTreeMap<i64, Vec<Step>> = BTreeMap::new();
+    // the parents whose rows are all read before the first one comes out
+    let mut sorted: HashSet<i64> = HashSet::new();
     while let Some(r) = rows.next()? {
         let (parent, detail): (i64, String) = (r.get(1)?, r.get(3)?);
         if let Some(step) = parse(&detail) {
             groups.entry(parent).or_default().push(step);
+        } else if detail == "USE TEMP B-TREE FOR ORDER BY"
+            || detail == "USE TEMP B-TREE FOR GROUP BY"
+        {
+            sorted.insert(parent);
         }
     }
     drop(rows);
@@ -444,7 +451,10 @@ pub(crate) fn estimate(
     if groups.is_empty() {
         return Ok(Ok(None));
     }
-    est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
+    let sorts_all = groups.len() == 1 && groups.keys().all(|p| sorted.contains(p));
+    est.may_end_early = words
+        .iter()
+        .any(|w| w == "exists" || (w == "limit" && !sorts_all))
         || groups.values().all(|steps| steps[0].search);
     for steps in groups.values() {
         let mut loops = 1.0_f64;
@@ -528,6 +538,11 @@ mod tests {
                 "SELECT k.n, count(*) FROM t CROSS JOIN k ON k.id = t.y GROUP BY 1",
                 false,
             ),
+            (
+                "SELECT y, count(*) FROM t GROUP BY y ORDER BY 2 DESC LIMIT 3",
+                false,
+            ),
+            ("SELECT * FROM t ORDER BY y LIMIT 3", false),
             ("SELECT * FROM t WHERE ts >= 5", true),
             ("SELECT y, count(*) FROM t WHERE id >= 5 GROUP BY y", true),
             ("SELECT * FROM t WHERE ts = 5", true),

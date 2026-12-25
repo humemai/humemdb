@@ -164,7 +164,8 @@ fn is_interrupt(e: &Error) -> bool {
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
 /// database.
 ///
-/// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
+/// SQLite calls it for its own statements; with the feature `analytics`, at least every 10,000 instructions. A read on the
+/// DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// the catch-up that a read makes before it runs is not stopped.
 #[derive(Clone)]
@@ -2768,18 +2769,23 @@ impl Connection {
         conn.set_prepared_statement_cache_capacity(STATEMENTS);
         // the caller's check comes first: a stop that it asked for is an error, and never the end of a time limit
         match progress {
-            Some(p) => {
+            // SQLite takes zero or less as no check at all
+            Some(p) if p.every > 0 => {
                 let check = p.check.clone();
+                #[cfg(feature = "analytics")]
+                let every = p.every.min(routing::LIMIT_EVERY_MAX);
+                #[cfg(not(feature = "analytics"))]
+                let every = p.every;
                 #[cfg(feature = "analytics")]
                 let check = move || check() || routing::time_is_up();
                 #[cfg(not(feature = "analytics"))]
                 let check = move || check();
-                conn.progress_handler(p.every, Some(check))?;
+                conn.progress_handler(every, Some(check))?;
             }
             #[cfg(feature = "analytics")]
-            None => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
+            _ => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
             #[cfg(not(feature = "analytics"))]
-            None => {}
+            _ => {}
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),

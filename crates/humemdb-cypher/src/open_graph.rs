@@ -245,9 +245,7 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
     let dl = literal(&format!("humemdb_open_del_{table}"));
     let reg = format!("SELECT nid FROM {PROXY_TABLE} WHERE tbl = {tl} AND key = +OLD.{k}");
     vec![
-        format!(
-            "CREATE TABLE IF NOT EXISTS {PROXY_TABLE} (nid INTEGER PRIMARY KEY REFERENCES {NODE_TABLE} (nid) ON DELETE CASCADE, tbl TEXT NOT NULL, key, UNIQUE (tbl, key))"
-        ),
+        registry_ddl(),
         // the table may have been dropped and made again, which removes its triggers and not
         // the registry rows or the relationships that named its old rows: with no trigger, what
         // the registry holds for the table is stale
@@ -267,6 +265,13 @@ pub fn proxy_ddl(table: &str, key: &str) -> Vec<String> {
              UPDATE {PROXY_TABLE} SET key = NEW.{k} WHERE tbl = {tl} AND key = +OLD.{k}; END"
         ),
     ]
+}
+
+/// The registry table ([`PROXY_TABLE`]).
+pub fn registry_ddl() -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {PROXY_TABLE} (nid INTEGER PRIMARY KEY REFERENCES {NODE_TABLE} (nid) ON DELETE CASCADE, tbl TEXT NOT NULL, key, UNIQUE (tbl, key))"
+    )
 }
 
 /// The registry row of the row of `table` whose key is the expression `key` (null when there is

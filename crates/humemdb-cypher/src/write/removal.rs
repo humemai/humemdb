@@ -542,6 +542,17 @@ impl<'a> Writer<'a> {
 
         self.schema_checks(&doomed_nodes, &doomed, &whole, &mut out);
 
+        // a type that the statement also creates has sources for tables that no relationship
+        // has joined yet: the queries below read the registry, which may not be there
+        let reads_registry = (0..m.relationships.len()).any(|j| {
+            let r = &m.relationships[j];
+            m.open_kind(j).is_some() && [&r.from, &r.to].iter().any(|e| m.is_proxy_end(e))
+        });
+        if reads_registry && m.open.as_ref().is_some_and(|o| !o.registry) {
+            out.before
+                .push(execute_step(crate::open_graph::registry_ddl()));
+        }
+
         // rows whose key is null would read as no target
         let mut keyed: BTreeMap<&str, (&[String], At)> = BTreeMap::new();
         for (node, at) in doomed_nodes.values() {
@@ -727,6 +738,13 @@ impl<'a> Writer<'a> {
                 ),
             ));
         }
+        // the codes of the sources of the open graph's edge table: they share its rows, so a row
+        // that one of them lists is deleted whichever of them finds it
+        let open_codes: Vec<i64> = doomed
+            .values()
+            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
+            .map(|(e, _)| e.code())
+            .collect();
         // Neo4j's check at the commit: no relationship of a removed node is left
         for (&n, (node, at)) in &doomed_nodes {
             if !nodes[&n].1 {
@@ -743,10 +761,18 @@ impl<'a> Writer<'a> {
                         "FROM {from} JOIN {GONE_SQL} AS g ON g.\"s\" = {n} AND g.\"d\" = 0 AND {}",
                         is_entry("g", ends[i], &node.key)
                     );
-                    if doomed.contains_key(&j) {
+                    let listed = if m.open_kind(j).is_some() {
+                        open_codes.clone()
+                    } else if doomed.contains_key(&j) {
+                        vec![edge.code()]
+                    } else {
+                        Vec::new()
+                    };
+                    for (n, &code) in listed.iter().enumerate() {
                         rest.push_str(&format!(
-                            " WHERE NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
-                            entry_of("r", edge.code(), "w", &edge.key)
+                            " {} NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
+                            if n == 0 { "WHERE" } else { "AND" },
+                            entry_of("r", code, "w", &edge.key)
                         ));
                     }
                     // the open graph's source with no type stands for any
@@ -807,11 +833,6 @@ impl<'a> Writer<'a> {
         // the sources of the open graph's edge table share its rows (one row may be found by
         // several, as the relationship between two declared rows is by each of their ends), so
         // they are removed together and a row is counted once
-        let open_codes: Vec<i64> = doomed
-            .values()
-            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
-            .map(|(e, _)| e.code())
-            .collect();
         let mut open_done = false;
         for (edge, at) in doomed.values().filter(|(e, _)| e.holder.is_none()) {
             let (in_set, left) = if open_codes.len() > 1
@@ -968,11 +989,14 @@ impl<'a> Writer<'a> {
                         continue;
                     }
                     out.steps.push(check);
-                    // and after all writes, by the key that is gone
-                    if end.referenced.len() == node.key.len()
+                    // and after all writes, by the key that is gone. Not for a row of a table of
+                    // the user's in the open graph: its registry row went with it
+                    let registered = m.open_kind(j).is_some() && m.is_proxy_end(end);
+                    if !registered
+                        && end.referenced.len() == node.key.len()
                         && node.key.iter().all(|k| has(&end.referenced, k))
                     {
-                        let mut by_key: Vec<String> = node
+                        let by_key: Vec<String> = node
                             .key
                             .iter()
                             .enumerate()
@@ -984,12 +1008,6 @@ impl<'a> Writer<'a> {
                                 Some(format!("w.{} = g.\"k{slot}\"", quote(&end.columns[i])))
                             })
                             .collect();
-                        // a row of a table of the user's is named through the registry
-                        if m.open_kind(j).is_some() && m.is_proxy_end(end) {
-                            by_key = names_node(m, j, end, |_| "g.\"k0\"".to_owned(), "w")
-                                .into_iter()
-                                .collect();
-                        }
                         out.after.push(self.gone_refusal(
                             at,
                             &format!("a row of the table {} refers to a node that the statement deleted: check the table's triggers", edge.table),

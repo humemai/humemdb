@@ -2206,3 +2206,42 @@ fn the_registry_is_searched_by_the_key_in_a_read_and_in_the_triggers() {
         assert!(!sql.contains("key = OLD."), "{sql}");
     }
 }
+
+// Neo4j deletes a relationship and its nodes in one DELETE: the row is listed under the code of
+// one source of the edge table, and every other source of it must take it as listed
+#[test]
+fn a_relationship_and_its_nodes_are_deleted_by_one_delete() {
+    for likes in [false, true] {
+        for delete in [
+            "MATCH (a:N)-[r:R]->(b:N) DELETE r, a, b",
+            "MATCH (a:N)-[r]->(b:N) DELETE r, a, b",
+            "MATCH (p:Pet)-[r:Q]->(n) DELETE r, p",
+            "MATCH (p:Pet)-[r:Q]->(n) DELETE r, p, n",
+        ] {
+            // the Pet has a LIKES relationship too, which keeps it
+            if likes && delete.contains("Pet") {
+                continue;
+            }
+            let db = pets(likes, true);
+            let before = relationships(&db);
+            db.cypher(delete, &[])
+                .unwrap_or_else(|e| panic!("{delete}, {likes}: {e}"));
+            assert_eq!(relationships(&db), before - 1, "{delete}, {likes}");
+        }
+    }
+}
+
+// a CREATE that names the type gives the DELETE sources for tables that have no registry yet
+#[test]
+fn a_create_and_a_delete_of_one_type_run_before_there_is_a_registry() {
+    // the second creates one relationship for each of the two nodes that it matched
+    for (query, left) in [
+        ("MATCH ()-[r:R]->() CREATE (:N)-[:R]->(:N) DELETE r", 1),
+        ("MATCH (n:N) CREATE (:N)-[:R]->(:N) DETACH DELETE n", 2),
+    ] {
+        let db = pets(false, false);
+        db.cypher(query, &[])
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        assert_eq!(relationships(&db), left, "{query}");
+    }
+}

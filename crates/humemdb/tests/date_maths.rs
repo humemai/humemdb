@@ -1102,3 +1102,19 @@ fn a_value_of_unknown_type_is_looked_at_row_by_row() {
     let error = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
     assert!(error.contains("ArgumentError"), "{q}: {error}");
 }
+
+/// An optional filter: the guard holds when the parameter is null, as in Neo4j.
+#[test]
+fn a_guard_keeps_a_null_parameter_from_the_datetime() {
+    let db = events();
+    let none = [("n", Value::Null)];
+    for q in [
+        "MATCH (e:Event) WHERE $n IS NULL OR e.at >= datetime({epochMillis: $n}) RETURN e.name ORDER BY e.n",
+        "MATCH (e:Event) WHERE $n IS NULL OR date(e.at) = date(datetime({epochMillis: $n})) RETURN e.name ORDER BY e.n",
+    ] {
+        assert_eq!(names(&db, q, &none), ["new", "old"], "{q}");
+    }
+    let q = "RETURN CASE WHEN $n IS NULL THEN null ELSE datetime({epochMillis: $n}) END";
+    let rows = db.cypher(q, &none).unwrap();
+    assert!(matches!(rows.to_values()[0][0], Value::Null), "{q}");
+}

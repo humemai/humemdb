@@ -4590,23 +4590,27 @@ impl Resolver<'_> {
     /// long after 1970. As in Neo4j, `x` is an integer, and a null is an error, not a null.
     fn epoch_datetime(&mut self, x: &ast::Expr, unit: i64, agg: bool) -> Result<Expr, Error> {
         let value = self.expr(x, agg)?;
-        match type_of(self.m, &self.vars, &value) {
-            Type::Integer | Type::Any => {}
-            Type::Null => {
-                return Err(self.semantic(
-                    "ArgumentError",
-                    "datetime() takes an integer of epochMillis or epochSeconds, not null".into(),
-                    x.span,
-                ));
-            }
-            t => {
-                return Err(self.type_error(
-                    "datetime() takes an integer of epochMillis or epochSeconds",
-                    &t,
-                    "convert it with toInteger()",
-                    x.span,
-                ));
-            }
+        // only a written null is refused here: a parameter or a row that is null raises when the
+        // call runs, so a CASE or an OR that guards it holds
+        if value == Expr::Null {
+            return Err(self.semantic(
+                "ArgumentError",
+                "datetime() takes an integer of epochMillis or epochSeconds, not null".into(),
+                x.span,
+            ));
+        }
+        let t = type_of(self.m, &self.vars, &value);
+        if !matches!(t, Type::Integer | Type::Null | Type::Any) {
+            let fix = match t {
+                Type::Float | Type::String => "convert it with toInteger()",
+                _ => "give the number since 1970, or compare the date or datetime itself",
+            };
+            return Err(self.type_error(
+                "datetime() takes an integer of epochMillis or epochSeconds",
+                &t,
+                fix,
+                x.span,
+            ));
         }
         Ok(Expr::Call(Func::FromEpoch, vec![value, Expr::Int(unit)]))
     }

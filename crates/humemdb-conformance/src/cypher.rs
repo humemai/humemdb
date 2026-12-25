@@ -1101,6 +1101,10 @@ fn write_steps(
                 humemdb_cypher::write::hold(&mut Host(db), columns)
                     .map_err(|e| write_error(&e, "hold"))?;
             }
+            Step::Carry { columns } => {
+                humemdb_cypher::write::hold_carried(&mut Host(db), columns)
+                    .map_err(|e| write_error(&e, "hold"))?;
+            }
             Step::Gone { columns } => {
                 humemdb_cypher::write::hold_gone(&mut Host(db), columns)
                     .map_err(|e| write_error(&e, "hold"))?;

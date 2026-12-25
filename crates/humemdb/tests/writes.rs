@@ -502,6 +502,39 @@ fn a_failed_write_changes_nothing_and_a_block_keeps_its_earlier_writes() {
 }
 
 #[test]
+fn a_statement_that_goes_on_after_a_write_is_all_or_nothing() {
+    let (_file, db) = database();
+    db.execute_batch(
+        "CREATE TRIGGER third BEFORE INSERT ON note WHEN new.body = '3' \
+         BEGIN SELECT RAISE(ABORT, 'no third'); END",
+    )
+    .unwrap();
+    let failing = "CREATE (n:note {body: '1'}) WITH n CREATE (:note {body: '3'})";
+    assert!(db.cypher(failing, &[]).is_err());
+    assert_eq!(count(&db, "note"), Value::from(0));
+    db.transaction(|tx| {
+        tx.execute("INSERT INTO note(body) VALUES ('kept')", &[])?;
+        assert!(tx.cypher(failing, &[]).is_err());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count(&db, "note"), Value::from(1));
+    // the carried rows are gone after each run, so a second run passes on only its own
+    for _ in 0..2 {
+        let rows = db
+            .cypher(
+                "CREATE (a:note {body: 'a'}) WITH a CREATE (:note {body: a.body + 'b'}) \
+                 WITH a RETURN a.body AS body",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rows.to_values(), vec![vec![Value::from("a")]]);
+        assert_eq!(rows.counters.unwrap().nodes_created, 2);
+    }
+    assert_eq!(count(&db, "note"), Value::from(5));
+}
+
+#[test]
 fn the_held_table_is_kept_between_calls_and_made_again_when_it_has_to_be() {
     let (_file, db) = database();
     // the writer's own temp schema, which a block reads

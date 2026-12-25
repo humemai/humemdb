@@ -865,6 +865,67 @@ impl<'a> Planner<'a> {
         (rel, alias)
     }
 
+    /// [`Planner::held_rows`], with the JSON type beside each value of unknown type, which is
+    /// in the column of the value's name and `_t`.
+    fn typed_rows(
+        &mut self,
+        table: &str,
+        vars: &[(VarId, String)],
+        deleted: &BTreeSet<VarId>,
+    ) -> Plan {
+        let (rel, alias) = self.held_rows(table, vars, deleted);
+        for (v, column) in vars {
+            if self.b.vars[*v].open_key
+                && let Some(lay) = self.cols.get_mut(v)
+            {
+                lay.props.push((
+                    OPEN_JSON_TYPE.to_owned(),
+                    col(&alias, &format!("{column}_t")),
+                ));
+            }
+        }
+        rel
+    }
+
+    /// The JSON type beside the value of `v`.
+    fn json_type_of(&self, v: VarId) -> Result<SExpr, Error> {
+        let lay = self.layout(v)?;
+        match lay.props.iter().find(|(n, _)| n == OPEN_JSON_TYPE) {
+            Some((_, e)) => Ok(e.clone()),
+            None => Err(self.refuse(
+                "write.multipart",
+                "a WITH between writes does not pass on this value of unknown type: split it into statements in one transaction block",
+            )),
+        }
+    }
+
+    /// The rows that a `WITH` between writes passes on: the key of each node and relationship,
+    /// and each value.
+    fn passed_on(&mut self, rel: Plan, with: &Projection) -> Result<Plan, Error> {
+        let mut items = vec![(SExpr::Int(1), "one".to_owned())];
+        for it in &with.items {
+            let column = crate::write::carried_column(it.var);
+            let value = match &it.expr {
+                Expr::Var(v) => self.layout(*v)?.id.clone(),
+                e if matches!(self.b.vars[it.var].kind, VarKind::Value(Type::List(_))) => {
+                    self.list(e)?
+                }
+                e => self.value(e)?,
+            };
+            items.push((value, column.clone()));
+            if self.b.vars[it.var].open_key
+                && let Expr::Var(v) = &it.expr
+            {
+                items.push((self.json_type_of(*v)?, format!("{column}_t")));
+            }
+        }
+        Ok(Plan::Project {
+            input: Box::new(rel),
+            items,
+            distinct: false,
+        })
+    }
+
     /// The checks to run before the statement.
     fn checks(&self) -> Vec<String> {
         let mut checks = Vec::new();
@@ -985,6 +1046,8 @@ pub(crate) enum Keep<'a> {
     Key(VarId),
     /// A value variable.
     Value(VarId),
+    /// The JSON type that goes beside a value variable of unknown type.
+    JsonType(VarId),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
     /// What a map holds at a path of keys, a value to write.
@@ -1039,15 +1102,22 @@ pub(crate) fn plan_write(
     keep: &[(Keep<'_>, String)],
     held: &str,
     returning: Option<(&Projection, &[(VarId, String)])>,
+    seed: Option<&[(VarId, String)]>,
     deleted: &BTreeSet<VarId>,
     computes: &[Compute<'_>],
 ) -> Result<PlannedWrite, Error> {
     let mut p = Planner::new(text, bound, mapping);
-    let rel = p.run(reading)?;
+    let start = match seed {
+        // the rows that the part before this one passed on (#939)
+        Some(vars) => p.typed_rows(crate::write::CARRIED, vars, &BTreeSet::new()),
+        None => Plan::Unit,
+    };
+    let rel = p.run_from(start, reading)?;
     let mut items = vec![(SExpr::Int(1), "one".to_owned())];
     fn kept(p: &mut Planner<'_>, k: &Keep<'_>) -> Result<SExpr, Error> {
         Ok(match k {
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
+            Keep::JsonType(v) => p.json_type_of(*v)?,
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
             Keep::Entry(base, path) => SExpr::Call(
@@ -1094,8 +1164,12 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let (rel, _) = p.held_rows(held, vars, deleted);
-            let mut plan = p.projection(rel, projection)?;
+            let rel = p.typed_rows(held, vars, deleted);
+            let mut plan = if projection.last {
+                p.projection(rel, projection)?
+            } else {
+                p.passed_on(rel, projection)?
+            };
             p.prune(&mut plan)?;
             Some((plan, std::mem::take(&mut p.binds)))
         }
@@ -1752,7 +1826,10 @@ impl Planner<'_> {
     }
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
-        let mut rel = Plan::Unit;
+        self.run_from(Plan::Unit, clauses)
+    }
+
+    fn run_from(&mut self, mut rel: Plan, clauses: &[Clause]) -> Result<Plan, Error> {
         for (i, c) in clauses.iter().enumerate() {
             rel = match c {
                 Clause::Match {

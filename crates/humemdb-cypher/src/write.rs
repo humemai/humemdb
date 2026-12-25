@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod chain;
 mod direct;
 mod linking;
 mod merging;
@@ -25,6 +26,8 @@ mod relate;
 mod removal;
 mod upsert;
 
+pub use chain::CARRIED;
+pub(crate) use chain::column as carried_column;
 pub use direct::{
     Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, Source as DirectSource, Want,
 };
@@ -327,7 +330,13 @@ pub fn hold_gone<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
     keep(host, GONE, columns, " WITHOUT ROWID")
 }
 
-/// The body of [`hold`] and [`hold_gone`]: the temporary table `table`, made as `CREATE TEMP
+/// Have [`CARRIED`] with the columns `columns` and no rows, as a [`Step::Carry`] asks, kept
+/// between calls like [`HELD`].
+pub fn hold_carried<H: Host>(host: &mut H, columns: &str) -> Result<(), H::Error> {
+    keep(host, CARRIED, columns, "")
+}
+
+/// The body of [`hold`], [`hold_carried`], and [`hold_gone`]: the temporary table `table`, made as `CREATE TEMP
 /// TABLE table (columns)tail` unless it is there as that, and empty.
 fn keep<H: Host>(host: &mut H, table: &str, columns: &str, tail: &str) -> Result<(), H::Error> {
     let sql = format!("DELETE FROM temp.{}", quote(table));
@@ -3734,133 +3743,34 @@ impl<'a> Part<'a> {
     }
 }
 
-/// `CREATE (n ...) WITH n MATCH ... CREATE ...` as two statements of one transaction: the
-/// `CREATE`, which runs once, and then a `MATCH` that finds each node it made by its key, the
-/// `WITH`, and the rest. Neo4j runs the second part after the first has written, and it sees the
-/// new nodes, so the order is the same. Only when the `CREATE` is the first clause, every node
-/// that the `WITH` passes on is a node it made whose key columns are written by values that read
-/// no variable, and the `WITH` only passes those nodes on.
-fn split_after_create(bound: &Bound, mapping: &Mapping) -> Option<(Bound, Bound)> {
-    let [Clause::Create { nodes, .. }, Clause::Project(with), ..] = bound.clauses.as_slice() else {
-        return None;
-    };
-    // a `WITH` that no `RETURN` follows is the last projection of the statement; it is a pipe
-    // here when a write comes after it
-    if !bound.clauses[2..].iter().any(|c| {
-        matches!(
-            c,
-            Clause::Create { .. }
-                | Clause::Merge { .. }
-                | Clause::MergeRelationship { .. }
-                | Clause::Set(_)
-                | Clause::Delete { .. }
-        )
-    }) || with.distinct
-        || with.aggregating
-        || !with.order_by.is_empty()
-        || with.skip.is_some()
-        || with.limit.is_some()
-        || with.filter.is_some()
-        || with.items.iter().any(|i| i.aggregate)
-    {
-        return None;
-    }
-    fn pure(e: &Expr) -> bool {
-        match e {
-            Expr::Var(_)
-            | Expr::Prop(..)
-            | Expr::Exists(..)
-            | Expr::Agg(..)
-            | Expr::MapProjection(..)
-            | Expr::Quant(..) => false,
-            e => resolve::children(e).into_iter().all(pure),
-        }
-    }
-    let mut finds = Vec::new();
-    let mut found = Vec::new();
-    for item in &with.items {
-        let Expr::Var(v) = &item.expr else {
-            return None;
-        };
-        let node = nodes.iter().find(|n| n.var == *v)?;
-        let source = mapping.nodes.get(node.source)?;
-        let mut keys = Vec::new();
-        for column in &source.key {
-            let (i, property) = source
-                .properties
-                .iter()
-                .enumerate()
-                .find(|(_, p)| p.column.eq_ignore_ascii_case(column))?;
-            let (_, value) = node.properties.iter().find(|(j, _)| *j == i)?;
-            if !pure(value) || matches!(value, Expr::Null) {
-                return None;
-            }
-            keys.push(Expr::Binary(
-                BinaryOp::Eq,
-                Box::new(Expr::Prop(*v, property.name.clone())),
-                Box::new(value.clone()),
-            ));
-        }
-        found.push(crate::resolve::Path {
-            start: *v,
-            steps: Vec::new(),
-            var: None,
-            shortest: false,
-        });
-        finds.extend(keys);
-    }
-    let filter = finds
-        .into_iter()
-        .reduce(|a, b| Expr::Binary(BinaryOp::And, Box::new(a), Box::new(b)));
-    let mut before = bound.clone();
-    before.clauses.truncate(1);
-    let mut after = bound.clone();
-    after.notices.clear();
-    after.clauses.remove(0);
-    if let Clause::Project(p) = &mut after.clauses[1] {
-        p.last = false;
-    }
-    after.clauses.insert(
-        0,
-        Clause::Match {
-            optional: false,
-            paths: found,
-            filter,
-        },
-    );
-    Some((before, after))
-}
-
-/// Two programs run one after the other in one transaction: the steps in order, the parameters
-/// of both, and the columns and access of the second.
-fn join(first: Program, second: Program) -> Program {
-    let mut parameters = first.parameters;
-    for p in second.parameters {
-        match parameters.iter_mut().find(|q| q.name == p.name) {
-            Some(q) => q.json |= p.json,
-            None => parameters.push(p),
-        }
-    }
-    let mut steps = first.steps;
-    steps.extend(second.steps);
-    let mut notes = first.notes;
-    notes.extend(second.notes);
-    Program::new(steps, parameters, second.columns, second.access, notes)
-}
-
 /// The program of a write: the bound statement has one writing clause or more after its reading
-/// clauses, then at most a `RETURN`.
+/// clauses, then at most a `RETURN`, or it goes on after a `WITH` ([`chain`]).
 pub(crate) fn compile(
     text_: &str,
     bound: &Bound,
     mapping: &Mapping,
     dialect: Dialect,
 ) -> Result<Program, Error> {
-    if let Some((before, after)) = split_after_create(bound, mapping) {
-        let first = compile(text_, &before, mapping, dialect)?;
-        let second = compile(text_, &after, mapping, dialect)?;
-        return Ok(join(first, second));
+    match chain::compile(text_, bound, mapping, dialect)? {
+        Some(program) => Ok(program),
+        None => compile_part(text_, bound, bound, mapping, dialect, None),
     }
+}
+
+/// The program of one write, or of one part of a statement that goes on after it writes: `full`
+/// is the whole statement, `bound` the clauses of this part, and `link` where the part stands.
+/// A part that is not the last one ends with the `WITH` whose rows the next part starts from.
+fn compile_part(
+    text_: &str,
+    full: &Bound,
+    bound: &Bound,
+    mapping: &Mapping,
+    dialect: Dialect,
+    link: Option<&chain::Link>,
+) -> Result<Program, Error> {
+    let seed = link.and_then(|l| l.seed.as_deref());
+    // the `WITH` that ends a part is not the `RETURN` of the statement
+    let carrying = matches!(bound.clauses.last(), Some(Clause::Project(p)) if !p.last);
     let first = bound
         .clauses
         .iter()
@@ -3874,11 +3784,17 @@ pub(crate) fn compile(
                     | Clause::Delete { .. }
             )
         })
-        .unwrap_or(bound.clauses.len());
+        // a last part that writes nothing: it reads, and returns
+        .unwrap_or_else(|| {
+            bound
+                .clauses
+                .len()
+                .saturating_sub(usize::from(link.is_some()))
+        });
     let (reading, rest) = bound.clauses.split_at(first);
     let mut writes: Vec<&Clause> = Vec::new();
     let mut returning = None;
-    for c in rest {
+    for (i, c) in rest.iter().enumerate() {
         match c {
             Clause::Create { .. }
             | Clause::Merge { .. }
@@ -3889,7 +3805,9 @@ pub(crate) fn compile(
             {
                 writes.push(c)
             }
-            Clause::Project(p) if p.last && returning.is_none() => returning = Some(p),
+            Clause::Project(p) if (p.last || i + 1 == rest.len()) && returning.is_none() => {
+                returning = Some(p);
+            }
             _ => {
                 return Err(syntax::refuse(
                     text_,
@@ -3904,7 +3822,7 @@ pub(crate) fn compile(
     let mut w = Writer {
         text: text_,
         m: mapping,
-        typer: Typer::new(bound, mapping),
+        typer: Typer::new(full, mapping),
         notices: Vec::new(),
         entries: BTreeMap::new(),
         feature: CREATE_NODE,
@@ -4131,7 +4049,8 @@ pub(crate) fn compile(
             .map(|i| &i.expr)
             .chain(p.order_by.iter().map(|(e, _)| e))
             .collect();
-        let before = bound_by(reading);
+        let mut before = bound_by(reading);
+        before.extend(seed.into_iter().flatten().map(|(v, _)| *v));
         // `startNode(r)` and `endNode(r)` read a variable that no pattern writes
         if !deleted.is_empty() {
             w.feature = DELETE;
@@ -4157,7 +4076,16 @@ pub(crate) fn compile(
             if !read.iter().any(|e| resolve::mentions(e, v)) {
                 continue;
             }
-            let no = |fix: &str| w.refuse(Span::default(), fix.to_owned());
+            let no = |fix: &str| {
+                if carrying {
+                    chain::refuse(
+                        text_,
+                        "a WITH between writes passes on a node of one label or a relationship of one edge table, each with a key of one column, or a simple value",
+                    )
+                } else {
+                    w.refuse(Span::default(), fix.to_owned())
+                }
+            };
             if deleted.contains(&v) {
                 if !read.iter().all(|e| only_counted(e, v)) {
                     return Err(syntax::refuse_with(
@@ -4193,9 +4121,17 @@ pub(crate) fn compile(
                     }
                     returned.push((v, held));
                 }
-                VarKind::Value(t) if holds(t) => {
+                VarKind::Value(t)
+                    if holds(t)
+                        || (carrying
+                            && (matches!(t, Type::Map)
+                                || (*t == Type::Any && bound.vars[v].open_key))) =>
+                {
                     let held = format!("v{v}");
                     keep.push((Keep::Value(v), held.clone()));
+                    if bound.vars[v].open_key {
+                        keep.push((Keep::JsonType(v), format!("{held}_t")));
+                    }
                     returned.push((v, held));
                 }
                 VarKind::Value(_) => {
@@ -4378,6 +4314,7 @@ pub(crate) fn compile(
         &keep,
         HELD,
         returning.map(|p| (p, returned.as_slice())),
+        seed,
         &deleted,
         &computes,
     )?;
@@ -4423,10 +4360,11 @@ pub(crate) fn compile(
         CREATE_NODE,
         "a temporary table or view has the name of a mapped table: drop it, or rename it, before writing",
         &format!(
-            "FROM temp.sqlite_schema WHERE type IN ('table', 'view') AND name NOT IN ({}, {}) \
+            "FROM temp.sqlite_schema WHERE type IN ('table', 'view') AND name NOT IN ({}, {}, {}) \
              AND name COLLATE NOCASE IN ({names})",
             text(HELD),
-            text(GONE)
+            text(GONE),
+            text(chain::CARRIED)
         ),
     )));
     steps.extend(planned.checks.iter().cloned().map(check_step));
@@ -4784,10 +4722,44 @@ pub(crate) fn compile(
     steps.extend(removal.end);
     let mut binds: Vec<Bind> = planned.reading_binds.clone();
     if let Some((plan, b)) = &planned.returning {
-        steps.push(Step::Query {
-            sql: render::render(plan, dialect),
-            binds: b.clone(),
-        });
+        let sql = render::render(plan, dialect);
+        if carrying {
+            let mut columns = vec!["one".to_owned()];
+            for item in returning.iter().flat_map(|p| &p.items) {
+                columns.push(chain::column(item.var));
+                if bound.vars[item.var].open_key {
+                    columns.push(format!("{}_t", chain::column(item.var)));
+                }
+            }
+            // a node whose key is null would be null to the next part
+            for (v, _) in &returned {
+                if matches!(bound.vars[*v].kind, VarKind::Value(_)) {
+                    continue;
+                }
+                let entity = w.entity(*v, Span::default())?;
+                steps.push(check_step(refusal(
+                    SET_PROPERTY,
+                    &format!("the table {0} holds a row whose key {1} is null, which a write cannot address: give every row a key", entity.table, entity.key),
+                    &format!("FROM main.{} WHERE {} IS NULL", quote(&entity.table), quote(&entity.key)),
+                )));
+            }
+            steps.push(Step::Carry {
+                columns: list(&columns),
+            });
+            steps.push(Step::Execute {
+                sql: format!(
+                    "INSERT INTO temp.{} ({}) {sql}",
+                    quote(chain::CARRIED),
+                    list(&columns)
+                ),
+                binds: b.clone(),
+            });
+        } else {
+            steps.push(Step::Query {
+                sql,
+                binds: b.clone(),
+            });
+        }
         binds.extend(b.iter().cloned());
     }
     // emptied, not dropped: a schema change would make every statement prepare again
@@ -4832,6 +4804,8 @@ pub(crate) fn compile(
             notes.push(n);
         }
     }
+    // a runner takes these paths instead of the steps, which only a whole statement may
+    let whole = link.is_none();
     let direct = direct::plan(
         &w.typer,
         &bound.clauses,
@@ -4855,6 +4829,11 @@ pub(crate) fn compile(
         &parts,
         &names,
         returning.is_some(),
+    );
+    let (direct, upsert, relate) = (
+        direct.filter(|_| whole),
+        upsert.filter(|_| whole),
+        relate.filter(|_| whole),
     );
     let mut program = Program::new(
         fold_checks(steps),

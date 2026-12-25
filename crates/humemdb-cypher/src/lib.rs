@@ -185,6 +185,9 @@ pub enum Step {
     /// with the definition `columns` (its columns and its primary key), with
     /// [`write::hold_gone`].
     Gone { columns: String },
+    /// The same for the temporary table [`write::CARRIED`], which holds the rows that one part
+    /// of a statement passes to the next, with [`write::hold_carried`].
+    Carry { columns: String },
 }
 
 /// The two plans of a [`Step::Choose`] and what picks between them.

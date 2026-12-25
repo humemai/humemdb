@@ -11,24 +11,24 @@ agent.upsert_person	refused with a named fix	write.merge.node: the table person 
 agent-memory.adopt_label_to_entity_query.1933	refused with a named fix	ext.label_predicate: put the label in the pattern
 agent-memory.module.1029	refused with a named fix	read.functions.scalar: write the expression in Cypher or in the host
 agent-memory.module.1076	refused with a named fix	write.merge.node: no node table has the labels (:Extractor): create it, as in CREATE TABLE "Extractor"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person
-agent-memory.module.109	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+agent-memory.module.109	refused with a named fix	ext.foreach: UNWIND the list and write per row
 agent-memory.module.1090	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1106	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1212	same answer	1 rows
 agent-memory.module.1235	refused with a named fix	write.create.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 agent-memory.module.1279	refused with a named fix	ext.call_subquery: write the subquery as MATCH and WITH clauses
 agent-memory.module.1463	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
-agent-memory.module.147	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+agent-memory.module.147	refused with a named fix	ext.foreach: UNWIND the list and write per row
 agent-memory.module.1612	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 agent-memory.module.1627	refused with a named fix	write.create.node: no node table has the labels (:Schema): create it, as in CREATE TABLE "Schema"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person), (:
-agent-memory.module.1675	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+agent-memory.module.1675	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 agent-memory.module.1684	same answer	1 rows
 agent-memory.module.1690	same answer	1 rows
 agent-memory.module.1696	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 agent-memory.module.197	same answer	0 rows
 agent-memory.module.1984	refused with a named fix	write.create.node: no node table has the labels (:Ontology): create it, as in CREATE TABLE "Ontology"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:Person)
 agent-memory.module.1995	refused with a named fix	write.create.node: no node table has the labels (:OntologyVersion): create it, as in CREATE TABLE "OntologyVersion"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:
-agent-memory.module.2074	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+agent-memory.module.2074	refused with a named fix	write.merge.node: no node table has the labels (:OntologyLock): create it, as in CREATE TABLE "OntologyLock"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object), (:Entity:
 agent-memory.module.2090	refused with a named fix	read.map_list: build the list in the host, or collect() the values
 agent-memory.module.2103	refused with a named fix	write.create.node: no node table has the labels (:OntologyMigration): create it, as in CREATE TABLE "OntologyMigration"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Conversation), (:Entity:Object)
 agent-memory.module.225	same answer	1 rows
@@ -51,7 +51,7 @@ agent-memory.module.7	refused with a named fix	ext.call_subquery: write the subq
 agent-memory.module.703	same answer	0 rows
 agent-memory.module.71	same answer	1 rows
 agent-memory.module.711	refused with a named fix	write.create.node: the table reasoningstep has no property observation: add the column, as in ALTER TABLE "reasoningstep" ADD COLUMN "observation" (and to the mapping when you declare one), or leave the property out
-agent-memory.module.727	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+agent-memory.module.727	refused with a named fix	write.merge.node: the table tool has no property created_at: add the column, as in ALTER TABLE "tool" ADD COLUMN "created_at" (and to the mapping when you declare one), or leave the property out
 agent-memory.module.797	same answer	1 rows
 agent-memory.module.866	same answer	1 rows
 agent-memory.module.873	refused with a named fix	write.merge.rel: the mapping has no relationship of the type INITIATED_BY from (:ReasoningTrace) to (:Message); the types from the first to the second are: none; from the second to the first: none; to create it, run CREATE REL TABLE INITIAT
@@ -65,10 +65,10 @@ cognee._execute_edge_feedback_updates.1660	refused with a named fix	write.set.pr
 cognee._execute_node_feedback_updates.1637	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
 cognee._write_edge_provenance.721	refused with a named fix	write.set.property: a write addresses a relationship of one table: name its type, and the labels at its ends
 cognee._write_node_provenance.682	refused with a named fix	write.set.property: a write addresses a node of one table: match it with the labels of its table
-cognee.add_edge.1222	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+cognee.add_edge.1222	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
 cognee.add_edges.1306	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
-cognee.add_node.330	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-cognee.add_nodes.388	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+cognee.add_node.330	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+cognee.add_nodes.388	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 cognee.delete_edge_triples.842	same answer	0 rows
 cognee.delete_graph.1873	same answer	0 rows
 cognee.delete_node.583	same answer	0 rows
@@ -97,11 +97,11 @@ graphiti.delete_by_uuids.89	same answer	0 rows
 graphiti.delete_by_uuids.97	same answer	0 rows
 graphiti.delete_by_uuids.97b	same answer	0 rows
 graphiti.get_community_edge_save_query.231	refused with a named fix	read.match.multi_label: write the labels a node must all carry as (n:A:B); `|`, `&`, `!`, and `%` are later
-graphiti.get_community_node_save_query.295	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphiti.get_entity_edge_save_query.88	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphiti.get_entity_node_save_bulk_query.223	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphiti.get_entity_node_save_query.148	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+graphiti.get_community_node_save_query.295	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+graphiti.get_entity_edge_save_bulk_query.143	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+graphiti.get_entity_edge_save_query.88	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+graphiti.get_entity_node_save_bulk_query.223	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
+graphiti.get_entity_node_save_query.148	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 graphiti.get_episode_node_save_bulk_query.75	refused with a named fix	write.merge.node: no primary key or unique constraint of episodic is exactly (uuid), so MERGE could not keep the node single: run CREATE CONSTRAINT Episodic_uuid IF NOT EXISTS FOR (n:Episodic) REQUIRE n.uuid IS UNIQUE
 graphiti.get_episode_node_save_query.47	refused with a named fix	write.merge.node: no primary key or unique constraint of episodic is exactly (uuid), so MERGE could not keep the node single: run CREATE CONSTRAINT Episodic_uuid IF NOT EXISTS FOR (n:Episodic) REQUIRE n.uuid IS UNIQUE
 graphiti.get_episodic_edge_save_bulk_query.31	refused with a named fix	write.merge.rel: a relationship is created between nodes of one table each: match each end with the labels of its table
@@ -111,12 +111,12 @@ graphiti.module.249	same answer	1 rows
 graphiti.module.268	same answer	1 rows
 graphiti.to_update.247	same error	SyntaxError
 graphrag.batched_import.10-12	refused with a named fix	read.map_list: project a node or relationship, or build the map with {key: value}
-graphrag.module.18-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphrag.module.21-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+graphrag.module.18-1	refused with a named fix	read.map_list: project a node or relationship, or build the map with {key: value}
+graphrag.module.21-1	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 graphrag.module.24-1	refused with a named fix	read.functions.scalar: pass strings, and the text to replace as a literal that is not empty, as in replace(n.name, ' ', '_')
-graphrag.module.27-1	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphrag.module.30-2	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-graphrag.module.33-2	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+graphrag.module.27-1	refused with a named fix	read.map_list: project a node or relationship, or build the map with {key: value}
+graphrag.module.30-2	refused with a named fix	read.map_list: project a node or relationship, or build the map with {key: value}
+graphrag.module.33-2	refused with a named fix	write.merge.node: no node table has the labels (:__Covariate__): create it, as in CREATE TABLE "__Covariate__"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Person:__Entity__), (:__Chunk__), (:__Co
 hostile.cascade_delete	same error	ConstraintValidationFailed
 hostile.cascade_detach_delete	same answer	0 rows
 hostile.deferred_create_with	same answer	0 rows
@@ -153,7 +153,7 @@ merge.then_set_map	same answer	1 rows
 langchain.module.8-7	refused with a named fix	ext.load_csv: a statement never reads a file: import it with the function import_file (Python and Rust) into a table or a label, or read it in the host and send UNWIND $rows
 langchain-neo4j._build_delete_query.294	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
 langchain-neo4j._build_import_query.606	refused with a named fix	ext.in_transactions: send the batches from the host, one transaction each
-langchain-neo4j._get_rel_import_query.52	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+langchain-neo4j._get_rel_import_query.52	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.from_existing_graph.1297	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 langchain-neo4j.module.18	same error	SyntaxError
 llama-index.delete.748	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -161,8 +161,8 @@ llama-index.delete.754	refused with a named fix	read.match.unlabeled: add the la
 llama-index.delete.760	same answer	0 rows
 llama-index.delete_entity.194	same answer	0 rows
 llama-index.delete_rel.185	same answer	0 rows
-llama-index.upsert_nodes.365	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-llama-index.upsert_nodes.383	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+llama-index.upsert_nodes.365	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
+llama-index.upsert_nodes.383	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_relations.412	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 llama-index.upsert_triplet.163	refused with a named fix	write.merge.node: no node table has the labels (:Entity): create it, as in CREATE TABLE "Entity"(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of (:Chunk:__Node__), (:ORGANIZATION:__Entity__:__Node__), 
 mcp-neo4j.add_observations.216	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
@@ -171,10 +171,10 @@ mcp-neo4j.create_relations.197	refused with a named fix	write.merge.rel: a relat
 mcp-neo4j.delete_entities.236	same answer	0 rows
 mcp-neo4j.delete_observations.248	refused with a named fix	read.list_comprehension: UNWIND the list and collect() the values in a WITH
 mcp-neo4j.delete_relations.264	same answer	0 rows
-mem0._add_entities.478	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-mem0._add_entities.527	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-mem0._add_entities.568	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-mem0._add_entities.613	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+mem0._add_entities.478	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+mem0._add_entities.527	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
+mem0._add_entities.568	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
+mem0._add_entities.613	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 mem0._delete_entities.423	same answer	1 rows
 mem0.delete_all.163	same answer	0 rows
 mem0.reset.741	refused with a named fix	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
@@ -198,7 +198,7 @@ neo4j-graphrag-python.module.162	refused with a named fix	read.call: only the se
 neo4j-graphrag-python.module.170	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.180	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
 neo4j-graphrag-python.module.188	refused with a named fix	read.call: only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships are built; read the SQLite catalog or run the procedure's work in SQL
-neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+neo4j-graphrag-python.upsert_node_query.102	refused with a named fix	write.set.label: the label is the table: add a column and SET it, or write the row into the other table
 neo4j-graphrag-python.upsert_relationship_query.129	same error	SyntaxError
 atomic.create_last_row	same error	ConstraintValidationFailed
 atomic.merge_on_match_fails	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
@@ -266,17 +266,32 @@ merge_rel.rows_pairs	same answer	1 rows
 merge_rel.rows_repeat	same answer	3 rows
 merge_rel.self_loop	same answer	1 rows
 merge_rel.then_set	same answer	1 rows
+multipart.carried_relationship	same answer	1 rows
+multipart.carried_value	same answer	1 rows
 multipart.created_then_link	refused with a named fix	write.create.rel: 1:96: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the 
 multipart.duplicate_key	same error	ConstraintValidationFailed
+multipart.duplicate_rows	same answer	3 rows
 multipart.edge_table	same answer	1 rows
-multipart.extra_item	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
-multipart.generated_key	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+multipart.extra_item	same answer	0 rows
+multipart.generated_key	same answer	0 rows
+multipart.later_error	same error	ConstraintValidationFailed
+multipart.merge_match_merge	same answer	1 rows
+multipart.merge_match_merge_rel	same answer	0 rows
+multipart.no_multiply	same answer	1 rows
 multipart.no_rows	same answer	0 rows
+multipart.null_end	same error	ArgumentError
+multipart.null_row	same answer	2 rows
 multipart.params	same answer	0 rows
 multipart.reads_created_property	refused with a named fix	write.create.rel: 1:111: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
-multipart.reads_new_node	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+multipart.reads_new_node	same answer	1 rows
+multipart.rows_param	same answer	2 rows
+multipart.sees_all_rows	same answer	1 rows
+multipart.set_match_set	same answer	1 rows
+multipart.set_new_node	same answer	1 rows
 multipart.then_set	refused with a named fix	write.set.property: SET does not change or read a node that the same statement creates yet: write the value in the CREATE, or send separate statements in one transaction block
+multipart.three_parts	same answer	1 rows
 multipart.two_nodes	refused with a named fix	write.create.rel: 1:110: CREATE -[:LIVES_IN]->: a row of the table person already holds a LIVES_IN relationship in its foreign key, and Cypher would add a second one: delete the old relationship first, in a statement of its own, or hold the
+multipart.zero_rows	same answer	1 rows
 record.block_constraint_error	same error	ConstraintValidationFailed
 record.block_delete_across_statements	refused with a named fix	write.delete: cannot delete a node of the table city, because it still has relationships of the type LIVES_IN: delete them in the statement, or use DETACH DELETE. Neo4j checks this at the commit, so in a block it would let a later statement
 record.block_delete_never_cleaned	refused with a named fix	write.delete: cannot delete a node of the table person, because it still has relationships of the type KNOWS: delete them in the statement, or use DETACH DELETE. Neo4j checks this at the commit, so in a block it would let a later statement 
@@ -317,13 +332,45 @@ record.set_after_delete	refused with a named fix	write.delete: a CREATE or SET a
 record.set_null_target	same answer	1 rows
 record.two_matches_two_values	refused with a named fix	write.set.property: two rows of the statement write the column age of one row of person from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation
 record.two_rows_two_values	refused with a named fix	write.set.property: two rows of the statement write the column age of one row of person from different values, and Cypher fixes no order of the rows: keep one row for each node or relationship, as with WITH and an aggregation
-report.merge_after_delete	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+report.merge_after_delete	refused with a named fix	write.multipart: DELETE in a statement that goes on after a write is not built yet: split it into statements in one transaction block
 report.merge_on_create_again	refused with a named fix	write.set.property: the column id of city holds the key, which SET does not change: delete the row and create it again
 report.merge_repeated_keys	same answer	4 rows
 report.plain_delete_keeps_relationships	same error	ConstraintValidationFailed
-report.read_between_writes	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+report.read_between_writes	same answer	1 rows
 report.second_set	same answer	1 rows
-report.write_before_empty_read	refused with a named fix	write.multipart: end the statement after its writes and an optional RETURN: split it into statements in one transaction block
+report.write_before_empty_read	same answer	0 rows
+rows.case_delete	same answer	0 rows
+rows.case_set	same answer	0 rows
+rows.collected_delete	same answer	0 rows
+rows.collected_rel_delete	same answer	0 rows
+rows.collected_set	same answer	0 rows
+rows.direct_delete_float	same answer	0 rows
+rows.direct_delete_null	same answer	0 rows
+rows.direct_delete_text	same answer	0 rows
+rows.direct_delete_true	same answer	0 rows
+rows.direct_rows_delete	same answer	0 rows
+rows.direct_rows_set	same answer	0 rows
+rows.direct_set_float	same answer	0 rows
+rows.direct_set_null	same answer	0 rows
+rows.direct_set_text	same answer	0 rows
+rows.direct_set_true	same answer	0 rows
+rows.in_empty_delete	same answer	0 rows
+rows.in_null_delete	same answer	0 rows
+rows.in_null_set_literal	same answer	0 rows
+rows.in_null_set_split	same answer	0 rows
+rows.map_delete_float	same answer	0 rows
+rows.map_delete_int	same answer	0 rows
+rows.map_delete_null	same answer	0 rows
+rows.map_delete_text	same answer	0 rows
+rows.map_delete_true	same answer	0 rows
+rows.map_set_float	same answer	0 rows
+rows.map_set_int	same answer	0 rows
+rows.map_set_null	same answer	0 rows
+rows.map_set_text	same answer	0 rows
+rows.map_set_true	same answer	0 rows
+rows.unwind_null_create	same answer	0 rows
+rows.unwind_null_match_create	same answer	0 rows
+rows.unwind_null_merge	same answer	0 rows
 semantics.create_edge_table	same answer	0 rows
 semantics.create_fk_edge	same answer	0 rows
 semantics.create_node	same answer	0 rows
@@ -374,35 +421,3 @@ typed.compare_literal	same answer	1 rows
 typed.compare_text	refused with a named fix	read.where: compare a date with a date and a datetime with a datetime: write the date in the statement, as datetime('2026-03-01T00:00:00Z') or date('2026-03-01'), or pass a date or datetime parameter value, not text; a datetime property tak
 typed.vec_list	same answer	0 rows
 typed.vec_text	refused with a named fix	write.create.node: the property vec takes a list of booleans, integers, floats, or strings, all of one type and with no null: pass the list itself (in a JSON reply, "vec": [0.5, 0.5]), not the text of one
-rows.case_delete	same answer	0 rows
-rows.case_set	same answer	0 rows
-rows.collected_delete	same answer	0 rows
-rows.collected_rel_delete	same answer	0 rows
-rows.collected_set	same answer	0 rows
-rows.direct_delete_float	same answer	0 rows
-rows.direct_delete_null	same answer	0 rows
-rows.direct_delete_text	same answer	0 rows
-rows.direct_delete_true	same answer	0 rows
-rows.direct_rows_delete	same answer	0 rows
-rows.direct_rows_set	same answer	0 rows
-rows.direct_set_float	same answer	0 rows
-rows.direct_set_null	same answer	0 rows
-rows.direct_set_text	same answer	0 rows
-rows.direct_set_true	same answer	0 rows
-rows.in_empty_delete	same answer	0 rows
-rows.in_null_delete	same answer	0 rows
-rows.in_null_set_literal	same answer	0 rows
-rows.in_null_set_split	same answer	0 rows
-rows.map_delete_float	same answer	0 rows
-rows.map_delete_int	same answer	0 rows
-rows.map_delete_null	same answer	0 rows
-rows.map_delete_text	same answer	0 rows
-rows.map_delete_true	same answer	0 rows
-rows.map_set_float	same answer	0 rows
-rows.map_set_int	same answer	0 rows
-rows.map_set_null	same answer	0 rows
-rows.map_set_text	same answer	0 rows
-rows.map_set_true	same answer	0 rows
-rows.unwind_null_create	same answer	0 rows
-rows.unwind_null_match_create	same answer	0 rows
-rows.unwind_null_merge	same answer	0 rows

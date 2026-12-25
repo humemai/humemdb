@@ -138,7 +138,7 @@ The rows of `UNWIND $rows`, another list or map parameter, or a node passed back
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. `Result.counters` in Python and `Rows::counters` in Rust count what a write changed as Neo4j does: nodes and relationships created and deleted, and properties set. It is `None` for a statement that is not a write.
 
-Not built yet: writing after another write and `WITH`, and reading or changing what the same statement creates.
+Not built yet: reading or changing what the same statement creates, unless a [`WITH` comes between](#going-on-after-a-write).
 
 ## Creating relationships
 
@@ -229,13 +229,42 @@ A map is written out (`{p: $value}`), a parameter (`$map`), a row of `UNWIND $ro
 
 `SET n:Label` and `REMOVE n:Label` are refused, since the label is the table.
 
-### CREATE, then WITH, MATCH, and more writes
+## Going on after a write
 
-A `CREATE` that opens the statement may be followed by `WITH` of the nodes it made, a `MATCH`, and more writes. The `CREATE` runs once, and the `MATCH` that follows sees the new nodes, as in Neo4j. A common form adds a node and links it to nodes that exist:
+A statement may go on after it writes: end the writes with a `WITH`, then `MATCH`, `UNWIND`, and write again, or only read. A common form makes a node and links it to one that exists:
 
-    CREATE (p:Episode {id: $id, content: $content}) WITH p MATCH (e:Entity) WHERE e.name IN $names CREATE (p)-[:MENTIONS]->(e)
+```python
+memory = humemdb.connect(":memory:")
+memory.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+memory.execute(
+    "CREATE TABLE knows(source INTEGER REFERENCES person(id), "
+    "target INTEGER REFERENCES person(id), PRIMARY KEY (source, target))"
+)
+memory.executescript(memory.property_graph())
+memory.execute("INSERT INTO person(name) VALUES ('b')")
+result = memory.cypher(
+    "MERGE (a:person {name: 'a'}) WITH a MATCH (b:person {name: 'b'}) "
+    "MERGE (a)-[:knows]->(b) RETURN a.name AS a, b.name AS b"
+)
+print(result.data())
+print(result.counters.nodes_created, result.counters.relationships_created)
+```
 
-HumemDB runs it as two steps of one transaction, and finds each node again by its key. So each key column of a node that the `WITH` passes on must be written in the `CREATE` by a literal or a parameter (not generated, not read from a variable), and the `WITH` may pass on only those nodes, with no `WHERE`, `ORDER BY`, `DISTINCT`, or `LIMIT`. Anything else is refused with that fix: send the statements one after the other in a [block](transactions.md).
+```text
+[{'a': 'a', 'b': 'b'}]
+1 1
+```
+
+| Rule | |
+|---|---|
+| A clause after a `WITH` reads everything that was written before it, for every row, as in Neo4j | rows stay as they are: a duplicate stays, a null stays null, and no row means that the later part does nothing |
+| The statement is one transaction | an error in a later part leaves nothing of the earlier ones |
+| Counters add up over the parts, and `RETURN` follows the rules of a write for what it reads | |
+| A `WITH` between writes passes on a node of one table or a relationship of one edge table, each with a key of one column, values read from them, and rows of a parameter (`UNWIND $rows AS row`) | refused: a date, a vector, a path, and a value of unknown type; a relationship whose ends or pattern a later part reads |
+| A `WITH` between writes only passes rows on | refused: an aggregate, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or `WHERE` there |
+| `DELETE`, and a search (`CALL`, `SEARCH`) after a write | refused |
+
+What is refused says to split the statement: send the parts one after the other in a [transaction block](transactions.md).
 
 ## DELETE and DETACH DELETE
 

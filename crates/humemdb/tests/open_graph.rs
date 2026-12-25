@@ -1043,11 +1043,19 @@ fn relationships_of_a_declared_and_an_open_source_read_back_whole_and_untyped_pa
     assert_eq!(r, vec![vec![Value::Integer(1)], vec![Value::Integer(2)]]);
     let r = rows(&db, "MATCH ()-[r:KNOWS]->() RETURN r", &[]);
     assert_eq!(r.len(), 2);
-    // one pattern names a type, the other none: each row is read once
+    // one pattern names a type, the other none: a row of the edge table is one relationship,
+    // which one MATCH binds once (#1043), and two MATCH clauses may each bind
     assert_eq!(
         int(
             &db,
             "MATCH (a:P)-[:KNOWS]->(b:P), (c:P)-[r]->(d:P) RETURN count(r)"
+        ),
+        0
+    );
+    assert_eq!(
+        int(
+            &db,
+            "MATCH (a:P)-[:KNOWS]->(b:P) MATCH (c:P)-[r]->(d:P) RETURN count(r)"
         ),
         1
     );
@@ -1901,4 +1909,45 @@ fn rows_written_in_sql_under_a_declared_label_are_read_by_the_next_statement() {
     assert_eq!(int(&db, edges), 1);
     drop((db, other));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// #1043: a second pattern, fixed, bounded, or walked, leaves the relationship of the typed hop
+#[test]
+fn a_typed_and_an_untyped_pattern_of_one_match_take_different_relationships() {
+    let db = open();
+    db.cypher("CREATE (:N {i: 1})", &[]).unwrap();
+    db.cypher("MATCH (a:N) CREATE (a)-[:R]->(:N {i: 2})", &[])
+        .unwrap();
+    for query in [
+        "MATCH (x:N)-[:R]->(y)-[]-(z) RETURN count(*)",
+        "MATCH (x:N)-[]->(y), (a:N)-[:R]->(b) RETURN count(*)",
+        "MATCH (x:N)-[:R]->(y)-[*1..2]-(z) RETURN count(*)",
+        "MATCH (x:N)-[:R]->(y)-[*]-(z) RETURN count(*)",
+        "MATCH (x:N)-[:R]->(y), (x)-[:R|S]->(y) RETURN count(*)",
+    ] {
+        assert_eq!(int(&db, query), 0, "{query}");
+    }
+    db.cypher("MATCH (a:N {i: 1}), (b:N {i: 2}) CREATE (a)-[:S]->(b)", &[])
+        .unwrap();
+    assert_eq!(int(&db, "MATCH (x:N)-[:R]->(y)-[]-(z) RETURN count(*)"), 1);
+}
+
+// #1044: the check for a row that already names a new node passes over the rows the statement
+// makes itself, of any type
+#[test]
+fn one_create_makes_relationships_of_two_types_between_new_nodes() {
+    for create in [
+        "CREATE (:N)-[:R]->(:N)-[:S]->(:N)",
+        "CREATE (:N)-[:R]->(:N), (:N)-[:S]->(:N)",
+        "CREATE (:N)-[:R]->(:N)-[:R]->(:N)-[:S]->(:N)",
+    ] {
+        let db = open();
+        db.cypher(create, &[]).unwrap();
+        let rels = create.matches("->").count() as i64;
+        assert_eq!(
+            int(&db, "MATCH ()-[r]->() RETURN count(r)"),
+            rels,
+            "{create}"
+        );
+    }
 }

@@ -1371,7 +1371,7 @@ fn dangling(
             // but for the relationships that the statement creates, by their rows
             let own: Vec<String> = created
                 .iter()
-                .filter(|(source, _)| *source == j)
+                .filter(|(source, _)| m.rel_identity(*source) == m.rel_identity(j))
                 .map(|(_, rows)| not_among_held(rows))
                 .collect();
             let conditions: Vec<&str> = only

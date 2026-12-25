@@ -2805,7 +2805,7 @@ impl Planner<'_> {
             let (holder, rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
             let rel = walk_name(0, &holder, &rel).1;
             tables.push((self.m.nodes[arrive].table.clone(), next.0.clone()));
-            let token = SExpr::Call(SqlFn::WalkToken(self.rel_identity(c.source)), rel);
+            let token = SExpr::Call(SqlFn::WalkToken(self.m.rel_identity(c.source)), rel);
             preds.push(SExpr::Call(
                 SqlFn::WalkUnused,
                 vec![col(&w, "u"), token.clone()],
@@ -2872,23 +2872,6 @@ impl Planner<'_> {
             alias: alias.clone(),
         };
         Ok((walk, alias, on))
-    }
-
-    /// The source that stands for the rows of `source` where relationships are told apart. In
-    /// the open graph a typed pattern and an untyped one read the same edge table through
-    /// sources of their own, and a row of it is one relationship.
-    fn rel_identity(&self, source: usize) -> usize {
-        let table = |i: usize| match &self.m.relationships[i].origin {
-            RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
-                table
-            }
-        };
-        if self.m.open_kind(source).is_none() {
-            return source;
-        }
-        (0..source)
-            .find(|&i| self.m.open_kind(i).is_some() && table(i) == table(source))
-            .unwrap_or(source)
     }
 
     /// Whether an expression is a property that is a vector column.
@@ -3290,8 +3273,8 @@ impl Planner<'_> {
                 if s.length.is_none() {
                     let c = picks[0];
                     let (holder, key) = self.hop(c, &l, &r, undirected, &mut tables, &mut preds);
-                    rows.push((c.source, key.clone()));
-                    held.push(walk_name(self.rel_identity(c.source), &holder, &key));
+                    rows.push((self.m.rel_identity(c.source), key.clone()));
+                    held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
                     let (fv, tv) = if c.forward {
                         (left, s.node)
                     } else {
@@ -3307,7 +3290,7 @@ impl Planner<'_> {
                     let sources = s
                         .choices
                         .iter()
-                        .map(|c| self.rel_identity(c.source))
+                        .map(|c| self.m.rel_identity(c.source))
                         .collect();
                     walks.push((walk, alias, sources));
                 } else if picks.is_empty() {
@@ -3341,8 +3324,8 @@ impl Planner<'_> {
                         };
                         let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
-                        held.push(walk_name(self.rel_identity(c.source), &holder, &key));
-                        rows.push((c.source, key));
+                        held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
+                        rows.push((self.m.rel_identity(c.source), key));
                         prev = next;
                     }
                 }

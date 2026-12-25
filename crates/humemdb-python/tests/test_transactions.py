@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 
 import humemdb
@@ -149,3 +152,50 @@ def test_close_inside_a_block_rolls_back(db, path):
     assert names(keep) == []
     keep.execute("INSERT INTO person VALUES (2, 'Bob')")
     assert names(keep) == ["Bob"]
+
+
+def test_a_read_only_block_keeps_one_state_while_others_commit(db, path):
+    other = humemdb.connect(path)
+    another_process = (
+        "import humemdb, sys\nhumemdb.connect(sys.argv[1]).execute(\"INSERT INTO person(name) VALUES ('p')\")"
+    )
+    count = "SELECT count(*) FROM person"
+    cypher = "MATCH (p:person) RETURN count(*) AS n"
+    with db.transaction(read_only=True) as tx:
+        assert tx is db and db.in_transaction
+        # committed before the first read: the state is that of the start of the block
+        other.execute("INSERT INTO person(name) VALUES ('c')")
+        assert db.execute(count).fetchone() == (0,)
+        subprocess.run([sys.executable, "-c", another_process, str(path)], check=True)
+        assert db.execute(count).fetchone() == (0,)
+        assert db.cypher(cypher).single()["n"] == 0
+    assert db.execute(count).fetchone() == (2,)
+
+
+def test_a_read_only_block_refuses_writes_and_the_connection_goes_on(db):
+    insert = "INSERT INTO person(name) VALUES ('no')"
+    with pytest.raises(Undo):
+        with db.transaction(read_only=True):
+            for write in (
+                lambda: db.execute(insert),
+                lambda: db.executemany(insert, [()]),
+                lambda: db.executescript(insert),
+                lambda: db.cypher("CREATE (:person {name: 'no'})"),
+            ):
+                with pytest.raises(humemdb.ProgrammingError, match="read-only"):
+                    write()
+            raise Undo
+    assert not db.in_transaction
+    with db.transaction():
+        db.execute(insert)
+    assert names(db) == ["no"]
+    with pytest.raises(humemdb.ProgrammingError, match="in a file"):
+        with humemdb.connect(":memory:").transaction(read_only=True):
+            pass
+
+
+def test_arrow_of_an_earlier_cursor_in_a_read_only_block(db):
+    pa = pytest.importorskip("pyarrow")
+    cursor = db.execute("INSERT INTO person(name) VALUES ('a') RETURNING name")
+    with db.transaction(read_only=True):
+        assert pa.table(cursor).to_pylist() == [{"name": "a"}]

@@ -389,6 +389,9 @@ pub enum Expr {
     /// `any`, `all`, `none`, or `single` of a list: the element variable (a hidden value
     /// variable), the list, and the predicate that reads the variable.
     Quant(ast::QuantKind, VarId, Box<Expr>, Box<Expr>),
+    /// `[x IN list WHERE predicate | projection]`: the element variable as in `Quant`, the list,
+    /// the predicate, and the projection (the variable itself where none is written).
+    Comprehension(VarId, Box<Expr>, Option<Box<Expr>>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,6 +603,8 @@ impl Bound {
         })
     }
 }
+
+const NO_AGGREGATE: &str = "aggregation is not allowed here";
 
 /// The type of a column of a `UNION` whose parts give `types`, all taken at once so that the
 /// order of the parts does not matter: one that reads the SQL values of every part as they are,
@@ -908,6 +913,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             }
         }
         Expr::IsNull(..) | Expr::Exists(..) | Expr::Quant(..) => Type::Boolean,
+        Expr::Comprehension(_, _, _, item) => Type::List(Box::new(t(item))),
         Expr::Call(f, args) => match f {
             // arguments of two types give a value of either type
             Func::Coalesce => {
@@ -1035,16 +1041,7 @@ pub fn resolve_with(
                         u.variable.span,
                     ));
                 }
-                // the elements of an empty list written out are none: nothing to carry
-                let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
-                let var = r.push(&u.variable.text, VarKind::Value(t), false);
-                r.vars[var].open_key = any;
-                if r.dated(&list) == (true, false) {
-                    r.dated_vars.insert(var);
-                }
-                if r.carries_entity(&list) {
-                    r.entity_vars.insert(var);
-                }
+                let var = r.push_element(&u.variable.text, &list, t, false);
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -1132,6 +1129,12 @@ fn reads_graph(e: &Expr) -> bool {
     matches!(e, Expr::Exists(..)) || children(e).into_iter().any(reads_graph)
 }
 
+/// Whether `e` has brackets over a list, which bind a variable of their own each time written.
+fn binds_element(e: &Expr) -> bool {
+    matches!(e, Expr::Quant(..) | Expr::Comprehension(..))
+        || children(e).into_iter().any(binds_element)
+}
+
 const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
 
 /// The fix of a property that the table has no column for.
@@ -1174,6 +1177,12 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref_mut().into_iter().collect(),
         Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => {
             vec![&mut **a, &mut **b]
+        }
+        Expr::Comprehension(_, list, p, item) => {
+            [Some(&mut **list), p.as_deref_mut(), Some(&mut **item)]
+                .into_iter()
+                .flatten()
+                .collect()
         }
         Expr::Case(s, bs, o) => s
             .as_deref_mut()
@@ -3248,7 +3257,7 @@ impl Resolver<'_> {
             }
             (e, kinds)
         };
-        reads_graph(a) && canonical(a) == canonical(b)
+        (reads_graph(a) || binds_element(a)) && canonical(a) == canonical(b)
     }
 
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
@@ -3617,6 +3626,7 @@ impl Resolver<'_> {
             Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
             Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
             Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
+            Expr::Comprehension(_, _, _, item) => inside(item),
             Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
             _ => false,
         }
@@ -3701,43 +3711,58 @@ impl Resolver<'_> {
                 predicate,
             } => {
                 let list = self.expr(list, false)?;
-                let lt = type_of(self.m, &self.vars, &list);
-                if !matches!(lt, Type::List(_) | Type::Json | Type::Null | Type::Any) {
-                    return Err(self.semantic(
-                        "SyntaxError",
-                        format!("Type mismatch: the list of a quantifier cannot be a {lt:?}"),
-                        e.span,
-                    ));
-                }
-                if self.mixed(&list) {
-                    return Err(self.refuse(
-                        "read.quantifier",
-                        e.span,
-                        "test a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
-                    ));
-                }
-                let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
-                if self.dated(&list) == (true, false) {
-                    self.dated_vars.insert(var);
-                }
-                self.vars[var].open_key =
-                    lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
-                let outer = self.scope.insert(variable.text.clone(), var);
-                let predicate = self.expr(predicate, false);
-                match outer {
-                    Some(o) => self.scope.insert(variable.text.clone(), o),
-                    None => self.scope.remove(&variable.text),
-                };
-                let predicate = predicate?;
-                let pt = type_of(self.m, &self.vars, &predicate);
-                if !matches!(pt, Type::Boolean | Type::Null | Type::Any) {
-                    return Err(self.semantic(
-                        "SyntaxError",
-                        format!("Type mismatch: the predicate of a quantifier is a {pt:?}, not a Boolean"),
-                        e.span,
-                    ));
-                }
+                let var = self.element_var(&list, variable, "a quantifier", e.span)?;
+                let predicate = self.with_element(variable, var, |r| r.expr(predicate, false))?;
+                self.element_predicate(&predicate, "a quantifier", e.span)?;
                 Expr::Quant(*kind, var, Box::new(list), Box::new(predicate))
+            }
+            K::ListComprehension {
+                variable,
+                list,
+                predicate,
+                projection,
+            } => {
+                let list = self.expr(list, false).map_err(|err| match err {
+                    // the list is read inside a subquery of its own, where SQL has no aggregate
+                    Error::Semantic(s) if s.message == NO_AGGREGATE => self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "collect in a WITH first, as in WITH collect(n) AS ns RETURN [x IN ns | x.name]",
+                    ),
+                    err => err,
+                })?;
+                let var = self.element_var(&list, variable, "a list comprehension", e.span)?;
+                let (predicate, item) = self.with_element(variable, var, |r| {
+                    let p = predicate.as_deref().map(|p| r.expr(p, false)).transpose()?;
+                    let item = match projection {
+                        Some(x) => r.expr(x, false)?,
+                        None => Expr::Var(var),
+                    };
+                    Ok((p, item))
+                })?;
+                if let Some(p) = &predicate {
+                    self.element_predicate(p, "a list comprehension", e.span)?;
+                }
+                let t = type_of(self.m, &self.vars, &item);
+                if matches!(t, Type::Bytes | Type::Vector) {
+                    return Err(self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "a list holds no bytes or vectors here: return them in a column of their own, one row each with UNWIND",
+                    ));
+                }
+                if !t.is_temporal()
+                    && !t.element().is_temporal()
+                    && t != Type::Map
+                    && self.dated(&item).0
+                {
+                    return Err(self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "make every element a date, or every element a datetime, as in date(x)",
+                    ));
+                }
+                Expr::Comprehension(var, Box::new(list), predicate.map(Box::new), Box::new(item))
             }
             K::Property(base, key) => match self.expr(base, agg)? {
                 Expr::Var(v) if !matches!(self.vars[v].kind, VarKind::Value(_)) => {
@@ -3942,11 +3967,79 @@ impl Resolver<'_> {
     }
 
     fn no_aggregate(&self, span: Span) -> Error {
-        self.semantic(
-            "SyntaxError",
-            "aggregation is not allowed here".into(),
-            span,
-        )
+        self.semantic("SyntaxError", NO_AGGREGATE.into(), span)
+    }
+
+    /// The variable of the elements of `list`, a hidden value variable that is not yet in scope.
+    fn element_var(
+        &mut self,
+        list: &Expr,
+        variable: &ast::Name,
+        what: &str,
+        span: Span,
+    ) -> Result<VarId, Error> {
+        let lt = type_of(self.m, &self.vars, list);
+        if !matches!(lt, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("Type mismatch: the list of {what} cannot be a {lt:?}"),
+                span,
+            ));
+        }
+        if self.mixed(list) {
+            return Err(self.refuse(
+                if what == "a quantifier" { "read.quantifier" } else { "read.list_comprehension" },
+                span,
+                "read a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
+            ));
+        }
+        Ok(self.push_element(&variable.text, list, lt.element(), true))
+    }
+
+    /// A value variable of the type `t` for the elements of `list`, of `UNWIND` or of the
+    /// brackets of a list.
+    fn push_element(&mut self, name: &str, list: &Expr, t: Type, hidden: bool) -> VarId {
+        // an element of a list of several types (`Json` in a list inside a parameter) brings its
+        // JSON type along; the elements of an empty list written out are none
+        let open =
+            matches!(t, Type::Any | Type::Json) && !matches!(list, Expr::List(xs) if xs.is_empty());
+        let var = self.push(name, VarKind::Value(t), hidden);
+        self.vars[var].open_key = open;
+        if self.dated(list) == (true, false) {
+            self.dated_vars.insert(var);
+        }
+        if self.carries_entity(list) {
+            self.entity_vars.insert(var);
+        }
+        var
+    }
+
+    /// `read` with the element variable in scope under its name, which hides an outer one.
+    fn with_element<T>(
+        &mut self,
+        variable: &ast::Name,
+        var: VarId,
+        read: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let outer = self.scope.insert(variable.text.clone(), var);
+        let out = read(self);
+        match outer {
+            Some(o) => self.scope.insert(variable.text.clone(), o),
+            None => self.scope.remove(&variable.text),
+        };
+        out
+    }
+
+    fn element_predicate(&self, p: &Expr, what: &str, span: Span) -> Result<(), Error> {
+        let t = type_of(self.m, &self.vars, p);
+        if !matches!(t, Type::Boolean | Type::Null | Type::Any) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("Type mismatch: the predicate of {what} is a {t:?}, not a Boolean"),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     /// Comparisons and arithmetic whose operand types are known to differ: ordering them is
@@ -4216,6 +4309,7 @@ impl Resolver<'_> {
                 .chain(otherwise.as_deref())
                 .map(|x| self.dated(x))),
             Expr::Var(v) if self.dated_vars.contains(v) => (true, false),
+            Expr::Comprehension(_, _, _, item) => self.dated(item),
             // a property may have another type on each table that the variable can be on
             Expr::Prop(v, name) => {
                 let sources: Vec<&Vec<crate::mapping::Property>> = match &self.vars[*v].kind {
@@ -4840,6 +4934,7 @@ fn has_aggregate(e: &Expr) -> bool {
         Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(has_aggregate),
         Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().any(|(_, x)| has_aggregate(x)),
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => has_aggregate(x),
+        Expr::Comprehension(..) => children(e).into_iter().any(has_aggregate),
         Expr::Index(a, b) | Expr::Binary(_, a, b) => has_aggregate(a) || has_aggregate(b),
         Expr::Case(s, bs, o) => {
             s.as_deref().is_some_and(has_aggregate)
@@ -4858,6 +4953,10 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&**x],
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref().into_iter().collect(),
         Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => vec![&**a, &**b],
+        Expr::Comprehension(_, list, p, item) => [Some(&**list), p.as_deref(), Some(&**item)]
+            .into_iter()
+            .flatten()
+            .collect(),
         Expr::Case(s, bs, o) => s
             .as_deref()
             .into_iter()
@@ -4885,6 +4984,13 @@ fn grouped(e: &Expr, keys: &[Expr], outer: &[(VarId, VarId)]) -> bool {
             let mut inner = keys.to_vec();
             inner.push(Expr::Var(*v));
             grouped(list, keys, outer) && grouped(predicate, &inner, outer)
+        }
+        Expr::Comprehension(v, list, predicate, item) => {
+            let mut inner = keys.to_vec();
+            inner.push(Expr::Var(*v));
+            grouped(list, keys, outer)
+                && predicate.iter().all(|p| grouped(p, &inner, outer))
+                && grouped(item, &inner, outer)
         }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
@@ -4929,9 +5035,11 @@ fn renumber(v: &mut VarId, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
 /// Renumbers the variables of `e` that are not in `outer` in the order met.
 fn number(e: &mut Expr, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
     match e {
-        Expr::Var(v) | Expr::Prop(v, _) | Expr::MapProjection(v, ..) | Expr::Quant(_, v, ..) => {
-            renumber(v, outer, local)
-        }
+        Expr::Var(v)
+        | Expr::Prop(v, _)
+        | Expr::MapProjection(v, ..)
+        | Expr::Quant(_, v, ..)
+        | Expr::Comprehension(v, ..) => renumber(v, outer, local),
         Expr::Exists(paths, _) => {
             for p in paths {
                 renumber(&mut p.start, outer, local);
@@ -4963,6 +5071,13 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
             let mut inner = new.clone();
             inner.insert(*v);
             scoped(list, items, new) && scoped(predicate, items, &inner)
+        }
+        Expr::Comprehension(v, list, predicate, item) => {
+            let mut inner = new.clone();
+            inner.insert(*v);
+            scoped(list, items, new)
+                && predicate.iter().all(|p| scoped(p, items, &inner))
+                && scoped(item, items, &inner)
         }
         _ => children(e).into_iter().all(|x| scoped(x, items, new)),
     }

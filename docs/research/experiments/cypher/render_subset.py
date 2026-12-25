@@ -54,7 +54,7 @@ M = [
     ("read.shortest_path", "shortestPath", "later", ["shortestPath"], "", "host-driven search"),
     ("read.all_shortest", "allShortestPaths", "later", [], "", ""),
     ("read.named_path", "named paths and length, nodes, relationships", "later", ["named path", "path functions"], "", ""),
-    ("read.list_comprehension", "list comprehensions", "later", ["list comprehension"], "yes", ""),
+    ("read.list_comprehension", "list comprehensions", "v0", ["list comprehension"], "yes", "built (#939): [x IN list WHERE predicate | projection], both parts optional, in reads and in the values of writes; refused: an aggregation inside the brackets, a list that mixes booleans, lists, or maps with other values, and bytes or vectors as elements"),
     ("read.pattern_comprehension", "pattern comprehensions", "later", ["pattern comprehension"], "", ""),
     ("read.quantifier", "all, any, none, single", "later", ["quantifier"], "", ""),
     ("read.reduce", "reduce", "later", ["reduce"], "yes", ""),

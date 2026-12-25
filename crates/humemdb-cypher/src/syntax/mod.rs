@@ -619,7 +619,6 @@ mod tests {
             ),
             ("CREATE p = (a)-[:R]->(b) RETURN a", "read.named_path"),
             ("MATCH (a:A|B) RETURN a", "read.match.multi_label"),
-            ("RETURN [x IN [1, 2] | x * 2]", "read.list_comprehension"),
             (
                 "MATCH (a) RETURN [(a)-->(b) | b.name]",
                 "read.pattern_comprehension",

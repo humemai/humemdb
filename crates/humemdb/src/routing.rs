@@ -2434,6 +2434,8 @@ mod tests {
             "SELECT json_extract_string(?, 'x') FROM t",
             "SELECT a ->> 'x' FROM t",
             "SELECT a -> 'x' FROM t",
+            // a list comprehension of Cypher (#939)
+            "SELECT (SELECT json_group_array(value) FROM json_each(?)) FROM t",
         ] {
             assert!(!kept(sql), "{sql}");
         }

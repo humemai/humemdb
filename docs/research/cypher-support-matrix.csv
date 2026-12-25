@@ -36,7 +36,7 @@ read.shortest_path,"shortestPath((a)-[*..n]->(b)) with an upper bound of 64 or l
 read.all_shortest,allShortestPaths,later,,1,,
 read.path_length,length(path) and size(relationships(path)) of a named path with an upper bound,v0,243,3,,built 2026-12-18 (#668): one row for each path as before; min(length(path)) over a directed path with a lower bound of 0 or 1 runs as the breadth-first search
 read.named_path,"returning a path, nodes(path), relationships(path), or a path carried through WITH",later,,,,
-read.list_comprehension,list comprehensions,later,137,2,yes,
+read.list_comprehension,list comprehensions,v0,137,2,yes,"built (#939): [x IN list WHERE predicate | projection], both parts optional, in reads and in the values of writes; refused: an aggregation inside the brackets, a list that mixes booleans, lists, or maps with other values, and bytes or vectors as elements"
 read.pattern_comprehension,pattern comprehensions,later,10,,,
 read.quantifier,"all, any, none, single",v0,647,,,"over a list, with a WHERE predicate, in any expression; null and the empty list as in Neo4j (any([]) is false, all([]) is true, a null predicate makes the result null unless another element decides it); the predicate must be a Boolean (#296)"
 read.reduce,reduce,later,0,1,yes,

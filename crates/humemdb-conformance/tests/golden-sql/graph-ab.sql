@@ -14,7 +14,7 @@ SELECT "m37"."c8" AS "c38" FROM (SELECT "r13"."a" AS "c3", "r13"."b" AS "c8" FRO
 SELECT "m16"."c8" AS "c17" FROM (SELECT "n11"."id" AS "c3", "n12"."id" AS "c8" FROM "person" AS "n11" JOIN "person" AS "n12" WHERE ("n11"."id" = "n12"."id") UNION ALL SELECT "r15"."a" AS "c3", "r15"."b" AS "c8" FROM "knows" AS "r15" WHERE (("r15"."a" IS NOT NULL) AND ("r15"."b" IS NOT NULL))) AS "m16" WHERE ("m16"."c3" = 5);
 
 -- case var.rel_list (fixture toy)
--- refused: read.list_comprehension
+-- refused: read.var_length.bounded
 
 -- case var.long_chain (fixture chain)
 -- refused: read.var_length.unbounded

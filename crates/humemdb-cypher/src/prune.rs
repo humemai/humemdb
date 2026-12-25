@@ -101,6 +101,13 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
             vec![a.as_mut(), b.as_mut()]
         }
         SExpr::Quant { list, pred, .. } => vec![list.as_mut(), pred.as_mut()],
+        SExpr::Comprehension {
+            list, pred, item, ..
+        } => [Some(list), pred.as_mut(), Some(item)]
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_mut())
+            .collect(),
         SExpr::Call(_, args) => args.iter_mut().collect(),
         SExpr::Agg { arg, filter, .. } => arg
             .iter_mut()

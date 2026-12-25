@@ -1703,6 +1703,23 @@ impl<'a> Typer<'a> {
             Expr::Null => is(Type::Null),
             Expr::Bool(_) | Expr::IsNull(..) | Expr::Exists(..) => is(Type::Boolean),
             Expr::Quant(..) => None,
+            // only filtered: as sure as the list itself, whose JSON holds each element's type
+            Expr::Comprehension(v, from, _, item) if **item == Expr::Var(*v) => self
+                .certain(from)
+                .filter(|c| matches!(c, Certain::Is(Type::List(_) | Type::Json | Type::Null))),
+            Expr::Comprehension(v, from, _, item) => {
+                let mut sources = self.sources.clone();
+                sources.insert(*v, Source::Element(from));
+                let inner = Typer {
+                    b: self.b,
+                    m: self.m,
+                    sources,
+                };
+                match inner.certain(item)? {
+                    Certain::Is(t) if scalar(&t) || t.is_temporal() || t == Type::Null => list(t),
+                    _ => None,
+                }
+            }
             Expr::Int(_) => is(Type::Integer),
             Expr::Float(_) => is(Type::Float),
             Expr::Str(_) => is(Type::String),
@@ -2689,6 +2706,8 @@ struct Reads {
     /// columns read; `None` for all of them.
     entities: Vec<(VarId, String, String, Option<BTreeSet<String>>)>,
     values: Vec<(VarId, String)>,
+    /// The element variables of lists, which the value binds itself.
+    elements: Vec<VarId>,
 }
 
 /// One column of an item, compiled.
@@ -2817,12 +2836,18 @@ impl<'a> Writer<'a> {
                 (*v, None)
             }
             e => {
+                if let Expr::Quant(_, x, ..) | Expr::Comprehension(x, ..) = e {
+                    out.elements.push(*x);
+                }
                 for x in resolve::children(e) {
                     self.reads(x, out, span)?;
                 }
                 return Ok(());
             }
         };
+        if out.elements.contains(&v) {
+            return Ok(());
+        }
         match &self.typer.b.vars[v].kind {
             VarKind::Value(t) => {
                 if !holds(t) {

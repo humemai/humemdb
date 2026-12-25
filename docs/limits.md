@@ -35,7 +35,15 @@ What it costs:
 - Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
 - Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
 
-No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every SQL read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite. The same holds for a database in a folder with a `?` in its name, and on Linux and macOS for one with a `\` anywhere in its path ([#856](https://github.com/humemai/humemdb/issues/856)).
+To keep it off, open with [`duckdb=False`](#keeping-duckdb-off) (added after 0.6.0). The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every SQL read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite. The same holds for a database in a folder with a `?` in its name, and on Linux and macOS for one with a `\` anywhere in its path ([#856](https://github.com/humemai/humemdb/issues/856)).
+
+### Keeping DuckDB off
+
+`humemdb.connect("app.db", duckdb=False)`, or `Options::default().with_duckdb(false)` in Rust, added after 0.6.0. Every read runs on SQLite, no copy is built, no trigger or log table is added, and DuckDB is never started (`HUMEMDB_SHADOW=1` then does nothing). A second `connect()` to a file that is open in the process must give the same value or leave it out.
+
+Opening a file that has a copy from an earlier connection drops the copy's triggers and change log, so writes stop paying for it. The file `<file>-duckdb` is left where it is, since only DuckDB can check that it is HumemDB's: it is out of date from then on, it still holds the old rows, and you can delete it once no program has the database open. A later open with DuckDB on builds it anew when a read pays for that.
+
+This setting belongs to the connection, not to the file. A program that has the same file open with DuckDB on keeps giving right answers, but it may add the triggers and the log again when its reads pay for a copy, and writes through your connection then pay for them until the next open with `duckdb=False`. The open also leaves them in place while another program is building the copy, or if it cannot take SQLite's write lock within the busy timeout.
 
 ## How HumemDB picks the engine
 
@@ -66,7 +74,7 @@ Measured with `bench/route-scenario` at `fbd6ca72`, 1,000,000 rows, medians of 3
 
 The triggers and the log are part of the database file. HumemDB 0.5.2 or earlier, a Rust build without the feature, and any other program that writes the file keep adding to the log, and those builds never trim it or drop the triggers, so the file grows and every write keeps paying. No change is lost: the next time HumemDB 0.6 catches the copy up, it applies the log and trims it, or it builds the copy anew. Only a read that uses the copy, or that finds it too far behind, does that; opening the file and writing to it does not.
 
-To go back to a build without DuckDB for good, stop every program that uses DuckDB on the file, then drop the triggers and the two tables through HumemDB, in one transaction (another SQLite program would [break the checksums](#writing-a-humemdb-file-with-another-sqlite-program)).
+To go back to a build without DuckDB for good, stop every program that uses DuckDB on the file, then drop the triggers and the two tables through HumemDB, in one transaction (another SQLite program would [break the checksums](#writing-a-humemdb-file-with-another-sqlite-program)). A release or build with [`duckdb=False`](#keeping-duckdb-off) does this at the open; the steps below are for one without it.
 
 ```python
 import humemdb

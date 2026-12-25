@@ -2783,3 +2783,84 @@ fn a_catch_up_that_failed_on_a_value_is_not_tried_again_until_the_table_changes(
     same(AGG, &sqlite_rows(&db), &after.rows);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// `Options::duckdb` off (#984): no read gets a copy, forced or not, and nothing of one is left on the file.
+#[test]
+fn with_duckdb_off_every_read_runs_on_sqlite_and_no_copy_is_made() {
+    let dir = scratch("duckdb-off");
+    let file = dir.join("off.db");
+    let db = Database::open_with(&file, humemdb::Options::default().with_duckdb(false)).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(984), 300);
+    for sql in ELIGIBLE {
+        let want = db.query_on(sql, &[], Engine::Sqlite).unwrap().rows;
+        assert_eq!(db.query(sql, &[]).unwrap(), want, "{sql}");
+        let forced = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(forced.engine, Engine::Sqlite, "{sql}");
+        assert!(forced.reason.contains("DuckDB is off"), "{}", forced.reason);
+        assert_eq!(forced.rows, want, "{sql}");
+    }
+    let cypher = "MATCH (m:memories) RETURN m.agent AS agent, count(*) AS c ORDER BY agent";
+    let forced = db.cypher_on(cypher, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::Sqlite);
+    assert_eq!(forced.rows, db.cypher(cypher, &[]).unwrap());
+    let refused = db.analytical_internal("SELECT 1", &[]).unwrap_err();
+    assert!(refused.to_string().contains("DuckDB is off"), "{refused}");
+    assert_eq!(capture_objects(&db), 0);
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("duckdb"))
+        .collect();
+    assert_eq!(names, Vec::<String>::new());
+}
+
+// The copy of an earlier handle, or of one that is open now, is never taken as fresh after a handle with DuckDB off
+// has dropped its capture and written (#984).
+#[test]
+fn a_copy_whose_capture_an_open_with_duckdb_off_dropped_is_built_anew() {
+    let dir = scratch("duckdb-off-copy");
+    let file = dir.join("g.db");
+    let off =
+        || Database::open_with(&file, humemdb::Options::default().with_duckdb(false)).unwrap();
+    let sql = "SELECT count(*), sum(n) FROM codes";
+    let answers = |db: &Database, engine| {
+        let routed = db.query_on(sql, &[], engine).unwrap();
+        assert_eq!(routed.engine, engine, "{}", routed.reason);
+        routed.rows
+    };
+    let insert = "INSERT INTO codes VALUES ('new', 100)";
+
+    let on = Database::open(&file).unwrap();
+    on.execute_batch(SCHEMA).unwrap();
+    let before = answers(&on, Engine::DuckDb);
+    assert!(capture_objects(&on) > 0);
+
+    // while the handle with the copy is open
+    let other = off();
+    assert_eq!(
+        capture_objects(&other),
+        0,
+        "the triggers and the log are gone"
+    );
+    other.execute(insert, &[]).unwrap();
+    let want = answers(&on, Engine::Sqlite);
+    assert_ne!(want, before);
+    assert_eq!(on.query(sql, &[]).unwrap(), want);
+    assert_eq!(answers(&on, Engine::DuckDb), want);
+    drop((on, other));
+
+    // after it was closed
+    let other = off();
+    assert_eq!(capture_objects(&other), 0);
+    other.execute(insert, &[]).unwrap();
+    assert_eq!(capture_objects(&other), 0);
+    assert!(
+        dir.join("g.db-duckdb").exists(),
+        "DuckDB was not started to remove it"
+    );
+    drop(other);
+    let on = Database::open(&file).unwrap();
+    let want = answers(&on, Engine::Sqlite);
+    assert_eq!(answers(&on, Engine::DuckDb), want);
+}

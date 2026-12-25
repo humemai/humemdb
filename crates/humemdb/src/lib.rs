@@ -238,6 +238,10 @@ pub struct Options {
     /// declared (#752). They go to two tables that HumemDB owns, made when the database is
     /// opened with this on. Off by default: such a write is refused.
     pub open_graph: bool,
+    /// Keep a DuckDB copy and run a read on it when that pays (cargo feature `analytics`; without it there is no
+    /// DuckDB whatever this says). On by default. With it off every read runs on SQLite, no copy is built, DuckDB is
+    /// never started, and opening a file that has a copy's triggers and change log drops them. Added after 0.6.0.
+    pub duckdb: bool,
 }
 
 /// What a commit promises about a power cut or an operating system crash, the two classes of
@@ -292,6 +296,7 @@ impl Default for Options {
             checksums: true,
             durability: Durability::Relaxed,
             open_graph: false,
+            duckdb: true,
         }
     }
 }
@@ -316,6 +321,13 @@ impl Options {
     #[must_use]
     pub fn with_open_graph(mut self, on: bool) -> Options {
         self.open_graph = on;
+        self
+    }
+
+    /// These options, with the DuckDB copy on or off (see [`Options::duckdb`]).
+    #[must_use]
+    pub fn with_duckdb(mut self, on: bool) -> Options {
+        self.duckdb = on;
         self
     }
 
@@ -394,6 +406,8 @@ struct Shared {
     declared: Option<Mapping>,
     /// This connection may write names that are not declared (#752).
     open_graph: bool,
+    /// [`Options::duckdb`].
+    duckdb: bool,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
     search_scan_up_to: i64,
@@ -738,6 +752,7 @@ impl Database {
                 file_id: OnceLock::new(),
                 declared: options.mapping,
                 open_graph: options.open_graph,
+                duckdb: options.duckdb,
                 search_scan_up_to: options.search_scan_up_to,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
@@ -827,13 +842,10 @@ impl Database {
     /// says which engine ran and why.
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         #[cfg(feature = "analytics")]
-        {
-            Ok(self.query_routed(sql, params)?.rows)
+        if self.shared.duckdb {
+            return Ok(self.query_routed(sql, params)?.rows);
         }
-        #[cfg(not(feature = "analytics"))]
-        {
-            self.query_sqlite(sql, params)
-        }
+        self.query_sqlite(sql, params)
     }
 
     /// [`Database::query`] on SQLite, whatever the features.
@@ -4541,7 +4553,7 @@ impl Connection {
             &humemdb_cypher::Options {
                 node_columns: true,
                 search_scan_up_to: sh.search_scan_up_to,
-                copy_form: cfg!(feature = "analytics"),
+                copy_form: cfg!(feature = "analytics") && sh.duckdb,
                 ..humemdb_cypher::Options::default()
             },
             types,

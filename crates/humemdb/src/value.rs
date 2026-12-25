@@ -446,6 +446,7 @@ fn with_infinities(a: serde_json::Value, b: serde_json::Value) -> Value {
 
 /// Check one parameter of a Cypher statement, inside lists and maps too: its dates and
 /// datetimes, and its floats that are not finite.
+/// It refuses bytes inside a list, a map, a node, or a relationship too (#954).
 pub(crate) fn check_parameter(name: &str, v: &Value) -> crate::Result<()> {
     check_value(name, v, false)
 }
@@ -518,9 +519,8 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
         Value::Map(m) => m.values().try_for_each(|x| check_value(name, x, true)),
         // a returned node or relationship passed back is bound as the map it stands for
         Value::Entity(e) => e
-            .to_map()
-            .values()
-            .try_for_each(|x| check_value(name, x, true)),
+            .properties()
+            .try_for_each(|(_, x)| check_value(name, x, true)),
         _ => Ok(()),
     }
 }

@@ -744,6 +744,21 @@ fn one_world(world: &World, seed: u64, cases: usize) -> (usize, usize) {
                 } else {
                     rows
                 };
+                // bytes in a list are refused before either path runs (#954)
+                let rows: Vec<Value> = rows
+                    .into_iter()
+                    .map(|row| match row {
+                        Value::Map(m) => Value::Map(
+                            m.into_iter()
+                                .map(|(k, v)| match v {
+                                    Value::Blob(_) => (k, Value::Null),
+                                    v => (k, v),
+                                })
+                                .collect(),
+                        ),
+                        row => row,
+                    })
+                    .collect();
                 statements.push((
                     q.to_owned(),
                     vec![("rows", Value::List(rows)), ("s", scalar(&mut rng, 2, 14))],

@@ -2172,3 +2172,29 @@ fn a_merge_that_would_add_a_second_relationship_to_a_table_that_holds_one_is_ref
     }
     assert_eq!(count(&db, "knows"), Value::from(1));
 }
+
+#[test]
+fn a_node_passed_back_with_bytes_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, hash BLOB); CREATE PROPERTY GRAPH g VERTEX TABLES (doc)")
+        .unwrap();
+    db.execute("INSERT INTO doc VALUES (1, x'0102')", &[])
+        .unwrap();
+    let node = db
+        .cypher("MATCH (n:doc) RETURN n", &[])
+        .unwrap()
+        .to_values()[0][0]
+        .clone();
+    for (query, value) in [
+        ("MATCH (m:doc {hash: $n.hash}) RETURN m.id", node.clone()),
+        (
+            "UNWIND $n AS r MATCH (m:doc {hash: r.hash}) RETURN m.id",
+            Value::List(vec![node]),
+        ),
+    ] {
+        match db.cypher(query, &[("n", value)]) {
+            Err(Error::Refused { feature, .. }) => assert_eq!(feature, "read.params", "{query}"),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+}

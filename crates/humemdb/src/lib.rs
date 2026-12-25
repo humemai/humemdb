@@ -99,7 +99,7 @@ use std::time::{Duration, Instant};
 use humemdb_cypher::graph_ddl;
 use humemdb_cypher::mapping;
 use humemdb_cypher::resolve::Notice;
-use humemdb_cypher::write::{self, GONE, HELD};
+use humemdb_cypher::write::{self, CARRIED, GONE, HELD};
 use humemdb_cypher::{
     Access, CheckedValue, Dialect, ParameterCheck, Program, REFUSAL_PREFIX, Step, Unkept,
 };
@@ -175,7 +175,7 @@ fn is_interrupt(e: &Error) -> bool {
 ///
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
-/// the catch-up that a read makes before it runs is not stopped.
+/// of the catch-up that a read makes before it runs, only the wait for its turn to write is stopped.
 #[derive(Clone)]
 pub struct Progress {
     pub every: i32,
@@ -1148,37 +1148,46 @@ impl Database {
 
     /// [`Database::writer`] for a call that is not a statement of the caller's.
     fn writer_lease(&self) -> Result<Lease<'_>> {
-        self.writer_leased(Pool::get)
+        let sh = &*self.shared;
+        self.refuse_in_own_block()?;
+        let conn = sh
+            .writer
+            .get(&sh.target, sh.path.is_some(), &sh.file_id, Some(&sh.holder))?;
+        conn.take_settings(sh)?;
+        Ok(conn)
     }
 
     /// [`Database::writer_lease`] for a write of the DuckDB copy, which has the next turn ([`Pool::get_next`]): a
-    /// caller that writes again and again would else keep it waiting without end.
+    /// caller that writes again and again would else keep it waiting without end. It waits until `deadline` at most,
+    /// and ends early when the caller's check, or the close of the database on the copy's thread, says to stop.
     #[cfg(feature = "analytics")]
-    fn writer_next(&self) -> Result<Lease<'_>> {
+    fn writer_next(&self, deadline: Instant) -> Result<Lease<'_>> {
         self.solo();
-        self.writer_leased(Pool::get_next)
+        let sh = &*self.shared;
+        self.refuse_in_own_block()?;
+        let stop = || self.copy_wait_stopped();
+        let turn = Turn {
+            deadline,
+            stop: &stop,
+        };
+        let conn = sh
+            .writer
+            .get_next(&sh.target, sh.path.is_some(), &sh.file_id, turn)?;
+        conn.take_settings(sh)?;
+        Ok(conn)
     }
 
-    fn writer_leased(&self, get: GetLease) -> Result<Lease<'_>> {
-        let sh = &*self.shared;
+    fn refuse_in_own_block(&self) -> Result<()> {
         // the thread is asked for only when a block holds the writer: `thread::current` clones
         // and drops an `Arc` on every call otherwise (#347)
-        if lock(&sh.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
             return Err(Error::Misuse(
                 "this thread holds the writer in an open transaction block: run the statement \
                  on the block's Transaction"
                     .into(),
             ));
         }
-        let conn = get(
-            &sh.writer,
-            &sh.target,
-            sh.path.is_some(),
-            &sh.file_id,
-            Some(&sh.holder),
-        )?;
-        conn.take_settings(sh)?;
-        Ok(conn)
+        Ok(())
     }
 
     fn reader(&self) -> Result<Option<Lease<'_>>> {
@@ -1221,7 +1230,7 @@ impl Database {
     /// [`Database::on_writer`] with the next turn ([`Database::writer_next`]).
     #[cfg(feature = "analytics")]
     fn on_writer_next<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let conn = self.writer_next()?;
+        let conn = self.writer_next(Instant::now() + BUSY_TIMEOUT)?;
         self.finish_on_writer(conn, run)
     }
 
@@ -1672,14 +1681,15 @@ struct Pool {
     durability: Durability,
 }
 
-/// [`Pool::get`] or [`Pool::get_next`].
-type GetLease = for<'a> fn(
-    &'a Pool,
-    &str,
-    bool,
-    &OnceLock<FileId>,
-    Option<&Mutex<Option<Hold>>>,
-) -> Result<Lease<'a>>;
+/// How long [`Pool::get_next`] waits, and what else ends its wait.
+#[cfg_attr(not(feature = "analytics"), allow(dead_code))]
+struct Turn<'a> {
+    deadline: Instant,
+    stop: &'a dyn Fn() -> bool,
+}
+
+/// How often a wait for [`Pool::get_next`] asks whether to stop.
+const TURN_TICK: Duration = Duration::from_millis(5);
 
 struct Idle {
     /// Boxed: a connection is lent and given back on every call, and a move of the connection itself (a few hundred bytes) was 8 percent of a trivial call (#161).
@@ -1740,21 +1750,23 @@ impl Pool {
         identity: &OnceLock<FileId>,
         held: Option<&Mutex<Option<Hold>>>,
     ) -> Result<Lease<'_>> {
-        self.get_in(target, file, identity, held, false)
+        self.get_in(target, file, identity, held, None)
     }
 
-    /// [`Pool::get`] that goes before the calls of [`Pool::get`] that wait, and before those that ask later: a thread
-    /// that gives a connection back and asks again at once would else take it before the waiter has woken.
+    /// [`Pool::get`] for a write of the DuckDB copy: it goes before the calls of [`Pool::get`] that wait, and before
+    /// those that ask later (a thread that gives a connection back and asks again at once would else take it before the
+    /// waiter has woken). Unlike them it gives up at `turn`'s deadline, whatever holds the connection, or when `turn`
+    /// says to stop.
     #[cfg(feature = "analytics")]
     fn get_next(
         &self,
         target: &str,
         file: bool,
         identity: &OnceLock<FileId>,
-        held: Option<&Mutex<Option<Hold>>>,
+        turn: Turn<'_>,
     ) -> Result<Lease<'_>> {
         lock(&self.idle).next += 1;
-        let out = self.get_in(target, file, identity, held, true);
+        let out = self.get_in(target, file, identity, None, Some(turn));
         let mut idle = lock(&self.idle);
         idle.next -= 1;
         let waiting = idle.waiting > 0;
@@ -1771,13 +1783,13 @@ impl Pool {
         file: bool,
         identity: &OnceLock<FileId>,
         held: Option<&Mutex<Option<Hold>>>,
-        next: bool,
+        turn: Option<Turn<'_>>,
     ) -> Result<Lease<'_>> {
         let mut idle = lock(&self.idle);
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
         loop {
-            if (next || idle.next == 0)
+            if (turn.is_some() || idle.next == 0)
                 && let Some(conn) = idle.conns.pop()
             {
                 clear_checksum_fault();
@@ -1815,6 +1827,28 @@ impl Pool {
                         Err(e)
                     }
                 };
+            }
+            if let Some(turn) = &turn {
+                // asked without the pool's lock: the caller's check is its own code
+                drop(idle);
+                if (turn.stop)() {
+                    return Err(interrupted());
+                }
+                let left = turn.deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(Error::Busy("the writer stayed busy".into()));
+                }
+                idle = lock(&self.idle);
+                if idle.conns.is_empty() {
+                    idle.waiting += 1;
+                    idle = self
+                        .freed
+                        .wait_timeout(idle, left.min(TURN_TICK))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                    idle.waiting -= 1;
+                }
+                continue;
             }
             let Some(held) = held else {
                 idle.waiting += 1;
@@ -2740,7 +2774,7 @@ const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_chang
 
 /// Whether the writer's connection has temp objects or attached databases.
 const LOCAL_OBJECTS: &str = "SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema \
-     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'sqlite_sequence')) \
+     WHERE name NOT IN ('humemdb_held', 'humemdb_gone', 'humemdb_carried', 'sqlite_sequence')) \
      OR EXISTS (SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))";
 
 /// Whether the writer's connection has `temp.sqlite_sequence`, which SQLite keeps after the last temporary table with
@@ -2762,7 +2796,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
     };
     match ctx.action {
         A::CreateTempTable { table_name } | A::DropTempTable { table_name }
-            if (table_name == HELD || table_name == GONE)
+            if (table_name == HELD || table_name == GONE || table_name == CARRIED)
                 && seen.writing.load(Ordering::Relaxed) => {}
         // the index of its primary key
         A::CreateTempIndex { table_name, .. }
@@ -4563,7 +4597,9 @@ impl Connection {
             }
             steps.push(out);
         }
-        notices.dedup();
+        // the parts of a statement that goes on after a write may give one notice twice
+        let mut seen = std::collections::BTreeSet::new();
+        notices.retain(|n| seen.insert(n.clone()));
         Ok(Explain {
             access: match program.access {
                 Access::ReadOnly => "read",
@@ -4920,6 +4956,10 @@ impl Connection {
                     write::hold(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
                 }
+                Step::Carry { columns } => {
+                    write::hold_carried(&mut WriteHost(&self.conn), columns)
+                        .map_err(|e| schema_error(e, program.access))?;
+                }
                 Step::Gone { columns } => {
                     write::hold_gone(&mut WriteHost(&self.conn), columns)
                         .map_err(|e| schema_error(e, program.access))?;
@@ -4978,7 +5018,11 @@ impl Connection {
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query([])?;
                     while let Some(r) = found.next()? {
-                        notices.push(r.get(0)?);
+                        // two parts of a statement may each name one trigger (#939)
+                        let notice: String = r.get(0)?;
+                        if !notices.contains(&notice) {
+                            notices.push(notice);
+                        }
                     }
                 }
                 other => {

@@ -993,6 +993,12 @@ impl Database {
             .is_some_and(|p| (p.check)())
     }
 
+    /// Whether a wait of the copy's write for the writer is to end.
+    pub(crate) fn copy_wait_stopped(&self) -> bool {
+        // the caller's check belongs to the calling thread
+        crate::copy_life::stopping() || (!crate::copy_life::on_worker() && self.stop_asked())
+    }
+
     /// The copy's lock, for a read that waits for the catch-up that holds it; the caller's check can stop the wait.
     fn lock_copy_or_stop(&self) -> Result<std::sync::MutexGuard<'_, Option<Sidecar>>> {
         if self.shared.writer.progress.is_none() {
@@ -1529,7 +1535,7 @@ impl Database {
             Err(Error::Busy(_)) => return Ok(true),
             Err(e) => return Err(e),
         };
-        let dropped = self.on_writer(|c| {
+        let dropped = self.on_writer_next(|c| {
             self.in_schema_change(c, |c| {
                 let held: i64 = c.conn.query_row(
                     "SELECT count(*) FROM main.sqlite_schema WHERE name IN (?1, ?2)",
@@ -1816,18 +1822,29 @@ impl Database {
     /// transaction, maybe on the writer) and waits for SQLite's write lock as any write does, except for a gated read (`wait` false),
     /// which gives the copy up for this call instead.
     fn mark_token(&self, prev: &str, wait: bool) -> Result<String> {
-        // behind the handle's writer, not beside it: SQLite's busy handler sleeps between its tries, so a writer that
-        // takes the lock again at once starves it until "database is locked". Without readers the caller's snapshot
-        // holds the writer already. No turn to be had (a block holds the writer): SQLite's lock decides, as before
-        let _turn = (wait && self.shared.readers.max > 0)
-            .then(|| self.writer_next().ok())
-            .flatten();
         let conn = self.open_beside_writer()?;
         if !wait {
             conn.busy_timeout(std::time::Duration::ZERO)?;
         }
         let token: String =
             conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        // behind the handle's writer, not beside it: SQLite's busy handler sleeps between its tries, so a writer that
+        // takes the lock again at once starves it until "database is locked". One `BUSY_TIMEOUT` covers the turn and
+        // SQLite's lock. No turn to be had (the time is over, or this thread's own block holds the writer): SQLite's
+        // lock decides in what is left. Without readers the caller's snapshot holds the writer already
+        let deadline = std::time::Instant::now() + crate::BUSY_TIMEOUT;
+        let _turn = if wait && self.shared.readers.max > 0 {
+            match self.writer_next(deadline) {
+                Ok(lease) => Some(lease),
+                Err(Error::Busy(_) | Error::Misuse(_)) => None,
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        if wait {
+            conn.busy_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+        }
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let out = conn.execute(
             &format!(
@@ -1883,7 +1900,7 @@ impl Database {
         );
         loop {
             // the writer's lease, so that no write of this database runs beside the DELETE
-            let lease = self.writer_next()?;
+            let lease = self.writer_next(std::time::Instant::now() + crate::BUSY_TIMEOUT)?;
             let gone = conn.execute(&delete, [watermark])?;
             drop(lease);
             // a gap in the numbers can make a batch short, so the count does not say whether any are left

@@ -122,9 +122,33 @@ for row in conn.cypher("MATCH (e:Event) WHERE e.at >= datetime('2026-02-01T00:00
 review
 ```
 
-## Days between two dates
+## The time now, and durations
 
-`duration.inDays(date(a), date(b)).days` is the number of whole days from `a` to `b`, negative when `b` is earlier. Each argument is `date(x)` of a date, a datetime, or a local datetime (a mapped column, or a literal), or `date('2026-01-31')`. The date of a datetime is the date in its own offset, and mapped datetime columns hold UTC. A datetime parameter, or a literal with an offset other than zero, is refused with the fix. No other form of a duration is built: `.months`, `duration.between()`, and `duration({days: 3})` are refused.
+`date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument read the clock once for each statement, in UTC. A duration is added to a date, a datetime, or a local datetime, or taken away from it, so a statement can ask for the last 7 days, and the comparison searches the index of the column:
+
+```python
+for row in conn.cypher(
+    "MATCH (e:Event) WHERE e.at > datetime('2026-03-05T00:00:00Z') - duration('P7D') RETURN e.name AS name"
+):
+    print(row["name"])
+```
+
+```text
+review
+```
+
+In a statement that runs today, write `WHERE e.at > datetime() - duration('P7D')`. `duration()` takes an ISO-8601 text (`'P1Y2M3W4DT5H6M7.5S'`) or a map (`{days: 7}`, `{days: $days}`) of `years`, `months`, `weeks`, `days`, `hours`, `minutes`, `seconds`, `milliseconds`, and `microseconds`. As in Neo4j:
+
+- Months are added first, then days, then the time. A day past the end of a month becomes its last day: `date('2024-01-31') + duration('P1M')` is `2024-02-29`.
+- A date takes the whole days of the time and drops the rest: `PT25H` adds one day, `PT23H` none.
+- A datetime keeps its offset.
+- A unit of a map that is null is left out, and a map with no other unit raises an error. A null date gives null.
+
+A result outside the years 0000 to 9999 raises an error.
+
+## Between two dates
+
+`duration.between(a, b)`, `duration.inMonths(a, b)`, `duration.inDays(a, b)`, and `duration.inSeconds(a, b)` measure from `a` to `b`, negative when `b` is earlier. Read a part of the result, such as `.days`, `.months`, or `.seconds` (all of Neo4j's parts, `.years` to `.nanosecondsOfSecond`). Each argument is a date, a datetime, a local datetime, or `date(x)` of one. A date counts as its midnight, and where only one side has an offset, the other is read in it.
 
 ```python
 for row in conn.cypher(
@@ -138,6 +162,8 @@ kickoff 89
 review 30
 ```
 
+A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC).
+
 ## Comparing datetimes
 
 - As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.
@@ -150,4 +176,4 @@ review 30
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.
-- Cypher temporal functions are [not built](cypher.md#what-is-refused), except `date('...')`, `datetime('...')`, and `localdatetime('...')` with one string literal [as in a statement](#a-date-in-the-statement), `datetime()` and `timestamp()` with no argument as a [written value](cypher.md#creating-nodes), and [`duration.inDays(date(a), date(b)).days`](#days-between-two-dates).
+- A duration as a value of its own (returned, stored, or given a name by `WITH`), its arithmetic with another duration or a number, times of day without a date, time zones by name, temporal values built from a map, `truncate()`, and other parts of a date than `.year`, `.month`, and `.day` are refused, with the way to write it where there is one.

@@ -249,36 +249,38 @@ SELECT CASE WHEN json_array(1, 2) IS NULL THEN NULL WHEN EXISTS (SELECT 1 FROM j
 
 -- case d.dates (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-03-01, ?3=$humemdb.literal.date:2026-03-01, ?4=$humemdb.literal.date:2026-01-01, ?5=$humemdb.literal.date:2026-03-01, ?6=$humemdb.literal.date:2026-03-01
-SELECT CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) AS "c1", CAST(round(julianday(?4) - julianday(?3)) AS INTEGER) AS "c2", CAST(round(julianday(?6) - julianday(?5)) AS INTEGER) AS "c3";
+SELECT humemdb_duration_part('duration.indays', ?1, ?2, 'days') AS "c1", humemdb_duration_part('duration.indays', ?3, ?4, 'days') AS "c2", humemdb_duration_part('duration.indays', ?5, ?6, 'days') AS "c3";
 
 -- case d.leap (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2024-02-28, ?2=$humemdb.literal.date:2024-03-01, ?3=$humemdb.literal.date:2023-02-28, ?4=$humemdb.literal.date:2023-03-01
-SELECT CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) AS "c1", CAST(round(julianday(?4) - julianday(?3)) AS INTEGER) AS "c2";
+SELECT humemdb_duration_part('duration.indays', ?1, ?2, 'days') AS "c1", humemdb_duration_part('duration.indays', ?3, ?4, 'days') AS "c2";
 
 -- case d.datetimes (fixture memory)
 -- query, binds ?1=$humemdb.literal.datetime:2026-01-31T23:00:00Z, ?2=$humemdb.literal.datetime:2026-02-02T01:00:00Z
-SELECT CAST(round(julianday(substr(?2, 1, 10)) - julianday(substr(?1, 1, 10))) AS INTEGER) AS "c1";
+SELECT humemdb_duration_part('duration.indays', humemdb_date_part(?1, 'date'), humemdb_date_part(?2, 'date'), 'days') AS "c1";
 
 -- case d.local (fixture memory)
 -- query, binds ?1=$humemdb.literal.localdatetime:2026-01-31T23:00:00, ?2=$humemdb.literal.localdatetime:2026-02-02T01:00:00
-SELECT CAST(round(julianday(substr(?2, 1, 10)) - julianday(substr(?1, 1, 10))) AS INTEGER) AS "c1";
+SELECT humemdb_duration_part('duration.indays', humemdb_date_part(?1, 'date'), humemdb_date_part(?2, 'date'), 'days') AS "c1";
 
 -- case d.offset (fixture memory)
--- refused: read.temporal
+-- query, binds ?1=$humemdb.literal.datetime:2026-01-31T23:00:00-05:00, ?2=$humemdb.literal.datetime:2026-02-02T01:00:00+09:00
+SELECT humemdb_duration_part('duration.indays', humemdb_date_part(?1, 'date'), humemdb_date_part(?2, 'date'), 'days') AS "c1";
 
 -- case d.null (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-01
-SELECT CAST(round(julianday(?1) - julianday(NULL)) AS INTEGER) AS "c1", CAST(round(julianday(NULL) - julianday(?2)) AS INTEGER) AS "c2";
+SELECT humemdb_duration_part('duration.indays', NULL, ?1, 'days') AS "c1", humemdb_duration_part('duration.indays', ?2, NULL, 'days') AS "c2";
 
 -- case d.where_order (fixture memory)
 -- query, binds ?1=$humemdb.literal.date:2026-01-01, ?2=$humemdb.literal.date:2026-01-10, ?3=$humemdb.literal.date:2026-01-01, ?4=$humemdb.literal.date:2026-01-10
-SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE CASE WHEN ("m8"."c3" < '') THEN (CAST(round(julianday(?2) - julianday(?1)) AS INTEGER) > "m8"."c3") END ORDER BY CASE WHEN (humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") < CAST('' AS BLOB)) THEN (humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") < '') END ASC NULLS LAST, humemdb_sub(CAST(round(julianday(?4) - julianday(?3)) AS INTEGER), "m8"."c3") ASC NULLS LAST, CASE WHEN ("c9" < CAST('' AS BLOB)) THEN ("c9" < '') END ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
+SELECT "m8"."c3" AS "c9" FROM (SELECT "n7"."id" AS "c3" FROM "memory" AS "n7") AS "m8" WHERE CASE WHEN ("m8"."c3" < '') THEN (humemdb_duration_part('duration.indays', ?1, ?2, 'days') > "m8"."c3") END ORDER BY CASE WHEN (humemdb_sub(humemdb_duration_part('duration.indays', ?3, ?4, 'days'), "m8"."c3") < CAST('' AS BLOB)) THEN (humemdb_sub(humemdb_duration_part('duration.indays', ?3, ?4, 'days'), "m8"."c3") < '') END ASC NULLS LAST, humemdb_sub(humemdb_duration_part('duration.indays', ?3, ?4, 'days'), "m8"."c3") ASC NULLS LAST, CASE WHEN ("c9" < CAST('' AS BLOB)) THEN ("c9" < '') END ASC NULLS LAST, "c9" ASC NULLS LAST LIMIT 3;
 
 -- case d.not_dates (fixture memory)
 -- refused: read.temporal
 
 -- case d.months (fixture memory)
--- refused: read.temporal
+-- query, binds ?1=$humemdb.literal.date:2026-01-31, ?2=$humemdb.literal.date:2026-03-01
+SELECT humemdb_duration_part('duration.indays', ?1, ?2, 'months') AS "c1";
 
 -- case vec.alone (fixture memory)
 -- step Check { sql: "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', 'the vector index `memory_embedding` needs SQLite''s vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension(''./vec1''))' WHERE NOT (EXISTS (SELECT 1 FROM pragma_module_list WHERE name = 'vec1'))", binds: [] }

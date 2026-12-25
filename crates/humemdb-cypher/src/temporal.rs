@@ -20,7 +20,7 @@
 //! zero is therefore bound as a key that sorts exactly there among standard texts, and
 //! [`restore`] turns such a key in a result back into the datetime.
 
-/// The parameter that stands for `datetime()` where a write puts a value into a property. It is
+/// The parameter that stands for `datetime()`, in a read or a write. It is
 /// no name that a Cypher parameter can have, so no caller's own parameter is taken for it. A
 /// runner gives it the clock reading of the statement, once ([`now_text`]), as a datetime.
 pub const NOW_DATETIME: &str = "humemdb.now.datetime";
@@ -29,9 +29,14 @@ pub const NOW_DATETIME: &str = "humemdb.now.datetime";
 /// of the same clock reading, as an integer.
 pub const NOW_TIMESTAMP: &str = "humemdb.now.timestamp";
 
+/// The parameters that stand for `date()` and `localdatetime()`: the day and the time of the same
+/// clock reading in UTC.
+pub const NOW_DATE: &str = "humemdb.now.date";
+pub const NOW_LOCALDATETIME: &str = "humemdb.now.localdatetime";
+
 /// Whether `name` is a parameter that a runner fills from its clock.
 pub fn is_clock(name: &str) -> bool {
-    name == NOW_DATETIME || name == NOW_TIMESTAMP
+    [NOW_DATETIME, NOW_TIMESTAMP, NOW_DATE, NOW_LOCALDATETIME].contains(&name)
 }
 
 /// The start of the name of a parameter that stands for a date or datetime written in the
@@ -58,7 +63,8 @@ pub fn is_runner_filled(name: &str) -> bool {
 /// The clock reading of a statement, in milliseconds since 1970-01-01T00:00:00 UTC, as SQLite
 /// gives it. A runner reads it once when it starts a program that has a clock parameter, so
 /// that every row of the statement gets one value, and it gives [`NOW_DATETIME`] the text of
-/// [`now_text`] of this reading in microseconds, and [`NOW_TIMESTAMP`] the reading itself.
+/// [`now_text`] of this reading in microseconds, [`NOW_TIMESTAMP`] the reading itself, and
+/// [`NOW_DATE`] and [`NOW_LOCALDATETIME`] the day and the time of that text, without the offset.
 pub const CLOCK_SQL: &str = "SELECT CAST(round(unixepoch('now', 'subsec') * 1000) AS INTEGER)";
 
 /// Seconds from 0000-01-01 to 1970-01-01.
@@ -285,6 +291,357 @@ pub fn restore(s: &str) -> Option<String> {
     );
     // only what parameter_text makes
     (parameter_text(&text).as_deref() == Some(s)).then_some(text)
+}
+
+// -- date maths (#938) -----------------------------------------------------------------------------
+
+/// The units of a duration that are taken, in the order that [`amount`] reads them.
+pub const UNITS: [&str; 9] = [
+    "years",
+    "months",
+    "weeks",
+    "days",
+    "hours",
+    "minutes",
+    "seconds",
+    "milliseconds",
+    "microseconds",
+];
+
+const DAY: i64 = 86_400_000_000;
+
+/// A duration as Neo4j keeps it: months, days, and time, none of which turns into another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Amount {
+    pub months: i64,
+    pub days: i64,
+    pub micros: i64,
+}
+
+/// The duration of `parts`, one for each of [`UNITS`], or `None` when it does not fit.
+pub fn amount(p: [i64; 9]) -> Option<Amount> {
+    let sum = |terms: &[(i64, i64)]| {
+        terms
+            .iter()
+            .try_fold(0i64, |n, (x, each)| n.checked_add(x.checked_mul(*each)?))
+    };
+    Some(Amount {
+        months: sum(&[(p[0], 12), (p[1], 1)])?,
+        days: sum(&[(p[2], 7), (p[3], 1)])?,
+        micros: sum(&[
+            (p[4], 3_600_000_000),
+            (p[5], 60_000_000),
+            (p[6], 1_000_000),
+            (p[7], 1_000),
+            (p[8], 1),
+        ])?,
+    })
+}
+
+/// The parts of the ISO-8601 duration `text`, as in `P1Y2M3W4DT5H6M7.5S`, each with its own sign
+/// and a sign before the `P` for all; only the seconds may have a fraction. `None` for any other
+/// text, the date-and-time form (`P2012-02-02T14:37:21`) included.
+pub fn parse_duration(text: &str) -> Option<[i64; 9]> {
+    let upper = text.to_ascii_uppercase();
+    let (all, rest) = match upper.strip_prefix('-') {
+        Some(r) => (-1, r),
+        None => (1, upper.strip_prefix('+').unwrap_or(&upper)),
+    };
+    let rest = rest.strip_prefix('P')?;
+    let (date, time) = match rest.split_once('T') {
+        Some((d, t)) if !t.is_empty() => (d, t),
+        Some(_) => return None,
+        None => (rest, ""),
+    };
+    let mut parts = [0i64; 9];
+    let mut any = false;
+    for (mut s, units) in [
+        (date, &[('Y', 0), ('M', 1), ('W', 2), ('D', 3)][..]),
+        (time, &[('H', 4), ('M', 5), ('S', 6)][..]),
+    ] {
+        let mut from = 0;
+        while !s.is_empty() {
+            let end = s.find(|c: char| c.is_ascii_uppercase())?;
+            let unit = char::from(s.as_bytes()[end]);
+            let at = from + units[from..].iter().position(|(u, _)| *u == unit)?;
+            let value = &s[..end];
+            let (sign, value) = match value.strip_prefix('-') {
+                Some(v) => (-all, v),
+                None => (all, value.strip_prefix('+').unwrap_or(value)),
+            };
+            let (whole, fraction) = match value.split_once(['.', ',']) {
+                Some((w, f)) if unit == 'S' => (w, f),
+                Some(_) => return None,
+                None => (value, ""),
+            };
+            let index = units[at].1;
+            // the length first: a longer number overflows while it is read
+            let whole = Some(whole).filter(|w| w.len() <= 15)?;
+            parts[index] = sign * number(whole.as_bytes())?;
+            if value.len() > whole.len() {
+                let n = fraction.len();
+                if n == 0 || n > 9 || fraction.bytes().skip(6).any(|c| c != b'0') {
+                    return None;
+                }
+                let six = format!("{fraction:0<6}");
+                parts[8] = sign * number(&six.as_bytes()[..6])?;
+            }
+            any = true;
+            from = at + 1;
+            s = &s[end + 1..];
+        }
+    }
+    any.then_some(parts)
+}
+
+/// A date, datetime, or local datetime, read from the text that stands for it: the microseconds
+/// from 0000-01-01 on its own wall clock.
+struct Moment {
+    wall: i64,
+    offset: Option<i64>,
+    date: bool,
+}
+
+fn moment(text: &str) -> Option<Moment> {
+    let written;
+    let text = if text.contains(MARK) {
+        written = restore(text)?;
+        &written
+    } else {
+        text
+    };
+    let date = text.len() == 10;
+    let t = if date {
+        parse(&format!("{text}T00:00:00"))?
+    } else {
+        parse(text)?
+    };
+    Some(Moment {
+        wall: t.wall * 1_000_000 + i64::from(t.micro),
+        offset: t.offset,
+        date,
+    })
+}
+
+/// The day `months` months after the day `day`, on the last day of its month when that month is
+/// shorter, or `None` outside the years -1 to 10000: a value of the years 0000 to 9999 read at the
+/// offset of another can be a day outside them.
+fn add_months(day: i64, months: i64) -> Option<i64> {
+    let (y, m, d) = day_of(day);
+    let total = (y * 12 + m - 1).checked_add(months)?;
+    let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
+    if !(-1..=10_000).contains(&y) {
+        return None;
+    }
+    let (next_y, next_m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    let length = days_from(next_y, next_m, 1) - days_from(y, m, 1);
+    Some(days_from(y, m, d.min(length)))
+}
+
+/// `text` moved forwards by `by`, or back with `subtract`, in the form it came in: months first,
+/// then days, then the time. A date takes the whole days of the time and drops the rest, as Neo4j
+/// does: of the whole seconds of the duration rounded down, before the sign of the operator.
+/// `None` when `text` is no date or datetime.
+pub fn shift(text: &str, by: Amount, subtract: bool) -> Option<Result<String, OutOfRange>> {
+    let m = moment(text)?;
+    let sign = if subtract { -1 } else { 1 };
+    Some(shifted(&m, by, sign).ok_or(OutOfRange))
+}
+
+/// A date or datetime that is outside the years 0000 to 9999.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfRange;
+
+fn shifted(m: &Moment, by: Amount, sign: i64) -> Option<String> {
+    let day = add_months(m.wall.div_euclid(DAY), by.months.checked_mul(sign)?)?
+        .checked_add(by.days.checked_mul(sign)?)?;
+    if m.date {
+        let whole = by.micros.div_euclid(1_000_000) / 86_400;
+        let day = day.checked_add(whole.checked_mul(sign)?)?;
+        let (y, mo, d) = day_of(Some(day).filter(|d| d.unsigned_abs() < 4_000_000)?);
+        return (0..=9999)
+            .contains(&y)
+            .then(|| format!("{y:04}-{mo:02}-{d:02}"));
+    }
+    let wall = day
+        .checked_mul(DAY)?
+        .checked_add(m.wall.rem_euclid(DAY))?
+        .checked_add(by.micros.checked_mul(sign)?)?;
+    let micro = u32::try_from(wall.rem_euclid(1_000_000)).ok()?;
+    let local = clock(wall.div_euclid(1_000_000), micro)?;
+    let Some(offset) = m.offset else {
+        return Some(local);
+    };
+    let (sign, o) = if offset < 0 {
+        ('-', -offset)
+    } else {
+        ('+', offset)
+    };
+    parameter_text(&format!(
+        "{local}{sign}{:02}:{:02}:{:02}",
+        o / 3600,
+        o / 60 % 60,
+        o % 60
+    ))
+}
+
+/// What `duration.between()` and its kin measure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    Between,
+    Months,
+    Days,
+    Seconds,
+}
+
+impl Measure {
+    pub const ALL: [(Measure, &'static str); 4] = [
+        (Measure::Between, "duration.between"),
+        (Measure::Months, "duration.inmonths"),
+        (Measure::Days, "duration.indays"),
+        (Measure::Seconds, "duration.inseconds"),
+    ];
+
+    /// The measure of the function `name`, in lower case.
+    pub fn named(name: &str) -> Option<Measure> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(m, _)| *m)
+    }
+}
+
+/// The whole days from `from` to `to`, counted only when the time of day is reached.
+fn days_until(from: i64, to: i64) -> i64 {
+    (to - from) / DAY
+}
+
+/// The duration from `a` to `b` as Neo4j computes it, or `None` when one of them is no date or
+/// datetime. A date is its midnight. Two values with an offset are read on the clock of `a`; where
+/// only one has an offset, the other is read in it, so that the two wall clocks compare.
+pub fn between(measure: Measure, a: &str, b: &str) -> Option<Amount> {
+    let (a, b) = (moment(a)?, moment(b)?);
+    let from = a.wall;
+    let to = match (a.offset, b.offset) {
+        (Some(x), Some(y)) => b.wall + (x - y) * 1_000_000,
+        _ => b.wall,
+    };
+    let zero = Amount {
+        months: 0,
+        days: 0,
+        micros: 0,
+    };
+    let months = |from: i64| {
+        let (day, mut end) = (from.div_euclid(DAY), to.div_euclid(DAY));
+        let (time, end_time) = (from.rem_euclid(DAY), to.rem_euclid(DAY));
+        if end > day && end_time < time {
+            end -= 1;
+        } else if end < day && end_time > time {
+            end += 1;
+        }
+        let packed = |day: i64| {
+            let (y, m, d) = day_of(day);
+            (y * 12 + m - 1) * 32 + d
+        };
+        (packed(end) - packed(day)) / 32
+    };
+    Some(match measure {
+        Measure::Months => Amount {
+            months: months(from),
+            ..zero
+        },
+        Measure::Days => Amount {
+            days: days_until(from, to),
+            ..zero
+        },
+        Measure::Seconds => Amount {
+            micros: to - from,
+            ..zero
+        },
+        Measure::Between => {
+            let months = months(from);
+            let day = add_months(from.div_euclid(DAY), months)?;
+            let from = day * DAY + from.rem_euclid(DAY);
+            let days = days_until(from, to);
+            Amount {
+                months,
+                days,
+                micros: to - (from + days * DAY),
+            }
+        }
+    })
+}
+
+/// The parts of a duration, as Neo4j names them.
+pub const DURATION_PARTS: [&str; 20] = [
+    "years",
+    "quarters",
+    "months",
+    "weeks",
+    "days",
+    "hours",
+    "minutes",
+    "seconds",
+    "milliseconds",
+    "microseconds",
+    "nanoseconds",
+    "quartersOfYear",
+    "monthsOfQuarter",
+    "monthsOfYear",
+    "daysOfWeek",
+    "minutesOfHour",
+    "secondsOfMinute",
+    "millisecondsOfSecond",
+    "microsecondsOfSecond",
+    "nanosecondsOfSecond",
+];
+
+/// The part `name` of a duration. As in Neo4j, whole seconds round down and the fraction of a
+/// second is never negative. `None` for a name that is no part, and for nanoseconds that do not
+/// fit in an integer.
+pub fn duration_part(a: Amount, name: &str) -> Option<i64> {
+    let seconds = a.micros.div_euclid(1_000_000);
+    let micro = a.micros.rem_euclid(1_000_000);
+    Some(match name {
+        "years" => a.months / 12,
+        "quarters" => a.months / 3,
+        "months" => a.months,
+        "weeks" => a.days / 7,
+        "days" => a.days,
+        "hours" => seconds / 3600,
+        "minutes" => seconds / 60,
+        "seconds" => seconds,
+        "milliseconds" => a.micros.div_euclid(1_000),
+        "microseconds" => a.micros,
+        "nanoseconds" => a.micros.checked_mul(1_000)?,
+        "quartersOfYear" => a.months % 12 / 3,
+        "monthsOfQuarter" => a.months % 3,
+        "monthsOfYear" => a.months % 12,
+        "daysOfWeek" => a.days % 7,
+        "minutesOfHour" => seconds % 3600 / 60,
+        "secondsOfMinute" => seconds % 60,
+        "millisecondsOfSecond" => micro / 1_000,
+        "microsecondsOfSecond" => micro,
+        "nanosecondsOfSecond" => micro * 1_000,
+        _ => return None,
+    })
+}
+
+/// The parts of a date that are read.
+pub const DATE_PARTS: [&str; 3] = ["year", "month", "day"];
+
+/// The date of a date or datetime as `YYYY-MM-DD`, on its own wall clock.
+pub fn date_of(text: &str) -> Option<String> {
+    let (y, m, d) = day_of(moment(text)?.wall.div_euclid(DAY));
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// The year, month, or day of a date or datetime, on its own wall clock.
+pub fn date_part(text: &str, name: &str) -> Option<i64> {
+    let (y, m, d) = day_of(moment(text)?.wall.div_euclid(DAY));
+    Some(match name {
+        "year" => y,
+        "month" => m,
+        "day" => d,
+        _ => return None,
+    })
 }
 
 // -- columns ---------------------------------------------------------------------------------------

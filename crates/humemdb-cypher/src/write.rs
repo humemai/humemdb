@@ -1646,7 +1646,10 @@ impl<'a> Typer<'a> {
             Func::ToFloat => takes(&numbers).then_some(Certain::Is(Type::Float)),
             Func::Floor | Func::Round => takes(&numbers).then_some(Certain::Is(Type::Float)),
             Func::Vector => is(Type::Bytes),
-            Func::VectorCosine | Func::VectorEuclidean | Func::DateOf | Func::DaysBetween => None,
+            Func::VectorCosine | Func::VectorEuclidean | Func::DateOf => None,
+            // a date or datetime moved by a duration stays what it was
+            Func::Shift => self.certain(args.first()?),
+            Func::DurationPart | Func::DatePart => is(Type::Integer),
             Func::Abs => self.certain(args.first()?).filter(number),
             Func::Size => match self.certain(args.first()?)? {
                 Certain::Is(Type::String | Type::List(_) | Type::Null) => is(Type::Integer),

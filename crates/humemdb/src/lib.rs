@@ -340,8 +340,8 @@ impl Options {
 pub struct Explain {
     /// `read`, `write`, or `schema`.
     pub access: String,
-    /// The parameters the statement reads, sorted. `datetime()` and `timestamp()` of a write are
-    /// not among them: the runner reads the clock.
+    /// The parameters the statement reads, sorted. `date()`, `datetime()`, `localdatetime()`, and
+    /// `timestamp()` are not among them: the runner reads the clock.
     pub parameters: Vec<String>,
     /// The name and the Cypher type of each column of the result.
     pub columns: Vec<(String, String)>,
@@ -4490,7 +4490,7 @@ impl Connection {
     }
 
     /// The values of a run's parameters as the program binds them: the caller's, one clock
-    /// reading for a write that reads the time, and the temporal literals of the statement. The
+    /// reading for a statement that reads the time, and the temporal literals of the statement. The
     /// caller's are not copied (#347): only what the runner fills itself is made here.
     fn collect_params<'a>(
         &self,
@@ -4498,7 +4498,7 @@ impl Connection {
         params: &'a [(&'a str, Value)],
     ) -> Result<Given<'a>> {
         let mut filled: Vec<(String, Value)> = Vec::new();
-        // `datetime()` and `timestamp()` of a write: one clock reading for the whole statement
+        // `datetime()`, `date()`, and the like: one clock reading for the whole statement
         if program
             .parameters
             .iter()
@@ -4512,6 +4512,15 @@ impl Connection {
                     "the clock of SQLite is outside the years 0000 to 9999".into(),
                 ));
             };
+            // the standard form of a datetime starts with the date and time, and ends with +00:00
+            filled.push((
+                humemdb_cypher::temporal::NOW_DATE.to_owned(),
+                Value::Date(text[..10].to_owned()),
+            ));
+            filled.push((
+                humemdb_cypher::temporal::NOW_LOCALDATETIME.to_owned(),
+                Value::DateTime(text.trim_end_matches("+00:00").to_owned()),
+            ));
             filled.push((
                 humemdb_cypher::temporal::NOW_DATETIME.to_owned(),
                 Value::DateTime(text),

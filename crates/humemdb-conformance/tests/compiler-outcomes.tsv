@@ -358,8 +358,8 @@ graph-ab	reads.maps_equal	same answer	1 rows
 graph-ab	reads.node_coalesce	refused with a named fix	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
 graph-ab	reads.node_case	refused with a named fix	read.with: coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH
 graph-ab	reads.node_max	refused with a named fix	read.aggregation: take min() and max() over a property, as in max(n.age): a node has no order here, and SQL would answer with its key
-graph-ab	reads.date_year	refused with a named fix	read.temporal: read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them
-graph-ab	reads.date_year_with	refused with a named fix	read.temporal: read the part of a date with its own function: this version has no .year, .month, or .day, so compare dates or order them
+graph-ab	reads.date_year	same answer	1 rows
+graph-ab	reads.date_year_with	same answer	1 rows
 graph-ab	reads.add_text_boolean	same answer	1 rows
 graph-ab	reads.add_boolean_number	same error	SyntaxError
 graph-ab	reads.string_op_types	same answer	2 rows
@@ -542,11 +542,11 @@ search	d.dates	same answer	1 rows
 search	d.leap	same answer	1 rows
 search	d.datetimes	same answer	1 rows
 search	d.local	same answer	1 rows
-search	d.offset	refused with a named fix	read.temporal: pass the date to compare as a date, or write the datetime in UTC (ending in Z): a datetime parameter or an offset other than zero is not built here
+search	d.offset	same answer	1 rows
 search	d.null	same answer	1 rows
 search	d.where_order	same answer	3 rows
-search	d.not_dates	refused with a named fix	read.temporal: write both arguments as date(x) of a date, datetime, or local datetime, or as date('2026-01-31'): the other forms of a duration are not built
-search	d.months	refused with a named fix	read.temporal: pass the time as a date or datetime parameter value; mapped date and datetime columns compare as ISO-8601 text
+search	d.not_dates	refused with a named fix	read.temporal: date maths takes a date, a datetime, or a local datetime: a property declared with that type, datetime(), date(), a literal such as date('2026-01-31'), or a date or datetime parameter, not text or a number
+search	d.months	same answer	1 rows
 search	vec.alone	same answer	3 rows
 search	vec.threshold_filter	same answer	4 rows
 search	vec.match_after	same answer	4 rows

@@ -1953,6 +1953,7 @@ fn entry_rules(
     json: &str,
     name: &str,
     key: &str,
+    constructed: bool,
 ) -> Result<Vec<Rule>, String> {
     let c = format!("h.{}", quote(held));
     let t = format!("h.{}", quote(json));
@@ -1976,6 +1977,10 @@ fn entry_rules(
         ),
         ValueType::Json => ("a list", is("array", "text"), "a list"),
         // the held value is packed to a blob (`Keep::Vector`), which checks length and finiteness
+        // `vector()` also reads the JSON text of a list (#977), which the packing checks
+        ValueType::Vector if constructed => {
+            ("a list", format!("({t} IN ('array', 'text'))"), "a list")
+        }
         ValueType::Vector => ("a list", format!("({t} = 'array')"), "a list"),
         ValueType::Any => (
             "an integer, a float, or a string (the property has no declared type, so a boolean or a list would read back as another type)",
@@ -2203,7 +2208,7 @@ impl<'a> Writer<'a> {
                     if p.value_type == ValueType::Bytes {
                         self.bytes.insert(held.clone());
                     }
-                    entry_rules(p.value_type, &held, &json, &p.name, entry.key)
+                    entry_rules(p.value_type, &held, &json, &p.name, entry.key, false)
                 }
                 None => {
                     self.vector_of_entry(value);
@@ -3290,7 +3295,7 @@ impl<'a> Writer<'a> {
             }
             match &value {
                 NewValue::Null => {}
-                NewValue::Entry(base, keys, json, _) => {
+                NewValue::Entry(base, keys, json, constructed) => {
                     item.keeps
                         .push((Keep::Entry(base, keys.clone()), held.clone()));
                     item.keeps
@@ -3314,7 +3319,8 @@ impl<'a> Writer<'a> {
                         if p.value_type == ValueType::Bytes {
                             self.bytes.insert(held.clone());
                         }
-                        entry_rules(p.value_type, &held, json, &p.name, name)
+                        let constructed = constructed.is_some();
+                        entry_rules(p.value_type, &held, json, &p.name, name, constructed)
                     };
                     let rules = match entry {
                         Ok(rules) => rules,

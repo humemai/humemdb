@@ -2525,6 +2525,14 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
 /// statement at each `;`, which took quadratic time for a text with many `;` in a string (#819).
 /// A test holds it equal to `sqlite3_complete` on the scripts of the suite.
 fn statements_of(sql: &str) -> Vec<&str> {
+    let mut parts = cut_statements(sql);
+    // a part of comments and blanks only is not a statement
+    parts.retain(|p| first_word(p).is_some());
+    parts
+}
+
+/// Every part that [`statements_of`] cuts, also one that is no statement.
+fn cut_statements(sql: &str) -> Vec<&str> {
     // the states and tokens of sqlite3_complete (complete.c)
     const TRANS: [[u8; 8]; 8] = [
         // ;  WS OTHER EXPLAIN CREATE TEMP TRIGGER END
@@ -2588,6 +2596,34 @@ fn statements_of(sql: &str) -> Vec<&str> {
                 i = end;
                 OTHER
             }
+            // a byte-order mark where a token begins is a blank to SQLite
+            0xef if bytes[i..].starts_with("\u{feff}".as_bytes()) => {
+                i += 2;
+                WS
+            }
+            // a variable takes its `(...)` with it, whatever that holds (`$a(;)` is one token)
+            b'$' | b'@' | b':' | b'#' => {
+                let mut named = false;
+                while i + 1 < n {
+                    match bytes[i + 1] {
+                        c if id_char(c) => (named, i) = (true, i + 1),
+                        b':' if bytes.get(i + 2) == Some(&b':') => i += 2,
+                        b'(' if named => {
+                            let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0b;
+                            i += 1;
+                            while i + 1 < n && !space(&bytes[i + 1]) && bytes[i + 1] != b')' {
+                                i += 1;
+                            }
+                            if bytes.get(i + 1) == Some(&b')') {
+                                i += 1;
+                            }
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                OTHER
+            }
             c if id_char(c) => {
                 let mut end = i + 1;
                 while end < n && id_char(bytes[end]) {
@@ -2622,9 +2658,42 @@ fn statements_of(sql: &str) -> Vec<&str> {
     if !sql[start..].trim().is_empty() {
         parts.push(&sql[start..]);
     }
-    // a part of comments and blanks only is not a statement
-    parts.retain(|p| first_word(p).is_some());
     parts
+}
+
+/// `sql` past the blanks, comments, and `;` it starts with.
+fn past_blanks(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start_matches([' ', '\t', '\n', '\r', '\x0c', ';', '\u{feff}']);
+        sql = if let Some(line) = sql.strip_prefix("--") {
+            line.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(block) = sql.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, rest)| rest)
+        } else {
+            return sql;
+        };
+    }
+}
+
+/// Refuse a text with a second statement before SQLite prepares any of it, for a text that runs
+/// as one statement. `rusqlite` finds a second one by preparing the rest of the text, and SQLite
+/// applies some PRAGMAs while it prepares them, so the refused call would change the setting
+/// (#1024).
+fn one_statement(sql: &str) -> rusqlite::Result<()> {
+    // nearly every text has no `;`, or one at its end. What follows the first `;` may be inside
+    // quoted text, so only blanks and more `;` there end the question
+    let ends = |b: u8| matches!(b, b';' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    match sql.find(';') {
+        Some(at) if !sql[at + 1..].bytes().all(ends) => {}
+        _ => return Ok(()),
+    }
+    let sql = past_blanks(sql);
+    match cut_statements(sql).first() {
+        Some(first) if !past_blanks(&sql[first.len()..]).is_empty() => {
+            Err(rusqlite::Error::MultipleStatement)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The word that says what a statement writes: its first word, or for a `WITH` the first
@@ -2677,7 +2746,7 @@ fn writing_word(sql: &str) -> Option<String> {
 fn first_word(part: &str) -> Option<String> {
     let mut rest = part;
     loop {
-        rest = rest.trim_start();
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if let Some(r) = rest.strip_prefix("--") {
             rest = r.split_once('\n').map_or("", |(_, tail)| tail);
         } else if let Some(r) = rest.strip_prefix("/*") {

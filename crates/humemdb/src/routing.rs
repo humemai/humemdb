@@ -1559,6 +1559,7 @@ impl Database {
             )?;
             let version: i64 =
                 crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
+            crate::one_statement(sql)?;
             let st = c.conn.prepare(sql)?;
             let names: Option<Vec<String>> = st
                 .readonly()

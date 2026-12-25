@@ -222,6 +222,7 @@ impl Statements {
             });
         }
         drop(inner);
+        crate::one_statement(sql)?;
         let st = conn.prepare(sql)?;
         // SAFETY: the statement is kept only in `self.inner` and in a `Held` that borrows `self`;
         // by the rules in the module documentation, `conn` is alive and in place whenever one of

@@ -3,10 +3,11 @@
 //! and Cypher in one transaction block, and the program cache of #131.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use humemdb::{Database, Error, Options, Transaction, Value};
+use humemdb::{Database, Error, Options, Progress, Transaction, Value};
 
 /// A file name in the temporary directory, removed with its WAL files when dropped.
 struct TempFile(PathBuf);
@@ -986,6 +987,70 @@ fn a_block_refuses_transaction_statements_and_goes_on() {
     db.execute_batch("BEGIN; INSERT INTO t VALUES (5); ROLLBACK")
         .unwrap();
     assert_eq!(max_id(&db), Value::from(4));
+}
+
+#[test]
+fn a_statement_humemdb_prepared_for_itself_is_still_refused_from_the_caller() {
+    // HumemDB keeps its own BEGIN, COMMIT, ROLLBACK, and savepoint statements prepared (#713), and SQLite asks
+    // the authorizer only when it prepares: the caller's same text must not find one of them
+    let db = one_row();
+    db.transaction(|tx| tx.cypher("MATCH (n:t) RETURN count(n) AS c", &[]))
+        .unwrap();
+    db.begin().unwrap().rollback().unwrap();
+    let tx = db.begin().unwrap();
+    tx.cypher("MATCH (n:t) RETURN count(n) AS c", &[]).unwrap();
+    for sql in [
+        "BEGIN IMMEDIATE",
+        "COMMIT",
+        "ROLLBACK",
+        "SAVEPOINT humemdb_program",
+        "RELEASE humemdb_program",
+    ] {
+        for ran in [tx.execute(sql, &[]).map(drop), tx.query(sql, &[]).map(drop)] {
+            assert!(matches!(ran, Err(Error::Misuse(_))), "{sql}: {ran:?}");
+        }
+        assert!(tx.is_open(), "{sql}");
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn a_statement_run_many_times_is_not_reported_interrupted_after_it_committed() {
+    // SQLite adds up the steps of a prepared statement over its runs and asks the check at each multiple of
+    // `every`, also after the statement's commit: a kept COMMIT, ROLLBACK, or caller's INSERT must start at zero
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = stop.clone();
+    let mut options = Options::default();
+    options.progress = Some(Progress {
+        every: 50,
+        check: Arc::new(move || asked.load(Ordering::Relaxed)),
+    });
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    // the check says stop during the call alone, which is far shorter than `every` steps
+    let stopping = |call: &mut dyn FnMut() -> humemdb::Result<()>| {
+        stop.store(true, Ordering::Relaxed);
+        let ran = call();
+        stop.store(false, Ordering::Relaxed);
+        ran
+    };
+    for i in 0..200 {
+        let tx = db.begin().unwrap();
+        tx.execute("INSERT INTO t VALUES (?)", &[Value::from(3 * i)])
+            .unwrap();
+        let mut tx = Some(tx);
+        stopping(&mut || tx.take().unwrap().commit()).unwrap_or_else(|e| panic!("commit {i}: {e}"));
+        let mut tx = Some(db.begin().unwrap());
+        stopping(&mut || tx.take().unwrap().rollback())
+            .unwrap_or_else(|e| panic!("rollback {i}: {e}"));
+        stopping(&mut || {
+            db.execute("INSERT INTO t VALUES (?)", &[Value::from(3 * i + 1)])
+                .map(drop)
+        })
+        .unwrap_or_else(|e| panic!("insert {i}: {e}"));
+    }
+    assert_eq!(count(&db, "t"), Value::Integer(400));
 }
 
 #[test]

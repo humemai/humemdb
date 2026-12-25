@@ -1728,6 +1728,7 @@ impl<'a> Typer<'a> {
             // a date or datetime moved by a duration stays what it was
             Func::Shift => self.certain(args.first()?),
             Func::DurationPart | Func::DatePart => is(Type::Integer),
+            Func::FromEpoch => is(Type::DateTime),
             Func::Abs => self.certain(args.first()?).filter(number_or_null),
             Func::Size => match self.certain(args.first()?)? {
                 Certain::Is(Type::String | Type::List(_) | Type::Null) => is(Type::Integer),

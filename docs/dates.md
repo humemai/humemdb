@@ -170,6 +170,26 @@ A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that
 - `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
 - The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).
 
+## A datetime from a number since 1970
+
+Added after 0.6.0.
+
+`datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are the datetime in UTC that many milliseconds or seconds after 1970-01-01T00:00:00Z, before it when `n` is negative. So a statement can read the parts of a time that a column holds as a number:
+
+```python
+for row in conn.cypher(
+    "WITH datetime({epochMillis: $millis}) AS b RETURN b.year AS year, b.month AS month, b.day AS day",
+    millis=-14182940000,
+):
+    print(row["year"], row["month"], row["day"])
+```
+
+```text
+1969 7 20
+```
+
+`n` is an integer. As in Neo4j, a null is an error here, not a null, so leave the rows without a number out first (`WHERE p.birthday IS NOT NULL`). Other keys, such as `nanosecond` or `timezone` beside these, are refused. One limit: in the `WHERE` of an `OPTIONAL MATCH`, a guard such as `$n IS NOT NULL AND e.at >= datetime({epochMillis: $n})` does not keep the call from running when `e.at` has an index, so a null `n` raises there; `duration({days: $n})` does the same.
+
 ## Between two dates
 
 `duration.between(a, b)`, `duration.inMonths(a, b)`, `duration.inDays(a, b)`, and `duration.inSeconds(a, b)` measure from `a` to `b`, negative when `b` is earlier. Read a part of the result, such as `.days`, `.months`, or `.seconds` (all of Neo4j's parts, `.years` to `.nanosecondsOfSecond`). Each argument is a date, a datetime, or a local datetime. A date counts as its midnight, and where only one side has an offset, the other is read in it.
@@ -200,4 +220,4 @@ A date or datetime also has `.year`, `.month`, and `.day`, read in its own offse
 - `toString()` of a date or datetime is refused.
 - A fraction of a second finer than a microsecond is refused.
 - An offset is at most 18 hours.
-- A duration as a value of its own (returned, stored, or given a name by `WITH`), its arithmetic with another duration or a number, times of day without a date, time zones by name, temporal values built from a map, `truncate()`, and other parts of a date than `.year`, `.month`, and `.day` are refused, with the way to write it where there is one.
+- A duration as a value of its own (returned, stored, or given a name by `WITH`), its arithmetic with another duration or a number, times of day without a date, time zones by name, temporal values built from a map (other than [`epochMillis` and `epochSeconds`](#a-datetime-from-a-number-since-1970)), `truncate()`, and other parts of a date than `.year`, `.month`, and `.day` are refused, with the way to write it where there is one.

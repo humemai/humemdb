@@ -879,3 +879,242 @@ fn a_case_of_dates_from_two_columns_is_grouped_ordered_and_compared() {
         assert_eq!(column(&db, &q, &[]), want, "{q}");
     }
 }
+
+#[test]
+fn a_datetime_counts_from_1970_in_milliseconds_or_seconds() {
+    check(&[
+        ("datetime({epochMillis: 0})", "1970-01-01T00:00:00+00:00"),
+        (
+            "datetime({epochMillis: -1})",
+            "1969-12-31T23:59:59.999000+00:00",
+        ),
+        (
+            "datetime({epochMillis: 1330473600123})",
+            "2012-02-29T00:00:00.123000+00:00",
+        ),
+        (
+            "datetime({epochSeconds: -86401})",
+            "1969-12-30T23:59:59+00:00",
+        ),
+        // Neo4j takes the key in any case
+        ("datetime({EPOCHSECONDS: -1}).day", "31"),
+        ("datetime({epochmillis: 1709251199999}).day", "29"),
+        ("datetime({epochMillis: -2208988800000}).year", "1900"),
+        ("datetime({epochMillis: -62167219200000}).year", "0"),
+        (
+            "datetime({epochSeconds: 1709251200}) + duration('P1M')",
+            "2024-04-01T00:00:00+00:00",
+        ),
+        ("date(datetime({epochMillis: -1}))", "1969-12-31"),
+    ]);
+}
+
+#[test]
+fn a_datetime_from_1970_takes_only_an_integer() {
+    let db = db();
+    // Neo4j raises for each of these, a null too
+    for (e, code) in [
+        ("datetime({epochMillis: null})", "not null"),
+        ("datetime({epochMillis: 1.5})", "not a Float"),
+        ("datetime({epochSeconds: '5'})", "not a String"),
+        ("datetime({epochMillis: true})", "not a Boolean"),
+        (
+            "datetime({epochMillis: 9223372036854775807})",
+            "ArithmeticError",
+        ),
+        // Neo4j gives the year 10000, which no column holds
+        (
+            "datetime({epochMillis: 253402300800000})",
+            "ArithmeticError",
+        ),
+    ] {
+        let error = db
+            .cypher(&format!("RETURN {e}"), &[])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(error.to_string().contains(code), "{e}: {error}");
+    }
+    let q = "RETURN datetime({epochMillis: $n})";
+    for (n, code) in [(Value::Null, "not null"), (Value::Real(1.0), "not a Float")] {
+        let error = db.cypher(q, &[("n", n)]).map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains(code), "{error}");
+    }
+    // other components are not built here
+    for e in [
+        "datetime({epochMillis: 5, nanosecond: 5})",
+        "datetime({epochMillis: 5, timezone: '+01:00'})",
+        "localdatetime({epochMillis: 5})",
+    ] {
+        let error = db
+            .cypher(&format!("RETURN {e}"), &[])
+            .map(|_| ())
+            .unwrap_err();
+        assert!(error.to_string().contains("read.temporal"), "{e}: {error}");
+    }
+}
+
+#[test]
+fn a_datetime_from_1970_is_written_and_searches_the_index() {
+    let db = events();
+    // 2001-09-09T01:46:40Z
+    let n = [("n", Value::Integer(1_000_000_000_000))];
+    db.cypher(
+        "CREATE (:Event {name: 'epoch', n: 3, at: datetime({epochMillis: $n})})",
+        &n,
+    )
+    .unwrap();
+    for (q, want) in [
+        (
+            "MATCH (e:Event) WHERE e.at = datetime({epochMillis: $n}) RETURN e.name",
+            "epoch",
+        ),
+        (
+            "MATCH (e:Event) WHERE e.at <= datetime({epochMillis: $n}) RETURN e.name",
+            "epoch",
+        ),
+        (
+            "MATCH (e:Event) WHERE date(e.at) = date(datetime({epochMillis: $n})) RETURN e.name",
+            "epoch",
+        ),
+    ] {
+        assert_eq!(names(&db, q, &n), [want], "{q}");
+        let explain = db.explain(q, &n).unwrap();
+        let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
+        let mut sql = step.sql.clone().unwrap();
+        for i in (0..step.parameters.len()).rev() {
+            sql = sql.replace(&format!("?{}", i + 1), "1000000000000");
+        }
+        let plan = format!(
+            "{:?}",
+            db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+                .unwrap()
+                .to_values()
+        );
+        assert!(plan.contains("event_at (at"), "{q}: {plan}");
+    }
+}
+
+/// The forms of the LDBC SNB queries BI1, BI2, BI13, BI16, BI17, and IC10 (#939).
+#[test]
+fn the_date_forms_of_the_ldbc_snb_queries() {
+    let db = db();
+    db.execute(
+        "CREATE TABLE message(id INTEGER PRIMARY KEY, at TEXT, birthday INTEGER)",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (message LABEL Message PROPERTIES (id, birthday, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO message VALUES \
+         (1,'1969-12-31T23:59:59.999000+00:00',0),(2,'1900-02-28T12:00:00+00:00',-1),\
+         (3,'2023-01-31T10:00:00+00:00',-86400000),(4,'2023-02-28T23:59:59+00:00',-2208988800000),\
+         (5,'2024-01-31T00:00:00+00:00',951782400000),(6,'2024-02-29T12:00:00+00:00',1709164800000),\
+         (7,'2024-03-01T00:00:00+00:00',1330473600123),(8,'2012-09-16T23:59:59+00:00',653616000000),\
+         (9,'2012-05-08T00:00:00+00:00',-14182940000),(10,NULL,1)",
+        &[],
+    )
+    .unwrap();
+    db.execute(&index_ddl("message", "at", Form::DateTime), &[])
+        .unwrap();
+    let ints = |q: &str| -> Vec<Vec<Option<i64>>> {
+        db.cypher(q, &[])
+            .unwrap_or_else(|e| panic!("{q}: {e}"))
+            .to_values()
+            .into_iter()
+            .map(|r| {
+                r.iter()
+                    .map(|v| match v {
+                        Value::Integer(i) => Some(*i),
+                        Value::Null => None,
+                        other => panic!("{q}: {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let flat = |q: &str| -> Vec<i64> { ints(q).into_iter().flatten().flatten().collect() };
+    // BI1
+    assert_eq!(
+        flat(
+            "MATCH (m:Message) WHERE m.at < datetime('2024-03-01T00:00:00Z') RETURN m.at.year AS y, count(m) ORDER BY y DESC"
+        ),
+        [2024, 2, 2023, 2, 2012, 2, 1969, 1, 1900, 1]
+    );
+    // BI2
+    assert_eq!(
+        flat(
+            "WITH datetime('2023-01-31T10:00:00Z') AS d MATCH (m:Message) WHERE d <= m.at AND m.at < d + duration({days: 100}) RETURN m.id ORDER BY m.id"
+        ),
+        [3, 4]
+    );
+    // BI13
+    let end = "datetime('2024-03-01T01:00:00+05:30')";
+    assert_eq!(
+        flat(&format!(
+            "MATCH (m:Message) WHERE m.at < {end} WITH m, 12 * ({end}.year - m.at.year) + ({end}.month - m.at.month) + 1 AS months RETURN months ORDER BY m.id"
+        )),
+        [652, 1490, 15, 14, 3, 2, 139, 143]
+    );
+    // BI16
+    assert_eq!(
+        flat(
+            "MATCH (m:Message) WHERE date(m.at) = date(datetime('2012-09-16T00:00:00Z')) RETURN m.id"
+        ),
+        [8]
+    );
+    // BI17
+    assert_eq!(
+        flat(
+            "MATCH (a:Message), (b:Message) WHERE b.at > a.at + duration({hours: 11}) AND b.at < a.at + duration({months: 1}) RETURN a.id, b.id"
+        ),
+        [6, 7]
+    );
+    // IC10
+    let birthday = "MATCH (m:Message) WITH m, datetime({epochMillis: m.birthday}) AS b";
+    assert_eq!(
+        flat(&format!(
+            "{birthday} WHERE (b.month = 2 AND b.day >= 21) OR (b.month = (2 % 12) + 1 AND b.day < 22) RETURN m.id ORDER BY m.id"
+        )),
+        [5, 6, 7]
+    );
+    assert_eq!(
+        flat(&format!(
+            "{birthday} WHERE m.id = 9 RETURN b.year, b.month, b.day"
+        )),
+        [1969, 7, 20]
+    );
+}
+
+#[test]
+fn a_value_of_unknown_type_is_looked_at_row_by_row() {
+    let db = db();
+    for rows in [r#"[{"n": "a"}]"#, r#"[{"n": true}]"#, r#"[{"n": 1.5}]"#] {
+        let q = "UNWIND $rows AS r RETURN datetime({epochMillis: r.n})";
+        let rows = Value::from_json(serde_json::from_str(rows).unwrap());
+        let error = db.cypher(q, &[("rows", rows)]).map(|_| ()).unwrap_err();
+        assert!(error.to_string().contains("TypeError"), "{error}");
+    }
+    let q = "UNWIND [1, null] AS n RETURN datetime({epochMillis: n})";
+    let error = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(error.contains("ArgumentError"), "{q}: {error}");
+}
+
+/// An optional filter: the guard holds when the parameter is null, as in Neo4j.
+#[test]
+fn a_guard_keeps_a_null_parameter_from_the_datetime() {
+    let db = events();
+    let none = [("n", Value::Null)];
+    for q in [
+        "MATCH (e:Event) WHERE $n IS NULL OR e.at >= datetime({epochMillis: $n}) RETURN e.name ORDER BY e.n",
+        "MATCH (e:Event) WHERE $n IS NULL OR date(e.at) = date(datetime({epochMillis: $n})) RETURN e.name ORDER BY e.n",
+    ] {
+        assert_eq!(names(&db, q, &none), ["new", "old"], "{q}");
+    }
+    let q = "RETURN CASE WHEN $n IS NULL THEN null ELSE datetime({epochMillis: $n}) END";
+    let rows = db.cypher(q, &none).unwrap();
+    assert!(matches!(rows.to_values()[0][0], Value::Null), "{q}");
+}

@@ -126,7 +126,7 @@ fn refused(db: &Database, query: &str) -> (String, String) {
 fn the_other_forms_of_the_clock_are_refused() {
     let db = database();
     for query in [
-        "CREATE (:E {id: 1, at: datetime({epochMillis: 0})})",
+        "CREATE (:E {id: 1, at: datetime({timezone: 'UTC'})})",
         "CREATE (:E {id: 1, at: datetime.realtime()})",
         "CREATE (:E {id: 1, at: time()})",
     ] {

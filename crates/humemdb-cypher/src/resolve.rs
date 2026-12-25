@@ -434,6 +434,9 @@ pub enum Func {
     DurationPart,
     /// The year, month, or day of a date or datetime: the value and the part.
     DatePart,
+    /// `datetime({epochMillis: n})` and `datetime({epochSeconds: n})`: the integer and the
+    /// microseconds that one of it counts.
+    FromEpoch,
     Floor,
     Round,
     Substring,
@@ -870,6 +873,14 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
     }
 }
 
+/// The microseconds in one of the key `name` of `datetime({name: n})`, when `name` counts from
+/// 1970. Neo4j takes the key in any case.
+fn epoch_unit(name: &str) -> Option<i64> {
+    [("epochMillis", 1_000), ("epochSeconds", 1_000_000)]
+        .into_iter()
+        .find_map(|(unit, micros)| name.eq_ignore_ascii_case(unit).then_some(micros))
+}
+
 /// The argument of `duration(x)`.
 fn duration_of(e: &ast::Expr) -> Option<&ast::Expr> {
     match &e.kind {
@@ -995,6 +1006,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::To(Form::LocalDateTime) => Type::LocalDateTime,
             Func::Shift => t(&args[0]),
             Func::DurationPart | Func::DatePart => Type::Integer,
+            Func::FromEpoch => Type::DateTime,
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
@@ -1268,7 +1280,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 }
 
 const UNLABELED_FIX: &str = "add the label of the node's table to the pattern, as in (n:Label)";
-const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; take date(x), datetime(x), or localdatetime(x) of one date or datetime, as in date(e.at); add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
+const TEMPORAL_FIX: &str = "read the time with date(), datetime(), localdatetime(), or timestamp() with no argument, or date('2026-01-31') or datetime('2026-01-31T09:30:00Z') with one string literal; take date(x), datetime(x), or localdatetime(x) of one date or datetime, as in date(e.at), or datetime({epochMillis: n}) or datetime({epochSeconds: n}) of an integer; add or take away a duration, as in datetime() - duration('P7D'); or read a part of duration.between(a, b), as in duration.between(a, b).days: a duration is no value of its own here";
 const VECTOR_FIX: &str = "only vector.similarity.cosine and vector.similarity.euclidean are built: for a nearest-neighbour search use CALL db.index.vector.queryNodes, the search procedure";
 const FUNCTION_FIX: &str = "write the expression in Cypher or in the host";
 const RELATIONSHIP_SEARCH_FIX: &str = "db.index.fulltext.queryRelationships is not built yet: search the node table with db.index.fulltext.queryNodes, or a relationship vector index with db.index.vector.queryRelationships";
@@ -4574,6 +4586,35 @@ impl Resolver<'_> {
         Ok(Expr::Call(Func::Shift, args))
     }
 
+    /// `datetime({epochMillis: x})` and `datetime({epochSeconds: x})`, the datetime in UTC that
+    /// long after 1970. As in Neo4j, `x` is an integer, and a null is an error, not a null.
+    fn epoch_datetime(&mut self, x: &ast::Expr, unit: i64, agg: bool) -> Result<Expr, Error> {
+        let value = self.expr(x, agg)?;
+        // only a written null is refused here: a parameter or a row that is null raises when the
+        // call runs, so a CASE or an OR that guards it holds
+        if value == Expr::Null {
+            return Err(self.semantic(
+                "ArgumentError",
+                "datetime() takes an integer of epochMillis or epochSeconds, not null".into(),
+                x.span,
+            ));
+        }
+        let t = type_of(self.m, &self.vars, &value);
+        if !matches!(t, Type::Integer | Type::Null | Type::Any) {
+            let fix = match t {
+                Type::Float | Type::String => "convert it with toInteger()",
+                _ => "give the number since 1970, or compare the date or datetime itself",
+            };
+            return Err(self.type_error(
+                "datetime() takes an integer of epochMillis or epochSeconds",
+                &t,
+                fix,
+                x.span,
+            ));
+        }
+        Ok(Expr::Call(Func::FromEpoch, vec![value, Expr::Int(unit)]))
+    }
+
     /// `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('...')` with one
     /// string literal: a parameter that no caller can name and that the runner binds to the value.
     /// A datetime without an offset is in UTC, the default zone of Neo4j.
@@ -4744,6 +4785,13 @@ impl Resolver<'_> {
             "localdatetime" => Some(Form::LocalDateTime),
             _ => None,
         };
+        if let (Some(Form::DateTime), [arg]) = (to, args)
+            && let ast::ExprKind::Map(entries) = &arg.kind
+            && let [(key, x)] = entries.as_slice()
+            && let Some(unit) = epoch_unit(&key.text)
+        {
+            return self.epoch_datetime(x, unit, agg);
+        }
         if let Some(to) = to
             && args.len() == 1
         {

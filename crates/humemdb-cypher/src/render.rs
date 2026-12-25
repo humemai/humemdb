@@ -1202,6 +1202,7 @@ impl Renderer {
             SqlFn::JsonEqual => named(functions::JSON_EQUAL),
             SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
             SqlFn::Shift => named(functions::SHIFT),
+            SqlFn::FromEpoch => named(functions::FROM_EPOCH),
             SqlFn::DurationPart => named(functions::DURATION_PART),
             SqlFn::DatePart | SqlFn::DateOfColumn => named(functions::DATE_PART),
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),

@@ -1309,8 +1309,6 @@ impl Database {
     ) -> Result<T> {
         let out = run(&conn);
         conn.after_write(&self.shared);
-        #[cfg(feature = "analytics")]
-        self.note_writes(&conn);
         if conn.in_transaction() {
             let undone = conn.rollback();
             out?;
@@ -1321,6 +1319,9 @@ impl Database {
                     .into(),
             ));
         }
+        // outside a transaction only: the log it reads holds what is committed
+        #[cfg(feature = "analytics")]
+        self.note_writes(&conn);
         out
     }
 }

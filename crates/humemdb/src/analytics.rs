@@ -94,7 +94,8 @@ const KEEP_TIMES: u32 = 64;
 const KEEP_MOST: u64 = 20;
 /// How long a background catch-up waits for its turn to write its token, SQLite's lock included: a read that joined it
 /// waits for it, and waits for no writer longer than this. A routed read that catches up itself waits as long at most,
-/// and no longer than it is predicted to save. The copy's thread waits as long for each batch of its trim of
+/// and no longer than it is predicted to save. One that waited `READ_TRIM_WAIT` or more in vain (longer than a batch of
+/// a trim) starts `KEEP_PAUSE`, in which routed reads do not wait: a writer that holds on would cost each of them. The copy's thread waits as long for each batch of its trim of
 /// the log, and leaves the rest to the next one.
 const KEEP_TURN: std::time::Duration = std::time::Duration::from_millis(100);
 /// How long a routed read that caught the copy up itself waits for the writer to trim the log: with no wait, another
@@ -180,6 +181,12 @@ enum Work {
     KeepUp,
 }
 
+impl Work {
+    fn builds(self) -> bool {
+        matches!(self, Work::Build | Work::PaidBuild)
+    }
+}
+
 /// The copy that this process has open, if any.
 #[derive(Default)]
 pub(crate) struct State(
@@ -221,7 +228,8 @@ struct Keep {
     started: std::sync::atomic::AtomicU64,
     /// The position of the log that the copy was last seen to hold.
     at: std::sync::atomic::AtomicI64,
-    /// Until when no background catch-up starts, after one that could not write.
+    /// Until when no background catch-up starts, and no routed read waits for the write lock, after a catch-up that
+    /// could not write.
     pause: std::sync::Mutex<Option<std::time::Instant>>,
     /// Test only: stands for `KEEP_EVERY` when not zero.
     every: std::sync::atomic::AtomicU64,
@@ -1471,11 +1479,11 @@ impl Database {
             Build::Running(_) => return Started::Building,
             Build::KeepingUp(_) if keep_up => return Started::Building,
             // one job waits at most, and a build takes the place of a catch-up
+            // and of a removal or a drop of the log
             Build::KeepingUp(after) | Build::Tidying(after)
-                if after
-                    .next
-                    .as_ref()
-                    .is_some_and(|n| keep_up || n.work != Work::KeepUp) =>
+                if after.next.as_ref().is_some_and(|n| {
+                    keep_up || n.work.builds() || (!work.builds() && n.work != Work::KeepUp)
+                }) =>
             {
                 return Started::Building;
             }
@@ -1534,6 +1542,7 @@ impl Database {
                 guard.attach();
                 let db = db;
                 _done = db.run_jobs(job);
+                guard.leaving();
             });
         if let Err(e) = spawned {
             // not remembered, as a thread may be had at the next try; the failure of the build before a drop stays
@@ -1667,8 +1676,18 @@ impl Database {
         if crate::copy_life::stopping() {
             return;
         }
-        // `checkpoint_after_read` (see `snapshot_ending`)
-        let _ = self.snapshot(|_| Ok(()));
+        // a job that was asked for meanwhile does not wait for what is left, and ends with a tidying of its own
+        let job_waits = || {
+            matches!(
+                &*lock(&self.shared.analytics.2),
+                Build::Tidying(After { next: Some(n), .. }) if n.work != Work::KeepUp
+            )
+        };
+        // the checkpoint that `snapshot_ending` describes
+        if let Ok(Some(c)) = self.reader() {
+            crate::copy_life::lite_used(c.conn.get_interrupt_handle());
+            checkpoint_after_read(&c, &job_waits);
+        }
         if trim {
             let at = self
                 .shared
@@ -1679,11 +1698,7 @@ impl Database {
             // a trim that finds the writer busy is left to the next
             let _ = self.trim_log_between(at, KEEP_TURN, &|| {
                 std::thread::sleep(std::time::Duration::from_millis(1));
-                !crate::copy_life::stopping()
-                    && !matches!(
-                        &*lock(&self.shared.analytics.2),
-                        Build::Tidying(After { next: Some(n), .. }) if n.work != Work::KeepUp
-                    )
+                !crate::copy_life::stopping() && !job_waits()
             });
         }
     }
@@ -2187,7 +2202,7 @@ impl Database {
                 .prepare_cached("ROLLBACK")
                 .and_then(|mut st| st.execute([]));
             if checkpoint && crate::copy_life::on_worker() {
-                checkpoint_after_read(c);
+                checkpoint_after_read(c, &|| false);
             }
             out
         };
@@ -2297,11 +2312,15 @@ impl Database {
 /// and no reader. A writer's automatic checkpoint holds the checkpoint lock for part of the time while the log is long,
 /// and the answer is then busy: ask again at once, so that the thread has the lock before the next commit ends. Any
 /// failure leaves the log to SQLite's own automatic checkpoint.
-fn checkpoint_after_read(c: &Connection) {
+fn checkpoint_after_read(c: &Connection, cut: &dyn Fn() -> bool) {
     let deadline = std::time::Instant::now() + crate::BUSY_TIMEOUT;
     // two passes: what grew while the copy was read, then what was committed while the first pass ran
     let mut passes = 2;
-    while passes > 0 && !crate::copy_life::stopping() && std::time::Instant::now() < deadline {
+    while passes > 0
+        && !crate::copy_life::stopping()
+        && !cut()
+        && std::time::Instant::now() < deadline
+    {
         // the first column is 1 when another connection holds the checkpoint lock
         match c
             .conn
@@ -2784,7 +2803,15 @@ fn step(
             return Ok(Step::Refused(NEEDS_WORK.into()));
         };
         match gate(high - side.watermark) {
-            Ok(saving) => most = Some(saving.min(KEEP_TURN)),
+            Ok(saving) => {
+                let paused =
+                    lock(&state.11.pause).is_some_and(|until| std::time::Instant::now() < until);
+                most = Some(if paused {
+                    std::time::Duration::ZERO
+                } else {
+                    saving.min(KEEP_TURN)
+                });
+            }
             Err(why) => return Ok(Step::Refused(why)),
         }
     }
@@ -2823,6 +2850,10 @@ fn step(
             // SQLite's write lock was not to be had: the copy is as it was, and a read that can
             // does not wait on it
             Caught::NoLock(e) if gate.is_some() => {
+                // not after no wait at all, which would keep the pause going for as long as reads come
+                if most >= Some(READ_TRIM_WAIT) {
+                    *lock(&state.11.pause) = Some(std::time::Instant::now() + KEEP_PAUSE);
+                }
                 return Ok(Step::Refused(format!(
                     "SQLite: the write lock for the copy's token was busy ({e})"
                 )));
@@ -3591,6 +3622,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_build_takes_the_place_of_a_queued_drop_of_the_log() {
+        let dir = std::env::temp_dir().join(format!("humemdb-941-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER); INSERT INTO t VALUES (1, 1)",
+        )
+        .unwrap();
+        let probe = db.copy_build_probe();
+        probe.hold_at_trim();
+        assert!(matches!(db.start_build(0), Started::Building));
+        probe.wait_parked();
+        db.start_log_drop();
+        db.execute_batch("ALTER TABLE t ADD COLUMN y INTEGER")
+            .unwrap();
+        assert!(matches!(db.start_build(0), Started::Building));
+        probe.release();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while db.copy_is_building() {
+            assert!(std::time::Instant::now() < until, "the work does not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(
+            db.copy_pending().unwrap(),
+            CopyState::Ready { .. }
+        ));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_statement_that_is_rolled_back_starts_no_background_catch_up() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (db, dir, _) = guarded("rolled-back");
+        agrees(&db);
+        db.set_copy_keep_every(1);
+        db.shared.analytics.11.left.store(1, Relaxed);
+        db.execute_batch("BEGIN; UPDATE t SET x = x + 1")
+            .unwrap_err();
+        assert!(!db.copy_is_building());
+        assert_eq!(db.copy_work().background_catch_ups, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The quick answer agrees with DuckDB's parser wherever it is given, and is not given for a batch or a `PIVOT`.
     #[test]
     fn a_text_taken_for_one_statement_is_one_for_duckdb() {
@@ -4047,6 +4124,14 @@ mod tests {
             took >= KEEP_TURN / 2 && took < crate::BUSY_TIMEOUT / 2,
             "{took:?}"
         );
+        // the next one does not wait for it again
+        let started = std::time::Instant::now();
+        let next = db
+            .analytical_gated(SUM, &[], Some(&|_| Ok(std::time::Duration::from_secs(60))))
+            .unwrap();
+        let took = started.elapsed();
+        assert!(matches!(next, Gated::Refused(_)));
+        assert!(took < KEEP_TURN, "{took:?}");
         other.execute_batch("ROLLBACK").unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }

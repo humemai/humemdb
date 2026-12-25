@@ -21,7 +21,7 @@ DRY="${KIT_DRYRUN:-0}"
 case "$OUT" in smoke | run-r[123] | summary) ;; *) echo "OUT must be smoke, run-r1..r3 or summary (got '$OUT')" >&2; exit 2 ;; esac
 sha256sum --quiet -c SHA256SUMS || { echo "the kit differs from SHA256SUMS" >&2; exit 2; }
 O="$HERE/results/$OUT"
-if [ -d "$O" ] && [ -n "$(ls -A "$O")" ]; then
+if [ "$OUT" != summary ] && [ -d "$O" ] && [ -n "$(ls -A "$O")" ]; then
     echo "refused: $O already holds a run; use a fresh kit folder" >&2
     exit 2
 fi
@@ -135,7 +135,7 @@ summary)
         grep -q '^finished .* rc 0 ' "$d/env.txt" || { echo "$d did not finish" >&2; exit 2; }
         [ "$DRY" = 1 ] || ! grep -qx 'dry 1' "$d/env.txt" || { echo "$d is a dry run, never a result" >&2; exit 2; }
     done
-    py summary "$HERE/results/run-r1" "$HERE/results/run-r2" "$HERE/results/run-r3" >"$O/summary.md.new"
+    py summary "$HERE/results/run-r1" "$HERE/results/run-r2" "$HERE/results/run-r3" >"$O/summary.md.new" || exit 4
     mv "$O/summary.md.new" "$O/summary.md"
     ;;
 esac

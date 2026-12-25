@@ -73,7 +73,8 @@ def load_set(data, name, sums, scale):
 
 
 def topk(scores, k):
-    """The ids of the k highest scores of each row, ties by lower id."""
+    """The ids of the k highest scores of each row, in order of score and then id. Which of several rows tied
+    for the last place gets in is numpy's partition order (the same in every run)."""
     part = np.argpartition(-scores, k - 1, axis=1)[:, :k]
     s = np.take_along_axis(scores, part, axis=1)
     order = np.lexsort((part, -s), axis=1)
@@ -346,6 +347,7 @@ def run(a):
             del base
             for what in ("stored", "rerank", "scan"):
                 for form in forms:
+                    os.sync()
                     p = subprocess.run(
                         [sys.executable, "-I", os.path.abspath(__file__), what, WORK, form, a.scale],
                         stdout=subprocess.PIPE,

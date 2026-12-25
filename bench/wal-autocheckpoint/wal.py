@@ -251,6 +251,7 @@ def workload(template, work, scale, arm, durability, with_reader, check):
         "commits": n,
         "settings": settings,
         "total_s": total,
+        "total_with_close_s": total + close_s,
         "close_s": close_s,
         "written_bytes": written,
         "max_wal_bytes": max_wal,
@@ -510,7 +511,11 @@ def summary(dirs):
             if arm != "1000":
                 base = dict(key, arm="1000")
                 judged.append(
-                    [arm] + [verdict(ratios(runs, key, base, p)) for p in ("all.p50", "all.p99", "all.p999", "total_s")]
+                    [arm]
+                    + [
+                        verdict(ratios(runs, key, base, p))
+                        for p in ("all.p50", "all.p99", "all.p999", "total_with_close_s")
+                    ]
                 )
         print("Commit latency in ms, all kinds.\n")
         print(
@@ -519,7 +524,7 @@ def summary(dirs):
             )
         )
         print("Against 1000, median of the per-run ratios (range), below 1 is faster.\n")
-        print(table(["arm", "p50", "p99", "p99.9", "total time"], judged))
+        print(table(["arm", "p50", "p99", "p99.9", "total time with close"], judged))
         print("p99 and p99.9 in ms per kind of commit.\n")
         print(table(["arm"] + [f"{k} {q}" for k in KINDS for q in ("p99", "p99.9")], kinds))
         print(

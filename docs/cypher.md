@@ -511,10 +511,10 @@ Not supported today:
 
 - **Writes other than `CREATE` of [nodes](#creating-nodes) and [relationships](#creating-relationships), [`MERGE`](#merge-of-a-node), [`SET` and `REMOVE`](#set-and-remove), and [`DELETE` and `DETACH DELETE`](#delete-and-detach-delete)**: `MERGE` of a longer pattern, or an undirected one. Write with SQL, in the [same transaction](transactions.md) if you like.
 - A property map on a variable-length relationship (`-[:KNOWS*1..3 {w: 1}]->`), variable length without an upper bound, `allShortestPaths`, and returning a path or its nodes and relationships (`RETURN path`, `nodes(path)`, `relationships(path)`)
-- List and pattern comprehensions, `all`, `any`, `none`, `single`, and `reduce`
+- List and pattern comprehensions, `reduce`, and `all`, `any`, `none`, and `single` with no `WHERE` (`any(x IN list WHERE ...)` works)
 - `EXISTS { }` subqueries and regular expressions with `=~`
 - `UNION` and `UNION ALL`
-- Temporal functions other than `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string [as a value](dates.md#a-date-in-the-statement), such as `date()` and `duration()`
+- Temporal functions, such as `date()` with no argument and `duration()` ([#938](https://github.com/humemai/humemdb/issues/938)). These work: `date('2026-01-31')`, `datetime('2026-01-31T09:30:00Z')`, and `localdatetime('2026-01-31T09:30:00')` with one string [as a value](dates.md#a-date-in-the-statement); `datetime()` and `timestamp()` as a value in a write; and [`duration.inDays(date(a), date(b)).days`](dates.md#days-between-two-dates)
 - Point values
 - `CALL` of any procedure other than the two search procedures below
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`

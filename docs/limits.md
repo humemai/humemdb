@@ -3,7 +3,7 @@
 ## Status
 
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
-- The Python package is on PyPI as `humemdb` `0.5.2` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
+- The Python package is on PyPI as `humemdb` `0.6.0` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
 - SQLite runs every write and is the source of truth. From 0.6 the Python package has DuckDB inside (the `analytics` feature): a read runs on a DuckDB copy only when HumemDB expects SQLite's answer from it and a saving that is larger than the wait for the copy to catch up, and every other read runs on SQLite. A Rust build has DuckDB only with the feature, off by default. [What that was measured to gain and cost](#duckdb-in-the-python-package). tiervec is not built in.
 - The DuckDB of the copy installs and loads no extension and reaches no network and no file but the copy and its temporary files, so a function that needs an extension is an error there, and such a read runs on SQLite ([#839](https://github.com/humemai/humemdb/issues/839)). DuckDB's JSON functions are compiled in, so they are there; the router still sends no read with a JSON function or a `->` or `->>` to the copy.
 - The DuckDB of the copy runs with at most 4 threads (fewer on a machine with fewer cores) and 4 `async_threads`, and HumemDB sets no memory limit, so DuckDB's own holds (80% of the memory it sees) ([#839](https://github.com/humemai/humemdb/issues/839)).
@@ -25,6 +25,7 @@ What gains nothing:
 
 - Document reads that call `json_extract` stay on SQLite. Every document read of the routed runs ran on SQLite, so routing gained nothing on them.
 - `WITHOUT ROWID` tables are not in the copy, so reads of them stay on SQLite and gain nothing.
+- In a database where any table or index is declared with `COLLATE`, every read stays on SQLite, also of the other tables ([#959](https://github.com/humemai/humemdb/issues/959)).
 - In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
 
 What it costs:
@@ -34,7 +35,17 @@ What it costs:
 - Small writes: in 5 of the 6 combinations of trace and size, the median write of 1 to 8 rows was 7 to 17 µs slower with routing than on SQLite alone.
 - Lookups: the p99 of the slowest kind of lookup, in the held-out trace at 1,000,000 rows, was 165 µs against 117 µs on SQLite alone, 1.41 times, where the mark was 1.1.
 
-No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite. The same holds for a database in a folder with a `?` in its name, and on Linux and macOS for one with a `\` anywhere in its path ([#856](https://github.com/humemai/humemdb/issues/856)).
+No setting turns DuckDB off. The environment variable `HUMEMDB_SHADOW=1` is for HumemDB's own tests: every SQL read that can run on both engines then does, and an answer that differs is an error. A database in memory has no copy, so its reads run on SQLite. The same holds for a database in a folder with a `?` in its name, and on Linux and macOS for one with a `\` anywhere in its path ([#856](https://github.com/humemai/humemdb/issues/856)).
+
+## How HumemDB picks the engine
+
+You never name an engine. For each read, HumemDB asks three questions, and SQLite answers whenever one of them says no.
+
+1. **Is the answer sure to be SQLite's?** HumemDB reads the statement and sends it to DuckDB only when every part has a rule that keeps SQLite's meaning. A part without a rule costs speed, never a wrong answer. The order of the rows is part of the answer only where `ORDER BY` decides it: without one, or among ties, the two engines may return the rows in another order, and a `LIMIT` may then keep other rows. Reads inside a transaction block, of a database in memory, of a `WITHOUT ROWID` table, and with a JSON function always run on SQLite.
+2. **Is DuckDB faster?** HumemDB estimates both times from SQLite's own query plan. DuckDB has a fixed cost of about 0.5 ms and then scans the whole table quickly. SQLite starts at once and pays more for each row. So a lookup that finds a few rows by a key or an index stays on SQLite, and a grouped read of a whole table goes to DuckDB from about a thousand rows, unless an index holds every column it needs, which SQLite reads quickly by itself. A read that may end after a few rows, such as the newest ten by an index, runs on SQLite first, for at most a quarter of the time that DuckDB is expected to take, or 0.1 ms if that is longer, and goes to DuckDB when it has not ended by then. The times that a statement really took correct the estimate. One slow run alone does not move a lookup away from SQLite.
+3. **Is the copy ready?** With changes waiting, a read runs on DuckDB only when it saves more time than the copy needs to catch up. Otherwise SQLite answers, and HumemDB adds up the time that DuckDB would have saved. When the sum passes the price of building the copy or of catching it up, that work starts in the background. A read that alone saves more than a build costs waits for the build. When a build or a catch-up was not used enough to pay for itself, the next one has to earn more first.
+
+So a program that asks one grouped question about one table gets no copy, and one that asks it again and again gets one, when the table is large enough for DuckDB to win.
 
 ## What a write costs while the DuckDB copy exists
 
@@ -174,4 +185,4 @@ Litestream replicating a HumemDB file does no harm to it: the file keeps every c
 
 ## Platforms
 
-CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64), and Windows x86-64. Those wheels are build results, not releases. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.
+CI builds the Python wheel for Linux (manylinux_2_28 on x86-64 and arm64, and musllinux_1_2 on x86-64), macOS (arm64), and Windows x86-64. The wheels of a release are built the same way, from its tag, and are on PyPI. The Python binding needs CPython 3.11 or later, and the Rust crates need Rust 1.94 or later.

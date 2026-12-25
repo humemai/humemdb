@@ -174,6 +174,16 @@ class Connection:
     ) -> Result:
         """`vectors="numpy"` returns a vector property as a float32 `numpy.ndarray` (a null stays
         None); NumPy must be installed (`uv add numpy`). The default is a list of floats."""
+    def advise(
+        self,
+        statement: str,
+        parameters: Mapping[str, Param] | None = None,
+        **kwparameters: Param,
+    ) -> Result:
+        """The indexes that would serve a SQL or Cypher statement, as rows with `action`
+        (`create index`, or `rewrite` when an index exists and the statement is written another
+        way), `statement` (SQL to run as it is), and `why`. The statement is not run and nothing
+        is created. No rows: nothing to suggest."""
     def explain(
         self,
         query: str,

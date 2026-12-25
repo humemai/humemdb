@@ -146,9 +146,29 @@ In a statement that runs today, write `WHERE e.at > datetime() - duration('P7D')
 
 A result outside the years 0000 to 9999 raises an error.
 
+## The date of a datetime
+
+`date(x)` takes the date of a date or datetime, on its own wall clock. `localdatetime(x)` drops the offset of a datetime, and `datetime(x)` reads a local datetime in UTC. They work wherever an expression does: `WHERE`, `RETURN`, grouping, `ORDER BY`, and the values of `CREATE` and `SET`. So a statement can ask for the events of one day, or of today with `date(e.at) = date()`:
+
+```python
+for row in conn.cypher(
+    "MATCH (e:Event) WHERE date(e.at) = date('2026-03-01') RETURN e.name AS name, date(e.at) AS day"
+):
+    print(row["name"], row["day"])
+```
+
+```text
+review 2026-03-01
+```
+
+A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that does not depend on the row (a literal, a parameter, `date()`, or one of these plus or minus a duration) searches the index of the column. Like any comparison of the column, it needs the [index of the standard form](#the-first-comparison-is-refused).
+
+- `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
+- The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).
+
 ## Between two dates
 
-`duration.between(a, b)`, `duration.inMonths(a, b)`, `duration.inDays(a, b)`, and `duration.inSeconds(a, b)` measure from `a` to `b`, negative when `b` is earlier. Read a part of the result, such as `.days`, `.months`, or `.seconds` (all of Neo4j's parts, `.years` to `.nanosecondsOfSecond`). Each argument is a date, a datetime, a local datetime, or `date(x)` of one. A date counts as its midnight, and where only one side has an offset, the other is read in it.
+`duration.between(a, b)`, `duration.inMonths(a, b)`, `duration.inDays(a, b)`, and `duration.inSeconds(a, b)` measure from `a` to `b`, negative when `b` is earlier. Read a part of the result, such as `.days`, `.months`, or `.seconds` (all of Neo4j's parts, `.years` to `.nanosecondsOfSecond`). Each argument is a date, a datetime, or a local datetime. A date counts as its midnight, and where only one side has an offset, the other is read in it.
 
 ```python
 for row in conn.cypher(
@@ -162,7 +182,7 @@ kickoff 89
 review 30
 ```
 
-A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC).
+A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC). So does a value that is a date on one row and a datetime on another, such as `coalesce(e.day, e.at)`, or a property that is declared `date` on one label and `datetime` on another.
 
 ## Comparing datetimes
 

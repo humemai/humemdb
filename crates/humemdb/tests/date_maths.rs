@@ -563,3 +563,319 @@ fn what_is_left_out_is_refused_with_the_way_to_write_it() {
         assert_eq!(db.cypher(q, &[("rows", rows)]).is_ok(), ok, "{n:?}");
     }
 }
+
+#[test]
+fn date_and_datetime_of_one_value() {
+    check(&[
+        ("date(date('2026-01-31'))", "2026-01-31"),
+        // on its own wall clock, not in UTC
+        (
+            "date(datetime('2026-01-01T00:30:00+01:00') - duration('P0D'))",
+            "2026-01-01",
+        ),
+        ("date(datetime('2026-01-01T23:30:00-05:00'))", "2026-01-01"),
+        ("date(localdatetime('2026-01-31T09:30:00'))", "2026-01-31"),
+        (
+            "datetime(datetime('2026-01-01T00:30:00+01:00'))",
+            "2026-01-01T00:30:00+01:00",
+        ),
+        (
+            "datetime(localdatetime('2026-01-31T09:30:00.25'))",
+            "2026-01-31T09:30:00.250000+00:00",
+        ),
+        (
+            "localdatetime(datetime('2026-01-01T00:30:00.5-05:00'))",
+            "2026-01-01T00:30:00.500000",
+        ),
+        ("date(datetime()) = date()", "true"),
+        ("date(datetime('2026-03-05T12:00:00Z')).year", "2026"),
+        (
+            "date(datetime('2026-03-05T12:00:00Z')) + duration('P1D')",
+            "2026-03-06",
+        ),
+        ("date(null)", "null"),
+        ("datetime(null)", "null"),
+        ("localdatetime(null)", "null"),
+    ]);
+}
+
+/// Events on both sides of the days around 2026-03-01. `at` is a datetime, `day` a date.
+fn days() -> Database {
+    let db = db();
+    db.execute(
+        "CREATE TABLE event(id INTEGER PRIMARY KEY, n INTEGER, at TEXT, day TEXT)",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (event LABEL E PROPERTIES (n, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at, CAST(day AS DATE) AS day))",
+        &[],
+    )
+    .unwrap();
+    db.execute("CREATE INDEX event_at ON event(at)", &[])
+        .unwrap();
+    db.execute(&index_ddl("event", "at", Form::DateTime), &[])
+        .unwrap();
+    db.execute(&index_ddl("event", "day", Form::Date), &[])
+        .unwrap();
+    db.cypher(
+        "CREATE (:E {n: 1, at: datetime('2026-03-01T00:00:00Z'), day: date('2026-02-28')}), \
+         (:E {n: 2, at: datetime('2026-03-01T23:59:59.999999Z'), day: date('2026-03-01')}), \
+         (:E {n: 3, at: datetime('2026-03-02T00:00:00Z')}), (:E {n: 4}), \
+         (:E {n: 5, at: datetime('2026-02-28T23:59:59Z')})",
+        &[],
+    )
+    .unwrap();
+    db
+}
+
+/// The first column of the rows of `q`, a date or a number as text.
+fn column(db: &Database, q: &str, params: &[(&str, Value)]) -> String {
+    db.cypher(q, params)
+        .unwrap_or_else(|e| panic!("{q}: {e}"))
+        .to_values()
+        .iter()
+        .map(|r| match &r[0] {
+            Value::Null => "null".to_owned(),
+            Value::Integer(i) => i.to_string(),
+            Value::Text(t) => t.clone(),
+            other => panic!("{q}: {other:?}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn a_comparison_of_the_date_of_a_column_searches_its_index() {
+    let db = days();
+    let d = "date('2026-03-01')";
+    let day = [("d", Value::Text("2026-03-01".to_owned()))];
+    for (filter, want) in [
+        (format!("date(e.at) = {d}"), "1 2"),
+        (format!("date(e.at) < {d}"), "5"),
+        (format!("date(e.at) <= {d}"), "1 2 5"),
+        (format!("date(e.at) > {d}"), "3"),
+        (format!("date(e.at) >= {d}"), "1 2 3"),
+        (format!("{d} > date(e.at)"), "5"),
+        (
+            "date(e.at) = date('2026-03-02') - duration('P1D')".to_owned(),
+            "1 2",
+        ),
+        (
+            "date(e.at) = date(datetime('2026-03-01T12:00:00Z'))".to_owned(),
+            "1 2",
+        ),
+    ] {
+        let q = format!("MATCH (e:E) WHERE {filter} RETURN e.n ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+        let q = format!("MATCH (e:E) WHERE {filter} RETURN e.n");
+        let explain = db.explain(&q, &[]).unwrap();
+        let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
+        let mut sql = step.sql.clone().unwrap();
+        for i in (0..step.parameters.len()).rev() {
+            sql = sql.replace(&format!("?{}", i + 1), "'2026-03-01'");
+        }
+        let plan = format!(
+            "{:?}",
+            db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+                .unwrap()
+                .to_values()
+        );
+        assert!(plan.contains("event_at (at"), "{q}: {plan}");
+    }
+    // under OR and NOT, and with a parameter
+    for (filter, want) in [
+        (format!("date(e.at) = {d} OR e.n = 3"), "1 2 3"),
+        (format!("NOT date(e.at) = {d}"), "3 5"),
+        (format!("date(e.at) <> {d}"), "3 5"),
+        (format!("date(coalesce(e.day, e.at)) = {d}"), "2"),
+    ] {
+        let q = format!("MATCH (e:E) WHERE {filter} RETURN e.n ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+    // a computed datetime with an offset is on its own wall clock, not in UTC
+    for at in ["2026-03-01T00:30:00+01:00", "2026-03-01T23:00:00-05:00"] {
+        let q = format!("UNWIND [datetime('{at}')] AS d WITH d WHERE date(d) = {d} RETURN date(d)");
+        assert_eq!(column(&db, &q, &[]), "2026-03-01", "{q}");
+    }
+    let today = "MATCH (e:E) WHERE date(e.at) = date() RETURN e.n";
+    assert_eq!(column(&db, today, &[]), "");
+    let q = "MATCH (e:E) WHERE date(e.at) = date($d) RETURN e.n";
+    let e = db.cypher(q, &day).map(|_| ()).unwrap_err().to_string();
+    assert!(e.contains("not text"), "{e}");
+}
+
+#[test]
+fn the_date_of_a_value_in_results_grouping_order_and_writes() {
+    let db = days();
+    for (q, want) in [
+        (
+            "MATCH (e:E) RETURN date(e.at) AS d, count(*) ORDER BY d",
+            "2026-02-28 2026-03-01 2026-03-02 null",
+        ),
+        (
+            "MATCH (e:E) RETURN e.n ORDER BY date(e.at) DESC, e.n",
+            "4 3 1 2 5",
+        ),
+        (
+            "MATCH (e:E) WITH collect(date(e.at)) AS l UNWIND l AS d RETURN d.day AS v ORDER BY v",
+            "1 1 2 28",
+        ),
+    ] {
+        assert_eq!(column(&db, q, &[]), want, "{q}");
+    }
+    db.cypher(
+        "MATCH (e:E {n: 4}) SET e.day = date(datetime('2026-05-06T07:00:00Z'))",
+        &[],
+    )
+    .unwrap();
+    db.cypher("MATCH (e:E {n: 5}) SET e.day = date(e.at)", &[])
+        .unwrap();
+    db.cypher("CREATE (:E {n: 6, day: date(datetime())})", &[])
+        .unwrap();
+    let q = "MATCH (e:E) WHERE e.n IN [4, 5] RETURN e.day ORDER BY e.n";
+    assert_eq!(column(&db, q, &[]), "2026-05-06 2026-02-28");
+}
+
+#[test]
+fn a_value_that_is_a_date_or_a_datetime_has_the_parts_of_a_date() {
+    let db = days();
+    for (q, want) in [
+        (
+            "MATCH (e:E) RETURN coalesce(e.day, e.at).year AS v ORDER BY e.n",
+            "2026 2026 2026 null 2026",
+        ),
+        (
+            "MATCH (e:E) WITH coalesce(e.day, e.at) AS d, e.n AS n RETURN d.day ORDER BY n",
+            "28 1 2 null 28",
+        ),
+        (
+            "MATCH (e:E) WITH CASE WHEN e.n = 1 THEN e.at ELSE e.day END AS d, e.n AS n WHERE d.month = 3 RETURN n ORDER BY n",
+            "1 2",
+        ),
+        (
+            "MATCH (e:E) WHERE coalesce(e.day, e.at).day + 1 > 28 RETURN e.n ORDER BY e.n",
+            "1 5",
+        ),
+        (
+            "UNWIND [date('2026-01-31'), datetime('2025-03-04T00:00:00Z'), localdatetime('2024-05-06T00:00:00')] AS x RETURN x.day",
+            "31 4 6",
+        ),
+        (
+            "UNWIND [date('2026-01-31'), datetime('2025-03-04T00:00:00Z')] AS x RETURN date(x)",
+            "2026-01-31 2025-03-04",
+        ),
+    ] {
+        assert_eq!(column(&db, q, &[]), want, "{q}");
+    }
+    let q = "RETURN any(x IN [date('2026-01-31'), datetime('2025-03-04T00:00:00Z')] WHERE x.year = 2025)";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values()[0][0],
+        Value::Boolean(true)
+    );
+    let q = "MATCH (e:E {n: 1}) RETURN [e.at, {name: 'x'}][1].name";
+    assert_eq!(column(&db, q, &[]), "x");
+    // one property that is a date on one label and a datetime on another
+    let db = self::db();
+    for sql in [
+        "CREATE TABLE a(id INTEGER PRIMARY KEY, d TEXT)",
+        "CREATE TABLE b(id INTEGER PRIMARY KEY, d TEXT)",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL N PROPERTIES (CAST(d AS DATE) AS d), b LABEL N PROPERTIES (CAST(d AS TIMESTAMP WITH TIME ZONE) AS d))",
+        "INSERT INTO a(d) VALUES ('2026-01-31')",
+        "INSERT INTO b(d) VALUES ('2025-03-04T10:00:00+00:00')",
+    ] {
+        db.execute(sql, &[]).unwrap();
+    }
+    let q = "MATCH (x:N) RETURN x.d.year AS y ORDER BY y";
+    assert_eq!(column(&db, q, &[]), "2025 2026", "{q}");
+    let q = "MATCH (x:N) RETURN date(x.d) AS y ORDER BY x.d.year";
+    assert_eq!(column(&db, q, &[]), "2025-03-04 2026-01-31", "{q}");
+}
+
+#[test]
+fn what_date_and_datetime_do_not_take() {
+    let db = days();
+    for (q, part) in [
+        ("RETURN date(1)", "take a date or a datetime, not a"),
+        ("RETURN datetime(true)", "take a date or a datetime, not a"),
+        (
+            "RETURN localdatetime([1])",
+            "take a date or a datetime, not a",
+        ),
+        (
+            "MATCH (e:E) RETURN date(e.n)",
+            "take a date or a datetime, not a",
+        ),
+        // Neo4j's TypeError: there is no time of day to take
+        (
+            "RETURN datetime(date('2026-01-31'))",
+            "a time of day, not a Date",
+        ),
+        (
+            "MATCH (e:E) RETURN localdatetime(e.day)",
+            "a time of day, not a Date",
+        ),
+        (
+            "MATCH (e:E) RETURN datetime(coalesce(e.day, e.at))",
+            "a time of day, not a date",
+        ),
+        (
+            "UNWIND ['2026-01-31'] AS s RETURN date(s)",
+            "one string literal",
+        ),
+        (
+            "MATCH (e:E) RETURN date(coalesce(e.at, 'never'))",
+            "every row",
+        ),
+        (
+            "MATCH (e:E) RETURN coalesce(e.at, 'never').year",
+            "every row",
+        ),
+        (
+            "MATCH (e:E) RETURN coalesce(e.day, e.at).week",
+            ".year, .month, or .day",
+        ),
+    ] {
+        let e = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains(part), "{q}: {e}");
+    }
+}
+
+#[test]
+fn another_key_of_a_value_that_is_a_map_or_a_date_is_read_from_the_map() {
+    let db = days();
+    for of in [
+        "head([{name: 'x'}, e.at])",
+        "coalesce({name: 'x'}, e.at)",
+        "CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END",
+    ] {
+        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.name");
+        assert_eq!(column(&db, &q, &[]), "x", "{q}");
+        // a part of a date is not read from it
+        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.year");
+        let e = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("every row"), "{q}: {e}");
+    }
+}
+
+#[test]
+fn a_case_of_dates_from_two_columns_is_grouped_ordered_and_compared() {
+    let db = days();
+    let of = "CASE WHEN e.n = 1 THEN date(e.at) ELSE e.day END";
+    for (q, want) in [
+        (
+            format!("MATCH (e:E) RETURN {of} AS d, count(*) ORDER BY d"),
+            "2026-03-01 null",
+        ),
+        (
+            format!("MATCH (e:E) RETURN e.n ORDER BY {of}, e.n"),
+            "1 2 3 4 5",
+        ),
+        (
+            format!("MATCH (e:E) WHERE {of} = date('2026-03-01') RETURN e.n ORDER BY e.n"),
+            "1 2",
+        ),
+    ] {
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+}

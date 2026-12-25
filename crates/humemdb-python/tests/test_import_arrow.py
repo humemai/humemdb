@@ -377,8 +377,8 @@ def test_peak_memory_does_not_grow_with_the_rows(tmp_path, pa):
         ).stdout.split()
         assert int(out[1]) == n
         peaks[n] = float(out[0])
-    # about 100 MiB of text in the larger one
-    assert peaks[800_000] < 60 and peaks[800_000] < peaks[200_000] + 25, peaks
+    # the larger one has about 90 MiB more text; the peak itself differs by platform (60 MiB on ARM Linux)
+    assert peaks[800_000] < peaks[200_000] + 25 and peaks[800_000] < 120, peaks
 
 
 # --- float32 arrays inside the rows of UNWIND (no pyarrow needed)

@@ -127,6 +127,7 @@ summary)
         [ -e "$d/results.jsonl" ] || { echo "no results in $d" >&2; exit 2; }
         [ ! -e "$d/INVALID.txt" ] && [ ! -e "$d/REFUSED.txt" ] || { echo "$d is invalid" >&2; exit 2; }
         grep -q '^finished .* rc 0 ' "$d/env.txt" || { echo "$d did not finish" >&2; exit 2; }
+        [ "$DRY" = 1 ] || ! grep -qx 'dry 1' "$d/env.txt" || { echo "$d is a dry run, never a result" >&2; exit 2; }
     done
     py summary "$HERE/results/run-r1" "$HERE/results/run-r2" "$HERE/results/run-r3" >"$O/summary.md.new"
     mv "$O/summary.md.new" "$O/summary.md"

@@ -2,7 +2,7 @@
 
 run    one repetition: every arm, at both durability settings, without and with a reader process
 summary  the tables over several repetitions
-The other commands (reader, checkpointer, fill, reopen) are the child processes of `run`."""
+The other commands (reader, reads, checkpointer, fill, reopen) are the child processes of `run`."""
 
 import argparse
 import importlib.metadata
@@ -274,8 +274,30 @@ def workload(template, work, scale, arm, durability, with_reader, check):
     return r
 
 
+def reads(path, rows, count):
+    """Timed reads in a process of their own, which starts with an empty HumemDB cache."""
+    db = humemdb.connect(path)
+    cur = db.cursor()
+    kinds = {}
+    for name, call, n in (
+        ("point", lambda r: point(cur, r, rows), count),
+        ("range", lambda r: ranged(cur, r), count // 3),
+    ):
+        rng = random.Random(5)
+        ns = []
+        for _ in range(n):
+            t = time.perf_counter_ns()
+            call(rng)
+            ns.append(time.perf_counter_ns() - t)
+        kinds[name] = stats(ns)
+    print(json.dumps(kinds))
+    sys.stdout.flush()
+    os._exit(0)  # no close: closing must not add a checkpoint
+
+
 def reads_at_log_size(template, work, scale):
-    """Reads with a log of 0, 1,000, 4,000, and 16,000 pages, nothing else running."""
+    """Reads with a log of 0, 1,000, 4,000, and 16,000 pages, nothing else running. The writer stays open
+    (closing the last connection would checkpoint the log)."""
     path = fresh(template, os.path.join(work, "cell"))
     db = humemdb.connect(path)
     cur = db.cursor()
@@ -286,18 +308,7 @@ def reads_at_log_size(template, work, scale):
         while size(path + "-wal") < pages * FRAME:
             commit_one(db, cur, i, rng)
             i += 1
-        kinds = {}
-        for name, call, count in (
-            ("point", lambda r: point(cur, r, scale["preload"]), scale["reads"]),
-            ("range", lambda r: ranged(cur, r), scale["reads"] // 3),
-        ):
-            r2 = random.Random(5)
-            ns = []
-            for _ in range(count):
-                t = time.perf_counter_ns()
-                call(r2)
-                ns.append(time.perf_counter_ns() - t)
-            kinds[name] = stats(ns)
+        kinds = result_of(child("reads", path, scale["preload"], scale["reads"]))
         out.append({"what": "reads_at_log", "pages": pages, "wal_bytes": size(path + "-wal"), **kinds})
     db.close()
     return out
@@ -433,17 +444,21 @@ def verdict(values):
     """ "clearly" means every run on the same side of 1 and the median more than 10% away."""
     m = st.median(values)
     text = f"{m:.2f} ({min(values):.2f}-{max(values):.2f})"
-    if all(v < 0.9 for v in values):
+    if all(v < 1 for v in values) and m < 0.9:
         return text + " better"
-    if all(v > 1.1 for v in values):
+    if all(v > 1 for v in values) and m > 1.1:
         return text + " worse"
     return text + " no clear change"
+
+
+def number(x):
+    return f"{x:.0f}" if abs(x) >= 1000 else f"{x:.3g}"
 
 
 def table(head, rows):
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     out += [
-        "| " + " | ".join("n/a" if c is None else f"{c:.3g}" if isinstance(c, float) else str(c) for c in r) + " |"
+        "| " + " | ".join("n/a" if c is None else number(c) if isinstance(c, float) else str(c) for c in r) + " |"
         for r in rows
     ]
     return "\n".join(out) + "\n"
@@ -586,6 +601,8 @@ def main():
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "reader":
         reader(args[0], int(args[1]))
+    elif cmd == "reads":
+        reads(args[0], int(args[1]), int(args[2]))
     elif cmd == "checkpointer":
         checkpointer(args[0])
     elif cmd == "fill":

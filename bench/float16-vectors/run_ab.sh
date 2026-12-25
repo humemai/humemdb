@@ -83,14 +83,16 @@ smoke)
     uv run --no-project -p "$K_PYTHON" python -I - "$O/results.jsonl" >>"$O/env.txt" <<'PY' || exit 4
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
-count = {w: sum(r["what"] == w for r in rows) for w in ("recall", "stored", "scan", "misread")}
-assert count == {"recall": 2, "stored": 4, "scan": 4, "misread": 2}, count
+count = {w: sum(r["what"] == w for r in rows) for w in ("recall", "stored", "rerank", "scan", "misread")}
+assert count == {"recall": 2, "stored": 4, "rerank": 4, "scan": 4, "misread": 2}, count
 for r in rows:
     if r["what"] == "recall":
         assert len(r["recall"]) == 22 and all(x > 0 for x in r["recall"].values()), r["recall"]
     if r["what"] == "stored":
-        assert r["table_bytes_per_row"] > 0 and r["rerank_warm_200_ms"] > 0 and r["rerank_cold_20_ms"] > 0, r
+        assert r["table_bytes_per_row"] > 0 and r["db_bytes"] > 0, r
         assert r["form"] != "float32" or r["sql_recall"] > 0.99, r
+    if r["what"] == "rerank":
+        assert r["rerank_warm_200_ms"] > 0 and r["rerank_cold_20_ms"] > 0 and r["peak_rss_mib"] > 0, r
     if r["what"] == "scan":
         assert r["scan_ms"] > 0, r
 print(f"smoke scored {len(rows)} rows: {count}; " + "; ".join(r["source"] for r in rows if r["what"] == "recall"))
@@ -131,6 +133,7 @@ summary)
         [ -e "$d/results.jsonl" ] || { echo "no results in $d" >&2; exit 2; }
         [ ! -e "$d/INVALID.txt" ] && [ ! -e "$d/REFUSED.txt" ] || { echo "$d is invalid" >&2; exit 2; }
         grep -q '^finished .* rc 0 ' "$d/env.txt" || { echo "$d did not finish" >&2; exit 2; }
+        [ "$DRY" = 1 ] || ! grep -qx 'dry 1' "$d/env.txt" || { echo "$d is a dry run, never a result" >&2; exit 2; }
     done
     py summary "$HERE/results/run-r1" "$HERE/results/run-r2" "$HERE/results/run-r3" >"$O/summary.md.new"
     mv "$O/summary.md.new" "$O/summary.md"

@@ -122,10 +122,10 @@ def recall_study(base, q, gt):
     values = {"float32": base, "float16": half}
     for form, v in values.items():
         out["recall"][f"exact scan|{form}"] = recall(search(v.astype(np.float32), q, 10), truth)
-    mean = base.mean(axis=0)
     for code in ("8-bit codes", "1-bit codes"):
         for form, v in values.items():
             x = v.astype(np.float32)
+            mean = x.mean(axis=0)
             if code == "8-bit codes":
                 cands = search(codes_sq8(x), q, max(CANDIDATES))
             else:
@@ -174,10 +174,10 @@ def drop_cache(path):
     os.close(fd)
 
 
-def stored(form, base, q, scale, truth10):
+def stored(form, q, scale, truth10):
     """One form in HumemDB. Runs in a process of its own, so that its peak memory is its own."""
     path = out_path(form + ".db")
-    x = base.astype(FORMS[form])
+    x = np.load(out_path(form + ".npy"))
     n, dim = x.shape
     db = humemdb.connect(path)
     cur = db.cursor()
@@ -197,6 +197,7 @@ def stored(form, base, q, scale, truth10):
         "value_bytes_per_row": x[0].nbytes,
         "load_s": load_s,
         "table_bytes_per_row": (table - empty) / n,
+        "db_bytes": table,
     }
     if form == "float32":
         t = time.perf_counter()
@@ -216,10 +217,18 @@ def stored(form, base, q, scale, truth10):
             found.append([row[0] for row in rows])
         r["sql_query_ms"] = median_ms(ns)
         r["sql_recall"] = recall(np.array(found), truth10[: scale["sql_queries"]])
-    r["db_bytes"] = settle(cur, path)
+        r["db_bytes_with_index"] = settle(cur, path)
+        r["peak_rss_mib_load_index_query"] = peak_rss_mib()
     db.close()
+    return r
 
-    # the rerank: read k' candidates by key and score them, what the exact stage of a vector index does
+
+def rerank_stored(form, q, scale):
+    """The rerank: read k' candidates by key from HumemDB and score them, what the exact stage of a vector
+    index does. In a process that holds only the queries and the candidate keys."""
+    path = out_path(form + ".db")
+    dim = q.shape[1]
+    r = {"what": "rerank", "form": form}
     db = humemdb.connect(path)
     cur = db.cursor()
     cands = np.load(out_path("candidates-1.npy"))[: scale["rerank_queries"]]
@@ -331,12 +340,11 @@ def run(a):
             base, q, gt, source = load_set(a.data, name, sums, scale)
             put(recall_study(base, q, gt), set=name, source=source)
             np.save(out_path("q.npy"), q)
-            np.save(out_path("base.npy"), base)
             np.save(out_path("truth.npy"), search(base, q[: scale["sql_queries"]], 10, np.float64))
             for form in forms:
                 np.save(out_path(form + ".npy"), base.astype(FORMS[form]))
             del base
-            for what in ("stored", "scan"):
+            for what in ("stored", "rerank", "scan"):
                 for form in forms:
                     p = subprocess.run(
                         [sys.executable, "-I", os.path.abspath(__file__), what, WORK, form, a.scale],
@@ -406,16 +414,23 @@ def summary(dirs):
             "index_build_s",
             "index_bytes_per_row",
             "db_bytes",
+            "db_bytes_with_index",
             "sql_query_ms",
             "sql_recall",
-            "peak_rss_mib",
+            "peak_rss_mib_load_index_query",
         ]
-        keys += [f"rerank_{c}_{k}_ms" for c in ("warm", "cold") for k in CANDIDATES]
         got = {form: rows_of("stored", name, form) for form in FORMS}
 
         def med(lines, key):
             return st.median(x[key] for x in lines) if key in lines[0] else None
 
+        table(
+            ["measure", "float32", "float16"],
+            [[k, fmt(med(got["float32"], k)), fmt(med(got["float16"], k))] for k in keys],
+        )
+        print("Rerank from HumemDB in a process of its own: median ms a query, and the process's peak memory.\n")
+        got = {form: rows_of("rerank", name, form) for form in FORMS}
+        keys = [f"rerank_{c}_{k}_ms" for c in ("warm", "cold") for k in CANDIDATES] + ["peak_rss_mib"]
         table(
             ["measure", "float32", "float16"],
             [[k, fmt(med(got["float32"], k)), fmt(med(got["float16"], k))] for k in keys],
@@ -445,12 +460,14 @@ def summary(dirs):
 def main():
     global WORK
     cmd = sys.argv[1]
-    if cmd in ("stored", "scan"):
+    if cmd in ("stored", "rerank", "scan"):
         WORK, form, scale_name = sys.argv[2], sys.argv[3], sys.argv[4]
         scale = SCALES[scale_name]
         q = np.load(out_path("q.npy"))
         if cmd == "stored":
-            r = stored(form, np.load(out_path("base.npy")), q, scale, np.load(out_path("truth.npy")))
+            r = stored(form, q, scale, np.load(out_path("truth.npy")))
+        elif cmd == "rerank":
+            r = rerank_stored(form, q, scale)
         else:
             r = scan(form, q[: scale["scan_queries"]])
         print(json.dumps(r))

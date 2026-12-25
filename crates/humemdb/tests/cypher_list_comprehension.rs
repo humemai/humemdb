@@ -310,6 +310,12 @@ fn the_element_is_as_the_variable_of_unwind() {
                 "RETURN size([y IN [1] WHERE any(x IN [1, 2] WHERE x > y)]) >= 1 AS v",
                 "true",
             ),
+            // the example of docs/cypher.md
+            (
+                "MATCH (p:person) WITH p ORDER BY p.id WITH collect(p) AS people
+                 RETURN [x IN people WHERE x.name STARTS WITH 'A' | x.name] AS names",
+                "['Ann']",
+            ),
             // dates of two forms are refused, as after UNWIND
             (
                 "MATCH (p:person) WHERE p.id = 1

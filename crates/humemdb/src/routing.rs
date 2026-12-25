@@ -1468,7 +1468,9 @@ impl Database {
                     // about to build: sized again, since a table can have grown inside the same pages of the file
                     price = size(true)?;
                 }
-                if verdict.saving > price {
+                // a build that gave up for the log is not waited for again at once: it waits its turn as any unused work
+                let gave_up = self.copy_gave_up_for_log();
+                if verdict.saving > price && !gave_up {
                     if quick_first(&est) {
                         return Err(QUICK.into());
                     }
@@ -1514,7 +1516,9 @@ impl Database {
                         duck: est.duck_ns(),
                         lite: worth::cost::SQLITE_FIXED_NS + est.sqlite_ns,
                     }));
-                    let why = if debt > 0.0 {
+                    let why = if gave_up {
+                        "the last one gave up as SQLite's log grew too large while writes went on"
+                    } else if debt > 0.0 {
                         "the last background work of the copy has not answered a read yet"
                     } else {
                         "the savings that reads missed have not passed its price"

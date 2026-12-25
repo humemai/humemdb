@@ -609,6 +609,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 1e6,
             duck_observed_ns: None,
+            may_end_early: false,
         }
     }
 
@@ -618,6 +619,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         }
     }
 
@@ -648,6 +650,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 10.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         // predicted: no saving at all, so it never leaves SQLite, whatever is missed
         assert!(guess.clone().duck_ns() > cost::SQLITE_FIXED_NS + guess.sqlite_ns);
@@ -751,6 +754,7 @@ mod tests {
                         duck_rows: 1e6,
                         touched: 1e6,
                         duck_observed_ns: None,
+                        may_end_early: false,
                     };
                     n
                 ];

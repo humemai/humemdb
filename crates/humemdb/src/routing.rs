@@ -1711,6 +1711,7 @@ mod tests {
             duck_rows: 200_000.0,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         memo.record(LOOKUP, Some(est), true, 0);
         memo
@@ -1759,6 +1760,7 @@ mod tests {
             duck_rows: 200_000.0,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         memo.record(LOOKUP, Some(est.clone()), true, 0);
         read(&memo, 2.3e6);

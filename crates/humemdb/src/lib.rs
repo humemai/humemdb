@@ -2772,7 +2772,9 @@ impl Connection {
                 let check = p.check.clone();
                 #[cfg(feature = "analytics")]
                 let check = move || check() || routing::time_is_up();
-                conn.progress_handler(p.every, Some(move || check()))?;
+                #[cfg(not(feature = "analytics"))]
+                let check = move || check();
+                conn.progress_handler(p.every, Some(check))?;
             }
             #[cfg(feature = "analytics")]
             None => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,

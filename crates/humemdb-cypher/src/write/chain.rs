@@ -180,12 +180,11 @@ fn passed_on(
             let typed = !var.open_key || matches!(item.expr, Expr::Var(_));
             // a map is known to hold no date only as a parameter gave it: a date inside one
             // that the statement built would be read back as text
-            let dated = match t {
-                Type::List(x) => x.is_temporal() || matches!(**x, Type::Map | Type::Any),
-                Type::Map | Type::Any => true,
-                t => t.is_temporal(),
-            };
-            if var.vector || var.path || !typed || (dated && !from_parameter(bound, &item.expr)) {
+            if var.vector
+                || var.path
+                || !typed
+                || (may_hold_date(t) && !from_parameter(bound, &item.expr))
+            {
                 return Err(refuse(
                     text,
                     "a WITH between writes does not pass on a date, a vector, a path, or a map that the statement built",
@@ -194,6 +193,15 @@ fn passed_on(
         }
     }
     Ok(with.items.iter().map(|i| (i.var, column(i.var))).collect())
+}
+
+/// Whether a value of this type may be or hold a date, at any depth of a list.
+fn may_hold_date(t: &Type) -> bool {
+    match t {
+        Type::List(x) => may_hold_date(x),
+        Type::Map | Type::Any => true,
+        t => t.is_temporal(),
+    }
 }
 
 /// The variable `v` and every name that a later `WITH` gives it.

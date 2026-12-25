@@ -552,6 +552,7 @@ fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
         "MATCH (a:p) SET a.id = a.id WITH a, {at: a.born} AS m \
          MATCH (q:p) WHERE q.born = m.at CREATE (:p)",
         "MATCH (a:p) SET a.id = a.id WITH properties(a) AS m CREATE (:p {born: m.born})",
+        "MATCH (a:p) SET a.id = a.id WITH [[{at: a.born}]] AS x CREATE (:p {born: x[0][0].at})",
         // the ends of a relationship, under another name
         "MATCH (:p)-[r:knows]->() SET r.since = 1 WITH r WITH r AS s \
          CREATE (:p {id: startNode(s).id})",

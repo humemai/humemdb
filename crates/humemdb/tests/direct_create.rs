@@ -1528,6 +1528,61 @@ fn relationships_between_nodes_found_by_key_keep_their_meaning_on_the_direct_pat
     let _ = std::fs::remove_file(path);
 }
 
+/// Bytes under a key of a row arrive in a relationship as they are, on the
+/// direct path and on the steps.
+#[test]
+fn bytes_of_a_row_are_written_to_a_relationship_as_they_are_on_both_paths() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    for direct in [true, false] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1), (2); \
+             CREATE TABLE k(id INTEGER PRIMARY KEY, a INTEGER REFERENCES p(id), b INTEGER REFERENCES p(id), h BLOB); \
+             CREATE PROPERTY GRAPH g VERTEX TABLES (p LABEL P) \
+             EDGE TABLES (k KEY (id) SOURCE KEY (a) REFERENCES p (id) DESTINATION KEY (b) REFERENCES p (id) LABEL K)",
+        )
+        .unwrap();
+        let rows = |i: i64, j: i64| {
+            Value::List(vec![Value::Map(BTreeMap::from([
+                ("i".to_owned(), Value::Integer(i)),
+                ("j".to_owned(), Value::Integer(j)),
+                ("h".to_owned(), Value::Blob(vec![0, 1, 254])),
+            ]))])
+        };
+        failpoints::set_direct(direct);
+        let q = "UNWIND $rows AS r MATCH (x:P {id: r.i}), (y:P {id: r.j}) ";
+        let create = db.cypher(
+            &format!("{q}CREATE (x)-[:K {{h: r.h}}]->(y)"),
+            &[("rows", rows(1, 2))],
+        );
+        let merge = db.cypher(
+            &format!("{q}MERGE (x)-[e:K]->(y) ON CREATE SET e.h = r.h"),
+            &[("rows", rows(2, 1))],
+        );
+        // here the bytes are compared, which the text of a row cannot carry
+        let compared = db.cypher(
+            &format!("{q}MERGE (x)-[:K {{h: r.h}}]->(y)"),
+            &[("rows", rows(1, 1))],
+        );
+        failpoints::set_direct(false);
+        create.unwrap();
+        merge.unwrap();
+        assert!(compared.unwrap_err().to_string().contains("read.params"));
+        let held = db
+            .query("SELECT a, typeof(h), hex(h) FROM k ORDER BY a", &[])
+            .unwrap()
+            .to_values();
+        let row = |a: i64| {
+            vec![
+                Value::Integer(a),
+                Value::Text("blob".to_owned()),
+                Value::Text("0001FE".to_owned()),
+            ]
+        };
+        assert_eq!(held, [row(1), row(2)], "direct {direct}");
+    }
+}
+
 /// What the direct path of a relationship must hand to the steps: each statement is refused, and
 /// leaves nothing.
 #[test]

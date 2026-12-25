@@ -12,6 +12,7 @@
 //! `__arrow_c_stream__` (see [`arrow`] for the column types).
 
 mod arrow;
+mod arrow_in;
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -23,7 +24,8 @@ use humemdb::{
     CellRef, Database, Durability, FileId, Options, OwnedTransaction, Row, Rows, Type, Value,
 };
 use pyo3::exceptions::{
-    PyException, PyIndexError, PyKeyError, PyTypeError, PyUserWarning, PyValueError,
+    PyException, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError, PyUserWarning,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -456,8 +458,44 @@ impl Drop for Connection {
     }
 }
 
+thread_local! {
+    /// The connections whose blocks an `import_arrow` of this thread runs in, holding their
+    /// locks while the streams' own code runs (a stream may import into another connection).
+    static IMPORTING: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Marks a connection as [`IMPORTING`] until it is dropped.
+struct Importing;
+
+impl Importing {
+    fn of(conn: &Connection) -> Importing {
+        IMPORTING.with_borrow_mut(|c| c.push(std::ptr::from_ref(conn) as usize));
+        Importing
+    }
+}
+
+impl Drop for Importing {
+    fn drop(&mut self) {
+        IMPORTING.with_borrow_mut(Vec::pop);
+    }
+}
+
 impl Connection {
+    /// Whether this call comes from the stream that the connection is importing in its block,
+    /// which would wait for ever for the lock that the import holds. Other threads wait for it,
+    /// as for any long statement of the block.
+    fn importing(&self) -> bool {
+        IMPORTING.with_borrow(|c| c.contains(&(std::ptr::from_ref(self) as usize)))
+    }
+
+    /// What every use of the connection checks first.
     fn check_fork(&self) -> PyResult<()> {
+        if self.importing() {
+            return Err(ProgrammingError::new_err(
+                "the stream that import_arrow reads cannot use the connection inside its \
+                 transaction block: read what it needs before the import",
+            ));
+        }
         if self.forks != FORKS.load(Ordering::Relaxed) {
             return Err(InterfaceError::new_err(
                 "this connection was opened before os.fork() and cannot be used in the child: close \
@@ -903,7 +941,7 @@ fn for_python(message: String) -> String {
         )
         .replace(
             "run the statement on the block's Transaction",
-            "an executemany of this connection holds the writer until it ends, so write after it, or \
+            "an executemany or import_arrow of this connection holds the writer until it ends, so write after it, or \
              from another connection",
         )
         .replace(
@@ -1623,62 +1661,29 @@ impl Connection {
         format: Option<&str>,
         on_conflict: &str,
     ) -> PyResult<ImportResult> {
-        let wrong = |m: &str| ProgrammingError::new_err(m.to_owned());
-        let named = [&table, &documents, &node, &relationship]
-            .iter()
-            .filter(|n| n.is_some())
-            .count();
-        if named != 1 {
-            return Err(wrong(
-                "name what the file holds with exactly one of table=, documents=, node=, or relationship=",
-            ));
-        }
-        if key.is_some() && table.is_none() && node.is_none() {
-            return Err(wrong("key= is for table= and node="));
-        }
-        if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
-            && relationship.is_none()
-        {
-            return Err(wrong(
-                "source=, target=, source_key=, and target_key= are for relationship=",
-            ));
-        }
-        let kind = if let Some(name) = table {
-            humemdb::ImportKind::Table { name, key }
-        } else if let Some(name) = documents {
-            humemdb::ImportKind::Documents { name }
-        } else if let Some(label) = node {
-            humemdb::ImportKind::Node { label, key }
-        } else {
-            humemdb::ImportKind::Relationship {
-                name: relationship.unwrap_or_default(),
-                source,
-                target,
-                source_key: source_key.unwrap_or("src").to_owned(),
-                target_key: target_key.unwrap_or("dst").to_owned(),
-            }
-        };
+        let kind = import_kind(ImportNames {
+            table,
+            documents,
+            node,
+            relationship,
+            key,
+            source,
+            target,
+            source_key,
+            target_key,
+        })?;
         let format = match format {
             None => None,
             Some("csv") => Some(humemdb::Format::Csv),
             Some("jsonl") => Some(humemdb::Format::JsonLines),
             Some("json") => Some(humemdb::Format::JsonArray),
             Some(other) => {
-                return Err(wrong(&format!(
+                return Err(ProgrammingError::new_err(format!(
                     "format= is 'csv', 'jsonl', or 'json', not '{other}'"
                 )));
             }
         };
-        let on_conflict = match on_conflict {
-            "fail" => humemdb::OnConflict::Fail,
-            "ignore" => humemdb::OnConflict::Ignore,
-            "replace" => humemdb::OnConflict::Replace,
-            other => {
-                return Err(wrong(&format!(
-                    "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
-                )));
-            }
-        };
+        let on_conflict = import_conflict(on_conflict)?;
         let options = humemdb::ImportOptions {
             kind,
             format,
@@ -1689,6 +1694,56 @@ impl Connection {
             Target::Db(db) => db.import_file(&path, &options),
         })?;
         Ok(ImportResult(done))
+    }
+
+    /// Import the rows of an object with `__arrow_c_stream__`, as `import_file` imports a file:
+    /// all rows or none (#943). The rows are read in Rust, a batch of the stream at a time.
+    #[pyo3(signature = (data, *, table=None, documents=None, node=None, relationship=None, key=None, source=None, target=None, source_key=None, target_key=None, on_conflict="fail"))]
+    #[allow(clippy::too_many_arguments)]
+    fn import_arrow(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+        table: Option<String>,
+        documents: Option<String>,
+        node: Option<String>,
+        relationship: Option<String>,
+        key: Option<String>,
+        source: Option<String>,
+        target: Option<String>,
+        source_key: Option<&str>,
+        target_key: Option<&str>,
+        on_conflict: &str,
+    ) -> PyResult<ImportResult> {
+        let options = humemdb::ImportOptions {
+            kind: import_kind(ImportNames {
+                table,
+                documents,
+                node,
+                relationship,
+                key,
+                source,
+                target,
+                source_key,
+                target_key,
+            })?,
+            format: None,
+            on_conflict: import_conflict(on_conflict)?,
+        };
+        self.check_fork()?;
+        let mut rows = arrow_in::rows(data)?;
+        let done = self.run(py, |t| match t {
+            Target::Tx(tx) => {
+                let _importing = Importing::of(self);
+                tx.import_rows(&mut rows, &options)
+            }
+            Target::Db(db) => db.import_rows(&mut rows, &options),
+        });
+        // a Ctrl-C that came while the stream's Python code ran is its error, as text
+        if done.is_err() && rows.interrupted() {
+            return Err(PyKeyboardInterrupt::new_err(()));
+        }
+        Ok(ImportResult(done?))
     }
 
     /// The graph mapping now in force, as one `CREATE PROPERTY GRAPH` statement: what inference
@@ -1745,6 +1800,10 @@ impl Connection {
     #[getter]
     fn in_transaction(&self, py: Python<'_>) -> bool {
         // `False` in a block whose transaction SQLite rolled back by itself (#175)
+        // asked by the stream of an import in a block, whose lock is held
+        if self.importing() {
+            return true;
+        }
         py.detach(|| {
             lock(&self.state)
                 .tx
@@ -2354,14 +2413,92 @@ fn borrowed_parameters<'a>(
         .collect()
 }
 
-/// What `Connection.import_file` did: the rows the file held, the table that took them, and the
-/// columns it declares for the file's columns.
+/// The arguments of an import that say what the rows are.
+struct ImportNames<'a> {
+    table: Option<String>,
+    documents: Option<String>,
+    node: Option<String>,
+    relationship: Option<String>,
+    key: Option<String>,
+    source: Option<String>,
+    target: Option<String>,
+    source_key: Option<&'a str>,
+    target_key: Option<&'a str>,
+}
+
+/// What `import_file` and `import_arrow` import into.
+fn import_kind(names: ImportNames<'_>) -> PyResult<humemdb::ImportKind> {
+    let ImportNames {
+        table,
+        documents,
+        node,
+        relationship,
+        key,
+        source,
+        target,
+        source_key,
+        target_key,
+    } = names;
+    let wrong = |m: &str| ProgrammingError::new_err(m.to_owned());
+    let named = [&table, &documents, &node, &relationship]
+        .iter()
+        .filter(|n| n.is_some())
+        .count();
+    if named != 1 {
+        return Err(wrong(
+            "name what is imported with exactly one of table=, documents=, node=, or relationship=",
+        ));
+    }
+    if key.is_some() && table.is_none() && node.is_none() {
+        return Err(wrong("key= is for table= and node="));
+    }
+    if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
+        && relationship.is_none()
+    {
+        return Err(wrong(
+            "source=, target=, source_key=, and target_key= are for relationship=",
+        ));
+    }
+    Ok(if let Some(name) = table {
+        humemdb::ImportKind::Table { name, key }
+    } else if let Some(name) = documents {
+        humemdb::ImportKind::Documents { name }
+    } else if let Some(label) = node {
+        humemdb::ImportKind::Node { label, key }
+    } else {
+        humemdb::ImportKind::Relationship {
+            name: relationship.unwrap_or_default(),
+            source,
+            target,
+            source_key: source_key.unwrap_or("src").to_owned(),
+            target_key: target_key.unwrap_or("dst").to_owned(),
+        }
+    })
+}
+
+/// The `on_conflict=` of an import.
+fn import_conflict(on_conflict: &str) -> PyResult<humemdb::OnConflict> {
+    Ok(match on_conflict {
+        "fail" => humemdb::OnConflict::Fail,
+        "ignore" => humemdb::OnConflict::Ignore,
+        "replace" => humemdb::OnConflict::Replace,
+        other => {
+            return Err(ProgrammingError::new_err(format!(
+                "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
+            )));
+        }
+    })
+}
+
+/// What `Connection.import_file` or `import_arrow` did: the rows it read, the table that took
+/// them, and the
+/// columns it declares for their columns.
 #[pyclass(frozen, module = "humemdb", name = "ImportResult")]
 struct ImportResult(humemdb::Imported);
 
 #[pymethods]
 impl ImportResult {
-    /// Rows the file held.
+    /// Rows the file or the stream held.
     #[getter]
     fn rows(&self) -> u64 {
         self.0.rows

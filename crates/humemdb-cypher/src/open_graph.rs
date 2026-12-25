@@ -626,6 +626,18 @@ impl Mapping {
         }
         self.dynamic.get(table)?.label.as_deref()
     }
+
+    /// The source that stands for the rows of `source` where relationships are told apart. In
+    /// the open graph a typed pattern and an untyped one read the one edge table through
+    /// sources of their own, one for each type too, and a row of it is one relationship.
+    pub(crate) fn rel_identity(&self, source: usize) -> usize {
+        if self.open_kind(source).is_none() {
+            return source;
+        }
+        (0..source)
+            .find(|&i| self.open_kind(i).is_some())
+            .unwrap_or(source)
+    }
 }
 
 /// The query of a [`crate::Step::Notice`] that tells a relationship type nobody has written.

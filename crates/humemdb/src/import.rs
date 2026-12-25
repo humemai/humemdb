@@ -1,5 +1,7 @@
 //! Import a CSV, JSON Lines, or JSON array file into a table, documents, graph nodes, or graph
-//! relationships (#751).
+//! relationships (#751). Rows that a caller already holds in typed columns (the Arrow data of the
+//! Python package, #943) come in through [`RowSource`]: their types are known, so they are read
+//! once, and everything after the reading is the same code.
 //!
 //! The file is read twice, in chunks, so memory does not grow with it. The first pass keeps no
 //! row: it reads the names of the columns and, for each column, the type of its values, so that
@@ -124,6 +126,47 @@ pub struct Imported {
     pub statement: Option<String>,
 }
 
+/// The type of a column of a [`RowSource`], and the [`Value`] each of its rows holds (or
+/// [`Value::Null`], in any column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnType {
+    /// Nothing but nulls.
+    Null,
+    /// [`Value::Boolean`].
+    Boolean,
+    /// [`Value::Integer`].
+    Integer,
+    /// [`Value::Real`].
+    Float,
+    /// [`Value::Text`].
+    Text,
+    /// [`Value::Blob`].
+    Bytes,
+    /// [`Value::Blob`] of packed 32-bit floats.
+    Vector,
+    /// [`Value::Date`], in the stored form (docs/dates.md).
+    Date,
+    /// [`Value::DateTime`] in UTC, in the stored form.
+    DateTime,
+    /// [`Value::DateTime`] with no offset, in the stored form.
+    LocalDateTime,
+}
+
+/// Rows with named and typed columns, read once, one row at a time.
+pub trait RowSource {
+    /// The columns, the same for the whole read.
+    fn columns(&self) -> &[(String, ColumnType)];
+    /// The next row, one value for each column, or `None` after the last one.
+    fn next_row(&mut self) -> Result<Option<Vec<Value>>>;
+}
+
+/// Where the rows of one import come from.
+enum Source<'a> {
+    /// A file, and a call between its two passes (a test changes the file there).
+    File(&'a Path, &'a dyn Fn()),
+    Rows(&'a mut dyn RowSource),
+}
+
 // ---------------------------------------------------------------------------------------------
 // the host: a transaction of either kind
 
@@ -174,18 +217,21 @@ pub(crate) fn import_file<H: Host>(
     path: &Path,
     options: &ImportOptions,
 ) -> Result<Imported> {
-    run(h, path, options, &|| {})
+    run(h, Source::File(path, &|| {}), options)
 }
 
-/// [`import_file`], calling `between` after the first pass (a test changes the file there).
-fn run<H: Host>(
+/// [`import_file`] of the rows of a [`RowSource`].
+pub(crate) fn import_rows<H: Host>(
     h: &H,
-    path: &Path,
+    rows: &mut dyn RowSource,
     options: &ImportOptions,
-    between: &dyn Fn(),
 ) -> Result<Imported> {
+    run(h, Source::Rows(rows), options)
+}
+
+fn run<H: Host>(h: &H, source: Source<'_>, options: &ImportOptions) -> Result<Imported> {
     h.begin_call()?;
-    let out = body(h, path, options, between);
+    let out = body(h, source, options);
     let ended = h.end_call(out.is_ok());
     match out {
         Ok(v) => ended.map(|()| v),
@@ -213,6 +259,8 @@ enum Cell {
     Csv(String),
     /// A JSON array or object, as JSON text.
     Json(String),
+    /// Bytes, or a vector, of a [`RowSource`].
+    Blob(Vec<u8>),
 }
 
 /// The type of the values of a column in the file.
@@ -224,6 +272,11 @@ enum Ty {
     BigInt,
     Float,
     Text,
+    // of a [`RowSource`] only: a file has no such values
+    Blob,
+    Date,
+    DateTime,
+    LocalDateTime,
 }
 
 fn int_ty(i: i64) -> Ty {
@@ -290,6 +343,7 @@ fn kind_of(c: &Cell) -> Option<Ty> {
         Cell::Int(i) => Some(int_ty(*i)),
         Cell::Float(..) => Some(Ty::Float),
         Cell::Text(_) | Cell::Json(_) => Some(Ty::Text),
+        Cell::Blob(_) => Some(Ty::Blob),
         Cell::Csv(s) => Some(if let Some(i) = csv_int(s) {
             int_ty(i)
         } else if csv_float(s).is_some() {
@@ -337,6 +391,8 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Csv(s) | Cell::Text(s) | Cell::Json(s), Want::Text) => Ok(Value::Text(s)),
         (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
         (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
+        (Cell::Blob(b), Want::Vector | Want::Any) => Ok(Value::Blob(b)),
+        (Cell::Blob(_), _) => Err("bytes and vectors go into a BLOB column".to_owned()),
         (cell, want) => coerce_other(cell, want),
     }
 }
@@ -368,6 +424,8 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Int(i), Want::Bool) if *i == 0 || *i == 1 => Value::Boolean(*i == 1),
         (Cell::Int(i), Want::Text) => Value::Text(i.to_string()),
         // the text of the file: `1.0` stays `1.0`, and `1e300` is not written out in 301 digits
+        // (a row source has no text of its own: the shortest that reads back as the float)
+        (Cell::Float(f, raw), Want::Text) if raw.is_empty() => Value::Text(format!("{f:?}")),
         (Cell::Float(_, raw), Want::Text) => Value::Text(raw.clone()),
         (Cell::Bool(b), Want::Text) => Value::Text(b.to_string()),
         (Cell::Text(s) | Cell::Json(s), Want::Text | Want::Any) => Value::Text(s.clone()),
@@ -411,17 +469,13 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
 #[derive(Debug, Clone, Copy)]
 struct Pos {
     n: u64,
-    element: bool,
+    /// What `n` counts: a line, an element of an array, or a row.
+    unit: &'static str,
 }
 
 impl std::fmt::Display for Pos {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} {}",
-            if self.element { "element" } else { "line" },
-            self.n
-        )
+        write!(f, "{} {}", self.unit, self.n)
     }
 }
 
@@ -1017,7 +1071,7 @@ fn scan(
                 f(Event::Row(
                     Pos {
                         n: line,
-                        element: false,
+                        unit: "line",
                     },
                     Rec::Csv(fields),
                 ))?;
@@ -1053,7 +1107,7 @@ fn scan(
                 if text.trim().is_empty() {
                     continue;
                 }
-                let pos = Pos { n, element: false };
+                let pos = Pos { n, unit: "line" };
                 let rec = if documents {
                     // read once by serde_json, which says what is wrong with the text, then
                     // written out with the numbers as they stand
@@ -1129,7 +1183,7 @@ fn scan(
                             }
                         };
                         n += 1;
-                        let pos = Pos { n, element: true };
+                        let pos = Pos { n, unit: "element" };
                         let step = match rec {
                             Some(rec) => (self.f)(Event::Row(pos, rec)),
                             None => Err(data(format!("{pos}: a row is one JSON object"))),
@@ -1213,7 +1267,7 @@ fn need_ident(what: &str, s: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Misuse(format!(
-            "{what} `{s}` is not a name that a table can be made with (letters, digits, and _, not starting with a digit): rename it, in the file or in the call"
+            "{what} `{s}` is not a name that a table can be made with (letters, digits, and _, not starting with a digit): rename it, in the data or in the call"
         )))
     }
 }
@@ -1278,7 +1332,7 @@ fn find_table<H: Host>(h: &H, name: &str) -> Result<Option<()>> {
 
 fn too_wide() -> Error {
     data(format!(
-        "the file has more than {MAX_COLUMNS} different columns (keys), the most a table can have"
+        "there are more than {MAX_COLUMNS} different columns (keys), the most a table can have"
     ))
 }
 
@@ -1374,11 +1428,101 @@ fn pass_one<H: Host>(
     Ok((shape, stamp))
 }
 
+/// The columns of a row source, as pass one would report those of a file.
+fn shape_of(columns: &[(String, ColumnType)], documents: bool) -> Result<Shape> {
+    // the keys of a document are no columns of a table, so they have no limit
+    if !documents && columns.len() > MAX_COLUMNS {
+        return Err(too_wide());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (name, _) in columns {
+        if name.is_empty() || !seen.insert(name.as_str()) {
+            return Err(data(format!(
+                "the data has {} column name `{name}`: every column needs its own name",
+                if name.is_empty() {
+                    "an empty"
+                } else {
+                    "a repeated"
+                }
+            )));
+        }
+    }
+    Ok(Shape {
+        columns: columns.iter().map(|(n, _)| n.clone()).collect(),
+        types: columns
+            .iter()
+            .map(|(_, t)| match t {
+                ColumnType::Null => None,
+                ColumnType::Boolean => Some(Ty::Bool),
+                ColumnType::Integer => Some(Ty::Int),
+                ColumnType::Float => Some(Ty::Float),
+                ColumnType::Text => Some(Ty::Text),
+                ColumnType::Bytes | ColumnType::Vector => Some(Ty::Blob),
+                ColumnType::Date => Some(Ty::Date),
+                ColumnType::DateTime => Some(Ty::DateTime),
+                ColumnType::LocalDateTime => Some(Ty::LocalDateTime),
+            })
+            .collect(),
+        sparse: vec![false; columns.len()],
+        rows: 0,
+        digest: None,
+    })
+}
+
+/// A value of a row source as the cell that the import coerces.
+fn cell_of(v: Value) -> Result<Cell> {
+    Ok(match v {
+        Value::Null => Cell::Null,
+        Value::Boolean(b) => Cell::Bool(b),
+        Value::Integer(i) => Cell::Int(i),
+        Value::Real(f) => Cell::Float(f, String::new()),
+        Value::Text(s) | Value::Date(s) | Value::DateTime(s) => Cell::Text(s),
+        Value::Blob(b) => Cell::Blob(b),
+        _ => return Err(data("a row source gives no list or map")),
+    })
+}
+
+/// One row of a row source as a JSON document, its keys in alphabetical order, as a document
+/// from a file has them.
+fn document(columns: &[(String, ColumnType)], row: Vec<Value>) -> Result<String> {
+    use serde_json::Value as J;
+    let finite = |name: &str, f: f64| {
+        serde_json::Number::from_f64(f)
+            .map(J::Number)
+            .ok_or_else(|| {
+                data(format!(
+                    "column {name}: {f} is not a number that JSON can hold"
+                ))
+            })
+    };
+    let mut doc = std::collections::BTreeMap::new();
+    for ((name, ty), v) in columns.iter().zip(row) {
+        let v = match v {
+            Value::Real(f) => finite(name, f)?,
+            Value::Blob(b) if *ty == ColumnType::Vector => J::Array(
+                b.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| finite(name, f64::from(f32::from_ne_bytes(*c))))
+                    .collect::<Result<_>>()?,
+            ),
+            Value::Blob(_) => {
+                return Err(data(format!("column {name}: a document cannot hold bytes")));
+            }
+            v => v.to_json(),
+        };
+        doc.insert(name.as_str(), v);
+    }
+    serde_json::to_string(&doc).map_err(|e| data(e.to_string()))
+}
+
 fn sql_type(t: Option<Ty>) -> &'static str {
     match t {
         Some(Ty::Int | Ty::BigInt) => "INTEGER",
         Some(Ty::Float) => "REAL",
         Some(Ty::Bool) => "BOOLEAN",
+        Some(Ty::Blob) => "BLOB",
+        // a date or datetime is stored as text in its standard form (docs/dates.md)
         _ => "TEXT",
     }
 }
@@ -1388,13 +1532,17 @@ fn cypher_type(t: Option<Ty>) -> &'static str {
         Some(Ty::Int | Ty::BigInt) => "INT64",
         Some(Ty::Float) => "DOUBLE",
         Some(Ty::Bool) => "BOOL",
+        Some(Ty::Blob) => "BLOB",
+        Some(Ty::Date) => "DATE",
+        Some(Ty::DateTime) => "TIMESTAMPTZ",
+        Some(Ty::LocalDateTime) => "TIMESTAMP",
         _ => "STRING",
     }
 }
 
-fn column_error(table: &str, name: &str, columns: &[String]) -> Error {
+fn column_error(table: &str, name: &str, columns: &[String], input: &str) -> Error {
     Error::Misuse(format!(
-        "the table {table} has no column {name}: add it with ALTER TABLE {} ADD COLUMN {} <type>, or leave the column out of the file (the file has {})",
+        "the table {table} has no column {name}: add it with ALTER TABLE {} ADD COLUMN {} <type>, or leave the column out of the {input} (the {input} has {})",
         quote(table),
         quote(name),
         columns.join(", ")
@@ -1410,10 +1558,17 @@ fn show(v: &Value) -> String {
     }
 }
 
-fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> Result<Imported> {
-    let format = match o.format {
-        Some(f) => f,
-        None => Format::from_path(path)?,
+fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imported> {
+    // the format of a file, and what messages call the input and the call that reads it
+    let (format, input, call) = match &source {
+        Source::File(path, _) => {
+            let format = match o.format {
+                Some(f) => f,
+                None => Format::from_path(path)?,
+            };
+            (Some(format), "file", "import_file(path")
+        }
+        Source::Rows(_) => (None, "data", "import_arrow(data"),
     };
     let (name, documents) = match &o.kind {
         Kind::Table { name, .. } => (name.as_str(), false),
@@ -1421,7 +1576,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         Kind::Node { label, .. } => (label.as_str(), false),
         Kind::Relationship { name, .. } => (name.as_str(), false),
     };
-    if documents && format == Format::Csv {
+    if documents && format == Some(Format::Csv) {
         return Err(Error::Misuse(
             "documents are JSON objects: use a JSON Lines or a JSON array file, or import the CSV as a table".to_owned(),
         ));
@@ -1429,27 +1584,46 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
     let exists = find_table(h, name)?.is_some();
     // pass one: the names and types of the columns (a CSV file into a table that exists needs
     // only its header: the table says the types)
-    let (shape, stamp) = if documents {
-        let (_, stamp) = open(path)?;
-        (
-            Shape {
-                columns: vec!["doc".to_owned()],
-                types: vec![Some(Ty::Text)],
-                sparse: vec![false],
-                rows: 0,
-                digest: None,
-            },
-            stamp,
-        )
-    } else {
-        pass_one(h, path, format, exists && format == Format::Csv)?
+    let doc_shape = || Shape {
+        columns: vec!["doc".to_owned()],
+        types: vec![Some(Ty::Text)],
+        sparse: vec![false],
+        rows: 0,
+        digest: None,
     };
-    if !documents && shape.columns.is_empty() {
-        return Err(data(format!(
-            "{} has no rows to take column names from",
-            path.display()
-        )));
-    }
+    let (shape, stamp) = match (&source, format) {
+        (Source::File(path, _), Some(format)) => {
+            let (shape, stamp) = if documents {
+                (doc_shape(), open(path)?.1)
+            } else {
+                pass_one(h, path, format, exists && format == Format::Csv)?
+            };
+            if shape.columns.is_empty() {
+                return Err(data(format!(
+                    "{} has no rows to take column names from",
+                    path.display()
+                )));
+            }
+            (shape, Some(stamp))
+        }
+        (Source::Rows(rows), _) => {
+            let columns = rows.columns();
+            if columns.is_empty() {
+                return Err(data("the data has no columns"));
+            }
+            // refused before anything is made
+            let shape = shape_of(columns, documents)?;
+            if documents {
+                if let Some((name, _)) = columns.iter().find(|c| c.1 == ColumnType::Bytes) {
+                    return Err(data(format!("column {name}: a document cannot hold bytes")));
+                }
+                (doc_shape(), None)
+            } else {
+                (shape, None)
+            }
+        }
+        (Source::File(..), None) => unreachable!("a file has a format"),
+    };
 
     if let Kind::Relationship {
         source,
@@ -1462,7 +1636,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         for (what, col) in [("source", source_key), ("target", target_key)] {
             if !shape.columns.contains(col) {
                 return Err(Error::Misuse(format!(
-                    "the file has no column {col} for the {what} of {name}; its columns are {}: name the columns of the two ends, as in import_file(path, relationship='{name}', source='{}', target='{}', source_key='{}', target_key='{}')",
+                    "the {input} has no column {col} for the {what} of {name}; its columns are {}: name the columns of the two ends, as in {call}, relationship='{name}', source='{}', target='{}', source_key='{}', target_key='{}')",
                     shape.columns.join(", "),
                     source.as_deref().unwrap_or("<label>"),
                     target.as_deref().unwrap_or("<label>"),
@@ -1474,7 +1648,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
     }
     let mut statement = None;
     if !exists {
-        statement = Some(create(h, o, name, &shape)?);
+        statement = Some(create(h, o, name, &shape, input, call)?);
     }
     let table_cols = table_columns(h, name)?;
     if table_cols.is_empty() {
@@ -1562,11 +1736,11 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             c.as_str()
         };
         if !table_cols.iter().any(|t| t.name == d) {
-            return Err(column_error(name, d, &shape.columns));
+            return Err(column_error(name, d, &shape.columns, input));
         }
         if dest.iter().any(|x| x == d) {
             return Err(Error::Misuse(format!(
-                "two columns of the file go to the column {d} of {name}"
+                "two columns of the {input} go to the column {d} of {name}"
             )));
         }
         dest.push(d.to_owned());
@@ -1588,6 +1762,17 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             want_of(&c.decl)
         })
         .collect();
+    // bytes and vectors, which only a row source gives, go into a BLOB column or one with no
+    // declared type: in a JSON or a date column they would be stored with no error
+    let takes_bytes: Vec<bool> = dest
+        .iter()
+        .map(|d| {
+            table_cols.iter().any(|t| {
+                let decl = t.decl.to_ascii_uppercase();
+                &t.name == d && (decl.is_empty() || decl == "ANY" || decl.contains("BLOB"))
+            })
+        })
+        .collect();
 
     // The columns that some object of a JSON file lacks (a key column that is lacking is an error
     // of its row). Each takes a flag after the values, 1 for "this object has no such key":
@@ -1602,11 +1787,13 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             .position(|f| *f == i)
             .map(|p| dest.len() + 1 + p)
     };
+    // a BLOB column takes the JSON text of a vector through vec1_from_json; bytes as they are
+    let binary: Vec<bool> = shape.types.iter().map(|t| *t == Some(Ty::Blob)).collect();
     let marks: Vec<String> = wants
         .iter()
         .enumerate()
         .map(|(i, w)| {
-            let given = if *w == Want::Vector {
+            let given = if *w == Want::Vector && !binary[i] {
                 format!("vec1_from_json(?{})", i + 1)
             } else {
                 format!("?{}", i + 1)
@@ -1647,7 +1834,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         }
         if let Some(k) = keys.iter().find(|k| !dest.contains(&k.name)) {
             return Err(Error::Misuse(format!(
-                "on_conflict='replace' finds the row by its key: the file needs the column {} of {name}",
+                "on_conflict='replace' finds the row by its key: the {input} needs the column {} of {name}",
                 k.name
             )));
         }
@@ -1717,61 +1904,32 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             *bytes = 0;
             Ok(())
         };
-    between();
-    let (_, stamp_before) = open(path)?;
-    if stamp_before != stamp {
-        return Err(changed_error(path));
-    }
-    let (stamp_after, digest_after) = scan(path, format, false, documents, &mut |ev| {
-        let (pos, rec) = match ev {
-            // the file was replaced between the passes
-            Event::Header(h) if h != shape.columns.as_slice() => return Err(changed_error(path)),
-            Event::Header(_) => return Ok(()),
-            Event::Row(pos, rec) => (pos, rec),
-        };
-        let mut cells: Vec<Cell> = vec![Cell::Missing; shape.columns.len()];
-        if documents {
-            let Rec::Doc(doc) = rec else {
-                unreachable!("documents come from JSON")
-            };
-            cells[0] = Cell::Text(doc);
-        } else {
-            match rec {
-                Rec::Csv(fields) => {
-                    if fields.len() != cells.len() {
-                        return Err(changed_error(path));
-                    }
-                    for (i, f) in fields.into_iter().enumerate() {
-                        cells[i] = f.map_or(Cell::Null, Cell::Csv);
-                    }
-                }
-                Rec::Obj(obj) => {
-                    for (k, v) in obj {
-                        let i = *index.get(k.as_str()).ok_or_else(|| changed_error(path))?;
-                        cells[i] = v;
-                    }
-                }
-                Rec::Doc(_) => unreachable!("documents are handled above"),
+    let coerced = |pos: Pos, i: usize, cell: Cell| {
+        match cell {
+            Cell::Blob(_) if !takes_bytes[i] => {
+                Err("bytes and vectors go into a BLOB column".to_owned())
             }
+            cell => coerce(cell, wants[i]),
         }
-        let mut row = Vec::with_capacity(cells.len() + flagged.len());
-        let key_cells: Vec<usize> = key_at.clone();
-        let lacking: Vec<bool> = cells.iter().map(|c| matches!(c, Cell::Missing)).collect();
-        for ((cell, want), column) in cells.into_iter().zip(&wants).zip(&shape.columns) {
-            let v =
-                coerce(cell, *want).map_err(|m| data(format!("{pos}: column {column}: {m}")))?;
+        .map_err(|m| data(format!("{pos}: column {}: {m}", shape.columns[i])))
+    };
+    // `lacking` marks the columns that an object of a file has no key for
+    let mut push = |pos: Pos, mut row: Vec<Value>, lacking: &[bool]| -> Result<()> {
+        for v in &row {
             bytes += 16
-                + match &v {
+                + match v {
                     Value::Text(s) => s.len(),
+                    Value::Blob(b) => b.len(),
                     _ => 0,
                 };
-            row.push(v);
         }
-        if let Some(i) = key_cells.iter().find(|i| row[**i] == Value::Null) {
+        // SQLite stores a NaN, which Arrow data can carry, as NULL
+        let empty = |v: &Value| *v == Value::Null || matches!(v, Value::Real(f) if f.is_nan());
+        if let Some(i) = key_at.iter().find(|i| empty(&row[**i])) {
             return Err(data(format!(
                 "{pos}: column {}: {}",
                 shape.columns[*i],
-                if lacking[*i] {
+                if lacking.get(*i) == Some(&true) {
                     "the object has no such key, and a key is needed"
                 } else {
                     "a key cannot be empty"
@@ -1781,7 +1939,7 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
         row.extend(
             flagged
                 .iter()
-                .map(|i| Value::Integer(i64::from(lacking[*i]))),
+                .map(|i| Value::Integer(i64::from(lacking.get(*i) == Some(&true)))),
         );
         chunk.push(row);
         at.push(pos);
@@ -1790,11 +1948,95 @@ fn body<H: Host>(h: &H, path: &Path, o: &ImportOptions, between: &dyn Fn()) -> R
             flush(&mut chunk, &mut at, &mut bytes)?;
         }
         Ok(())
-    })?;
-    flush(&mut chunk, &mut at, &mut bytes)?;
-    if stamp_after != stamp || shape.digest.is_some_and(|d| d != digest_after) {
-        return Err(changed_error(path));
+    };
+    match &mut source {
+        Source::File(path, between) => {
+            let path: &Path = path;
+            let format = format.expect("a file has a format");
+            between();
+            let (_, stamp_before) = open(path)?;
+            if Some(stamp_before) != stamp {
+                return Err(changed_error(path));
+            }
+            let (stamp_after, digest_after) = scan(path, format, false, documents, &mut |ev| {
+                let (pos, rec) = match ev {
+                    // the file was replaced between the passes
+                    Event::Header(h) if h != shape.columns.as_slice() => {
+                        return Err(changed_error(path));
+                    }
+                    Event::Header(_) => return Ok(()),
+                    Event::Row(pos, rec) => (pos, rec),
+                };
+                let mut cells: Vec<Cell> = vec![Cell::Missing; shape.columns.len()];
+                if documents {
+                    let Rec::Doc(doc) = rec else {
+                        unreachable!("documents come from JSON")
+                    };
+                    cells[0] = Cell::Text(doc);
+                } else {
+                    match rec {
+                        Rec::Csv(fields) => {
+                            if fields.len() != cells.len() {
+                                return Err(changed_error(path));
+                            }
+                            for (i, f) in fields.into_iter().enumerate() {
+                                cells[i] = f.map_or(Cell::Null, Cell::Csv);
+                            }
+                        }
+                        Rec::Obj(obj) => {
+                            for (k, v) in obj {
+                                let i =
+                                    *index.get(k.as_str()).ok_or_else(|| changed_error(path))?;
+                                cells[i] = v;
+                            }
+                        }
+                        Rec::Doc(_) => unreachable!("documents are handled above"),
+                    }
+                }
+                let lacking: Vec<bool> = cells.iter().map(|c| matches!(c, Cell::Missing)).collect();
+                let mut row = Vec::with_capacity(cells.len() + flagged.len());
+                for (i, cell) in cells.into_iter().enumerate() {
+                    row.push(coerced(pos, i, cell)?);
+                }
+                push(pos, row, &lacking)
+            })?;
+            if Some(stamp_after) != stamp || shape.digest.is_some_and(|d| d != digest_after) {
+                // the rows that wait in a chunk are not written
+                return Err(changed_error(path));
+            }
+        }
+        Source::Rows(rows) => {
+            let columns = rows.columns().to_vec();
+            let mut n = 0u64;
+            while let Some(row) = rows.next_row()? {
+                // a Ctrl-C that came while the source made rows, with no statement running
+                if n.is_multiple_of(2048) {
+                    h.poll()?;
+                }
+                n += 1;
+                if row.len() != columns.len() {
+                    return Err(data(format!("row {n}: a row has a value for each column")));
+                }
+                let pos = Pos { n, unit: "row" };
+                let row = if documents {
+                    let doc = document(&columns, row).map_err(|e| match e {
+                        Error::Data(m) => data(format!("row {n}: {m}")),
+                        e => e,
+                    })?;
+                    vec![coerced(pos, 0, Cell::Text(doc))?]
+                } else {
+                    // each value is coerced where it is, with no other list per row
+                    let mut row = row;
+                    for (i, v) in row.iter_mut().enumerate() {
+                        *v = coerced(pos, i, cell_of(std::mem::replace(v, Value::Null))?)?;
+                    }
+                    row
+                };
+                push(pos, row, &[])?;
+            }
+        }
     }
+    flush(&mut chunk, &mut at, &mut bytes)?;
     let _ = shape.rows;
     let columns = dest
         .iter()
@@ -1880,7 +2122,14 @@ fn row_error<H: Host>(
 }
 
 /// Make the table, and say how.
-fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Result<String> {
+fn create<H: Host>(
+    h: &H,
+    o: &ImportOptions,
+    name: &str,
+    shape: &Shape,
+    input: &str,
+    call: &str,
+) -> Result<String> {
     // a node label is written in backticks where it is not a plain name, as Cypher reads it
     // (a declared label may have a space); the name of a table or relationship stays plain
     if !matches!(o.kind, Kind::Node { .. }) {
@@ -1896,7 +2145,7 @@ fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Resul
     };
     let missing_key = |key: &str| {
         Error::Misuse(format!(
-            "the key column {key} is not in the file; its columns are {}",
+            "the key column {key} is not in the {input}; its columns are {}",
             columns.join(", ")
         ))
     };
@@ -1937,7 +2186,7 @@ fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Resul
             }
             let Some(k) = key else {
                 return Err(Error::Misuse(format!(
-                    "the label {name} has no table yet and a node table needs a key: pass key='<the column that identifies a node>' (the file has {})",
+                    "the label {name} has no table yet and a node table needs a key: pass key='<the column that identifies a node>' (the {input} has {})",
                     columns.join(", ")
                 )));
             };
@@ -1979,12 +2228,12 @@ fn create<H: Host>(h: &H, o: &ImportOptions, name: &str, shape: &Shape) -> Resul
             for (what, end) in [("source", source), ("target", target)] {
                 let Some(label) = end else {
                     return Err(Error::Misuse(format!(
-                        "the relationship type {name} has no table yet: say which labels it joins, as in import_file(path, relationship='{name}', source='<label>', target='<label>')"
+                        "the relationship type {name} has no table yet: say which labels it joins, as in {call}, relationship='{name}', source='<label>', target='<label>')"
                     )));
                 };
                 if find_table(h, label)?.is_none() {
                     return Err(Error::Misuse(format!(
-                        "the {what} label {label} has no table: import its nodes first, as in import_file(path, node='{label}', key='id'), or CREATE NODE TABLE {label}"
+                        "the {what} label {label} has no table: import its nodes first, as in {call}, node='{label}', key='id'), or CREATE NODE TABLE {label}"
                     )));
                 }
             }
@@ -2039,11 +2288,12 @@ mod tests {
         std::fs::write(&path, "a,b\n1,x\n2,y\n").unwrap();
         let db = Database::open_in_memory().unwrap();
         let tx = db.begin().unwrap();
-        let err = run(&tx, &path, &options("t"), &|| {
+        let between = || {
             std::fs::write(&path, "a,b\n1,x\n2,y\n3,z\n").unwrap();
-        })
-        .unwrap_err()
-        .to_string();
+        };
+        let err = run(&tx, Source::File(&path, &between), &options("t"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("changed while it was imported"), "{err}");
         let n = tx
             .query("SELECT count(*) FROM sqlite_master WHERE name = 't'", &[])
@@ -2061,13 +2311,14 @@ mod tests {
         let before = std::fs::metadata(&path).unwrap();
         let db = Database::open_in_memory().unwrap();
         let tx = db.begin().unwrap();
-        let err = run(&tx, &path, &options("t"), &|| {
+        let between = || {
             std::fs::write(&path, "a,b\n1,x\n3,y\n").unwrap();
             let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             f.set_modified(before.modified().unwrap()).unwrap();
-        })
-        .unwrap_err()
-        .to_string();
+        };
+        let err = run(&tx, Source::File(&path, &between), &options("t"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("changed while it was imported"), "{err}");
         let n = tx
             .query("SELECT count(*) FROM sqlite_master WHERE name = 't'", &[])
@@ -2131,7 +2382,7 @@ mod tests {
                 tx: &tx,
                 looks: StdCell::new(0),
             };
-            let err = run(&host, &path, &options("t"), &|| {})
+            let err = run(&host, Source::File(&path, &|| {}), &options("t"))
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("interrupted"), "{name}: {err}");

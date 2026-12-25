@@ -163,6 +163,9 @@ pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
 pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
 /// The blob that a list of numbers is stored as in a vector column, checked: `(list, dimensions)`.
 pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
+/// The blob of a JSON list of bytes, which is how JSON text carries the bytes under a key of a
+/// parameter's map; null stays null.
+pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
 /// The list, as JSON text, that a vector column holds: a blob is unpacked, text is passed on.
 pub const VECTOR_TEXT: &str = "humemdb_vector_text";
 /// A list as a vector column reads, for a comparison with one: a JSON list of numbers becomes the list of
@@ -313,6 +316,11 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_BLOB,
         arity: 2,
         call: |a| vector_blob(a[0], a[1]),
+    },
+    Function {
+        name: BYTES_BLOB,
+        arity: 1,
+        call: |a| bytes_blob(a[0]),
     },
     Function {
         name: VECTOR_TEXT,
@@ -792,6 +800,26 @@ fn unpack(b: &[u8]) -> String {
 fn list_text(fs: impl Iterator<Item = f32>) -> String {
     let items: Vec<String> = fs.map(|f| format!("{f:?}")).collect();
     format!("[{}]", items.join(","))
+}
+
+fn bytes_blob(a: Arg<'_>) -> Result<Out, Raised> {
+    let bytes = match a {
+        Arg::Null => return Ok(Out::Null),
+        Arg::Text(t) => t
+            .strip_prefix('[')
+            .and_then(|t| t.strip_suffix(']'))
+            .and_then(|t| {
+                t.split(',')
+                    .filter(|n| !n.is_empty())
+                    .map(|n| n.parse::<u8>().ok())
+                    .collect::<Option<Vec<u8>>>()
+            }),
+        _ => None,
+    };
+    bytes.map(Out::Blob).ok_or_else(|| Raised {
+        code: ARGUMENT_ERROR,
+        message: "a bytes property takes bytes: pass bytes".into(),
+    })
 }
 
 /// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats,

@@ -605,7 +605,55 @@ print(conn.cypher("MATCH (s:stop) RETURN s.`primary` AS p, s.`from` AS f").data(
 [{'p': 'a', 'f': 'Seoul'}]
 ```
 
-What it leaves out: no Parquet or XML (read a Parquet file in Python and give the rows to `executemany`); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order and its numbers as the file wrote them; a byte order mark at the start of a file is skipped in every format, and Ctrl-C stops the import while the file is first read as well as while it is written; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
+What it leaves out: no Parquet or XML reader (read a Parquet file with a library and give it to [`import_arrow`](#load-arrow-data-pyarrow-polars-pandas-parquet)); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order and its numbers as the file wrote them; a byte order mark at the start of a file is skipped in every format, and Ctrl-C stops the import while the file is first read as well as while it is written; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
+
+## Load Arrow data (pyarrow, Polars, pandas, Parquet)
+
+`conn.import_arrow(data, ...)` takes any object that gives an Arrow stream (`__arrow_c_stream__`): a pyarrow `Table` or `RecordBatchReader`, a Polars or pandas `DataFrame`, a DuckDB result, or a HumemDB cursor or result. It reads the rows in Rust, a batch of the stream at a time, so no Python object is made per value and the import's memory does not grow with the rows (the batches that your library holds are its own). None of these libraries is a dependency of HumemDB. It takes the same `table=`, `documents=`, `node=`, or `relationship=` (with `key=`, `source=`, `target=`, `source_key=`, and `target_key=`) and `on_conflict=` as `import_file`, and keeps the same rules: one transaction, all rows or none, a savepoint inside `with conn.transaction():`, and an error that names the row.
+
+| Your data | Call |
+|---|---|
+| a Parquet file, read by pyarrow | `conn.import_arrow(pyarrow.parquet.read_table("events.parquet"), table="events", key="id")` |
+| a Parquet file larger than memory | `conn.import_arrow(pyarrow.dataset.dataset("events.parquet").scanner().to_reader(), table="events")` |
+| a Polars or pandas frame | `conn.import_arrow(frame, table="events")` |
+| a DuckDB result | `conn.import_arrow(duckdb.sql("SELECT ...").to_arrow_table(), table="events")` |
+
+A pandas frame whose index is not a plain range, such as one that was sorted, gives the index as a column named `__index_level_0__`: pass `frame.reset_index(drop=True)` to leave it out.
+
+A new table takes its types from the Arrow schema, not from the values:
+
+| Arrow type | Stored in a new table as |
+|---|---|
+| integers | `INTEGER` (an unsigned 64-bit value above the signed range is an error) |
+| floats | `REAL` (SQLite stores `NaN` as `NULL`) |
+| boolean | `BOOLEAN` |
+| string, large string, string view, dictionary of strings | `TEXT` |
+| binary of any kind | `BLOB` |
+| date | `TEXT` in [the standard form](dates.md); `DATE` on a node or relationship |
+| timestamp with a time zone | `TEXT` in UTC, as `2026-01-31T09:30:00+00:00`; a datetime on a node or relationship |
+| timestamp without a time zone | the same without `+00:00`; a local datetime on a node or relationship |
+| fixed-size list of `float32` | a vector: a `BLOB` of 32-bit floats; a null or non-finite element is an error |
+| null | `TEXT`, every value `NULL` |
+
+A column of any other type (decimal, struct, variable-size list, time, duration, a list of `float64`) raises `ProgrammingError` with its name before anything is written: cast it, or leave it out. A null is `NULL`. A timestamp in nanoseconds is taken when it has whole microseconds. In a documents import each row is one JSON object of its columns, and a binary column is refused. An existing table keeps its declared types, as with a file, and a date or timestamp goes into it as its text above, whatever the column is for, as an `INSERT` of it would ([dates](dates.md#the-first-comparison-is-refused)). Inside a transaction block, the code that produces the stream (a Python generator behind a `RecordBatchReader`) cannot use the same connection, and must not wait for another thread that does.
+
+The stream can come from HumemDB itself, so this example needs no other library. It copies a result of one database into a table of another:
+
+```python
+source = humemdb.connect(":memory:")
+source.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, kind TEXT, score REAL)")
+source.executemany("INSERT INTO event VALUES (?, ?, ?)", [(1, "login", 0.5), (2, "logout", None)])
+
+done = conn.import_arrow(source.execute("SELECT * FROM event"), table="event_copy", key="id")
+print(done.rows, done.columns)
+print(conn.execute("SELECT * FROM event_copy ORDER BY id").fetchall())
+source.close()
+```
+
+```text
+2 [('id', 'INTEGER'), ('kind', 'TEXT'), ('score', 'REAL')]
+[(1, 'login', 0.5), (2, 'logout', None)]
+```
 
 ## What the released version does
 

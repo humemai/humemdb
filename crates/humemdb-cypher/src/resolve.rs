@@ -655,7 +655,6 @@ fn union_type(types: &[Type]) -> Option<Type> {
 const UNION_TYPES_FIX: &str = "give a column of a UNION one kind of value in every part (numbers and strings mix; a boolean, a date, a datetime, a node, a relationship, and a list of dates each go with their own kind or null): use two columns, or convert with toString()";
 const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships apart by what it returns: return their keys or properties, as in RETURN n.id AS id, or use UNION ALL, which keeps every row";
 
-/// Whether `e` reads a key of a JSON column of properties, or a value made from one.
 /// Whether `e` gives a stored value: a property of a node or relationship, or what a list, a
 /// map, a variable, or a function that hands values on takes from one.
 fn stored(vars: &[Var], e: &Expr) -> bool {
@@ -695,6 +694,7 @@ fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     }
 }
 
+/// Whether `e` reads a key of a JSON column of properties, or a value made from one.
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     let (v, name) = match e {
         Expr::Var(v) => return vars[*v].open_key,
@@ -707,7 +707,8 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
         }
         // branches of several types: each branch tells its own type
         Expr::Case(..) | Expr::Call(Func::Coalesce, _) => {
-            if !matches!(type_of(m, vars, e), Type::Any | Type::Json) {
+            let whole = type_of(m, vars, e);
+            if !matches!(whole, Type::Any | Type::Json) {
                 return false;
             }
             let branches: Vec<&Expr> = match e {
@@ -717,17 +718,18 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
             };
             // (a whole column of JSON keeps the text it is stored as, unless another branch
             // is something else)
-            if type_of(m, vars, e) == Type::Json && !branches.iter().any(|b| open_key(vars, m, b)) {
+            // (asked once for each branch: nested calls would take `2^n` steps)
+            let open: Vec<bool> = branches.iter().map(|b| open_key(vars, m, b)).collect();
+            if whole == Type::Json && !open.contains(&true) {
                 return false;
             }
-            return branches.iter().all(|b| {
-                open_key(vars, m, b)
-                    || match type_of(m, vars, b) {
-                        Type::Null | Type::Boolean | Type::Integer | Type::Float => true,
-                        Type::String | Type::List(_) | Type::Map => true,
-                        Type::Json => !vector(vars, m, b),
-                        _ => false,
-                    }
+            return branches.iter().zip(open).all(|(b, open)| {
+                open || match type_of(m, vars, b) {
+                    Type::Null | Type::Boolean | Type::Integer | Type::Float => true,
+                    Type::String | Type::List(_) | Type::Map => true,
+                    Type::Json => !vector(vars, m, b),
+                    _ => false,
+                }
             });
         }
         _ => return false,

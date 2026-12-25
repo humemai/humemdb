@@ -477,6 +477,8 @@ pub enum SqlFn {
     ToFloat,
     /// `functions::JSON_EQUAL`.
     JsonEqual,
+    /// `json_valid`.
+    JsonValid,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
     SumNan,
     /// An `avg()` and its `count()`, refused when the mean is not finite (`functions::AVG`).
@@ -3554,7 +3556,7 @@ impl Planner<'_> {
     /// The list that `IN` searches: a stored value that is no list is a list of that one value.
     fn searched(&mut self, b: &Expr) -> Result<SExpr, Error> {
         // (a value that carries its JSON type is SQL's own value, which may be no list)
-        if self.holds_stored(b) || self.b.is_open_key(self.m, b) {
+        if self.holds_stored(b) || self.b.is_stored(b) && self.b.is_open_key(self.m, b) {
             self.elements_of(b)
         } else {
             self.list(b)
@@ -3648,7 +3650,8 @@ impl Planner<'_> {
     /// [`Planner::list`] where a value is taken out of it: a stored value that carries its JSON
     /// type is read as JSON text, so that a string gives null and not `malformed JSON`.
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
-        if self.b.is_open_key(self.m, e) {
+        // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
+        if matches!(e, Expr::Prop(..) | Expr::Var(_)) && self.b.is_open_key(self.m, e) {
             self.json(e)
         } else {
             self.list(e)
@@ -3787,7 +3790,11 @@ impl Planner<'_> {
                 for x in args {
                     a.push(self.branch_value(x, true)?);
                 }
-                SExpr::Call(SqlFn::Coalesce, a)
+                if a.len() == 1 {
+                    a.remove(0)
+                } else {
+                    SExpr::Call(SqlFn::Coalesce, a)
+                }
             }
             Expr::Call(f, args) => self.call(*f, args)?,
             Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
@@ -4152,41 +4159,7 @@ impl Planner<'_> {
                 let Some(ka) = ka else {
                     return Ok(None);
                 };
-                let list = self.searched(b)?;
-                self.quantifiers += 1;
-                let alias = format!("q{}", self.quantifiers);
-                let element = col(&alias, "value");
-                let kind = col(&alias, "type");
-                let null = SExpr::Binary(
-                    SqlOp::Or,
-                    Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
-                    Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
-                );
-                let pred = SExpr::Case {
-                    subject: None,
-                    branches: vec![
-                        (null, SExpr::Null),
-                        (
-                            SExpr::Binary(
-                                SqlOp::Ne,
-                                Box::new(json_class(&ka)),
-                                Box::new(json_class(&kind)),
-                            ),
-                            SExpr::Bool(false),
-                        ),
-                    ],
-                    otherwise: Some(Box::new(Self::equals_element(
-                        x,
-                        &alias,
-                        eq(x.clone(), element),
-                    ))),
-                };
-                Ok(Some(SExpr::Quant {
-                    kind: crate::syntax::ast::QuantKind::Any,
-                    list: Box::new(list),
-                    alias,
-                    pred: Box::new(pred),
-                }))
+                Ok(Some(self.kinded_member(ka, x, b)?))
             }
         }
     }
@@ -4207,6 +4180,46 @@ impl Planner<'_> {
             )],
             otherwise: Some(Box::new(otherwise)),
         }
+    }
+
+    /// `x IN b` where `x` carries its JSON type `ka`: an element of another class is not equal.
+    #[inline(never)]
+    fn kinded_member(&mut self, ka: SExpr, x: &SExpr, b: &Expr) -> Result<SExpr, Error> {
+        let list = self.searched(b)?;
+        self.quantifiers += 1;
+        let alias = format!("q{}", self.quantifiers);
+        let element = col(&alias, "value");
+        let kind = col(&alias, "type");
+        let null = SExpr::Binary(
+            SqlOp::Or,
+            Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
+            Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
+        );
+        let pred = SExpr::Case {
+            subject: None,
+            branches: vec![
+                (null, SExpr::Null),
+                (
+                    SExpr::Binary(
+                        SqlOp::Ne,
+                        Box::new(json_class(&ka)),
+                        Box::new(json_class(&kind)),
+                    ),
+                    SExpr::Bool(false),
+                ),
+            ],
+            otherwise: Some(Box::new(Self::equals_element(
+                x,
+                &alias,
+                eq(x.clone(), element),
+            ))),
+        };
+        Ok(SExpr::Quant {
+            kind: crate::syntax::ast::QuantKind::Any,
+            list: Box::new(list),
+            alias,
+            pred: Box::new(pred),
+        })
     }
 
     /// An ordering of a value that carries its JSON type ([`Planner::json_kind`]): a value of
@@ -4336,24 +4349,28 @@ impl Planner<'_> {
         }
     }
 
-    /// A `CASE`. Out of line, like [`Planner::json_equality`]: `value` recurses once for each level
-    /// of an expression, and this much code in its frame overflows the stack at the depth of
-    /// #390.
-    #[inline(never)]
     /// The value of a branch of `coalesce()` or `CASE`. Where the whole carries its JSON type, a
     /// whole column of JSON gives the value that its text holds, as the other branches do.
     fn branch_value(&mut self, e: &Expr, carried: bool) -> Result<SExpr, Error> {
         let v = self.value(e)?;
-        Ok(
-            if carried && !self.b.is_open_key(self.m, e) && self.b.type_of(self.m, e) == Type::Json
-            {
-                SExpr::Call(SqlFn::JsonGet, vec![v, SExpr::Str("$".into())])
-            } else {
-                v
-            },
-        )
+        let json = self.b.type_of(self.m, e) == Type::Json;
+        if !carried || !json || self.b.is_open_key(self.m, e) {
+            return Ok(v);
+        }
+        // text that is not JSON is the string that it is
+        let valid = SExpr::Call(SqlFn::JsonValid, vec![v.clone()]);
+        let read = SExpr::Call(SqlFn::JsonGet, vec![v.clone(), SExpr::Str("$".into())]);
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![(valid, read)],
+            otherwise: Some(Box::new(v)),
+        })
     }
 
+    /// A `CASE`. Out of line, like [`Planner::json_equality`]: `value` recurses once for each level
+    /// of an expression, and this much code in its frame overflows the stack at the depth of
+    /// #390.
+    #[inline(never)]
     fn case_expr(
         &mut self,
         carried: bool,
@@ -4597,12 +4614,19 @@ impl Planner<'_> {
                 }
             }
             t @ (Type::List(_) | Type::Map | Type::Json) => {
-                let v = self.branch_value(e, false)?;
+                let v = self.value(e)?;
                 match t {
-                    Type::Json => SExpr::Call(
-                        SqlFn::Coalesce,
-                        vec![SExpr::Call(SqlFn::JsonType, vec![v]), word("null")],
-                    ),
+                    Type::Json => SExpr::Case {
+                        subject: None,
+                        branches: vec![
+                            (
+                                SExpr::Call(SqlFn::JsonValid, vec![v.clone()]),
+                                SExpr::Call(SqlFn::JsonType, vec![v.clone()]),
+                            ),
+                            (SExpr::IsNull(false, Box::new(v)), word("null")),
+                        ],
+                        otherwise: Some(Box::new(word("text"))),
+                    },
                     t => SExpr::Case {
                         subject: None,
                         branches: vec![(SExpr::IsNull(false, Box::new(v)), word("null"))],
@@ -4778,6 +4802,17 @@ impl Planner<'_> {
 
     /// `a IN b`.
     fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
+        // a whole column of JSON looked for in a stored list is read as the value it holds
+        if !matches!(b, Expr::List(_))
+            && *ta == Type::Json
+            && !self.is_vector_prop(a)
+            && !self.b.is_open_key(self.m, a)
+            && (self.holds_stored(b) || tb.element() == Type::Json)
+        {
+            let kind = self.branch_kind(a)?;
+            let x = self.branch_value(a, true)?;
+            return self.kinded_member(kind, &x, b);
+        }
         let x = self.value(a)?;
         if let Some(e) = self.kinded_in(a, b, &x)? {
             return Ok(e);
@@ -4807,7 +4842,7 @@ impl Planner<'_> {
                     SExpr::InValues(Box::new(x), vs)
                 }
             }
-            b if matches!(ta, Type::List(_) | Type::Map | Type::Json) && self.holds_stored(b) => {
+            b if matches!(ta, Type::List(_) | Type::Map) && self.holds_stored(b) => {
                 let list = self.searched(b)?;
                 self.quantifiers += 1;
                 let alias = format!("q{}", self.quantifiers);
@@ -4817,19 +4852,17 @@ impl Planner<'_> {
                     Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
                     Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
                 );
-                // a column of JSON may hold a value that is no list, compared as it is
-                let other = if *ta == Type::Json {
-                    eq(x.clone(), element)
-                } else {
-                    SExpr::Bool(false)
-                };
                 SExpr::Quant {
                     kind: crate::syntax::ast::QuantKind::Any,
                     list: Box::new(list),
                     pred: Box::new(SExpr::Case {
                         subject: None,
                         branches: vec![(null, SExpr::Null)],
-                        otherwise: Some(Box::new(Self::equals_element(&x, &alias, other))),
+                        otherwise: Some(Box::new(Self::equals_element(
+                            &x,
+                            &alias,
+                            SExpr::Bool(false),
+                        ))),
                     }),
                     alias,
                 }
@@ -4868,6 +4901,21 @@ impl Planner<'_> {
     ) -> Result<SExpr, Error> {
         use BinaryOp as B;
         let (x, y) = self.gate_operands(op, a, b, x, y)?;
+        // a value that carries its JSON type beside a whole column of JSON, which is its stored
+        // text: both are compared by their JSON values (#1034)
+        if matches!(op, B::Eq | B::Ne) && !self.is_vector_prop(a) && !self.is_vector_prop(b) {
+            let (oa, ob) = (self.b.is_open_key(self.m, a), self.b.is_open_key(self.m, b));
+            if oa && tb == Type::Json || ob && ta == Type::Json {
+                let x = if oa { self.json(a)? } else { x };
+                let y = if ob { self.json(b)? } else { y };
+                let same = SExpr::Call(SqlFn::JsonEqual, vec![x, y]);
+                return Ok(if op == B::Eq {
+                    same
+                } else {
+                    SExpr::Not(Box::new(same))
+                });
+            }
+        }
         // two lists or two maps are equal element by element, a 1 and a 1.0 equal, a null element
         // making the answer null: the JSON texts are not compared
         let listy = |t: &Type| matches!(t, Type::List(_) | Type::Map | Type::Json);

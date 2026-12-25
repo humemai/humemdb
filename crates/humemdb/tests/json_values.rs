@@ -123,7 +123,6 @@ fn in_and_size_take_a_stored_string() {
     }
 }
 
-/// The review's points, one test each.
 #[test]
 fn in_over_a_stored_null_is_null_for_a_value_that_carries_its_type() {
     for meta in ["null", "[null]"] {
@@ -240,4 +239,81 @@ fn in_compares_a_map_and_a_list_whatever_the_order_of_the_keys() {
     let list = db("[{\"a\": 1, \"b\": 2}, \"[1]\"]");
     let q = "MATCH (d:doc) RETURN {b: 2, a: 1} IN d.meta AND NOT [1] IN d.meta";
     assert_eq!(one(&list, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
+fn coalesce_of_one_argument_is_that_argument() {
+    let db = db("null");
+    let q = "MATCH (p:person) RETURN coalesce(p.tags)";
+    assert_eq!(one(&db, q), Value::Text("plain".into()), "{q}");
+}
+
+#[test]
+fn coalesce_and_case_take_text_that_is_not_json_as_a_string() {
+    let db = db("hello");
+    for v in [
+        "coalesce(d.meta, 'none')",
+        "coalesce(d.meta, [])",
+        "CASE WHEN d.id = 1 THEN d.meta ELSE 'n/a' END",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {v}");
+        assert_eq!(one(&db, &q), Value::Text("hello".into()), "{q}");
+        let q = format!("MATCH (d:doc) RETURN size({v})");
+        assert_eq!(one(&db, &q), Value::Integer(5), "{q}");
+    }
+}
+
+#[test]
+fn coalesce_of_a_column_equals_the_column() {
+    for stored in [
+        "\"abc\"",
+        "\"12\"",
+        "true",
+        "7",
+        "[1, 2]",
+        "{\"a\": 1, \"b\": 2}",
+        "hello",
+    ] {
+        let db = db(stored);
+        for v in ["coalesce(d.meta, [])", "properties(d).meta"] {
+            // (a map of a column that is not JSON cannot be built)
+            if stored == "hello" && v.starts_with("properties") {
+                continue;
+            }
+            for (test, want) in [
+                (format!("{v} = d.meta"), true),
+                (format!("d.meta = {v}"), true),
+                (format!("{v} <> d.meta"), false),
+                (format!("{v} IN [d.meta]"), true),
+                (format!("d.meta IN [{v}]"), true),
+            ] {
+                let q = format!("MATCH (d:doc) RETURN {test}");
+                assert_eq!(one(&db, &q), Value::Boolean(want), "{stored}: {q}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_column_is_found_in_a_stored_list_by_its_json_value() {
+    for stored in ["\"abc\"", "true", "7", "{\"a\": 1}"] {
+        let db = db(stored);
+        let q = "MATCH (d:doc) RETURN d.meta IN d.meta";
+        assert_eq!(one(&db, q), Value::Boolean(true), "{stored}: {q}");
+    }
+}
+
+/// The type of each branch was asked twice, so `n` nested calls took `2^n` steps.
+#[test]
+fn nested_coalesce_is_planned_at_once() {
+    let db = db("\"abc\"");
+    let mut v = "properties(d).meta".to_owned();
+    for _ in 0..30 {
+        v = format!("coalesce({v}, d.meta)");
+    }
+    let started = std::time::Instant::now();
+    let q = format!("MATCH (d:doc) RETURN {v}");
+    assert_eq!(one(&db, &q), Value::Text("abc".into()), "{q}");
+    let took = started.elapsed().as_secs_f64();
+    assert!(took < 5.0, "{took} s");
 }

@@ -1503,7 +1503,6 @@ fn expr(e: &de::Expression) -> R<Expr> {
     Ok(Expr { kind, span })
 }
 
-/// `a < b <= c` is `a < b AND b <= c`, as in Cypher.
 /// The inside of `EXISTS { }` or `COUNT { }`: patterns with an optional `WHERE`, with or
 /// without `MATCH` before them. A subquery with more than that is refused.
 fn subquery(inner: &de::ExistsInner, count: bool, span: Span) -> R<ExprKind> {
@@ -1562,6 +1561,7 @@ fn subquery(inner: &de::ExistsInner, count: bool, span: Span) -> R<ExprKind> {
     })
 }
 
+/// `a < b <= c` is `a < b AND b <= c`, as in Cypher.
 fn comparison(
     lhs: &de::Expression,
     operators: &[(de::ComparisonOperator, Box<de::Expression>)],

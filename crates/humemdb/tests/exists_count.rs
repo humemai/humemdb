@@ -453,3 +453,79 @@ fn a_property_map_reads_the_open_graph() {
         assert_eq!(rows(&db, &q), "", "{q}");
     }
 }
+
+/// A sort key that repeats a returned pattern or count, after an aggregation or `DISTINCT`. The
+/// answers for `EXISTS` and `COUNT` are Neo4j's; a bare pattern there, which Neo4j refuses, ran
+/// in 0.6.0 and answers as `EXISTS` does.
+#[test]
+fn a_sort_key_repeats_a_returned_pattern() {
+    let db = db();
+    let exists = "0,1; 1,4";
+    for (f, want) in [
+        ("(p)-[:knows]->()", exists),
+        ("EXISTS { (p)-[:knows]->() }", exists),
+        ("COUNT { (p)-[:knows]->() }", "0,1; 1,3; 3,1"),
+    ] {
+        // booleans show as true and false
+        let want = if f.starts_with("COUNT") {
+            want.to_owned()
+        } else {
+            "false,1; true,4".to_owned()
+        };
+        for order in [f.to_owned(), format!("{f}, c")] {
+            let q = format!("MATCH (p:person) RETURN {f} AS k, count(*) AS c ORDER BY {order}");
+            assert_eq!(rows(&db, &q), want, "{q}");
+        }
+        let q = format!("MATCH (p:person) RETURN DISTINCT {f} AS k ORDER BY {f}");
+        let keys: Vec<&str> = want
+            .split("; ")
+            .map(|r| r.split(',').next().unwrap())
+            .collect();
+        assert_eq!(rows(&db, &q), keys.join("; "), "{q}");
+    }
+    // the names inside the braces do not matter, the labels do
+    let q = "MATCH (p:person) RETURN COUNT { (p)-[:knows]->(x) } AS k, count(*) AS c ORDER BY COUNT { (p)-[:knows]->(y) }";
+    assert_eq!(rows(&db, q), "0,1; 1,3; 3,1");
+}
+
+/// What 0.6.0 ran with a pattern in a sort key or next to an aggregate that reads grouping keys.
+#[test]
+fn a_pattern_beside_an_aggregate_still_runs() {
+    let db = db();
+    for q in [
+        "MATCH (p:person) RETURN (p)-[:knows]->() AS k, count(*) AS c ORDER BY NOT (p)-[:knows]->()",
+        "MATCH (p:person) RETURN p.name AS n, count(*) AS c ORDER BY (p)-[:knows]->(), n",
+        "MATCH (p:person) RETURN count(*) AS c ORDER BY (p)-[:knows]->()",
+        "MATCH (p:person) RETURN p.name AS n, count(*) > 0 AND (:person {name: p.name})-[:knows]->() AS x ORDER BY n",
+    ] {
+        assert!(!rows(&db, q).is_empty(), "{q}");
+    }
+    let q = "MATCH (p:person) RETURN p.name AS n, count(*) > 0 AND (:person {name: p.name})-[:knows]->() AS x ORDER BY n";
+    assert_eq!(
+        rows(&db, q),
+        "Ann,true; Bob,true; Cid,true; Dee,false; Eve,true"
+    );
+}
+
+/// A property that no table has, on a variable of the braces, is null there.
+#[test]
+fn a_missing_property_inside_the_braces_reads_as_null() {
+    let db = db();
+    let inner = "(:person)-[:knows]->(f) WHERE f.nickname IS NULL";
+    for (q, want) in [
+        (
+            format!("MATCH (p:person) RETURN count(*) > 0 AND EXISTS {{ {inner} }} AS x"),
+            "true",
+        ),
+        (
+            format!("MATCH (p:person) RETURN p.name AS n, count(*) AS c ORDER BY COUNT {{ {inner} }}, n"),
+            "Ann,1; Bob,1; Cid,1; Dee,1; Eve,1",
+        ),
+        (
+            "MATCH (p:person) RETURN DISTINCT p.name AS n ORDER BY COUNT { (p)-[:knows]->(f) WHERE f.nickname IS NULL }, n".to_owned(),
+            "Dee; Bob; Cid; Eve; Ann",
+        ),
+    ] {
+        assert_eq!(rows(&db, &q), want, "{q}");
+    }
+}

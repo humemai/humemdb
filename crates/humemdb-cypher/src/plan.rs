@@ -4969,6 +4969,8 @@ impl Planner<'_> {
 
     fn exists(&mut self, paths: &[Path], filter: Option<&Expr>) -> Result<SExpr, Error> {
         let saved = self.cols.clone();
+        // a key inside a pattern does not limit the outer rows
+        let seeded = self.key_seeded;
         let (m, lays) = self.match_relation(paths, &BTreeSet::new(), false)?;
         let mut preds = Vec::new();
         for (v, lay) in &lays {
@@ -4983,6 +4985,7 @@ impl Planner<'_> {
             preds.push(self.value(f)?);
         }
         self.cols = saved;
+        self.key_seeded = seeded;
         Ok(SExpr::Exists(Box::new(if preds.is_empty() {
             m
         } else {

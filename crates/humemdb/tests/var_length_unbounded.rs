@@ -290,6 +290,38 @@ fn several_types_and_node_tables_and_text_and_composite_keys() {
 }
 
 #[test]
+fn keys_of_different_types_stay_apart() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE tag(code TEXT PRIMARY KEY);
+         CREATE TABLE tagged(person INTEGER NOT NULL REFERENCES person(id),
+             tag TEXT NOT NULL REFERENCES tag(code), PRIMARY KEY (person, tag));
+         CREATE TABLE parent(child TEXT NOT NULL REFERENCES tag(code),
+             up TEXT NOT NULL REFERENCES tag(code), PRIMARY KEY (child, up));
+         INSERT INTO person VALUES (1);
+         INSERT INTO tag VALUES ('7'), ('007'), ('x');
+         INSERT INTO tagged VALUES (1, '7');
+         INSERT INTO parent VALUES ('007', 'x');
+         CREATE PROPERTY GRAPH g NODE TABLES (person, tag)
+             EDGE TABLES (
+                 tagged SOURCE KEY (person) REFERENCES person (id)
+                     DESTINATION KEY (tag) REFERENCES tag (code),
+                 parent SOURCE KEY (child) REFERENCES tag (code)
+                     DESTINATION KEY (up) REFERENCES tag (code))",
+    )
+    .unwrap();
+    let got = db
+        .cypher(
+            "MATCH (:person {id: 1})-[:tagged|parent*]->(t:tag) RETURN t.code",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert_eq!(got, vec![vec![Value::from("7")]]);
+}
+
+#[test]
 fn an_open_graph_walks_too() {
     let mut options = Options::default();
     options.open_graph = true;
@@ -310,6 +342,9 @@ fn an_open_graph_walks_too() {
         rows(&db, "MATCH (a:N {i: 1})-[*]->(b) RETURN b.i"),
         vec![vec![2], vec![3], vec![4]]
     );
+    // the typed hop and the walk read the same edge table: one relationship, not walked back
+    let back = rows(&db, "MATCH (x:N {i: 1})-[:R]->(y)-[*]-(z) RETURN z.i");
+    assert_eq!(back, vec![vec![3], vec![4]]);
 }
 
 #[test]

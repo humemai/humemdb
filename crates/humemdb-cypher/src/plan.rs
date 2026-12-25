@@ -1285,6 +1285,22 @@ fn key_column(id: &SExpr, i: usize) -> SExpr {
     }
 }
 
+/// What names a relationship row in the list of a walk: its source and key. Only a mapping
+/// written by hand can leave out the key of an edge table, and its rows then go by rowid.
+fn walk_name(source: usize, holder: &str, key: &[SExpr]) -> (usize, Vec<SExpr>) {
+    let mut key = key.to_vec();
+    if key.is_empty() {
+        key.push(col(holder, "rowid"));
+    }
+    (source, key)
+}
+
+/// A column of a walk without the affinity its recursive table took from the first node table:
+/// a key of another table then compares as that table's column does, `'007'` never as `7`.
+fn bare(column: SExpr) -> SExpr {
+    SExpr::Unindexed(Box::new(column))
+}
+
 fn eq(a: SExpr, b: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Eq, Box::new(a), Box::new(b))
 }
@@ -2759,19 +2775,15 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(&keys)
-                    .map(|(k, c)| eq(col(&at, k), col(&w, c))),
+                    .map(|(k, c)| eq(col(&at, k), bare(col(&w, c)))),
             );
             let at = (at, leave);
             let next = (next, arrive);
             let (hl, hr) = if back { (&next, &at) } else { (&at, &next) };
-            let (holder, mut rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
-            // only a mapping written by hand can leave out the key of an edge table: its rows
-            // are then told apart by their rowid
-            if rel.is_empty() {
-                rel.push(col(&holder, "rowid"));
-            }
+            let (holder, rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
+            let rel = walk_name(0, &holder, &rel).1;
             tables.push((self.m.nodes[arrive].table.clone(), next.0.clone()));
-            let token = SExpr::Call(SqlFn::WalkToken(c.source), rel);
+            let token = SExpr::Call(SqlFn::WalkToken(self.rel_identity(c.source)), rel);
             preds.push(SExpr::Call(
                 SqlFn::WalkUnused,
                 vec![col(&w, "u"), token.clone()],
@@ -2822,7 +2834,7 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(names)
-                    .map(|(k, c)| eq(col(&node.0, k), col(&alias, c))),
+                    .map(|(k, c)| eq(col(&node.0, k), bare(col(&alias, c)))),
             );
         }
         let walk = Plan::Walk {
@@ -2838,6 +2850,23 @@ impl Planner<'_> {
             alias: alias.clone(),
         };
         Ok((walk, alias, on))
+    }
+
+    /// The source that stands for the rows of `source` where relationships are told apart. In
+    /// the open graph a typed pattern and an untyped one read the same edge table through
+    /// sources of their own, and a row of it is one relationship.
+    fn rel_identity(&self, source: usize) -> usize {
+        let table = |i: usize| match &self.m.relationships[i].origin {
+            RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => {
+                table
+            }
+        };
+        if self.m.open_kind(source).is_none() {
+            return source;
+        }
+        (0..source)
+            .find(|&i| self.m.open_kind(i).is_some() && table(i) == table(source))
+            .unwrap_or(source)
     }
 
     /// Whether an expression is a property that is a vector column.
@@ -3211,6 +3240,8 @@ impl Planner<'_> {
             node_at.insert(v, (a, label));
         }
         let mut rows: Vec<(usize, Vec<SExpr>)> = Vec::new();
+        // the same hops as a walk names them: by the rowid where an edge table has no key
+        let mut held: Vec<(usize, Vec<SExpr>)> = Vec::new();
         let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
         // the hops of each path that are known here, and the lengths of its walks
         let mut path_len: BTreeMap<VarId, (i64, Vec<SExpr>)> = BTreeMap::new();
@@ -3238,6 +3269,7 @@ impl Planner<'_> {
                     let c = picks[0];
                     let (holder, key) = self.hop(c, &l, &r, undirected, &mut tables, &mut preds);
                     rows.push((c.source, key.clone()));
+                    held.push(walk_name(self.rel_identity(c.source), &holder, &key));
                     let (fv, tv) = if c.forward {
                         (left, s.node)
                     } else {
@@ -3250,7 +3282,11 @@ impl Planner<'_> {
                     if let Some(v) = p.var {
                         path_len.entry(v).or_default().1.push(col(&alias, "d"));
                     }
-                    let sources = s.choices.iter().map(|c| c.source).collect();
+                    let sources = s
+                        .choices
+                        .iter()
+                        .map(|c| self.rel_identity(c.source))
+                        .collect();
                     walks.push((walk, alias, sources));
                 } else if picks.is_empty() {
                     // zero hops: the same row of the same table, compared by key, since the two
@@ -3281,8 +3317,9 @@ impl Planner<'_> {
                             tables.push((self.m.nodes[t].table.clone(), a.clone()));
                             (a, t)
                         };
-                        let (_, key) =
+                        let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
+                        held.push(walk_name(self.rel_identity(c.source), &holder, &key));
                         rows.push((c.source, key));
                         prev = next;
                     }
@@ -3305,10 +3342,7 @@ impl Planner<'_> {
         // nor does a walk take a relationship that a hop or another walk of the MATCH holds
         let mut compared: BTreeSet<String> = BTreeSet::new();
         for (i, (_, alias, sources)) in walks.iter().enumerate() {
-            for (source, key) in rows
-                .iter()
-                .filter(|(source, key)| sources.contains(source) && !key.is_empty())
-            {
+            for (source, key) in held.iter().filter(|(source, _)| sources.contains(source)) {
                 let token = SExpr::Call(SqlFn::WalkToken(*source), key.clone());
                 preds.push(SExpr::Call(SqlFn::WalkUnused, vec![col(alias, "u"), token]));
                 compared.insert(alias.clone());
@@ -5782,7 +5816,20 @@ impl Planner<'_> {
         let saved = self.cols.clone();
         // a key inside a pattern does not limit the outer rows
         let seeded = self.key_seeded;
-        let (m, lays) = self.match_relation(paths, &BTreeSet::new(), false)?;
+        // the tests of the pattern itself narrow where its walks start
+        let walked = paths
+            .iter()
+            .flat_map(|p| &p.steps)
+            .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded));
+        let outer = self.pushdown.take();
+        self.pushdown = if walked {
+            filter.cloned()
+        } else {
+            outer.clone()
+        };
+        let related = self.match_relation(paths, &BTreeSet::new(), false);
+        self.pushdown = outer;
+        let (m, lays) = related?;
         let mut preds = Vec::new();
         for (v, lay) in &lays {
             if let Some(old) = saved.get(v) {

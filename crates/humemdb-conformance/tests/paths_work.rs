@@ -147,11 +147,70 @@ fn a_hub_costs_the_search_its_nodes_not_its_paths() {
     table.push(format!(
         "shortestPath leaf to leaf: {found_steps} steps, the search without its stop: {full_steps} steps; no path: {rows} rows of the search, {none_steps} steps"
     ));
-    assert!(
-        found_steps * 3 < full_steps,
-        "the early stop saves most of the search"
-    );
     for line in table {
         eprintln!("{line}");
+    }
+    // the search itself is one row for each node, so the stop saves what is left of the last level
+    assert!(found_steps < full_steps, "the early stop saves work");
+    assert!(rows <= 1021, "one row for each node, whatever the bound");
+}
+
+/// `n` nodes on a ring, each with three more relationships to nodes picked by a fixed formula, so
+/// that there are very many cycles; and a node `n` that nothing joins.
+fn tangle(n: i64) -> (Connection, Fixture, i64) {
+    let (db, fixture) = hub(1);
+    let mut data = String::from("DELETE FROM knows; DELETE FROM person;\n");
+    for i in 0..=n {
+        data.push_str(&format!("INSERT INTO person VALUES ({i}, 'p', 'x');\n"));
+    }
+    let mut id = 0;
+    for i in 0..n {
+        for to in [i + 1, i * 7 + 3, i * 13 + 5, i * 31 + 11] {
+            id += 1;
+            data.push_str(&format!(
+                "INSERT INTO knows VALUES ({id}, {i}, {});\n",
+                to % n
+            ));
+        }
+    }
+    db.execute_batch(&data).unwrap();
+    (db, fixture, id)
+}
+
+#[test]
+fn a_search_between_matched_nodes_takes_steps_by_the_relationships() {
+    let mut unreached = Vec::new();
+    for n in [2000, 8000] {
+        let (db, fixture, edges) = tangle(n);
+        for (arrow, ends) in [("->", 1), ("-", 2)] {
+            let of = |to: i64| {
+                let sql = sql_of(
+                    &db,
+                    &fixture,
+                    &format!(
+                        "MATCH (a:Person {{id: 0}}), (b:Person {{id: {to}}}) OPTIONAL MATCH p = shortestPath((a)-[:KNOWS*]{arrow}(b)) RETURN length(p)"
+                    ),
+                );
+                run(&db, &sql)
+            };
+            let (near, far, none) = (of(1), of(n / 2), of(n));
+            println!(
+                "{n} nodes, {edges} relationships, {arrow}: neighbour {}, far {}, not joined {}",
+                near.1, far.1, none.1
+            );
+            assert_eq!((near.0, far.0, none.0), (1, 1, 1));
+            // a few instructions for each relationship in each direction, whatever the cycles
+            assert!(
+                i64::from(none.1) < 30 * ends * edges,
+                "{n} {arrow}: {}",
+                none.1
+            );
+            assert!(far.1 <= none.1 && near.1 < 1000, "{n} {arrow}");
+            unreached.push(none.1);
+        }
+    }
+    // four times the graph, about four times the work
+    for i in 0..2 {
+        assert!(unreached[i + 2] < 5 * unreached[i], "{unreached:?}");
     }
 }

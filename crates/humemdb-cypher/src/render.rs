@@ -7,6 +7,7 @@ use crate::mapping::{Collation, Similarity};
 use crate::plan::{
     KeyTable, Plan, REACH, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
 };
+use crate::syntax::ast::Length;
 
 /// The SQL dialect to render.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -551,9 +552,15 @@ impl Renderer {
 
     /// A breadth-first search as one recursive statement (see [`crate::plan::ReachPlan`]). The
     /// order in which SQLite takes rows from the queue is not defined without an `ORDER BY`, so
-    /// a search that stops at the first state that passes the test orders the recursive select
-    /// by the depth: the rows leave the queue level by level, and a `LIMIT 1` over them stops
-    /// the search on the shortest way.
+    /// the recursive select is ordered by the depth: the rows leave the queue level by level,
+    /// the first row of a node, which `UNION` keeps, is on a shortest way, and a `LIMIT 1` over
+    /// them stops the search there. `NOT MATERIALIZED` keeps it so: SQLite otherwise builds the
+    /// whole table of a search inside a correlated subquery before it reads the first row.
+    ///
+    /// The depth `d` is text of one width, so that the collation of `UNION` (which finds every
+    /// depth equal) applies to it, and `ORDER BY ... COLLATE BINARY` sorts it as a number. `f` is
+    /// 0 for a start and `lo` after a step, so that with a lower bound of 1 a start that a cycle
+    /// reaches again is kept once more.
     fn reach(&self, r: &crate::plan::ReachPlan) -> String {
         let m = r.width;
         let list = |prefix: &str, n: usize| -> Vec<String> {
@@ -563,15 +570,21 @@ impl Renderer {
             .into_iter()
             .chain(["t".to_string()])
             .chain(list("k", m))
-            .chain(["d".to_string()])
+            .chain(["d".to_string(), "f".to_string()])
             .collect();
         let q = |c: &str| quote(c);
         let cte = quote(REACH);
+        let depth = |n: &str| format!("printf('%012d', {n})");
         let mut text = format!(
-            "WITH RECURSIVE {cte}({}) AS ({}",
+            "WITH RECURSIVE {cte}({}) AS NOT MATERIALIZED (SELECT {}.*, {} COLLATE {}, 0 FROM ({}) AS {}",
             state.iter().map(|c| q(c)).collect::<Vec<_>>().join(", "),
-            self.select(&r.seed)
+            q("z"),
+            depth("0"),
+            quote(functions::ANY_DEPTH),
+            self.select(&r.seed),
+            q("z"),
         );
+        let at = format!("CAST({cte}.{} AS INTEGER)", q("d"));
         for e in &r.edges {
             let carried: Vec<String> = list("s", m)
                 .iter()
@@ -592,54 +605,41 @@ impl Renderer {
                         .map_or("NULL".to_string(), |c| format!("{}.{}", q("e"), q(c)))
                 })
                 .collect();
-            let present: Vec<String> =
+            let mut present: Vec<String> =
                 e.to.iter()
                     .map(|c| format!("{}.{} IS NOT NULL", q("e"), q(c)))
                     .collect();
+            if r.hi != Length::UNBOUNDED {
+                present.push(format!("{at} < {}", r.hi));
+            }
             text.push_str(&format!(
-                " UNION SELECT {}, {}, {}, {cte}.{} + 1 FROM {cte} JOIN {} AS {} ON {} WHERE {cte}.{} < {} AND {}",
+                " UNION SELECT {}, {}, {}, {}, {} FROM {cte} JOIN {} AS {} ON {} WHERE {}",
                 carried.join(", "),
                 e.to_label,
                 to.join(", "),
-                q("d"),
+                depth(&format!("{at} + 1")),
+                r.lo,
                 quote(&e.table),
                 q("e"),
                 on.join(" AND "),
-                q("d"),
-                r.hi,
                 present.join(" AND "),
             ));
         }
-        if r.stop.is_some() {
-            text.push_str(&format!(" ORDER BY {}", 2 * m + 2));
-        }
-        text.push(')');
-        let ends = format!(
-            "{cte}.{} = {} AND {cte}.{} >= {}",
-            q("t"),
-            r.end,
-            q("d"),
-            r.lo
-        );
+        text.push_str(&format!(" ORDER BY {} COLLATE BINARY)", 2 * m + 2));
+        let ends = format!("{cte}.{} = {} AND {at} >= {}", q("t"), r.end, r.lo);
         let keys: Vec<String> = list("s", m)
             .into_iter()
             .chain(list("k", m))
             .map(|c| format!("{cte}.{}", q(&c)))
             .collect();
+        let select = format!(
+            "{text} SELECT {}, {at} AS {} FROM {cte} WHERE {ends}",
+            keys.join(", "),
+            q("d"),
+        );
         match &r.stop {
-            Some(stop) => format!(
-                "{text} SELECT {}, {cte}.{} FROM {cte} WHERE {ends} AND {} LIMIT 1",
-                keys.join(", "),
-                q("d"),
-                self.expr(stop)
-            ),
-            None => format!(
-                "{text} SELECT {}, MIN({cte}.{}) AS {} FROM {cte} WHERE {ends} GROUP BY {}",
-                keys.join(", "),
-                q("d"),
-                q("d"),
-                keys.join(", ")
-            ),
+            Some(stop) => format!("{select} AND {} LIMIT 1", self.expr(stop)),
+            None => select,
         }
     }
 

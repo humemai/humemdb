@@ -660,11 +660,11 @@ paths	sp.optional_found	same answer	1 rows
 paths	sp.no_such_node	same answer	0 rows
 paths	sp.with_next	same answer	1 rows
 paths	sp.param	same answer	1 rows
-paths	sp.bound_param	refused with a named fix	read.shortest_path: write both nodes inside shortestPath(), each with its label and its whole key in a map, as in MATCH path = shortestPath((a:Person {id: $a})-[:KNOWS*..8]->(b:Person {id: $b})); nodes matched in an earlier clause are not s
-paths	sp.too_long_bound	refused with a named fix	read.shortest_path: give an upper bound of 64 or less, as in shortestPath((a)-[*..8]->(b))
+paths	sp.bound_param	same answer	1 rows
+paths	sp.too_long_bound	same answer	1 rows
 paths	sp.high_bound	same answer	1 rows
 paths	sp.lo2	refused with a named fix	read.shortest_path: start the bound at 0 or 1, as in *..8: the search finds the shortest path, and a lower bound above 1 asks for the shortest of the paths that are long enough
-paths	sp.unbounded	refused with a named fix	read.shortest_path: give an upper bound of 64 or less, as in shortestPath((a)-[*..8]->(b))
+paths	sp.unbounded	same answer	1 rows
 paths	sp.returns_path	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 paths	sp.all_shortest	refused with a named fix	read.all_shortest: match a bounded pattern, as in *1..5, and keep the shortest in the host
 paths	sp.unnamed	same answer	1 rows

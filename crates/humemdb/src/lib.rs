@@ -2309,6 +2309,9 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
             }
         })?;
     }
+    conn.create_collation(humemdb_cypher::functions::ANY_DEPTH, |_, _| {
+        std::cmp::Ordering::Equal
+    })?;
     fts::register(conn)?;
     Ok(())
 }

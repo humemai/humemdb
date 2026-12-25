@@ -3936,7 +3936,18 @@ impl Resolver<'_> {
                 self.check_binary(*op, &a, &b, e.span)?;
                 fold_equality(*op, &a, &b).unwrap_or(Expr::Binary(*op, a, b))
             }
-            K::IsNull { negated, operand } => Expr::IsNull(*negated, self.boxed(operand, agg)?),
+            K::IsNull { negated, operand } => {
+                // a path is null when its OPTIONAL MATCH found none, as its length is
+                let path = match &operand.kind {
+                    K::Variable(n) => self.scope.get(n).copied().filter(|&v| self.vars[v].path),
+                    _ => None,
+                };
+                let x = match path {
+                    Some(v) => Box::new(Expr::Var(v)),
+                    None => self.boxed(operand, agg)?,
+                };
+                Expr::IsNull(*negated, x)
+            }
             K::Function {
                 name,
                 distinct,

@@ -103,6 +103,9 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
             }
         })?;
     }
+    conn.create_collation(humemdb_cypher::functions::ANY_DEPTH, |_, _| {
+        std::cmp::Ordering::Equal
+    })?;
     Ok(())
 }
 

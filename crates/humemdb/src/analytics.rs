@@ -42,7 +42,7 @@
 //! * One thread, one state (`Build`): there is at most one thread of the copy, and only it ends its work. A job that is
 //!   asked while it catches up or tidies is taken by the same thread next, and a close waits for it.
 //! * Tidying: after a build or a catch-up of that thread the copy is ready and its lock is free. What is left, the
-//!   checkpoint and the trim of the log, no read waits for. A gated read never waits for the writer to trim.
+//!   checkpoint and the trim of the log, no read waits for. A gated read waits `READ_TRIM_WAIT` at most to trim.
 //! * The write-ahead log (#846): that thread's read transaction keeps every checkpoint behind its snapshot, so
 //!   when its job is done the thread runs `PASSIVE` checkpoints (`checkpoint_after_read`), so that no later write copies
 //!   the whole backlog.
@@ -96,6 +96,9 @@ const KEEP_MOST: u64 = 20;
 /// waits for it, and waits for no writer longer than this. The copy's thread waits as long for each batch of its trim of
 /// the log, and leaves the rest to the next one.
 const KEEP_TURN: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long a routed read that caught the copy up itself waits for the writer to trim the log: with no wait, another
+/// process that writes steadily lets the log grow, and this is small beside a read that DuckDB answers.
+const READ_TRIM_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
 /// How long after a background catch-up that could not write no other one starts, so that a writer that stays busy does
 /// not have one started at every write.
 const KEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
@@ -1398,7 +1401,8 @@ impl Database {
             .build_gen
             .load(std::sync::atomic::Ordering::Relaxed);
         // the thread drops `done` when the build is over. Another read's build that runs or waits already drops this one at
-        // once, and then the copy's lock is what the read finds taken
+        // once: a running one holds the copy's lock, which the read finds taken, and a read that meets a queued build
+        // runs on SQLite this once
         let finished = if self.shared.writer.progress.is_none() {
             ended.wait(limit)
         } else {
@@ -1487,8 +1491,7 @@ impl Database {
             _ => None,
         };
         // a background catch-up is no build: it counts no new one, so that a read that the copy answered while one ran
-        // still repays the work before it. The price is set here, under the lock, so that it is that of accepted work
-        self.shared.judged.catch_up_price_ns.store(price, Relaxed);
+        // still repays the work before it
         let new = u64::from(!keep_up);
         let generation = self.shared.judged.build_gen.fetch_add(new, Relaxed) + new;
         let mut unrepaid = 0;
@@ -1505,9 +1508,15 @@ impl Database {
             done,
         };
         if let Build::KeepingUp(after) | Build::Tidying(after) = &mut *build {
+            // a build judges the failure from before as one that starts a thread does; `run_jobs` publishes its price
+            if !keep_up {
+                after.before = before;
+            }
             after.next = Some(job);
             return Started::Building;
         }
+        // under the lock, so that it is the price of accepted work
+        self.shared.judged.catch_up_price_ns.store(price, Relaxed);
         *build = Build::started(work, before);
         // the handle first: a close counts one for each listed thread. Listed before it starts, and stopped and waited
         // for when the database closes or the process ends (#777)
@@ -1620,7 +1629,8 @@ impl Database {
                 Build::KeepingUp(after) => after.next.take(),
                 _ => None,
             };
-            price.store(next.as_ref().map_or(0, |n| n.price), Relaxed);
+            // the price of a job that waits is published when it is taken
+            price.store(0, Relaxed);
             if matches!(work, Work::Remove | Work::DropLog) {
                 *build = Build::settled(failure);
                 return done;
@@ -1841,9 +1851,12 @@ impl Database {
         match &kept {
             Ok(None) => {
                 keep.mark.store(keep.started.load(Relaxed), Relaxed);
-                // only this thread takes one off, and only one of them runs at a time
-                keep.left
-                    .store(keep.left.load(Relaxed).saturating_sub(1), Relaxed);
+                // in one step: a read may set it anew meanwhile
+                // its new name, `try_update`, is newer than the oldest Rust that the crate builds with
+                #[allow(deprecated)]
+                let _ = keep
+                    .left
+                    .fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1));
             }
             Err(e) if busy(e) => {
                 *lock(&keep.pause) = Some(std::time::Instant::now() + KEEP_PAUSE);
@@ -2017,13 +2030,13 @@ impl Database {
                         at.store(side.watermark, std::sync::atomic::Ordering::Relaxed);
                     }
                     // the entries the copy has taken: a failure leaves them for the next call. The copy's thread
-                    // trims after its job (`tidy`). A gated read waits for no writer, and leaves the log to the
-                    // thread while that has work
+                    // trims after its job (`tidy`). A gated read waits for the writer
+                    // `READ_TRIM_WAIT` at most, and leaves the log to the thread while that has work
                     if let Some(watermark) = trim.filter(|_| !crate::copy_life::on_worker()) {
                         if gate.is_none() {
                             let _ = self.trim_log(watermark, crate::BUSY_TIMEOUT);
                         } else if !self.copy_is_building() {
-                            let _ = self.trim_log(watermark, std::time::Duration::ZERO);
+                            let _ = self.trim_log(watermark, READ_TRIM_WAIT);
                         }
                     }
                     return Ok(None);
@@ -3529,6 +3542,47 @@ mod tests {
             db.copy_pending().unwrap(),
             CopyState::Ready { .. }
         ));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // a build asked while the thread tidies after a failed one leaves no failure behind when it succeeds
+    #[test]
+    fn a_build_queued_behind_the_tidying_of_a_failed_one_clears_the_failure() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = std::env::temp_dir().join(format!("humemdb-941-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        // a text in an INTEGER column: the copy cannot hold it
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER); INSERT INTO t VALUES (1, 'a')",
+        )
+        .unwrap();
+        let idle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while db.copy_is_building() {
+                assert!(std::time::Instant::now() < until, "the work does not end");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let probe = db.copy_build_probe();
+        probe.hold_at_trim();
+        assert!(matches!(db.start_build(0), Started::Building));
+        probe.wait_parked();
+        assert!(db.build_failure(None).is_some());
+        db.execute_batch("UPDATE t SET x = 1; ALTER TABLE t ADD COLUMN y INTEGER")
+            .unwrap();
+        assert!(matches!(db.start_build(0), Started::Building));
+        probe.release();
+        idle();
+        assert!(super::lock(&db.shared.analytics.2).failure().is_none());
+        // and a write starts a background catch-up again, as after a read that the copy answered
+        db.set_copy_keep_every(1);
+        db.shared.analytics.11.left.store(1, Relaxed);
+        db.execute("UPDATE t SET x = 2", &[]).unwrap();
+        idle();
+        assert_eq!(db.copy_work().background_catch_ups, 1);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

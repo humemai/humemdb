@@ -50,13 +50,14 @@ fn each_piece_is_a_quoted_phrase_and_the_pieces_are_joined_with_or() {
         fts_text("what's up-to-date?"),
         r#""what's" OR "up-to-date""#
     );
-    assert_eq!(
-        fts_text(" say \"hi\"\t\0now "),
-        r#""say" OR """hi""" OR "now""#
-    );
+    assert_eq!(fts_text(" say \"hi\"\t\0now "), r#""say" OR "hi" OR "now""#);
     assert_eq!(fts_text("C++ -- 🚀 ?"), r#""C++""#);
-    assert_eq!(fts_text(""), r#"" ""#);
-    assert_eq!(fts_text(" ?! 🚀 "), r#"" ""#);
+    assert_eq!(
+        fts_text("「C#」、 (up-to-date)? 5\"4"),
+        r#""C#" OR "up-to-date" OR "5""4""#
+    );
+    assert_eq!(fts_text(""), r#""" OR """#);
+    assert_eq!(fts_text(" ?! 🚀 "), r#""" OR """#);
 }
 
 #[test]
@@ -113,9 +114,14 @@ fn plain_text_is_no_syntax_error_and_finds_rows() {
 }
 
 #[test]
-fn a_question_mark_after_a_word_does_not_hide_it_from_a_trigram_index() {
+fn punctuation_around_a_word_does_not_hide_it_from_a_trigram_index() {
     let db = database("trigram");
-    assert_eq!(ids(&db, SEARCH, "memory?!"), [1, 2]);
+    for text in ["memory?!", "(memory)", "memory?)", "「memory」。"] {
+        let mut got = ids(&db, SEARCH, text);
+        got.sort_unstable();
+        assert_eq!(got, [1, 2], "{text:?}");
+    }
+    assert_eq!(ids(&db, SEARCH, "東京都に住んでいます？"), [4]);
 }
 
 #[test]
@@ -126,22 +132,51 @@ fn a_row_with_more_of_the_words_comes_first() {
 }
 
 #[test]
-fn null_gives_null_and_a_number_is_its_text() {
+fn null_gives_null_and_only_text_is_taken() {
     let db = database("unicode61");
-    let rows = db
-        .query(
-            "SELECT fts_text(NULL) IS NULL, fts_text(2026), fts_text(2.0)",
-            &[],
-        )
-        .unwrap();
-    assert_eq!(
-        rows.to_values(),
-        [[
-            Value::Integer(1),
-            Value::Text("\"2026\"".into()),
-            Value::Text("\"2.0\"".into())
-        ]]
-    );
+    let rows = db.query("SELECT fts_text(NULL) IS NULL", &[]).unwrap();
+    assert_eq!(rows.to_values(), [[Value::Integer(1)]]);
+    for sql in [
+        "SELECT fts_text(2026)",
+        "SELECT fts_text(2.0)",
+        "SELECT fts_text(x'00')",
+    ] {
+        let error = db.query(sql, &[]).expect_err(sql).to_string();
+        assert!(error.contains("CAST(x AS TEXT)"), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn a_cypher_search_of_a_cjk_index_reads_one_short_word_as_the_raw_word() {
+    let db = Database::open_in_memory().unwrap();
+    db.cypher(
+        "CREATE NODE TABLE doc(id INTEGER PRIMARY KEY, body TEXT)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX doc_body IF NOT EXISTS FOR (d:doc) ON EACH [d.body] \
+         OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 1, body: '東京都に住んでいます AI'}), (:doc {id: 2, body: 'a \"\" b % c'})",
+        &[],
+    )
+    .unwrap();
+    let found = |query: String| {
+        db.cypher(CALL, &[("w", Value::Text(query))])
+            .unwrap()
+            .to_values()
+    };
+    for word in ["東京", "AI", "京"] {
+        assert_eq!(found(fts_text(word)), found(word.into()), "{word}");
+        assert_eq!(found(fts_text(word)), [[Value::Integer(1)]], "{word}");
+    }
+    // no word at all, and a short word among several (a limit that the docs state)
+    assert!(found(fts_text("")).is_empty());
+    assert!(found(fts_text("東京 大阪")).is_empty());
 }
 
 #[test]

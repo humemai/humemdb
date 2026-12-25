@@ -2372,6 +2372,9 @@ fn open_sqlite_at(
     // SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this
     // on, and the triggers of a search index need them to take the old row out (#243)
     conn.execute_batch("PRAGMA recursive_triggers = ON")?;
+    // SQLite's own default leaves the bytes of a deleted row in the file until the space is used
+    // again. A caller can turn this off with the same pragma.
+    conn.execute_batch("PRAGMA secure_delete = ON")?;
     if file {
         // a file that does not exist yet keeps a checksum on each page from its first write
         if checksums {

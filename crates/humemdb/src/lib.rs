@@ -166,6 +166,10 @@ fn is_interrupt(e: &Error) -> bool {
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
 /// database. With the feature `analytics`, an `every` above 10,000 is counted over the statements of a connection.
 ///
+/// Outside a transaction, and for `COMMIT` and `ROLLBACK`, a kept statement counts from zero at each run, so that it
+/// is not reported as interrupted after it committed: a loop of runs shorter than `every` is never stopped there, and
+/// the caller looks at its own deadline between calls.
+///
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// the catch-up that a read makes before it runs is not stopped.

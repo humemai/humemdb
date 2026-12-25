@@ -45,7 +45,7 @@ use crate::render::{self, quote};
 use crate::resolve::{
     self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
     Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY,
-    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
+    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind, drop_empty_lists,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -1451,9 +1451,13 @@ fn number_or_null(c: &Certain) -> bool {
 
 /// The one thing certain of a value that is any one of `values`.
 fn unify(values: impl IntoIterator<Item = Option<Certain>>) -> Option<Certain> {
+    let mut values = values.into_iter().collect::<Option<Vec<_>>>()?;
+    drop_empty_lists(&mut values, |v| match v {
+        Certain::Is(t) => Some(t),
+        _ => None,
+    });
     let mut out = Certain::Is(Type::Null);
     for v in values {
-        let v = v?;
         let storable = |c: &Certain| {
             matches!(
                 c,

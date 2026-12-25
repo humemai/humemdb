@@ -183,3 +183,53 @@ fn a_stored_value_that_is_no_list_is_a_list_of_one() {
     let back = run(&db, "MATCH (p:d {id: 1}) SET p.meta = [x IN p.meta]", &[]);
     assert!(back.contains("write.set.property"), "{back}");
 }
+
+#[test]
+fn an_empty_list_goes_with_any_list() {
+    let db = open();
+    db.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER, tags JSON);
+         INSERT INTO t VALUES (1, 7, NULL);",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (t PROPERTIES (id, v, CAST(tags AS JSON) AS tags))",
+        &[],
+    )
+    .unwrap();
+    let ints = |v: &[i64]| Value::List(v.iter().map(|&i| Value::Integer(i)).collect());
+    let mut wrong = Vec::new();
+    for l in [ints(&[]), ints(&[1, 2]), Value::Null] {
+        for q in [
+            "MATCH (p:t {id: 1}) SET p.tags = coalesce($l, [])",
+            "MATCH (p:t {id: 1}) SET p.tags = coalesce($l, [1])",
+            "MATCH (p:t {id: 1}) SET p.tags = CASE WHEN p.id = 1 THEN $l ELSE [3] END",
+        ] {
+            let got = run(&db, q, &[("l", l.clone())]);
+            if got != "[]" {
+                wrong.push(format!("{q} {l:?}: {got}"));
+            }
+        }
+    }
+    let ab = [
+        ("a", ints(&[])),
+        ("b", Value::List(vec![Value::Text("x".into())])),
+    ];
+    let q = "UNWIND [$a, $b] AS l RETURN l";
+    let got = run(&db, q, &ab);
+    if got != "[[List([])], [List([Text(\"x\")])]]" {
+        wrong.push(format!("{q}: {got}"));
+    }
+    let nested = [("l", Value::List(vec![ints(&[]), ints(&[4])]))];
+    let q = "UNWIND $l AS x UNWIND x AS y RETURN y * 2";
+    let got = run(&db, q, &nested);
+    if got != "[[Integer(8)]]" {
+        wrong.push(format!("{q}: {got}"));
+    }
+    let q = "UNWIND $l AS x RETURN date(sum(x))";
+    let got = run(&db, q, &[("l", ints(&[]))]);
+    if !got.contains("take a date") {
+        wrong.push(format!("{q}: {got}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

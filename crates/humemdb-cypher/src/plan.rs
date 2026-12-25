@@ -3519,6 +3519,10 @@ impl Planner<'_> {
     /// no list is a list of that one value, with its own JSON type: of a property of an open
     /// node or relationship, or of a JSON column. [`Planner::unwound`] does the rest.
     fn elements_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        // a vector column always holds a list
+        if self.is_vector_prop(e) {
+            return self.unwound(e);
+        }
         let open = matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e);
         // (the variable of an open list is typed by its items, which `unwound` reads)
         if !open && (self.b.type_of(self.m, e) != Type::Json || self.b.is_open_key(self.m, e)) {

@@ -89,7 +89,9 @@ impl Type {
                 Type::Boolean | Type::Bytes | Type::List(_) | Type::Map | Type::Json
             ) || t.is_temporal()
         };
-        let mut items = items.into_iter().filter(|t| *t != Type::Null);
+        let mut items: Vec<Type> = items.into_iter().filter(|t| *t != Type::Null).collect();
+        drop_empty_lists(&mut items, |t| Some(t));
+        let mut items = items.into_iter();
         let Some(first) = items.next() else {
             return Type::List(Box::new(Type::Null));
         };
@@ -946,6 +948,8 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             (Agg::Count, _) | (_, None) => Type::Integer,
             (Agg::Avg, _) => Type::Float,
             (Agg::Collect, Some(x)) => Type::List(Box::new(t(x))),
+            // the sum of no values is 0
+            (Agg::Sum, Some(x)) if t(x) == Type::Null => Type::Integer,
             (_, Some(x)) => t(x),
         },
         // the common type of every branch, as for `coalesce`: branches of two types give `Any`
@@ -961,17 +965,20 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
     }
 }
 
-/// The one type of several values, nulls aside, and `Any` when they differ. A list of nulls,
-/// which is how an empty list parameter is typed, goes with any other list.
+/// An empty list goes with any list. It is typed as a list of nulls, and where another list is
+/// among `items`, those are left out of what decides their one type.
+pub(crate) fn drop_empty_lists<T>(items: &mut Vec<T>, type_of: impl Fn(&T) -> Option<&Type>) {
+    let empty = |t: &Type| matches!(t, Type::List(e) if **e == Type::Null);
+    let other = |t: &Type| matches!(t, Type::List(_)) && !empty(t);
+    if items.iter().filter_map(&type_of).any(other) {
+        items.retain(|i| !type_of(i).is_some_and(empty));
+    }
+}
+
+/// The one type of several values, nulls aside, and `Any` when they differ.
 fn common(mut types: Vec<Type>) -> Option<Type> {
     types.retain(|x| *x != Type::Null);
-    let of_nulls = Type::List(Box::new(Type::Null));
-    if types
-        .iter()
-        .any(|x| matches!(x, Type::List(_)) && *x != of_nulls)
-    {
-        types.retain(|x| *x != of_nulls);
-    }
+    drop_empty_lists(&mut types, |t| Some(t));
     let first = types.first()?.clone();
     Some(if types.iter().all(|x| *x == first) {
         first
@@ -3571,11 +3578,12 @@ impl Resolver<'_> {
             // a list parameter that mixes booleans, lists, or maps with other values
             Expr::Param(_, Type::List(t)) => **t == Type::Json,
             Expr::List(xs) => {
-                let ts: Vec<Type> = xs
+                let mut ts: Vec<Type> = xs
                     .iter()
                     .map(|x| type_of(self.m, &self.vars, x))
                     .filter(|t| *t != Type::Null)
                     .collect();
+                drop_empty_lists(&mut ts, |t| Some(t));
                 let odd =
                     |t: &Type| matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json);
                 ts.iter().any(|t| *t != ts[0]) && ts.iter().any(odd)

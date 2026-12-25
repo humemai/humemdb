@@ -561,7 +561,7 @@ mod tests {
             ("SELECT * FROM t LIMIT 10", true),
             ("SELECT * FROM t ORDER BY ts DESC LIMIT 10", true),
             (
-                "SELECT * FROM k WHERE EXISTS (SELECT 1 FROM t WHERE t.y = k.id)",
+                "SELECT * FROM k WHERE n = 'a' OR EXISTS (SELECT 1 FROM t WHERE t.y = k.id)",
                 true,
             ),
         ] {
@@ -570,7 +570,7 @@ mod tests {
                 .snapshot(|c| estimate(c, sql, &[], &facts))
                 .unwrap()
                 .unwrap()
-                .unwrap();
+                .unwrap_or_else(|| panic!("not sized: {sql}"));
             assert_eq!(est.may_end_early, early, "{sql}");
         }
     }

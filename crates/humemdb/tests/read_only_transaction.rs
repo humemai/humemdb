@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use humemdb::{Database, Error, Value};
+use humemdb::{Database, Error, Options, Value};
 
 /// Set in the child process: the file to write one row into.
 const CHILD: &str = "HUMEMDB_TEST_READ_ONLY_CHILD";
@@ -128,4 +128,45 @@ fn a_database_in_memory_has_no_read_only_transaction() {
     assert!(matches!(refused, Err(Error::Misuse(m)) if m.contains("in a file")));
     db.execute("CREATE TABLE note(id INTEGER PRIMARY KEY)", &[])
         .unwrap();
+}
+
+#[test]
+fn a_block_keeps_reading_cypher_when_another_handle_adds_the_open_graph() {
+    let dir = Dir::new("read-only-open-graph");
+    let path = dir.path().join("a.db");
+    let db = Database::open(&path).unwrap();
+    db.execute(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)",
+        &[],
+    )
+    .unwrap();
+    let cypher = "MATCH (p:person) RETURN count(*) AS n";
+    let tx = db.begin_read().unwrap();
+    Database::open_with(&path, Options::default().with_open_graph(true)).unwrap();
+    // a read of the newest state on this handle, which watches the open graph from then on
+    db.cypher(cypher, &[]).unwrap();
+    assert_eq!(count(tx.cypher(cypher, &[])), Value::Integer(0));
+}
+
+#[test]
+fn a_read_only_transaction_says_what_is_wrong_with_a_statement() {
+    let dir = Dir::new("read-only-messages");
+    let db = Database::open(dir.path().join("a.db")).unwrap();
+    db.execute("CREATE TABLE note(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.read_transaction(|tx| {
+        assert!(matches!(
+            tx.query("SELEC * FROM note", &[]),
+            Err(Error::Sqlite(_))
+        ));
+        tx.query("EXPLAIN QUERY PLAN SELECT * FROM note", &[])?;
+        for refused in [
+            "EXPLAIN QUERY PLAN PRAGMA query_only = OFF",
+            ";PRAGMA query_only = OFF",
+        ] {
+            assert!(matches!(tx.query(refused, &[]), Err(Error::Misuse(_))));
+        }
+        Ok(())
+    })
+    .unwrap();
 }

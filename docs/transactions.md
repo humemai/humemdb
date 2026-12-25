@@ -88,7 +88,7 @@ a write is refused
 ```
 
 - The block sees the database as it was when it began, whoever commits meanwhile, another process too. It takes no write lock.
-- It takes `SELECT`, `WITH`, and `VALUES` statements that only read, and Cypher reads. Anything else raises `ProgrammingError`, and the block goes on.
+- It takes `SELECT`, `WITH`, and `VALUES` statements that only read, `EXPLAIN QUERY PLAN` of them, and Cypher reads. A statement that SQLite cannot compile raises its own error. Anything else raises `ProgrammingError`. The block goes on after either.
 - Its reads run on SQLite, also where the DuckDB copy would answer outside it.
 - It runs on a read-only connection of its own, apart from the pool of readers. So it needs a database in a file, and it is refused while the handle has temp tables, temp views, or attached databases.
 - Keep it short. While it is open, SQLite cannot restart the WAL file, so the file grows with every write and does not shrink.

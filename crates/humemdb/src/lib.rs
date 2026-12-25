@@ -798,13 +798,17 @@ impl Database {
                     options.checksums,
                     options.durability,
                 ),
-                snapshots: Pool::new(
-                    usize::MAX,
-                    true,
-                    options.progress,
-                    options.checksums,
-                    options.durability,
-                ),
+                snapshots: Pool {
+                    // as many blocks at once as wanted, and no more kept idle than readers
+                    keep: readers,
+                    ..Pool::new(
+                        usize::MAX,
+                        true,
+                        options.progress,
+                        options.checksums,
+                        options.durability,
+                    )
+                },
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 first_thread: AtomicU64::new(0),
@@ -1345,8 +1349,16 @@ impl Transaction<'_> {
 
     /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
     fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
-        let kind = sql_kind(after_comments(sql));
-        if kind == Kind::Read {
+        let start = after_comments(sql);
+        let kind = sql_kind(start);
+        if explains_a_read(start) {
+            if let Some(rows) = self.conn.read_checked(sql, Kind::Other, params)? {
+                return Ok(rows);
+            }
+        } else if first_word(sql).is_some_and(|w| !STATEMENT_WORDS.contains(&w.as_str())) {
+            // no statement begins so: SQLite's own error, from a text that cannot be a PRAGMA
+            self.conn.prepare_as(sql, Kind::Other)?;
+        } else if kind == Kind::Read {
             let asked = if vector_sql::mentions(sql) {
                 self.conn.vector_search(self.shared, sql)?
             } else {
@@ -1690,6 +1702,12 @@ impl OwnedTransaction {
         self.held().explain(query, params)
     }
 
+    /// Whether this is a read-only transaction ([`Database::begin_read`]).
+    #[doc(hidden)]
+    pub fn is_read_only(&self) -> bool {
+        !self.conn().writer
+    }
+
     /// Whether the transaction is still open, as [`Transaction::is_open`].
     pub fn is_open(&self) -> bool {
         self.tx().is_open()
@@ -1769,6 +1787,8 @@ struct Pool {
     idle: Mutex<Idle>,
     freed: Condvar,
     max: usize,
+    /// The most connections kept idle: a returned one past that is closed.
+    keep: usize,
     readonly: bool,
     /// For the writer: what its authorizer saw, kept across a reopen.
     seen: Option<Arc<Seen>>,
@@ -1818,6 +1838,7 @@ impl Pool {
             }),
             freed: Condvar::new(),
             max,
+            keep: max,
             readonly,
             seen: (!readonly).then(Arc::default),
             progress,
@@ -2009,13 +2030,21 @@ impl Pool {
     fn put(&self, conn: Option<Box<Connection>>) {
         let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
         let mut idle = lock(&self.idle);
-        match conn {
-            Some(c) => idle.conns.push(c),
-            None => idle.open -= 1,
-        }
+        let surplus = match conn {
+            Some(c) if idle.conns.len() < self.keep => {
+                idle.conns.push(c);
+                None
+            }
+            lost_or_surplus => {
+                idle.open -= 1;
+                lost_or_surplus
+            }
+        };
         let waiting = idle.waiting > 0;
         let next = idle.next > 0;
         drop(idle);
+        // closed with the pool unlocked
+        drop(surplus);
         if next {
             // one woken thread might be one that has to let the next turn go first
             self.freed.notify_all();
@@ -2869,10 +2898,46 @@ const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and
      Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
      in Python, leave the `with` block, or raise an exception in it)";
 
+/// The words that a statement of SQLite begins with.
+const STATEMENT_WORDS: [&str; 23] = [
+    "ALTER",
+    "ANALYZE",
+    "ATTACH",
+    "BEGIN",
+    "COMMIT",
+    "CREATE",
+    "DELETE",
+    "DETACH",
+    "DROP",
+    "END",
+    "EXPLAIN",
+    "INSERT",
+    "PRAGMA",
+    "REINDEX",
+    "RELEASE",
+    "REPLACE",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "SELECT",
+    "UPDATE",
+    "VACUUM",
+    "VALUES",
+    "WITH",
+];
+
+/// Whether a text is `EXPLAIN QUERY PLAN` of a `SELECT`, `WITH`, or `VALUES`.
+fn explains_a_read(sql: &str) -> bool {
+    let mut words = sql.split_ascii_whitespace();
+    ["explain", "query", "plan"]
+        .iter()
+        .all(|w| words.next().is_some_and(|got| got.eq_ignore_ascii_case(w)))
+        && words.next().is_some_and(|w| sql_kind(w) == Kind::Read)
+}
+
 /// Why a read-only transaction refused a statement.
 const READ_ONLY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
      WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
-     total_changes()), and Cypher reads. Write outside the block, or in a transaction that is not \
+     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. Write outside the block, or in a transaction that is not \
      read-only";
 
 /// The functions whose answer is state of the connection that runs them.
@@ -4119,20 +4184,45 @@ impl Connection {
     fn begin_read(&self, sh: &Shared) -> Result<()> {
         self.ended.replace(None);
         self.snapshot.set(true);
-        // the mapping of the newest state is read and shared first, outside the snapshot, so
-        // that the Cypher of the block does not read it again for each statement
-        match self.current_mapping(sh) {
-            Err(e) if is_interrupt(&e) => return Err(e),
-            _ => {}
-        }
         self.conn.execute_batch("BEGIN")?;
-        // reads the schema cookie, which takes the snapshot
-        let version = self.mapping_version(sh)?;
+        // the first read takes the snapshot, and everything below is read in it
+        let schema: i64 = self
+            .conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        // a shared mapping of this schema is this snapshot's when its version is too; else it is
+        // read here, so that the Cypher of the block does not read it for each statement
+        let known = lock(&sh.mapping)
+            .clone()
+            .filter(|(v, _)| v.schema == schema);
+        self.watch_in_snapshot(known.as_ref().map(|(_, m)| m.as_ref()));
+        let mut version = self.mapping_version(sh)?;
+        if known.is_none_or(|(v, _)| v != version) {
+            match catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph) {
+                Ok(m) => {
+                    self.note_traversal(sh, &m)?;
+                    self.watch(sh, &m);
+                    self.watch_in_snapshot(Some(&m));
+                    version = self.mapping_version(sh)?;
+                    *lock(&sh.mapping) = Some((version, Arc::new(m)));
+                }
+                Err(e) if is_interrupt(&e) => return Err(e),
+                // the statement that needs the mapping says what is wrong with it
+                Err(_) => {}
+            }
+        }
         // the programs compiled here are cached where the version says all of the mapping: not
         // beside an open graph, whose rows also change it
         self.txn_start
-            .set((!sh.open_graph && lock(&sh.watched).is_empty()).then_some(version));
+            .set((!sh.open_graph && self.watched.borrow().is_empty()).then_some(version));
         Ok(())
+    }
+
+    /// The watched names of a read-only transaction are those of its own snapshot, not the
+    /// newest shared ones: an older state may lack the open graph that they are looked up in.
+    fn watch_in_snapshot(&self, mapping: Option<&Mapping>) {
+        self.watched
+            .replace(mapping.map(catalog::watched).unwrap_or_default());
+        self.held_seen.set((-1, -1, -1, 0));
     }
 
     /// A read, when the statement is read only and does not read the connection's own state;
@@ -4243,7 +4333,7 @@ impl Connection {
     /// back.
     fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
         let now = sh.watched_gen.load(Ordering::Acquire);
-        if now != self.watched_gen.get() {
+        if now != self.watched_gen.get() && !self.snapshot.get() {
             *self.watched.borrow_mut() = lock(&sh.watched).clone();
             self.watched_gen.set(now);
             self.held_seen.set((-1, -1, -1, 0));
@@ -4570,7 +4660,14 @@ impl Connection {
                     Some(p) => Ok(p),
                     None => self.compile(sh, query, &types(), version, true).map(|p| {
                         let p = Arc::new(p);
-                        lock(&sh.programs).insert(key, version, p.clone());
+                        // a block of an older state than the shared one leaves the cache to others
+                        let older = self.snapshot.get()
+                            && lock(&sh.mapping)
+                                .as_ref()
+                                .is_some_and(|(v, _)| *v != version);
+                        if !older {
+                            lock(&sh.programs).insert(key, version, p.clone());
+                        }
                         p
                     }),
                 };
@@ -6000,6 +6097,34 @@ mod tests {
     /// Readers opened so far by a handle on a file.
     fn readers_opened(db: &Database) -> usize {
         lock(&db.shared.readers.idle).open
+    }
+
+    #[test]
+    fn read_only_transactions_leave_little_behind() {
+        let dir = std::env::temp_dir().join(format!("humemdb-1016-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = super::Options::default().with_checksums(false);
+        let db = Database::open_with(dir.join("a.db"), plain).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        let many: Vec<_> = (0..9).map(|_| db.begin_read().unwrap()).collect();
+        // a block that is open keeps the old page layout
+        let refused = db.enable_checksums().is_err() && !db.checksums().unwrap();
+        drop(many);
+        let open = lock(&db.shared.snapshots.idle).open;
+
+        // a block of an old schema leaves the shared programs as they are
+        let old = db.begin_read().unwrap();
+        db.execute_batch("CREATE TABLE u(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        db.cypher("MATCH (n:t) RETURN count(*) AS n", &[]).unwrap();
+        let entries = db.cache_stats().entries;
+        old.cypher("MATCH (n:t) RETURN count(*) AS m", &[]).unwrap();
+        let added = db.cache_stats().entries - entries;
+        drop(old);
+        db.enable_checksums().unwrap();
+        assert_eq!((refused, open, added), (true, 4, 0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

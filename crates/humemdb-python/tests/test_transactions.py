@@ -192,3 +192,10 @@ def test_a_read_only_block_refuses_writes_and_the_connection_goes_on(db):
     with pytest.raises(humemdb.ProgrammingError, match="in a file"):
         with humemdb.connect(":memory:").transaction(read_only=True):
             pass
+
+
+def test_arrow_of_an_earlier_cursor_in_a_read_only_block(db):
+    pa = pytest.importorskip("pyarrow")
+    cursor = db.execute("INSERT INTO person(name) VALUES ('a') RETURNING name")
+    with db.transaction(read_only=True):
+        assert pa.table(cursor).to_pylist() == [{"name": "a"}]

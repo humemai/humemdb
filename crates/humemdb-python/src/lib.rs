@@ -379,7 +379,12 @@ impl Target<'_> {
     fn declared_types(&self, sql: &str) -> humemdb::Result<Vec<Option<String>>> {
         match self {
             Target::Db(db) => db.declared_types(sql),
-            Target::Tx(tx) => tx.declared_types(sql),
+            // the types are a help for Arrow: an earlier statement that a read-only block does
+            // not take, or whose table its state lacks, is exported without them
+            Target::Tx(tx) => match tx.declared_types(sql) {
+                Err(_) if tx.is_read_only() => Ok(Vec::new()),
+                types => types,
+            },
         }
     }
 }

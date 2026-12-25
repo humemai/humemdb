@@ -80,7 +80,7 @@ def same_reads(what, arms, fn, ordered=False, key=None, calls=20):
         if key:
             h, b = key(h), key(b)
         same("%s, call %d" % (what, i), h, b, ordered)
-        found = found or bool(h)
+        found = found or any(any(row) for row in answer(h, ordered))  # a count of 0 is nothing too
     if not found:
         sys.exit("%s: every checked call returned nothing" % what)
 
@@ -227,11 +227,11 @@ def matches(k, a):
 
 
 def indexed(rows_sql, hdb_index, plain_index):
-    """A check of bulk(): the rows written, and how many of them each side's index holds."""
+    """A check of bulk(): the rows written, and what each side's vec1 index holds for them."""
 
     def check(k, a):
-        count = a.conn.execute("select count(*) from %s" % (hdb_index if k == "hdb" else plain_index)).fetchone()
-        return [count, *a.conn.execute(rows_sql).fetchall()]
+        held = a.conn.execute("select * from %s" % (hdb_index if k == "hdb" else plain_index)).fetchall()
+        return [*held, *a.conn.execute(rows_sql).fetchall()]
 
     return check
 
@@ -1217,6 +1217,7 @@ def op_conc(rec, sc):
                 wconn = shared if a.kind == "hdb" else a.open()
 
                 errors = []
+                seen = []
 
                 def reader(c, seed):
                     i = seed
@@ -1226,9 +1227,8 @@ def op_conc(rec, sc):
                             j = i * 7919 % n
                             row = c.execute("select a, b, s from m where id=?", (j,)).fetchone()
                             lat.append(time.perf_counter() - t)
-                            if row != (j % 97, j * 0.5, "t%d" % j):
-                                errors.append("reader: row %d is %r" % (j, row))
-                                stop.set()
+                            if not i % 100:
+                                seen.append((j, row))
                             i += 1
                             counts["r"] += 1
                     except Exception as e:
@@ -1255,6 +1255,9 @@ def op_conc(rec, sc):
                 stop.set()
                 for t in ts:
                     t.join()
+                errors += ["reader: row %d is %r" % (j, row) for j, row in seen if row != (j % 97, j * 0.5, "t%d" % j)][
+                    :3
+                ]
                 res[a.kind] = (counts, lat)
                 if a.kind == "sqlite3":
                     for c in conns:

@@ -105,3 +105,33 @@ fn limit_comma(sql: &str) -> Result<bool, String> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_rows_of_one_table_as_they_are_are_a_plain_read() {
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT a, \"b\" AS c FROM main.t",
+            "SELECT t.*, t.a, main.t.b FROM t LIMIT 10 OFFSET 5",
+        ] {
+            assert!(super::plain_full_read(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM t WHERE a = 1",
+            "SELECT * FROM t ORDER BY a",
+            "SELECT a FROM t GROUP BY a",
+            "SELECT DISTINCT a FROM t",
+            "SELECT count(*) FROM t",
+            "SELECT a + 1 FROM t",
+            "SELECT * FROM t JOIN u USING (a)",
+            "SELECT * FROM t, u",
+            "SELECT * FROM (SELECT * FROM t)",
+            "WITH c AS (SELECT 1) SELECT * FROM c",
+            "SELECT a FROM t UNION SELECT a FROM u",
+            "SELECT 1",
+        ] {
+            assert!(!super::plain_full_read(sql), "{sql}");
+        }
+    }
+}

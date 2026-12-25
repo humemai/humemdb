@@ -1279,8 +1279,8 @@ impl Database {
         };
         // a plain read of a table uses a copy that other reads paid for, and only one with nothing to catch up: it
         // waits for no work on the copy, starts none, and adds nothing to what pays for it (#985)
-        let plain = parse::plain_full_read(sql);
-        if building && plain {
+        // The text is parsed only when there is such work
+        if building && parse::plain_full_read(sql) {
             return Err(PLAIN_READ.into());
         }
         if building {
@@ -1368,7 +1368,7 @@ impl Database {
         let est = est
             .ok_or("SQLite: the plan names something the estimate cannot size")?
             .with_observed(seen);
-        if plain && (rebuild.is_some() || pending > 0) {
+        if (rebuild.is_some() || pending > 0) && parse::plain_full_read(sql) {
             return Err(PLAIN_READ.into());
         }
         let verdict = worth::decide(&est, pending, self.shared.missed.get());

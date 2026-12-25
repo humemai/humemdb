@@ -2892,6 +2892,9 @@ fn a_plain_read_of_a_table_starts_and_pays_for_no_work_on_the_copy() {
     let (fresh, other) = unbuilt("plain-read-control", 200_000);
     assert_eq!(paid, until_build_starts(&fresh, AGG).1);
     until_duckdb(&db, AGG);
+    // the copy that the aggregate paid for serves a plain read
+    let served = db.query_routed(plain[0], &[]).unwrap();
+    assert_eq!(served.engine, Engine::DuckDb, "{}", served.reason);
     // with changes waiting, a plain read leaves the copy as it is
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 1000", &[])
         .unwrap();

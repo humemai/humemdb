@@ -3067,7 +3067,8 @@ fn window_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut
 }
 
 /// Seeds `HUMEMDB_SOAK_FIRST_SEED`, +1, ... for `HUMEMDB_SOAK_SECONDS` (default 60), each a batch of
-/// `HUMEMDB_SOAK_STATEMENTS` (default 2000): four fifths by grammar, one fifth from `statement`. Prints
+/// `HUMEMDB_SOAK_STATEMENTS` (default 2000): four fifths by grammar, one fifth from `statement`, and half
+/// as many again with window functions. Prints
 /// `BATCH seed=N` for every batch and one `FINAL` line. Each part of a batch stops at its first mismatch
 /// (shrunk into `HUMEMDB_SOAK_FINDINGS`) and the run goes on with the next seed. Run with `--ignored`.
 #[test]
@@ -5471,10 +5472,14 @@ fn window_functions_over_many_rows_and_signed_zeros_answer_as_sqlite_does() {
     }
     assert_eq!(t.routed, 3, "kept {}", t.kept);
     for key in ["x * y", "-x * 0.0", "-y"] {
+        // no tie decides this one, so the copy answers it
+        let before = t.routed;
+        let sql = format!(
+            "SELECT id, count(*) OVER (PARTITION BY {key}), rank() OVER (ORDER BY {key}), sum(x) OVER (ORDER BY {key}) FROM z ORDER BY id"
+        );
+        diff(&db, &sql, &[], &mut t);
+        assert_eq!(t.routed, before + 1, "stayed on SQLite: {sql}");
         for sql in [
-            format!(
-                "SELECT id, count(*) OVER (PARTITION BY {key}), rank() OVER (ORDER BY {key}), sum(x) OVER (ORDER BY {key}) FROM z ORDER BY id"
-            ),
             format!("SELECT id, row_number() OVER (ORDER BY {key}) FROM z ORDER BY id"),
             format!(
                 "SELECT id, lag(id) OVER (PARTITION BY {key} ORDER BY id), row_number() OVER (PARTITION BY {key} ORDER BY id) FROM z ORDER BY id"

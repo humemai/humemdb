@@ -3513,6 +3513,7 @@ fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
     ] {
         let want = db.query(sql, &[]).unwrap();
         let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
         same(sql, &want, &got.rows);
     }
     // SQLite raises when a running sum of integers overflows

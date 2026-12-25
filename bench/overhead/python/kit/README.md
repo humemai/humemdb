@@ -24,6 +24,8 @@ Started by the Worker as `OUT=<label> bash ./run_ab.sh` in the kit folder; outpu
 | `audit-r1`, `audit-r2`, `audit-r3` | yes | the pass at full scale, one process per operation and wheel (with two commits in the order A, B, B, A), in `results/<label>/<op>-<pos>-<arm>/`. Refuses without `HUMEMOPS_RUN_SAMPLES`; the throttled time of the allowed cpus is read at the start and the end, and an attempt in which one counter grew by more than `HUMEMOPS_THROTTLE_MAX_PCT` percent of the wall time (default 1) is marked `INVALID.txt` (exit 3, to be redone in a new kit folder) |
 | `summary` | no | `summary.py` over the three runs: `results/summary/summary.md` |
 
+The database files are in `/dev/shm/humemdb-speed` (`AUDIT_DATA` moves them), so the `strict` commit rows cost no disk sync on either side and say nothing about one. Their memory counts against the claim.
+
 `build` and `audit-rN` must run on the same host (the wheels stay in `work/`). The three audit labels run one after another, never beside each other. The kit asks for no particular cpus: the claim gives a core type and a number of cores.
 
 ## Reading the summary

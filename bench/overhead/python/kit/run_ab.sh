@@ -31,6 +31,10 @@ W="${KIT_WORK:-$HERE/work}"
 mkdir -p "$W"
 export TMPDIR="$W/tmp"
 mkdir -p "$TMPDIR"
+# the database files of audit.py, and SQLite's temporary files, stay in memory and off the host's disk
+export AUDIT_DATA="${AUDIT_DATA:-/dev/shm/humemdb-speed}"
+mkdir -p "$AUDIT_DATA"
+export SQLITE_TMPDIR="$AUDIT_DATA"
 if [ -n "$K_COMMIT_A" ]; then WHEELS="A B" ORDER="A B B A"; else WHEELS=B ORDER=B; fi
 expand() { local part a b; for part in ${1//,/ }; do a=${part%-*}; b=${part#*-}; seq "$a" "$b"; done | tr '\n' ' '; }
 pkg_temp() {

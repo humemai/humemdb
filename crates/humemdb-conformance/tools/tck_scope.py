@@ -38,7 +38,6 @@ V0_OUT = {
     "exists subquery",
     "temporal",
     "regex",
-    "var-length unbounded",
     "UNION",
 }
 REASONS = [

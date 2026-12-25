@@ -2,34 +2,34 @@
  "tck": "https://github.com/opencypher/openCypher",
  "commit": "677cbafabb8c3c5eed458fd3b1ec0daec8d67d23",
  "scenarios_in_tck": 3880,
- "scenarios_in_scope": 1689,
+ "scenarios_in_scope": 1780,
  "totals": {
-  "scenarios": 1689,
-  "not representable": 305
+  "scenarios": 1780,
+  "not representable": 313
  },
  "with_setup": {
-  "scenarios": 611,
-  "not representable": 305
+  "scenarios": 640,
+  "not representable": 313
  },
  "expect_error": {
-  "scenarios": 537,
+  "scenarios": 594,
   "not representable": 7
  },
  "groups": {
   "clauses/match": {
-   "scenarios": 303,
-   "not representable": 37
+   "scenarios": 380,
+   "not representable": 43
   },
   "clauses/match-where": {
-   "scenarios": 32,
+   "scenarios": 34,
    "not representable": 8
   },
   "clauses/return": {
-   "scenarios": 57,
-   "not representable": 36
+   "scenarios": 59,
+   "not representable": 37
   },
   "clauses/return-orderby": {
-   "scenarios": 34,
+   "scenarios": 35,
    "not representable": 13
   },
   "clauses/return-skip-limit": {
@@ -41,8 +41,8 @@
    "not representable": 2
   },
   "clauses/with": {
-   "scenarios": 27,
-   "not representable": 11
+   "scenarios": 28,
+   "not representable": 12
   },
   "clauses/with-orderBy": {
    "scenarios": 247,
@@ -53,7 +53,7 @@
    "not representable": 7
   },
   "clauses/with-where": {
-   "scenarios": 18,
+   "scenarios": 19,
    "not representable": 7
   },
   "expressions/aggregation": {
@@ -77,7 +77,7 @@
    "not representable": 30
   },
   "expressions/list": {
-   "scenarios": 171,
+   "scenarios": 172,
    "not representable": 1
   },
   "expressions/literals": {
@@ -101,7 +101,7 @@
    "not representable": 0
   },
   "expressions/pattern": {
-   "scenarios": 37,
+   "scenarios": 43,
    "not representable": 4
   },
   "expressions/precedence": {

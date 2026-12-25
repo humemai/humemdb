@@ -127,7 +127,7 @@ fn what_is_not_built_is_refused_with_the_fix() {
         ),
         (
             "MATCH path = shortestPath((a:Person)-[:KNOWS*]->(b:Person)) RETURN length(path)",
-            "read.var_length.unbounded",
+            "read.shortest_path",
         ),
     ] {
         let e = refusal(&db, q);

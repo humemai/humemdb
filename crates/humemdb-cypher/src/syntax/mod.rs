@@ -526,14 +526,14 @@ mod tests {
             Some(Length { min: 1, max: 4 })
         );
         assert_eq!(len("MATCH (a)--(b) RETURN b"), None);
-        assert_eq!(
-            refused("MATCH (a)-[*]-(b) RETURN b"),
-            "read.var_length.unbounded"
-        );
-        assert_eq!(
-            refused("MATCH (a)-[*2..]-(b) RETURN b"),
-            "read.var_length.unbounded"
-        );
+        let open = |min| {
+            Some(Length {
+                min,
+                max: Length::UNBOUNDED,
+            })
+        };
+        assert_eq!(len("MATCH (a)-[*]-(b) RETURN b"), open(1));
+        assert_eq!(len("MATCH (a)-[*2..]-(b) RETURN b"), open(2));
     }
 
     #[test]

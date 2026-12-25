@@ -74,11 +74,19 @@ jobs:
         run: |
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
+      # DuckDB's compiled objects, from the sccache entries that ci.yml's `python` job saves on main (#944)
+      - name: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: Run the shell blocks of the pages
-        # one target directory for the builds of the pages, so that DuckDB is compiled once
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+          # one target directory for the builds of the pages, so that DuckDB is compiled once, and the one of
+          # ci.yml's `python` job: DuckDB is compiled inside it, so its path is part of the sccache key
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
         run: |
           git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb.git
           git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb
           uv run --no-project --python 3.12 docs-site/run_snippets.py bash
+      - name: sccache stats
+        run: '"$SCCACHE_PATH" --show-stats'

@@ -2,9 +2,12 @@ name: release
 
 # The files of the first release (#25, #285). Nothing here publishes on its own.
 #
-# `sdist` runs on every pull request that touches the binding and builds the source distribution, checks
-# what it holds, builds a wheel from it, and installs that wheel in a clean environment that cannot compile
-# anything (`--no-build`) to import the package. It publishes nothing.
+# `sdist` builds the source distribution, checks what it holds, builds a wheel from it, and installs that
+# wheel in a clean environment that cannot compile anything (`--no-build`) to import the package. It
+# publishes nothing. It runs on every pull request and push to main that touches the binding, once a day,
+# and before `publish`. A pull request takes DuckDB's compiled objects from the sccache entries that
+# ci.yml's `python` job saves on main (#944): without them the C++ alone takes over 10 minutes. The other
+# runs compile everything with no cache, as an install from the source distribution does.
 #
 # `publish` is for the owner. It runs only when someone starts it by hand (workflow_dispatch) from a TAG,
 # and then it still needs, in this order:
@@ -28,8 +31,9 @@ name: release
 # (the first pre-release), `0.2.0.post1`; scripts/check-release-tag.sh is the rule, and the tag policy of
 # the environments `pypi` and `docs-release` on GitHub takes tags matching [0-9]*.[0-9]*.[0-9]* only.
 on:
-  pull_request:
-    paths:
+  push:
+    branches: [main]
+    paths: &paths
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -38,6 +42,10 @@ on:
       - "scripts/check-release-tag.sh"
       - "scripts/release-notes.sh"
       - "scripts/install-uv.sh"
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "47 3 * * *"
   workflow_dispatch:
     inputs:
       wheels_run_id:
@@ -65,8 +73,10 @@ defaults:
 jobs:
   sdist:
     name: sdist
+    # a fork's schedule builds nothing
+    if: github.event_name != 'schedule' || github.repository == 'humemai/humemdb'
     runs-on: ubuntu-latest
-    # the wheel from the source distribution compiles DuckDB with no cache: 16 to 28 minutes on the
+    # with no cache the wheel from the source distribution compiles DuckDB: 16 to 28 minutes on the
     # runners of wheels.yml (#839)
     timeout-minutes: 60
     steps:
@@ -125,8 +135,22 @@ jobs:
               assert line in info.splitlines(), f"PKG-INFO lacks {line!r}"
           print(f"ok: {len(names)} files, {root}")
           PY
+      # pull requests only: a run by hand is the release path, and the runs on main and on the schedule
+      # show that the source distribution builds from nothing
+      - name: sccache
+        if: github.event_name == 'pull_request'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: A wheel built from the source distribution, in a clean build environment
+        env:
+          # the target directory of ci.yml's `python` job. DuckDB is compiled inside it, so its path is part
+          # of the sccache key, and by default it is a new temporary directory in each build
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          RUSTC_WRAPPER: ${{ github.event_name == 'pull_request' && 'sccache' || '' }}
+          SCCACHE_GHA_ENABLED: "true"
         run: uv build --wheel --out-dir from-sdist dist/humemdb-*.tar.gz
+      - name: sccache stats
+        if: github.event_name == 'pull_request'
+        run: '"$SCCACHE_PATH" --show-stats'
       - name: That wheel in an environment that cannot compile, the package imported, and a read on DuckDB
         run: |
           wheel=$(ls from-sdist/humemdb-*.whl)
@@ -221,3 +245,32 @@ jobs:
           scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
           gh release view "$TAG" > /dev/null 2>&1 && { echo "the release $TAG exists"; exit 0; }
           gh release create "$TAG" --verify-tag --title "HumemDB $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # a failed run on main or on the schedule opens one issue "slow CI: sdist failed" (a later failure
+  # comments on it, a green run closes it), so that it reaches the inbox without a person looking (#384)
+  report:
+    needs: sdist
+    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') && github.repository == 'humemai/humemdb' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The issue of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDIST: ${{ needs.sdist.result }}
+        run: |
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$RUNNER_TEMP/slow-issue.md"
+          if [ "$SDIST" = failure ]; then
+            printf 'The run failed: %s\n\nEvent: %s, commit %s.\n' "$url" "$GITHUB_EVENT_NAME" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: sdist failed" "$body" bug area:packaging
+          elif [ "$SDIST" = success ]; then
+            printf 'Green again: %s\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: sdist failed" "$body"
+          fi

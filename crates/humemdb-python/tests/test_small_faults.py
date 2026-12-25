@@ -180,3 +180,14 @@ def test_a_refused_second_statement_changes_no_setting(tmp_path):
             conn.execute(sql)
     assert conn.execute("PRAGMA foreign_keys").fetchone() == (1,)
     assert conn.execute("SELECT 'a' LIKE 'A'").fetchone() == (1,)
+
+
+def test_a_text_that_starts_with_a_byte_order_mark(mem):
+    # a file read as text can start with one (#1031)
+    mem.execute("\ufeffCREATE TABLE b(a)")
+    mem.execute("\ufeffBEGIN")
+    assert mem.in_transaction
+    assert mem.execute("\ufeffINSERT INTO b VALUES (1)").rowcount == 1
+    mem.execute("\ufeffROLLBACK")
+    assert not mem.in_transaction
+    assert mem.execute("\ufeff-- nothing").fetchall() == []

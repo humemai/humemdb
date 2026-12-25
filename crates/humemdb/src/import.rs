@@ -246,7 +246,7 @@ fn run<H: Host>(h: &H, source: Source<'_>, options: &ImportOptions) -> Result<Im
 // ---------------------------------------------------------------------------------------------
 // cells and types
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Cell {
     Null,
     Bool(bool),
@@ -399,19 +399,21 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
         (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
         (Cell::Blob(b), Want::Blob | Want::Vector | Want::Any) => Ok(Value::Blob(b)),
-        (Cell::Text(s) | Cell::Csv(s) | Cell::Json(s), Want::Blob) => Ok(if numbers(&s) {
-            Value::Text(s)
-        } else {
-            Value::Blob(s.into_bytes())
+        (Cell::Text(s) | Cell::Csv(s) | Cell::Json(s), Want::Blob) => Ok(match numbers(&s) {
+            Some(vector) => Value::Text(vector),
+            None => Value::Blob(s.into_bytes()),
         }),
         (Cell::Blob(_), _) => Err("bytes and vectors go into a BLOB column".to_owned()),
         (cell, want) => coerce_other(cell, want),
     }
 }
 
-/// A JSON array of numbers, which is a vector in a `BLOB` column.
-fn numbers(s: &str) -> bool {
-    s.trim_start().starts_with('[') && serde_json::from_str::<Vec<f64>>(s).is_ok()
+/// A JSON array of numbers, which is a vector in a `BLOB` column, as `vec1_from_json` takes it:
+/// not empty (`[]` is text), and with no white space (it skips only some).
+fn numbers(s: &str) -> Option<String> {
+    let array = s.trim_start().starts_with('[')
+        && serde_json::from_str::<Vec<f64>>(s).is_ok_and(|v| !v.is_empty());
+    array.then(|| s.split_ascii_whitespace().collect())
 }
 
 /// The double that is written with the digits of the shortest decimal of a 32-bit float.
@@ -472,7 +474,7 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         },
         (Cell::Json(s), Want::Vector) => Value::Text(s.clone()),
         (Cell::Text(s) | Cell::Csv(s), Want::Vector) if s.trim_start().starts_with('[') => {
-            Value::Text(s.clone())
+            Value::Text(numbers(s).unwrap_or_else(|| s.clone()))
         }
         (_, Want::Vector) => {
             return Err(
@@ -1523,8 +1525,6 @@ fn shape_of(columns: &[(String, ColumnType)], documents: bool) -> Result<Shape> 
 /// A value of a row source as the cell that the import coerces.
 fn cell_of(v: Value) -> Result<Cell> {
     Ok(match v {
-        // SQLite stores a NaN as NULL in a number column, so it is NULL in a text column too
-        Value::Real(f) if f.is_nan() => Cell::Null,
         Value::Null => Cell::Null,
         Value::Boolean(b) => Cell::Bool(b),
         Value::Integer(i) => Cell::Int(i),
@@ -2096,11 +2096,29 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                     let mut row = row;
                     for (i, v) in row.iter_mut().enumerate() {
                         let mut cell = cell_of(std::mem::replace(v, Value::Null))?;
-                        if columns[i].1 == ColumnType::Float32
-                            && wants[i] == Want::Text
+                        let ty = columns[i].1;
+                        if wants[i] == Want::Text
                             && let Cell::Float(f, raw) = &mut cell
                         {
-                            *raw = format!("{:?}", *f as f32);
+                            // SQLite stores a NaN as NULL in a number column: the same here
+                            if f.is_nan() {
+                                cell = Cell::Null;
+                            } else if ty == ColumnType::Float32 {
+                                *raw = format!("{:?}", *f as f32);
+                            }
+                        }
+                        // a date is no text that someone means as bytes
+                        if matches!(wants[i], Want::Blob | Want::Vector)
+                            && matches!(
+                                ty,
+                                ColumnType::Date | ColumnType::DateTime | ColumnType::LocalDateTime
+                            )
+                            && cell != Cell::Null
+                        {
+                            return Err(data(format!(
+                                "{pos}: column {}: a date or timestamp does not go into a BLOB column",
+                                shape.columns[i]
+                            )));
                         }
                         *v = coerced(pos, i, cell)?;
                     }

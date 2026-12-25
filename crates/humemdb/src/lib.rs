@@ -4657,7 +4657,7 @@ impl Connection {
                         CheckedValue::Maps(Some(Unkept::NotBytes)),
                     ) = (check, value)
                     {
-                        value::check_read_bytes(p, &value::with_bytes(*list, bytes))?;
+                        value::check_read_bytes(p, &value::with_bytes(v, *list, bytes))?;
                     }
                     return Err(stopped(code, message));
                 }

@@ -146,6 +146,22 @@ fn vector_of_a_float32_array_in_a_row_is_written() {
 }
 
 #[test]
+fn vector_of_a_nested_key_does_not_take_bytes() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, e BLOB)")
+        .unwrap();
+    let nested = Value::Map([("v".to_owned(), Value::Blob(b"ab".to_vec()))].into());
+    let e = db
+        .cypher(
+            "UNWIND $rows AS r CREATE (:note {id: r.id, e: vector(r.a.v, 2, FLOAT32)})",
+            &[("rows", rows(&[("id", Value::Integer(1)), ("a", nested)]))],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("as a parameter of their own"), "{e}");
+}
+
+#[test]
 fn a_merge_that_compares_bytes_of_a_row_says_what_works() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE doc(hash BLOB PRIMARY KEY)")

@@ -403,6 +403,16 @@ fn a_json_array_of_numbers_goes_into_an_existing_vector_column() {
         q(&db, "SELECT embedding FROM m WHERE id > 3 ORDER BY id"),
         vec![vec![blob("oops")], vec![blob("[1, x]")]]
     );
+    // `[]` is text, and an array over several lines is a vector
+    let w = put(&d, "w.csv", "id,embedding\n7,[]\n8,\"[1,\n0,\n0]\"\n");
+    db.import_file(&w, &table("m", None)).unwrap();
+    assert_eq!(
+        q(
+            &db,
+            "SELECT length(embedding) FROM m WHERE id > 6 ORDER BY id"
+        ),
+        vec![vec![int(2)], vec![int(12)]]
+    );
     let n = put(&d, "n.jsonl", "{\"id\": 6, \"embedding\": 7}\n");
     let e = db
         .import_file(&n, &table("m", None))

@@ -3384,6 +3384,7 @@ impl<'a> Writer<'a> {
                 NewValue::Entry(entry.base, vec![entry.key], json, dimensions)
             }
             _ => {
+                self.vector_of_entry(value);
                 let list = matches!(
                     self.typer.certain(value),
                     Some(Certain::Is(Type::List(_) | Type::Json))

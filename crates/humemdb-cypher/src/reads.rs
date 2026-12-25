@@ -120,6 +120,27 @@ impl Reads {
             .for_each(|e| self.read(e));
     }
 
+    /// `e` is one key of a map parameter or of a row of it, which is what that check looks under.
+    /// A key with a quote, a backslash, or a control character is not one.
+    fn one_key(&self, e: &Expr) -> bool {
+        let direct = |base: &Expr| matches!(base, Expr::Param(..) | Expr::Var(_));
+        let plain = match e {
+            Expr::Prop(..) => true,
+            Expr::Field(base, _) => direct(base),
+            Expr::Index(base, index) => direct(base) && matches!(**index, Expr::Str(_)),
+            _ => false,
+        };
+        plain
+            && self.source(e).is_some_and(|(_, path)| {
+                path.iter().flatten().count() == 1
+                    && path.last().is_some_and(|k| {
+                        k.as_ref().is_some_and(|k| {
+                            !k.contains(|c: char| c == '"' || c == '\\' || c.is_control())
+                        })
+                    })
+            })
+    }
+
     /// `e` is the value of a property that is written. Only a value under a key goes to SQLite as
     /// the bytes it is: an element of a list (`h` of `UNWIND $hashes AS h`, or `$hashes[0]`) and
     /// a whole list or map would arrive as numbers, so they count as read.
@@ -135,7 +156,7 @@ impl Reads {
         match e {
             // `vector(row.v, n, FLOAT32)` writes the floats of its value, whose check takes a
             // float32 array
-            Expr::Call(Func::Vector, args) => self.write(&args[0]),
+            Expr::Call(Func::Vector, args) if self.one_key(&args[0]) => {}
             Expr::Map(entries) => entries.iter().for_each(|(_, x)| self.write(x)),
             e => self.read(e),
         }

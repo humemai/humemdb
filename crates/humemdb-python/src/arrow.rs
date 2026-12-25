@@ -239,6 +239,9 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
     };
     if values.iter().all(|v| planned.fits(*v)) {
         planned
+    } else if *t == Type::Vector {
+        // vectors of other lengths have no Arrow type of one size: JSON text, not a list of floats
+        Kind::Json
     } else {
         stored(values)
     }

@@ -16,8 +16,7 @@
 //! pattern finds, an error of SQLite) the runner rolls back to the savepoint of the statement and
 //! runs the steps, which give the rows or the error.
 
-use super::direct::{Affinity, Column, NewRow, literal, new_node};
-use super::direct::{leftovers, plain};
+use super::direct::{Affinity, Column, MOST_REFERRING, NewRow, literal, new_node};
 use super::merging::{Last, Made};
 use super::upsert::{Values, guards, ordinary};
 use super::{Compiled, Insert, Link, Mapping, Part, TableFacts, Typer, quote};
@@ -383,13 +382,13 @@ pub(super) fn plan<'a>(
     let (mut columns, mut lists) = (values.columns, values.lists);
     let mut nodes = Vec::new();
     for (node, compiled) in new {
-        plain(&compiled.insert, node)?;
-        leftovers(mapping, &mapping.nodes[node.source], &compiled.insert)?;
         let row = new_node(typer, mapping, node, &compiled.insert, &unwind, &mut lists)?;
         columns.extend(row.columns.iter().cloned());
         nodes.push(row);
     }
-    if unwind.is_some() && !lists {
+    // the lookups of all the new nodes are kept prepared together
+    let lookups: usize = nodes.iter().map(|n: &NewRow| n.referring.len()).sum();
+    if lookups > MOST_REFERRING || (unwind.is_some() && !lists) {
         return None;
     }
     // a column that the statement leaves out gets a literal default or none

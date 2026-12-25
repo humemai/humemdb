@@ -322,7 +322,11 @@ impl Connection {
             .collect();
         for row in cells.chunks(width) {
             let mut at = p.width;
-            for (node, slot) in p.nodes.iter().zip(&mut slots) {
+            for (i, node) in p.nodes.iter().enumerate() {
+                // two nodes with one insert share its statement: a second one of the same text
+                // would be prepared again on every call
+                let first = p.nodes[..i].iter().position(|n| n.insert == node.insert);
+                let slot = &mut slots[first.unwrap_or(i)];
                 let bind = &row[at..at + node.columns.len()];
                 at += bind.len();
                 let careful = bind

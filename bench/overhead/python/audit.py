@@ -1114,7 +1114,7 @@ def op_linked(rec, sc):
             count,
             pair,
             many,
-            "select src, dst from about order by src, dst",
+            lambda k, a: [rows_of(query)(k, a) for query in state],
             "UNWIND $rows CREATE of %s vs INSERTs" % what,
             reset=reset,
         )

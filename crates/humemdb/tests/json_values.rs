@@ -122,3 +122,122 @@ fn in_and_size_take_a_stored_string() {
         assert_eq!(one(&db, &q), want, "{q}");
     }
 }
+
+/// The review's points, one test each.
+#[test]
+fn in_over_a_stored_null_is_null_for_a_value_that_carries_its_type() {
+    for meta in ["null", "[null]"] {
+        let db = db(meta);
+        let q = "MATCH (p:person), (d:doc) RETURN p.tags IN d.meta";
+        assert_eq!(one(&db, q), Value::Null, "{meta}: {q}");
+    }
+}
+
+#[test]
+fn size_of_a_number_that_is_not_stored_raises() {
+    let db = db("null");
+    let rows = Value::List(vec![Value::List(vec![
+        Value::Text("ab".into()),
+        Value::Boolean(true),
+    ])]);
+    let q = "UNWIND $rows AS r UNWIND r AS x RETURN size(x)";
+    let error = db.cypher(q, &[("rows", rows)]).expect_err(q).to_string();
+    assert!(error.contains("size() takes a string or a list"), "{error}");
+}
+
+#[test]
+fn coalesce_and_case_keep_the_type() {
+    let db = db("\"abc\"");
+    for v in [
+        "coalesce(d.meta, [])",
+        "coalesce(properties(d).meta, [])",
+        "coalesce(properties(d).meta, d.meta)",
+        "coalesce(head([d.meta]), 'x')",
+        "CASE WHEN d.id = 1 THEN d.meta ELSE [] END",
+        "CASE WHEN d.id = 1 THEN properties(d).meta ELSE {a: 1} END",
+    ] {
+        let q = format!("MATCH (d:doc) UNWIND {v} AS x RETURN x");
+        assert_eq!(one(&db, &q), Value::Text("abc".into()), "{q}");
+        let q = format!("MATCH (d:doc) RETURN size({v})");
+        assert_eq!(one(&db, &q), Value::Integer(3), "{q}");
+        let q = format!("MATCH (d:doc) RETURN 'abc' IN {v}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+        let q = format!("MATCH (d:doc) RETURN {v}");
+        assert_eq!(one(&db, &q), Value::Text("abc".into()), "{q}");
+    }
+    let q = "MATCH (d:doc) WITH head(collect(d.meta)) AS v RETURN size(coalesce(v, []))";
+    assert_eq!(one(&db, q), Value::Integer(3), "{q}");
+}
+
+#[test]
+fn head_of_a_collect_is_returned_with_its_type() {
+    for (stored, want) in [
+        ("\"abc\"", Value::Text("abc".into())),
+        ("\"12\"", Value::Text("12".into())),
+        ("true", Value::Boolean(true)),
+        ("7", Value::Integer(7)),
+    ] {
+        let db = db(stored);
+        for q in [
+            "MATCH (d:doc) RETURN head(collect(d.meta))",
+            "MATCH (d:doc) RETURN last(collect(d.meta))",
+            "MATCH (d:doc) WITH head(collect(d.meta)) AS v RETURN v",
+        ] {
+            assert_eq!(one(&db, q), want, "{stored}: {q}");
+        }
+    }
+}
+
+#[test]
+fn a_variable_that_only_a_filter_reads_keeps_its_type() {
+    let abc = db("\"abc\"");
+    let q = "MATCH (d:doc) WITH properties(d).meta AS v WITH 1 AS one WHERE 'abc' IN v RETURN one";
+    assert_eq!(one(&abc, q), Value::Integer(1), "{q}");
+}
+
+#[test]
+fn head_last_and_an_index_of_a_stored_string_are_null() {
+    let db = db("null");
+    for q in [
+        "MATCH (p:person) RETURN head(p.tags)",
+        "MATCH (p:person) RETURN last(p.tags)",
+        "MATCH (p:person) RETURN p.tags[0]",
+        "MATCH (p:person) WITH p.tags AS t RETURN head(t)",
+        "MATCH (p:person) WITH p.tags AS t RETURN t[0]",
+    ] {
+        assert_eq!(one(&db, q), Value::Null, "{q}");
+    }
+}
+
+#[test]
+fn size_of_a_stored_number_or_boolean_is_0_on_every_path() {
+    let db = db("true");
+    for q in [
+        "MATCH (p:person) RETURN size(p.n)",
+        "MATCH (p:person) WITH p.n AS v RETURN size(v)",
+        "MATCH (p:person) WITH collect(p.n) AS ns RETURN size(head(ns))",
+        "MATCH (p:person) WITH collect(p.n) AS ns UNWIND ns AS v RETURN size(v)",
+        "MATCH (p:person) WITH {a: p.n} AS m RETURN size(m.a)",
+        "MATCH (d:doc) WITH properties(d).meta AS v RETURN size(v)",
+        "MATCH (d:doc) WITH d.meta AS v WITH 1 AS one, v AS w RETURN size(w)",
+    ] {
+        assert_eq!(one(&db, q), Value::Integer(0), "{q}");
+    }
+}
+
+#[test]
+fn in_compares_a_map_and_a_list_whatever_the_order_of_the_keys() {
+    let map = db("{\"a\": 1, \"b\": 2}");
+    for q in [
+        "MATCH (d:doc) RETURN {b: 2, a: 1} IN d.meta",
+        "MATCH (d:doc) RETURN d.meta IN d.meta",
+        "MATCH (d:doc) RETURN properties(d).meta IN d.meta",
+    ] {
+        assert_eq!(one(&map, q), Value::Boolean(true), "{q}");
+    }
+    let q = "MATCH (d:doc) RETURN {a: 1} IN d.meta";
+    assert_eq!(one(&map, q), Value::Boolean(false), "{q}");
+    let list = db("[{\"a\": 1, \"b\": 2}, \"[1]\"]");
+    let q = "MATCH (d:doc) RETURN {b: 2, a: 1} IN d.meta AND NOT [1] IN d.meta";
+    assert_eq!(one(&list, q), Value::Boolean(true), "{q}");
+}

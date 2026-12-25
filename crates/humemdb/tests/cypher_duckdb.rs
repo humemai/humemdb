@@ -456,3 +456,32 @@ fn exists_and_count_answer_as_sqlite_does() {
     assert!(on_duck >= 45, "{on_duck}");
     assert!(bad.is_empty(), "{} bad:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// The copy's `json_type` gives other names than SQLite's, so a read that asks for the JSON type
+/// of a stored value stays on SQLite (#1034).
+#[test]
+fn the_json_type_of_a_stored_value_is_read_on_sqlite() {
+    let db = Database::open(scratch("json").join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, tags JSON, names TEXT);
+         INSERT INTO memory VALUES (1, '[\"a\"]', '[\"a\"]'), (2, '[\"b\"]', '[\"b\"]');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (memory PROPERTIES (id, tags, CAST(names AS JSON) AS names))",
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    let mut queries = Vec::new();
+    for p in ["tags", "names"] {
+        for v in [
+            format!("head(m.{p})"),
+            format!("last(m.{p})"),
+            format!("m.{p}[0]"),
+            format!("properties(m).{p}[0]"),
+        ] {
+            queries.push(format!("MATCH (m:memory) WHERE {v} = 'a' RETURN count(*)"));
+        }
+    }
+    for q in &queries {
+        cases.push((q.as_str(), Route::Sqlite));
+    }
+    check(&db, &cases);
+}

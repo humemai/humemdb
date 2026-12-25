@@ -171,6 +171,9 @@ pub struct Var {
     /// A key of a JSON column projected unchanged (`WITH n.flag AS f`), or such a value passed on:
     /// the planner carries its `json_type` beside it, so that true stays true.
     pub open_key: bool,
+    /// Holds what a table or an open graph stored, itself or in a list or a map: `size()` of a
+    /// number or a boolean out of it is 0, where one that is not stored raises.
+    pub stored: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
     /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
     pub path: bool,
@@ -598,6 +601,10 @@ impl Bound {
         open_key(&self.vars, m, e)
     }
 
+    pub fn is_stored(&self, e: &Expr) -> bool {
+        stored(&self.vars, e)
+    }
+
     /// Whether the property `name` of `v` is a vector column in every table the variable may
     /// stand for (`Mapping::is_vector`).
     pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {
@@ -649,6 +656,45 @@ const UNION_TYPES_FIX: &str = "give a column of a UNION one kind of value in eve
 const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships apart by what it returns: return their keys or properties, as in RETURN n.id AS id, or use UNION ALL, which keeps every row";
 
 /// Whether `e` reads a key of a JSON column of properties, or a value made from one.
+/// Whether `e` gives a stored value: a property of a node or relationship, or what a list, a
+/// map, a variable, or a function that hands values on takes from one.
+fn stored(vars: &[Var], e: &Expr) -> bool {
+    let any = |xs: &[Expr]| xs.iter().any(|x| stored(vars, x));
+    let entity = |v: VarId| !matches!(vars[v].kind, VarKind::Value(_));
+    match e {
+        Expr::Prop(v, _) => entity(*v) || vars[*v].stored,
+        Expr::Var(v) => vars[*v].stored,
+        Expr::Field(base, _) | Expr::Index(base, _) => stored(vars, base),
+        Expr::Call(Func::Properties, args) => {
+            matches!(args.as_slice(), [Expr::Var(v)] if entity(*v))
+        }
+        Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) => any(args),
+        Expr::List(xs) => any(xs),
+        Expr::Map(es) => es.iter().any(|(_, x)| stored(vars, x)),
+        Expr::MapProjection(v, all, es) => {
+            (*all && entity(*v)) || es.iter().any(|(_, x)| stored(vars, x))
+        }
+        Expr::Case(_, branches, otherwise) => {
+            branches.iter().any(|(_, x)| stored(vars, x))
+                || otherwise.as_deref().is_some_and(|x| stored(vars, x))
+        }
+        Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => stored(vars, x),
+        Expr::Comprehension(_, _, _, item) => stored(vars, item),
+        _ => false,
+    }
+}
+
+/// Whether `e` is a whole vector, which is a blob and not the JSON text of its type.
+fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
+    match e {
+        Expr::Prop(v, name) => every_column(vars, m, *v, name, |table, column| {
+            m.is_vector(table, column)
+        }),
+        Expr::Var(v) => vars[*v].vector,
+        _ => false,
+    }
+}
+
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     let (v, name) = match e {
         Expr::Var(v) => return vars[*v].open_key,
@@ -661,7 +707,7 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
         }
         // branches of several types: each branch tells its own type
         Expr::Case(..) | Expr::Call(Func::Coalesce, _) => {
-            if type_of(m, vars, e) != Type::Any {
+            if !matches!(type_of(m, vars, e), Type::Any | Type::Json) {
                 return false;
             }
             let branches: Vec<&Expr> = match e {
@@ -669,12 +715,19 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
                 Expr::Call(_, args) => args.iter().collect(),
                 _ => Vec::new(),
             };
+            // (a whole column of JSON keeps the text it is stored as, unless another branch
+            // is something else)
+            if type_of(m, vars, e) == Type::Json && !branches.iter().any(|b| open_key(vars, m, b)) {
+                return false;
+            }
             return branches.iter().all(|b| {
                 open_key(vars, m, b)
-                    || matches!(
-                        type_of(m, vars, b),
-                        Type::Null | Type::Boolean | Type::Integer | Type::Float | Type::String
-                    )
+                    || match type_of(m, vars, b) {
+                        Type::Null | Type::Boolean | Type::Integer | Type::Float => true,
+                        Type::String | Type::List(_) | Type::Map => true,
+                        Type::Json => !vector(vars, m, b),
+                        _ => false,
+                    }
             });
         }
         _ => return false,
@@ -2294,6 +2347,7 @@ impl Resolver<'_> {
             hidden,
             vector: false,
             open_key: false,
+            stored: false,
             path: false,
         });
         self.vars.len() - 1
@@ -3380,6 +3434,7 @@ impl Resolver<'_> {
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
+            self.vars[var].stored = stored(&self.vars, &expr);
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
@@ -3534,6 +3589,8 @@ impl Resolver<'_> {
                             let kind = self.carry(&Expr::Var(v));
                             let h = self.push(name, kind, true);
                             self.vars[h].vector = self.vars[v].vector;
+                            self.vars[h].open_key = self.vars[v].open_key;
+                            self.vars[h].stored = self.vars[v].stored;
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
@@ -4024,6 +4081,7 @@ impl Resolver<'_> {
             matches!(t, Type::Any | Type::Json) && !matches!(list, Expr::List(xs) if xs.is_empty());
         let var = self.push(name, VarKind::Value(t), hidden);
         self.vars[var].open_key = open;
+        self.vars[var].stored = stored(&self.vars, list);
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
         }

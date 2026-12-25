@@ -119,6 +119,21 @@ pub(crate) mod cost {
     /// the share of a table a range on an index returns (its own default, one in four).
     pub const DEFAULT_EQ_ROWS: f64 = 10.0;
     pub const RANGE_SHARE: f64 = 0.25;
+
+    /// The share of DuckDB's time that SQLite gets first for a read that may end early (`Estimate::may_end_early`,
+    /// #947): such a read takes at most 1.25 times DuckDB's time, and at most 5 times SQLite's.
+    pub const QUICK_SHARE: f64 = 0.25;
+    /// How often that share halves for a shape whose reads did not end within it, down to 1/32: a shape that is always
+    /// wide pays 3% and not 25%, until its judgement is made anew (1 to 32 s).
+    pub const QUICK_HALVED_MAX: u32 = 3;
+    /// The least time SQLite gets: a few rows by an index take 0.02 ms, whatever the share came down to.
+    pub const QUICK_MIN_NS: f64 = 100_000.0;
+
+    /// How long SQLite gets first, ns, when DuckDB takes `duck_ns` and the last `lost` reads of the shape did not end
+    /// in their time.
+    pub fn quick_ns(duck_ns: f64, lost: u32) -> f64 {
+        (duck_ns * QUICK_SHARE / f64::from(1u32 << lost.min(QUICK_HALVED_MAX))).max(QUICK_MIN_NS)
+    }
 }
 
 /// What the plan of one statement says.
@@ -133,6 +148,10 @@ pub(crate) struct Estimate {
     /// What this statement shape really took on DuckDB (a read with no changes to catch up), ns, when it was
     /// observed (#748); it replaces the prediction.
     pub duck_observed_ns: Option<f64>,
+    /// `sqlite_ns` is the most the plan can take, and SQLite may end long before (#947): the statement starts from a
+    /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
+    /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
+    pub may_end_early: bool,
 }
 
 /// What the router saw of one statement shape: the whole time of its reads on each engine, smoothed, ns.
@@ -140,6 +159,8 @@ pub(crate) struct Estimate {
 pub(crate) struct Observed {
     pub lite_ns: Option<f64>,
     pub duck_ns: Option<f64>,
+    /// How many reads in a row did not end within the time that SQLite got first (#947).
+    pub lost: u32,
 }
 
 /// A new observation joins the smoothed one with this weight (one slow outlier moves the figure by half).
@@ -435,6 +456,10 @@ pub(crate) fn estimate(
     if groups.is_empty() {
         return Ok(Ok(None));
     }
+    // a limit over a sort reads all of its input and is tried in vain; the sort may be of a short range, which the plan
+    // does not tell, and a shape that is always wide soon pays 1/32 of DuckDB's time
+    est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
+        || groups.values().all(|steps| steps[0].search);
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
@@ -502,6 +527,50 @@ pub(crate) fn estimate(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_shape_that_is_always_wide_gets_less_and_less_time_first() {
+        let ns: Vec<f64> = (0..6).map(|lost| cost::quick_ns(32e6, lost)).collect();
+        assert_eq!(ns, [8e6, 4e6, 2e6, 1e6, 1e6, 1e6]);
+        assert_eq!(cost::quick_ns(0.6e6, 9), cost::QUICK_MIN_NS);
+    }
+
+    /// Only a plan that starts from a whole table, with no `LIMIT` and no `EXISTS`, is sure to read what it says (#947).
+    #[test]
+    fn the_plan_says_which_reads_may_end_early() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, ts INTEGER, y INTEGER); CREATE INDEX t_ts ON t (ts); \
+             CREATE TABLE k (id INTEGER PRIMARY KEY, n TEXT)",
+        )
+        .unwrap();
+        for (sql, early) in [
+            ("SELECT y, count(*) FROM t GROUP BY y", false),
+            (
+                "SELECT k.n, count(*) FROM t CROSS JOIN k ON k.id = t.y GROUP BY 1",
+                false,
+            ),
+            ("SELECT * FROM t WHERE ts >= 5", true),
+            ("SELECT y, count(*) FROM t WHERE id >= 5 GROUP BY y", true),
+            ("SELECT * FROM t WHERE ts = 5", true),
+            ("SELECT max(ts) FROM t", true),
+            ("SELECT max(id) FROM t", true),
+            ("SELECT * FROM t LIMIT 10", true),
+            ("SELECT * FROM t ORDER BY ts DESC LIMIT 10", true),
+            (
+                "SELECT * FROM k WHERE n = 'a' OR EXISTS (SELECT 1 FROM t WHERE t.y = k.id)",
+                true,
+            ),
+        ] {
+            let (_, facts) = db.facts().unwrap();
+            let est = db
+                .snapshot(|c| estimate(c, sql, &[], &facts))
+                .unwrap()
+                .unwrap()
+                .unwrap_or_else(|| panic!("not sized: {sql}"));
+            assert_eq!(est.may_end_early, early, "{sql}");
+        }
+    }
+
     /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.
     #[test]
     fn an_index_made_or_dropped_after_the_first_estimate_changes_the_next_one() {
@@ -561,6 +630,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 1e6,
             duck_observed_ns: None,
+            may_end_early: false,
         }
     }
 
@@ -570,6 +640,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         }
     }
 
@@ -600,6 +671,7 @@ mod tests {
             duck_rows: 1e6,
             touched: 10.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         // predicted: no saving at all, so it never leaves SQLite, whatever is missed
         assert!(guess.clone().duck_ns() > cost::SQLITE_FIXED_NS + guess.sqlite_ns);
@@ -608,6 +680,7 @@ mod tests {
         let seen = guess.clone().with_observed(Observed {
             lite_ns: Some(600e6),
             duck_ns: Some(20e6),
+            lost: 0,
         });
         assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
         // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
@@ -615,12 +688,14 @@ mod tests {
         let small = guess.with_observed(Observed {
             lite_ns: Some(120e6),
             duck_ns: Some(20e6),
+            lost: 0,
         });
         assert!(!decide(&small, 100_000, 0.0).duckdb);
         // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
         let worse = seen.with_observed(Observed {
             lite_ns: Some(600e6),
             duck_ns: Some(900e6),
+            lost: 0,
         });
         assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
     }
@@ -703,6 +778,7 @@ mod tests {
                         duck_rows: 1e6,
                         touched: 1e6,
                         duck_observed_ns: None,
+                        may_end_early: false,
                     };
                     n
                 ];

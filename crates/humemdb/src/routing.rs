@@ -138,6 +138,9 @@ struct Judged {
     gave_up: Option<(i64, i64)>,
     /// What the reads of this shape really took (#748). It outlives the window of the judgement.
     seen: worth::Observed,
+    /// The time SQLite gets first for this shape, ns, once a read of it ended within it (`Database::quick_or_copy`,
+    /// #947); zero when none did in this window.
+    quick_ns: f64,
     /// The bits of the time, ns, of a slow read of a shape that stays on SQLite, which no second slow read has confirmed;
     /// zero when there is none (#791). A fast read of the shape clears it, and it outlives the window of the judgement.
     suspect: std::sync::atomic::AtomicU64,
@@ -154,6 +157,9 @@ struct Judged {
 /// after a change of the schema or of more than twice the size of the tables, and a wrong choice is only which engine
 /// answers (SQLite when DuckDB would have paid, or DuckDB's check on a read that it no longer pays for), never an answer.
 const SPAN_MAX: u32 = 5;
+
+/// The `version` of an entry that holds no judgement ([`Memo::quick_entry`]).
+const NOT_JUDGED: i64 = i64::MIN;
 
 /// The most texts the map keeps.
 const MEMO_MAX: usize = 1024;
@@ -214,6 +220,8 @@ pub(crate) enum Note {
     /// SQLite runs a read that DuckDB would have won: the DuckDB time and the SQLite time that the estimate holds, ns
     /// (predicted or observed). What SQLite really takes is the rent, and the difference joins `Missed`.
     Miss { duck: f64, lite: f64 },
+    /// DuckDB would be chosen, but SQLite may end early: SQLite gets this long first, ns (#947).
+    Quick(f64),
     /// SQLite runs it and a catch-up was started: its time is seen, nothing joins `Missed`.
     Seen,
     /// DuckDB runs it with no changes to catch up: its whole time is what DuckDB takes for this shape.
@@ -245,7 +253,130 @@ pub(crate) fn peek_note() -> Option<Note> {
     NOTE.with(|c| c.get())
 }
 
+/// How long SQLite may run a read that may end early, on the thread that runs it (#947).
+#[derive(Clone, Copy, PartialEq)]
+enum Limit {
+    Off,
+    /// The time starts at the first look at the clock: the wait for a connection is not in it.
+    For(std::time::Duration),
+    Until(std::time::Instant),
+    /// The time was up: every statement of the read stops, a second try of the same rows too.
+    Over,
+}
+
+thread_local! {
+    static LIMIT: std::cell::Cell<Limit> = const { std::cell::Cell::new(Limit::Off) };
+}
+
+/// How many instructions of a statement SQLite runs between two looks at the clock, on a connection whose caller
+/// has no check of its own.
+pub(crate) const LIMIT_EVERY: i32 = 1000;
+
+/// The most instructions between two calls, whatever the caller's check asks for ([`crate::Progress::every`]).
+pub(crate) const LIMIT_EVERY_MAX: i32 = 10_000;
+
+/// Asked by SQLite while a statement runs: whether the time it got first is up.
+pub(crate) fn time_is_up() -> bool {
+    LIMIT.with(|l| match l.get() {
+        Limit::Off => false,
+        Limit::For(time) => {
+            l.set(Limit::Until(std::time::Instant::now() + time));
+            false
+        }
+        Limit::Until(end) if std::time::Instant::now() < end => false,
+        _ => {
+            l.set(Limit::Over);
+            true
+        }
+    })
+}
+
+/// Runs `read` on SQLite for at most `ns`: `None` when the time was up. A stop that the caller asked for is an error.
+/// The clock is looked at between instructions, and one of them can run long (a sort), so a read can end after its time:
+/// its rows are good, and the `bool` says whether it ended in time.
+fn within<T>(ns: f64, read: impl FnOnce() -> Result<T>) -> Result<Option<(T, bool)>> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIMIT.with(|l| l.set(Limit::Off));
+        }
+    }
+    let _reset = Reset;
+    let time = std::time::Duration::from_nanos(ns as u64);
+    LIMIT.with(|l| l.set(Limit::For(time)));
+    match read() {
+        // a statement of a compile that was stopped, and the compile went on without it
+        Ok(_) if peek_note() == Some(Note::Stopped) => Err(crate::interrupted()),
+        Ok(v) => {
+            // a read that ended before the first look ran a few instructions, however long it waited for its connection
+            let in_time = match LIMIT.with(std::cell::Cell::get) {
+                Limit::Until(end) => std::time::Instant::now() < end,
+                Limit::For(_) => true,
+                Limit::Over | Limit::Off => false,
+            };
+            Ok(Some((v, in_time)))
+        }
+        Err(e)
+            if crate::is_interrupt(&e)
+                && LIMIT.with(std::cell::Cell::get) == Limit::Over
+                && peek_note() != Some(Note::Stopped) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// What [`Database::quick_or_copy`] found.
+pub(crate) enum First<T> {
+    /// SQLite answered within the time it got first.
+    Quick(T),
+    /// What `try_copy` said: the rows of the copy, or why SQLite runs the read.
+    Copy(std::result::Result<(Rows, Cow<'static, str>), Cow<'static, str>>),
+}
+
+/// The reason of a read that SQLite ended within the time it got first.
+pub(crate) const QUICK: &str =
+    "SQLite answered: a read that may end early gets a share of DuckDB's expected time there first";
+
 impl Database {
+    /// [`Database::try_copy`], and before it, for a read that may end early, SQLite for a quarter of DuckDB's time
+    /// (#947). The plan says only the most that such a read can touch, so `ORDER BY ts DESC LIMIT 10` looks like a scan
+    /// of the whole table. `lite` runs the read on SQLite.
+    pub(crate) fn quick_or_copy<T>(
+        &self,
+        sql: &str,
+        params: &[Value],
+        automatic: bool,
+        lite: impl Fn() -> Result<T>,
+    ) -> Result<First<T>> {
+        let judged = &self.shared.judged;
+        let known = automatic.then(|| judged.quick(sql)).flatten();
+        if let Some(ns) = known {
+            let ended = within(ns, &lite)?;
+            if !matches!(ended, Some((_, true))) {
+                judged.lost_quick(sql);
+            }
+            if let Some((rows, _)) = ended {
+                return Ok(First::Quick(rows));
+            }
+        }
+        let copy = self.try_copy(sql, params, automatic, known.is_some());
+        let (Err(_), Some(Note::Quick(ns))) = (&copy, peek_note()) else {
+            return Ok(First::Copy(copy));
+        };
+        note(None);
+        let ended = within(ns, &lite)?;
+        match ended {
+            Some((_, true)) => judged.set_quick(sql, ns),
+            _ => judged.lost_quick(sql),
+        }
+        if let Some((rows, _)) = ended {
+            return Ok(First::Quick(rows));
+        }
+        Ok(First::Copy(self.try_copy(sql, params, automatic, true)))
+    }
+
     /// SQLite ran the read that the choice noted: its time is what the shape costs there, and a read that DuckDB would
     /// have won adds the real difference to the missed savings (#748).
     pub(crate) fn observe_sqlite(&self, sql: &str, note: Option<Note>, ns: f64) {
@@ -305,6 +436,11 @@ impl Memo {
         std::time::Duration::from_nanos(self.window_ns.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Whether the window of this judgement has passed.
+    fn is_over(&self, j: &Judged) -> bool {
+        j.at.elapsed() >= self.window() * (1u32 << j.span)
+    }
+
     /// Whether `sql` is remembered as staying on SQLite, and the memory is still fresh.
     fn stays(&self, sql: &str) -> bool {
         with_key(sql, |key| {
@@ -314,11 +450,67 @@ impl Memo {
         })
     }
 
+    /// The time that SQLite gets first for `sql`, when a read of this shape ended within it and the memory is fresh (#947).
+    fn quick(&self, sql: &str) -> Option<f64> {
+        with_key(sql, |key| {
+            let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+            map.get(key)
+                .filter(|j| j.quick_ns > 0.0 && j.at.elapsed() < self.window() * (1u32 << j.span))
+                .map(|j| j.quick_ns)
+        })
+    }
+
+    /// Changes the entry of this shape. One whose verdict depends on the bound values is never judged for the map: it
+    /// gets an entry here that holds only what the reads that SQLite got first left, for one window after the last.
+    fn quick_entry(&self, sql: &str, change: impl Fn(&mut Judged)) {
+        let entry = |key: &str| {
+            let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+            map.get_mut(key).is_some_and(|j| {
+                // a shape can also stop being judged, when an index with a condition is made
+                let over = self.is_over(j);
+                if over {
+                    j.seen.lost = 0;
+                }
+                if j.version == NOT_JUDGED || over {
+                    j.version = NOT_JUDGED;
+                    j.stays = false;
+                    j.span = 0;
+                    j.at = std::time::Instant::now();
+                }
+                change(j);
+                true
+            })
+        };
+        with_key(sql, |key| {
+            if !entry(key) {
+                self.insert(key.into(), None, false, None, NOT_JUDGED);
+                entry(key);
+            }
+        });
+    }
+
+    /// A read of this shape ended on SQLite within `ns`: the next one starts there without a new choice.
+    fn set_quick(&self, sql: &str, ns: f64) {
+        self.quick_entry(sql, |j| {
+            j.quick_ns = ns;
+            j.seen.lost = 0;
+        });
+    }
+
+    /// A read of this shape did not end in the time that SQLite got first: the next one is chosen anew and gets less.
+    fn lost_quick(&self, sql: &str) {
+        self.quick_entry(sql, |j| {
+            j.quick_ns = 0.0;
+            j.seen.lost = j.seen.lost.saturating_add(1);
+        });
+    }
+
     /// The fresh estimate at zero changes waiting of `sql`, if one was made.
     fn fresh(&self, sql: &str) -> Option<Option<Estimate>> {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
             map.get(key)
+                .filter(|j| j.version != NOT_JUDGED)
                 .filter(|j| j.at.elapsed() < self.window() * (1u32 << j.span))
                 .map(|j| j.est.clone())
         })
@@ -349,7 +541,9 @@ impl Memo {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         // a new judgement keeps what the reads of the shape took
-        let seen = map.get(&key).map(|j| j.seen).unwrap_or_default();
+        let seen = map
+            .get(&key)
+            .map_or_else(Default::default, |j| self.kept(j));
         // a slow time that waits for a second one goes with the shape while it stays on SQLite, and no longer
         let mut suspect = map
             .get(&key)
@@ -383,6 +577,7 @@ impl Memo {
                 stays,
                 gave_up,
                 seen,
+                quick_ns: 0.0,
                 suspect: std::sync::atomic::AtomicU64::new(suspect),
                 span,
                 version,
@@ -391,11 +586,20 @@ impl Memo {
         );
     }
 
+    /// The times that the reads of a shape took outlive its judgement. The tries that SQLite lost do not: one slow run
+    /// would keep a read that is quick there away from it (#947).
+    fn kept(&self, j: &Judged) -> worth::Observed {
+        worth::Observed {
+            lost: if self.is_over(j) { 0 } else { j.seen.lost },
+            ..j.seen
+        }
+    }
+
     /// What the reads of this shape took, if the shape is remembered.
     pub(crate) fn seen(&self, sql: &str) -> worth::Observed {
         with_key(sql, |key| {
             let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-            map.get(key).map(|j| j.seen).unwrap_or_default()
+            map.get(key).map_or_else(Default::default, |j| self.kept(j))
         })
     }
 
@@ -412,7 +616,9 @@ impl Memo {
         }
         with_key(sql, |key| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(j) = map.get_mut(key) {
+            if let Some(j) = map.get_mut(key)
+                && j.version != NOT_JUDGED
+            {
                 let mut ns = ns;
                 if !duck && j.stays {
                     let held = j.suspect.swap(0, Relaxed);
@@ -480,6 +686,7 @@ impl Memo {
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
         for j in map.values_mut() {
             j.seen = Default::default();
+            j.quick_ns = 0.0;
             j.suspect.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         self.suspects.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -727,8 +934,16 @@ impl Database {
         // worth, and the answer is checked against SQLite's
         let shadow = automatic && shadow_mode();
         note(None);
-        match self.try_copy(sql, params, automatic && !shadow) {
-            Ok((rows, reason)) => {
+        let first = self.quick_or_copy(sql, params, automatic && !shadow, || {
+            self.query_sqlite(sql, params)
+        })?;
+        match first {
+            First::Quick(rows) => Ok(Routed {
+                rows,
+                engine: Engine::Sqlite,
+                reason: Cow::Borrowed(QUICK),
+            }),
+            First::Copy(Ok((rows, reason))) => {
                 let want = shadow.then(|| self.query_sqlite(sql, params));
                 // the check said yes on the way, and the copy answered all the same
                 if take_note() == Some(Note::Stopped) {
@@ -747,7 +962,7 @@ impl Database {
                     reason,
                 })
             }
-            Err(reason) => {
+            First::Copy(Err(reason)) => {
                 let noted = take_note();
                 if noted == Some(Note::Stopped) {
                     return Err(crate::interrupted());
@@ -764,12 +979,14 @@ impl Database {
         }
     }
 
-    /// The rows from the copy and why, or the reason they come from SQLite.
+    /// The rows from the copy and why, or the reason they come from SQLite. `tried`: SQLite had its time first for this
+    /// read and did not end within it (#947).
     pub(crate) fn try_copy(
         &self,
         sql: &str,
         params: &[Value],
         automatic: bool,
+        tried: bool,
     ) -> std::result::Result<(Rows, Cow<'static, str>), Cow<'static, str>> {
         // the common case of a write must cost nothing here
         if automatic && crate::sql_kind(sql) != crate::Kind::Read {
@@ -850,7 +1067,7 @@ impl Database {
             let mut join = None;
             let (first, est) = if automatic {
                 let worth_at = timer.map(|_| std::time::Instant::now());
-                let judged = self.worth(sql, params, &facts);
+                let judged = self.worth(sql, params, &facts, tried);
                 if let (Some(t), Some(at)) = (timer, worth_at) {
                     t.add(1, at);
                 }
@@ -986,10 +1203,30 @@ impl Database {
         sql: &str,
         params: &[Value],
         facts: &Facts,
+        tried: bool,
     ) -> std::result::Result<(String, Estimate, Option<u64>), String> {
-        let building = self.copy_building();
         // what the reads of this shape really took joins the estimate (#748)
         let seen = self.shared.judged.seen(sql);
+        // SQLite first, for a share of what DuckDB takes (#947). A wait for the copy is not in it: a read that takes
+        // longer than that share is one that a fresh copy wins, and the choice below goes on to the wait or the catch-up.
+        // It also comes before work in the background: a read that is quick on SQLite does not start any
+        let quick_first = |e: &Estimate| {
+            let first = !tried
+                && e.may_end_early
+                && self
+                    .shared
+                    .judged
+                    .observing
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if first {
+                note(Some(Note::Quick(worth::cost::quick_ns(
+                    e.duck_ns(),
+                    seen.lost,
+                ))));
+            }
+            first
+        };
+        let building = self.copy_building();
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
         // fresh copy stays on SQLite without reading the state of the copy, and is remembered (#616). A
         // verdict that depends on the bound values is not remembered.
@@ -1052,6 +1289,9 @@ impl Database {
                 && v.saving > price
             {
                 let est = pre.expect("pre").expect("sized").with_observed(seen);
+                if quick_first(&est) {
+                    return Err(QUICK.into());
+                }
                 return Ok((
                     format!(
                         "DuckDB pays after the background catch-up that runs (predicted wait at most {:.2} ms, predicted saving {:.2} ms)",
@@ -1139,6 +1379,9 @@ impl Database {
         if verdict.catch_up && !held_back && rebuild.is_none() {
             // this read does not repay the catch-up, and the misses before it do: the catch-up runs on a thread of its
             // own, as a rebuild does, this read is answered by SQLite, and the sum starts again (#748)
+            if quick_first(&est) {
+                return Err(QUICK.into());
+            }
             self.shared.missed.reset();
             note(Some(Note::Seen));
             let price = &self.shared.judged.catch_up_price_ns;
@@ -1175,6 +1418,9 @@ impl Database {
         }
         match rebuild {
             None => {
+                if quick_first(&est) {
+                    return Err(QUICK.into());
+                }
                 if pending == 0 {
                     note(Some(Note::DuckClean));
                 }
@@ -1205,6 +1451,9 @@ impl Database {
                     price = size(true)?;
                 }
                 if verdict.saving > price {
+                    if quick_first(&est) {
+                        return Err(QUICK.into());
+                    }
                     // this read alone saves more than the rebuild costs, so it waits for it, as a read waits for a
                     // catch-up that it repays (#748). In the background, the rebuild would be done after SQLite's answer,
                     // and the next batch of writes would make the copy stale again before a read used it
@@ -1259,6 +1508,9 @@ impl Database {
                         price / 1e6,
                         verdict.reason
                     ));
+                }
+                if quick_first(&est) {
+                    return Err(QUICK.into());
                 }
                 self.shared.missed.reset();
                 // a read that comes meanwhile and saves more than this waits for it
@@ -1558,9 +1810,59 @@ mod tests {
             duck_rows: 200_000.0,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         memo.record(LOOKUP, Some(est), true, 0);
         memo
+    }
+
+    #[test]
+    fn what_was_lost_is_counted_for_a_shape_that_is_never_judged() {
+        let memo = Memo::default();
+        for n in 1..=3 {
+            memo.lost_quick(LOOKUP);
+            assert_eq!(memo.seen(LOOKUP).lost, n);
+        }
+        // the entry holds the count alone: no estimate, no verdict, no times
+        assert!(memo.fresh(LOOKUP).is_none() && !memo.stays(LOOKUP));
+        memo.observe(LOOKUP, true, 2e6);
+        assert_eq!(memo.seen(LOOKUP).duck_ns, None);
+        memo.set_quick(LOOKUP, 1e6);
+        assert_eq!(memo.seen(LOOKUP).lost, 0);
+        assert_eq!(memo.quick(LOOKUP), Some(1e6));
+        // for one window, and so do the losses
+        memo.lost_quick(LOOKUP);
+        assert_eq!(memo.seen(LOOKUP).lost, 1);
+        memo.window_ns
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(memo.quick(LOOKUP), None);
+        assert_eq!(memo.seen(LOOKUP).lost, 0);
+    }
+
+    #[test]
+    fn the_time_of_a_first_try_starts_at_the_first_look() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(5));
+        // no look: a few instructions, after a wait for a connection
+        let waited = within(1e6, || {
+            wait();
+            Ok(7)
+        });
+        assert_eq!(waited.unwrap(), Some((7, true)));
+        // a step that no look can stop ends after its time, and its rows are kept
+        let slow = within(1e6, || {
+            assert!(!time_is_up());
+            wait();
+            Ok(7)
+        });
+        assert_eq!(slow.unwrap(), Some((7, false)));
+        let stopped = within(1e6, || {
+            assert!(!time_is_up());
+            wait();
+            assert!(time_is_up() && time_is_up());
+            Err::<i32, _>(crate::interrupted())
+        });
+        assert_eq!(stopped.unwrap(), None);
+        assert!(!time_is_up());
     }
 
     /// What `observe_sqlite` does after a read of a remembered lookup that took `ns` by the test's own clock.
@@ -1606,6 +1908,7 @@ mod tests {
             duck_rows: 200_000.0,
             touched: 1.0,
             duck_observed_ns: None,
+            may_end_early: false,
         };
         memo.record(LOOKUP, Some(est.clone()), true, 0);
         read(&memo, 2.3e6);

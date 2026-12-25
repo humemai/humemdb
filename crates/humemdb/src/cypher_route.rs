@@ -179,8 +179,17 @@ impl Database {
             if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
                 return Err(crate::interrupted());
             }
-            match self.try_copy(sql, values, automatic) {
-                Err(refused) => {
+            let first =
+                self.quick_or_copy(sql, values, automatic, || self.cypher_sqlite(query, params))?;
+            match first {
+                crate::routing::First::Quick(rows) => {
+                    return Ok(Routed {
+                        rows,
+                        engine: Engine::Sqlite,
+                        reason: crate::routing::QUICK.into(),
+                    });
+                }
+                crate::routing::First::Copy(Err(refused)) => {
                     why = refused;
                     let noted = crate::routing::take_note();
                     if noted == Some(crate::routing::Note::Stopped) {
@@ -189,7 +198,7 @@ impl Database {
                     missed = noted.map(|n| (n, sql.clone()));
                     break;
                 }
-                Ok((rows, reason)) => {
+                crate::routing::First::Copy(Ok((rows, reason))) => {
                     // the check said yes on the way, and the copy answered all the same
                     if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
                         return Err(crate::interrupted());

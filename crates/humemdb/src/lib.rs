@@ -162,7 +162,7 @@ fn is_interrupt(e: &Error) -> bool {
 /// (a Python binding that has to see Ctrl-C, #161): `check` is called every `every` instructions of
 /// the statement's virtual machine, on the thread that runs it, and a `true` stops the statement
 /// with an error (SQLite's `SQLITE_INTERRUPT`). It must be quick and must not call back into the
-/// database.
+/// database. With the feature `analytics`, an `every` above 10,000 is counted over the statements of a connection.
 ///
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
@@ -2766,9 +2766,42 @@ impl Connection {
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
         conn.set_prepared_statement_cache_capacity(STATEMENTS);
-        if let Some(p) = progress {
-            let check = p.check.clone();
-            conn.progress_handler(p.every, Some(move || check()))?;
+        // the caller's check comes first: a stop that it asked for is an error, and never the end of a time limit
+        match progress {
+            // SQLite takes zero or less as no check at all
+            Some(p) if p.every > 0 => {
+                let check = p.check.clone();
+                #[cfg(feature = "analytics")]
+                {
+                    // the clock is looked at more often than a caller with a long `every` asks for its check, and
+                    // less often than one with a short: a rollback after the time was up is not stopped too
+                    let asked = i64::from(p.every);
+                    let every = p.every.min(routing::LIMIT_EVERY_MAX);
+                    let (mut to_check, mut to_look) = (0i64, 0i64);
+                    let look = move || {
+                        to_check += i64::from(every);
+                        to_look += i64::from(every);
+                        if to_check >= asked {
+                            to_check -= asked;
+                            if check() {
+                                return true;
+                            }
+                        }
+                        if to_look < i64::from(routing::LIMIT_EVERY) {
+                            return false;
+                        }
+                        to_look = 0;
+                        routing::time_is_up()
+                    };
+                    conn.progress_handler(every, Some(look))?;
+                }
+                #[cfg(not(feature = "analytics"))]
+                conn.progress_handler(p.every, Some(move || check()))?;
+            }
+            #[cfg(feature = "analytics")]
+            _ => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
+            #[cfg(not(feature = "analytics"))]
+            _ => {}
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),

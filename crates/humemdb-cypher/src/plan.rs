@@ -820,7 +820,17 @@ impl<'a> Planner<'a> {
                             alias: t.clone(),
                         }),
                         outer: true,
-                        on: eq(self.read(&n.table, &t, &n.key[0]), kept),
+                        // a key of several columns: each has its own held column
+                        on: and(
+                            std::iter::once(eq(self.read(&n.table, &t, &n.key[0]), kept))
+                                .chain(n.key.iter().enumerate().skip(1).map(|(i, k)| {
+                                    eq(
+                                        self.read(&n.table, &t, k),
+                                        col(&alias, &crate::write::held_key(*v, i)),
+                                    )
+                                }))
+                                .collect(),
+                        ),
                     };
                     lay
                 }
@@ -865,40 +875,6 @@ impl<'a> Planner<'a> {
         (rel, alias)
     }
 
-    /// [`Planner::held_rows`], with the JSON type beside each value of unknown type, which is
-    /// in the column of the value's name and `_t`.
-    fn typed_rows(
-        &mut self,
-        table: &str,
-        vars: &[(VarId, String)],
-        deleted: &BTreeSet<VarId>,
-    ) -> Plan {
-        let (rel, alias) = self.held_rows(table, vars, deleted);
-        for (v, column) in vars {
-            if self.b.vars[*v].open_key
-                && let Some(lay) = self.cols.get_mut(v)
-            {
-                lay.props.push((
-                    OPEN_JSON_TYPE.to_owned(),
-                    col(&alias, &format!("{column}_t")),
-                ));
-            }
-        }
-        rel
-    }
-
-    /// The JSON type beside the value of `v`.
-    fn json_type_of(&self, v: VarId) -> Result<SExpr, Error> {
-        let lay = self.layout(v)?;
-        match lay.props.iter().find(|(n, _)| n == OPEN_JSON_TYPE) {
-            Some((_, e)) => Ok(e.clone()),
-            None => Err(self.refuse(
-                "write.multipart",
-                "a WITH between writes does not pass on this value of unknown type: split it into statements in one transaction block",
-            )),
-        }
-    }
-
     /// The rows that a `WITH` between writes passes on: the key of each node and relationship,
     /// and each value.
     fn passed_on(&mut self, rel: Plan, with: &Projection) -> Result<Plan, Error> {
@@ -912,12 +888,18 @@ impl<'a> Planner<'a> {
                 }
                 e => self.value(e)?,
             };
-            items.push((value, column.clone()));
-            if self.b.vars[it.var].open_key
-                && let Expr::Var(v) = &it.expr
-            {
-                items.push((self.json_type_of(*v)?, format!("{column}_t")));
+            let width = match &self.b.vars[it.var].kind {
+                VarKind::Node { labels } if labels.len() == 1 => self.m.nodes[labels[0]].key.len(),
+                _ => 1,
+            };
+            if width == 1 {
+                items.push((value, column));
+                continue;
             }
+            items.push((key_column(&value, 0), column));
+            items.extend(
+                (1..width).map(|i| (key_column(&value, i), crate::write::held_key(it.var, i))),
+            );
         }
         Ok(Plan::Project {
             input: Box::new(rel),
@@ -1046,8 +1028,8 @@ pub(crate) enum Keep<'a> {
     Key(VarId),
     /// A value variable.
     Value(VarId),
-    /// The JSON type that goes beside a value variable of unknown type.
-    JsonType(VarId),
+    /// One column of the key of a node whose key has several (#939).
+    KeyColumn(VarId, usize),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
     /// What a map holds at a path of keys, a value to write.
@@ -1109,7 +1091,7 @@ pub(crate) fn plan_write(
     let mut p = Planner::new(text, bound, mapping);
     let start = match seed {
         // the rows that the part before this one passed on (#939)
-        Some(vars) => p.typed_rows(crate::write::CARRIED, vars, &BTreeSet::new()),
+        Some(vars) => p.held_rows(crate::write::CARRIED, vars, &BTreeSet::new()).0,
         None => Plan::Unit,
     };
     let rel = p.run_from(start, reading)?;
@@ -1117,7 +1099,7 @@ pub(crate) fn plan_write(
     fn kept(p: &mut Planner<'_>, k: &Keep<'_>) -> Result<SExpr, Error> {
         Ok(match k {
             Keep::Key(v) | Keep::Value(v) => p.layout(*v)?.id.clone(),
-            Keep::JsonType(v) => p.json_type_of(*v)?,
+            Keep::KeyColumn(v, i) => key_column(&p.layout(*v)?.id, *i),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
             Keep::Entry(base, path) => SExpr::Call(
@@ -1164,7 +1146,7 @@ pub(crate) fn plan_write(
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
-            let rel = p.typed_rows(held, vars, deleted);
+            let rel = p.held_rows(held, vars, deleted).0;
             let mut plan = if projection.last {
                 p.projection(rel, projection)?
             } else {
@@ -1214,6 +1196,17 @@ fn col(alias: &str, name: &str) -> SExpr {
     SExpr::Column {
         alias: alias.to_string(),
         name: name.to_string(),
+    }
+}
+
+/// Column `i` of the key that the id of a node with a key of several columns holds.
+fn key_column(id: &SExpr, i: usize) -> SExpr {
+    match id {
+        SExpr::Call(SqlFn::JsonArray, columns) => columns[i].clone(),
+        id => SExpr::Call(
+            SqlFn::JsonGet,
+            vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
+        ),
     }
 }
 

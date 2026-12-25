@@ -4446,7 +4446,9 @@ impl Connection {
             }
             steps.push(out);
         }
-        notices.dedup();
+        // the parts of a statement that goes on after a write may give one notice twice
+        let mut seen = std::collections::BTreeSet::new();
+        notices.retain(|n| seen.insert(n.clone()));
         Ok(Explain {
             access: match program.access {
                 Access::ReadOnly => "read",

@@ -2056,7 +2056,11 @@ impl<'a> Writer<'a> {
                 ),
             ));
         }
-        if facts.view || table.eq_ignore_ascii_case(HELD) || table.eq_ignore_ascii_case(GONE) {
+        if facts.view
+            || [HELD, GONE, chain::CARRIED]
+                .iter()
+                .any(|own| table.eq_ignore_ascii_case(own))
+        {
             return Err(self.refuse(
                 span,
                 format!("{table} is not an ordinary table: write to the tables behind it in SQL"),
@@ -2587,7 +2591,7 @@ fn open_certain(
     }
 }
 
-fn held_key(v: VarId, i: usize) -> String {
+pub(crate) fn held_key(v: VarId, i: usize) -> String {
     format!("k{v}_{i}")
 }
 
@@ -4080,7 +4084,7 @@ fn compile_part(
                 if carrying {
                     chain::refuse(
                         text_,
-                        "a WITH between writes passes on a node of one label or a relationship of one edge table, each with a key of one column, or a simple value",
+                        "a WITH after a write passes on a node of one label, or a relationship of one edge table with a key of one column",
                     )
                 } else {
                     w.refuse(Span::default(), fix.to_owned())
@@ -4109,29 +4113,40 @@ fn compile_part(
                         ));
                     };
                     let source = &mapping.nodes[*label];
-                    if source.key.len() != 1 {
+                    // a statement that goes on after a write carries every column of a key
+                    if source.key.len() != 1 && link.is_none() {
                         return Err(no(
                             "RETURN after a write reads a node whose table has a key of one column: leave the node out of RETURN, and match it in a statement of its own",
                         ));
                     }
                     let held = held_key(v, 0);
                     if !created.contains(&v) {
-                        keep.push((Keep::Key(v), held.clone()));
-                        matched.push((source.table.clone(), source.key[0].clone(), held.clone()));
+                        let columns: Vec<(String, String)> = source
+                            .key
+                            .iter()
+                            .enumerate()
+                            .map(|(i, k)| (k.clone(), held_key(v, i)))
+                            .collect();
+                        if let [(_, held)] = columns.as_slice() {
+                            keep.push((Keep::Key(v), held.clone()));
+                        } else {
+                            keep.extend(
+                                columns
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, (_, held))| (Keep::KeyColumn(v, i), held.clone())),
+                            );
+                        }
+                        matched.push((source.table.clone(), columns));
                     }
                     returned.push((v, held));
                 }
                 VarKind::Value(t)
                     if holds(t)
-                        || (carrying
-                            && (matches!(t, Type::Map)
-                                || (*t == Type::Any && bound.vars[v].open_key))) =>
+                        || (carrying && matches!(t, Type::Map | Type::Json | Type::Any)) =>
                 {
                     let held = format!("v{v}");
                     keep.push((Keep::Value(v), held.clone()));
-                    if bound.vars[v].open_key {
-                        keep.push((Keep::JsonType(v), format!("{held}_t")));
-                    }
                     returned.push((v, held));
                 }
                 VarKind::Value(_) => {
@@ -4166,7 +4181,7 @@ fn compile_part(
                     // a new relationship is read back by itself
                     if !created.contains(&v) {
                         keep.push((Keep::Key(v), held.clone()));
-                        matched.push((table, key, held.clone()));
+                        matched.push((table, vec![(key, held.clone())]));
                     }
                     returned.push((v, held));
                 }
@@ -4253,7 +4268,10 @@ fn compile_part(
         };
         w.keys.insert(part.var);
         if let Some((column, _)) = insert.key.first() {
-            matched.push((insert.table.clone(), column.clone(), held_key(part.var, 0)));
+            matched.push((
+                insert.table.clone(),
+                vec![(column.clone(), held_key(part.var, 0))],
+            ));
         }
     }
     let mut computes = Vec::new();
@@ -4668,15 +4686,14 @@ fn compile_part(
             ),
         )));
     }
-    for (table, column, held) in matched {
-        let key = [(column, held.clone())];
+    for (table, key) in matched {
         steps.push(check_step(refusal(
             CREATE_NODE,
             &format!("a row of {table} that the statement matched is gone after its writes: check the table's triggers"),
             &format!(
                 "FROM {HELD_SQL} AS h WHERE h.{} IS NOT NULL AND NOT EXISTS \
                  (SELECT 1 FROM main.{} AS w WHERE {})",
-                quote(&held),
+                quote(&key[0].1),
                 quote(&table),
                 same_key("w", &key)
             ),
@@ -4727,8 +4744,11 @@ fn compile_part(
             let mut columns = vec!["one".to_owned()];
             for item in returning.iter().flat_map(|p| &p.items) {
                 columns.push(chain::column(item.var));
-                if bound.vars[item.var].open_key {
-                    columns.push(format!("{}_t", chain::column(item.var)));
+                if let VarKind::Node { labels } = &bound.vars[item.var].kind
+                    && let [label] = labels.as_slice()
+                {
+                    let width = mapping.nodes[*label].key.len();
+                    columns.extend((1..width).map(|i| held_key(item.var, i)));
                 }
             }
             // a node whose key is null would be null to the next part
@@ -4736,12 +4756,30 @@ fn compile_part(
                 if matches!(bound.vars[*v].kind, VarKind::Value(_)) {
                     continue;
                 }
-                let entity = w.entity(*v, Span::default())?;
-                steps.push(check_step(refusal(
-                    SET_PROPERTY,
-                    &format!("the table {0} holds a row whose key {1} is null, which a write cannot address: give every row a key", entity.table, entity.key),
-                    &format!("FROM main.{} WHERE {} IS NULL", quote(&entity.table), quote(&entity.key)),
-                )));
+                let (table, key) = match &bound.vars[*v].kind {
+                    VarKind::Node { labels } if labels.len() == 1 => {
+                        let source = &mapping.nodes[labels[0]];
+                        (source.table.clone(), source.key.clone())
+                    }
+                    _ => {
+                        let entity = w.entity(*v, Span::default())?;
+                        (entity.table, vec![entity.key])
+                    }
+                };
+                for column in &key {
+                    let step = check_step(refusal(
+                        SET_PROPERTY,
+                        &format!(
+                            "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
+                        ),
+                        &format!(
+                            "FROM main.{} WHERE {} IS NULL",
+                            quote(&table),
+                            quote(column)
+                        ),
+                    ));
+                    steps.push(step);
+                }
             }
             steps.push(Step::Carry {
                 columns: list(&columns),

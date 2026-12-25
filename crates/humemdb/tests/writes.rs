@@ -557,6 +557,11 @@ fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
         "MATCH (:p)-[r:knows]->() SET r.since = 1 WITH r WITH r AS s \
          CREATE (:p {id: startNode(s).id})",
         "MATCH (a:p) DELETE a WITH a CREATE (:p) WITH a CREATE (:p)",
+        // a date in a list of mixed types, and a value of unknown type
+        "MATCH (a:p) SET a.id = a.id WITH [a.born, 1] AS x \
+         MATCH (q:p) WHERE q.born = x[0] CREATE (:p)",
+        "MATCH (a:p) SET a.id = a.id WITH [[a.born, 1]] AS x CREATE (:p {born: x[0][0]})",
+        "MATCH (a:p) SET a.id = a.id WITH $born AS born CREATE (:p {born: born})",
     ] {
         match db.cypher(query, &[]) {
             Err(Error::Refused { feature, .. }) => {
@@ -565,6 +570,81 @@ fn a_with_between_writes_refuses_what_it_cannot_pass_on() {
             other => panic!("{query}: {other:?}"),
         }
     }
+}
+
+/// A node whose table has a key of several columns passes on by all of them.
+#[test]
+fn a_with_after_a_write_passes_on_a_node_with_a_key_of_several_columns() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c(k1 TEXT, k2 INTEGER, name TEXT, PRIMARY KEY (k1, k2));
+         INSERT INTO c VALUES ('a', 1, 'one'), ('a', 2, 'two')",
+    )
+    .unwrap();
+    // created by the statement, as 0.6.0 ran it
+    let rows = db
+        .cypher(
+            "CREATE (n:c {k1: 'new', k2: 3, name: 'three'}) WITH n \
+             CREATE (:c {k1: 'copy', k2: n.k2, name: n.name}) RETURN n.name AS name",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::from("three")]]);
+    // matched by the statement, renamed, and passed on twice
+    let rows = db
+        .cypher(
+            "MATCH (n:c {k1: 'a'}) CREATE (:c {k1: 'x', k2: n.k2}) WITH n AS m \
+             CREATE (:c {k1: 'y', k2: m.k2, name: m.name}) WITH m \
+             CREATE (:c {k1: 'z', k2: m.k2, name: m.name}) \
+             RETURN m.k2 AS k2, m.name AS name ORDER BY k2",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        rows.to_values(),
+        vec![
+            vec![Value::from(1), Value::from("one")],
+            vec![Value::from(2), Value::from("two")],
+        ]
+    );
+    let copies = db
+        .query(
+            "SELECT k1 || k2 || ':' || name FROM c WHERE k1 IN ('copy', 'y', 'z') ORDER BY 1",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    let copies: Vec<Value> = copies.into_iter().map(|mut r| r.remove(0)).collect();
+    assert_eq!(
+        copies,
+        ["copy3:three", "y1:one", "y2:two", "z1:one", "z2:two"].map(Value::from)
+    );
+}
+
+/// The temporary tables of a statement that goes on after a write keep one set of columns, so
+/// that running it again changes no schema.
+#[test]
+fn a_second_run_of_a_statement_that_goes_on_after_a_write_changes_no_schema() {
+    let (_file, db) = database();
+    let version = |db: &Database| {
+        let block = db.begin().unwrap();
+        let seen = block
+            .query("PRAGMA temp.schema_version", &[])
+            .unwrap()
+            .to_values();
+        block.rollback().unwrap();
+        seen
+    };
+    let query = "CREATE (a:note {body: 'a'}) WITH a CREATE (b:note {body: a.body + 'b'}) \
+                 WITH a, b CREATE (:note {body: b.body + 'c'}) RETURN a.body AS a, b.body AS b";
+    db.cypher(query, &[]).unwrap();
+    let first = version(&db);
+    let rows = db.cypher(query, &[]).unwrap();
+    assert_eq!(
+        rows.to_values(),
+        vec![vec![Value::from("a"), Value::from("ab")]]
+    );
+    assert_eq!(version(&db), first);
 }
 
 #[test]

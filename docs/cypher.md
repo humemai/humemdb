@@ -260,9 +260,9 @@ print(result.counters.nodes_created, result.counters.relationships_created)
 | A clause after a `WITH` reads everything that was written before it, for every row, as in Neo4j | rows stay as they are: a duplicate stays, a null stays null, and no row means that the later part does nothing |
 | The statement is one transaction | an error in a later part leaves nothing of the earlier ones |
 | Counters add up over the parts, and `RETURN` follows the rules of a write for what it reads | |
-| A `WITH` between writes passes on a node of one table or a relationship of one edge table, each with a key of one column, values read from them, and rows of a parameter (`UNWIND $rows AS row`) | refused: a date, a vector, a path, a map that the statement built, and a node whose key has more than one column; a relationship whose ends or pattern a later part reads |
-| A `WITH` between writes only passes rows on | refused: an aggregate, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or `WHERE` there |
-| `DELETE` in the last part | runs. Refused before a `WITH` that a write follows |
+| A `WITH` after a write passes on a node of one table (its key may have several columns), a relationship of one edge table with a key of one column, `row` itself from `UNWIND $rows AS row`, and booleans, numbers, strings, bytes, and lists of them, where the type is known from a column or a literal | refused: a date, a vector, a path, a map that the statement built, and a value of unknown type, such as `row.name`, a JSON key, or a parameter (pass `row` or the node on and read the value later, and name the parameter again); a relationship whose ends or pattern a later part reads |
+| A `WITH` after a write only passes rows on, also where nothing is written after it | refused: an aggregate, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or `WHERE` there; put them in `RETURN` where no `WITH` is needed |
+| `DELETE` in the last part | runs. Refused before a `WITH` that the statement goes on after |
 
 What is refused says to split the statement: send the parts one after the other in a [transaction block](transactions.md).
 

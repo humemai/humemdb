@@ -88,7 +88,7 @@ pub(super) fn compile(
     {
         return Err(refuse(
             text,
-            "DELETE before a WITH that a write follows is not built yet",
+            "DELETE before a WITH, in a statement that goes on after that WITH, is not built yet",
         ));
     }
     let mut program: Option<Program> = None;
@@ -121,6 +121,7 @@ pub(super) fn compile(
         start = end;
     }
     Ok(program.map(|mut p| {
+        one_schema(&mut p.steps);
         p.steps.push(Step::Execute {
             sql: format!("DELETE FROM temp.\"{CARRIED}\""),
             binds: Vec::new(),
@@ -146,7 +147,7 @@ fn passed_on(
     {
         return Err(refuse(
             text,
-            "a WITH between writes passes rows on as they are, with no aggregate, DISTINCT, ORDER BY, SKIP, LIMIT, or WHERE",
+            "a WITH after a write passes rows on as they are, with no aggregate, DISTINCT, ORDER BY, SKIP, LIMIT, or WHERE",
         ));
     }
     let read = |v: VarId| later.iter().any(|c| reads(c, v));
@@ -173,34 +174,44 @@ fn passed_on(
         }
     }
     with.items.retain(|i| read(i.var));
+    // only what the next part reads as this one did is passed on
     for item in &with.items {
         let var = &bound.vars[item.var];
-        if let VarKind::Value(t) = &var.kind {
-            // a key of a JSON column has its type beside it, which only the variable has
-            let typed = !var.open_key || matches!(item.expr, Expr::Var(_));
-            // a map is known to hold no date only as a parameter gave it: a date inside one
-            // that the statement built would be read back as text
-            if var.vector
-                || var.path
-                || !typed
-                || (may_hold_date(t) && !from_parameter(bound, &item.expr))
-            {
-                return Err(refuse(
-                    text,
-                    "a WITH between writes does not pass on a date, a vector, a path, or a map that the statement built",
-                ));
+        let VarKind::Value(t) = &var.kind else {
+            if matches!(item.expr, Expr::Var(_)) {
+                continue;
             }
+            return Err(refuse(text, ALLOWED));
+        };
+        // `row` itself, as UNWIND takes it from a parameter: it holds no value of a date
+        let row = matches!(t, Type::Any | Type::Map | Type::Json)
+            && matches!(item.expr, Expr::Var(_))
+            && from_parameter(bound, &item.expr);
+        if var.vector || var.path || var.open_key || !(plain(t) || row) {
+            return Err(refuse(
+                text,
+                if matches!(t, Type::Any | Type::Json) {
+                    "a WITH after a write does not pass on a value whose type is not known: pass on `row`, the node, or the relationship itself, and read the value after the WITH"
+                } else {
+                    ALLOWED
+                },
+            ));
         }
     }
     Ok(with.items.iter().map(|i| (i.var, column(i.var))).collect())
 }
 
-/// Whether a value of this type may be or hold a date, at any depth of a list.
-fn may_hold_date(t: &Type) -> bool {
+/// What a `WITH` after a write may pass on.
+const ALLOWED: &str = "a WITH after a write passes on a node, a relationship, `row` itself, and booleans, numbers, strings, bytes, and lists of them, not a date, a vector, a path, or a map that the statement built";
+
+/// Whether a value of this type is carried as it is.
+fn plain(t: &Type) -> bool {
     match t {
-        Type::List(x) => may_hold_date(x),
-        Type::Map | Type::Any => true,
-        t => t.is_temporal(),
+        Type::Null | Type::Boolean | Type::Integer | Type::Float | Type::String | Type::Bytes => {
+            true
+        }
+        Type::List(x) => plain(x),
+        _ => false,
     }
 }
 
@@ -310,6 +321,68 @@ fn reads(c: &Clause, v: VarId) -> bool {
     }
 }
 
+/// Add to what one part asks of the maps of a parameter what another asks. A key is in `bytes`
+/// where bytes are written under it, and in `vectors` where a vector is; a key with bytes and
+/// anything else is in both, and so takes null alone.
+fn union_entries(
+    (keys, bytes, vectors): (&mut Vec<String>, &mut Vec<String>, &mut Vec<String>),
+    (more, more_bytes, more_vectors): (Vec<String>, Vec<String>, Vec<String>),
+) {
+    for k in more {
+        if !keys.contains(&k) {
+            keys.push(k);
+            if more_bytes.contains(keys.last().expect("just pushed")) {
+                bytes.extend(keys.last().cloned());
+            }
+            if more_vectors.contains(keys.last().expect("just pushed")) {
+                vectors.extend(keys.last().cloned());
+            }
+            continue;
+        }
+        // whether bytes, a vector, and anything else come under the key, in either part
+        let uses = |bytes: &[String], vectors: &[String]| {
+            let (b, v) = (bytes.contains(&k), vectors.contains(&k));
+            (b, v && !b, (b && v) || (!b && !v))
+        };
+        let (a, b) = (uses(bytes, vectors), uses(&more_bytes, &more_vectors));
+        let (byte, vector, other) = (a.0 || b.0, a.1 || b.1, a.2 || b.2);
+        if byte && !bytes.contains(&k) {
+            bytes.push(k.clone());
+        }
+        let in_vectors = (byte && (vector || other)) || (vector && !other);
+        vectors.retain(|x| *x != k);
+        if in_vectors {
+            vectors.push(k);
+        }
+    }
+}
+
+/// Give the temporary tables one set of columns for all the parts: a table is made again when a
+/// step asks for other columns, which changes the schema of the connection, and then SQLite
+/// prepares every statement again (#490).
+fn one_schema(steps: &mut [Step]) {
+    fn columns(step: &mut Step, carried: bool) -> Option<&mut String> {
+        match step {
+            Step::Hold { columns } if !carried => Some(columns),
+            Step::Carry { columns } if carried => Some(columns),
+            _ => None,
+        }
+    }
+    for carried in [false, true] {
+        let mut all: Vec<String> = Vec::new();
+        for list in steps.iter_mut().filter_map(|s| columns(s, carried)) {
+            for name in list.split(", ") {
+                if !all.iter().any(|a| a == name) {
+                    all.push(name.to_owned());
+                }
+            }
+        }
+        for list in steps.iter_mut().filter_map(|s| columns(s, carried)) {
+            *list = all.join(", ");
+        }
+    }
+}
+
 /// Two programs run one after the other in one transaction: the steps in order, the parameters
 /// of both, and the columns and access of the second.
 fn join(first: Program, second: Program) -> Program {
@@ -320,15 +393,19 @@ fn join(first: Program, second: Program) -> Program {
                 q.json |= p.json;
                 match (&mut q.check, p.check) {
                     (
-                        Some(ParameterCheck::MapEntries { keys, .. }),
-                        Some(ParameterCheck::MapEntries { keys: more, .. }),
-                    ) => {
-                        for k in more {
-                            if !keys.contains(&k) {
-                                keys.push(k);
-                            }
-                        }
-                    }
+                        Some(ParameterCheck::MapEntries {
+                            keys,
+                            bytes,
+                            vectors,
+                            ..
+                        }),
+                        Some(ParameterCheck::MapEntries {
+                            keys: more,
+                            bytes: more_bytes,
+                            vectors: more_vectors,
+                            ..
+                        }),
+                    ) => union_entries((keys, bytes, vectors), (more, more_bytes, more_vectors)),
                     (check @ None, more) => *check = more,
                     _ => {}
                 }

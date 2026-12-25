@@ -355,6 +355,8 @@ fn reads(c: &Clause, v: VarId) -> bool {
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),
+        // a write has no UNION
+        Clause::Union { .. } => false,
     }
 }
 

@@ -2,7 +2,10 @@
 //! the order of the new keys, the counters, the notices, the stop on a failing row, and the
 //! refusal of a table that skips a row must be what a row-by-row insert gave.
 
-use humemdb::{Counters, Database, Error, Value};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use humemdb::{Counters, Database, Error, Options, Progress, Value};
 
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -370,4 +373,76 @@ fn a_temp_trigger_on_the_table_is_inserted_row_by_row() {
     }
     let count = db.query("SELECT count(*) FROM n", &[]).unwrap();
     assert_eq!(count.to_values(), vec![vec![Value::from(0)]]);
+}
+
+const LINKED: &str = "UNWIND $rows AS r MATCH (t:topic {id: 1}) \
+                      CREATE (:memory {id: r.i})-[:about]->(t) RETURN 1 AS one";
+
+fn linked(edge: &str, options: Options) -> Database {
+    let db = Database::open_in_memory_with(options).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE topic(id INTEGER PRIMARY KEY); CREATE TABLE memory(id INTEGER PRIMARY KEY); \
+         CREATE TABLE about({edge}); CREATE INDEX about_src ON about(src); \
+         INSERT INTO topic VALUES (1); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (topic LABEL topic, memory LABEL memory) \
+         EDGE TABLES (about SOURCE KEY (src) REFERENCES memory (id) \
+         DESTINATION KEY (dst) REFERENCES topic (id) LABEL about)"
+    ))
+    .unwrap();
+    db
+}
+
+fn ids(n: i64) -> Value {
+    Value::List(
+        (0..n)
+            .map(|i| Value::Map([("i".to_owned(), Value::from(i))].into()))
+            .collect(),
+    )
+}
+
+/// The check that no other row names a new node leaves out the relationships of the statement
+/// itself, without reading the held table once for each of them (#1005).
+#[test]
+fn a_long_list_of_new_relationships_costs_the_same_for_each_row() {
+    let per_row = |n: i64| {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&ticks);
+        let mut options = Options::default();
+        options.progress = Some(Progress {
+            every: 100,
+            check: Arc::new(move || {
+                seen.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        });
+        let db = linked("src INTEGER, dst INTEGER, PRIMARY KEY(src, dst)", options);
+        ticks.store(0, Ordering::Relaxed);
+        let out = db.cypher(LINKED, &[("rows", ids(n))]).unwrap();
+        assert_eq!(out.counters.unwrap().relationships_created, n as u64);
+        ticks.load(Ordering::Relaxed) as f64 / n as f64
+    };
+    let (short, long) = (per_row(200), per_row(2000));
+    assert!(
+        long < 2.0 * short,
+        "{short} at 200 rows, {long} at 2,000 rows"
+    );
+}
+
+#[test]
+fn a_row_that_names_a_new_node_is_refused_whatever_the_key_of_the_relationship() {
+    for edge in [
+        "e INTEGER PRIMARY KEY, src INTEGER, dst INTEGER",
+        "src INTEGER, dst INTEGER, PRIMARY KEY(src, dst)",
+        "e TEXT PRIMARY KEY DEFAULT (hex(randomblob(8))), src INTEGER, dst INTEGER",
+    ] {
+        let db = linked(edge, Options::default());
+        db.execute("PRAGMA foreign_keys = OFF", &[]).unwrap();
+        db.execute("INSERT INTO about(src, dst) VALUES (2, 9)", &[])
+            .unwrap();
+        let refused = db.cypher(LINKED, &[("rows", ids(3))]).unwrap_err();
+        assert!(refused.to_string().contains("already refers"), "{refused}");
+        db.execute("DELETE FROM about", &[]).unwrap();
+        let out = db.cypher(LINKED, &[("rows", ids(3))]).unwrap();
+        assert_eq!(out.counters.unwrap().relationships_created, 3);
+    }
 }

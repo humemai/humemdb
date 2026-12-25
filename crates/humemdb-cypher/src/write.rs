@@ -29,7 +29,8 @@ mod upsert;
 pub use chain::CARRIED;
 pub(crate) use chain::column as carried_column;
 pub use direct::{
-    Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, Source as DirectSource, Want,
+    Affinity, Batch as DirectBatch, Column as DirectColumn, Direct, NewRow as DirectRow,
+    Source as DirectSource, Want,
 };
 pub use linking::{Fill, Link};
 use merging::Last;
@@ -44,7 +45,7 @@ use crate::render::{self, quote};
 use crate::resolve::{
     self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
     Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY,
-    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind,
+    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind, drop_empty_lists,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -1308,6 +1309,30 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
     out
 }
 
+/// Whether the row `r` is none of those that the statement keeps the keys of, each key column of
+/// `r` with its held column. `NOT IN` of a list that is read once: the held table has no index,
+/// and `NOT EXISTS` read all of it for every row (#1005). A row with a null in its key is none of
+/// them, as no `=` finds it.
+fn not_among_held(rows: &[(String, String)]) -> String {
+    let of_row: Vec<String> = rows
+        .iter()
+        .map(|(column, _)| format!("r.{}", quote(column)))
+        .collect();
+    let held: Vec<String> = rows
+        .iter()
+        .map(|(_, held)| format!("c.{}", quote(held)))
+        .collect();
+    let null: Vec<String> = of_row.iter().map(|c| format!("{c} IS NULL")).collect();
+    let known: Vec<String> = held.iter().map(|c| format!("{c} IS NOT NULL")).collect();
+    format!(
+        "({} OR ({}) NOT IN (SELECT {} FROM {HELD_SQL} AS c WHERE {}))",
+        null.join(" OR "),
+        of_row.join(", "),
+        held.join(", "),
+        known.join(" AND ")
+    )
+}
+
 /// The checks that no row already names a node that the statement created, which would give the
 /// node a relationship that Neo4j would not: a dangling reference left by a deferred or switched
 /// off foreign key, or by a relationship that no foreign key enforces. Each is a fix with the
@@ -1347,16 +1372,7 @@ fn dangling(
             let own: Vec<String> = created
                 .iter()
                 .filter(|(source, _)| *source == j)
-                .map(|(_, rows)| {
-                    let same: Vec<String> = rows
-                        .iter()
-                        .map(|(column, held)| format!("r.{} = c.{}", quote(column), quote(held)))
-                        .collect();
-                    format!(
-                        "NOT EXISTS (SELECT 1 FROM {HELD_SQL} AS c WHERE {})",
-                        same.join(" AND ")
-                    )
-                })
+                .map(|(_, rows)| not_among_held(rows))
                 .collect();
             let conditions: Vec<&str> = only
                 .into_iter()
@@ -1428,11 +1444,20 @@ fn number(c: &Certain) -> bool {
     matches!(c, Certain::Is(Type::Integer | Type::Float))
 }
 
+/// A number, or nothing but null: the element of an empty list.
+fn number_or_null(c: &Certain) -> bool {
+    number(c) || *c == Certain::Is(Type::Null)
+}
+
 /// The one thing certain of a value that is any one of `values`.
 fn unify(values: impl IntoIterator<Item = Option<Certain>>) -> Option<Certain> {
+    let mut values = values.into_iter().collect::<Option<Vec<_>>>()?;
+    drop_empty_lists(&mut values, |v| match v {
+        Certain::Is(t) => Some(t),
+        _ => None,
+    });
     let mut out = Certain::Is(Type::Null);
     for v in values {
-        let v = v?;
         let storable = |c: &Certain| {
             matches!(
                 c,
@@ -1503,8 +1528,8 @@ impl<'a> Typer<'a> {
                 Source::Value(e) => self.map_of(e),
                 Source::Element(list) => match self.parameter_of(list)? {
                     (name, Type::Null) => Some((name, true)),
-                    // `Any` is the element of an empty list
-                    (name, Type::List(t)) if matches!(**t, Type::Map | Type::Any) => {
+                    // `Null` is the element of an empty list
+                    (name, Type::List(t)) if matches!(**t, Type::Map | Type::Any | Type::Null) => {
                         Some((name, true))
                     }
                     _ => None,
@@ -1557,9 +1582,12 @@ impl<'a> Typer<'a> {
     fn element(&self, list: &Expr) -> Option<Certain> {
         match self.certain(list)? {
             Certain::Is(Type::Null) => Some(Certain::Is(Type::Null)),
-            Certain::Is(Type::List(t)) if scalar(&t) || t.is_temporal() => Some(Certain::Is(*t)),
-            // a list parameter that is empty, or whose numbers and strings differ in type: it
-            // holds no boolean, list, or date, which its type would name
+            // the elements of an empty list parameter are of the type `Null`
+            Certain::Is(Type::List(t)) if scalar(&t) || t.is_temporal() || *t == Type::Null => {
+                Some(Certain::Is(*t))
+            }
+            // a list parameter whose numbers and strings differ in type: it holds no boolean,
+            // list, or date, which its type would name
             Certain::Is(Type::List(t)) if *t == Type::Any => Some(Certain::Stored),
             _ => None,
         }
@@ -1664,7 +1692,7 @@ impl<'a> Typer<'a> {
             // a date or datetime moved by a duration stays what it was
             Func::Shift => self.certain(args.first()?),
             Func::DurationPart | Func::DatePart => is(Type::Integer),
-            Func::Abs => self.certain(args.first()?).filter(number),
+            Func::Abs => self.certain(args.first()?).filter(number_or_null),
             Func::Size => match self.certain(args.first()?)? {
                 Certain::Is(Type::String | Type::List(_) | Type::Null) => is(Type::Integer),
                 _ => None,
@@ -1687,6 +1715,23 @@ impl<'a> Typer<'a> {
             Expr::Null => is(Type::Null),
             Expr::Bool(_) | Expr::IsNull(..) | Expr::Exists(..) => is(Type::Boolean),
             Expr::Quant(..) => None,
+            // only filtered: as sure as the list itself, whose JSON holds each element's type
+            Expr::Comprehension(v, from, _, item) if **item == Expr::Var(*v) => self
+                .certain(from)
+                .filter(|c| matches!(c, Certain::Is(Type::List(_) | Type::Json | Type::Null))),
+            Expr::Comprehension(v, from, _, item) => {
+                let mut sources = self.sources.clone();
+                sources.insert(*v, Source::Element(from));
+                let inner = Typer {
+                    b: self.b,
+                    m: self.m,
+                    sources,
+                };
+                match inner.certain(item)? {
+                    Certain::Is(t) if scalar(&t) || t.is_temporal() || t == Type::Null => list(t),
+                    _ => None,
+                }
+            }
             Expr::Int(_) => is(Type::Integer),
             Expr::Float(_) => is(Type::Float),
             Expr::Str(_) => is(Type::String),
@@ -1745,10 +1790,14 @@ impl<'a> Typer<'a> {
             Expr::Agg(a, _, arg) => match (a, arg) {
                 (Agg::Count, _) | (_, None) => is(Type::Integer),
                 (Agg::Avg, _) => is(Type::Float),
-                (Agg::Sum, Some(x)) => self.certain(x).filter(number),
+                (Agg::Sum, Some(x)) => match self.certain(x).filter(number_or_null)? {
+                    // the sum of no values is 0
+                    Certain::Is(Type::Null) => is(Type::Integer),
+                    number => Some(number),
+                },
                 (Agg::Min | Agg::Max, Some(x)) => self.certain(x),
                 (Agg::Collect, Some(x)) => match self.certain(x)? {
-                    Certain::Is(t) if scalar(&t) || t.is_temporal() => list(t),
+                    Certain::Is(t) if scalar(&t) || t.is_temporal() || t == Type::Null => list(t),
                     _ => None,
                 },
             },
@@ -1920,6 +1969,7 @@ fn entry_rules(
     json: &str,
     name: &str,
     key: &str,
+    constructed: bool,
 ) -> Result<Vec<Rule>, String> {
     let c = format!("h.{}", quote(held));
     let t = format!("h.{}", quote(json));
@@ -1943,6 +1993,10 @@ fn entry_rules(
         ),
         ValueType::Json => ("a list", is("array", "text"), "a list"),
         // the held value is packed to a blob (`Keep::Vector`), which checks length and finiteness
+        // `vector()` also reads the JSON text of a list (#977), which the packing checks
+        ValueType::Vector if constructed => {
+            ("a list", format!("({t} IN ('array', 'text'))"), "a list")
+        }
         ValueType::Vector => ("a list", format!("({t} = 'array')"), "a list"),
         ValueType::Any => (
             "an integer, a float, or a string (the property has no declared type, so a boolean or a list would read back as another type)",
@@ -2170,7 +2224,7 @@ impl<'a> Writer<'a> {
                     if p.value_type == ValueType::Bytes {
                         self.bytes.insert(held.clone());
                     }
-                    entry_rules(p.value_type, &held, &json, &p.name, entry.key)
+                    entry_rules(p.value_type, &held, &json, &p.name, entry.key, false)
                 }
                 None => {
                     self.vector_of_entry(value);
@@ -2627,7 +2681,8 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             | Clause::Merge { .. }
             | Clause::MergeRelationship { .. }
             | Clause::Set(_)
-            | Clause::Delete { .. } => {}
+            | Clause::Delete { .. }
+            | Clause::Union { .. } => {}
         }
     }
     out
@@ -2667,6 +2722,8 @@ struct Reads {
     /// columns read; `None` for all of them.
     entities: Vec<(VarId, String, String, Option<BTreeSet<String>>)>,
     values: Vec<(VarId, String)>,
+    /// The element variables of lists, which the value binds itself.
+    elements: Vec<VarId>,
 }
 
 /// One column of an item, compiled.
@@ -2795,12 +2852,18 @@ impl<'a> Writer<'a> {
                 (*v, None)
             }
             e => {
+                if let Expr::Quant(_, x, ..) | Expr::Comprehension(x, ..) = e {
+                    out.elements.push(*x);
+                }
                 for x in resolve::children(e) {
                     self.reads(x, out, span)?;
                 }
                 return Ok(());
             }
         };
+        if out.elements.contains(&v) {
+            return Ok(());
+        }
         match &self.typer.b.vars[v].kind {
             VarKind::Value(t) => {
                 if !holds(t) {
@@ -3248,7 +3311,7 @@ impl<'a> Writer<'a> {
             }
             match &value {
                 NewValue::Null => {}
-                NewValue::Entry(base, keys, json, _) => {
+                NewValue::Entry(base, keys, json, constructed) => {
                     item.keeps
                         .push((Keep::Entry(base, keys.clone()), held.clone()));
                     item.keeps
@@ -3272,7 +3335,8 @@ impl<'a> Writer<'a> {
                         if p.value_type == ValueType::Bytes {
                             self.bytes.insert(held.clone());
                         }
-                        entry_rules(p.value_type, &held, json, &p.name, name)
+                        let constructed = constructed.is_some();
+                        entry_rules(p.value_type, &held, json, &p.name, name, constructed)
                     };
                     let rules = match entry {
                         Ok(rules) => rules,
@@ -4070,6 +4134,12 @@ fn compile_part(
                 .filter(|e| !before.contains(e) && !created.contains(e));
             for e in unbound {
                 if read.iter().any(|x| resolve::mentions(x, e)) {
+                    if carrying {
+                        return Err(chain::refuse(
+                            text_,
+                            "a WITH after a write does not read the ends of a relationship: name the nodes in the pattern, and pass them on",
+                        ));
+                    }
                     return Err(w.refuse(
                         Span::default(),
                         "RETURN after a write does not read the ends of a relationship: name the nodes in the pattern, and return them".to_owned(),
@@ -4741,20 +4811,19 @@ fn compile_part(
     let mut binds: Vec<Bind> = planned.reading_binds.clone();
     if let Some((plan, b)) = &planned.returning {
         let sql = render::render(plan, dialect);
-        // A node or relationship whose key is null would be null to the part that reads it.
-        // What this statement made has a key, so a row elsewhere in its table refuses nothing.
+        // A node or relationship is read back by its key, and one whose key is null would read
+        // as nulls. What this statement made has a key, so a row elsewhere in its table refuses
+        // nothing.
         for (v, _) in &returned {
-            if created.contains(v) || link.is_some_and(|l| l.made.contains(v)) {
+            if created.contains(v)
+                || deleted.contains(v)
+                || link.is_some_and(|l| l.made.contains(v))
+            {
                 continue;
             }
             let (table, key) = match &bound.vars[*v].kind {
-                VarKind::Value(_) => continue,
                 VarKind::Node { labels } if labels.len() == 1 => {
                     let source = &mapping.nodes[labels[0]];
-                    // the `RETURN` of the last part reads a key of one column as any write does
-                    if !carrying && (link.is_none() || source.key.len() == 1) {
-                        continue;
-                    }
                     // the next part finds the node again by its key, and would find every row
                     // that shares one
                     if carrying {
@@ -4762,20 +4831,37 @@ fn compile_part(
                     }
                     (source.table.clone(), source.key.clone())
                 }
-                _ if carrying => {
+                // the next part finds it again too, so its table must take what a write needs
+                VarKind::Relationship { .. } if carrying => {
                     let entity = w.entity(*v, Span::default())?;
                     (entity.table, vec![entity.key])
                 }
+                // a `RETURN` only reads the row, which may be of a view
+                VarKind::Relationship { sources, .. } => match sources.as_slice() {
+                    [source] => match &mapping.relationships[*source].origin {
+                        RelationshipOrigin::Table { table, key } => (table.clone(), key.clone()),
+                        _ => continue,
+                    },
+                    _ => continue,
+                },
                 _ => continue,
             };
             for column in &key {
-                steps.push(check_step(refusal(
+                let check = check_step(refusal(
                     SET_PROPERTY,
                     &format!(
                         "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
                     ),
-                    &format!("FROM main.{} WHERE {} IS NULL", quote(&table), quote(column)),
-                )));
+                    &format!(
+                        "FROM main.{} WHERE {} IS NULL",
+                        quote(&table),
+                        quote(column)
+                    ),
+                ));
+                // two variables may be rows of one table
+                if !steps.contains(&check) {
+                    steps.push(check);
+                }
             }
         }
         if carrying {

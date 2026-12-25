@@ -68,6 +68,7 @@ mod exact_sum;
 mod fileid;
 #[cfg(feature = "analytics")]
 mod fork_safe;
+mod fts;
 mod import;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
@@ -113,6 +114,7 @@ pub use analytics::CopyWork;
 pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
 pub use error::Error;
+pub use fts::fts_text;
 pub use humemdb_cypher::mapping::Mapping;
 /// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
 pub use humemdb_cypher::resolve::Type;
@@ -432,6 +434,9 @@ struct Shared {
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
+    /// The read-only connections of the read-only transactions ([`Database::begin_read`]): apart
+    /// from `readers`, so that a block that lasts never leaves a read waiting for a reader.
+    snapshots: Pool,
     /// The transaction block that holds the writer: a call on the `Database` from its thread
     /// that needs the writer would wait for itself.
     holder: Mutex<Option<Hold>>,
@@ -597,6 +602,20 @@ fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
     vector_sql::pgvector_operators(sql).map_err(Error::Misuse)
 }
 
+/// The statement from its first word on, past blanks and comments.
+fn after_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        sql = if let Some(line) = sql.strip_prefix("--") {
+            line.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(block) = sql.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, rest)| rest)
+        } else {
+            return sql;
+        };
+    }
+}
+
 /// The [`Kind`] of a text: its first word (ASCII letters, after white space), ignoring case. It
 /// allocates nothing and looks at the word once.
 fn sql_kind(sql: &str) -> Kind {
@@ -708,6 +727,7 @@ impl Database {
         }
         self.shared.writer.drain();
         self.shared.readers.drain();
+        self.shared.snapshots.drain();
         if !self.checksums()? {
             return Err(Error::Open(
                 "the file has no checksums after VACUUM: it was rewritten with another page \
@@ -779,10 +799,21 @@ impl Database {
                 readers: Pool::new(
                     readers,
                     true,
-                    options.progress,
+                    options.progress.clone(),
                     options.checksums,
                     options.durability,
                 ),
+                snapshots: Pool {
+                    // as many blocks at once as wanted, and no more kept idle than readers
+                    keep: readers,
+                    ..Pool::new(
+                        usize::MAX,
+                        true,
+                        options.progress,
+                        options.checksums,
+                        options.durability,
+                    )
+                },
                 holder: Mutex::new(None),
                 blocks: AtomicU64::new(0),
                 first_thread: AtomicU64::new(0),
@@ -880,37 +911,18 @@ impl Database {
         {
             conn.take_settings(&self.shared)?;
             // a read only statement leaves nothing for the writer's after-statement steps
-            if let Some(found) = self.read_checked(&conn, sql, kind, params)? {
+            if let Some(found) = conn.read_checked(sql, kind, params)? {
                 return Ok(found);
             }
             return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
         }
         if plain_read
             && let Some(reader) = self.reader()?
-            && let Some(found) = self.read_checked(&reader, sql, kind, params)?
+            && let Some(found) = reader.read_checked(sql, kind, params)?
         {
             return Ok(found);
         }
         self.on_writer(|c| c.query_with(&self.shared, sql, kind, params))
-    }
-
-    /// A read on `c`, a reader or the idle writer, when the statement is read only and does not
-    /// read the connection's own state; `None` when it is not, and the writer has to run it.
-    fn read_checked(
-        &self,
-        c: &Connection,
-        sql: &str,
-        kind: Kind,
-        params: &[Value],
-    ) -> Result<Option<Rows>> {
-        c.seen.state.store(false, Ordering::Relaxed);
-        let mut st = c.prepare_as(sql, kind)?;
-        if st.readonly() && !c.seen.state.load(Ordering::Relaxed) {
-            return rows(&mut st, params).map(Some);
-        }
-        // not a read after all: this statement is not kept
-        st.discard();
-        Ok(None)
     }
 
     /// The declared type of each column of a SQL statement in its table (SQLite's
@@ -1063,6 +1075,60 @@ impl Database {
         tx.conn().begin(&self.shared)?;
         *lock(&self.shared.holder) = Some(hold);
         Ok(tx)
+    }
+
+    /// Run `f` in one read-only transaction: every SQL and Cypher read in it sees the database as
+    /// it was when the block began, also while this or another process commits. It runs on a
+    /// read-only connection of its own and never holds the write lock, so writers go on. A write
+    /// in it fails with [`Error::Misuse`], and every read in it runs on SQLite, not on the DuckDB
+    /// copy. While it is open, SQLite cannot restart the WAL file, so a long one lets that file
+    /// grow. It needs a database in a file.
+    pub fn read_transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let conn = self.read_snapshot()?;
+        // the drop of `conn` rolls back, which ends a read
+        f(&Transaction {
+            conn: &conn,
+            shared: &self.shared,
+        })
+    }
+
+    /// [`Database::read_transaction`] for a caller that cannot pass a closure, such as Python's
+    /// `with conn.transaction(read_only=True):`. It ends at [`OwnedTransaction::commit`],
+    /// [`OwnedTransaction::rollback`], or its drop.
+    pub fn begin_read(&self) -> Result<OwnedTransaction> {
+        let conn = self.read_snapshot()?.into_inner();
+        Ok(OwnedTransaction {
+            shared: self.shared.clone(),
+            conn: Some(conn),
+            // no [`Hold`]: it does not hold the writer
+            block: u64::MAX,
+        })
+    }
+
+    /// A read-only connection in a read transaction that has its snapshot.
+    fn read_snapshot(&self) -> Result<Lease<'_>> {
+        let sh = &*self.shared;
+        if sh.path.is_none() {
+            return Err(Error::Misuse(
+                "a read-only transaction needs a database in a file: a database in memory has no \
+                 WAL, so no connection can keep one state while another writes. Use a transaction \
+                 that can write instead"
+                    .into(),
+            ));
+        }
+        if self.writer_has_local() {
+            return Err(Error::Misuse(
+                "a read-only transaction runs on a connection of its own, which does not see the \
+                 temp tables, views, and attached databases of this handle: drop or detach them \
+                 first, or use a transaction that can write"
+                    .into(),
+            ));
+        }
+        self.solo();
+        let conn = sh.snapshots.get(&sh.target, true, &sh.file_id, None)?;
+        conn.take_settings(sh)?;
+        conn.begin_read(sh)?;
+        Ok(conn)
     }
 
     /// The analytical copy's entry point (#22, feature `analytics`), for the tests and the smoke
@@ -1282,8 +1348,42 @@ impl Transaction<'_> {
         pgvector(sql)
     }
 
+    /// Refuse, in a read-only transaction, what writes.
+    fn writable(&self) -> Result<()> {
+        if self.conn.writer {
+            return Ok(());
+        }
+        Err(Error::Misuse(READ_ONLY.into()))
+    }
+
+    /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
+    fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let start = after_comments(sql);
+        let kind = sql_kind(start);
+        if explains_a_read(start) {
+            if let Some(rows) = self.conn.read_checked(sql, Kind::Other, params)? {
+                return Ok(rows);
+            }
+        } else if first_word(sql).is_some_and(|w| !STATEMENT_WORDS.contains(&w.as_str())) {
+            // no statement begins so: SQLite's own error, from a text that cannot be a PRAGMA
+            self.conn.prepare_as(sql, Kind::Other)?;
+        } else if kind == Kind::Read {
+            let asked = if vector_sql::mentions(sql) {
+                self.conn.vector_search(self.shared, sql)?
+            } else {
+                None
+            };
+            let sql = asked.as_deref().unwrap_or(sql);
+            if let Some(rows) = self.conn.read_checked(sql, kind, params)? {
+                return Ok(rows);
+            }
+        }
+        Err(Error::Misuse(READ_ONLY.into()))
+    }
+
     /// Run one SQL statement that returns no rows; the number of rows it changed.
     pub fn execute(&self, sql: &str, params: &[Value]) -> Result<usize> {
+        self.writable()?;
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_with(self.shared, sql, params))
     }
@@ -1291,6 +1391,7 @@ impl Transaction<'_> {
     /// Run SQL statements separated by semicolons, without parameters. A transaction
     /// statement among them is refused, as [`Database::transaction`] says.
     pub fn execute_batch(&self, sql: &str) -> Result<()> {
+        self.writable()?;
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || self.conn.execute_batch_with(self.shared, sql))
     }
@@ -1299,6 +1400,9 @@ impl Transaction<'_> {
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         let sql = &*self.pgvector(sql)?;
         self.sql(sql, || {
+            if !self.conn.writer {
+                return self.read(sql, params);
+            }
             self.conn
                 .query_with(self.shared, sql, sql_kind(sql), params)
         })
@@ -1329,12 +1433,14 @@ impl Transaction<'_> {
             }
             return Ok((changes, last));
         }
+        self.writable()?;
         self.sql(sql, || self.conn.change_many(sql, batch))
     }
 
     /// Import a file in the transaction, under a savepoint: a failed import undoes only itself
     /// ([`Database::import_file`]).
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        self.writable()?;
         import::import_file(self, path.as_ref(), options)
     }
 
@@ -1345,6 +1451,7 @@ impl Transaction<'_> {
         rows: &mut dyn RowSource,
         options: &ImportOptions,
     ) -> Result<Imported> {
+        self.writable()?;
         import::import_rows(self, rows, options)
     }
 
@@ -1361,6 +1468,7 @@ impl Transaction<'_> {
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
     #[doc(hidden)]
     pub fn begin_call(&self) -> Result<()> {
+        self.writable()?;
         self.conn.block_open()?;
         self.conn.execute_batch("SAVEPOINT humemdb_call")?;
         Ok(())
@@ -1390,6 +1498,10 @@ impl Transaction<'_> {
     /// The declared types of a statement's columns, as [`Database::declared_types`].
     pub fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         let sql = &*self.pgvector(sql)?;
+        // preparing a PRAGMA can already set it
+        if sql_kind(after_comments(sql)) != Kind::Read {
+            self.writable()?;
+        }
         self.sql(sql, || self.conn.declared_types(sql))
     }
 
@@ -1402,9 +1514,14 @@ impl Transaction<'_> {
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         self.statement(query, || {
-            self.conn
-                .cypher(self.shared, query, params, false, None)
-                .and_then(Ran::rows)
+            let read_only = !self.conn.writer;
+            match self
+                .conn
+                .cypher(self.shared, query, params, read_only, None)?
+            {
+                Ran::NotRead(..) if read_only => Err(Error::Misuse(READ_ONLY.into())),
+                ran => ran.rows(),
+            }
         })
     }
 
@@ -1541,6 +1658,7 @@ impl OwnedTransaction {
 
     /// Import a file in the transaction, as [`Transaction::import_file`].
     pub fn import_file(&self, path: impl AsRef<Path>, options: &ImportOptions) -> Result<Imported> {
+        self.tx().writable()?;
         import::import_file(self, path.as_ref(), options)
     }
 
@@ -1551,6 +1669,7 @@ impl OwnedTransaction {
         rows: &mut dyn RowSource,
         options: &ImportOptions,
     ) -> Result<Imported> {
+        self.tx().writable()?;
         import::import_rows(self, rows, options)
     }
 
@@ -1592,6 +1711,12 @@ impl OwnedTransaction {
         self.held().explain(query, params)
     }
 
+    /// Whether this is a read-only transaction ([`Database::begin_read`]).
+    #[doc(hidden)]
+    pub fn is_read_only(&self) -> bool {
+        !self.conn().writer
+    }
+
     /// Whether the transaction is still open, as [`Transaction::is_open`].
     pub fn is_open(&self) -> bool {
         self.tx().is_open()
@@ -1629,7 +1754,11 @@ impl Drop for OwnedTransaction {
             *holder = None;
         }
         drop(holder);
-        self.shared.writer.put(self.conn.take());
+        let pool = match &self.conn {
+            Some(c) if !c.writer => &self.shared.snapshots,
+            _ => &self.shared.writer,
+        };
+        pool.put(self.conn.take());
     }
 }
 
@@ -1673,6 +1802,8 @@ struct Pool {
     idle: Mutex<Idle>,
     freed: Condvar,
     max: usize,
+    /// The most connections kept idle: a returned one past that is closed.
+    keep: usize,
     readonly: bool,
     /// For the writer: what its authorizer saw, kept across a reopen.
     seen: Option<Arc<Seen>>,
@@ -1722,6 +1853,7 @@ impl Pool {
             }),
             freed: Condvar::new(),
             max,
+            keep: max,
             readonly,
             seen: (!readonly).then(Arc::default),
             progress,
@@ -1913,13 +2045,21 @@ impl Pool {
     fn put(&self, conn: Option<Box<Connection>>) {
         let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
         let mut idle = lock(&self.idle);
-        match conn {
-            Some(c) => idle.conns.push(c),
-            None => idle.open -= 1,
-        }
+        let surplus = match conn {
+            Some(c) if idle.conns.len() < self.keep => {
+                idle.conns.push(c);
+                None
+            }
+            lost_or_surplus => {
+                idle.open -= 1;
+                lost_or_surplus
+            }
+        };
         let waiting = idle.waiting > 0;
         let next = idle.next > 0;
         drop(idle);
+        // closed with the pool unlocked
+        drop(surplus);
         if next {
             // one woken thread might be one that has to let the next turn go first
             self.freed.notify_all();
@@ -2147,6 +2287,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
             }
         })?;
     }
+    fts::register(conn)?;
     Ok(())
 }
 
@@ -2254,11 +2395,16 @@ fn open_sqlite_at(
         // changes an answer. Memory-mapped reads stay off: the checksum VFS refuses them anyway
         // (`cksmFetch`), and an I/O error under mmap is a signal that ends the process.
         conn.execute_batch(&format!(
-            "PRAGMA journal_size_limit = {LOG_LIMIT}; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0"
+            "PRAGMA journal_size_limit = {LOG_LIMIT}; PRAGMA cache_size = -32768; PRAGMA mmap_size = 0; \
+             PRAGMA wal_autocheckpoint = {CHECKPOINT_PAGES}"
         ))?;
     }
     Ok(conn)
 }
+
+/// The pages in the log after which a commit also copies the log into the database file. SQLite's own default is 1,000;
+/// with 4,000 fewer commits pay for that copy (#911).
+const CHECKPOINT_PAGES: i64 = 4_000;
 
 /// The size that SQLite cuts the log file back to when the log restarts.
 const LOG_LIMIT: i64 = 64 << 20;
@@ -2392,6 +2538,14 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
 /// statement at each `;`, which took quadratic time for a text with many `;` in a string (#819).
 /// A test holds it equal to `sqlite3_complete` on the scripts of the suite.
 fn statements_of(sql: &str) -> Vec<&str> {
+    let mut parts = cut_statements(sql);
+    // a part of comments and blanks only is not a statement
+    parts.retain(|p| first_word(p).is_some());
+    parts
+}
+
+/// Every part that [`statements_of`] cuts, also one that is no statement.
+fn cut_statements(sql: &str) -> Vec<&str> {
     // the states and tokens of sqlite3_complete (complete.c)
     const TRANS: [[u8; 8]; 8] = [
         // ;  WS OTHER EXPLAIN CREATE TEMP TRIGGER END
@@ -2455,6 +2609,34 @@ fn statements_of(sql: &str) -> Vec<&str> {
                 i = end;
                 OTHER
             }
+            // a byte-order mark where a token begins is a blank to SQLite
+            0xef if bytes[i..].starts_with("\u{feff}".as_bytes()) => {
+                i += 2;
+                WS
+            }
+            // a variable takes its `(...)` with it, whatever that holds (`$a(;)` is one token)
+            b'$' | b'@' | b':' | b'#' => {
+                let mut named = false;
+                while i + 1 < n {
+                    match bytes[i + 1] {
+                        c if id_char(c) => (named, i) = (true, i + 1),
+                        b':' if bytes.get(i + 2) == Some(&b':') => i += 2,
+                        b'(' if named => {
+                            let space = |c: &u8| c.is_ascii_whitespace() || *c == 0x0b;
+                            i += 1;
+                            while i + 1 < n && !space(&bytes[i + 1]) && bytes[i + 1] != b')' {
+                                i += 1;
+                            }
+                            if bytes.get(i + 1) == Some(&b')') {
+                                i += 1;
+                            }
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                OTHER
+            }
             c if id_char(c) => {
                 let mut end = i + 1;
                 while end < n && id_char(bytes[end]) {
@@ -2489,9 +2671,42 @@ fn statements_of(sql: &str) -> Vec<&str> {
     if !sql[start..].trim().is_empty() {
         parts.push(&sql[start..]);
     }
-    // a part of comments and blanks only is not a statement
-    parts.retain(|p| first_word(p).is_some());
     parts
+}
+
+/// `sql` past the blanks, comments, and `;` it starts with.
+fn past_blanks(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start_matches([' ', '\t', '\n', '\r', '\x0c', ';', '\u{feff}']);
+        sql = if let Some(line) = sql.strip_prefix("--") {
+            line.split_once('\n').map_or("", |(_, rest)| rest)
+        } else if let Some(block) = sql.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, rest)| rest)
+        } else {
+            return sql;
+        };
+    }
+}
+
+/// Refuse a text with a second statement before SQLite prepares any of it, for a text that runs
+/// as one statement. `rusqlite` finds a second one by preparing the rest of the text, and SQLite
+/// applies some PRAGMAs while it prepares them, so the refused call would change the setting
+/// (#1024).
+fn one_statement(sql: &str) -> rusqlite::Result<()> {
+    // nearly every text has no `;`, or one at its end. What follows the first `;` may be inside
+    // quoted text, so only blanks and more `;` there end the question
+    let ends = |b: u8| matches!(b, b';' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    match sql.find(';') {
+        Some(at) if !sql[at + 1..].bytes().all(ends) => {}
+        _ => return Ok(()),
+    }
+    let sql = past_blanks(sql);
+    match cut_statements(sql).first() {
+        Some(first) if !past_blanks(&sql[first.len()..]).is_empty() => {
+            Err(rusqlite::Error::MultipleStatement)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The word that says what a statement writes: its first word, or for a `WITH` the first
@@ -2544,7 +2759,7 @@ fn writing_word(sql: &str) -> Option<String> {
 fn first_word(part: &str) -> Option<String> {
     let mut rest = part;
     loop {
-        rest = rest.trim_start();
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if let Some(r) = rest.strip_prefix("--") {
             rest = r.split_once('\n').map_or("", |(_, tail)| tail);
         } else if let Some(r) = rest.strip_prefix("/*") {
@@ -2685,6 +2900,9 @@ struct Connection {
     seen: Arc<Seen>,
     /// The writer, not a reader.
     writer: bool,
+    /// A connection of the read-only transactions: its state may be older than the newest, so
+    /// what it reads of the mapping is not shared with other connections.
+    snapshot: Cell<bool>,
     /// The check that stops a statement ([`Options::progress`]), for work that runs none.
     progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
@@ -2769,6 +2987,48 @@ const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and
      statement out, and end the block to commit or roll back (return Ok or Err from \
      Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
      in Python, leave the `with` block, or raise an exception in it)";
+
+/// The words that a statement of SQLite begins with.
+const STATEMENT_WORDS: [&str; 23] = [
+    "ALTER",
+    "ANALYZE",
+    "ATTACH",
+    "BEGIN",
+    "COMMIT",
+    "CREATE",
+    "DELETE",
+    "DETACH",
+    "DROP",
+    "END",
+    "EXPLAIN",
+    "INSERT",
+    "PRAGMA",
+    "REINDEX",
+    "RELEASE",
+    "REPLACE",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "SELECT",
+    "UPDATE",
+    "VACUUM",
+    "VALUES",
+    "WITH",
+];
+
+/// Whether a text is `EXPLAIN QUERY PLAN` of a `SELECT`, `WITH`, or `VALUES`.
+fn explains_a_read(sql: &str) -> bool {
+    let mut words = sql.split_ascii_whitespace();
+    ["explain", "query", "plan"]
+        .iter()
+        .all(|w| words.next().is_some_and(|got| got.eq_ignore_ascii_case(w)))
+        && words.next().is_some_and(|w| sql_kind(w) == Kind::Read)
+}
+
+/// Why a read-only transaction refused a statement.
+const READ_ONLY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
+     WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
+     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. Write outside the block, or in a transaction that is not \
+     read-only";
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -3014,6 +3274,7 @@ impl Connection {
             ended: RefCell::new(None),
             seen,
             writer,
+            snapshot: Cell::new(false),
             progress: progress.cloned(),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
@@ -4008,6 +4269,65 @@ impl Connection {
         Ok(())
     }
 
+    /// Begin a read transaction on a read-only connection and take its snapshot now: `BEGIN`
+    /// alone reads nothing, so the state would be that of the first read.
+    fn begin_read(&self, sh: &Shared) -> Result<()> {
+        self.ended.replace(None);
+        self.snapshot.set(true);
+        self.conn.execute_batch("BEGIN")?;
+        // the first read takes the snapshot, and everything below is read in it
+        let schema: i64 = self
+            .conn
+            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+        // a shared mapping of this schema is this snapshot's when its version is too; else it is
+        // read here, so that the Cypher of the block does not read it for each statement
+        let known = lock(&sh.mapping)
+            .clone()
+            .filter(|(v, _)| v.schema == schema);
+        self.watch_in_snapshot(known.as_ref().map(|(_, m)| m.as_ref()));
+        let mut version = self.mapping_version(sh)?;
+        if known.is_none_or(|(v, _)| v != version) {
+            match catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph) {
+                Ok(m) => {
+                    self.note_traversal(sh, &m)?;
+                    self.watch(sh, &m);
+                    self.watch_in_snapshot(Some(&m));
+                    version = self.mapping_version(sh)?;
+                    *lock(&sh.mapping) = Some((version, Arc::new(m)));
+                }
+                Err(e) if is_interrupt(&e) => return Err(e),
+                // the statement that needs the mapping says what is wrong with it
+                Err(_) => {}
+            }
+        }
+        // the programs compiled here are cached where the version says all of the mapping: not
+        // beside an open graph, whose rows also change it
+        self.txn_start
+            .set((!sh.open_graph && self.watched.borrow().is_empty()).then_some(version));
+        Ok(())
+    }
+
+    /// The watched names of a read-only transaction are those of its own snapshot, not the
+    /// newest shared ones: an older state may lack the open graph that they are looked up in.
+    fn watch_in_snapshot(&self, mapping: Option<&Mapping>) {
+        self.watched
+            .replace(mapping.map(catalog::watched).unwrap_or_default());
+        self.held_seen.set((-1, -1, -1, 0));
+    }
+
+    /// A read, when the statement is read only and does not read the connection's own state;
+    /// `None` when it is not, and the writer has to run it.
+    fn read_checked(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Option<Rows>> {
+        self.seen.state.store(false, Ordering::Relaxed);
+        let mut st = self.prepare_as(sql, kind)?;
+        if st.readonly() && !self.seen.state.load(Ordering::Relaxed) {
+            return rows(&mut st, params).map(Some);
+        }
+        // not a read after all: this statement is not kept
+        st.discard();
+        Ok(None)
+    }
+
     /// Record that SQLite rolled the block's transaction back at this statement.
     fn end_block_at(&self, text: &str) {
         let text = text.trim();
@@ -4103,7 +4423,7 @@ impl Connection {
     /// back.
     fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
         let now = sh.watched_gen.load(Ordering::Acquire);
-        if now != self.watched_gen.get() {
+        if now != self.watched_gen.get() && !self.snapshot.get() {
             *self.watched.borrow_mut() = lock(&sh.watched).clone();
             self.watched_gen.set(now);
             self.held_seen.set((-1, -1, -1, 0));
@@ -4430,7 +4750,14 @@ impl Connection {
                     Some(p) => Ok(p),
                     None => self.compile(sh, query, &types(), version, true).map(|p| {
                         let p = Arc::new(p);
-                        lock(&sh.programs).insert(key, version, p.clone());
+                        // a block of an older state than the shared one leaves the cache to others
+                        let older = self.snapshot.get()
+                            && lock(&sh.mapping)
+                                .as_ref()
+                                .is_some_and(|(v, _)| *v != version);
+                        if !older {
+                            lock(&sh.programs).insert(key, version, p.clone());
+                        }
                         p
                     }),
                 };
@@ -4449,7 +4776,8 @@ impl Connection {
             return Ok(Ran::NotRead(version, program));
         }
         #[cfg(feature = "analytics")]
-        if program.scan && reads_only && sh.path.is_some() && !self.route_off.get() {
+        // inside a transaction the read stays on SQLite: the copy may hold another state
+        if program.scan && reads_only && was_auto && sh.path.is_some() && !self.route_off.get() {
             return Ok(Ran::Heavy(version, program));
         }
         Ok(Ran::Rows(self.run(&program, params)?))
@@ -4635,7 +4963,7 @@ impl Connection {
         clean: bool,
     ) -> Result<Program> {
         let load = || -> Result<Arc<Mapping>> {
-            if clean {
+            if clean && !self.snapshot.get() {
                 let held = lock(&sh.mapping)
                     .as_ref()
                     .filter(|(v, _)| *v == version)
@@ -4655,6 +4983,11 @@ impl Connection {
             } else {
                 // not the snapshot a later statement reads: it may be rolled back, so it neither
                 // tells nor clears the notice of the one that is held
+                if self.snapshot.get()
+                    && let Some((_, m)) = lock(&sh.mapping).as_ref().filter(|(v, _)| *v == version)
+                {
+                    return Ok(m.clone());
+                }
                 Ok(Arc::new(catalog::mapping(
                     &self.conn,
                     sh.declared.as_ref(),
@@ -4808,7 +5141,7 @@ impl Connection {
                     // "pass bytes" would not work where bytes under the key are refused too
                     if let (
                         ParameterCheck::MapEntries { list, bytes, .. },
-                        CheckedValue::Maps(Some(Unkept::NotBytes)),
+                        CheckedValue::Maps(Some(Unkept::NotBytes | Unkept::TwoKinds)),
                     ) = (check, value)
                     {
                         value::check_read_bytes(p, &value::with_bytes(v, *list, bytes))?;
@@ -5854,6 +6187,34 @@ mod tests {
     /// Readers opened so far by a handle on a file.
     fn readers_opened(db: &Database) -> usize {
         lock(&db.shared.readers.idle).open
+    }
+
+    #[test]
+    fn read_only_transactions_leave_little_behind() {
+        let dir = std::env::temp_dir().join(format!("humemdb-1016-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = super::Options::default().with_checksums(false);
+        let db = Database::open_with(dir.join("a.db"), plain).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        let many: Vec<_> = (0..9).map(|_| db.begin_read().unwrap()).collect();
+        // a block that is open keeps the old page layout
+        let refused = db.enable_checksums().is_err() && !db.checksums().unwrap();
+        drop(many);
+        let open = lock(&db.shared.snapshots.idle).open;
+
+        // a block of an old schema leaves the shared programs as they are
+        let old = db.begin_read().unwrap();
+        db.execute_batch("CREATE TABLE u(id INTEGER PRIMARY KEY)")
+            .unwrap();
+        db.cypher("MATCH (n:t) RETURN count(*) AS n", &[]).unwrap();
+        let entries = db.cache_stats().entries;
+        old.cypher("MATCH (n:t) RETURN count(*) AS m", &[]).unwrap();
+        let added = db.cache_stats().entries - entries;
+        drop(old);
+        db.enable_checksums().unwrap();
+        assert_eq!((refused, open, added), (true, 4, 0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

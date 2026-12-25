@@ -56,6 +56,13 @@ def repair_checksums(database: str | os.PathLike[str]) -> None:
     it meanwhile. It rewrites every page, so it needs room for a second copy of the file.
     """
 
+def fts_text(text: str) -> str:
+    """The full-text query that searches `text` as plain words, the SQL function `fts_text`.
+
+    For a parameter of a Cypher search. A row needs one of the words, and `bm25` ranks a row with
+    more of them first. Text with no word finds nothing.
+    """
+
 def connect(
     database: str | os.PathLike[str],
     *,
@@ -154,8 +161,13 @@ class Connection:
         """Undoes the transaction that `execute("BEGIN")` opened. ProgrammingError with none open,
         and inside a `with` block, where an exception rolls it back."""
     def close(self) -> None: ...
-    def transaction(self) -> Transaction:
-        """`with conn.transaction():` commits when the block ends and rolls back when it raises."""
+    def transaction(self, *, read_only: bool = False) -> Transaction:
+        """`with conn.transaction():` commits when the block ends and rolls back when it raises.
+
+        With `read_only=True`, every SQL and Cypher read in the block sees the database as it was
+        when the block began, also while another connection or process commits. It takes no write
+        lock, a write in it raises `ProgrammingError`, and its reads run on SQLite. It needs a
+        database in a file. While it is open the WAL file cannot be restarted, so keep it short."""
     def __enter__(self) -> Connection:
         """`with conn:` is `with conn.transaction():`."""
     def __exit__(

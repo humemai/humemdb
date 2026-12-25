@@ -38,6 +38,13 @@ pub enum Clause {
     /// `SET` or `REMOVE`.
     Set(Set),
     Delete(Delete),
+    /// `UNION` or `UNION ALL` between two parts of a query: the clauses before it end with the
+    /// `RETURN` of one part, and those after it are the next, with its own variables. Every
+    /// `Union` of one query has the same `all`.
+    Union {
+        all: bool,
+        span: Span,
+    },
 }
 
 /// `DELETE` or `DETACH DELETE`, with its targets as written.
@@ -275,6 +282,13 @@ pub enum ExprKind {
         variable: Name,
         list: Box<Expr>,
         predicate: Box<Expr>,
+    },
+    /// `[x IN list WHERE predicate | projection]`, both parts optional.
+    ListComprehension {
+        variable: Name,
+        list: Box<Expr>,
+        predicate: Option<Box<Expr>>,
+        projection: Option<Box<Expr>>,
     },
     /// A pattern used as a predicate in `WHERE`.
     Pattern(Box<PathPattern>),

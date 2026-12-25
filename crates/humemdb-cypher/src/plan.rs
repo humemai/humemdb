@@ -78,9 +78,12 @@ pub enum Plan {
         skip: Option<SExpr>,
         limit: Option<SExpr>,
     },
-    /// `UNION ALL` of projections with the same columns.
+    /// Projections with the same columns, one after the other: `UNION ALL`, or with `distinct`
+    /// `UNION`, which keeps one of the rows that are equal. `distinct` says for each column
+    /// whether it is JSON text of any value, where equal numbers are written in two ways.
     Union {
         inputs: Vec<Plan>,
+        distinct: Option<Vec<bool>>,
     },
     /// A projection used as a table.
     Derived {
@@ -337,6 +340,14 @@ pub enum SExpr {
         list: Box<SExpr>,
         alias: String,
         pred: Box<SExpr>,
+    },
+    /// `item` of each element of a JSON list that passes `pred`, as a JSON list in the same
+    /// order; null for a null list. `alias.value` names the element.
+    Comprehension {
+        list: Box<SExpr>,
+        alias: String,
+        pred: Option<Box<SExpr>>,
+        item: Box<SExpr>,
     },
 }
 
@@ -687,6 +698,9 @@ impl<'a> Planner<'a> {
             entities: Vec::new(),
             search_method: SearchMethod::Scan,
             unread_tables: Vec::new(),
+            unread_checks: Vec::new(),
+            union_dedup: false,
+            union_types: Vec::new(),
             pushdown: None,
             strict: false,
             key_seeded: false,
@@ -724,20 +738,20 @@ impl<'a> Planner<'a> {
     /// all that is read). A pattern that fits after the planner has dropped joins is never
     /// refused here, because only tables that stay are counted.
     fn certainly_too_wide(&self, paths: &[Path], alts: &[Alt]) -> bool {
-        let [
-            Clause::Match {
-                optional: false,
-                paths: whole,
-                ..
-            },
-            Clause::Project(last),
-        ] = self.b.clauses.as_slice()
-        else {
+        // the statement, or the part of a UNION, that is these paths and a RETURN
+        let Some(last) = self.b.parts().find_map(|part| match part {
+            [
+                Clause::Match {
+                    optional: false,
+                    paths: whole,
+                    ..
+                },
+                Clause::Project(last),
+            ] if last.last && whole.as_slice() == paths => Some(last),
+            _ => None,
+        }) else {
             return false;
         };
-        if !last.last || whole.as_slice() != paths {
-            return false;
-        }
         let read: BTreeSet<(VarId, &str)> = last
             .items
             .iter()
@@ -932,6 +946,7 @@ impl<'a> Planner<'a> {
                 }
             }
         }
+        checks.extend(self.unread_checks.iter().cloned());
         if self.unread_tables.len() >= 2 {
             let mut tables = self.unread_tables.clone();
             tables.sort();
@@ -963,8 +978,7 @@ pub fn plan_with(
 pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Planned, Error> {
     let mut p = Planner::new(text, bound, mapping);
     p.strict = true;
-    let mut plan = p.run(&bound.clauses)?;
-    p.prune(&mut plan)?;
+    let plan = p.statement()?;
     let checks = p.checks();
     Ok(Planned {
         plan,
@@ -987,8 +1001,7 @@ pub fn plan_searching(
     let mut p = Planner::new(text, bound, mapping);
     p.node_columns = node_columns;
     p.search_method = method;
-    let mut plan = p.run(&bound.clauses)?;
-    p.prune(&mut plan)?;
+    let plan = p.statement()?;
     let checks = p.checks();
     Ok(Planned {
         plan,
@@ -1012,6 +1025,11 @@ pub struct Probe {
 
 /// The probe of the filtered vector search of a read, if it has one.
 pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Option<Probe>, Error> {
+    // the parts of a UNION always rank the selected rows: the exact answer, which the index plan
+    // gives too on a flat index, and may not on a trained IVF index, where it is approximate
+    if bound.union_all().is_some() {
+        return Ok(None);
+    }
     let Some(s) = bound.clauses.iter().find_map(|c| match c {
         Clause::Search(s) if s.prefilter.is_some() => Some(s),
         _ => None,
@@ -1403,6 +1421,13 @@ struct Planner<'a> {
     /// statement keep as joins, one for each pattern (of the first way to match its clause),
     /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
     unread_tables: Vec<String>,
+    /// The checks of the unread patterns of the parts of a `UNION` planned before.
+    unread_checks: Vec<String>,
+    /// The statement is a `UNION`: the rows of each part's `RETURN` are compared with those of
+    /// the others.
+    union_dedup: bool,
+    /// The types of the columns of a `UNION`, empty without one.
+    union_types: Vec<Type>,
     /// The filter of the `MATCH` that is being planned: a search takes the tests that read one
     /// node only into its start (#668).
     pushdown: Option<Expr>,
@@ -1647,6 +1672,11 @@ impl Planner<'_> {
             }
             // true or false; its own comparisons are noted where they are planned
             Expr::Exists(..) | Expr::Quant(..) => {}
+            // its elements come from the list's columns or from the item's
+            Expr::Comprehension(_, list, _, item) => {
+                self.origin(list, out);
+                self.origin(item, out);
+            }
             Expr::MapProjection(v, all, entries) => {
                 if *all {
                     self.columns_of(*v, None, out);
@@ -1672,6 +1702,8 @@ impl Planner<'_> {
                 .collect(),
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => any_of(xs),
             Expr::Index(x, _) => self.kinds(x),
+            Expr::Comprehension(v, list, _, item) if **item == Expr::Var(*v) => self.kinds(list),
+            Expr::Comprehension(_, _, _, item) => self.kinds(item),
             Expr::Case(_, branches, otherwise) => branches
                 .iter()
                 .map(|(_, then)| then)
@@ -1758,6 +1790,9 @@ impl Planner<'_> {
                 .any(|a| matches!(a, Expr::Var(v) if self.has_temporal(*v))),
             Expr::Var(v) => self.tagged.contains(v),
             Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(|x| self.tagged_inside(x)),
+            Expr::Comprehension(_, list, _, item) => {
+                self.tagged_inside(list) || self.tagged_inside(item)
+            }
             Expr::Agg(_, _, Some(x))
             | Expr::Field(x, _)
             | Expr::Index(x, _)
@@ -1831,6 +1866,50 @@ impl Planner<'_> {
         Ok(())
     }
 
+    /// The plan of a whole read: of its clauses, or of each part of a `UNION` in turn.
+    fn statement(&mut self) -> Result<Plan, Error> {
+        let b = self.b;
+        let Some(all) = b.union_all() else {
+            let mut plan = self.run(&b.clauses)?;
+            self.prune(&mut plan)?;
+            return Ok(plan);
+        };
+        self.union_dedup = !all;
+        self.union_types = b.columns(self.m).into_iter().map(|(_, t)| t).collect();
+        let mut inputs = Vec::new();
+        let mut entities = None;
+        for part in b.parts() {
+            let mut plan = self.run(part)?;
+            self.prune(&mut plan)?;
+            inputs.push(plan);
+            // each part has its own unread patterns: their rows add up, and do not multiply
+            self.check_unread();
+            let part = std::mem::take(&mut self.entities);
+            match &entities {
+                None => entities = Some(part),
+                Some(first) if *first == part => {}
+                Some(_) => {
+                    return Err(self.refuse(
+                        "read.union",
+                        "the parts of a UNION ALL return a node or relationship in one column with the same properties, as from one table: return the properties you need, as in RETURN n.id AS id",
+                    ));
+                }
+            }
+        }
+        self.entities = entities.unwrap_or_default();
+        let distinct = (!all).then(|| self.union_types.iter().map(|t| *t == Type::Json).collect());
+        Ok(Plan::Union { inputs, distinct })
+    }
+
+    /// The check of the unread patterns collected so far (see [`MAX_UNREAD_PRODUCT`]).
+    fn check_unread(&mut self) {
+        let mut tables = std::mem::take(&mut self.unread_tables);
+        if tables.len() >= 2 {
+            tables.sort();
+            self.unread_checks.push(unread_product_check(&tables));
+        }
+    }
+
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
         self.run_from(Plan::Unit, clauses)
     }
@@ -1847,31 +1926,18 @@ impl Planner<'_> {
                     self.match_clause(rel, *optional, paths, filter.as_ref(), set_only)?
                 }
                 Clause::Unwind { list, var } => {
-                    if self.tagged_inside(list) {
-                        self.tagged.insert(*var);
-                    }
-                    let mut from = Columns::new();
-                    self.origin(list, &mut from);
-                    self.origins.insert(*var, from);
-                    self.kinds.insert(*var, self.kinds(list));
-                    let list = self.unwound(list)?;
                     let alias = self.name("u");
-                    let mut lay = Layout::value(col(&alias, "value"));
-                    if self.b.vars[*var].open_key {
-                        // what json_each says each element is, so that true stays apart from 1
-                        lay.props
-                            .push((OPEN_JSON_TYPE.to_owned(), col(&alias, "type")));
-                    }
-                    self.cols.insert(*var, lay);
                     Plan::Unwind {
                         input: Box::new(rel),
-                        list,
+                        list: self.bind_element(*var, list, &alias)?,
                         alias,
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
                 // a write plans its reading part only (`plan_write`)
-                Clause::Create { .. }
+                // `statement` plans each part on its own, and a write has no UNION
+                Clause::Union { .. }
+                | Clause::Create { .. }
                 | Clause::Merge { .. }
                 | Clause::MergeRelationship { .. }
                 | Clause::Set(_)
@@ -2226,7 +2292,10 @@ impl Planner<'_> {
                 distinct: false,
             },
             1 => selects.remove(0),
-            _ => Plan::Union { inputs: selects },
+            _ => Plan::Union {
+                inputs: selects,
+                distinct: None,
+            },
         };
         let q = self.name("m");
         let lays = shapes
@@ -3030,7 +3099,7 @@ impl Planner<'_> {
             let mut from = Columns::new();
             self.origin(&it.expr, &mut from);
             // the rows are told apart by this value
-            if p.distinct || (p.aggregating && !it.aggregate) {
+            if p.distinct || (p.aggregating && !it.aggregate) || (self.union_dedup && p.last) {
                 self.compare(&it.expr)?;
             }
             self.origins.entry(it.var).or_default().extend(from);
@@ -3065,7 +3134,6 @@ impl Planner<'_> {
                     }
                 }
                 _ => {
-                    let last = matches!(self.b.clauses.last(), Some(Clause::Project(q)) if std::ptr::eq(q, p));
                     // a key of a JSON column, or a value that an earlier `WITH` made from one
                     let kind = if !it.aggregate {
                         self.json_kind(&it.expr)?
@@ -3082,7 +3150,7 @@ impl Planner<'_> {
                     // what the plain value cannot tell, beside it: true and 1 read the same,
                     // and a list or a map is text there. The rows are told apart by it too.
                     // a `WITH` carries the raw type, the last clause turns it into its class
-                    let (carry, kind) = if last { (None, kind) } else { (kind, None) };
+                    let (carry, kind) = if p.last { (None, kind) } else { (kind, None) };
                     if let Some(kind) = carry {
                         let n = self.name("j");
                         // an integer and a real are one number, and a null is none: they group as one
@@ -3192,7 +3260,22 @@ impl Planner<'_> {
         };
         if p.last {
             let mut items = Vec::new();
-            for it in &p.items {
+            // a number or a string beside a JSON column of a UNION is written as JSON text
+            let own = if self.union_types.is_empty() {
+                Vec::new()
+            } else {
+                let clauses = self
+                    .b
+                    .parts()
+                    .find(|c| matches!(c.last(), Some(Clause::Project(q)) if std::ptr::eq(q, p)));
+                clauses.map_or_else(Vec::new, |c| self.b.part_columns(self.m, c))
+            };
+            for (i, it) in p.items.iter().enumerate() {
+                let quote = self.union_types.get(i) == Some(&Type::Json)
+                    && matches!(
+                        own.get(i),
+                        Some((_, Type::Integer | Type::Float | Type::String))
+                    );
                 let rel = match &self.b.vars[it.var].kind {
                     VarKind::Node { .. } => Some(false),
                     VarKind::Relationship { .. } => Some(true),
@@ -3233,6 +3316,11 @@ impl Planner<'_> {
                             }
                         }
                         None => self.output(it.var)?,
+                    };
+                    let e = if quote {
+                        SExpr::Call(SqlFn::JsonQuote, vec![e])
+                    } else {
+                        e
                     };
                     items.push((e, self.name("c")));
                     self.entities.push(None);
@@ -3425,6 +3513,81 @@ impl Planner<'_> {
             },
             _ => list,
         })
+    }
+
+    /// The list whose elements `UNWIND` and the brackets of a list bind. A stored value that is
+    /// no list is a list of that one value, with its own JSON type: of a property of an open
+    /// node or relationship, or of a JSON column. [`Planner::unwound`] does the rest.
+    fn elements_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        // a vector column always holds a list
+        if self.is_vector_prop(e) {
+            return self.unwound(e);
+        }
+        let open = matches!(e, Expr::Prop(..)) && self.b.is_open_key(self.m, e);
+        // (the variable of an open list is typed by its items, which `unwound` reads)
+        if !open && (self.b.type_of(self.m, e) != Type::Json || self.b.is_open_key(self.m, e)) {
+            return self.unwound(e);
+        }
+        // a JSON column is its own JSON text; a key of an open node is read with `->`
+        let j = if open { self.json(e)? } else { self.value(e)? };
+        let kind = SExpr::Call(SqlFn::JsonType, vec![j.clone()]);
+        let word = |w: &str| SExpr::Str(w.into());
+        Ok(SExpr::Case {
+            subject: None,
+            branches: vec![
+                (
+                    SExpr::Binary(
+                        SqlOp::Or,
+                        Box::new(SExpr::IsNull(false, Box::new(kind.clone()))),
+                        Box::new(eq(kind.clone(), word("null"))),
+                    ),
+                    SExpr::Null,
+                ),
+                (eq(kind, word("array")), j.clone()),
+            ],
+            otherwise: Some(Box::new(SExpr::Call(
+                SqlFn::JsonArray,
+                vec![SExpr::Call(SqlFn::Json, vec![j])],
+            ))),
+        })
+    }
+
+    /// Binds `v` to the elements of `list`, the rows of `json_each` under `alias`: of `UNWIND`,
+    /// or inside the brackets of a list. Gives the list as SQL, null for a null list.
+    fn bind_element(&mut self, v: VarId, list: &Expr, alias: &str) -> Result<SExpr, Error> {
+        if self.tagged_inside(list) {
+            self.tagged.insert(v);
+        }
+        // what a comparison of the variable is checked against
+        let mut from = Columns::new();
+        self.origin(list, &mut from);
+        self.origins.insert(v, from);
+        self.kinds.insert(v, self.kinds(list));
+        let list = self.elements_of(list)?;
+        let mut lay = Layout::value(col(alias, "value"));
+        if self.b.vars[v].open_key {
+            // what json_each says each element is, so that true stays apart from 1
+            lay.props
+                .push((OPEN_JSON_TYPE.to_owned(), col(alias, "type")));
+        }
+        self.cols.insert(v, lay);
+        Ok(list)
+    }
+
+    /// What `plan` gives where `v` is bound to the elements of `list` under a new alias, with the
+    /// list and the alias. `v` is unbound again after it.
+    fn with_element<T>(
+        &mut self,
+        v: VarId,
+        list: &Expr,
+        plan: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<(SExpr, String, T), Error> {
+        self.quantifiers += 1;
+        let alias = format!("q{}", self.quantifiers);
+        let list = self.bind_element(v, list, &alias)?;
+        let out = plan(self);
+        self.cols.remove(&v);
+        Ok((list, alias, out?))
     }
 
     /// A value that is a list or a map: JSON text, and a parameter sent as JSON.
@@ -3631,34 +3794,24 @@ impl Planner<'_> {
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
-                let list = self.list(list)?;
-                self.quantifiers += 1;
-                let alias = format!("q{}", self.quantifiers);
-                let col = SExpr::Column {
-                    alias: alias.clone(),
-                    name: "value".into(),
-                };
-                let mut lay = Layout::value(col);
-                if self.b.vars[*v].open_key {
-                    lay.props.push((
-                        OPEN_JSON_TYPE.to_owned(),
-                        SExpr::Column {
-                            alias: alias.clone(),
-                            name: "type".into(),
-                        },
-                    ));
-                }
-                let outer = self.cols.insert(*v, lay);
-                let pred = self.value(predicate);
-                match outer {
-                    Some(o) => self.cols.insert(*v, o),
-                    None => self.cols.remove(v),
-                };
+                let (list, alias, pred) = self.with_element(*v, list, |p| p.value(predicate))?;
                 SExpr::Quant {
                     kind: *kind,
                     list: Box::new(list),
                     alias,
-                    pred: Box::new(pred?),
+                    pred: Box::new(pred),
+                }
+            }
+            Expr::Comprehension(v, list, predicate, item) => {
+                let (list, alias, (pred, item)) = self.with_element(*v, list, |p| {
+                    let pred = predicate.as_deref().map(|x| p.value(x)).transpose()?;
+                    Ok((pred.map(Box::new), p.json(item)?))
+                })?;
+                SExpr::Comprehension {
+                    list: Box::new(list),
+                    alias,
+                    pred,
+                    item: Box::new(item),
                 }
             }
             Expr::MapProjection(v, all, entries) => {
@@ -4948,7 +5101,10 @@ impl Planner<'_> {
             return;
         }
         let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
-        if (matches!(e, Expr::Prop(..)) || value)
+        // the variable of a list inside `e` has no columns outside its brackets
+        let bound = !matches!(e, Expr::Var(v) if !self.cols.contains_key(v));
+        if bound
+            && (matches!(e, Expr::Prop(..)) || value)
             && self.may_hold_text(e)
             && matches!(self.b.type_of(self.m, e), Type::Integer | Type::Float)
         {
@@ -5217,6 +5373,7 @@ impl Planner<'_> {
                         seen = true;
                     }
                 }
+                Clause::Union { .. } => {}
                 Clause::Unwind { list, .. } => {
                     if crate::resolve::mentions(list, v) {
                         return false;
@@ -5881,13 +6038,25 @@ fn date_bounds(e: &SExpr) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one.
+/// date of one. A unit of the duration may be arithmetic on these.
 fn given(e: &SExpr) -> bool {
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
-        SExpr::Call(SqlFn::Shift | SqlFn::DatePart | SqlFn::DateOfColumn, args) => {
-            args.iter().all(given)
+        SExpr::Neg(x) => given(x),
+        SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
+            given(a) && given(b)
         }
+        SExpr::Call(
+            SqlFn::Shift
+            | SqlFn::DatePart
+            | SqlFn::DateOfColumn
+            | SqlFn::CheckedAdd
+            | SqlFn::CheckedSub
+            | SqlFn::CheckedMul
+            | SqlFn::CheckedDiv
+            | SqlFn::CheckedNeg,
+            args,
+        ) => args.iter().all(given),
         _ => false,
     }
 }

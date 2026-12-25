@@ -521,6 +521,67 @@ const WORLDS: &[World] = &[
         merging: true,
         sorted: true,
     },
+    World {
+        name: "create a node with its relationship",
+        schema: "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); \
+                 CREATE TABLE m(id INTEGER PRIMARY KEY, s TEXT, b REAL, n INTEGER DEFAULT 5); \
+                 CREATE TABLE about(e INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES m(id), dst INTEGER NOT NULL REFERENCES t(id), w REAL); \
+                 CREATE INDEX about_src ON about(src); CREATE INDEX about_dst ON about(dst); \
+                 CREATE TABLE nx(src INTEGER REFERENCES m(id), dst INTEGER REFERENCES m(id), PRIMARY KEY(src, dst)); \
+                 CREATE INDEX nx_dst ON nx(dst); \
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (t LABEL T, m LABEL M) EDGE TABLES ( \
+                 about KEY (e) SOURCE KEY (src) REFERENCES m (id) DESTINATION KEY (dst) REFERENCES t (id) LABEL ABOUT, \
+                 nx SOURCE KEY (src) REFERENCES m (id) DESTINATION KEY (dst) REFERENCES m (id) LABEL NX)",
+        single: &[
+            "MATCH (x:T {id: $a}) CREATE (:M {id: $id, s: $s})-[:ABOUT]->(x)",
+            "MATCH (x:T {id: $a}) CREATE (x)<-[:ABOUT {w: $b}]-(:M {id: $id, s: $s, b: $b})",
+            "CREATE (:M {id: $id, s: $s})-[:ABOUT]->(:T {id: $id, name: $s})",
+            "CREATE (x:T {id: $id}), (y:M {id: $id}), (y)-[:ABOUT {w: 0.5}]->(x)",
+            "MATCH (p:M {id: $a}) CREATE (:M {id: $id, s: $s})-[:NX]->(p)",
+            "MATCH (p:M {id: $a}) CREATE (p)-[:NX]->(:M {id: $id})",
+            "CREATE (:M {id: $id, s: $s})-[:NX]->(:M {id: $a})",
+            "MATCH (x:T {id: 1}) CREATE (:M {id: $id})-[:ABOUT]->(x)",
+            "MATCH (x:T {id: $a}) CREATE (:M {id: $id, b: $b})-[:ABOUT]->(x) RETURN 1 AS one",
+        ],
+        unwind: &[
+            "UNWIND $rows AS r MATCH (x:T {id: r.a}) CREATE (:M {id: r.id, s: r.s})-[:ABOUT]->(x)",
+            "UNWIND $rows AS r MATCH (x:T {id: r.a}) CREATE (:M {id: r.id, b: r.b})-[:ABOUT {w: r.b}]->(x)",
+            "UNWIND $rows AS r CREATE (:M {id: r.id, s: r.s})-[:ABOUT]->(:T {id: r.id, name: r.s})",
+            "UNWIND $rows AS r MATCH (p:M {id: r.a}) CREATE (:M {id: r.id, s: r.s})-[:NX]->(p)",
+            "UNWIND $rows AS r CREATE (:M {id: r.id})-[:NX]->(:M {id: r.a, s: r.s})",
+        ],
+        tables: &[
+            ("t", &["id", "name"]),
+            ("m", &["id", "s", "b", "n"]),
+            ("about", &["e", "src", "dst", "w"]),
+            ("nx", &["src", "dst"]),
+        ],
+        keys: &["id", "a", "b", "s"],
+        changes: &[
+            "PRAGMA foreign_keys = OFF",
+            "INSERT INTO about(src, dst) VALUES (1002, 1)",
+            "INSERT INTO nx(src, dst) VALUES (1005, 1006)",
+            "DELETE FROM about",
+            "DELETE FROM nx",
+            "PRAGMA foreign_keys = ON",
+            "CREATE TRIGGER mt AFTER INSERT ON m BEGIN UPDATE m SET s = 'u' WHERE id = new.id; END",
+            "DROP TRIGGER IF EXISTS mt",
+            "CREATE TRIGGER et AFTER INSERT ON about BEGIN UPDATE about SET w = 9 WHERE e = new.e; END",
+            "DROP TRIGGER IF EXISTS et",
+            "CREATE TEMP TRIGGER tt AFTER INSERT ON main.t BEGIN SELECT 1; END",
+            "DROP TRIGGER IF EXISTS temp.tt",
+            "CREATE TEMP TABLE t(id)",
+            "DROP TABLE IF EXISTS temp.t",
+            "DROP TRIGGER IF EXISTS mt",
+            "DROP TRIGGER IF EXISTS et",
+            "DROP TRIGGER IF EXISTS temp.tt",
+            "DROP TABLE IF EXISTS temp.t",
+        ],
+        seed: "INSERT INTO t VALUES (0, 'z'), (1, 'o'), (2, NULL), (3, 'x'); \
+               INSERT INTO m(id) VALUES (0), (1), (2), (3), (7)",
+        merging: true,
+        sorted: false,
+    },
 ];
 
 /// Twenty tables refer to the node's table: more than the sixteen that the first direct insert
@@ -627,11 +688,27 @@ fn kind_of(key: &str) -> usize {
 }
 
 fn key_value(rng: &mut Rng, key: &str, next: &mut i64, world: &World) -> Value {
+    match drawn(rng, key, next, world) {
+        // after a row with the largest key, SQLite draws a random one for a row without a key
+        Value::Integer(i64::MAX) if world.name == "create a node with its relationship" => {
+            Value::Integer(i64::MAX - 1_000_000)
+        }
+        v => v,
+    }
+}
+
+fn drawn(rng: &mut Rng, key: &str, next: &mut i64, world: &World) -> Value {
     let merging = world.merging;
     let world = world.name;
+    // the key of the matched node: mostly one that is there, so that the statement makes something
+    if world == "create a node with its relationship" && key == "a" && rng.below(10) != 0 {
+        return Value::Integer(rng.below(4) as i64);
+    }
     let key_like = matches!(key, "id") || (world == "composite key and affinity" && key == "a");
     if key_like {
-        return match rng.below(if merging { 3 } else { 10 }) {
+        // a new node of the linked world mostly takes a key that is not there
+        let linked = world == "create a node with its relationship";
+        return match rng.below(if merging && !linked { 3 } else { 10 }) {
             0 => Value::Integer(rng.below(8) as i64),
             1 => match scalar(rng, 0, 14) {
                 Value::Null => Value::Text("n".into()),
@@ -1717,4 +1794,141 @@ fn relationships_that_the_steps_refuse_are_refused_on_the_direct_path_too() {
         drop(db);
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// The shapes of #987 by hand: a node and its relationship in one statement, to a matched node or
+/// a new one, give the answer, counters, error, and rows of the steps, and the cases that are
+/// meant to run direct do.
+#[test]
+fn a_node_created_with_its_relationship_agrees_with_the_steps() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let row =
+        |i: Value, t: Value| Value::Map(BTreeMap::from([("i".to_owned(), i), ("t".to_owned(), t)]));
+    let int = Value::Integer;
+    const SINGLE: &str =
+        "MATCH (t:topic {id: $t}) CREATE (:memory {id: $i, text: $s})-[:about]->(t)";
+    const TWO: &str = "CREATE (:memory {id: $i, text: $s})-[:about]->(:topic {id: $t, name: $s})";
+    const BATCH: &str =
+        "UNWIND $rows AS r MATCH (t:topic {id: r.t}) CREATE (:memory {id: r.i})-[:about]->(t)";
+    const BOTH: &str = "UNWIND $rows AS r CREATE (:memory {id: r.i})-[:about]->(:topic {id: r.t})";
+    const NEXT: &str = "MATCH (p:memory {id: $t}) CREATE (:memory {id: $i})-[:next]->(p)";
+    const NEXTS: &str =
+        "UNWIND $rows AS r MATCH (p:memory {id: r.t}) CREATE (:memory {id: r.i})-[:next]->(p)";
+    let p = |i: Value, t: Value| vec![("i", i), ("t", t), ("s", Value::Text("x".into()))];
+    let list = |rows: Vec<Value>| vec![("rows", Value::List(rows))];
+    // (statement, parameters, whether it runs direct)
+    type Case<'a> = (&'a str, Vec<(&'a str, Value)>, bool);
+    let cases: Vec<Case<'_>> = vec![
+        (SINGLE, p(int(1), int(1)), true),
+        // a missing matched node, a duplicate key, a value of another type, a null
+        (SINGLE, p(int(2), int(9)), false),
+        (SINGLE, p(int(1), int(1)), false),
+        (SINGLE, p(Value::Text("k".into()), int(1)), false),
+        (SINGLE, p(int(3), Value::Real(1.0)), false),
+        (SINGLE, p(Value::Null, int(1)), false),
+        (TWO, p(int(40), int(40)), true),
+        (TWO, p(int(41), int(1)), false),
+        (
+            BATCH,
+            list(vec![row(int(10), int(1)), row(int(11), int(1))]),
+            true,
+        ),
+        (
+            BATCH,
+            list(vec![row(int(12), int(1)), row(int(13), int(9))]),
+            false,
+        ),
+        (
+            BATCH,
+            list(vec![row(int(14), int(1)), row(int(14), int(1))]),
+            false,
+        ),
+        (BATCH, list(vec![]), false),
+        (
+            BOTH,
+            list(vec![row(int(20), int(20)), row(int(21), int(21))]),
+            true,
+        ),
+        (
+            BOTH,
+            list(vec![row(int(22), int(22)), row(int(23), int(22))]),
+            false,
+        ),
+        // the matched node is in the table of the new one: it is read before anything is written
+        (NEXT, p(int(30), int(1)), true),
+        (NEXT, p(int(31), int(31)), false),
+        (
+            NEXTS,
+            list(vec![row(int(32), int(1)), row(int(33), int(30))]),
+            true,
+        ),
+        (
+            NEXTS,
+            list(vec![row(int(34), int(1)), row(int(35), int(34))]),
+            false,
+        ),
+    ];
+    let mut seen = Vec::new();
+    for direct in [true, false] {
+        failpoints::set_direct(direct);
+        let db = Database::open_in_memory().unwrap();
+        for q in [
+            "CREATE NODE TABLE topic(id INTEGER PRIMARY KEY, name TEXT)",
+            "CREATE NODE TABLE memory(id INTEGER PRIMARY KEY, text TEXT)",
+            "CREATE REL TABLE about(FROM memory TO topic)",
+            "CREATE REL TABLE next(FROM memory TO memory)",
+            "CREATE (:topic {id: 1})",
+        ] {
+            db.cypher(q, &[]).unwrap();
+        }
+        let mut out = Vec::new();
+        for (q, params, runs) in &cases {
+            let before = failpoints::direct_runs();
+            let r = run(&db, q, params);
+            if direct {
+                assert_eq!(
+                    failpoints::direct_runs() - before,
+                    u64::from(*runs),
+                    "{q} {params:?}: {r:?}"
+                );
+            }
+            let rows: Vec<_> = [
+                "SELECT * FROM topic ORDER BY id",
+                "SELECT * FROM memory ORDER BY id",
+                "SELECT * FROM about ORDER BY rowid",
+                "SELECT * FROM next ORDER BY rowid",
+            ]
+            .iter()
+            .map(|sql| db.query(sql, &[]).unwrap().to_values())
+            .collect();
+            out.push((r, rows));
+        }
+        seen.push(out);
+    }
+    failpoints::set_direct(false);
+    for ((a, b), (q, params, _)) in seen[0].iter().zip(&seen[1]).zip(&cases) {
+        assert_eq!(a, b, "{q} {params:?}");
+    }
+}
+
+#[test]
+fn an_open_graph_gives_the_answer_of_the_steps_for_a_node_and_its_relationship() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = Vec::new();
+    for direct in [true, false] {
+        failpoints::set_direct(direct);
+        let db = Database::open_in_memory().unwrap();
+        let mut out = Vec::new();
+        for q in [
+            "CREATE (:T {id: 1})",
+            "MATCH (t:T {id: 1}) CREATE (:M {id: 2})-[:ABOUT]->(t)",
+            "CREATE (:M {id: 3})-[:ABOUT]->(:T {id: 4})",
+            "MATCH (a)-[r]->(b) RETURN a.id, type(r), b.id ORDER BY a.id",
+        ] {
+            out.push(run(&db, q, &[]));
+        }
+        seen.push(out);
+    }
+    failpoints::set_direct(false);
+    assert_eq!(seen[0], seen[1]);
 }

@@ -58,6 +58,44 @@ refused inside a block
     - Outside a block, a read sees the last commit, and a write raises `ProgrammingError`, because the call holds the writer. In a `:memory:` database a read raises `ProgrammingError` too.
     - Inside a block, a read sees the rows inserted so far, and a write is part of the call. The block cannot end, and no second `executemany` with more than one chunk can start in it, until the call ends.
 
+## Read-only transactions
+
+A block takes the write lock, so writers wait until it ends. When several reads have to fit together and nothing is written, such as a memory, its relationships, and its history, use a read-only one:
+
+```python
+import humemdb
+
+conn = humemdb.connect("snapshot.db")
+writer = humemdb.connect("snapshot.db")
+conn.execute("CREATE TABLE memory(id INTEGER PRIMARY KEY, body TEXT)")
+
+with conn.transaction(read_only=True):
+    print(conn.execute("SELECT count(*) FROM memory").fetchone()[0])
+    writer.execute("INSERT INTO memory(body) VALUES ('new')")
+    print(conn.cypher("MATCH (m:memory) RETURN count(*) AS n").single()["n"])
+    try:
+        conn.execute("DELETE FROM memory")
+    except humemdb.ProgrammingError:
+        print("a write is refused")
+print(conn.execute("SELECT count(*) FROM memory").fetchone()[0])
+```
+
+```text
+0
+0
+a write is refused
+1
+```
+
+- The block sees the database as it was when it began, whoever commits meanwhile, another process too. It takes no write lock.
+- It takes `SELECT`, `WITH`, and `VALUES` statements that only read, `EXPLAIN QUERY PLAN` of them, and Cypher reads. A statement that SQLite cannot compile raises its own error. Anything else raises `ProgrammingError`. The block goes on after either.
+- Its reads run on SQLite, also where the DuckDB copy would answer outside it.
+- It runs on a read-only connection of its own, apart from the pool of readers. So it needs a database in a file, and it is refused while the handle has temp tables, temp views, or attached databases.
+- Keep it short. While it is open, SQLite cannot restart the WAL file, so the file grows with every write and does not shrink.
+- In Rust it is `db.read_transaction(|tx| ...)`, or `db.begin_read()` for one that you end yourself.
+
+A single `SELECT` or Cypher query needs no block: it already sees one state.
+
 ## Begin by hand
 
 Code written for `sqlite3` begins a transaction with `execute("BEGIN")` and ends it with `commit()` or `rollback()`. That works here, and it is the same transaction as `with conn.transaction():`.
@@ -135,7 +173,7 @@ A text of several SQL statements, `executescript` in Python and `execute_batch` 
 
 ## Durability
 
-A file is relaxed by default: `synchronous=NORMAL` with the write-ahead log, which is what Rails, PocketBase, and Litestream set and what SQLite recommends for WAL. A commit returns when its log record is with the operating system and the log is synced at a checkpoint, so a crash of the process loses nothing, and a power cut or an operating system crash may lose the commits since the last sync of the log, never corrupts the file, and leaves the commits that remain in order. A commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). `durability="strict"` (`Options::with_durability(Durability::Strict)` in Rust) is `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after its log is on the device, so a power cut loses no commit that was acknowledged, as far as the device honours the sync. In both, readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.
+A file is relaxed by default: `synchronous=NORMAL` with the write-ahead log, which is what Rails, PocketBase, and Litestream set and what SQLite recommends for WAL. A commit returns when its log record is with the operating system and the log is synced at a checkpoint (normally every 4,000 pages of log, about 16 MiB, and later while a long read holds the log back; 1,000 pages in 0.6.0 and before), so a crash of the process loses nothing, and a power cut or an operating system crash may lose the commits since the last sync of the log, never corrupts the file, and leaves the commits that remain in order. A commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). `durability="strict"` (`Options::with_durability(Durability::Strict)` in Rust) is `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after its log is on the device, so a power cut loses no commit that was acknowledged, as far as the device honours the sync. In both, readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.
 
 ```python
 import humemdb

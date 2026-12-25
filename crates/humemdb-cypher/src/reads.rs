@@ -65,6 +65,11 @@ impl Reads {
                 self.element(*var, list);
                 self.read(predicate);
             }
+            Expr::Comprehension(var, list, predicate, item) => {
+                self.element(*var, list);
+                predicate.iter().for_each(|p| self.read(p));
+                self.read(item);
+            }
             Expr::MapProjection(v, ..) => {
                 self.read(&Expr::Var(*v));
                 resolve::children(e).into_iter().for_each(|x| self.read(x));
@@ -226,7 +231,7 @@ impl Reads {
                 self.set(on_match);
             }
             Clause::Set(ops) => self.set(ops),
-            Clause::Delete { .. } => {}
+            Clause::Delete { .. } | Clause::Union { .. } => {}
         }
     }
 }

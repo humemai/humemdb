@@ -404,6 +404,8 @@ impl Database {
     }
 }
 
+const PLAIN_READ: &str = "SQLite: a plain read of a table starts and pays for no work on the copy, and the copy is not ready for it";
+
 const NO_READER_NO_BUILD: &str = "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background build of the copy starts; a forced read builds it";
 
 fn last_work_failed(why: &str) -> String {
@@ -1086,6 +1088,9 @@ impl Database {
                 let out = (|| {
                     let e = est.as_ref()?;
                     let v = worth::decide(e, pending, self.shared.missed.get());
+                    if pending > 0 && parse::plain_full_read(sql) {
+                        return Some(PLAIN_READ.to_string());
+                    }
                     if v.duckdb {
                         *verdict.borrow_mut() = Some(v.reason);
                         // a read that waited for a catch-up says nothing of what DuckDB takes
@@ -1272,6 +1277,12 @@ impl Database {
             // the plan's own estimate goes on: it is cached under the plan's key, and what was seen is applied to a copy
             Some(raw)
         };
+        // a plain read of a table uses a copy that other reads paid for, and only one with nothing to catch up: it
+        // waits for no work on the copy, starts none, and adds nothing to what pays for it (#985)
+        // The text is parsed only when there is such work
+        if building && parse::plain_full_read(sql) {
+            return Err(PLAIN_READ.into());
+        }
         if building {
             // a verdict that depends on the bound values has no estimate yet
             let pre = match pre {
@@ -1365,6 +1376,9 @@ impl Database {
         let est = est
             .ok_or("SQLite: the plan names something the estimate cannot size")?
             .with_observed(seen);
+        if (rebuild.is_some() || pending > 0) && parse::plain_full_read(sql) {
+            return Err(PLAIN_READ.into());
+        }
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
         // DuckDB took no less than SQLite for this shape: the prediction is tried again later, not the old time
         if est.duck_observed_ns.is_some() && verdict.saving <= 0.0 {
@@ -1553,6 +1567,7 @@ impl Database {
             )?;
             let version: i64 =
                 crate::analytics::row_cached(c, "PRAGMA schema_version", [], |r| r.get(0))?;
+            crate::one_statement(sql)?;
             let st = c.conn.prepare(sql)?;
             let names: Option<Vec<String>> = st
                 .readonly()
@@ -2428,6 +2443,8 @@ mod tests {
             "SELECT json_extract_string(?, 'x') FROM t",
             "SELECT a ->> 'x' FROM t",
             "SELECT a -> 'x' FROM t",
+            // a list comprehension of Cypher (#939)
+            "SELECT (SELECT json_group_array(value) FROM json_each(?)) FROM t",
         ] {
             assert!(!kept(sql), "{sql}");
         }

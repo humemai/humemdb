@@ -37,7 +37,7 @@ The analytical engine (DuckDB) is **not** in the recommended first promise. It i
 
 ## Non-goals
 
-- No server, wire protocol, replication, or multi-host operation.
+- No replication or multi-host operation. (Changed on 2026-12-25 by the owner: a small optional server for one file is planned for 0.8.0, see the [server design](server-design.md). The library stays embedded.)
 - No concurrent writers inside one file. SQLite runs one write transaction at a time.
 - No new storage engine, file format, or query language.
 - No memory logic: extraction, summarising, deciding what to forget. That belongs to the layer above.

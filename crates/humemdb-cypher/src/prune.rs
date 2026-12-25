@@ -55,7 +55,7 @@ fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
             skip.iter_mut().chain(limit.iter_mut()).collect(),
             vec![input.as_mut()],
         ),
-        Plan::Union { inputs } => (Vec::new(), inputs.iter_mut().collect()),
+        Plan::Union { inputs, .. } => (Vec::new(), inputs.iter_mut().collect()),
         Plan::Derived { input, .. } => (Vec::new(), vec![input.as_mut()]),
         Plan::Reach { .. } => (Vec::new(), Vec::new()),
         Plan::Search { search, .. } => (
@@ -101,6 +101,13 @@ fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
             vec![a.as_mut(), b.as_mut()]
         }
         SExpr::Quant { list, pred, .. } => vec![list.as_mut(), pred.as_mut()],
+        SExpr::Comprehension {
+            list, pred, item, ..
+        } => [Some(list), pred.as_mut(), Some(item)]
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_mut())
+            .collect(),
         SExpr::Call(_, args) => args.iter_mut().collect(),
         SExpr::Agg { arg, filter, .. } => arg
             .iter_mut()
@@ -261,7 +268,7 @@ fn projected(p: &Plan, alias: &str, found: &mut Passed) {
                 }
             }
         }
-        Plan::Union { inputs } => {
+        Plan::Union { inputs, .. } => {
             for i in inputs {
                 projected(i, alias, found);
             }
@@ -293,7 +300,7 @@ fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<St
             }
             prune_top(input, keep, &s)
         }
-        Plan::Union { inputs } => {
+        Plan::Union { inputs, .. } => {
             // every branch, so no short circuit
             let mut changed = false;
             for i in inputs.iter_mut() {
@@ -317,7 +324,7 @@ fn prune_top(p: &mut Plan, keep: Option<&BTreeSet<String>>, sorted: &BTreeSet<St
 }
 
 /// The names of the columns at the top of a projection, through its sort and limit.
-fn top_names(p: &Plan) -> Option<Vec<&str>> {
+pub(crate) fn top_names(p: &Plan) -> Option<Vec<&str>> {
     match p {
         Plan::Limit { input, .. } | Plan::Sort { input, .. } => top_names(input),
         Plan::Project { items, .. } | Plan::Aggregate { items, .. } => {

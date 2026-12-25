@@ -80,7 +80,8 @@ impl Type {
     /// The type of a list value from the types of its elements, nulls aside: their one type,
     /// `Any` when they differ, and `Json` when booleans, bytes, lists, or maps are among types
     /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
-    /// `UNWIND` refuses the list).
+    /// `UNWIND` refuses the list). A list that holds no value, empty or of nulls, is a list of
+    /// nulls: a write takes it, where it refuses one whose values differ in type.
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
             matches!(
@@ -88,9 +89,11 @@ impl Type {
                 Type::Boolean | Type::Bytes | Type::List(_) | Type::Map | Type::Json
             ) || t.is_temporal()
         };
-        let mut items = items.into_iter().filter(|t| *t != Type::Null);
+        let mut items: Vec<Type> = items.into_iter().filter(|t| *t != Type::Null).collect();
+        drop_empty_lists(&mut items, |t| Some(t));
+        let mut items = items.into_iter();
         let Some(first) = items.next() else {
-            return Type::List(Box::new(Type::Any));
+            return Type::List(Box::new(Type::Null));
         };
         let (mut same, mut any_odd) = (true, odd(&first));
         for t in items {
@@ -194,6 +197,11 @@ pub struct Path {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Clause {
+    /// `UNION` (`all` false) or `UNION ALL` between the clauses of two parts of a read. Every one
+    /// of a statement has the same `all`.
+    Union {
+        all: bool,
+    },
     Match {
         optional: bool,
         paths: Vec<Path>,
@@ -384,6 +392,9 @@ pub enum Expr {
     /// `any`, `all`, `none`, or `single` of a list: the element variable (a hidden value
     /// variable), the list, and the predicate that reads the variable.
     Quant(ast::QuantKind, VarId, Box<Expr>, Box<Expr>),
+    /// `[x IN list WHERE predicate | projection]`: the element variable as in `Quant`, the list,
+    /// the predicate, and the projection (the variable itself where none is written).
+    Comprehension(VarId, Box<Expr>, Option<Box<Expr>>, Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,9 +498,48 @@ pub struct Bound {
 }
 
 impl Bound {
-    /// The result columns: names and types.
+    /// The clauses of each part of a `UNION`; a statement without one is one part.
+    pub fn parts(&self) -> impl Iterator<Item = &[Clause]> {
+        self.clauses.split(|c| matches!(c, Clause::Union { .. }))
+    }
+
+    /// `all` of the `UNION` of the statement, `None` without one.
+    pub fn union_all(&self) -> Option<bool> {
+        self.clauses.iter().find_map(|c| match c {
+            Clause::Union { all } => Some(*all),
+            _ => None,
+        })
+    }
+
+    /// The result columns: names and types. Those of a `UNION` are the names of its first
+    /// part, each with a type that holds the values of every part.
     pub fn columns(&self, m: &Mapping) -> Vec<(String, Type)> {
-        match self.clauses.last() {
+        self.union_columns(m)
+            .into_iter()
+            // the resolver refused the statement when a column has no type
+            .map(|(name, types)| (name, union_type(&types).unwrap_or(Type::Any)))
+            .collect()
+    }
+
+    /// The names of the result columns, each with the type that every part gives it.
+    fn union_columns(&self, m: &Mapping) -> Vec<(String, Vec<Type>)> {
+        let mut parts = self.parts().map(|p| self.part_columns(m, p));
+        let mut out: Vec<(String, Vec<Type>)> = parts
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, ty)| (name, vec![ty]))
+            .collect();
+        for part in parts {
+            for ((_, types), (_, ty)) in out.iter_mut().zip(part) {
+                types.push(ty);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn part_columns(&self, m: &Mapping, clauses: &[Clause]) -> Vec<(String, Type)> {
+        match clauses.last() {
             Some(Clause::Project(p)) => p
                 .items
                 .iter()
@@ -556,6 +606,47 @@ impl Bound {
         })
     }
 }
+
+const NO_AGGREGATE: &str = "aggregation is not allowed here";
+
+/// The type of a column of a `UNION` whose parts give `types`, all taken at once so that the
+/// order of the parts does not matter: one that reads the SQL values of every part as they are,
+/// and under which SQL finds two of them equal only when Cypher does. `None` when there is none:
+/// a boolean is 0 or 1 to SQL, a date or a datetime is text, and a node, a map, or a list is JSON
+/// text, which a plain string is not.
+fn union_type(types: &[Type]) -> Option<Type> {
+    use Type as T;
+    let json = |t: &Type| matches!(t, T::Json | T::List(_) | T::Map);
+    let plain = |t: &Type| matches!(t, T::Integer | T::Float | T::String | T::Bytes | T::Any);
+    // a value that JSON text holds as it is: the plan writes it so beside a JSON column
+    let quoted = |t: &Type| matches!(t, T::Integer | T::Float | T::String);
+    // a list of dates is read as dates only under its own type
+    fn dates(t: &Type) -> bool {
+        match t {
+            Type::List(t) => t.is_temporal() || dates(t),
+            _ => false,
+        }
+    }
+    let known: Vec<&Type> = types.iter().filter(|t| **t != T::Null).collect();
+    let Some(&first) = known.first() else {
+        return Some(T::Null);
+    };
+    if known.iter().all(|t| *t == first) {
+        Some(first.clone())
+    } else if known.iter().any(|t| dates(t)) {
+        None
+    } else if known.iter().any(|t| json(t)) {
+        known
+            .iter()
+            .all(|t| json(t) || quoted(t))
+            .then_some(T::Json)
+    } else {
+        known.iter().all(|t| plain(t)).then_some(T::Any)
+    }
+}
+
+const UNION_TYPES_FIX: &str = "give a column of a UNION one kind of value in every part (numbers and strings mix; a boolean, a date, a datetime, a node, a relationship, and a list of dates each go with their own kind or null): use two columns, or convert with toString()";
+const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships apart by what it returns: return their keys or properties, as in RETURN n.id AS id, or use UNION ALL, which keeps every row";
 
 /// Whether `e` reads a key of a JSON column of properties, or a value made from one.
 fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
@@ -765,13 +856,9 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         Expr::Str(_) => Type::String,
         Expr::List(items) => {
             // the elements' one type; a list that mixes types says nothing of an element
-            let mut known = items.iter().map(t).filter(|x| *x != Type::Null);
-            let first = known.next().unwrap_or(Type::Any);
-            Type::List(Box::new(if known.all(|x| x == first) {
-                first
-            } else {
-                Type::Any
-            }))
+            Type::List(Box::new(
+                common(items.iter().map(t).collect()).unwrap_or(Type::Any),
+            ))
         }
         Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
         Expr::Param(_, t) => t.clone(),
@@ -825,15 +912,12 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             }
         }
         Expr::IsNull(..) | Expr::Exists(..) | Expr::Quant(..) => Type::Boolean,
+        Expr::Comprehension(_, _, _, item) => Type::List(Box::new(t(item))),
         Expr::Call(f, args) => match f {
             // arguments of two types give a value of either type
             Func::Coalesce => {
                 let ts: Vec<Type> = args.iter().map(t).filter(|x| *x != Type::Null).collect();
-                match ts.first() {
-                    None => Type::Null,
-                    Some(f) if ts.iter().all(|x| x == f) => f.clone(),
-                    Some(_) => Type::Any,
-                }
+                common(ts).unwrap_or(Type::Null)
             }
             Func::ToLower
             | Func::ToUpper
@@ -864,6 +948,8 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             (Agg::Count, _) | (_, None) => Type::Integer,
             (Agg::Avg, _) => Type::Float,
             (Agg::Collect, Some(x)) => Type::List(Box::new(t(x))),
+            // the sum of no values is 0
+            (Agg::Sum, Some(x)) if t(x) == Type::Null => Type::Integer,
             (_, Some(x)) => t(x),
         },
         // the common type of every branch, as for `coalesce`: branches of two types give `Any`
@@ -874,13 +960,31 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
                 .chain(otherwise.iter().map(|x| t(x)))
                 .filter(|x| *x != Type::Null)
                 .collect();
-            match ts.first() {
-                None => Type::Null,
-                Some(f) if ts.iter().all(|x| x == f) => f.clone(),
-                Some(_) => Type::Any,
-            }
+            common(ts).unwrap_or(Type::Null)
         }
     }
+}
+
+/// An empty list goes with any list. It is typed as a list of nulls, and where another list is
+/// among `items`, those are left out of what decides their one type.
+pub(crate) fn drop_empty_lists<T>(items: &mut Vec<T>, type_of: impl Fn(&T) -> Option<&Type>) {
+    let empty = |t: &Type| matches!(t, Type::List(e) if **e == Type::Null);
+    let other = |t: &Type| matches!(t, Type::List(_)) && !empty(t);
+    if items.iter().filter_map(&type_of).any(other) {
+        items.retain(|i| !type_of(i).is_some_and(empty));
+    }
+}
+
+/// The one type of several values, nulls aside, and `Any` when they differ.
+fn common(mut types: Vec<Type>) -> Option<Type> {
+    types.retain(|x| *x != Type::Null);
+    drop_empty_lists(&mut types, |t| Some(t));
+    let first = types.first()?.clone();
+    Some(if types.iter().all(|x| *x == first) {
+        first
+    } else {
+        Type::Any
+    })
 }
 
 /// Resolve `query` (parsed from `text`) against `mapping`.
@@ -919,13 +1023,21 @@ pub fn resolve_with(
         in_aggregate: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
+        entity_vars: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
     let mut clauses = Vec::new();
     let n = query.clauses.len();
+    let mut union_at = None;
     for (i, c) in query.clauses.iter().enumerate() {
         clauses.push(match c {
+            ast::Clause::Union { all, span } => {
+                // the next part has variables of its own
+                r.scope.clear();
+                union_at = Some(*span);
+                Clause::Union { all: *all }
+            }
             ast::Clause::Match(mc) => r.match_clause(mc)?,
             ast::Clause::Unwind(u) => {
                 let list = r.expr(&u.expression, false)?;
@@ -944,13 +1056,7 @@ pub fn resolve_with(
                         u.variable.span,
                     ));
                 }
-                // the elements of an empty list written out are none: nothing to carry
-                let any = t == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
-                let var = r.push(&u.variable.text, VarKind::Value(t), false);
-                r.vars[var].open_key = any;
-                if r.dated(&list) == (true, false) {
-                    r.dated_vars.insert(var);
-                }
+                let var = r.push_element(&u.variable.text, &list, t, false);
                 r.scope.insert(u.variable.text.clone(), var);
                 Clause::Unwind { list, var }
             }
@@ -960,17 +1066,57 @@ pub fn resolve_with(
             ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
-            ast::Clause::Return(p) => Clause::Project(r.projection(p, i + 1 == n)?),
+            ast::Clause::Return(p) => {
+                // the last clause of the statement, or of a part of a UNION
+                let last = i + 1 == n
+                    || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
+                Clause::Project(r.projection(p, last)?)
+            }
         });
     }
-    Ok(Bound {
+    if let Some(span) = union_at {
+        r.same_columns(&mut clauses, span)?;
+        // UNION would compare the JSON text of a node, which two nodes may share
+        let entities = clauses.iter().any(|c| match c {
+            Clause::Project(p) if p.last => p.items.iter().any(|i| r.carries_entity(&i.expr)),
+            _ => false,
+        });
+        if entities
+            && clauses
+                .iter()
+                .any(|c| matches!(c, Clause::Union { all: false }))
+        {
+            return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    let bound = Bound {
         clauses,
         vars: r.vars,
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
         open_labels: r.open_labels.into_iter().collect(),
-    })
+    };
+    if let Some(span) = union_at {
+        for (name, types) in bound.union_columns(mapping) {
+            if union_type(&types).is_none() {
+                let mut told: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+                told.sort();
+                told.dedup();
+                return Err(syntax::refuse_with(
+                    text,
+                    "read.union",
+                    span,
+                    format!(
+                        "the column `{name}` is {} in different parts: {UNION_TYPES_FIX}",
+                        told.join(" and ")
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(bound)
 }
 
 /// The support matrix ids of `CREATE` of a node and of a relationship.
@@ -996,6 +1142,12 @@ fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
 /// Whether an expression matches a pattern, and so reads the graph.
 fn reads_graph(e: &Expr) -> bool {
     matches!(e, Expr::Exists(..)) || children(e).into_iter().any(reads_graph)
+}
+
+/// Whether `e` has brackets over a list, which bind a variable of their own each time written.
+fn binds_element(e: &Expr) -> bool {
+    matches!(e, Expr::Quant(..) | Expr::Comprehension(..))
+        || children(e).into_iter().any(binds_element)
 }
 
 const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
@@ -1040,6 +1192,12 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref_mut().into_iter().collect(),
         Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => {
             vec![&mut **a, &mut **b]
+        }
+        Expr::Comprehension(_, list, p, item) => {
+            [Some(&mut **list), p.as_deref_mut(), Some(&mut **item)]
+                .into_iter()
+                .flatten()
+                .collect()
         }
         Expr::Case(s, bs, o) => s
             .as_deref_mut()
@@ -1160,6 +1318,8 @@ struct Resolver<'a> {
     /// Variables whose value is a date on some rows and a datetime on others (or their
     /// elements are), which their type `Any` does not say (#966).
     dated_vars: BTreeSet<VarId>,
+    /// The value variables that hold a node or a relationship, in a list or a map.
+    entity_vars: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3112,7 +3272,53 @@ impl Resolver<'_> {
             }
             (e, kinds)
         };
-        reads_graph(a) && canonical(a) == canonical(b)
+        (reads_graph(a) || binds_element(a)) && canonical(a) == canonical(b)
+    }
+
+    /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
+    /// (Neo4j 2026.10.2 matches them by name): put the items of each part in the order of the
+    /// first. Notices that two parts give are told once.
+    fn same_columns(&mut self, clauses: &mut [Clause], span: Span) -> Result<(), Error> {
+        let mut first: Option<Vec<String>> = None;
+        for part in clauses.split_mut(|c| matches!(c, Clause::Union { .. })) {
+            let Some(Clause::Project(p)) = part
+                .last_mut()
+                .filter(|c| matches!(c, Clause::Project(p) if p.last))
+            else {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "every part of a UNION ends with a RETURN".into(),
+                    span,
+                ));
+            };
+            let names: Vec<String> = p.items.iter().map(|i| i.name.clone()).collect();
+            let Some(want) = &first else {
+                first = Some(names);
+                continue;
+            };
+            let place = |i: &Item| want.iter().position(|n| *n == i.name);
+            if names.len() != want.len() || p.items.iter().any(|i| place(i).is_none()) {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!(
+                        "all parts of a UNION must return the same column names: one returns ({}), another ({})",
+                        want.join(", "),
+                        names.join(", ")
+                    ),
+                    span,
+                ));
+            }
+            p.items.sort_by_key(place);
+        }
+        let mut told = Vec::new();
+        self.notices.retain(|n| {
+            let new = !told.contains(n);
+            if new {
+                told.push(n.clone());
+            }
+            new
+        });
+        Ok(())
     }
 
     fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
@@ -3176,6 +3382,9 @@ impl Resolver<'_> {
             }
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
+            }
+            if self.carries_entity(&expr) {
+                self.entity_vars.insert(var);
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -3325,6 +3534,9 @@ impl Resolver<'_> {
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
+                            if self.entity_vars.contains(&v) {
+                                self.entity_vars.insert(h);
+                            }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
                         }
@@ -3366,11 +3578,12 @@ impl Resolver<'_> {
             // a list parameter that mixes booleans, lists, or maps with other values
             Expr::Param(_, Type::List(t)) => **t == Type::Json,
             Expr::List(xs) => {
-                let ts: Vec<Type> = xs
+                let mut ts: Vec<Type> = xs
                     .iter()
                     .map(|x| type_of(self.m, &self.vars, x))
                     .filter(|t| *t != Type::Null)
                     .collect();
+                drop_empty_lists(&mut ts, |t| Some(t));
                 let odd =
                     |t: &Type| matches!(t, Type::Boolean | Type::List(_) | Type::Map | Type::Json);
                 ts.iter().any(|t| *t != ts[0]) && ts.iter().any(odd)
@@ -3409,6 +3622,32 @@ impl Resolver<'_> {
     }
 
     /// Whether a projected expression is a vector column, or a variable that holds one.
+    /// Whether the value of `e` is, or may hold, a node or a relationship.
+    fn carries_entity(&self, e: &Expr) -> bool {
+        let inside = |e: &Expr| self.carries_entity(e);
+        match e {
+            Expr::Var(v) => {
+                matches!(
+                    self.vars[*v].kind,
+                    VarKind::Node { .. } | VarKind::Relationship { .. }
+                ) || self.entity_vars.contains(v)
+            }
+            Expr::List(xs) => xs.iter().any(inside),
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                entries.iter().any(|(_, v)| inside(v))
+            }
+            Expr::Case(_, branches, otherwise) => {
+                branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
+            }
+            Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
+            Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
+            Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
+            Expr::Comprehension(_, _, _, item) => inside(item),
+            Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
+            _ => false,
+        }
+    }
+
     fn carries_vector(&self, e: &Expr) -> bool {
         match e {
             Expr::Prop(v, name) => every_column(&self.vars, self.m, *v, name, |table, column| {
@@ -3488,43 +3727,58 @@ impl Resolver<'_> {
                 predicate,
             } => {
                 let list = self.expr(list, false)?;
-                let lt = type_of(self.m, &self.vars, &list);
-                if !matches!(lt, Type::List(_) | Type::Json | Type::Null | Type::Any) {
-                    return Err(self.semantic(
-                        "SyntaxError",
-                        format!("Type mismatch: the list of a quantifier cannot be a {lt:?}"),
-                        e.span,
-                    ));
-                }
-                if self.mixed(&list) {
-                    return Err(self.refuse(
-                        "read.quantifier",
-                        e.span,
-                        "test a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
-                    ));
-                }
-                let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
-                if self.dated(&list) == (true, false) {
-                    self.dated_vars.insert(var);
-                }
-                self.vars[var].open_key =
-                    lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
-                let outer = self.scope.insert(variable.text.clone(), var);
-                let predicate = self.expr(predicate, false);
-                match outer {
-                    Some(o) => self.scope.insert(variable.text.clone(), o),
-                    None => self.scope.remove(&variable.text),
-                };
-                let predicate = predicate?;
-                let pt = type_of(self.m, &self.vars, &predicate);
-                if !matches!(pt, Type::Boolean | Type::Null | Type::Any) {
-                    return Err(self.semantic(
-                        "SyntaxError",
-                        format!("Type mismatch: the predicate of a quantifier is a {pt:?}, not a Boolean"),
-                        e.span,
-                    ));
-                }
+                let var = self.element_var(&list, variable, "a quantifier", e.span)?;
+                let predicate = self.with_element(variable, var, |r| r.expr(predicate, false))?;
+                self.element_predicate(&predicate, "a quantifier", e.span)?;
                 Expr::Quant(*kind, var, Box::new(list), Box::new(predicate))
+            }
+            K::ListComprehension {
+                variable,
+                list,
+                predicate,
+                projection,
+            } => {
+                let list = self.expr(list, false).map_err(|err| match err {
+                    // the list is read inside a subquery of its own, where SQL has no aggregate
+                    Error::Semantic(s) if s.message == NO_AGGREGATE => self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "collect in a WITH first, as in WITH collect(n) AS ns RETURN [x IN ns | x.name]",
+                    ),
+                    err => err,
+                })?;
+                let var = self.element_var(&list, variable, "a list comprehension", e.span)?;
+                let (predicate, item) = self.with_element(variable, var, |r| {
+                    let p = predicate.as_deref().map(|p| r.expr(p, false)).transpose()?;
+                    let item = match projection {
+                        Some(x) => r.expr(x, false)?,
+                        None => Expr::Var(var),
+                    };
+                    Ok((p, item))
+                })?;
+                if let Some(p) = &predicate {
+                    self.element_predicate(p, "a list comprehension", e.span)?;
+                }
+                let t = type_of(self.m, &self.vars, &item);
+                if matches!(t, Type::Bytes | Type::Vector) {
+                    return Err(self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "a list holds no bytes or vectors here: return them in a column of their own, one row each with UNWIND",
+                    ));
+                }
+                if !t.is_temporal()
+                    && !t.element().is_temporal()
+                    && t != Type::Map
+                    && self.dated(&item).0
+                {
+                    return Err(self.refuse(
+                        "read.list_comprehension",
+                        e.span,
+                        "make every element a date, or every element a datetime, as in date(x)",
+                    ));
+                }
+                Expr::Comprehension(var, Box::new(list), predicate.map(Box::new), Box::new(item))
             }
             K::Property(base, key) => match self.expr(base, agg)? {
                 Expr::Var(v) if !matches!(self.vars[v].kind, VarKind::Value(_)) => {
@@ -3729,11 +3983,79 @@ impl Resolver<'_> {
     }
 
     fn no_aggregate(&self, span: Span) -> Error {
-        self.semantic(
-            "SyntaxError",
-            "aggregation is not allowed here".into(),
-            span,
-        )
+        self.semantic("SyntaxError", NO_AGGREGATE.into(), span)
+    }
+
+    /// The variable of the elements of `list`, a hidden value variable that is not yet in scope.
+    fn element_var(
+        &mut self,
+        list: &Expr,
+        variable: &ast::Name,
+        what: &str,
+        span: Span,
+    ) -> Result<VarId, Error> {
+        let lt = type_of(self.m, &self.vars, list);
+        if !matches!(lt, Type::List(_) | Type::Json | Type::Null | Type::Any) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("Type mismatch: the list of {what} cannot be a {lt:?}"),
+                span,
+            ));
+        }
+        if self.mixed(list) {
+            return Err(self.refuse(
+                if what == "a quantifier" { "read.quantifier" } else { "read.list_comprehension" },
+                span,
+                "read a list whose elements are all lists, all maps, all booleans, or none of these: SQL would read its booleans as 0 and 1 and its lists and maps as text",
+            ));
+        }
+        Ok(self.push_element(&variable.text, list, lt.element(), true))
+    }
+
+    /// A value variable of the type `t` for the elements of `list`, of `UNWIND` or of the
+    /// brackets of a list.
+    fn push_element(&mut self, name: &str, list: &Expr, t: Type, hidden: bool) -> VarId {
+        // an element of a list of several types (`Json` in a list inside a parameter) brings its
+        // JSON type along; the elements of an empty list written out are none
+        let open =
+            matches!(t, Type::Any | Type::Json) && !matches!(list, Expr::List(xs) if xs.is_empty());
+        let var = self.push(name, VarKind::Value(t), hidden);
+        self.vars[var].open_key = open;
+        if self.dated(list) == (true, false) {
+            self.dated_vars.insert(var);
+        }
+        if self.carries_entity(list) {
+            self.entity_vars.insert(var);
+        }
+        var
+    }
+
+    /// `read` with the element variable in scope under its name, which hides an outer one.
+    fn with_element<T>(
+        &mut self,
+        variable: &ast::Name,
+        var: VarId,
+        read: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let outer = self.scope.insert(variable.text.clone(), var);
+        let out = read(self);
+        match outer {
+            Some(o) => self.scope.insert(variable.text.clone(), o),
+            None => self.scope.remove(&variable.text),
+        };
+        out
+    }
+
+    fn element_predicate(&self, p: &Expr, what: &str, span: Span) -> Result<(), Error> {
+        let t = type_of(self.m, &self.vars, p);
+        if !matches!(t, Type::Boolean | Type::Null | Type::Any) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("Type mismatch: the predicate of {what} is a {t:?}, not a Boolean"),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     /// Comparisons and arithmetic whose operand types are known to differ: ordering them is
@@ -3985,6 +4307,17 @@ impl Resolver<'_> {
                     .map_or((false, false), |x| self.dated(x)),
                 _ => self.dated(x),
             },
+            // an entry of a map that the statement writes
+            Expr::Field(base, key) if matches!(**base, Expr::Map(_)) => {
+                let Expr::Map(entries) = base.as_ref() else {
+                    unreachable!("tested above")
+                };
+                entries
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == key)
+                    .map_or((false, false), |(_, x)| self.dated(x))
+            }
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()
@@ -3992,6 +4325,7 @@ impl Resolver<'_> {
                 .chain(otherwise.as_deref())
                 .map(|x| self.dated(x))),
             Expr::Var(v) if self.dated_vars.contains(v) => (true, false),
+            Expr::Comprehension(_, _, _, item) => self.dated(item),
             // a property may have another type on each table that the variable can be on
             Expr::Prop(v, name) => {
                 let sources: Vec<&Vec<crate::mapping::Property>> = match &self.vars[*v].kind {
@@ -4023,6 +4357,21 @@ impl Resolver<'_> {
         }
     }
 
+    /// Whether `v` may be on a table that does not declare `name` and keeps dynamic properties.
+    fn may_be_dynamic(&self, v: VarId, name: &str) -> bool {
+        let lacks = |ps: &[crate::mapping::Property]| !ps.iter().any(|p| p.name == name);
+        match &self.vars[v].kind {
+            VarKind::Node { labels } => labels.iter().any(|&i| {
+                self.m.dynamic_of(i).is_some_and(|d| d.properties.is_some())
+                    && lacks(&self.m.nodes[i].properties)
+            }),
+            VarKind::Relationship { sources, .. } => sources.iter().any(|&i| {
+                opens_properties(self.m, i) && lacks(&self.m.relationships[i].properties)
+            }),
+            VarKind::Value(_) => false,
+        }
+    }
+
     /// `date(value)`, `datetime(value)`, or `localdatetime(value)`, with Neo4j's answers: null
     /// for null, and a `TypeError` for a number, or for a datetime out of a date.
     fn convert(&self, to: Form, value: Expr, span: Span) -> Result<Expr, Error> {
@@ -4034,8 +4383,16 @@ impl Resolver<'_> {
         };
         match t {
             Type::Null => return Ok(Expr::Null),
-            _ if t == target => return Ok(value),
-            Type::Date => {
+            // unchanged, unless a table may keep the name among its dynamic properties, with
+            // any value: then each row is looked at
+            _ if t == target
+                && !matches!(&value, Expr::Prop(v, name) if self.may_be_dynamic(*v, name)) =>
+            {
+                return Ok(value);
+            }
+            // a date written in the statement or passed to it is never null: refuse it now.
+            // One read from a row is looked at row by row, and null gives null
+            Type::Date if to != Form::Date && matches!(value, Expr::Param(..)) => {
                 return Err(self.type_error(
                     "datetime() and localdatetime() take a value with a time of day",
                     &t,
@@ -4043,7 +4400,7 @@ impl Resolver<'_> {
                     span,
                 ));
             }
-            Type::DateTime | Type::LocalDateTime => {}
+            Type::Date | Type::DateTime | Type::LocalDateTime => {}
             Type::Any if self.dated(&value) == (true, false) => {}
             Type::Integer
             | Type::Float
@@ -4593,6 +4950,7 @@ fn has_aggregate(e: &Expr) -> bool {
         Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(has_aggregate),
         Expr::Map(es) | Expr::MapProjection(_, _, es) => es.iter().any(|(_, x)| has_aggregate(x)),
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => has_aggregate(x),
+        Expr::Comprehension(..) => children(e).into_iter().any(has_aggregate),
         Expr::Index(a, b) | Expr::Binary(_, a, b) => has_aggregate(a) || has_aggregate(b),
         Expr::Case(s, bs, o) => {
             s.as_deref().is_some_and(has_aggregate)
@@ -4611,6 +4969,10 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         Expr::Field(x, _) | Expr::Unary(_, x) | Expr::IsNull(_, x) => vec![&**x],
         Expr::Agg(_, _, x) | Expr::Exists(_, x) => x.as_deref().into_iter().collect(),
         Expr::Index(a, b) | Expr::Binary(_, a, b) | Expr::Quant(_, _, a, b) => vec![&**a, &**b],
+        Expr::Comprehension(_, list, p, item) => [Some(&**list), p.as_deref(), Some(&**item)]
+            .into_iter()
+            .flatten()
+            .collect(),
         Expr::Case(s, bs, o) => s
             .as_deref()
             .into_iter()
@@ -4638,6 +5000,13 @@ fn grouped(e: &Expr, keys: &[Expr], outer: &[(VarId, VarId)]) -> bool {
             let mut inner = keys.to_vec();
             inner.push(Expr::Var(*v));
             grouped(list, keys, outer) && grouped(predicate, &inner, outer)
+        }
+        Expr::Comprehension(v, list, predicate, item) => {
+            let mut inner = keys.to_vec();
+            inner.push(Expr::Var(*v));
+            grouped(list, keys, outer)
+                && predicate.iter().all(|p| grouped(p, &inner, outer))
+                && grouped(item, &inner, outer)
         }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
@@ -4682,9 +5051,11 @@ fn renumber(v: &mut VarId, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
 /// Renumbers the variables of `e` that are not in `outer` in the order met.
 fn number(e: &mut Expr, outer: &BTreeSet<VarId>, local: &mut Vec<VarId>) {
     match e {
-        Expr::Var(v) | Expr::Prop(v, _) | Expr::MapProjection(v, ..) | Expr::Quant(_, v, ..) => {
-            renumber(v, outer, local)
-        }
+        Expr::Var(v)
+        | Expr::Prop(v, _)
+        | Expr::MapProjection(v, ..)
+        | Expr::Quant(_, v, ..)
+        | Expr::Comprehension(v, ..) => renumber(v, outer, local),
         Expr::Exists(paths, _) => {
             for p in paths {
                 renumber(&mut p.start, outer, local);
@@ -4716,6 +5087,13 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
             let mut inner = new.clone();
             inner.insert(*v);
             scoped(list, items, new) && scoped(predicate, items, &inner)
+        }
+        Expr::Comprehension(v, list, predicate, item) => {
+            let mut inner = new.clone();
+            inner.insert(*v);
+            scoped(list, items, new)
+                && predicate.iter().all(|p| scoped(p, items, &inner))
+                && scoped(item, items, &inner)
         }
         _ => children(e).into_iter().all(|x| scoped(x, items, new)),
     }

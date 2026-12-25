@@ -77,11 +77,7 @@ struct Renderer {
 impl Renderer {
     fn select(&self, p: &Plan) -> String {
         match p {
-            Plan::Union { inputs } => inputs
-                .iter()
-                .map(|i| self.select(i))
-                .collect::<Vec<_>>()
-                .join(" UNION ALL "),
+            Plan::Union { inputs, distinct } => self.union(inputs, distinct.as_deref()),
             Plan::Limit { input, skip, limit } => {
                 let (core, keys) = match input.as_ref() {
                     Plan::Sort { input, keys } => (input.as_ref(), keys.as_slice()),
@@ -97,6 +93,55 @@ impl Renderer {
                 format!("SELECT *{}", self.tail(&f, &w))
             }
         }
+    }
+
+    /// `a UNION ALL b`, or `a UNION b`. A column of JSON text of any value writes an integer and
+    /// an equal real, and a null and no value, in two ways: with one, the rows of `UNION ALL` are
+    /// grouped by the value instead, as `DISTINCT` compares it.
+    fn union(&self, inputs: &[Plan], distinct: Option<&[bool]>) -> String {
+        let json = distinct.is_some_and(|d| d.contains(&true));
+        let how = if distinct.is_some() && !json {
+            " UNION "
+        } else {
+            " UNION ALL "
+        };
+        let parts: Vec<String> = inputs
+            .iter()
+            .map(|i| match i {
+                // a part with its own ORDER BY or LIMIT keeps them inside a table of its own
+                Plan::Sort { .. } | Plan::Limit { .. } => {
+                    format!("SELECT * FROM ({}) AS {}", self.select(i), quote("p"))
+                }
+                _ => self.select(i),
+            })
+            .collect();
+        let all = parts.join(how);
+        let (true, Some(distinct)) = (json, distinct) else {
+            return all;
+        };
+        let names = inputs
+            .first()
+            .and_then(crate::prune::top_names)
+            .expect("a part of a UNION is a projection");
+        let keys: Vec<String> = names
+            .iter()
+            .zip(distinct)
+            .map(|(name, json)| {
+                let c = quote(name);
+                if *json {
+                    format!(
+                        "CASE WHEN json_valid({c}) THEN CASE json_type({c}) WHEN 'integer' THEN {c} ->> '$' WHEN 'real' THEN {c} ->> '$' WHEN 'null' THEN NULL ELSE {c} END ELSE {c} END"
+                    )
+                } else {
+                    c
+                }
+            })
+            .collect();
+        format!(
+            "SELECT * FROM ({all}) AS {} GROUP BY {}",
+            quote("u"),
+            keys.join(", ")
+        )
     }
 
     fn tail(&self, from: &str, wheres: &[String]) -> String {
@@ -287,7 +332,7 @@ impl Renderer {
         let Plan::Derived { input: u, alias: m } = at else {
             return None;
         };
-        let Plan::Union { inputs } = u.as_ref() else {
+        let Plan::Union { inputs, .. } = u.as_ref() else {
             return None;
         };
         if m != alias {
@@ -575,13 +620,18 @@ impl Renderer {
                     "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} AND sql LIKE '%trigram%')",
                     string(table)
                 );
+                // the words that a short query is read by: a query that is one quoted piece, as
+                // `fts_text` makes of one word, by the text inside its quotes (#1007)
+                let words = format!(
+                    "CASE WHEN length({q}) > 2 AND substr({q}, 1, 1) = '\"' AND substr({q}, -1) = '\"' AND instr(replace(substr({q}, 2, length({q}) - 2), '\"\"', ''), '\"') = 0 THEN replace(substr({q}, 2, length({q}) - 2), '\"\"', '\"') ELSE {q} END"
+                );
                 // FTS5 parses the query even where it matches nothing, so a short query on a
                 // trigram table goes in as one quoted phrase, which matches no row
                 let matched = format!(
-                    "CASE WHEN length({q}) < 3 AND {trigram} THEN '\"' || replace({q}, '\"', '\"\"') || '\"' ELSE {q} END"
+                    "CASE WHEN length({words}) < 3 AND {trigram} THEN '\"' || replace({words}, '\"', '\"\"') || '\"' ELSE {q} END"
                 );
                 let pattern = format!(
-                    "'%' || replace(replace(replace({q}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'"
+                    "'%' || replace(replace(replace({words}, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%'"
                 );
                 let like = columns
                     .iter()
@@ -606,7 +656,7 @@ impl Renderer {
                     }
                 };
                 format!(
-                    "SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", -bm25({t}) AS \"score\" FROM {from} WHERE {t} MATCH {matched}{live} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", 0.0 AS \"score\" FROM {from} WHERE length({q}) < 3 AND {trigram} AND ({like}){live} ORDER BY {t}.rowid LIMIT {lim})"
+                    "SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", -bm25({t}) AS \"score\" FROM {from} WHERE {t} MATCH {matched}{live} ORDER BY bm25({t}), {t}.rowid LIMIT {lim}) UNION ALL SELECT \"key\", \"score\" FROM (SELECT {key} AS \"key\", 0.0 AS \"score\" FROM {from} WHERE length({words}) < 3 AND {trigram} AND ({like}){live} ORDER BY {t}.rowid LIMIT {lim})"
                 )
             }
             SearchPlan::Vector {
@@ -907,6 +957,23 @@ impl Renderer {
             }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
             SExpr::Scalar(p) => format!("({})", self.select(p)),
+            SExpr::Comprehension {
+                list,
+                alias,
+                pred,
+                item,
+            } => {
+                let l = self.expr(list);
+                let item = self.expr(item);
+                let pred = pred
+                    .as_ref()
+                    .map_or(String::new(), |p| format!(" WHERE {}", self.expr(p)));
+                // the FILTER, always true, names the element's table: without it SQLite gives an
+                // aggregate that reads only outer columns to the outer query
+                format!(
+                    "CASE WHEN {l} IS NULL THEN NULL ELSE (SELECT json_group_array({item}) FILTER (WHERE {alias}.type IS NOT NULL) FROM json_each({l}) AS {alias}{pred}) END"
+                )
+            }
             SExpr::Quant {
                 kind,
                 list,

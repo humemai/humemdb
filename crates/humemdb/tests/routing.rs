@@ -334,7 +334,7 @@ fn a_collation_of_a_program_s_own_and_one_added_by_another_connection_are_seen()
     rusqlite::Connection::open(&file)
         .unwrap()
         .execute_batch(
-            "CREATE TABLE theirs (word TEXT COLLATE NOCASE, n INTEGER);
+            "CREATE TABLE theirs (word TEXT COLLATE NOCASE UNIQUE, n INTEGER);
              INSERT INTO theirs VALUES ('a', 1), ('b', 2);
              CREATE TABLE t (kind TEXT); INSERT INTO t VALUES ('a'), ('A');
              PRAGMA writable_schema = ON;
@@ -350,6 +350,9 @@ fn a_collation_of_a_program_s_own_and_one_added_by_another_connection_are_seen()
     assert_eq!(got.engine, Engine::Sqlite);
     assert!(got.reason.contains("collation"), "{}", got.reason);
     let sql = "SELECT count(*) FROM t WHERE kind = 'a'";
+    on_the_copy(&db, sql);
+    // a catch-up counts the rows of a table with a unique index, which SQLite would do by that index
+    db.execute("INSERT INTO t VALUES ('b')", &[]).unwrap();
     on_the_copy(&db, sql);
     // the schema changes under the handle: its facts are of one schema version
     other

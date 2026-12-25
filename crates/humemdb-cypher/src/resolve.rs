@@ -3424,6 +3424,9 @@ impl Resolver<'_> {
                     ));
                 }
                 let var = self.push(&variable.text, VarKind::Value(lt.element()), true);
+                if self.dated(&list) == (true, false) {
+                    self.dated_vars.insert(var);
+                }
                 self.vars[var].open_key =
                     lt.element() == Type::Any && !matches!(&list, Expr::List(xs) if xs.is_empty());
                 let outer = self.scope.insert(variable.text.clone(), var);
@@ -3883,7 +3886,14 @@ impl Resolver<'_> {
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
                 any(xs.iter().map(|x| self.dated(x)))
             }
-            Expr::Index(x, _) => self.dated(x),
+            // the element itself, where the list and the position are written out
+            Expr::Index(x, i) => match (x.as_ref(), i.as_ref()) {
+                (Expr::List(xs), Expr::Int(n)) => usize::try_from(*n)
+                    .ok()
+                    .and_then(|n| xs.get(n))
+                    .map_or((false, false), |x| self.dated(x)),
+                _ => self.dated(x),
+            },
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()

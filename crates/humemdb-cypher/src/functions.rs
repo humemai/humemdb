@@ -283,6 +283,12 @@ fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
                 .ok_or_else(|| type_error(NOT_TEMPORAL));
         }
     };
+    // a date by its row, where another row holds a datetime
+    if to != Form::Date && text.len() == 10 {
+        return Err(type_error(
+            "datetime() and localdatetime() take a value with a time of day, not a date",
+        ));
+    }
     crate::temporal::convert(text, to)
         .map(Out::Text)
         .ok_or_else(|| type_error(NOT_TEMPORAL))

@@ -693,6 +693,11 @@ fn a_comparison_of_the_date_of_a_column_searches_its_index() {
         let q = format!("MATCH (e:E) WHERE {filter} RETURN e.n ORDER BY e.n");
         assert_eq!(column(&db, &q, &[]), want, "{q}");
     }
+    // a computed datetime with an offset is on its own wall clock, not in UTC
+    for at in ["2026-03-01T00:30:00+01:00", "2026-03-01T23:00:00-05:00"] {
+        let q = format!("UNWIND [datetime('{at}')] AS d WITH d WHERE date(d) = {d} RETURN date(d)");
+        assert_eq!(column(&db, &q, &[]), "2026-03-01", "{q}");
+    }
     let today = "MATCH (e:E) WHERE date(e.at) = date() RETURN e.n";
     assert_eq!(column(&db, today, &[]), "");
     let q = "MATCH (e:E) WHERE date(e.at) = date($d) RETURN e.n";
@@ -763,6 +768,13 @@ fn a_value_that_is_a_date_or_a_datetime_has_the_parts_of_a_date() {
     ] {
         assert_eq!(column(&db, q, &[]), want, "{q}");
     }
+    let q = "RETURN any(x IN [date('2026-01-31'), datetime('2025-03-04T00:00:00Z')] WHERE x.year = 2025)";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values()[0][0],
+        Value::Boolean(true)
+    );
+    let q = "MATCH (e:E {n: 1}) RETURN [e.at, {name: 'x'}][1].name";
+    assert_eq!(column(&db, q, &[]), "x");
     // one property that is a date on one label and a datetime on another
     let db = self::db();
     for sql in [
@@ -803,7 +815,10 @@ fn what_date_and_datetime_do_not_take() {
             "MATCH (e:E) RETURN localdatetime(e.day)",
             "a time of day, not a Date",
         ),
-        ("MATCH (e:E) RETURN datetime(coalesce(e.day, e.at))", "date"),
+        (
+            "MATCH (e:E) RETURN datetime(coalesce(e.day, e.at))",
+            "a time of day, not a date",
+        ),
         (
             "UNWIND ['2026-01-31'] AS s RETURN date(s)",
             "one string literal",

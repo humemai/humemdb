@@ -447,6 +447,10 @@ pub enum SqlFn {
     DatePart,
     /// A JSON list of bytes as the blob of them (`functions::BYTES_BLOB`).
     BytesBlob,
+    /// [`SqlFn::DatePart`] with `date` of a mapped property: the argument is what a column
+    /// stores, so its index bounds the comparison (`date_bounds`). A value that the statement
+    /// computed may be the key of an offset, whose text does not start with its own date.
+    DateOfColumn,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
     NumberOnly,
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
@@ -4687,7 +4691,10 @@ impl Planner<'_> {
                 SExpr::Call(SqlFn::VectorBlob, vec![value, SExpr::Int(dimension)])
             }
             Func::To(to) => SExpr::Call(
-                SqlFn::DatePart,
+                match (to, &args[0]) {
+                    (Form::Date, Expr::Prop(..)) => SqlFn::DateOfColumn,
+                    _ => SqlFn::DatePart,
+                },
                 vec![
                     self.value(&args[0])?,
                     SExpr::Str(
@@ -5667,8 +5674,8 @@ fn date_bounds(e: &SExpr) -> Vec<SExpr> {
         return Vec::new();
     };
     let column = |x: &SExpr| match x {
-        SExpr::Call(SqlFn::DatePart, args) => match args.as_slice() {
-            [c @ SExpr::Column { .. }, SExpr::Str(part)] if part == "date" => Some(c.clone()),
+        SExpr::Call(SqlFn::DateOfColumn, args) => match args.first() {
+            Some(c @ SExpr::Column { .. }) => Some(c.clone()),
             _ => None,
         },
         _ => None,
@@ -5712,7 +5719,9 @@ fn date_bounds(e: &SExpr) -> Vec<SExpr> {
 fn given(e: &SExpr) -> bool {
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
-        SExpr::Call(SqlFn::Shift | SqlFn::DatePart, args) => args.iter().all(given),
+        SExpr::Call(SqlFn::Shift | SqlFn::DatePart | SqlFn::DateOfColumn, args) => {
+            args.iter().all(given)
+        }
         _ => false,
     }
 }

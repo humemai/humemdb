@@ -56,6 +56,13 @@ def repair_checksums(database: str | os.PathLike[str]) -> None:
     it meanwhile. It rewrites every page, so it needs room for a second copy of the file.
     """
 
+def fts_text(text: str) -> str:
+    """The full-text query that searches `text` as plain words, the SQL function `fts_text`.
+
+    For a parameter of a Cypher search. A row needs one of the words, and `bm25` ranks a row with
+    more of them first. Text with no word finds nothing.
+    """
+
 def connect(
     database: str | os.PathLike[str],
     *,

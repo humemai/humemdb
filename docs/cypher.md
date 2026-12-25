@@ -732,6 +732,22 @@ print(near.data())
 [{'title': 'green pear'}, {'title': 'red apple'}]
 ```
 
+The text of a full-text search is [FTS5's query language](https://www.sqlite.org/fts5.html#full_text_query_syntax). For words from a person or a model, pass `humemdb.fts_text(text)` (added after 0.6.0; `humemdb::fts_text` in Rust). It searches for any of the words and cannot be a syntax error ([how](data-models.md#text-search)):
+
+```python
+question = "what's a red-apple or a pear?"
+words = conn.cypher(
+    "CALL db.index.fulltext.queryNodes('doc_title', $words) "
+    "YIELD node, score RETURN node.title AS title",
+    words=humemdb.fts_text(question),
+)
+print(words.data())
+```
+
+```text
+[{'title': 'red apple'}, {'title': 'green pear'}]
+```
+
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
 A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key was added after 0.6.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
@@ -845,7 +861,7 @@ The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE f
 
 How search differs from Neo4j:
 
-- The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not a field search of its own: `body:word` filters on the column `body` of the index (the FTS5 column filter), and a name that is not a column of the index fails with `no such column`.
+- The full-text query uses FTS5's query syntax, not Lucene's, and `field:value` is not a field search of its own: `body:word` filters on the column `body` of the index (the FTS5 column filter), and a name that is not a column of the index fails with `no such column`. To search for plain words, pass [`humemdb.fts_text(text)`](#keyword-and-vector-search).
 - The full-text score is FTS5's `bm25()` with the sign flipped, so higher is still better, but the values differ from Neo4j's.
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
 - The index name is a literal in the statement. `db.index.fulltext.queryRelationships` and a full-text index on a relationship type are not supported.

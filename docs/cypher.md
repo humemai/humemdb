@@ -465,7 +465,7 @@ print(memory.cypher(upsert, names=["tea"]).data())
 | A property of the pattern is not JSON, and a stored date or datetime is in the [stored form](dates.md) | refused |
 | A value is compared exactly, with its type. Where the constraint takes two values for one that Cypher tells apart (`COLLATE NOCASE` or `RTRIM`, another stored type), the value as stored is found, and another one is refused | refused: Neo4j would create a second node, which the table cannot hold |
 | `ON CREATE SET` writes property by property, goes into the insert with the pattern, and reads a property of the new node as Neo4j does: what the pattern or an earlier item gave it, else null | a map, a property of the pattern, or another variable is refused |
-| `ON MATCH SET` takes what [`SET`](#set-and-remove) takes, on the node of the `MERGE`, with the same rules | refused |
+| `ON MATCH SET` takes what [`SET`](#set-and-remove) takes, on the node of the `MERGE`, with the same rules. A value that it reads from a row is checked on every row before the first write, also on a row that only creates its node: one wrong value refuses the whole statement, and nothing is written | refused |
 | An inserted row has a value for every `NOT NULL` column without a default. A later `SET` cannot give it | refused: give the value in `ON CREATE SET` |
 | The rows that merge one node give the same values to `ON MATCH SET`, and, where the node is new, to `ON CREATE SET` | refused, since nothing fixes the order of the rows |
 | `ON MATCH SET` that changes a property of the pattern, or reads another node of the same table | refused for more than one row, and for the read always |

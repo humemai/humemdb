@@ -234,9 +234,9 @@ const SNB: &[&str] = &[
 
 /// Reads that stay as they were: nothing shared, or SQLite already searches from the earlier rows.
 const UNCHANGED: &[&str] = &[
-    "MATCH (a:Person) WITH a LIMIT 1000 MATCH (a)-[:KNOWS]-(f:Person) WHERE f.id = 3 RETURN a.id",
+    "MATCH (a:Person) WITH a LIMIT 1000 MATCH (a)-[:KNOWS]-(f:Person) WHERE f.id = 3 RETURN DISTINCT a.id",
     // the pattern looks a value up, and starts from it
-    "MATCH (a:Person) WITH a LIMIT 1000 MATCH (a)-[:KNOWS]-(f:Person {id: 3}) RETURN a.id",
+    "MATCH (a:Person {id: 2}) OPTIONAL MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c:Person {name: 'p1'}) RETURN count(c)",
     // nothing groups the rows: SQLite takes the join into each branch, and a LIMIT stops early
     "MATCH (a:Person) WITH a LIMIT 10 MATCH (a)-[:KNOWS]-(f) RETURN f.id LIMIT 1",
     // the order of a WITH ... ORDER BY stays for what reads it, through two later patterns

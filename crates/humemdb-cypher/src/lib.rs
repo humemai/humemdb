@@ -301,6 +301,9 @@ pub enum Unkept {
     Bytes,
     /// Anything but bytes under a key that is written to a bytes property.
     NotBytes,
+    /// A key that is written both to a bytes property and to a vector: no value but null serves
+    /// both.
+    TwoKinds,
     /// Bytes under a vector's key that are not whole 32-bit floats.
     NotFloats,
 }
@@ -339,6 +342,9 @@ impl ParameterCheck {
                     ),
                     CheckedValue::Maps(Some(Unkept::NotBytes)) => format!(
                         "a map of ${name} holds a value that is not bytes under a key that the statement writes to a bytes property ({keys}): pass bytes, or null. A key that is also written to a property of another kind takes null alone: use two keys"
+                    ),
+                    CheckedValue::Maps(Some(Unkept::TwoKinds)) => format!(
+                        "a map of ${name} holds a value under a key that the statement writes both to a bytes property and to a vector ({keys}): use two keys, one for the bytes and one for the vector"
                     ),
                     CheckedValue::Maps(Some(Unkept::NotFloats)) => format!(
                         "a map of ${name} holds bytes under a key that the statement writes to a vector ({keys}), and their number is not a multiple of 4: a vector takes whole 32-bit floats"

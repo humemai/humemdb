@@ -300,3 +300,64 @@ fn a_merge_that_compares_bytes_of_a_row_says_what_works() {
         vec![vec![Value::Integer(1)]]
     );
 }
+
+#[test]
+fn a_key_written_to_bytes_and_to_a_vector_says_to_use_two_keys() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, hash BLOB, e BLOB)")
+        .unwrap();
+    let e = db
+        .cypher(
+            "UNWIND $rows AS r CREATE (:doc {id: 1, hash: r.v, e: vector(r.v, 2, FLOAT32)})",
+            &[("rows", rows(&[("v", floats(&[1.0, 0.0]))]))],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("use two keys"), "{e}");
+    assert!(!e.contains("pass bytes"), "{e}");
+}
+
+#[test]
+fn set_takes_the_json_text_of_a_vector_from_a_row_as_create_does() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY, e BLOB); INSERT INTO note VALUES (1, NULL)",
+    )
+    .unwrap();
+    let set = "UNWIND $rows AS r MATCH (n:note {id: 1}) SET n.e = vector(r.v, 2, FLOAT32)";
+    let run = |v: &str| db.cypher(set, &[("rows", rows(&[("v", text(v))]))]);
+    run("[1,0]").unwrap();
+    assert!(run("x").is_err());
+    assert!(run("[1,0,0]").is_err());
+    assert_eq!(
+        q(&db, "SELECT e FROM note"),
+        vec![vec![floats(&[1.0, 0.0])]]
+    );
+}
+
+#[test]
+fn a_csv_vector_goes_into_an_indexed_column_with_no_type() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, e)")
+        .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX note_e ON note(e) WITH (dimensions = 2)",
+        &[],
+    )
+    .unwrap();
+    let path =
+        std::env::temp_dir().join(format!("humemdb-untyped-vector-{}.csv", std::process::id()));
+    std::fs::write(&path, "id,e\n1,\"[1,0]\"\n2,\n").unwrap();
+    let options = ImportOptions {
+        kind: table("note"),
+        format: None,
+        on_conflict: OnConflict::Fail,
+    };
+    let done = db.import_file(&path, &options);
+    std::fs::remove_file(&path).unwrap();
+    done.unwrap();
+    assert_eq!(
+        q(&db, "SELECT e FROM note ORDER BY id"),
+        vec![vec![floats(&[1.0, 0.0])], vec![Value::Null]]
+    );
+}

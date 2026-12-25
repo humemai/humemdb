@@ -4798,7 +4798,7 @@ impl Connection {
                     // "pass bytes" would not work where bytes under the key are refused too
                     if let (
                         ParameterCheck::MapEntries { list, bytes, .. },
-                        CheckedValue::Maps(Some(Unkept::NotBytes)),
+                        CheckedValue::Maps(Some(Unkept::NotBytes | Unkept::TwoKinds)),
                     ) = (check, value)
                     {
                         value::check_read_bytes(p, &value::with_bytes(v, *list, bytes))?;

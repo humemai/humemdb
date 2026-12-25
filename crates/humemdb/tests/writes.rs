@@ -622,6 +622,33 @@ fn a_with_after_a_write_passes_on_a_node_with_a_key_of_several_columns() {
     );
 }
 
+/// A row with a null in its key refuses a statement that would pass it on or return it, not
+/// one that passes on only what it made.
+#[test]
+fn a_null_in_a_key_refuses_only_what_would_read_it() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c(k1 TEXT, k2 INTEGER, PRIMARY KEY (k1, k2));
+         INSERT INTO c VALUES (NULL, 1)",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (n:c {k1: 'new', k2: 3}) WITH n CREATE (:c {k1: 'copy', k2: n.k2})",
+        &[],
+    )
+    .unwrap();
+    for query in [
+        "MATCH (n:c {k2: 1}) CREATE (:c {k1: 'a', k2: 1}) WITH n CREATE (:c {k1: 'b', k2: n.k2})",
+        "CREATE (:c {k1: 'a', k2: 5}) WITH 1 AS one MATCH (n:c {k2: 1}) \
+         CREATE (:c {k1: 'b', k2: one}) RETURN n.k2",
+    ] {
+        match db.cypher(query, &[]) {
+            Err(Error::Refused { fix, .. }) => assert!(fix.contains("is null"), "{fix}"),
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+}
+
 /// What an OPTIONAL MATCH did not find is still null after a write, also where its key has
 /// several columns, and it has no type.
 #[test]

@@ -4740,6 +4740,38 @@ fn compile_part(
     let mut binds: Vec<Bind> = planned.reading_binds.clone();
     if let Some((plan, b)) = &planned.returning {
         let sql = render::render(plan, dialect);
+        // A node or relationship whose key is null would be null to the part that reads it.
+        // What this statement made has a key, so a row elsewhere in its table refuses nothing.
+        for (v, _) in &returned {
+            if created.contains(v) {
+                continue;
+            }
+            let (table, key) = match &bound.vars[*v].kind {
+                VarKind::Value(_) => continue,
+                VarKind::Node { labels } if labels.len() == 1 => {
+                    let source = &mapping.nodes[labels[0]];
+                    // the `RETURN` of the last part reads a key of one column as any write does
+                    if !carrying && (link.is_none() || source.key.len() == 1) {
+                        continue;
+                    }
+                    (source.table.clone(), source.key.clone())
+                }
+                _ if carrying => {
+                    let entity = w.entity(*v, Span::default())?;
+                    (entity.table, vec![entity.key])
+                }
+                _ => continue,
+            };
+            for column in &key {
+                steps.push(check_step(refusal(
+                    SET_PROPERTY,
+                    &format!(
+                        "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
+                    ),
+                    &format!("FROM main.{} WHERE {} IS NULL", quote(&table), quote(column)),
+                )));
+            }
+        }
         if carrying {
             let mut columns = vec!["one".to_owned()];
             for item in returning.iter().flat_map(|p| &p.items) {
@@ -4749,36 +4781,6 @@ fn compile_part(
                 {
                     let width = mapping.nodes[*label].key.len();
                     columns.extend((1..width).map(|i| held_key(item.var, i)));
-                }
-            }
-            // a node whose key is null would be null to the next part
-            for (v, _) in &returned {
-                if matches!(bound.vars[*v].kind, VarKind::Value(_)) {
-                    continue;
-                }
-                let (table, key) = match &bound.vars[*v].kind {
-                    VarKind::Node { labels } if labels.len() == 1 => {
-                        let source = &mapping.nodes[labels[0]];
-                        (source.table.clone(), source.key.clone())
-                    }
-                    _ => {
-                        let entity = w.entity(*v, Span::default())?;
-                        (entity.table, vec![entity.key])
-                    }
-                };
-                for column in &key {
-                    let step = check_step(refusal(
-                        SET_PROPERTY,
-                        &format!(
-                            "the table {table} holds a row whose key {column} is null, which a write cannot address: give every row a key"
-                        ),
-                        &format!(
-                            "FROM main.{} WHERE {} IS NULL",
-                            quote(&table),
-                            quote(column)
-                        ),
-                    ));
-                    steps.push(step);
                 }
             }
             steps.push(Step::Carry {

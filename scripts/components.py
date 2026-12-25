@@ -55,6 +55,9 @@ STD_TAKEN = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses
 STD_OWN = re.compile(
     r"alloc|compiler_builtins|core|panic_abort|panic_unwind|proc_macro|profiler_builtins|rustc_std_workspace_\w+|std|std_detect|sysroot|test|unwind"
 )
+# LGPL crates that only Rust's own tests use (libm-test); COPYRIGHT-library.html lists them since 1.101. If std were linked
+# from one, std_texts would stop: the crate would have no text.
+STD_TESTS = re.compile(r"(gmp-mpfr-sys|rug)-\d.*")
 TAKEN_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "crates")
 PYPROJECT = os.path.join(ROOT, "crates", "humemdb-python", "pyproject.toml")
 WHEELS = os.path.join(ROOT, ".github", "workflows", "wheels.yml")
@@ -449,6 +452,12 @@ def std_texts():
         notices.feed(f.read())
     if not (notices.tree and notices.crates and notices.texts):
         sys.exit("COPYRIGHT-library.html no longer has the form that scripts/components.py reads")
+    notices.crates = {crate: about for crate, about in notices.crates.items() if not STD_TESTS.fullmatch(crate)}
+    texts = {}
+    for key, (text, sources) in notices.texts.items():
+        if kept := {x for x in sources if not STD_TESTS.fullmatch(x)}:
+            texts[key] = (text, kept)
+    notices.texts = texts
     ids = set()
     for line in (x.strip() for x in notices.tree):
         if line.startswith("License:"):
@@ -461,6 +470,7 @@ def std_texts():
         f"The copyright notices and licence texts that Rust {pinned} ships for its standard library: its own files,",
         "then the crates it is built with, on any platform. The licence texts are at the end. A crate that no",
         "published package is linked from may have none.",
+        "Left out: rug and gmp-mpfr-sys, which only Rust's own tests use. Nothing of them is in HumemDB.",
         "",
         "Files of the standard library:",
         "",

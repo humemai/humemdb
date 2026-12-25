@@ -86,7 +86,7 @@ for r in cells:
     # at the smoke's size 1,000 pages are reached at both durability settings, 4,000 only at relaxed
     reached = r["arm"] == "1000" or (r["arm"] == "4000" and r["durability"] == "relaxed")
     assert not reached or r["checkpoint_commits"]["n"] > 0, f"no checkpoint: {r}"
-    assert r["arm"] != "4000+passive" or r["passive"]["runs"] > 0, "the passive checkpointer did nothing"
+    assert r["arm"] != "4000+passive" or r["passive"]["with_frames"] > 0, f"the passive checkpointer copied nothing: {r}"
 assert len([r for r in rows if r["what"] == "reads_at_log"]) == 4
 assert len([r for r in rows if r["what"] == "reopen"]) == 3
 print(f"smoke scored {len(rows)} rows, {len(cells)} workload cells")

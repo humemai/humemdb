@@ -250,6 +250,9 @@ def rerank_stored(form, q, scale):
                     drop_cache(path)
                     db = humemdb.connect(path)
                     cur = db.cursor()
+                    # the schema is read untimed: the float32 file has the index's objects too
+                    cur.execute("SELECT id FROM item WHERE id = -1")
+                    cur.fetchall()
                 t = time.perf_counter_ns()
                 cur.execute(sql, ids)
                 rows = cur.fetchall()

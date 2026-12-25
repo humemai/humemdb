@@ -5,6 +5,7 @@ summary  the tables over several repetitions
 The other commands (reader, reads, checkpointer, fill, reopen) are the child processes of `run`."""
 
 import argparse
+import atexit
 import importlib.metadata
 import json
 import os
@@ -152,7 +153,7 @@ def checkpointer(path):
     db = humemdb.connect(path)
     cur = db.cursor()
     open(path + ".checkpointing", "w").close()
-    last, ns = 0, []
+    last, ns, busy, copied = 0, [], 0, 0
     while not os.path.exists(path + ".stop"):
         try:
             now = os.stat(path + "-wal").st_mtime_ns
@@ -161,18 +162,33 @@ def checkpointer(path):
         if now != last:
             last = now
             t = time.perf_counter_ns()
-            pragma(cur, "wal_checkpoint(PASSIVE)")
+            was_busy, _, frames = pragma(cur, "wal_checkpoint(PASSIVE)")[0]
             ns.append(time.perf_counter_ns() - t)
+            busy += was_busy != 0
+            copied += not was_busy and frames > 0
         time.sleep(0.05)
-    print(json.dumps({"runs": len(ns), "max_ms": max(ns, default=0) / 1e6, "written": written_bytes()}))
+    print(
+        json.dumps(
+            {
+                "runs": len(ns),
+                "max_ms": max(ns, default=0) / 1e6,
+                "busy": busy,
+                "with_frames": copied,
+                "written": written_bytes(),
+            }
+        )
+    )
     sys.stdout.flush()
     os._exit(0)  # no close: closing must not add a checkpoint of its own
 
 
 def child(*args):
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, "-I", os.path.abspath(__file__), *map(str, args)], stdout=subprocess.PIPE, text=True
     )
+    # a failed run must not leave a reader or a checkpointer behind on the host
+    atexit.register(proc.kill)
+    return proc
 
 
 def result_of(proc):
@@ -269,7 +285,7 @@ def workload(template, work, scale, arm, durability, with_reader, check):
         r["other_commits"] = stats(ns[~(ckpt | shrunk)])
     else:
         r["truncating_commits"] = stats(ns[shrunk]) if shrunk.any() else {"n": 0}
-        r["passive"] = {k: kid["passive"][k] for k in ("runs", "max_ms")}
+        r["passive"] = {k: kid["passive"][k] for k in ("runs", "busy", "with_frames", "max_ms")}
     if with_reader:
         r["reads"] = kid["reader"]
     return r
@@ -599,7 +615,7 @@ def summary(dirs):
     for c in ("cold", "warm"):
         for p in THRESHOLDS[1:]:
             r = ratios(runs, {"what": "reopen", "pages": p}, {"what": "reopen", "pages": 1000}, f"{c}.open_s")
-            print(f"{c} open, {p} against 1000: {verdict(r)}")
+            print(f"- {c} open, {p} against 1000: {verdict(r)}")
 
 
 def main():

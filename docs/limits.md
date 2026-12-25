@@ -28,6 +28,21 @@ What gains nothing:
 - A read that names a column declared with a collation other than `BINARY` (`NOCASE`, `RTRIM`, or one of your own) stays on SQLite, and so does a `*` that includes such a column. So does a read with `COLLATE` written in it. Reads of other columns and other tables can use the copy. An index with a collation of its own changes nothing here. In 0.6.0, any schema text that holds `collate`, such as a collated column or index or a table named `collateral`, keeps every read on SQLite.
 - In the trace of time series alone, the router gave the copy up, and at 10,000,000 rows it answered every heavy read on SQLite.
 
+Which reads may use the copy is decided from the parsed statement, with the types of the declared columns. What is not shown to give SQLite's answer runs on SQLite. In the next release these may use the copy too (in 0.6.0 each keeps the read on SQLite):
+
+| What | Only when |
+|---|---|
+| `sum`, `avg` of an expression | it is an INTEGER or a REAL, without `DISTINCT` |
+| `a / b` with a REAL | both are numbers |
+| `round(x)`, `round(x, n)` | `x` is a number and `n` a written integer |
+| `CASE`, `coalesce`, `ifnull` | the branches have one type; in `sum` and `avg` a written `0` may stand beside REALs, and a `sum` whose rows were all `0` or NULL, with a `0` among them, runs on SQLite, where it is the INTEGER 0 |
+| `LIKE`, `NOT LIKE` | a TEXT column against a written pattern, without `ESCAPE` |
+| `substr` | a TEXT column, a written start of 1 or more and length |
+| `strftime` | `'%Y'`, `'%m'`, or `'%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
+| `CAST` | to INTEGER or REAL from a number, to TEXT from an INTEGER or a TEXT, and to INTEGER from `strftime` |
+
+A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every read of that handle runs on SQLite.
+
 What it costs:
 
 - Package size: the five wheels are 18.4 to 25.5 MB, against 3.7 to 4.4 MB for 0.5.2 (1 MB is 1,000,000 bytes). A build from source needs a C++ compiler and takes minutes longer.

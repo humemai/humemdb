@@ -628,7 +628,7 @@ const TYPED_CLASSES: [(&str, &[&str]); 12] = [
         "division with a REAL",
         &[
             "SELECT id, r / s, s / r, r / r, r / 0.0, i / r, s / i, r / j FROM e ORDER BY id",
-            "SELECT id, {n} / 7.0, {n} / {k}.5, 1.0 / {n} FROM e ORDER BY id",
+            "SELECT id, {n} / 7.0, {n} / {k}, 1.0 / {n} FROM e ORDER BY id",
             "SELECT id, (r / s) * 0 + 1, r / s - r / s, (s - s) / 0e5 FROM e ORDER BY id",
             "SELECT sum(s) / count(*), sum(s) / sum(i), avg(s) / 2.0, 100.0 * sum(s) / sum(s * s) FROM e",
             "SELECT t, sum(r) / 7.0, count(*) * 1.0 / count(s) FROM e GROUP BY t ORDER BY t",

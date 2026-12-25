@@ -134,16 +134,12 @@ pub(crate) enum CopyState {
     Busy,
 }
 
-/// How long routed reads go by the last look at who may read the copy, and wait before they try a removal again.
+/// How long routed reads go by the last look at who may read the copy.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-#[derive(Default)]
-struct Readers {
-    /// What the last look found: when, for which mode and group of the database, and why there is no copy, if so.
-    looked: Option<(std::time::Instant, (u32, u32), Option<String>)>,
-    /// When the last removal was started in the background.
-    removal_tried: Option<std::time::Instant>,
-}
+/// What a routed read's last look at that found: when, for which mode and group of the database, and why the read
+/// stays off the copy, if so.
+type Look = (std::time::Instant, (u32, u32), Option<String>);
 
 /// What the background thread of the copy does.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,7 +175,7 @@ pub(crate) struct State(
     /// The size of what a build copies, with the schema version and the step of the file's size it was taken at.
     Mutex<Option<((i64, i64), Size)>>,
     /// What routed reads remember about who may read the copy.
-    Mutex<Readers>,
+    Mutex<Option<Look>>,
 );
 
 impl State {
@@ -491,7 +487,8 @@ fn copy_files(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Remove the files of the copy at `path`, under its lock ([`Error::Busy`] when another process holds it). As
-/// everywhere, a file that is not shown to be of this code stays; the others go, and then the call says so.
+/// everywhere, a file that is not shown to be of this code stays; the others go, and then the call says so. All stay
+/// while another process has the copy open, whose queries may have temporary files.
 fn discard_copy(path: &Path) -> Result<()> {
     let _lock = lock_file(path)?;
     let mut stays = Ok(());
@@ -502,6 +499,7 @@ fn discard_copy(path: &Path) -> Result<()> {
                 remove_copy(&p);
             }
             Ok(None) => {}
+            Err(e @ Error::Busy(_)) => return Err(e),
             Err(e) => stays = stays.and(Err(e)),
         }
     }
@@ -699,9 +697,9 @@ impl Database {
     /// Called before the copy of `file` is used: whether this process may use it ([`crate::copy_mode`]). What is
     /// readable by more users than the database is removed, and so is the capture of a database that has no copy and
     /// may get none; a private copy that another process keeps stays. With `inline` false, for a routed read, the
-    /// removal runs on the background thread, so that the read waits for no writer. Routed
-    /// reads look once in [`LOOK_EVERY`] while the database's mode and group stay the same, as a look makes a file;
-    /// a forced read and a build ([`Database::sync`]) always look.
+    /// removal runs on the background thread, so that the read waits for no writer. Routed reads look once in
+    /// [`LOOK_EVERY`] while the database's mode and group stay the same, as a look makes a file and can start that
+    /// thread; a forced read and a build ([`Database::sync`]) always look.
     pub(crate) fn check_copy_readers(&self, file: &Path, inline: bool) -> Result<()> {
         use crate::copy_mode::Verdict;
         let key = crate::copy_mode::key(file);
@@ -710,9 +708,8 @@ impl Database {
             return Ok(());
         }
         let path = sidecar_path(file);
-        // kept only when there was nothing to remove
         if !inline
-            && let Some((at, k, why)) = lock(&self.shared.analytics.9).looked.clone()
+            && let Some((at, k, why)) = lock(&self.shared.analytics.9).clone()
             && Some(k) == key
             && at.elapsed() < LOOK_EVERY
         {
@@ -723,14 +720,13 @@ impl Database {
             Verdict::Refused(why) => Some(why),
             Verdict::Unknown(why) => return Err(Error::Open(why)),
         };
-        let files = copy_files(&path);
-        let remove = crate::copy_mode::any_wider(file, &files)
+        let remove = crate::copy_mode::any_wider(file, &copy_files(&path))
             || (refused.is_some()
-                && !files.iter().any(|f| f.exists())
+                && !path.exists()
                 && self.snapshot(|c| Ok(read_copy(c)?.present))?);
         if remove {
             if !inline && self.shared.readers.max > 0 {
-                self.start_removal();
+                let _ = self.start_work(Work::Remove, None);
             } else {
                 let free = match self.shared.analytics.0.try_lock() {
                     Ok(slot) => Some(slot),
@@ -740,19 +736,16 @@ impl Database {
                 };
                 if let Some(mut slot) = free {
                     *slot = None;
-                    let dropped = match refused {
-                        Some(_) => self.drop_capture(&path, &mut slot).map(|_| ()),
-                        None => Ok(()),
-                    };
-                    discard_copy(&path)?;
-                    dropped?;
+                    if refused.is_some() {
+                        // the read stays off the copy whatever becomes of its files: the refusal is its answer
+                        let _ = self.drop_capture(&path, &mut slot);
+                        let _ = discard_copy(&path);
+                    } else {
+                        discard_copy(&path)?;
+                    }
                 }
             }
         }
-        // a forced read or a build may just have changed the files, so the next routed read looks itself
-        lock(&self.shared.analytics.9).looked = key
-            .filter(|_| !inline && !remove)
-            .map(|k| (std::time::Instant::now(), k, refused.clone()));
         // a routed read stays off a wider copy, which may be there until the removal is done
         let wider = (remove && !inline).then(|| {
             format!(
@@ -760,26 +753,12 @@ impl Database {
                 crate::copy_mode::REFUSED
             )
         });
-        refused
-            .or(wider)
-            .map_or(Ok(()), |why| Err(Error::Open(why)))
-    }
-
-    /// Run the removal of [`Database::check_copy_readers`] in the background, once in [`LOOK_EVERY`]: one that cannot
-    /// succeed (another process holds the copy open) must not start a thread at every read.
-    fn start_removal(&self) {
-        {
-            let mut readers = lock(&self.shared.analytics.9);
-            let now = std::time::Instant::now();
-            if readers
-                .removal_tried
-                .is_some_and(|t| now.duration_since(t) < LOOK_EVERY)
-            {
-                return;
-            }
-            readers.removal_tried = Some(now);
+        let why = refused.or(wider);
+        if !inline {
+            *lock(&self.shared.analytics.9) =
+                key.map(|k| (std::time::Instant::now(), k, why.clone()));
         }
-        let _ = self.start_work(Work::Remove, None);
+        why.map_or(Ok(()), |why| Err(Error::Open(why)))
     }
 
     /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that

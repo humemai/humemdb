@@ -480,6 +480,14 @@ pub(crate) fn estimate(
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
+            // a window function reads the rows that a co-routine of its own plan hands it, which are counted
+            // where the co-routine reads them
+            if steps.len() == 1
+                && s.name.starts_with("(subquery-")
+                && words.iter().any(|w| w == "over")
+            {
+                continue;
+            }
             let Some(table) = resolve(&s.name, tables, &words) else {
                 return Ok(Ok(None));
             };

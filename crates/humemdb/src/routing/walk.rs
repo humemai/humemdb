@@ -14,14 +14,16 @@
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
 //! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
+//! * in `OVER`, `ORDER BY` says where NULL goes; where the order of tied rows decides the answer, a window over
+//!   the whole partition first looks for ties and gives up when it finds some;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Distinctness, Expr, FromClause, FunctionTail, JoinConstraint, JoinOperator, JoinType,
-    LikeOperator, Literal, Name, NullsOrder, OneSelect, Operator, ResultColumn, Select,
-    SelectTable, SortOrder, UnaryOperator,
+    As, Distinctness, Expr, FrameBound, FrameExclude, FrameMode, FromClause, FunctionTail,
+    JoinConstraint, JoinOperator, JoinType, LikeOperator, Literal, Name, NullsOrder, OneSelect,
+    Operator, Over, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator,
 };
 
 use super::{
@@ -805,6 +807,10 @@ impl Walk<'_> {
         if s.limit.is_some_and(|l| l.offset.is_some()) {
             return Err("`OFFSET`: neither SQLite nor DuckDB applies it in every case".into());
         }
+        // SQLite gives the rows in the order of a window, which DuckDB need not keep
+        if s.limit.is_some() && s.order_by.is_none() && self.seen.window {
+            return Err("`LIMIT` without ORDER BY beside a window function: the engines may keep other rows".into());
+        }
         if let Some(limit) = s.limit {
             sql.push_str(" LIMIT ");
             sql.push_str(&self.count(&limit.expr)?);
@@ -1235,8 +1241,8 @@ impl Walk<'_> {
         depth: usize,
     ) -> R<Node> {
         let (filter, over) = tail.map_or((None, None), |t| (t.filter_clause, t.over_clause));
-        if over.is_some() {
-            return Err("`OVER` does not mean the same in DuckDB".into());
+        if let Some(over) = over {
+            return self.window(name, None, filter, over, scope, depth);
         }
         let f = rules::aggregate_name(name)?;
         if f != "count" {
@@ -1254,6 +1260,214 @@ impl Walk<'_> {
             ex: Ex::new(T::Integer),
             sql: format!("{name}(*){filter}"),
         })
+    }
+
+    /// `f(...) OVER (...)`; `args` is `None` for `f(*)`. A window function is allowed when each row's value is
+    /// the same whatever order the engine gives rows that tie in the `ORDER BY` of the window, or else the read
+    /// gives up when some do. Its frame starts before the first row of the partition, so that SQLite only adds
+    /// to a sum: taking a value out again, as a sliding frame does, leaves another REAL.
+    fn window(
+        &mut self,
+        raw: &str,
+        args: Option<&[Expr<'_>]>,
+        filter: Option<&Expr<'_>>,
+        over: &Over<'_>,
+        scope: &Scope<'_>,
+        depth: usize,
+    ) -> R<Node> {
+        let Over::Window(w) = over else {
+            return Err("a named window is not checked".into());
+        };
+        if w.base.is_some() {
+            return Err("a named window is not checked".into());
+        }
+        let name = raw.to_ascii_lowercase();
+        let ranking = matches!(name.as_str(), "row_number" | "rank" | "dense_rank");
+        let shifted = matches!(name.as_str(), "lag" | "lead");
+        if !ranking && !shifted {
+            rules::aggregate_name(raw)?;
+        }
+        let (folds, choice) = (self.seen.folds, self.seen.choice);
+        let mark = self.loose.len();
+        let (call, ex) = match args {
+            None if name == "count" => ("count(*)".to_string(), Ex::new(T::Integer)),
+            Some([]) if ranking => (format!("{name}()"), Ex::new(T::Integer)),
+            Some(args @ [x, rest @ ..]) if shifted && rest.len() <= 2 => {
+                let x = self.expr(x, scope, depth)?;
+                if matches!(x.ex.t, T::Unknown | T::Blob) {
+                    return Err(format!("`{name}` of an unknown value or a BLOB"));
+                }
+                let mut texts = vec![x.sql];
+                if let Some(offset) = rest.first() {
+                    match offset {
+                        Expr::Literal(Literal::Numeric(n)) if n.parse::<i32>().is_ok() => {
+                            texts.push((*n).to_string());
+                        }
+                        _ => {
+                            return Err(format!(
+                                "`{name}` by an offset that is not a written integer"
+                            ));
+                        }
+                    }
+                }
+                if args.len() == 3 {
+                    let other = &args[2];
+                    if !matches!(
+                        bare(other),
+                        Expr::Literal(Literal::Numeric(_) | Literal::String(_) | Literal::Null)
+                    ) {
+                        return Err(format!("`{name}` with a default that is not written"));
+                    }
+                    let other = self.expr(other, scope, depth)?;
+                    // SQLite keeps the type of the default, DuckDB casts it to that of the value
+                    if other.ex.t != T::Null && other.ex != x.ex {
+                        return Err(format!(
+                            "`{name}` with a default of another type than the value"
+                        ));
+                    }
+                    texts.push(other.sql);
+                }
+                (format!("{name}({})", texts.join(", ")), x.ex)
+            }
+            Some([x]) if !ranking && !shifted => {
+                let x = self.expr(x, scope, depth)?;
+                let ex = rules::aggregate(rules::aggregate_name(raw)?, &[x.ex], false)?;
+                let call = match (name.as_str(), x.ex.t) {
+                    ("sum", T::Integer) => {
+                        self.seen.int_sum = true;
+                        "humemdb_sum_int"
+                    }
+                    ("sum", _) => "humemdb_sum_real",
+                    ("avg", T::Integer) => "humemdb_avg_int",
+                    ("avg", _) => "humemdb_avg_real",
+                    _ => name.as_str(),
+                };
+                (format!("{call}({})", x.sql), ex)
+            }
+            _ => return Err(format!("window function `{name}` with these arguments")),
+        };
+        if filter.is_some() && (ranking || shifted) {
+            return Err("`FILTER` behind a function that is no aggregate".into());
+        }
+        let filtered = self.filter(filter, scope, depth)?;
+        self.seen.extreme |= matches!(name.as_str(), "min" | "max");
+
+        // the terms of `PARTITION BY` and `ORDER BY`, which the check for ties writes a second time
+        let (inside, seen) = self.part(|this| {
+            let mut partition = Vec::new();
+            for e in w.partition_by.unwrap_or_default() {
+                partition.push(this.window_term(e, scope, depth)?);
+            }
+            let mut order = Vec::new();
+            for t in w.order_by.unwrap_or_default() {
+                rules::sort_term(&t.expr)?;
+                let term = this.window_term(&t.expr, scope, depth)?;
+                // SQLite's NULL is below every value, which is written out
+                let (way, nulls) = match t.order {
+                    Some(SortOrder::Desc) => ("DESC", NullsOrder::Last),
+                    _ => ("ASC", NullsOrder::First),
+                };
+                let nulls = match t.nulls.unwrap_or(nulls) {
+                    NullsOrder::First => "FIRST",
+                    NullsOrder::Last => "LAST",
+                };
+                order.push((format!("{term} {way} NULLS {nulls}"), term));
+            }
+            Ok((partition, order))
+        })?;
+        let (partition, order) = inside;
+        // DuckDB may drop a sort that cannot change a result, and its sum with it
+        if seen.int_sum {
+            return Err("a sum of integers inside OVER, which DuckDB may never add".into());
+        }
+        let mut around = std::iter::successors(scope.parent, |s| s.parent);
+        if around.any(|s| {
+            let of = std::ptr::from_ref(s) as usize;
+            self.loose[mark..].iter().any(|(from, _)| *from == of)
+        }) {
+            return Err("a window function over a column of a SELECT around this one".into());
+        }
+
+        // whether rows that tie in the order can take each other's place in a result
+        let mut ties = name == "row_number" || shifted;
+        let frame = match &w.frame_clause {
+            None => String::new(),
+            Some(_) if ranking || shifted => {
+                return Err("a frame behind a function that has none".into());
+            }
+            Some(f) => {
+                let unit = match f.mode {
+                    FrameMode::Rows => "ROWS",
+                    FrameMode::Range => "RANGE",
+                    FrameMode::Groups => return Err("a `GROUPS` frame is not checked".into()),
+                };
+                if !matches!(f.exclude, None | Some(FrameExclude::NoOthers)) {
+                    return Err("a frame with `EXCLUDE` is not checked".into());
+                }
+                let end = match f.end {
+                    None | Some(FrameBound::CurrentRow) => "CURRENT ROW",
+                    Some(FrameBound::UnboundedFollowing) => "UNBOUNDED FOLLOWING",
+                    Some(_) => "",
+                };
+                if !matches!(f.start, FrameBound::UnboundedPreceding) || end.is_empty() {
+                    return Err("a frame that does not start at UNBOUNDED PRECEDING and end at the current row or the last".into());
+                }
+                ties = f.mode == FrameMode::Rows && end == "CURRENT ROW";
+                format!(" {unit} BETWEEN UNBOUNDED PRECEDING AND {end}")
+            }
+        };
+        if (ranking || shifted) && order.is_empty() {
+            return Err(format!(
+                "`{name}` without ORDER BY: the order of the rows decides it"
+            ));
+        }
+        let by = |terms: &[String]| match terms {
+            [] => String::new(),
+            _ => format!("PARTITION BY {}", terms.join(", ")),
+        };
+        let mut spec = by(&partition);
+        if !order.is_empty() {
+            let terms: Vec<&str> = order.iter().map(|(t, _)| t.as_str()).collect();
+            spec.push_str(&format!(" ORDER BY {}", terms.join(", ")));
+        }
+        let mut sql = format!("{call}{filtered} OVER ({spec}{frame})");
+        if ties {
+            if order.is_empty() {
+                return Err(
+                    "a frame of ROWS without ORDER BY: the order of the rows decides it".into(),
+                );
+            }
+            // asked of the whole partition, not of the row: a `WHERE` may drop the rows that tie before this
+            // is evaluated, and their order still decides what another row gets
+            let keys: Vec<&str> = order.iter().map(|(_, t)| t.as_str()).collect();
+            let whole = by(&partition);
+            sql = format!(
+                "CASE WHEN count(DISTINCT row({})) OVER ({whole}) < count(*) OVER ({whole}) THEN error('{GAVE_UP}rows tie in the order of a window') ELSE {sql} END",
+                keys.join(", ")
+            );
+        }
+        // DuckDB does not know a `count`, `sum`, or `avg`, or a rank, before it reads the rows
+        if !shifted && !matches!(name.as_str(), "min" | "max") {
+            self.seen.folds = folds;
+            self.seen.choice = choice;
+        }
+        self.seen.window = true;
+        Ok(Node { ex, sql })
+    }
+
+    /// A term of `PARTITION BY` or `ORDER BY` in `OVER`.
+    fn window_term(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<String> {
+        if constant(e) || matches!(unbracketed(e), Expr::Literal(_)) {
+            return Err("a constant inside OVER".into());
+        }
+        let node = self.expr(e, scope, depth)?;
+        if matches!(node.ex.t, T::Unknown | T::Blob) {
+            return Err("an unknown value or a BLOB inside OVER".into());
+        }
+        if node.sql.contains('?') || node.sql.contains("SELECT ") {
+            return Err("a parameter or a subquery inside OVER".into());
+        }
+        Ok(node.sql)
     }
 
     /// The text of ` FILTER (WHERE ...)`, empty without one. Both engines give an aggregate the rows whose
@@ -1443,11 +1657,15 @@ impl Walk<'_> {
         let (filter, over) = filter_over
             .as_ref()
             .map_or((None, None), |t| (t.filter_clause, t.over_clause));
-        if over.is_some() {
-            return Err("`OVER` does not mean the same in DuckDB".into());
-        }
         if order_by.is_some() {
             return Err("`ORDER BY` inside a function is not checked".into());
+        }
+        if let Some(over) = over {
+            if distinctness.is_some() {
+                return Err("`DISTINCT` in a window function".into());
+            }
+            let args = args.unwrap_or_default();
+            return self.window(name.0, Some(args), filter, over, scope, depth);
         }
         let scalar = name.0.to_ascii_lowercase();
         if matches!(

@@ -1915,6 +1915,8 @@ pub struct Stats {
     pub copy_errors: usize,
     pub refused: usize,
     pub mismatches: usize,
+    /// Routed statements that hold a `FILTER`.
+    pub filtered: usize,
     pub distinct: BTreeSet<String>,
 }
 
@@ -1950,7 +1952,10 @@ pub fn batch(
             let q = statement(&mut g, &schema);
             st.cases += 1;
             match check(&db, &q) {
-                Outcome::Routed => st.routed += 1,
+                Outcome::Routed => {
+                    st.routed += 1;
+                    st.filtered += usize::from(q.text().0.contains("FILTER ("));
+                }
                 Outcome::Kept(error) => {
                     st.kept += 1;
                     st.copy_errors += usize::from(error);

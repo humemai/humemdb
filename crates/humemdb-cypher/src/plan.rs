@@ -328,6 +328,8 @@ pub enum SExpr {
     InList(Box<SExpr>, Box<SExpr>, Option<&'static str>),
     InValues(Box<SExpr>, Vec<SExpr>),
     Exists(Box<Plan>),
+    /// A query of one row and one column, as a value: the count of `COUNT { }`.
+    Scalar(Box<Plan>),
     /// `any`, `all`, `none`, or `single` over the elements of a JSON list, which `alias.value`
     /// names in the predicate.
     Quant {
@@ -3515,6 +3517,7 @@ impl Planner<'_> {
             Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
             Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
             Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
+            Expr::Call(Func::CountMatches, found) => self.count_matches(&found[0])?,
             Expr::Call(f, args) => self.call(*f, args)?,
             Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
             Expr::Case(subject, branches, otherwise) => {
@@ -4529,6 +4532,7 @@ impl Planner<'_> {
             }
         };
         Ok(match f {
+            Func::CountMatches => unreachable!("planned by `count_matches`"),
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {
@@ -4880,6 +4884,28 @@ impl Planner<'_> {
                 )
             }
         })
+    }
+
+    /// `COUNT { }`: the rows that `EXISTS` would ask for, counted.
+    fn count_matches(&mut self, found: &Expr) -> Result<SExpr, Error> {
+        let Expr::Exists(paths, filter) = found else {
+            unreachable!("the resolver counts a pattern");
+        };
+        let SExpr::Exists(rows) = self.exists(paths, filter.as_deref())? else {
+            unreachable!("exists() gives EXISTS");
+        };
+        let count = SExpr::Agg {
+            func: SqlAgg::Count,
+            distinct: false,
+            arg: None,
+            filter: None,
+        };
+        Ok(SExpr::Scalar(Box::new(Plan::Aggregate {
+            input: rows,
+            items: vec![(count, self.name("c"))],
+            group_by: Vec::new(),
+            distinct: false,
+        })))
     }
 
     fn exists(&mut self, paths: &[Path], filter: Option<&Expr>) -> Result<SExpr, Error> {

@@ -906,6 +906,7 @@ impl Renderer {
                 self.member(x, |x| format!("({x} IN ({}))", self.list(items)))
             }
             SExpr::Exists(p) => format!("EXISTS ({})", self.select(p)),
+            SExpr::Scalar(p) => format!("({})", self.select(p)),
             SExpr::Quant {
                 kind,
                 list,

@@ -390,6 +390,8 @@ pub enum Func {
     /// `(n:Label)` on a table whose label is a column: a test of that column, written by the
     /// resolver, never by a statement.
     HasLabel,
+    /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
+    CountMatches,
     Coalesce,
     ToLower,
     ToUpper,
@@ -838,7 +840,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             | Func::RTrim
             | Func::ToString
             | Func::Type => Type::String,
-            Func::Size | Func::ToInteger => Type::Integer,
+            Func::Size | Func::ToInteger | Func::CountMatches => Type::Integer,
             Func::ToFloat => Type::Float,
             Func::Head | Func::Last => t(&args[0]).element(),
             Func::Abs => t(&args[0]),
@@ -1067,7 +1069,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
     let any = |xs: &[ast::Expr]| xs.iter().any(|x| reads_other_variable(x, own));
     match &e.kind {
         K::Variable(v) => v != own,
-        K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => {
             reads_other_variable(b, own)
         }
@@ -1098,7 +1100,7 @@ fn reads_other_variable(e: &ast::Expr, own: &str) -> bool {
 fn reads_variable(e: &ast::Expr) -> bool {
     use ast::ExprKind as K;
     match &e.kind {
-        K::Variable(_) | K::Pattern(_) | K::MapProjection { .. } => true,
+        K::Variable(_) | K::Pattern(_) | K::Subquery { .. } | K::MapProjection { .. } => true,
         K::Property(b, _) | K::Unary(_, b) | K::IsNull { operand: b, .. } => reads_variable(b),
         K::Index(a, b) | K::Binary(_, a, b) => reads_variable(a) || reads_variable(b),
         K::List(xs) | K::Function { arguments: xs, .. } => xs.iter().any(reads_variable),
@@ -3130,7 +3132,7 @@ impl Resolver<'_> {
         let read_key =
             |r: &(VarId, String)| keys.contains(&Expr::Var(r.0)) || unknown_keys.contains(r);
         for (i, it) in items.iter().enumerate().filter(|(_, i)| i.aggregate) {
-            if !grouped(&it.expr, &keys) || !reads_of(i).iter().all(read_key) {
+            if !grouped(&it.expr, &keys, &old) || !reads_of(i).iter().all(read_key) {
                 return Err(self.ambiguous(&it.name, p.span));
             }
         }
@@ -3160,7 +3162,7 @@ impl Resolver<'_> {
                 }
                 let mut sort_keys = keys.clone();
                 sort_keys.extend(items.iter().map(|i| Expr::Var(i.var)));
-                if aggregating && !grouped(&e, &sort_keys) {
+                if aggregating && !grouped(&e, &sort_keys, &old) {
                     return Err(self.ambiguous("ORDER BY", s.expression.span));
                 }
             }
@@ -3534,6 +3536,27 @@ impl Resolver<'_> {
             K::Pattern(p) => {
                 let (paths, filter) = self.bind_paths(std::slice::from_ref(&**p), true)?;
                 Expr::Exists(paths, conjunction(filter).map(Box::new))
+            }
+            K::Subquery {
+                count,
+                patterns,
+                where_clause,
+            } => {
+                // the patterns may name new variables, which end with the braces
+                let scope = self.scope.clone();
+                let (paths, mut filter) = self.bind_paths(patterns, false)?;
+                if let Some(w) = where_clause {
+                    let f = self.expr(w, false)?;
+                    self.predicate(&f, w.span)?;
+                    filter.push(f);
+                }
+                self.scope = scope;
+                let found = Expr::Exists(paths, conjunction(filter).map(Box::new));
+                if *count {
+                    Expr::Call(Func::CountMatches, vec![found])
+                } else {
+                    found
+                }
             }
             K::MapProjection { base, items } => {
                 let v = self.lookup(&base.text, base.span)?;
@@ -4413,27 +4436,31 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
 
 /// Whether `e`, an item next to an aggregation, reads outside its aggregates only `keys` (a
 /// variable, or a property of a variable that is a key), literals, and parameters.
-fn grouped(e: &Expr, keys: &[Expr]) -> bool {
+fn grouped(e: &Expr, keys: &[Expr], outer: &BTreeMap<String, VarId>) -> bool {
     if keys.contains(e) {
         return true;
     }
     match e {
-        Expr::Agg(..) | Expr::Exists(..) => true,
+        Expr::Agg(..) => true,
+        // of the variables that a pattern reads, those from outside it
+        Expr::Exists(..) => outer
+            .values()
+            .all(|&v| !mentions(e, v) || keys.contains(&Expr::Var(v))),
         Expr::Quant(_, v, list, predicate) => {
             let mut inner = keys.to_vec();
             inner.push(Expr::Var(*v));
-            grouped(list, keys) && grouped(predicate, &inner)
+            grouped(list, keys, outer) && grouped(predicate, &inner, outer)
         }
         Expr::Var(_) => false,
         Expr::Prop(v, _) => keys.contains(&Expr::Var(*v)),
         Expr::MapProjection(v, _, es) => {
-            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys))
+            keys.contains(&Expr::Var(*v)) && es.iter().all(|(_, x)| grouped(x, keys, outer))
         }
         // as in Neo4j, a map entry without an aggregate is read once per group
         Expr::Map(es) => es
             .iter()
-            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys)),
-        _ => children(e).into_iter().all(|x| grouped(x, keys)),
+            .all(|(_, x)| !has_aggregate(x) || grouped(x, keys, outer)),
+        _ => children(e).into_iter().all(|x| grouped(x, keys, outer)),
     }
 }
 

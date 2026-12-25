@@ -325,6 +325,14 @@ fn each_pattern(
     fn predicates<'t>(e: &'t Expr, out: &mut Vec<&'t PathPattern>) {
         match &e.kind {
             ExprKind::Pattern(p) => out.push(p),
+            ExprKind::Subquery {
+                patterns,
+                where_clause,
+                ..
+            } => {
+                out.extend(patterns);
+                where_clause.iter().for_each(|x| predicates(x, out));
+            }
             ExprKind::List(xs) => xs.iter().for_each(|x| predicates(x, out)),
             ExprKind::Map(es) => es.iter().for_each(|(_, x)| predicates(x, out)),
             ExprKind::Property(b, _) | ExprKind::Unary(_, b) => predicates(b, out),

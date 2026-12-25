@@ -12,7 +12,7 @@ read.optional,OPTIONAL MATCH,v0,100,,,the whole pattern is optional
 read.where,"WHERE with comparisons, AND, OR, XOR, NOT, IS NULL, IN",first,927,,,three-valued logic
 read.where.string,"STARTS WITH, ENDS WITH, CONTAINS",first,31,,yes,never LIKE
 read.where.pattern,pattern predicates in WHERE,v0,37,,,semi join
-read.where.exists_subquery,EXISTS { } subqueries,later,10,,,
+read.where.exists_subquery,EXISTS { } subqueries,v0,10,,,"one pattern with an optional WHERE; a full subquery is refused"
 read.where.regex,regular expressions =~,later,0,,yes,SQLite has no REGEXP function of its own
 read.return,"RETURN of properties, aliases, DISTINCT",first,36,,,
 read.return.entity,whole node and relationship values,v0,,,,see the result values page

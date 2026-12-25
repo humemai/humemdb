@@ -120,7 +120,7 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
 | Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
 | Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property |
-| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date, a datetime, or bytes, a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
+| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes (refused in any list or map parameter), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
@@ -129,6 +129,8 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
 | Every written row holds what was written, and no relationship that the statement does not create | a trigger or a column type that skips, changes, or adds to the row makes the statement fail with a refusal |
+
+Bytes, a float32 array included, go into a statement only as a parameter of their own (`{hash: $h}`). A list or a map parameter that holds them, such as the rows of `UNWIND $rows`, is refused (`read.params`), since JSON would carry them as a list of numbers. To match or write bytes for many rows, run the statement once for each.
 
 A table's own triggers run, and the notices name them: what they do to other rows is not part of the statement. `Result.counters` in Python and `Rows::counters` in Rust count what a write changed as Neo4j does: nodes and relationships created and deleted, and properties set. It is `None` for a statement that is not a write.
 

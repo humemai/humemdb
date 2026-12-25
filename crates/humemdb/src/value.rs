@@ -469,6 +469,11 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
         Value::Real(f) if nested && f.is_infinite() => Err(refused(format!(
             "pass null or a finite number in ${name}: it holds an infinite float in a list or a map, which would arrive as null"
         ))),
+        // JSON has no bytes either: they would arrive as a list of numbers, so a `MATCH` on them
+        // would find nothing and say nothing (#954)
+        Value::Blob(_) if nested => Err(refused(format!(
+            "pass the bytes as a parameter of their own, as in {{hash: $h}}, running the statement once for each value: ${name} holds bytes, or a float32 array, in a list or a map, which would arrive as a list of numbers"
+        ))),
         Value::Date(s) if !is_date(s.as_bytes()) => Err(bad("a date", s, "write it as 2026-01-31")),
         Value::DateTime(s) => match fraction_of_datetime(s.as_bytes()) {
             None => Err(bad(

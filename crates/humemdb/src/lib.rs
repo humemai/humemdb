@@ -3930,7 +3930,12 @@ impl Connection {
     /// Run one of HumemDB's own transaction or savepoint statements, prepared once per connection:
     /// `execute_batch` parses the text at every call.
     fn run_control(&self, sql: &str) -> rusqlite::Result<()> {
-        self.control.take(&self.conn, sql)?.execute([]).map(|_| ())
+        let mut st = self.control.take(&self.conn, sql)?;
+        // SQLite adds up a prepared statement's steps over its runs, and asks the progress check at each multiple of
+        // `Progress::every`: without this, a later `COMMIT` asks after it has committed, and a yes reports a stored
+        // transaction as interrupted
+        st.reset_status(rusqlite::StatementStatus::VmStep);
+        st.execute([]).map(|_| ())
     }
 
     fn mapping_version(&self, sh: &Shared) -> Result<MappingVersion> {

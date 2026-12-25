@@ -507,7 +507,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 11] = [
+const TYPED_CLASSES: [(&str, &[&str]); 12] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -622,6 +622,18 @@ const TYPED_CLASSES: [(&str, &[&str]); 11] = [
             "SELECT sum(f.r * e.s), avg(f.r - e.i) FROM e JOIN f ON f.id = e.id",
             "SELECT sum({n}) FROM e WHERE id > 1000000",
             "SELECT sum(x * (1 - x)) FROM (SELECT {n} AS x FROM e) q",
+        ],
+    ),
+    (
+        "division with a REAL",
+        &[
+            "SELECT id, r / s, s / r, r / r, r / 0.0, i / r, s / i, r / j FROM e ORDER BY id",
+            "SELECT id, {n} / 7.0, {n} / {k}.5, 1.0 / {n} FROM e ORDER BY id",
+            "SELECT id, (r / s) * 0 + 1, r / s - r / s, (s - s) / 0e5 FROM e ORDER BY id",
+            "SELECT sum(s) / count(*), sum(s) / sum(i), avg(s) / 2.0, 100.0 * sum(s) / sum(s * s) FROM e",
+            "SELECT t, sum(r) / 7.0, count(*) * 1.0 / count(s) FROM e GROUP BY t ORDER BY t",
+            "SELECT id FROM e WHERE s / j {o} 0.5 ORDER BY id",
+            "SELECT id, s / -0.0, s / (r - r), 9e999 / r FROM e ORDER BY id",
         ],
     ),
 ];

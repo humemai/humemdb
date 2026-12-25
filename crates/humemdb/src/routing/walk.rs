@@ -10,6 +10,7 @@
 //!   SQLite's bits or raise (#678); `sum` of an INTEGER is `humemdb_sum_int` (#627);
 //! * `a / b` of integers is `a // NULLIF(b, 0)`: both truncate, a zero divisor is NULL in SQLite where
 //!   DuckDB raises, and `-2^63 / -1` raises in DuckDB where SQLite gives a REAL (#627);
+//! * `a / b` with a REAL among them is `humemdb_nan_null(a / NULLIF(b, 0))`;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
@@ -1434,8 +1435,11 @@ impl Walk<'_> {
             Operator::Concat => "||",
             _ => return Err("a bit operator, `%`, or `->`".into()),
         };
-        // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises
-        let sql = if op == Operator::Divide {
+        // SQLite truncates, gives NULL for a zero divisor, and a REAL for `-2^63 / -1`, where DuckDB raises. Of a
+        // REAL it gives NULL for a zero divisor too, and for `inf / inf`, where DuckDB gives `inf` and NaN
+        let sql = if op == Operator::Divide && ex.t == T::Real {
+            format!("humemdb_nan_null({} / NULLIF({}, 0))", a.sql, b.sql)
+        } else if op == Operator::Divide {
             format!("({} // NULLIF({}, 0))", a.sql, b.sql)
         } else {
             format!("({} {text} {})", a.sql, b.sql)
@@ -1453,7 +1457,11 @@ impl Walk<'_> {
 /// A nonzero integer, or `count`, `sum`, or `avg`, of which DuckDB knows nothing before it reads the rows.
 fn never_folds_as_divisor(e: &Expr<'_>) -> bool {
     match bare(e) {
-        Expr::Literal(Literal::Numeric(n)) => n.bytes().any(|b| matches!(b, b'1'..=b'9')),
+        // the digits before an exponent: `0e5` is zero
+        Expr::Literal(Literal::Numeric(n)) => n
+            .bytes()
+            .take_while(|b| !matches!(b, b'e' | b'E'))
+            .any(|b| matches!(b, b'1'..=b'9')),
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
             matches!(name_of(name.0).as_str(), "count" | "sum" | "avg")
         }

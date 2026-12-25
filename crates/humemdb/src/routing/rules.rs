@@ -232,10 +232,15 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
             }))
         }
         O::Divide => {
-            if !(a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond) {
-                return Err("a `/` of anything but integers is another division in DuckDB (REAL, text, a condition)".into());
+            // two integers, or two numbers of which one is a REAL: both engines then divide as doubles
+            let number = |e: Ex| e.number() || (e.t == T::Null && !e.cond);
+            if a.t == T::Integer && b.t == T::Integer && !a.cond && !b.cond {
+                Ok(Ex::new(T::Integer))
+            } else if number(a) && number(b) && (a.t == T::Real || b.t == T::Real) {
+                Ok(Ex::new(T::Real))
+            } else {
+                Err("a `/` of values that are not two integers, or numbers with a REAL among them".into())
             }
-            Ok(Ex::new(T::Integer))
         }
         O::Modulus => Err("`%` does not mean the same in DuckDB".into()),
         O::Concat => {

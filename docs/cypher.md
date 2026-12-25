@@ -151,16 +151,15 @@ print(result.data())
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
 
-A list that is a stored value is read as `UNWIND` reads it:
+A value stored in a property of an open node or relationship, or in a JSON column, that is no list counts as a list of that one value, with its own type, in `UNWIND`, `any`, `all`, `none`, `single`, and comprehensions:
 
 | The stored value | Read as |
 |---|---|
-| SQL `NULL` or missing | null |
-| the JSON text `null` in a JSON column | a list of one null |
-| a number or a boolean | a list of that one value; `true` in an open node or relationship reads as 1 |
-| a map in a JSON column | the list of its values, so `SET p.meta = [x IN p.meta]` puts that list in place of the map |
-| a string in a JSON column | a list of that one string |
-| a string in an open node or relationship | an error, `malformed JSON` |
+| SQL `NULL`, missing, or the JSON text `null` | null |
+| a number, a boolean, or a string | a list of that one value: `true` stays a boolean |
+| a map in a JSON column | a list of that one map (writing it back, `SET p.meta = [x IN p.meta]`, is refused, as a list of maps is) |
+
+An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and `[x IN $l | x * 2]` is `[]`.
 
 | Refused | Write instead |
 |---|---|

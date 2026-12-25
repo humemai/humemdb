@@ -80,7 +80,8 @@ impl Type {
     /// The type of a list value from the types of its elements, nulls aside: their one type,
     /// `Any` when they differ, and `Json` when booleans, bytes, lists, or maps are among types
     /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
-    /// `UNWIND` refuses the list).
+    /// `UNWIND` refuses the list). A list that holds no value, empty or of nulls, is a list of
+    /// nulls: a write takes it, where it refuses one whose values differ in type.
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
             matches!(
@@ -90,7 +91,7 @@ impl Type {
         };
         let mut items = items.into_iter().filter(|t| *t != Type::Null);
         let Some(first) = items.next() else {
-            return Type::List(Box::new(Type::Any));
+            return Type::List(Box::new(Type::Null));
         };
         let (mut same, mut any_odd) = (true, odd(&first));
         for t in items {
@@ -853,13 +854,9 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
         Expr::Str(_) => Type::String,
         Expr::List(items) => {
             // the elements' one type; a list that mixes types says nothing of an element
-            let mut known = items.iter().map(t).filter(|x| *x != Type::Null);
-            let first = known.next().unwrap_or(Type::Any);
-            Type::List(Box::new(if known.all(|x| x == first) {
-                first
-            } else {
-                Type::Any
-            }))
+            Type::List(Box::new(
+                common(items.iter().map(t).collect()).unwrap_or(Type::Any),
+            ))
         }
         Expr::Map(_) | Expr::MapProjection(..) => Type::Map,
         Expr::Param(_, t) => t.clone(),
@@ -918,11 +915,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             // arguments of two types give a value of either type
             Func::Coalesce => {
                 let ts: Vec<Type> = args.iter().map(t).filter(|x| *x != Type::Null).collect();
-                match ts.first() {
-                    None => Type::Null,
-                    Some(f) if ts.iter().all(|x| x == f) => f.clone(),
-                    Some(_) => Type::Any,
-                }
+                common(ts).unwrap_or(Type::Null)
             }
             Func::ToLower
             | Func::ToUpper
@@ -963,13 +956,28 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
                 .chain(otherwise.iter().map(|x| t(x)))
                 .filter(|x| *x != Type::Null)
                 .collect();
-            match ts.first() {
-                None => Type::Null,
-                Some(f) if ts.iter().all(|x| x == f) => f.clone(),
-                Some(_) => Type::Any,
-            }
+            common(ts).unwrap_or(Type::Null)
         }
     }
+}
+
+/// The one type of several values, nulls aside, and `Any` when they differ. A list of nulls,
+/// which is how an empty list parameter is typed, goes with any other list.
+fn common(mut types: Vec<Type>) -> Option<Type> {
+    types.retain(|x| *x != Type::Null);
+    let of_nulls = Type::List(Box::new(Type::Null));
+    if types
+        .iter()
+        .any(|x| matches!(x, Type::List(_)) && *x != of_nulls)
+    {
+        types.retain(|x| *x != of_nulls);
+    }
+    let first = types.first()?.clone();
+    Some(if types.iter().all(|x| *x == first) {
+        first
+    } else {
+        Type::Any
+    })
 }
 
 /// Resolve `query` (parsed from `text`) against `mapping`.

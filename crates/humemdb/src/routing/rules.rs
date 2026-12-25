@@ -10,7 +10,7 @@ type R<T> = Result<T, String>;
 #[derive(Debug, Clone, Copy)]
 pub struct Operand {
     pub ex: Ex,
-    /// A literal, a parameter, or a `count`, alone or with a sign: below 2^53 ([`number`] and the check of
+    /// A literal, a parameter, a `count`, or the sum of two integer literals, alone or with a sign: below 2^53 ([`number`] and the check of
     /// the parameters see to it), so a `REAL` beside an `INTEGER` is then no difference.
     pub exact: bool,
 }

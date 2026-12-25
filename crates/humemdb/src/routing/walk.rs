@@ -212,6 +212,10 @@ fn operand(e: &Expr<'_>, ex: Ex) -> Operand {
         Expr::FunctionCall { name, .. } | Expr::FunctionCallStar { name, .. } => {
             name_of(name.0) == "count"
         }
+        // two written integers, each below 10^15, so their sum is below 2^53
+        Expr::Binary(l, Operator::Add | Operator::Subtract, r) => [l, r].iter().all(|x| {
+            matches!(bare(x), Expr::Literal(Literal::Numeric(n)) if n.len() < 16 && !n.contains(['.', 'e', 'E']))
+        }),
         _ => false,
     };
     Operand { ex, exact }

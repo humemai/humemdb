@@ -625,6 +625,7 @@ const TYPED_CLASSES: [(&str, &[&str]); 16] = [
             "SELECT sum(f.r * e.s), avg(f.r - e.i) FROM e JOIN f ON f.id = e.id",
             "SELECT sum({n}) FROM e WHERE id > 1000000",
             "SELECT sum(x * (1 - x)) FROM (SELECT {n} AS x FROM e) q",
+            "SELECT count(*), sum(s) FROM e WHERE r {o} 1 + 1 AND s BETWEEN 5 - 10 AND 1 + 10",
         ],
     ),
     (

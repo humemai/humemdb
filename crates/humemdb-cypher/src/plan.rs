@@ -424,6 +424,12 @@ pub enum SqlFn {
     CheckedNeg,
     /// `functions::SAME_ENDS`.
     SameEnds,
+    /// A checked operation that reads null where it would raise (`functions::TRY_ADD` and on),
+    /// in an index bound only (`index_bound`).
+    Try(&'static str),
+    /// `coalesce(bound, v)`, where `v` is before every value (`false`) or after every number and
+    /// string (`true`): a bound that could not be computed leaves no row out (`index_bound`).
+    OpenBound(bool),
     /// `/` as Neo4j computes it (`functions::DIV`).
     CheckedDiv,
     /// `vector.similarity.cosine()` and `.euclidean()` (`functions::VECTOR_COSINE`).
@@ -1882,7 +1888,7 @@ impl Planner<'_> {
         let endpoints_only = filter.is_none();
         // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
         // form of one, which an index of the filtered column can serve (#882)
-        let filter = for_where(&and(tests), false);
+        let filter = for_where(&and(tests), false, &[]);
         let Some(column) = self.m.search[s.index].node_column.clone() else {
             return Err(self.refuse(
                 "search.vector.node_column",
@@ -2003,7 +2009,7 @@ impl Planner<'_> {
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)
-            on.extend(f.map(|f| for_where(&f, over_union(&m))));
+            on.extend(f.map(|f| for_where(&f, over_union(&m), &union_aliases(&m))));
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -5473,6 +5479,19 @@ fn is_number(v: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Lt, Box::new(v), Box::new(SExpr::Str(String::new())))
 }
 
+/// The aliases of the `UNION ALL` subqueries that a filter over `p` reads, also through joins:
+/// an index bound on a column of one is written in the other order ([`for_where`]).
+pub(crate) fn union_aliases(p: &Plan) -> Vec<&str> {
+    match p {
+        Plan::Derived { input, alias } if matches!(**input, Plan::Union { .. }) => vec![alias],
+        Plan::Join { left, right, .. } => [union_aliases(left), union_aliases(right)].concat(),
+        Plan::Filter { input, .. } | Plan::Unwind { input, .. } | Plan::Expand { input, .. } => {
+            union_aliases(input)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Whether a filter over `p` reads a `UNION ALL` subquery, which changes the order in which
 /// [`for_where`] writes its terms.
 pub(crate) fn over_union(p: &Plan) -> bool {
@@ -5489,15 +5508,54 @@ pub(crate) fn over_union(p: &Plan) -> bool {
 /// does not promise an order, and a checked division or a function that raises must stay behind
 /// its test. Only through `AND` and `OR`: under `NOT`, a null and a false differ. Any other node,
 /// a user's `CASE` too, is left as it is.
-pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
+///
+/// A guard that stays gets an [`index_bound`] beside the other terms where it can have one (#900).
+pub(crate) fn for_where(e: &SExpr, over_union: bool, unions: &[&str]) -> SExpr {
+    let mut bounds = Vec::new();
+    let e = where_terms(e, over_union, unions, &mut bounds);
+    // SQLite seeks by the first bound of a side that it reads, so a bound that the statement
+    // gives as it is (`m.created > $cursor`) stays the one it takes: the added bounds go after
+    // every other term, those that are computed last. The arms of a `UNION ALL` subquery read
+    // the terms in reverse order, so for its columns the whole order is turned around.
+    // anything but a literal or a parameter as it is: arithmetic on floats needs no `OpenBound`
+    let computed = |b: &SExpr| {
+        matches!(b, SExpr::Binary(_, _, v) if !matches!(
+            **v,
+            SExpr::Null | SExpr::Int(_) | SExpr::Float(_) | SExpr::Str(_) | SExpr::Bool(_) | SExpr::Param(_)
+        ))
+    };
+    let (mut before, mut after): (Vec<_>, Vec<_>) = bounds.into_iter().partition(
+        |b| matches!(b, SExpr::Binary(_, c, _) if matches!(&**c, SExpr::Column { alias, .. } if unions.contains(&alias.as_str()))),
+    );
+    before.sort_by_key(|b| !computed(b));
+    after.sort_by_key(computed);
+    let and = |a, b| SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b));
+    let e = match after.into_iter().reduce(and) {
+        None => e,
+        Some(b) => and(e, b),
+    };
+    match before.into_iter().reduce(and) {
+        None => e,
+        Some(b) => and(b, e),
+    }
+}
+
+/// [`for_where`] without the index bounds, which go to `bounds`; each side of an `OR` keeps its
+/// own.
+fn where_terms(e: &SExpr, over_union: bool, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
     match e {
-        SExpr::Binary(op @ (SqlOp::And | SqlOp::Or), a, b) => SExpr::Binary(
-            *op,
-            Box::new(for_where(a, over_union)),
-            Box::new(for_where(b, over_union)),
+        SExpr::Binary(SqlOp::And, a, b) => {
+            let a = where_terms(a, over_union, unions, bounds);
+            let b = where_terms(b, over_union, unions, bounds);
+            SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
+        }
+        SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
+            SqlOp::Or,
+            Box::new(for_where(a, over_union, unions)),
+            Box::new(for_where(b, over_union, unions)),
         ),
         SExpr::NumberGuard(guard, then) => {
-            let then = for_where(then, over_union);
+            let then = where_terms(then, over_union, unions, bounds);
             if cannot_fail(&then) && cannot_fail(guard) {
                 let test = Box::new(unindexed(guard));
                 // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in
@@ -5511,11 +5569,93 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool) -> SExpr {
                 };
                 SExpr::Binary(SqlOp::And, first, second)
             } else {
+                bounds.extend(index_bound(&then));
                 SExpr::NumberGuard(guard.clone(), Box::new(then))
             }
         }
         e => e.clone(),
     }
+}
+
+/// For an ordering of a value of the row against a bound that reads no row, as in
+/// `m.created > $now - 86400`: a condition that holds wherever the ordering does, cannot raise,
+/// and that an index of the column serves (#900). It stands beside the guarded ordering, which
+/// decides. A checked operation can raise (an integer overflow, a wrong type), so the bound
+/// reads null there instead, and then lets every row through to the guard, which raises as it
+/// did before. That needs an inclusive comparison: a bound that is let through may equal a
+/// stored infinity. A bound that is null for another reason (a null parameter) reads as one that
+/// raised, so the index is walked and the guard keeps no row.
+fn index_bound(then: &SExpr) -> Option<SExpr> {
+    let SExpr::Binary(op @ (SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge), a, b) = then else {
+        return None;
+    };
+    let (row, written, bound, swapped) = match (rowless(a), rowless(b)) {
+        (None, Some(bound)) => (a, b, bound, false),
+        (Some(bound), None) => (b, a, bound, true),
+        _ => return None,
+    };
+    let column = match &**row {
+        SExpr::Column { .. } => true,
+        SExpr::Call(SqlFn::JsonGet, args) => args.iter().all(cannot_fail),
+        _ => false,
+    };
+    if !column {
+        return None;
+    }
+    // whether the row's value must be below the bound
+    let below = matches!(op, SqlOp::Lt | SqlOp::Le) != swapped;
+    // a bound with no checked operation cannot raise, and keeps its own comparison
+    let (op, bound) = if bound == **written {
+        let op = match (*op, swapped) {
+            (SqlOp::Lt, true) => SqlOp::Gt,
+            (SqlOp::Le, true) => SqlOp::Ge,
+            (SqlOp::Gt, true) => SqlOp::Lt,
+            (SqlOp::Ge, true) => SqlOp::Le,
+            (op, _) => op,
+        };
+        (op, bound)
+    } else {
+        let op = if below { SqlOp::Le } else { SqlOp::Ge };
+        (op, SExpr::Call(SqlFn::OpenBound(below), vec![bound]))
+    };
+    Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
+}
+
+/// `e` when it reads no row, only literals, parameters, and arithmetic on them, with each checked
+/// operation in the form that reads null where it would raise.
+fn rowless(e: &SExpr) -> Option<SExpr> {
+    let all = |args: &[SExpr]| args.iter().map(rowless).collect::<Option<Vec<_>>>();
+    Some(match e {
+        SExpr::Null
+        | SExpr::Int(_)
+        | SExpr::Float(_)
+        | SExpr::Str(_)
+        | SExpr::Bool(_)
+        | SExpr::Param(_) => e.clone(),
+        SExpr::Neg(x) => SExpr::Neg(Box::new(rowless(x)?)),
+        SExpr::Binary(op @ (SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div), a, b) => {
+            SExpr::Binary(*op, Box::new(rowless(a)?), Box::new(rowless(b)?))
+        }
+        // `%` is rendered as a call that raises
+        SExpr::Binary(SqlOp::Mod, a, b) => SExpr::Call(
+            SqlFn::Try(crate::functions::TRY_MOD),
+            vec![rowless(a)?, rowless(b)?],
+        ),
+        SExpr::Call(f, args) => {
+            let f = match f {
+                SqlFn::CheckedAdd => SqlFn::Try(crate::functions::TRY_ADD),
+                SqlFn::CheckedSub => SqlFn::Try(crate::functions::TRY_SUB),
+                SqlFn::CheckedMul => SqlFn::Try(crate::functions::TRY_MUL),
+                SqlFn::CheckedDiv => SqlFn::Try(crate::functions::TRY_DIV),
+                SqlFn::CheckedNeg => SqlFn::Try(crate::functions::TRY_NEG),
+                SqlFn::Pow => SqlFn::Try(crate::functions::TRY_POW),
+                SqlFn::CastReal => *f,
+                _ => return None,
+            };
+            SExpr::Call(f, all(args)?)
+        }
+        _ => return None,
+    })
 }
 
 /// The test of the stored type, `v < ''`, as `+v < ''`. Another guard is left as it is.

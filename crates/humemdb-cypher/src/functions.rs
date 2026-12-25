@@ -124,6 +124,15 @@ pub const DIV: &str = "humemdb_div";
 pub const ADD: &str = "humemdb_add";
 /// `-`, as [`ADD`].
 pub const SUB: &str = "humemdb_sub";
+/// [`ADD`] and the other checked operations, reading null where they would raise: an index bound
+/// is computed by these, beside the comparison that computes it again and raises (#900).
+pub const TRY_ADD: &str = "humemdb_try_add";
+pub const TRY_SUB: &str = "humemdb_try_sub";
+pub const TRY_MUL: &str = "humemdb_try_mul";
+pub const TRY_DIV: &str = "humemdb_try_div";
+pub const TRY_POW: &str = "humemdb_try_pow";
+pub const TRY_NEG: &str = "humemdb_try_neg";
+pub const TRY_MOD: &str = "humemdb_try_mod";
 /// `*`, as [`ADD`].
 pub const MUL: &str = "humemdb_mul";
 /// `^` with a literal exponent from 1 to 16: the base times itself that many times, from the
@@ -179,6 +188,12 @@ pub const TYPE_FAIL: &str = "humemdb_type_fail";
 
 /// Refuses, with the fix it is given, a value that SQLite cannot convert as Cypher does (#821).
 pub const REFUSE_SCALAR: &str = "humemdb_refuse_scalar";
+
+/// The function `name` of [`FUNCTIONS`], with null where it raises.
+fn or_null(name: &str, args: &[Arg<'_>]) -> Result<Out, Raised> {
+    let f = FUNCTIONS.iter().find(|f| f.name == name);
+    Ok(f.and_then(|f| (f.call)(args).ok()).unwrap_or(Out::Null))
+}
 
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
@@ -413,6 +428,41 @@ pub const FUNCTIONS: &[Function] = &[
             Arg::Real(f) => Ok(Out::Real(-f)),
             _ => Err(type_error("unary minus takes a number")),
         },
+    },
+    Function {
+        name: TRY_ADD,
+        arity: 2,
+        call: |a| or_null(ADD, a),
+    },
+    Function {
+        name: TRY_SUB,
+        arity: 2,
+        call: |a| or_null(SUB, a),
+    },
+    Function {
+        name: TRY_MUL,
+        arity: 2,
+        call: |a| or_null(MUL, a),
+    },
+    Function {
+        name: TRY_DIV,
+        arity: 2,
+        call: |a| or_null(DIV, a),
+    },
+    Function {
+        name: TRY_POW,
+        arity: 2,
+        call: |a| or_null(POW, a),
+    },
+    Function {
+        name: TRY_MOD,
+        arity: 2,
+        call: |a| or_null(MOD, a),
+    },
+    Function {
+        name: TRY_NEG,
+        arity: 1,
+        call: |a| or_null(NEG, a),
     },
 ];
 

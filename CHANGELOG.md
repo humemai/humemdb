@@ -1,3 +1,7 @@
+# Unreleased
+
+- Cypher: a range filter against arithmetic on literals and parameters, such as `m.created > $now - 86400`, now uses the index of the column, in `MATCH`, `OPTIONAL MATCH`, `SEARCH ... WHERE`, and on a property of the open graph (there a literal bound too). It read the whole table before. The comparison gives the same rows and errors. As with a bound that is a parameter, a row that the index leaves out is no longer tested by the other conditions, so one that would raise there (`10 / m.x > 1`) no longer does ([#900](https://github.com/humemai/humemdb/issues/900)).
+
 # Changes in 0.6.0
 
 0.6.0 puts DuckDB inside the Python package. HumemDB may answer a heavy read from a DuckDB copy that it keeps beside your file, when it expects SQLite's answer and a real saving. You change nothing in your queries to get this, and SQLite still runs every write.

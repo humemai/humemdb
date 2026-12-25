@@ -1826,7 +1826,10 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                 .find(|t| &t.name == d)
                 .expect("checked above");
             match want_of(&c.decl) {
-                Want::Blob if indexed.iter().any(|i| i.eq_ignore_ascii_case(d)) => Want::Vector,
+                // a column with no declared type too, as far as it has the index (#977)
+                Want::Blob | Want::Any if indexed.iter().any(|i| i.eq_ignore_ascii_case(d)) => {
+                    Want::Vector
+                }
                 w => w,
             }
         })

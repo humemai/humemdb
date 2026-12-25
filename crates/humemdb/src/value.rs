@@ -619,7 +619,7 @@ pub(crate) fn checked_maps(
             Value::Null | Value::Blob(_) => None,
             _ => Some(Unkept::NotBytes),
         },
-        (true, true) => (*v != Value::Null).then_some(Unkept::NotBytes),
+        (true, true) => (*v != Value::Null).then_some(Unkept::TwoKinds),
         (false, true) if matches!(v, Value::Blob(_)) => {
             matches!(v, Value::Blob(b) if b.len() % 4 != 0).then_some(Unkept::NotFloats)
         }

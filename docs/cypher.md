@@ -169,6 +169,37 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 | writing back a value read from an open node or relationship, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
 | a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
+## Nodes from `collect()` and `UNWIND`
+
+A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again, so that a later clause can match from them, set them, or delete them:
+
+```cypher
+MATCH (:Person {id: $id})-[:KNOWS*1..2]-(f:Person)
+WITH collect(DISTINCT f) AS friends
+UNWIND friends AS friend
+MATCH (friend)<-[:HAS_CREATOR]-(m:Message)
+RETURN friend.id, m.id
+```
+
+It runs as `WITH DISTINCT f AS friend`: no list is built, and the `MATCH` after it starts from those nodes and can use the indexes of the relationships. Without `DISTINCT` a node that was collected twice stays two rows. A null is left out, as `collect()` leaves it out, and an empty list gives no row. Relationships work the same way, and so do grouping keys beside the `collect()` (`WITH tag, collect(f) AS friends`).
+
+This holds when all of these do. Otherwise the elements of the list are [values](#values-of-unknown-type-lists-and-nodes-in-lists): their properties can be read, but they cannot be matched, set, or deleted.
+
+| What it needs | If not |
+|---|---|
+| The `UNWIND` comes right after the `WITH`, and no write comes before them | unwind right after the `WITH` |
+| Nothing later reads the list, and no later `WITH *` or `RETURN *` passes it on | read what you need from the node, or `collect()` it again |
+| The `WITH` has no other aggregate (`count(*)` beside it), `ORDER BY`, `SKIP`, `LIMIT`, `WHERE`, or `*` | put them in a `WITH` before or after |
+
+The check for a later read is by name: a label, a string, or a map key with the name of the list counts too, so give the list a name of its own. A node that is only a value can be matched again by its key:
+
+```cypher
+MATCH (p:Person) WITH collect(p) AS people
+UNWIND people AS x
+MATCH (again:Person {id: x.id})-[:KNOWS]->(f)
+RETURN size(people) AS n, x.id, f.id
+```
+
 ## Path length and shortestPath
 
 Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A variable-length path gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with or without an upper bound, any relationship types, and either direction or both.
@@ -574,7 +605,7 @@ A value that the statement gives no type (a key of a map or of a parameter, an e
 | `x IN list` where `list` is null (a missing key, `split(null, ',')`, `labels(c)` of a null `c`) | null, so `NOT x IN list` keeps no row. An empty list gives false |
 | `UNWIND $l AS x` and `size($l)` where `l` is null | no row, and null |
 
-A node or relationship that a list, a `collect()`, or an `UNWIND` holds is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
+A node or relationship that a list, a `collect()`, or an `UNWIND` of a list holds (other than [right after its `collect()`](#nodes-from-collect-and-unwind)) is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
 
 ```python
 people = humemdb.connect(":memory:")

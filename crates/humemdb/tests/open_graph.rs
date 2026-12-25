@@ -1951,3 +1951,137 @@ fn one_create_makes_relationships_of_two_types_between_new_nodes() {
         );
     }
 }
+
+// #1047: one relationship has one id, the typed form, whichever pattern finds it
+#[test]
+fn a_typed_and_an_untyped_pattern_give_a_relationship_the_same_id() {
+    let db = open();
+    db.cypher("CREATE (:N {i: 1})-[:R]->(:N {i: 2})", &[])
+        .unwrap();
+    let id = Value::Text("[\"R\",\"humemdb_open_edge\",1]".into());
+    for typed in ["[r:R]", "[r:R|S]"] {
+        let query = format!("MATCH ()-{typed}->() MATCH ()-[s]->() RETURN id(r), id(s), count(*)");
+        assert_eq!(
+            rows(&db, &query, &[]),
+            vec![vec![id.clone(), id.clone(), Value::Integer(1)]],
+            "{typed}"
+        );
+    }
+    assert_eq!(
+        rows(&db, "OPTIONAL MATCH (:Nothing)-[s]->() RETURN id(s)", &[]),
+        vec![vec![Value::Null]]
+    );
+}
+
+fn with_person() -> Database {
+    let db = open();
+    db.execute_batch("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+        .unwrap();
+    db
+}
+
+// every way to create the node of a declared table: alone, a batch, with a relationship, a MERGE
+const PERSON_WRITES: [&str; 4] = [
+    "CREATE (:person {id: 1, name: 'b'})",
+    "UNWIND [1] AS i CREATE (:person {id: i, name: 'b'})",
+    "CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)",
+    "MERGE (p:person {id: 1}) ON CREATE SET p.name = 'b'",
+];
+
+// #1048: an edge's node id is not a declared table's key
+#[test]
+fn a_new_row_whose_key_is_the_node_id_of_another_edge_is_created() {
+    for write in PERSON_WRITES {
+        // before the table has a relationship, and after
+        for linked in [false, true] {
+            let db = with_person();
+            db.cypher("CREATE (:N)-[:R]->(:N)", &[]).unwrap();
+            if linked {
+                db.cypher("CREATE (:person {id: 7, name: 'a'})-[:Q]->(:N)", &[])
+                    .unwrap();
+            }
+            db.cypher(write, &[])
+                .unwrap_or_else(|e| panic!("{write}, {linked}: {e}"));
+            assert_eq!(int(&db, "MATCH (p:person {id: 1}) RETURN count(p)"), 1);
+        }
+    }
+}
+
+// #1048: a relationship that the registry still holds under the new key is found by a statement
+// that names a relationship type, and its type, which the check does not read, is not named
+#[test]
+fn a_new_row_that_would_take_a_leftover_relationship_is_refused() {
+    for write in [
+        "CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)",
+        "UNWIND [1] AS i CREATE (:person {id: i, name: 'b'})-[:W]->(:N)",
+        "MATCH (n:N) CREATE (:person {id: 1, name: 'b'})-[:Q]->(n)",
+    ] {
+        let db = with_person();
+        db.cypher("CREATE (:person {id: 1, name: 'a'})-[:Q]->(:N)", &[])
+            .unwrap();
+        // a row replaced by another on a unique column fires no delete trigger when
+        // `recursive_triggers` is off, as in another program that writes the file
+        db.execute_batch(
+            "PRAGMA recursive_triggers = OFF; \
+             INSERT OR REPLACE INTO person VALUES (2, 'a'); \
+             PRAGMA recursive_triggers = ON",
+        )
+        .unwrap();
+        let error = db.cypher(write, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("would start with a relationship"),
+            "{write}: {error}"
+        );
+        assert_eq!(int(&db, "MATCH (p:person) RETURN count(p)"), 1, "{write}");
+    }
+}
+
+// the registry's key has no affinity: a key column compared with it as it is would not search
+// the registry's index, and each new node would read every registry row of its table
+#[test]
+fn the_leftover_check_searches_the_registry_by_the_key() {
+    let db = with_person();
+    db.cypher("CREATE (:person {id: 7, name: 'a'})-[:Q]->(:N)", &[])
+        .unwrap();
+    let steps = db
+        .explain("CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)", &[])
+        .unwrap()
+        .steps;
+    assert!(
+        steps
+            .iter()
+            .filter_map(|s| s.sql.as_deref())
+            .any(|q| q.contains("WHERE tbl = 'person' AND key = +n.\"id\""))
+    );
+    let plan = db
+        .query(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM person AS n \
+             WHERE (SELECT nid FROM humemdb_open_proxy WHERE tbl = 'person' AND key = +n.id) = 1",
+            &[],
+        )
+        .unwrap()
+        .to_values();
+    assert!(format!("{plan:?}").contains("tbl=? AND key=?"), "{plan:?}");
+}
+
+// #950: the open graph's sources, one for each type, ask one question of its one edge table
+#[test]
+fn a_create_checks_the_edge_table_once_for_each_new_node_and_end() {
+    let db = open();
+    let checks = |types: &str| {
+        db.explain(&format!("CREATE (:N)-[:{types}]->(:N)"), &[])
+            .unwrap()
+            .steps
+            .iter()
+            .filter_map(|s| s.sql.as_deref())
+            .map(|q| q.matches("already refers to the new node").count())
+            .sum::<usize>()
+    };
+    let one = checks("R");
+    assert!(one > 0);
+    assert_eq!(
+        checks("R]->(:N)-[:S]->(:N)-[:T"),
+        one * 2,
+        "four nodes against two"
+    );
+}

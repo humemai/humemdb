@@ -1265,6 +1265,37 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
         && e.referenced.iter().all(|c| has(&node.key, c))
 }
 
+/// The condition under which the row `r` of the source `source` names, at its end `e`, the node
+/// in the row `n`; `None` when no row of the source can. In the open graph an end that is a table
+/// of the user's holds the id of a registry row and not the table's key, and a table with no
+/// triggers of [`crate::open_graph::proxy_ddl`] has no relationship that is read.
+fn names_node(m: &Mapping, source: usize, e: &crate::mapping::End) -> Option<String> {
+    let proxy = m.open_kind(source).is_some() && m.is_proxy_end(e);
+    if proxy
+        && !m
+            .open
+            .as_ref()
+            .is_some_and(|o| o.proxied.iter().any(|t| t.eq_ignore_ascii_case(&e.table)))
+    {
+        return None;
+    }
+    let on: Vec<String> = e
+        .referenced
+        .iter()
+        .zip(&e.columns)
+        .map(|(referenced, column)| {
+            let node = format!("n.{}", quote(referenced));
+            if proxy {
+                let registry = crate::open_graph::proxy_of(&e.table, &node);
+                format!("r.{} = {registry}", quote(column))
+            } else {
+                format!("{node} = r.{}", quote(column))
+            }
+        })
+        .collect();
+    Some(on.join(" AND "))
+}
+
 /// For each table that refers to the node table `node` by a foreign key or a relationship table,
 /// a query that returns a row when a row of it already names the node whose key is `?1`, `?2`,
 /// and so on (the same rows as [`dangling`], for one new node and not for the held rows).
@@ -1278,7 +1309,7 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
         })
         .collect();
     let mut out = Vec::new();
-    for r in &m.relationships {
+    for (j, r) in m.relationships.iter().enumerate() {
         let (holder, foreign_key) = match &r.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
@@ -1289,21 +1320,19 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
             {
                 continue;
             }
-            let on: Vec<String> = e
-                .referenced
-                .iter()
-                .zip(&e.columns)
-                .map(|(referenced, column)| {
-                    format!("n.{} = r.{}", quote(referenced), quote(column))
-                })
-                .collect();
-            out.push(format!(
-                "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {} WHERE {} LIMIT 1",
+            let Some(on) = names_node(m, j, e) else {
+                continue;
+            };
+            let check = format!(
+                "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {on} WHERE {} LIMIT 1",
                 quote(&node.table),
                 quote(holder),
-                on.join(" AND "),
                 at.join(" AND ")
-            ));
+            );
+            // the open graph has a source for each type, all over its one edge table
+            if !out.contains(&check) {
+                out.push(check);
+            }
         }
     }
     out
@@ -1356,17 +1385,16 @@ fn dangling(
             {
                 continue;
             }
-            let on: Vec<String> = e
-                .referenced
-                .iter()
-                .zip(&e.columns)
-                .map(|(referenced, column)| {
-                    format!("n.{} = r.{}", quote(referenced), quote(column))
-                })
-                .collect();
+            let Some(on) = names_node(m, j, e) else {
+                continue;
+            };
+            // a row of the open graph's edge table can have any type, not only the source's
+            let kind = match m.open_kind(j) {
+                Some(_) => String::new(),
+                None => format!("{} ", r.rel_type),
+            };
             let fix = format!(
-                "a row of the table {holder} already refers to the new node's key, so the node would start with a {} relationship: delete or correct that row first",
-                r.rel_type
+                "a row of the table {holder} already refers to the new node's key, so the node would start with a {kind}relationship: delete or correct that row first"
             );
             // but for the relationships that the statement creates, by their rows
             let own: Vec<String> = created
@@ -1383,16 +1411,18 @@ fn dangling(
             } else {
                 format!(" WHERE {}", conditions.join(" AND "))
             };
-            out.push((
+            let check = (
                 fix,
                 format!(
-                    "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {}{but}",
+                    "FROM {HELD_SQL} AS h JOIN main.{} AS n ON {} JOIN main.{} AS r ON {on}{but}",
                     quote(&node.table),
                     same_key("n", key),
-                    quote(holder),
-                    on.join(" AND ")
+                    quote(holder)
                 ),
-            ));
+            );
+            if !out.contains(&check) {
+                out.push(check);
+            }
         }
     }
     out

@@ -1620,7 +1620,13 @@ impl Planner<'_> {
                 let s = &self.m.relationships[sources[0]];
                 match &s.origin {
                     RelationshipOrigin::Table { table, key } if key.len() == 1 => {
-                        a.push(SExpr::Str(s.rel_type.clone()));
+                        // the open graph's source with no type: the row says which, so
+                        // that a typed pattern and an untyped one give the same id
+                        a.push(if s.rel_type.is_empty() {
+                            lay.label.clone()
+                        } else {
+                            SExpr::Str(s.rel_type.clone())
+                        });
                         a.push(SExpr::Str(table.clone()));
                         1
                     }

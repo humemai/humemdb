@@ -341,8 +341,8 @@ pub(super) fn batches(
 ) -> Option<Vec<Batch>> {
     use crate::mapping::RelationshipOrigin;
     let [key] = key else { return None };
-    let mut out = Vec::new();
-    for r in &m.relationships {
+    let mut out: Vec<Batch> = Vec::new();
+    for (j, r) in m.relationships.iter().enumerate() {
         let (holder, foreign_key) = match &r.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
@@ -355,19 +355,24 @@ pub(super) fn batches(
             {
                 continue;
             }
-            let ([referenced], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
+            let ([_], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
                 return None;
             };
+            let Some(on) = super::names_node(m, j, e) else {
+                continue;
+            };
+            let sql = format!(
+                "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {on} \
+                 WHERE n.{} IN (SELECT value FROM json_each(?1)) LIMIT 1",
+                quote(&node.table),
+                quote(holder),
+                quote(key)
+            );
+            if out.iter().any(|b| b.sql == sql) {
+                continue;
+            }
             out.push(Batch {
-                sql: format!(
-                    "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON n.{} = r.{} \
-                     WHERE n.{} IN (SELECT value FROM json_each(?1)) LIMIT 1",
-                    quote(&node.table),
-                    quote(holder),
-                    quote(referenced),
-                    quote(column),
-                    quote(key)
-                ),
+                sql,
                 any: format!("SELECT 1 FROM main.{} LIMIT 1", quote(holder)),
                 holder: holder.clone(),
                 column: column.clone(),

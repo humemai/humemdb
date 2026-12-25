@@ -3444,6 +3444,47 @@ impl Planner<'_> {
 
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
         Ok(match e {
+            Expr::Unary(UnaryOp::Not, x) => {
+                // a key under a NOT fixes nothing
+                let seeded = self.key_seeded;
+                let x = self.value(x)?;
+                self.key_seeded = seeded;
+                SExpr::Not(Box::new(x))
+            }
+            Expr::Unary(UnaryOp::Negate, x) => match &**x {
+                // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
+                // fold), and its negation does not fit: the checked negation raises `long overflow`
+                // at run time, as `0 - -9223372036854775808` does (#391)
+                Expr::Int(n) => match n.checked_neg() {
+                    Some(v) => SExpr::Int(v),
+                    None => SExpr::Call(SqlFn::CheckedNeg, vec![SExpr::Int(*n)]),
+                },
+                _ if self.b.type_of(self.m, x) == Type::Float => {
+                    SExpr::Neg(Box::new(self.value(x)?))
+                }
+                _ => {
+                    let v = self.value(x)?;
+                    let v = self.expect_kind(x, v, &["n"], "-x takes a number")?;
+                    SExpr::Call(SqlFn::CheckedNeg, vec![v])
+                }
+            },
+            Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
+            Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
+            Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
+            Expr::Call(Func::CountMatches, found) => self.count_matches(&found[0])?,
+            Expr::Call(f, args) => self.call(*f, args)?,
+            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
+            Expr::Case(subject, branches, otherwise) => {
+                self.case_expr(subject.as_deref(), branches, otherwise.as_deref())?
+            }
+            _ => self.operand(e)?,
+        })
+    }
+
+    /// The values that are not an operator or a call. They are apart from `value`, which calls
+    /// itself once for each operator of a long expression, so that its stack frame stays small.
+    fn operand(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        Ok(match e {
             Expr::Null => SExpr::Null,
             Expr::Bool(b) => SExpr::Bool(*b),
             Expr::Int(i) => SExpr::Int(*i),
@@ -3501,39 +3542,6 @@ impl Planner<'_> {
                 let b = self.list(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
-            Expr::Unary(UnaryOp::Not, x) => {
-                // a key under a NOT fixes nothing
-                let seeded = self.key_seeded;
-                let x = self.value(x)?;
-                self.key_seeded = seeded;
-                SExpr::Not(Box::new(x))
-            }
-            Expr::Unary(UnaryOp::Negate, x) => match &**x {
-                // the literal -9223372036854775808 is one integer (the parser keeps a sign it can
-                // fold), and its negation does not fit: the checked negation raises `long overflow`
-                // at run time, as `0 - -9223372036854775808` does (#391)
-                Expr::Int(n) => match n.checked_neg() {
-                    Some(v) => SExpr::Int(v),
-                    None => SExpr::Call(SqlFn::CheckedNeg, vec![SExpr::Int(*n)]),
-                },
-                _ if self.b.type_of(self.m, x) == Type::Float => {
-                    SExpr::Neg(Box::new(self.value(x)?))
-                }
-                _ => {
-                    let v = self.value(x)?;
-                    let v = self.expect_kind(x, v, &["n"], "-x takes a number")?;
-                    SExpr::Call(SqlFn::CheckedNeg, vec![v])
-                }
-            },
-            Expr::Unary(UnaryOp::Plus, x) => self.value(x)?,
-            Expr::Binary(op, a, b) => self.binary(*op, a, b)?,
-            Expr::IsNull(neg, x) => SExpr::IsNull(*neg, Box::new(self.value(x)?)),
-            Expr::Call(Func::CountMatches, found) => self.count_matches(&found[0])?,
-            Expr::Call(f, args) => self.call(*f, args)?,
-            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
-            Expr::Case(subject, branches, otherwise) => {
-                self.case_expr(subject.as_deref(), branches, otherwise.as_deref())?
-            }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
             Expr::Quant(kind, v, list, predicate) => {
                 let list = self.list(list)?;
@@ -3588,6 +3596,12 @@ impl Planner<'_> {
                 };
                 null_if_absent(&lay.id, body)
             }
+            Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::IsNull(..)
+            | Expr::Call(..)
+            | Expr::Agg(..)
+            | Expr::Case(..) => unreachable!("planned by `value`"),
         })
     }
 
@@ -4351,57 +4365,7 @@ impl Planner<'_> {
             return Ok(e);
         }
         if op == B::In {
-            let x = self.value(a)?;
-            if let Some(e) = self.kinded_in(a, b, &x)? {
-                return Ok(e);
-            }
-            return Ok(match b {
-                Expr::List(items) => {
-                    // IN is = on each element: an element of a type that x never equals is
-                    // left out, as `=` answers false for it, where SQLite would convert '30' to
-                    // 30 for an INTEGER column or read true as 1 (#171)
-                    let mut vs = Vec::new();
-                    let mut left_out = false;
-                    for i in items {
-                        if ta.disjoint(&self.b.type_of(self.m, i)) {
-                            left_out = true;
-                            continue;
-                        }
-                        vs.push(self.value(i)?);
-                    }
-                    if vs.is_empty() && left_out {
-                        // no element can be x: null when x is null, else false
-                        SExpr::Case {
-                            subject: None,
-                            branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
-                            otherwise: Some(Box::new(SExpr::Bool(false))),
-                        }
-                    } else {
-                        SExpr::InValues(Box::new(x), vs)
-                    }
-                }
-                b => {
-                    // the elements of another type than x cannot equal it (#166); nulls stay
-                    let te = tb.element();
-                    let keep = match ta {
-                        // a date or a datetime is JSON text, as a string is: only a list of
-                        // the same type can hold an equal element
-                        Type::Date | Type::DateTime | Type::LocalDateTime if te != ta => {
-                            Some("'null'")
-                        }
-                        Type::String if te.is_temporal() => Some("'null'"),
-                        Type::Integer | Type::Float
-                            if !matches!(te, Type::Integer | Type::Float) =>
-                        {
-                            Some("'integer', 'real', 'null'")
-                        }
-                        Type::String if te != Type::String => Some("'text', 'null'"),
-                        Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
-                        _ => None,
-                    };
-                    self.member_of(x, b, keep)?
-                }
-            });
+            return self.in_test(a, b, &ta, &tb);
         }
         if let (B::Eq | B::Ne, Expr::Var(va), Expr::Var(vb)) = (op, a, b) {
             // ids of variables over different tables have different forms, and keys repeat
@@ -4435,6 +4399,73 @@ impl Planner<'_> {
             },
             _ => (x, y),
         };
+        self.operator(op, (a, b), (ta, tb), x, y)
+    }
+
+    /// `a IN b`.
+    fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
+        let x = self.value(a)?;
+        if let Some(e) = self.kinded_in(a, b, &x)? {
+            return Ok(e);
+        }
+        Ok(match b {
+            Expr::List(items) => {
+                // IN is = on each element: an element of a type that x never equals is
+                // left out, as `=` answers false for it, where SQLite would convert '30' to
+                // 30 for an INTEGER column or read true as 1 (#171)
+                let mut vs = Vec::new();
+                let mut left_out = false;
+                for i in items {
+                    if ta.disjoint(&self.b.type_of(self.m, i)) {
+                        left_out = true;
+                        continue;
+                    }
+                    vs.push(self.value(i)?);
+                }
+                if vs.is_empty() && left_out {
+                    // no element can be x: null when x is null, else false
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
+                        otherwise: Some(Box::new(SExpr::Bool(false))),
+                    }
+                } else {
+                    SExpr::InValues(Box::new(x), vs)
+                }
+            }
+            b => {
+                // the elements of another type than x cannot equal it (#166); nulls stay
+                let te = tb.element();
+                let keep = match ta {
+                    // a date or a datetime is JSON text, as a string is: only a list of
+                    // the same type can hold an equal element
+                    Type::Date | Type::DateTime | Type::LocalDateTime if te != *ta => {
+                        Some("'null'")
+                    }
+                    Type::String if te.is_temporal() => Some("'null'"),
+                    Type::Integer | Type::Float if !matches!(te, Type::Integer | Type::Float) => {
+                        Some("'integer', 'real', 'null'")
+                    }
+                    Type::String if te != Type::String => Some("'text', 'null'"),
+                    Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
+                    _ => None,
+                };
+                self.member_of(x, b, keep)?
+            }
+        })
+    }
+
+    /// An operator over its two planned sides, apart from `binary_plain` for its stack frame (see
+    /// `operand`).
+    fn operator(
+        &mut self,
+        op: BinaryOp,
+        (a, b): (&Expr, &Expr),
+        (ta, tb): (Type, Type),
+        x: SExpr,
+        y: SExpr,
+    ) -> Result<SExpr, Error> {
+        use BinaryOp as B;
         let (x, y) = self.gate_operands(op, a, b, x, y)?;
         // two lists or two maps are equal element by element, a 1 and a 1.0 equal, a null element
         // making the answer null: the JSON texts are not compared

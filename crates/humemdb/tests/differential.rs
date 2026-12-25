@@ -507,7 +507,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 13] = [
+const TYPED_CLASSES: [(&str, &[&str]); 14] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -644,6 +644,22 @@ const TYPED_CLASSES: [(&str, &[&str]); 13] = [
             "SELECT round(avg(s), 2), round(sum(s), 1), round(sum(i), 0), round(count(*) * 100.0 / 7, 3) FROM e",
             "SELECT t, round(avg(i), 4) AS a, round(max(r), 1) FROM e GROUP BY t ORDER BY a, t",
             "SELECT id FROM e WHERE round(s, 1) {o} round(r, {k}) ORDER BY id",
+        ],
+    ),
+    (
+        "CASE and coalesce",
+        &[
+            "SELECT id, CASE WHEN i {o} 1 THEN j ELSE i END, CASE i WHEN 1 THEN 'one' WHEN 5 THEN t END, coalesce(t, 'none') FROM e ORDER BY id",
+            "SELECT id, coalesce(i, j, 0), ifnull(r, s), coalesce(r, 0.5), CASE WHEN r THEN 1 END FROM e ORDER BY id",
+            "SELECT sum(CASE WHEN i {o} 1 THEN 1 ELSE 0 END), sum(CASE WHEN t = 'a' OR t = '5' THEN 1 ELSE 0 END) FROM e",
+            "SELECT sum(CASE WHEN i {o} 1 THEN s ELSE 0 END), avg(CASE WHEN j > 0 THEN r ELSE 0 END), count(*) FROM e",
+            "SELECT t, sum(CASE WHEN j {o} {k} THEN s * (1 - s) ELSE 0 END), sum(coalesce(r, 0)) FROM e GROUP BY t ORDER BY t",
+            "SELECT i, sum(CASE WHEN r {o} 1.0 THEN r ELSE 0 END), sum(ifnull(s, 0)) FROM e GROUP BY i ORDER BY i",
+            "SELECT sum(CASE WHEN id > 1000000 THEN s ELSE 0 END), sum(CASE WHEN id > 0 THEN NULL ELSE 0 END), avg(coalesce(s, 0)) FROM e",
+            "SELECT 100.0 * sum(CASE t WHEN 'a' THEN s ELSE 0 END) / sum(s) FROM e",
+            "SELECT CASE WHEN count(*) {o} 3 THEN 'many' ELSE 'few' END, CASE WHEN {n} THEN t END AS c FROM e GROUP BY c ORDER BY c",
+            "SELECT id FROM e WHERE CASE WHEN i > 0 THEN t ELSE '' END {o} 'a' ORDER BY id",
+            "SELECT sum(i) * CASE WHEN 1 THEN 2 ELSE 3 END FROM e",
         ],
     ),
 ];

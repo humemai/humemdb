@@ -269,6 +269,28 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
 /// The aggregates that mean the same in both engines.
 const AGGREGATES: [&str; 5] = ["count", "sum", "avg", "min", "max"];
 
+/// The one type of the branches of a `CASE` or a `coalesce`, each with whether it is a written `0`. SQLite
+/// gives each row the type of its branch and DuckDB one type to all of them, so they must agree. `summed`: the
+/// expression is the argument of `sum` or `avg`, where a written `0` beside REALs is allowed, since it adds the
+/// same either way; `true` is then given back, for the check of a sum that met no REAL.
+pub fn choice(branches: &[(Ex, bool)], summed: bool) -> R<(Ex, bool)> {
+    let typed = || branches.iter().filter(|(e, _)| e.t != T::Null);
+    let Some(&(first, _)) = typed().next() else {
+        return Ok((Ex::new(T::Null), false));
+    };
+    if typed().any(|(e, _)| matches!(e.t, T::Unknown | T::Blob)) {
+        return Err("a CASE or coalesce of an unknown value or a BLOB".into());
+    }
+    if typed().all(|(e, _)| *e == first) {
+        return Ok((first, false));
+    }
+    let real = typed().any(|(e, _)| e.t == T::Real);
+    if summed && real && typed().all(|(e, zero)| e.t == T::Real || *zero) {
+        return Ok((Ex::new(T::Real), true));
+    }
+    Err("a CASE or coalesce whose branches have different types, which SQLite keeps row by row".into())
+}
+
 /// `round(x)` and `round(x, n)` of a number, which is a REAL also for an INTEGER. `digits`: the second
 /// argument, if any, is a written integer.
 pub fn round(x: Ex, digits: bool) -> R<Ex> {

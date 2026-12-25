@@ -508,12 +508,25 @@ impl Bound {
     /// The result columns: names and types. Those of a `UNION` are the names of its first
     /// part, each with a type that holds the values of every part.
     pub fn columns(&self, m: &Mapping) -> Vec<(String, Type)> {
+        self.union_columns(m)
+            .into_iter()
+            // the resolver refused the statement when a column has no type
+            .map(|(name, types)| (name, union_type(&types).unwrap_or(Type::Any)))
+            .collect()
+    }
+
+    /// The names of the result columns, each with the type that every part gives it.
+    fn union_columns(&self, m: &Mapping) -> Vec<(String, Vec<Type>)> {
         let mut parts = self.parts().map(|p| self.part_columns(m, p));
-        let mut out = parts.next().unwrap_or_default();
+        let mut out: Vec<(String, Vec<Type>)> = parts
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, ty)| (name, vec![ty]))
+            .collect();
         for part in parts {
-            for ((_, ty), (_, other)) in out.iter_mut().zip(part) {
-                // the resolver refused the statement when two types have no common one
-                *ty = union_type(ty, &other).unwrap_or(Type::Any);
+            for ((_, types), (_, ty)) in out.iter_mut().zip(part) {
+                types.push(ty);
             }
         }
         out
@@ -588,11 +601,12 @@ impl Bound {
     }
 }
 
-/// The type of a column of a `UNION` whose parts give `a` and `b`: one that reads the SQL values
-/// of both as they are, and under which SQL finds two of them equal only when Cypher does.
-/// `None` when there is none: a boolean is 0 or 1 to SQL, a date or a datetime is text, and a
-/// node, a map, or a list is JSON text, which a plain string is not.
-fn union_type(a: &Type, b: &Type) -> Option<Type> {
+/// The type of a column of a `UNION` whose parts give `types`, all taken at once so that the
+/// order of the parts does not matter: one that reads the SQL values of every part as they are,
+/// and under which SQL finds two of them equal only when Cypher does. `None` when there is none:
+/// a boolean is 0 or 1 to SQL, a date or a datetime is text, and a node, a map, or a list is JSON
+/// text, which a plain string is not.
+fn union_type(types: &[Type]) -> Option<Type> {
     use Type as T;
     let json = |t: &Type| matches!(t, T::Json | T::List(_) | T::Map);
     let plain = |t: &Type| matches!(t, T::Integer | T::Float | T::String | T::Bytes | T::Any);
@@ -605,13 +619,21 @@ fn union_type(a: &Type, b: &Type) -> Option<Type> {
             _ => false,
         }
     }
-    match (a, b) {
-        _ if a == b => Some(a.clone()),
-        (T::Null, t) | (t, T::Null) => Some(t.clone()),
-        _ if dates(a) || dates(b) => None,
-        _ if json(a) && (json(b) || quoted(b)) || quoted(a) && json(b) => Some(T::Json),
-        _ if plain(a) && plain(b) => Some(T::Any),
-        _ => None,
+    let known: Vec<&Type> = types.iter().filter(|t| **t != T::Null).collect();
+    let Some(&first) = known.first() else {
+        return Some(T::Null);
+    };
+    if known.iter().all(|t| *t == first) {
+        Some(first.clone())
+    } else if known.iter().any(|t| dates(t)) {
+        None
+    } else if known.iter().any(|t| json(t)) {
+        known
+            .iter()
+            .all(|t| json(t) || quoted(t))
+            .then_some(T::Json)
+    } else {
+        known.iter().all(|t| plain(t)).then_some(T::Any)
     }
 }
 
@@ -1064,20 +1086,21 @@ pub fn resolve_with(
         open_labels: r.open_labels.into_iter().collect(),
     };
     if let Some(span) = union_at {
-        let mut parts = bound.parts().map(|p| bound.part_columns(mapping, p));
-        let mut types = parts.next().unwrap_or_default();
-        for part in parts {
-            for ((name, ty), (_, other)) in types.iter_mut().zip(part) {
-                *ty = union_type(ty, &other).ok_or_else(|| {
-                    syntax::refuse_with(
-                        text,
-                        "read.union",
-                        span,
-                        format!(
-                            "the column `{name}` is {ty:?} in one part and {other:?} in another: {UNION_TYPES_FIX}"
-                        ),
-                    )
-                })?;
+        for (name, types) in bound.union_columns(mapping) {
+            if union_type(&types).is_none() {
+                let mut told: Vec<String> = types.iter().map(|t| format!("{t:?}")).collect();
+                told.sort();
+                told.dedup();
+                return Err(syntax::refuse_with(
+                    text,
+                    "read.union",
+                    span,
+                    format!(
+                        "the column `{name}` is {} in different parts: {UNION_TYPES_FIX}",
+                        told.join(" and ")
+                    ),
+                )
+                .into());
             }
         }
     }

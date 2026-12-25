@@ -736,7 +736,12 @@ impl Compiler {
     ) -> Result<(Program, Vec<usize>), Response> {
         let mut id_columns = Vec::new();
         if let Ok(tree) = humemdb_cypher::syntax::parse(statement) {
-            if let Some(ast::Clause::Return(p)) = tree.clauses.last() {
+            // the columns of a UNION have the order of its first part
+            let first = tree
+                .clauses
+                .split(|c| matches!(c, ast::Clause::Union { .. }))
+                .next();
+            if let Some(ast::Clause::Return(p)) = first.and_then(<[_]>::last) {
                 for (i, it) in p.items.iter().enumerate() {
                     if let ast::ExprKind::Function { name, .. } = &it.expression.kind {
                         let n = name.text.to_ascii_lowercase();
@@ -1323,4 +1328,24 @@ fn with_literals(program: &Program, params: &Value) -> Value {
         }
     }
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixtures of the read suites record no ids, so no case can show this.
+    #[test]
+    fn the_id_columns_of_a_union_have_the_places_of_its_first_part() {
+        let q = "MATCH (a:Person) RETURN id(a) AS i, a.name AS n UNION ALL MATCH (b:Person) RETURN b.name AS n, id(b) AS i";
+        let ad = adapt(&serde_json::json!({
+            "nodes": [{"table": "person", "labels": ["Person"], "key": ["id"],
+                       "properties": [{"name": "name", "column": "name", "type": "string"}]}],
+            "relationships": []
+        }));
+        let (_, id_columns) = Compiler
+            .compiled(q, &Value::Object(Map::new()), &ad)
+            .unwrap_or_else(|r| panic!("{q}: {r:?}"));
+        assert_eq!(id_columns, [0]);
+    }
 }

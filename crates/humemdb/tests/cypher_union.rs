@@ -161,6 +161,71 @@ fn numbers_and_strings_mix_with_a_value_of_two_types() {
     ]);
 }
 
+/// Whether a UNION is accepted, and its rows, do not depend on the order of its parts.
+#[test]
+fn every_order_of_the_parts_gives_the_same() {
+    let db = db();
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (values, want) in [
+        (["1", "'a'", "[1]"], Some("1; [1]; a")),
+        (["1", "2.5", "[1]"], Some("1; 2.5; [1]")),
+        (
+            ["null", "'a'", "{k: 1}"],
+            Some(r#"Map({"k": Integer(1)}); a; null"#),
+        ),
+        (["1", "'a'", "null"], Some("1; a; null")),
+        (["1", "'a'", "true"], None),
+        (["1", "[1]", "true"], None),
+        (["1", "2.5", "true"], None),
+    ] {
+        for order in orders {
+            let q = order
+                .map(|i| format!("RETURN {} AS v", values[i]))
+                .join(" UNION ");
+            match db.cypher(&q, &[]) {
+                Ok(rows) => {
+                    let mut got: Vec<String> =
+                        rows.to_values().iter().map(|r| cell(&r[0])).collect();
+                    got.sort();
+                    assert_eq!(Some(got.join("; ").as_str()), want, "{q}");
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(
+                        want.is_none() && e.contains("one kind of value"),
+                        "{q}: {e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A float written as JSON text beside a mixed column keeps every digit.
+#[test]
+fn a_float_beside_a_mixed_column_keeps_its_digits() {
+    let db = db();
+    let rows = |q: &str| run(&db, q, &[]).1;
+    let sum = Value::Real(0.1 + 0.2);
+    let q = "RETURN 0.1 + 0.2 AS v UNION ALL UNWIND [1, 'a'] AS x RETURN x AS v";
+    assert_eq!(rows(q)[0], [sum.clone()]);
+    for q in [
+        "RETURN 0.1 + 0.2 AS v UNION RETURN coalesce(0.1 + 0.2, 'a') AS v",
+        "RETURN coalesce(0.1 + 0.2, 'a') AS v UNION RETURN 0.1 + 0.2 AS v",
+    ] {
+        assert_eq!(rows(q), [[sum.clone()]], "{q}");
+    }
+    let q = "RETURN 0.3 AS v UNION RETURN coalesce(0.1 + 0.2, 'a') AS v";
+    assert_eq!(rows(q).len(), 2);
+}
+
 #[test]
 fn each_part_has_its_own_clauses_variables_and_columns_match_by_name() {
     check(&[

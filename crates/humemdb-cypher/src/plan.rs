@@ -1017,7 +1017,8 @@ pub struct Probe {
 
 /// The probe of the filtered vector search of a read, if it has one.
 pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Option<Probe>, Error> {
-    // the parts of a UNION rank the selected rows, which gives the same hits
+    // the parts of a UNION always rank the selected rows: the exact answer, which the index plan
+    // gives too on a flat index, and may not on a trained IVF index, where it is approximate
     if bound.union_all().is_some() {
         return Ok(None);
     }

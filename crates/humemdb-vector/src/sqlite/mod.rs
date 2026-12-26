@@ -43,6 +43,8 @@ pub struct Tuning {
     pub exact_up_to: usize,
     /// the length of the graph's search list; every row in it is ranked again from its vector
     pub effort: usize,
+    /// the threads that build a graph over rows that are there; 0: as many as the machine has, at most 8
+    pub build_threads: usize,
 }
 
 impl Default for Tuning {
@@ -50,6 +52,7 @@ impl Default for Tuning {
         Self {
             exact_up_to: 100_000,
             effort: 200,
+            build_threads: 0,
         }
     }
 }
@@ -121,7 +124,8 @@ fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Rows that the
-/// table holds already are taken in. [`register`] comes first.
+/// table holds already are taken in, on up to eight threads, within this call and its transaction: a kill, a rollback, or an
+/// interrupt leaves no index. [`register`] comes first.
 pub fn create_index(
     conn: &Connection,
     name: &str,

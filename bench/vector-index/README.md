@@ -8,4 +8,10 @@ The data is a `.bin` file of the big-ann benchmarks: the number of rows and of d
 cargo run --release -p humemdb-vector-index-bench -- BASE.bin QUERIES.bin 100000 DIRECTORY
 ```
 
+With `--build` it measures an index over rows that are there: the time and the peak memory of the build on a number of threads, or, with `rows`, of the same rows inserted one by one into an index, and the recall that follows.
+
+```sh
+cargo run --release -p humemdb-vector-index-bench -- --build BASE.bin QUERIES.bin 100000 DIRECTORY 8
+```
+
 It writes its database into `DIRECTORY`, which needs about three times the size of the vectors it reads.

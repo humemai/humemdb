@@ -71,6 +71,7 @@ pub fn open_with(path: &Path, exact_up_to: usize, effort: usize) -> Connection {
         Tuning {
             exact_up_to,
             effort,
+            build_threads: 0,
         },
     )
     .unwrap();
@@ -81,6 +82,7 @@ pub fn open(path: &Path) -> Connection {
     open_with(path, 0, 100)
 }
 
+#[allow(dead_code)] // not every test target makes it
 pub fn create(c: &Connection, metric: Metric) {
     c.execute_batch(
         "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)",

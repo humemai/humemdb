@@ -33,6 +33,15 @@ fn read(path: &Path, from: usize, n: usize) -> Res<(usize, Vec<Vec<u8>>)> {
 }
 
 fn open(path: &Path, exact_up_to: usize, effort: usize) -> Res<Connection> {
+    open_on(path, exact_up_to, effort, 0)
+}
+
+fn open_on(
+    path: &Path,
+    exact_up_to: usize,
+    effort: usize,
+    build_threads: usize,
+) -> Res<Connection> {
     let c = Connection::open(path)?;
     c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     c.execute_batch("PRAGMA synchronous = NORMAL")?;
@@ -41,6 +50,7 @@ fn open(path: &Path, exact_up_to: usize, effort: usize) -> Res<Connection> {
         Tuning {
             exact_up_to,
             effort,
+            build_threads,
         },
     )?;
     Ok(c)
@@ -48,11 +58,15 @@ fn open(path: &Path, exact_up_to: usize, effort: usize) -> Res<Connection> {
 
 /// Anonymous resident memory of this process, in bytes (Linux).
 fn memory() -> Res<u64> {
+    status("RssAnon:")
+}
+
+fn status(field: &str) -> Res<u64> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     let kb = status
         .lines()
-        .find_map(|l| l.strip_prefix("RssAnon:"))
-        .ok_or("no RssAnon")?;
+        .find_map(|l| l.strip_prefix(field))
+        .ok_or("not in /proc/self/status")?;
     Ok(kb.trim().trim_end_matches(" kB").parse::<u64>()? * 1024)
 }
 
@@ -120,12 +134,81 @@ fn graph_memory(path: &Path, query: &Path, n: u64) -> Res<()> {
     Ok(())
 }
 
+fn remove_database(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// An index over `n` rows, then its recall. `how`: `rows` inserts them one by one into an index that is there; a number builds the
+/// index over the table with that many threads.
+fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()> {
+    let (dim, queries) = read(queries, 0, QUERIES)?;
+    let path = dir.join(format!("build-{how}.sqlite"));
+    remove_database(&path);
+    let threads = how.parse().unwrap_or(0);
+    let c = open_on(&path, usize::MAX, 0, threads)?;
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")?;
+    if how == "rows" {
+        create_index(&c, "i", "t", "v", dim, Metric::Cosine)?;
+    }
+    // in parts, so that the vectors are not all held while the index is built
+    let start = Instant::now();
+    for from in (0..n).step_by(10_000) {
+        let (_, rows) = read(base, from, 10_000.min(n - from))?;
+        load(&c, &rows, from as i64 + 1)?;
+    }
+    let mut seconds = start.elapsed().as_secs_f64();
+    let held = memory()?;
+    if how != "rows" {
+        // the peak from here on
+        std::fs::write("/proc/self/clear_refs", "5")?;
+        let start = Instant::now();
+        create_index(&c, "i", "t", "v", dim, Metric::Cosine)?;
+        seconds = start.elapsed().as_secs_f64();
+        println!(
+            "build {how}: peak {} MB over what the process held before",
+            status("VmHWM:")?.saturating_sub(held) / 1_000_000
+        );
+    }
+    println!("build {how}: {seconds:.1} s");
+    let (exact, _) = answers(&c, &queries)?;
+    for effort in [50, 200] {
+        let (found, _) = answers(&open(&path, 0, effort)?, &queries)?;
+        println!(
+            "build {how}: effort {effort}: recall@10 {:.4}",
+            recall(&found, &exact)
+        );
+    }
+    drop(c);
+    remove_database(&path);
+    Ok(())
+}
+
+fn recall(found: &[Vec<i64>], exact: &[Vec<i64>]) -> f64 {
+    let right: usize = found
+        .iter()
+        .zip(exact)
+        .map(|(f, e)| f.iter().filter(|id| e.contains(id)).count())
+        .sum();
+    right as f64 / (10 * exact.len()) as f64
+}
+
 fn main() -> Res<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if let [flag, path, query, n] = args.as_slice()
         && flag.as_os_str() == "--memory"
     {
         return graph_memory(path, query, n.to_str().ok_or("ROWS")?.parse()?);
+    }
+    if let [flag, base, queries, n, dir, how] = args.as_slice()
+        && flag.as_os_str() == "--build"
+    {
+        let n = n.to_str().ok_or("ROWS")?.parse()?;
+        std::fs::create_dir_all(dir)?;
+        return build(base, queries, n, dir, how.to_str().ok_or("HOW")?);
     }
     let [base, queries, n, dir] = args.as_slice() else {
         return Err("BASE.bin QUERIES.bin ROWS DIRECTORY".into());
@@ -144,11 +227,7 @@ fn main() -> Res<()> {
         } else {
             "plain.sqlite"
         });
-        for suffix in ["", "-wal", "-shm"] {
-            let mut p = path.as_os_str().to_owned();
-            p.push(suffix);
-            let _ = std::fs::remove_file(p);
-        }
+        remove_database(&path);
         let c = open(&path, usize::MAX, 0)?;
         c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")?;
         if with_index {
@@ -186,14 +265,9 @@ fn main() -> Res<()> {
     }
     for effort in EFFORTS {
         let (found, p50) = answers(&open(&path, 0, effort)?, &queries)?;
-        let right: usize = found
-            .iter()
-            .zip(&exact)
-            .map(|(f, e)| f.iter().filter(|id| e.contains(id)).count())
-            .sum();
         println!(
             "effort {effort}: recall@10 {:.4}, search p50 {p50:.3} ms",
-            right as f64 / (10 * queries.len()) as f64
+            recall(&found, &exact)
         );
     }
     Ok(())

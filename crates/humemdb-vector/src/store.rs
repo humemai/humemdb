@@ -186,16 +186,21 @@ impl Store {
             }
         }
         for (slot, links) in changes.links.into_inner() {
-            if self.at(slot).is_none() {
-                continue;
-            }
-            let row =
-                &mut self.chunks[slot as usize / CHUNK].links[slot as usize % CHUNK * w..][..w];
-            let n = links.len().min(self.max_degree);
-            row[0] = n as u32;
-            row[1..=n].copy_from_slice(&links[..n]);
+            self.set_links(slot, &links);
         }
         Ok(())
+    }
+
+    /// Sets the links of a slot that holds a row.
+    pub(crate) fn set_links(&mut self, slot: u32, links: &[u32]) {
+        if self.at(slot).is_none() {
+            return;
+        }
+        let w = self.max_degree + 1;
+        let row = &mut self.chunks[slot as usize / CHUNK].links[slot as usize % CHUNK * w..][..w];
+        let n = links.len().min(self.max_degree);
+        row[0] = n as u32;
+        row[1..=n].copy_from_slice(&links[..n]);
     }
 }
 

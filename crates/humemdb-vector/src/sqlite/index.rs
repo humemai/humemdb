@@ -16,9 +16,11 @@ use std::time::Duration;
 
 use parking_lot::{Mutex, RwLock};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Result, TransactionState, params};
+use rusqlite::{
+    Connection, Error, OpenFlags, OptionalExtension, Result, TransactionState, ffi, params,
+};
 
-use super::{Metric, Session, Used, check_name, fail, quoted};
+use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
 use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
 use crate::store::{Changes, History, Node, START, Stamp, Store, View};
 
@@ -26,6 +28,8 @@ use crate::store::{Changes, History, Node, START, Stamp, Store, View};
 const START_AT: usize = 256;
 /// The rows that the codes are trained on, and the start point is picked from.
 const SAMPLE: usize = 1_000;
+/// The most threads that build a graph.
+const THREADS: usize = 8;
 /// Writes whose changed rows are kept, on disk and in memory, for a connection that is behind.
 const KEPT: i64 = 10_000;
 
@@ -484,7 +488,7 @@ pub(super) fn write_row(
     let (stamp, started) = state(conn, &meta.p)?;
     if !started {
         if id.is_none() || vector.is_some() {
-            u.open = start(conn, &meta, stamp, vector.as_deref())?;
+            u.open = start(conn, &meta, stamp, vector.as_deref(), session.tuning)?;
         }
         return Ok(());
     }
@@ -620,6 +624,7 @@ fn start(
     meta: &Meta,
     stamp: Stamp,
     vector: Option<&[f32]>,
+    tuning: Tuning,
 ) -> Result<Option<Open>> {
     let (p, cosine) = (&meta.p, meta.cosine());
     if let Some(v) = vector {
@@ -706,19 +711,41 @@ fn start(
         .write()
         .apply(std::mem::take(&mut changes))
         .map_err(memory)?;
+    // the rows as codes, in parts so that the changes never hold much; the vectors are not kept
     let mut rows = q.query([])?;
+    let mut slot = START;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(0)?;
         let Some(v) = meta.floats(r.get_ref(1)?)? else {
             continue;
         };
-        graph::insert(&store, &mut changes, &coder, id, &prepare(v, meta.cosine()))
-            .map_err(fail)?;
-        store
-            .write()
-            .apply(std::mem::take(&mut changes))
-            .map_err(memory)?;
+        let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
+        slot += 1;
+        changes.put(slot, Node { id, code });
+        if slot.is_multiple_of(4096) {
+            store
+                .write()
+                .apply(std::mem::take(&mut changes))
+                .map_err(memory)?;
+        }
     }
+    drop(rows);
+    store
+        .write()
+        .apply(std::mem::take(&mut changes))
+        .map_err(memory)?;
+    let threads = match tuning.build_threads {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get().min(THREADS)),
+        n => n,
+    };
+    graph::build(&store, &coder, threads, &mut || conn.is_interrupted()).map_err(|e| {
+        if conn.is_interrupted() {
+            // as SQLite says it of its own statements
+            Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_INTERRUPT), None)
+        } else {
+            fail(e)
+        }
+    })?;
 
     {
         let store = store.read();

@@ -1,4 +1,5 @@
-//! The graph algorithms of the crate `diskann` over [`View`]: insert, delete in place, and search, with 8-bit codes.
+//! The graph algorithms of the crate `diskann` over [`View`]: insert, delete in place, and search, with 8-bit codes. And [`build`],
+//! which puts the rows of a whole table into the graph on several threads.
 //!
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
 //! (Copyright (c) Microsoft Corporation, MIT license).
@@ -7,6 +8,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use diskann::graph::adjacencylist::AdjacencyList;
@@ -26,9 +28,9 @@ use diskann_quantization::scalar::{
     MutCompensatedVectorRef, ScalarQuantizer,
 };
 use diskann_quantization::{AsFunctor, CompressInto, distances};
+use diskann_utils::Reborrow;
 use diskann_utils::sampling::medoid::ComputeMedoid;
 use diskann_utils::views::rowmajor;
-use diskann_utils::{Reborrow, ReborrowMut};
 use diskann_vector::DistanceFunction;
 use diskann_vector::distance::Metric;
 use parking_lot::lock_api::ArcRwLockReadGuard;
@@ -47,6 +49,10 @@ const CODE_RANGE: f64 = 3.0;
 const BITS: usize = 8;
 /// Replacements of the in-place delete (the value of `diskann-inmem`).
 const REPLACEMENTS: usize = 3;
+/// The rows that a build inserts one after another before its threads start, so that there is a graph for them to walk. Rows that
+/// are inserted side by side into an almost empty graph do not see each other.
+const ALONE: u32 = 1_000;
+const NONE: u32 = u32::MAX;
 
 fn err<E: std::fmt::Display>(e: E) -> ANNError {
     ANNError::message(e.to_string())
@@ -131,18 +137,7 @@ impl Coder {
         self.quantizer.dim()
     }
 
-    fn compress(&self, v: &[f32]) -> ANNResult<CompensatedVector<BITS>> {
-        if v.len() != self.dim() {
-            return Err(ANNError::message("wrong dimension"));
-        }
-        let mut q = CompensatedVector::<BITS>::new_boxed(self.dim());
-        self.quantizer
-            .compress_into(v, q.reborrow_mut())
-            .map_err(err)?;
-        Ok(q)
-    }
-
-    fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
+    pub(crate) fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
         if v.len() != self.dim() {
             return Err(ANNError::message("wrong dimension"));
         }
@@ -179,8 +174,11 @@ struct Provider {
     base: Base,
     changes: Changes,
     coder: Arc<Coder>,
-    /// the slot that is being deleted
-    deleted: Mutex<Option<u32>>,
+    /// the slot that is being deleted, or [`NONE`]
+    deleted: AtomicU32,
+    /// While [`build`] runs: the links of each slot, a lock for each, and the store holds the rows alone. `None` otherwise: the
+    /// links are in the changes and the store.
+    built: Option<Vec<Mutex<Vec<u32>>>>,
 }
 
 impl Provider {
@@ -193,7 +191,59 @@ impl Provider {
 
     /// Whether a list may point at this slot.
     fn linkable(&self, slot: u32) -> bool {
-        self.view().code(slot).is_some() && *self.deleted.lock() != Some(slot)
+        self.view().code(slot).is_some() && self.deleted.load(Ordering::Relaxed) != slot
+    }
+
+    fn links(&self, slot: u32, out: &mut Vec<u32>) {
+        match &self.built {
+            Some(built) => {
+                out.clear();
+                if let Some(links) = built.get(slot as usize) {
+                    out.extend_from_slice(&links.lock());
+                }
+            }
+            None => self.view().links(slot, out),
+        }
+    }
+
+    fn set_links(&self, slot: u32, links: &[u32]) {
+        match &self.built {
+            Some(built) => {
+                if let Some(held) = built.get(slot as usize) {
+                    let mut held = held.lock();
+                    held.clear();
+                    held.extend_from_slice(links);
+                }
+            }
+            None => self.changes.set_links(slot, links.to_vec()),
+        }
+    }
+
+    /// Appends what fits, never a neighbor twice. In one step for threads that append to the same slot.
+    fn append(&self, slot: u32, neighbors: &[u32]) {
+        let add = |list: &mut Vec<u32>| {
+            let before = list.len();
+            for &n in neighbors {
+                if list.len() < MAX_DEGREE && !list.contains(&n) {
+                    list.push(n);
+                }
+            }
+            list.len() != before
+        };
+        match &self.built {
+            Some(built) => {
+                if let Some(held) = built.get(slot as usize) {
+                    add(&mut held.lock());
+                }
+            }
+            None => {
+                let mut list = Vec::new();
+                self.view().links(slot, &mut list);
+                if add(&mut list) {
+                    self.changes.set_links(slot, list);
+                }
+            }
+        }
     }
 }
 
@@ -209,7 +259,7 @@ impl DataProvider for Provider {
     }
 }
 
-impl<'v> provider::SetElement<&'v [f32]> for Provider {
+impl<'v> provider::SetElement<&'v [u8]> for Provider {
     type SetError = ANNError;
 
     /// The code is in the changes already: the library only asks for the id.
@@ -217,7 +267,7 @@ impl<'v> provider::SetElement<&'v [f32]> for Provider {
         &self,
         _: &DefaultContext,
         id: &u32,
-        _: &'v [f32],
+        _: &'v [u8],
     ) -> impl Future<Output = ANNResult<NoopGuard<u32>>> + Send {
         std::future::ready(Ok(NoopGuard::new(*id)))
     }
@@ -225,7 +275,7 @@ impl<'v> provider::SetElement<&'v [f32]> for Provider {
 
 impl provider::Delete for Provider {
     fn delete(&self, _: &DefaultContext, id: &u32) -> impl Future<Output = ANNResult<()>> + Send {
-        *self.deleted.lock() = Some(*id);
+        self.deleted.store(*id, Ordering::Relaxed);
         std::future::ready(Ok(()))
     }
 
@@ -255,25 +305,25 @@ impl provider::Delete for Provider {
     }
 }
 
-/// Walks the graph for one query.
+/// Walks the graph for one query, or for one row that is being inserted: both as a code.
 struct Search<'a> {
     p: &'a Provider,
-    query: CompensatedVector<BITS>,
+    query: Arc<[u8]>,
     list: Vec<u32>,
 }
 
 impl<'a> Search<'a> {
-    fn new(p: &'a Provider, query: &[f32]) -> ANNResult<Self> {
-        Ok(Self {
+    fn new(p: &'a Provider, query: Arc<[u8]>) -> Self {
+        Self {
             p,
-            query: p.coder.compress(query)?,
+            query,
             list: Vec::with_capacity(MAX_DEGREE),
-        })
+        }
     }
 
     fn distance(&self, slot: u32) -> Option<f32> {
         let code = self.p.coder.code(self.p.view().code(slot)?)?;
-        self.p.coder.between(self.query.reborrow(), code)
+        self.p.coder.between(self.p.coder.code(&self.query)?, code)
     }
 }
 
@@ -313,7 +363,7 @@ impl glue::SearchAccessor for Search<'_> {
     {
         let mut list = std::mem::take(&mut self.list);
         for i in ids {
-            self.p.view().links(i, &mut list);
+            self.p.links(i, &mut list);
             // an empty slot is skipped before the library marks it as visited
             list.retain(|x| self.p.view().code(*x).is_some() && pred.eval_mut(x));
             for &x in &list {
@@ -443,7 +493,7 @@ impl provider::NeighborAccessor for Prune<'_> {
         out: &mut AdjacencyList<u32>,
     ) -> impl Future<Output = ANNResult<()>> + Send {
         let mut list = Vec::new();
-        self.p.view().links(id, &mut list);
+        self.p.links(id, &mut list);
         out.clear();
         out.extend_from_slice(&list);
         std::future::ready(Ok(()))
@@ -456,27 +506,16 @@ impl provider::NeighborAccessorMut for Prune<'_> {
         id: u32,
         neighbors: &[u32],
     ) -> impl Future<Output = ANNResult<()>> + Send {
-        self.p.changes.set_links(id, neighbors.to_vec());
+        self.p.set_links(id, neighbors);
         std::future::ready(Ok(()))
     }
 
-    /// Appends what fits, never a neighbor twice.
     fn append_vector(
         &mut self,
         id: u32,
         neighbors: &[u32],
     ) -> impl Future<Output = ANNResult<()>> + Send {
-        let mut list = Vec::new();
-        self.p.view().links(id, &mut list);
-        let before = list.len();
-        for &n in neighbors {
-            if list.len() < MAX_DEGREE && !list.contains(&n) {
-                list.push(n);
-            }
-        }
-        if list.len() != before {
-            self.p.changes.set_links(id, list);
-        }
+        self.p.append(id, neighbors);
         std::future::ready(Ok(()))
     }
 }
@@ -484,7 +523,7 @@ impl provider::NeighborAccessorMut for Prune<'_> {
 #[derive(Clone)]
 struct Strategy;
 
-impl<'a, 'v> glue::InsertStrategy<'a, Provider, &'v [f32]> for Strategy {
+impl<'a, 'v> glue::InsertStrategy<'a, Provider, &'v [u8]> for Strategy {
     type SearchAccessor = Search<'a>;
     type SearchAccessorError = ANNError;
     type PruneStrategy = Strategy;
@@ -493,9 +532,9 @@ impl<'a, 'v> glue::InsertStrategy<'a, Provider, &'v [f32]> for Strategy {
         &'a self,
         p: &'a Provider,
         _: &'a DefaultContext,
-        v: &'v [f32],
+        code: &'v [u8],
     ) -> ANNResult<Search<'a>> {
-        Search::new(p, v)
+        Ok(Search::new(p, code.into()))
     }
 
     fn prune_strategy(&self) -> Strategy {
@@ -527,7 +566,7 @@ impl<'a, 'v> glue::SearchStrategy<'a, Provider, &'v [f32]> for Strategy {
         _: &'a DefaultContext,
         v: &'v [f32],
     ) -> ANNResult<Search<'a>> {
-        Search::new(p, v)
+        Ok(Search::new(p, p.coder.encode(v)?))
     }
 }
 
@@ -582,7 +621,12 @@ fn now<T>(f: impl Future<Output = ANNResult<T>>) -> ANNResult<T> {
     }
 }
 
-fn index(base: Base, changes: Changes, coder: Arc<Coder>) -> ANNResult<DiskANNIndex<Provider>> {
+fn index(
+    base: Base,
+    changes: Changes,
+    coder: Arc<Coder>,
+    built: Option<Vec<Mutex<Vec<u32>>>>,
+) -> ANNResult<DiskANNIndex<Provider>> {
     use graph::config::{Builder, MaxDegree};
     let metric = if coder.cosine {
         Metric::CosineNormalized
@@ -603,7 +647,8 @@ fn index(base: Base, changes: Changes, coder: Arc<Coder>) -> ANNResult<DiskANNIn
         base,
         changes,
         coder,
-        deleted: Mutex::new(None),
+        deleted: AtomicU32::new(NONE),
+        built,
     };
     Ok(DiskANNIndex::new(
         config.build().map_err(err)?,
@@ -633,9 +678,15 @@ pub(crate) fn insert(
         changes,
     }
     .free_slot();
-    changes.put(slot, Node { id, code });
-    let index = index(base, std::mem::take(changes), coder.clone())?;
-    now(index.insert(&Strategy, &DefaultContext, &slot, v))?;
+    changes.put(
+        slot,
+        Node {
+            id,
+            code: code.clone(),
+        },
+    );
+    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
+    now(index.insert(&Strategy, &DefaultContext, &slot, &*code))?;
     *changes = taken(index);
     Ok(())
 }
@@ -655,7 +706,7 @@ pub(crate) fn remove(
     .slot_of(id) else {
         return Ok(());
     };
-    let index = index(base, std::mem::take(changes), coder.clone())?;
+    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
     now(index.inplace_delete(
         Strategy,
         &DefaultContext,
@@ -665,6 +716,88 @@ pub(crate) fn remove(
     ))?;
     *changes = taken(index);
     changes.remove(slot, id);
+    Ok(())
+}
+
+/// Calls `f` for each slot of `from..to` on the calling thread and `threads - 1` others, until all are done, one fails or panics,
+/// or `stop_asked`, which only the calling thread calls, says so.
+fn each(
+    from: u32,
+    to: u32,
+    threads: usize,
+    stop_asked: &mut dyn FnMut() -> bool,
+    f: impl Fn(u32) -> ANNResult<()> + Sync,
+) -> ANNResult<()> {
+    let next = AtomicU32::new(from);
+    let stop = AtomicBool::new(false);
+    let work = |asked: &mut dyn FnMut() -> bool| -> ANNResult<()> {
+        while !stop.load(Ordering::Relaxed) {
+            if asked() {
+                stop.store(true, Ordering::Relaxed);
+                return Err(ANNError::message("interrupted"));
+            }
+            let slot = next.fetch_add(1, Ordering::Relaxed);
+            if slot >= to {
+                break;
+            }
+            f(slot).inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|s| {
+        // a thread that cannot be had is done without
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(s, || work(&mut || false))
+                    .ok()
+            })
+            .collect();
+        let mut done = work(stop_asked);
+        for other in others {
+            // joined here, a panic of a thread is an error and goes no further
+            let other = other.join().unwrap_or_else(|_| {
+                stop.store(true, Ordering::Relaxed);
+                Err(ANNError::message("a thread that built the graph panicked"))
+            });
+            done = done.and(other);
+        }
+        done
+    })
+}
+
+/// Builds the links of a `store` that holds its rows and no links yet, on up to `threads` threads. `stop_asked` is called between
+/// rows, on the calling thread. On an error the store is to be thrown away.
+pub(crate) fn build(
+    store: &Arc<RwLock<Store>>,
+    coder: &Arc<Coder>,
+    threads: usize,
+    stop_asked: &mut dyn FnMut() -> bool,
+) -> ANNResult<()> {
+    let base = store.read_arc();
+    let end = View {
+        store: &base,
+        changes: &Changes::default(),
+    }
+    .end();
+    let mut built = Vec::new();
+    built.try_reserve_exact(end as usize).map_err(err)?;
+    built.resize_with(end as usize, Mutex::default);
+    let mut index = index(base, Changes::default(), coder.clone(), Some(built))?;
+    let insert = |slot: u32| {
+        let code = index.provider().view().code(slot);
+        let code = code.ok_or_else(|| ANNError::message("a row of the build has no code"))?;
+        now(index.insert(&Strategy, &DefaultContext, &slot, code))
+    };
+    let alone = end.min(START + 1 + ALONE);
+    each(START + 1, alone, 1, stop_asked, insert)?;
+    each(alone, end, threads, stop_asked, insert)?;
+    let built = index.provider_mut().built.take().unwrap_or_default();
+    drop(index);
+    let mut store = store.write();
+    for (slot, links) in (0..).zip(built) {
+        store.set_links(slot, &links.into_inner());
+    }
     Ok(())
 }
 
@@ -706,7 +839,7 @@ pub(crate) fn search(
     list: usize,
     allowed: Option<&HashSet<i64>>,
 ) -> ANNResult<Vec<i64>> {
-    let index = index(base, std::mem::take(changes), coder.clone())?;
+    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
     let mut out = IdDistance::new(&mut slots, &mut far);
@@ -739,4 +872,56 @@ pub(crate) fn search(
     let ids = slots[..n].iter().filter_map(|&s| p.view().id(s)).collect();
     *changes = taken(index);
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_slot_is_done_once() {
+        let done = Mutex::new(Vec::new());
+        each(5, 500, 4, &mut || false, |slot| {
+            done.lock().push(slot);
+            Ok(())
+        })
+        .unwrap();
+        let mut done = done.into_inner();
+        done.sort_unstable();
+        assert_eq!(done, (5..500).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_error_or_a_panic_on_any_thread_is_the_error_of_all() {
+        for panics in [false, true] {
+            let caller = std::thread::current().id();
+            // each of the four takes one slot and waits there for the others, so that three threads fail for sure
+            let all = std::sync::Barrier::new(4);
+            let got = each(0, 4, 4, &mut || false, |slot| {
+                all.wait();
+                if std::thread::current().id() != caller {
+                    assert!(!panics, "slot {slot}");
+                    return Err(ANNError::message("failed"));
+                }
+                Ok(())
+            });
+            assert!(got.is_err(), "panics: {panics}");
+        }
+    }
+
+    #[test]
+    fn a_stop_that_is_asked_for_ends_it() {
+        let mut calls = 0;
+        let got = each(
+            0,
+            u32::MAX - 8,
+            4,
+            &mut || {
+                calls += 1;
+                calls > 100
+            },
+            |_| Ok(()),
+        );
+        assert!(got.is_err());
+    }
 }

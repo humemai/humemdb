@@ -750,7 +750,6 @@ dependencies = [
  "diskann-wide",
  "parking_lot",
  "rusqlite",
- "serde_json",
 ]
 
 [[package]]

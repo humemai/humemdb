@@ -20,8 +20,6 @@ diskann-wide = "=0.64.0"
 parking_lot = { version = "0.12.5", features = ["arc_lock", "send_guard"] }
 # The same pin as crates/humemdb, moved with it. `vtab` is the read-only search function.
 rusqlite = { version = "=0.44.0", features = ["bundled", "functions", "vtab"] }
-# the allowed ids of a search, a JSON array
-serde_json = "1.0.157"
 
 [dev-dependencies]
 # to restore a backup over an open file, and to open a blob for writing

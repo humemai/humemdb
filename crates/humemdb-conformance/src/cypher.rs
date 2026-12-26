@@ -936,21 +936,6 @@ impl Compiler {
     ) -> Response {
         let Some((sql, binds)) = program.steps.iter().find_map(|s| match s {
             Step::Query { sql, binds } => Some((sql, binds)),
-            // a filtered vector search: the plan that the count of selected rows picks
-            Step::Choose(c) => {
-                let values: Vec<Sql> = c
-                    .probe_binds
-                    .iter()
-                    .map(|b| bind(&params[&b.parameter], b.json))
-                    .collect();
-                let selected: rusqlite::Result<i64> = db.prepare(&c.probe).and_then(|mut st| {
-                    st.query_row(rusqlite::params_from_iter(values.iter()), |r| r.get(0))
-                });
-                match selected {
-                    Ok(n) if n <= c.scan_up_to => Some((&c.scan, &c.scan_binds)),
-                    _ => Some((&c.index, &c.index_binds)),
-                }
-            }
             _ => None,
         }) else {
             return Response::Error {

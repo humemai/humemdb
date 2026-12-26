@@ -124,7 +124,7 @@ fn a_selective_filter_after_a_search_loses_the_recall_that_a_filter_inside_it_ke
     .unwrap();
 
     let mut checks = Vec::new();
-    for share in [0.01, 0.001] {
+    for share in [0.1, 0.02] {
         let limit = table(share);
         let passing: Vec<usize> = (0..n).filter(|i| bucket[*i] < limit).collect();
         let (mut scan, mut search, mut walk, mut after) = (
@@ -239,10 +239,10 @@ fn a_selective_filter_after_a_search_loses_the_recall_that_a_filter_inside_it_ke
     }
 
     for (share, passing, scan, search, walk, after) in checks {
-        // fewer rows than the default threshold of the plan choice, so the search scans them
+        // so few that the search compares the codes of all, and more than the 200 that it reads from the table instead of the graph
         assert!(
-            passing as i64 <= Options::default().search_scan_up_to,
-            "{share}: {passing} rows pass, more than the plan choice scans"
+            passing > 200 && passing as i64 <= Options::default().search_scan_up_to,
+            "{share}: {passing} rows pass"
         );
         assert_eq!(scan.recall(), 1.0, "{share}: the exact scan is exact");
         assert_eq!(

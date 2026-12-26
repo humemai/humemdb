@@ -3,10 +3,9 @@
 //! when the filter is selective; this one must return `k` rows whenever `k` rows pass.
 //!
 //! What is checked, by counts and by plans, not by time: the hits equal a brute-force ranking of
-//! the rows that pass; the two plans (rank only the rows selected, or rank the index and keep
-//! the first that pass) give the same rows in the same order for every filter, on an integer key
-//! and a text key; the plan that runs is the one that the count of selected rows picks, at the
-//! threshold and either side of it; a filter after the subclause filters the hits.
+//! the rows that pass, whether the index compares the rows or walks its graph, on an integer key
+//! and a text key; the filter reads its rows through an ordinary index where there is one; a filter
+//! after the subclause filters the hits.
 
 use humemdb::{Database, Options, Value};
 use humemdb_conformance::cypher::adapt;
@@ -193,7 +192,7 @@ fn a_search_that_filters_afterwards_loses_what_the_filter_inside_keeps() {
 }
 
 #[test]
-fn both_plans_give_the_same_rows_in_the_same_order() {
+fn both_ways_give_the_same_rows_in_the_same_order() {
     for text_key in [false, true] {
         let scan = open(i64::MAX, text_key);
         let index = open(0, text_key);
@@ -210,113 +209,25 @@ fn both_plans_give_the_same_rows_in_the_same_order() {
     }
 }
 
+/// The index is asked for the nearest of the rows selected, and gives only their row ids: the score comes from the node row (#525).
 #[test]
-fn the_count_of_selected_rows_picks_the_plan() {
-    let rows = |t: &str| (1..=ROWS).filter(|i| tenant(*i) == t).count() as i64;
-    let (rare, some, many) = (rows("rare"), rows("some"), rows("many"));
-    assert!(rare < some && some < many, "{rare} {some} {many}");
+fn the_index_searches_among_the_rows_that_the_filter_selects() {
     let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-    for (scan_up_to, tenant_name, plan) in [
-        (rare, "rare", "scan"),
-        (rare - 1, "rare", "index"),
-        (some, "some", "scan"),
-        (some - 1, "some", "index"),
-        (1000, "many", "scan"),
-        (many - 1, "many", "index"),
-        (many, "many", "scan"),
-        (0, "rare", "index"),
+    let e = open(1000, false)
+        .explain(
+            SEARCH,
+            &[("q", q), ("t", "rare".into()), ("k", 3i64.into())],
+        )
+        .unwrap();
+    let step = e.steps.iter().find(|s| s.kind == "query").unwrap();
+    let sql = step.sql.as_deref().unwrap();
+    for part in [
+        "humemdb_vector_search(",
+        "humemdb_vector_ids(",
+        "humemdb_vector_score(\"v\".\"embedding\"",
     ] {
-        let db = open(scan_up_to, false);
-        let e = db
-            .explain(
-                SEARCH,
-                &[
-                    ("q", q.clone()),
-                    ("t", tenant_name.into()),
-                    ("k", 3i64.into()),
-                ],
-            )
-            .unwrap();
-        let step = e
-            .steps
-            .iter()
-            .find(|s| s.kind == "choose")
-            .expect("a choose step");
-        let sql = step.sql.as_deref().unwrap();
-        let first = sql.lines().next().unwrap();
-        let counted = if rows(tenant_name) > scan_up_to {
-            format!("more than {scan_up_to}")
-        } else {
-            rows(tenant_name).to_string()
-        };
-        assert_eq!(
-            first,
-            format!("-- {plan}: {counted} rows selected, a scan when {scan_up_to} or fewer"),
-            "{tenant_name} with {scan_up_to}"
-        );
-        // the plan's own SQL: the scan scores the rows from the node column and never reads
-        // the index, the index is asked for the nearest of the rows selected
-        if plan == "scan" {
-            assert!(!sql.contains("humemdb_vector_search("), "{sql}");
-            assert!(
-                sql.contains("typeof(\"f1\".\"embedding\") = 'blob'"),
-                "{sql}"
-            );
-        } else {
-            assert!(sql.contains("humemdb_vector_search("), "{sql}");
-            assert!(sql.contains("json_group_array("), "{sql}");
-            // and takes only the rowid from it: the score comes from the node row (#525)
-            assert!(
-                sql.contains("humemdb_vector_score(\"v\".\"embedding\""),
-                "{sql}"
-            );
-        }
+        assert!(sql.contains(part), "{part}: {sql}");
     }
-}
-
-#[test]
-fn the_default_scans_1500_selected_rows_and_gives_the_index_plans_answer() {
-    let fill = |options: Options| {
-        let db = Database::open_in_memory_with(options).unwrap();
-        db.execute(
-            "CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB NOT NULL)",
-            &[],
-        )
-        .unwrap();
-        db.cypher(
-            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
-             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
-            &[],
-        )
-        .unwrap();
-        db.transaction(|tx| {
-            for (i, v) in vectors().iter().cycle().take(1700).enumerate() {
-                tx.execute(
-                    "INSERT INTO memory VALUES (?1, ?2)",
-                    &[(i as i64 + 1).into(), floats(v)],
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap();
-        db
-    };
-    let statement = "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q WHERE m.id <= $b LIMIT 25) \
-                     SCORE AS s RETURN m.id AS id, s ORDER BY s DESC, id";
-    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-    let params = [("q", q), ("b", 1500i64.into())];
-    let scan = fill(Options::default());
-    let index = fill(Options::default().with_search_scan_up_to(0));
-
-    let e = scan.explain(statement, &params).unwrap();
-    let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
-    assert_eq!(
-        chosen.sql.as_deref().unwrap().lines().next().unwrap(),
-        "-- scan: 1500 rows selected, a scan when 10000 or fewer"
-    );
-    let got = scan.cypher(statement, &params).unwrap().to_values();
-    assert_eq!(got.len(), 25);
-    assert_eq!(got, index.cypher(statement, &params).unwrap().to_values());
 }
 
 #[test]
@@ -748,47 +659,24 @@ fn range_mapping() -> humemdb_cypher::mapping::Mapping {
 fn a_range_filter_searches_the_index_of_its_column() {
     let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
     let blob = floats(&query_vector());
-    let mapping = range_mapping();
     for (op, sql_op) in [("<", "<"), ("<=", "<"), (">", ">"), (">=", ">")] {
         let statement = search_where(&format!("m.v {op} $b"));
-        let program = compile(
-            &statement,
-            &mapping,
-            Dialect::Sqlite,
-            &humemdb_cypher::Options::default(),
-        )
-        .unwrap();
-        let probe = program
-            .steps
-            .iter()
-            .find_map(|s| match s {
-                Step::Choose(c) => Some(c.probe.clone()),
-                _ => None,
-            })
-            .expect("a choose step");
         let searched = format!("INDEX memory_v (v{sql_op}");
-        let plan = query_plan(&mixed(1000), &probe, &[5i64.into()]);
-        assert!(plan.iter().any(|l| l.contains(&searched)), "{op}: {plan:?}");
-        for (scan_up_to, scan) in [(i64::MAX, true), (0, false)] {
-            let db = mixed(scan_up_to);
-            let e = db
-                .explain(&statement, &[("q", q.clone()), ("b", 5i64.into())])
-                .unwrap();
-            let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
-            let plan = query_plan(
-                &db,
-                chosen.sql.as_deref().unwrap(),
-                &[blob.clone(), 5i64.into()],
-            );
-            let at = |part: &str| plan.iter().position(|l| l.contains(part));
-            if scan {
-                assert!(at(&searched).is_some(), "{op}: {plan:?}");
-            } else {
-                let search = at("SCAN h VIRTUAL TABLE").expect("the index is searched");
-                let row = at("SEARCH v USING INTEGER PRIMARY KEY").expect("a row by its key");
-                assert!(search < row, "{op}: {plan:?}");
-            }
-        }
+        let db = mixed(1000);
+        let e = db
+            .explain(&statement, &[("q", q.clone()), ("b", 5i64.into())])
+            .unwrap();
+        let step = e.steps.iter().find(|s| s.kind == "query").unwrap();
+        let plan = query_plan(
+            &db,
+            step.sql.as_deref().unwrap(),
+            &[blob.clone(), 5i64.into()],
+        );
+        let at = |part: &str| plan.iter().position(|l| l.contains(part));
+        assert!(at(&searched).is_some(), "{op}: {plan:?}");
+        let search = at("SCAN h VIRTUAL TABLE").expect("the index is searched");
+        let row = at("SEARCH v USING INTEGER PRIMARY KEY").expect("a row by its key");
+        assert!(search < row, "{op}: {plan:?}");
     }
 }
 
@@ -801,7 +689,7 @@ fn the_index_plan_searches_the_index_first_under_a_key_filter() {
     let e = db
         .explain(&search_where("m.id = $b"), &[("q", q), ("b", 5i64.into())])
         .unwrap();
-    let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
+    let chosen = e.steps.iter().find(|s| s.kind == "query").unwrap();
     let plan = query_plan(
         &db,
         chosen.sql.as_deref().unwrap(),
@@ -823,15 +711,13 @@ fn the_index_plan_searches_the_index_first_under_a_key_filter() {
 fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
     use rusqlite::functions::FunctionFlags;
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    // the functions of a scan's score and the checked addition, which read nothing here
-    for (name, args) in [
-        ("humemdb_vector_score", 3),
-        ("humemdb_vector_blob", 2),
-        ("humemdb_add", 2),
-    ] {
-        db.create_scalar_function(name, args, FunctionFlags::SQLITE_DETERMINISTIC, |_| Ok(0.0))
-            .unwrap();
-    }
+    humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO).unwrap();
+    // the query vector as it is, and the checked addition, which reads nothing here
+    let flags = FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("humemdb_vector_blob", 2, flags, |c| c.get::<Vec<u8>>(0))
+        .unwrap();
+    db.create_scalar_function("humemdb_add", 2, flags, |_| Ok(0.0))
+        .unwrap();
     db.execute_batch(
         "CREATE TABLE memory(id INTEGER PRIMARY KEY, v INTEGER, tag INTEGER, embedding BLOB);
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
@@ -839,6 +725,8 @@ fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
          CREATE INDEX memory_v ON memory(v);",
     )
     .unwrap();
+    let cosine = humemdb_vector::Metric::Cosine;
+    humemdb_vector::create_index(&db, "mem_vec", "memory", "embedding", 4, cosine).unwrap();
     let mut statement = db.prepare(sql).unwrap();
     let count = statement.parameter_count();
     let mut params: Vec<rusqlite::types::Value> = bounds.to_vec();
@@ -857,8 +745,6 @@ fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
 #[test]
 fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
     let mapping = range_mapping();
-    let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-    let db = mixed(i64::MAX);
     let int = |i: i64| (Value::Integer(i), rusqlite::types::Value::Integer(i));
     for (filter, bounds) in [
         ("m.v >= $lo AND m.v < $hi", vec![int(10), int(20)]),
@@ -893,14 +779,6 @@ fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
             &humemdb_cypher::Options::default(),
         )
         .unwrap();
-        let choice = program
-            .steps
-            .iter()
-            .find_map(|s| match s {
-                Step::Choose(c) => Some(c),
-                _ => None,
-            })
-            .expect("a choose step");
         let match_program = compile(
             &format!("MATCH (m:memory) WHERE {filter} RETURN m.id"),
             &mapping,
@@ -908,28 +786,15 @@ fn a_two_sided_range_reads_only_the_rows_between_its_bounds() {
             &humemdb_cypher::Options::default(),
         )
         .unwrap();
-        let (match_sql, match_binds) = match_program
-            .steps
-            .iter()
-            .find_map(|s| match s {
-                Step::Query { sql, binds } => Some((sql, binds)),
-                _ => None,
-            })
-            .expect("a query step");
-        let mut params = named.clone();
-        params.push(("q", q.clone()));
-        let explained = db.explain(&search, &params).unwrap();
-        let scan = explained
-            .steps
-            .iter()
-            .find(|s| s.kind == "choose")
-            .and_then(|s| s.sql.clone())
-            .unwrap();
-        for (what, sql, binds) in [
-            ("count", &choice.probe, &choice.probe_binds),
-            ("scan", &scan, &choice.scan_binds),
-            ("match", match_sql, match_binds),
-        ] {
+        for (what, program) in [("search", program), ("match", match_program)] {
+            let (sql, binds) = program
+                .steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Query { sql, binds } => Some((sql, binds)),
+                    _ => None,
+                })
+                .expect("a query step");
             let steps = work(sql, &in_order(binds));
             // ten rows or twenty of 20,000: a read of the whole table is over 100,000
             assert!(

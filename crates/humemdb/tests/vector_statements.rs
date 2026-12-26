@@ -134,6 +134,104 @@ fn a_transaction_sees_its_own_writes_and_a_rollback_takes_them_back() {
     }
 }
 
+/// A `WHERE` in SQL selects the rows that the index searches among: the same rows as the exact ranking of those that pass, in the
+/// index's own plan, however the condition is written.
+#[test]
+fn a_where_in_sql_searches_among_the_rows_that_pass() {
+    for key in ["INTEGER", "TEXT"] {
+        let dir = Dir::new(&format!("where-{key}"));
+        drop(filled(&dir, key));
+        let db = Database::open(dir.file()).unwrap();
+        db.execute_batch(
+            "CREATE INDEX doc_part ON doc(part); CREATE TABLE asked(part INTEGER); INSERT INTO asked VALUES (3), (4), (11)",
+        )
+        .unwrap();
+        let near = "vector_distance(embedding, ?1, 'cosine')";
+        let whole = |list: &str, from: &str, filter: &str, order: &str| {
+            format!("SELECT {list} FROM {from} WHERE {filter} ORDER BY {order} LIMIT 10")
+        };
+        let mut searches: Vec<(String, String)> = [
+            "part < 7",
+            "part = 1 OR part = 2 OR part > 4",
+            "part IN (1, 2, 3, 4, 5) AND embedding IS NOT NULL",
+            "part IN (SELECT part FROM asked)",
+            "doc.part <> 3 -- not that one\n",
+            "part = 99",
+            "NULL",
+        ]
+        .iter()
+        .map(|f| {
+            (
+                whole("id", "doc", f, near),
+                whole("id", "doc", f, &format!("{near} + 0")),
+            )
+        })
+        .collect();
+        searches.push((
+            whole("d.id, d.part", "doc AS d", "d.part >= 2", near),
+            whole("d.id", "doc AS d", "d.part >= 2", &format!("{near} + 0")),
+        ));
+        // a search for each row of another table, whose filter reads that row
+        let each = |order: &str| {
+            format!(
+                "SELECT (SELECT id FROM doc WHERE part = asked.part ORDER BY {order} LIMIT 1) FROM asked ORDER BY rowid"
+            )
+        };
+        searches.push((each(near), each(&format!("{near} + 0"))));
+        // names that the search and the index use as well: the columns of the other table, and of the table itself
+        db.execute_batch(
+            "CREATE TABLE owners(name INTEGER, k INTEGER, distance INTEGER, humemdb INTEGER);
+             INSERT INTO owners SELECT part, part, part, part FROM asked;
+             ALTER TABLE doc ADD COLUMN \"key\" INTEGER; ALTER TABLE doc ADD COLUMN rid INTEGER;
+             UPDATE doc SET \"key\" = part, rid = part",
+        )
+        .unwrap();
+        for name in ["name", "k", "distance"] {
+            let each = |order: &str| {
+                format!(
+                    "SELECT (SELECT id FROM doc WHERE part = {name} ORDER BY {order} LIMIT 1) FROM owners ORDER BY rowid"
+                )
+            };
+            searches.push((each(near), each(&format!("{near} + 0"))));
+        }
+        for filter in ["\"key\" < 6 AND rid > 0", "doc.rowid % 2 = 0"] {
+            searches.push((
+                whole("id", "doc", filter, near),
+                whole("id", "doc", filter, &format!("{near} + 0")),
+            ));
+        }
+        for seed in 0..5 {
+            let q = blob(&vector(7_000 + seed));
+            for (search, exact) in &searches {
+                let ids = |sql: &str| -> Vec<Value> {
+                    let rows = db.query(sql, std::slice::from_ref(&q)).unwrap();
+                    rows.to_values().into_iter().map(|r| r[0].clone()).collect()
+                };
+                assert_eq!(ids(search), ids(exact), "{key}: {search}");
+            }
+        }
+        for (sql, asks) in searches
+            .iter()
+            .flat_map(|(search, exact)| [(search, true), (exact, false)])
+        {
+            let plan = db
+                .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[blob(&vector(1))])
+                .unwrap();
+            let plan = format!("{:?}", plan.to_values());
+            assert_eq!(
+                plan.contains("humemdb_vector_search"),
+                asks,
+                "{sql}: {plan}"
+            );
+        }
+        // a name that the list gives is not a column of the table: the exact scan reads it
+        let given = whole("id, part % 2 AS odd", "doc", "odd = 1", near);
+        for row in db.query(&given, &[blob(&vector(1))]).unwrap().to_values() {
+            assert_eq!(row[1], Value::Integer(1));
+        }
+    }
+}
+
 #[test]
 fn a_filter_is_kept_while_the_graph_is_walked() {
     let dir = Dir::new("filter");
@@ -157,6 +255,44 @@ fn a_filter_is_kept_while_the_graph_is_walked() {
         found += all.iter().filter(|id| walked.contains(id)).count();
     }
     assert!(found * 10 >= wanted * 9, "{found} of {wanted}");
+}
+
+/// More rows than are read exactly pass: the default compares the codes of them, the other database walks the graph.
+#[test]
+fn comparing_the_codes_and_walking_the_graph_find_the_exact_rows() {
+    let dir = Dir::new("codes");
+    let walking = filled(&dir, "INTEGER");
+    let linked = walking
+        .query("SELECT count(*) FROM humemdb_vector_doc_v_link", &[])
+        .unwrap()
+        .to_values();
+    assert!(id(&linked[0][0]) >= ROWS, "{linked:?}");
+    let codes = Database::open(dir.file()).unwrap();
+    let ask = "MATCH (d:doc) SEARCH d IN (VECTOR INDEX doc_v FOR $q WHERE d.id < $n LIMIT 10) SCORE AS s RETURN d.id AS id ORDER BY s DESC";
+    let exact = "SELECT id FROM doc WHERE id < ?2 ORDER BY vector_distance(embedding, ?1, 'cosine') + 0 LIMIT 10";
+    let passing = ROWS * 9 / 10;
+    let mut found = [0, 0];
+    for query in 0..20 {
+        let q = blob(&vector(20_000 + query));
+        let all: Vec<i64> = codes
+            .query(exact, &[q.clone(), passing.into()])
+            .unwrap()
+            .to_values()
+            .iter()
+            .map(|r| id(&r[0]))
+            .collect();
+        assert_eq!(all.len(), 10);
+        for (db, found) in [&codes, &walking].into_iter().zip(&mut found) {
+            let rows = db
+                .cypher(ask, &[("q", q.clone()), ("n", passing.into())])
+                .unwrap()
+                .to_values();
+            assert_eq!(rows.len(), 10);
+            assert!(rows.iter().all(|r| id(&r[0]) < passing));
+            *found += rows.iter().filter(|r| all.contains(&id(&r[0]))).count();
+        }
+    }
+    assert!(found[0] >= 198 && found[1] >= 190, "{found:?} of 200");
 }
 
 #[test]

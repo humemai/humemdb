@@ -229,11 +229,10 @@ pub struct Options {
     pub readers: usize,
     /// A check made while statements run, which can stop them ([`Progress`]).
     pub progress: Option<Progress>,
-    /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`) compares
-    /// every row that the filter selects, which is exact, when they are this many or fewer, and
-    /// walks the graph of the index otherwise, which is approximate. 0 always walks the graph, and
-    /// a very large number never does. A search without a filter walks the graph whenever there is
-    /// one. The default is 10,000.
+    /// A vector search with a filter compares the 8-bit code of every row that the filter selects,
+    /// when they are this many or fewer, and walks the graph of the index otherwise, which misses
+    /// more of them. A search without a filter walks the graph whenever there is one. The default
+    /// is 40,000.
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
@@ -312,8 +311,8 @@ impl Default for Options {
 }
 
 impl Options {
-    /// These options, with a filtered vector search that compares every row where the filter selects
-    /// `rows` or fewer, and walks the graph of the index for more.
+    /// These options, with a filtered vector search that compares the code of every row where the
+    /// filter selects `rows` or fewer, and walks the graph of the index for more.
     #[must_use]
     pub fn with_search_scan_up_to(mut self, rows: i64) -> Options {
         self.search_scan_up_to = rows;
@@ -425,7 +424,6 @@ struct Shared {
     duckdb: bool,
     programs: Mutex<Cache>,
     mapping: Mutex<Option<(MappingVersion, Arc<Mapping>)>>,
-    search_scan_up_to: i64,
     /// The notice of an inferred mapping that lacks traversal indexes (#510), told once.
     traversal: Mutex<TraversalNotice>,
     /// Whether `traversal` holds a notice that no statement has carried yet.
@@ -807,7 +805,6 @@ impl Database {
                 declared: options.mapping,
                 open_graph: options.open_graph,
                 duckdb: options.duckdb,
-                search_scan_up_to: options.search_scan_up_to,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
                 watched: Mutex::new(Vec::new()),
@@ -2230,12 +2227,6 @@ fn set_reserve_bytes(conn: &rusqlite::Connection, n: i32) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-/// Whether a filtered vector search compares the `selected` rows: the rule of the index itself.
-fn compares_all(selected: i64, c: &humemdb_cypher::Choice) -> bool {
-    let count = |n: i64| usize::try_from(n.max(0)).unwrap_or(usize::MAX);
-    humemdb_vector::compares_all(count(selected), count(c.scan_up_to))
 }
 
 /// [`Step::CreateVectorIndex`].
@@ -4897,29 +4888,6 @@ impl Connection {
                     out.sql = Some(sql.clone());
                     out.parameters = names(binds);
                 }
-                Step::Choose(c) => {
-                    // the plan that runs depends on a count of rows, which the probe reads now
-                    // with the values given
-                    let given = self.collect_params(&program, params)?;
-                    let values = bind_values(&given, &c.probe_binds);
-                    let selected = self.selected(c, values)?;
-                    let (plan, sql, b) = if compares_all(selected, c) {
-                        ("scan", &c.scan, &c.scan_binds)
-                    } else {
-                        ("index", &c.index, &c.index_binds)
-                    };
-                    out.kind = "choose".into();
-                    let counted = if !compares_all(selected, c) {
-                        format!("more than {}", c.scan_up_to)
-                    } else {
-                        selected.to_string()
-                    };
-                    out.sql = Some(format!(
-                        "-- {plan}: {counted} rows selected, a scan when {} or fewer\n{sql}",
-                        c.scan_up_to
-                    ));
-                    out.parameters = names(b);
-                }
                 Step::Execute { sql, binds } => {
                     out.kind = "execute".into();
                     out.sql = Some(sql.clone());
@@ -5083,7 +5051,6 @@ impl Connection {
             // a node or relationship that is a column comes as typed columns (#268)
             &humemdb_cypher::Options {
                 node_columns: true,
-                search_scan_up_to: sh.search_scan_up_to,
                 copy_form: cfg!(feature = "analytics") && sh.duckdb,
                 ..humemdb_cypher::Options::default()
             },
@@ -5148,19 +5115,6 @@ impl Connection {
             unpacked: Vec::new(),
             filled,
         })
-    }
-
-    /// The number of rows that the filter inside a `SEARCH` selects, counted up to one more than
-    /// the most that the scan plan takes.
-    fn selected(
-        &self,
-        c: &humemdb_cypher::Choice,
-        values: Vec<rusqlite::types::Value>,
-    ) -> Result<i64> {
-        Ok(self
-            .statements
-            .take(&self.conn, &c.probe)?
-            .query_row(rusqlite::params_from_iter(values), |r| r.get(0))?)
     }
 
     /// Run a program as `humemdb_cypher::Step` asks of a runner: the parameter checks first,
@@ -5286,20 +5240,7 @@ impl Connection {
                         return Err(schema_error(e, program.access));
                     }
                 }
-                step @ (Step::Query { .. } | Step::Choose(_)) => {
-                    let (sql, b) = match step {
-                        Step::Query { sql, binds } => (sql, binds),
-                        // a filtered vector search: count the rows the filter selects, and run
-                        // the plan for that many
-                        Step::Choose(c) => {
-                            if compares_all(self.selected(c, binds(&c.probe_binds))?, c) {
-                                (&c.scan, &c.scan_binds)
-                            } else {
-                                (&c.index, &c.index_binds)
-                            }
-                        }
-                        _ => unreachable!("matched as a query or a choice"),
-                    };
+                Step::Query { sql, binds: b } => {
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the

@@ -313,26 +313,11 @@ pub enum SearchPlan {
 pub struct Selection {
     /// The alias that `filter` reads the table by.
     pub alias: String,
-    /// The declared dimensions of the index: which values of the column the index holds.
-    pub dimensions: Option<i64>,
     pub filter: SExpr,
-    pub method: SearchMethod,
     /// The filter is only the endpoint check of an edge table (no filter of the caller). The
     /// plain `k` nearest rows of the index answer when all of them pass it; the plan
     /// above runs only when one does not.
     pub endpoints_only: bool,
-}
-
-/// How a filtered vector search finds the `k` nearest of the rows its filter selects. The
-/// first is exact; the second is as good as the graph of the index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SearchMethod {
-    /// Select the rows with the filter, which an ordinary index can answer, and rank only those:
-    /// the work grows with the rows selected.
-    #[default]
-    Scan,
-    /// Give the index the rows that the filter selects, and search among them.
-    Index,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -779,7 +764,6 @@ impl<'a> Planner<'a> {
             compared: BTreeSet::new(),
             node_columns: false,
             entities: Vec::new(),
-            search_method: SearchMethod::Scan,
             unread_tables: Vec::new(),
             unread_checks: Vec::new(),
             union_dedup: false,
@@ -1056,7 +1040,19 @@ pub fn plan_with(
     mapping: &Mapping,
     node_columns: bool,
 ) -> Result<Planned, Error> {
-    plan_searching(text, bound, mapping, node_columns, SearchMethod::Scan)
+    let mut p = Planner::new(text, bound, mapping);
+    p.node_columns = node_columns;
+    let plan = p.statement()?;
+    let checks = p.checks();
+    Ok(Planned {
+        plan,
+        binds: p.binds,
+        columns: bound.columns(mapping),
+        entities: p.entities,
+        key_seeded: p.key_seeded,
+        walked: p.walked,
+        checks,
+    })
 }
 
 /// [`plan_with`] for the analytical copy (#49): a column that the mapping types as a number is read
@@ -1077,65 +1073,6 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
         walked: p.walked,
         checks,
     })
-}
-
-/// [`plan_with`], finding the rows of a filtered vector search by `method`.
-pub fn plan_searching(
-    text: &str,
-    bound: &Bound,
-    mapping: &Mapping,
-    node_columns: bool,
-    method: SearchMethod,
-) -> Result<Planned, Error> {
-    let mut p = Planner::new(text, bound, mapping);
-    p.node_columns = node_columns;
-    p.search_method = method;
-    let plan = p.statement()?;
-    let checks = p.checks();
-    Ok(Planned {
-        plan,
-        binds: p.binds,
-        columns: bound.columns(mapping),
-        entities: p.entities,
-        key_seeded: p.key_seeded,
-        walked: p.walked,
-        checks,
-    })
-}
-
-/// What counts the rows that the filter inside a `SEARCH` subclause selects.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Probe {
-    /// The node table, the alias that `filter` reads it by, and the filter.
-    pub node: String,
-    pub alias: String,
-    pub filter: SExpr,
-    pub binds: Vec<Bind>,
-}
-
-/// The probe of the filtered vector search of a read, if it has one.
-pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Option<Probe>, Error> {
-    // the parts of a UNION always compare the selected rows, which is exact: a program has one
-    // choice, and the parts would need one each
-    if bound.union_all().is_some() {
-        return Ok(None);
-    }
-    let Some(s) = bound.clauses.iter().find_map(|c| match c {
-        Clause::Search(s) if s.prefilter.is_some() => Some(s),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
-    let mut p = Planner::new(text, bound, mapping);
-    let label = ranked(text, mapping, &mapping.search[s.index])?;
-    let filter = s.prefilter.as_ref().expect("a filtered search");
-    let selection = p.selection(s, label, Some(filter))?;
-    Ok(Some(Probe {
-        node: mapping.search[s.index].table.clone(),
-        alias: selection.alias,
-        filter: selection.filter,
-        binds: p.binds,
-    }))
 }
 
 /// A value that the reading part of a write keeps for the writing part.
@@ -1524,8 +1461,6 @@ struct Planner<'a> {
     node_columns: bool,
     /// The layout of each column of the last projection that is returned as typed columns.
     entities: Vec<Option<crate::EntityColumns>>,
-    /// How a vector search with a filter inside it finds its rows.
-    search_method: SearchMethod,
     /// The node tables of the unread, unconnected node patterns that the `MATCH` clauses of the
     /// statement keep as joins, one for each pattern (of the first way to match its clause),
     /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
@@ -2191,16 +2126,9 @@ impl Planner<'_> {
         // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
         // form of one, which an index of the filtered column can serve (#882)
         let filter = for_where(&and(tests), false, &[]);
-        let index = &self.m.search[s.index];
-        let dimensions = self
-            .m
-            .vector_dimensions(&index.table, &index.columns[0])
-            .flatten();
         Ok(Selection {
             alias,
-            dimensions,
             filter,
-            method: self.search_method,
             endpoints_only,
         })
     }

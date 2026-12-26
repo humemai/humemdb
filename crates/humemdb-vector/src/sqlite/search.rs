@@ -18,7 +18,7 @@ use rusqlite::vtab::{
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use super::index::{self, Meta, Open};
-use super::{Metric, Session, compares_all, fail};
+use super::{Metric, Session, fail, functions};
 use crate::distance::{self, Glance};
 use crate::graph::{self, prepare};
 use crate::store::{Changes, START, View};
@@ -141,18 +141,13 @@ unsafe impl VTabCursor for Cursor<'_> {
         let name: String = args.get(0)?;
         let query: Option<Vec<u8>> = args.get(1)?;
         let k: i64 = args.get(2)?;
-        let allowed: Option<String> = if mask & 0b1000 != 0 {
+        let allowed: Option<Vec<u8>> = if mask & 0b1000 != 0 {
             args.get(3)?
         } else {
             None
         };
         let k = usize::try_from(k).map_err(|_| fail("k is not negative"))?;
-        let allowed: Option<HashSet<i64>> = allowed
-            .map(|a| {
-                serde_json::from_str(&a)
-                    .map_err(|e| fail(format!("the allowed ids are a JSON array of integers: {e}")))
-            })
-            .transpose()?;
+        let allowed = allowed.map(|a| functions::ids(&a)).transpose()?;
         // a list that is NULL, a permission list that came out empty-handed for one, allows no row
         if mask & 0b1000 != 0 && allowed.is_none() {
             return Ok(());
@@ -160,7 +155,7 @@ unsafe impl VTabCursor for Cursor<'_> {
         let Some(query) = query else { return Ok(()) };
         // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the connection that runs this statement
         let (table, conn) = unsafe { (&*self.table, Connection::from_handle((*self.table).db)?) };
-        self.found = search(&conn, &table.session, &name, &query, k, allowed.as_ref())?;
+        self.found = search(&conn, &table.session, &name, &query, k, allowed.as_deref())?;
         Ok(())
     }
 
@@ -300,7 +295,7 @@ pub fn compared_all() -> u64 {
 fn exact(
     conn: &Connection,
     mut nearest: Nearest<'_>,
-    allowed: Option<&HashSet<i64>>,
+    allowed: Option<&[i64]>,
 ) -> Result<Vec<(f64, i64)>> {
     COMPARED_ALL.set(COMPARED_ALL.get() + 1);
     match allowed {
@@ -330,7 +325,7 @@ fn candidates(
     meta: &Meta,
     query: &[f32],
     k: usize,
-    allowed: Option<&HashSet<i64>>,
+    allowed: Option<&[i64]>,
 ) -> Result<Option<Candidates>> {
     let (stamp, started) = index::state(conn, &meta.p)?;
     if !started {
@@ -395,7 +390,7 @@ fn candidates(
     } else {
         len
     };
-    if compares_all(seen, limit) {
+    if seen <= limit {
         u.open = taken;
         return Ok(None);
     }
@@ -403,7 +398,20 @@ fn candidates(
     // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
     // place more, since the start point takes one and is no answer
     let list = session.tuning.effort.max(k.saturating_mul(3)).min(len) + 1;
-    match graph::search(base, changes, &coder, &v, list, allowed) {
+    let found = match allowed {
+        Some(ids) if ids.len() <= session.tuning.compare_up_to => {
+            let view = View {
+                store: &base,
+                changes,
+            };
+            let found = graph::compare(view, &coder, &v, list, ids);
+            // `forget` waits for every reader
+            drop(base);
+            found
+        }
+        _ => graph::search(base, changes, &coder, &v, list, allowed),
+    };
+    match found {
         Ok(mut found) => {
             found.retain(|(_, id)| !written.contains(id));
             u.open = taken;
@@ -423,7 +431,7 @@ fn search(
     name: &str,
     query: &[u8],
     k: usize,
-    allowed: Option<&HashSet<i64>>,
+    allowed: Option<&[i64]>,
 ) -> Result<Vec<(f64, i64)>> {
     let meta = Meta::read(conn, name)?;
     // a statement that stays on a row keeps one view of the database for all that is read below
@@ -454,15 +462,15 @@ fn search(
         glance: Glance::new(meta.cosine(), meta.dimensions),
         held: BinaryHeap::new(),
     };
-    if allowed.is_some_and(|a| compares_all(a.len(), session.tuning.exact_up_to)) {
+    // no more rows than are read from the table anyway
+    if allowed.is_some_and(|a| a.len() <= session.tuning.effort.max(k.saturating_mul(3))) {
         return exact(conn, nearest(), allowed);
     }
     let Some(mut rows) = candidates(conn, session, &meta, &query, k, allowed)? else {
         return exact(conn, nearest(), allowed);
     };
     if let Some(a) = allowed {
-        rows.written.retain(|id| a.contains(id));
-        rows.found.retain(|(_, id)| a.contains(id));
+        rows.written.retain(|id| a.binary_search(id).is_ok());
     }
     let mut near = nearest();
     near.read(conn, rows.written)?;

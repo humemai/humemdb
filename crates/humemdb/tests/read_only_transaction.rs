@@ -85,7 +85,7 @@ fn a_read_only_transaction_refuses_writes_and_leaves_the_handle_usable() {
         .unwrap();
     let tx = db.begin_read().unwrap();
     let refused = |r: humemdb::Result<()>| match r {
-        Err(Error::Misuse(m)) => assert!(m.contains("read-only"), "{m}"),
+        Err(Error::ReadOnly(m)) => assert!(m.contains("read-only"), "{m}"),
         other => panic!("not refused: {other:?}"),
     };
     let insert_sql = "INSERT INTO note(body) VALUES ('no')";
@@ -164,7 +164,7 @@ fn a_read_only_transaction_says_what_is_wrong_with_a_statement() {
             "EXPLAIN QUERY PLAN PRAGMA query_only = OFF",
             ";PRAGMA query_only = OFF",
         ] {
-            assert!(matches!(tx.query(refused, &[]), Err(Error::Misuse(_))));
+            assert!(matches!(tx.query(refused, &[]), Err(Error::ReadOnly(_))));
         }
         Ok(())
     })

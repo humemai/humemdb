@@ -24,7 +24,7 @@ fn a_read_only_transaction_reads() {
     assert_eq!(rows.to_values(), [[Value::Integer(1)]]);
     assert!(matches!(
         tx.query(&marked("DELETE FROM t"), &[]),
-        Err(Error::Misuse(_))
+        Err(Error::ReadOnly(_))
     ));
     drop(tx);
     drop(db);

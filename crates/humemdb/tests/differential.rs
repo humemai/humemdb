@@ -4819,6 +4819,8 @@ fn names_that_duckdb_would_resolve_otherwise_answer_as_sqlite_does() {
         "SELECT t.ID, T.s, t.id + 1, -t.id, (t.id), o.K AS \"A B\" FROM t JOIN o ON o.id = t.id ORDER BY 1",
         "SELECT ID, T.s, id + 1, -id, (id), o.K AS \"A B\" FROM t, o ORDER BY 1, 6",
         "SELECT Label, label AS Other FROM (SELECT s AS LABEL FROM t) ORDER BY 1",
+        // `main.` reaches no subquery: this `o.x` is the table's, further out
+        "SELECT (SELECT main.o.x FROM (SELECT 5 AS x) AS o) AS y FROM o ORDER BY 1",
     ] {
         diff(&db, sql, &[], &mut t);
     }

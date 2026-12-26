@@ -951,6 +951,7 @@ impl Walk<'_> {
                 sources.push(Source {
                     name: alias_lower(alias).unwrap_or(table),
                     cols: cols.clone(),
+                    table: true,
                 });
             }
             SelectTable::TableCall(q, ..) => {
@@ -971,6 +972,7 @@ impl Walk<'_> {
                         .map(|s| Source {
                             name: s.name.clone(),
                             cols: Vec::new(),
+                            table: s.table,
                         })
                         .collect(),
                     parent: outer,
@@ -991,7 +993,11 @@ impl Walk<'_> {
                         name
                     }
                 };
-                sources.push(Source { name, cols });
+                sources.push(Source {
+                    name,
+                    cols,
+                    table: false,
+                });
             }
             SelectTable::Sub(from, alias) => {
                 if alias.is_some() {
@@ -1010,8 +1016,8 @@ impl Walk<'_> {
     fn plain_column(&mut self, e: &Expr<'_>, scope: &Scope<'_>, depth: usize) -> R<Node> {
         self.enter(depth)?;
         match e {
-            Expr::Qualified(t, n) => self.column(Some(&name_of(t.0)), n.0, scope, true),
-            Expr::Id(i) => self.column(None, i.0, scope, true),
+            Expr::Qualified(t, n) => self.column(Some(&name_of(t.0)), n.0, scope, true, false),
+            Expr::Id(i) => self.column(None, i.0, scope, true, false),
             _ => Err("not a column name".into()),
         }
     }
@@ -1025,6 +1031,7 @@ impl Walk<'_> {
         raw: &str,
         scope: &Scope<'_>,
         blob_as_it_is: bool,
+        in_schema: bool,
     ) -> R<Node> {
         let name = name_of(raw);
         if matches!(name.as_str(), "rowid" | "_rowid_" | "oid") {
@@ -1039,7 +1046,10 @@ impl Walk<'_> {
                     "`{name}` in ON is a column of a source that is joined later, which DuckDB does not see there"
                 ));
             }
-            let mut found = s.columns(table, &name);
+            // `main.t.c` is no column of a subquery called `t`: SQLite looks past it, to a table further out
+            let mut found = s
+                .columns(table, &name)
+                .filter(|(source, _)| !in_schema || source.table);
             if let Some((source, c)) = found.next() {
                 // SQLite takes the first of two columns of one name in one source
                 if found.next().is_some() {
@@ -1173,10 +1183,11 @@ impl Walk<'_> {
     /// A node that holds no expression.
     fn leaf(&mut self, e: &Expr<'_>, scope: &Scope<'_>) -> R<Node> {
         Ok(match e {
-            Expr::Id(i) => self.column(None, i.0, scope, false)?,
-            Expr::Name(n) => self.column(None, n.0, scope, false)?,
-            Expr::Qualified(t, n) | Expr::DoublyQualified(_, t, n) => {
-                self.column(Some(&name_of(t.0)), n.0, scope, false)?
+            Expr::Id(i) => self.column(None, i.0, scope, false, false)?,
+            Expr::Name(n) => self.column(None, n.0, scope, false, false)?,
+            Expr::Qualified(t, n) => self.column(Some(&name_of(t.0)), n.0, scope, false, false)?,
+            Expr::DoublyQualified(_, t, n) => {
+                self.column(Some(&name_of(t.0)), n.0, scope, false, true)?
             }
             Expr::Literal(l) => match l {
                 Literal::Numeric(n) => {

@@ -555,33 +555,6 @@ fn a_value_that_is_no_vector_refuses_the_index_with_the_fix() {
     }
 }
 
-/// An index of HumemDB 0.7 or older that was not converted has no graph to search and may lie over
-/// JSON text: a filtered search on it is refused with the fix, in both plans, as a write is.
-#[test]
-fn a_filtered_search_on_an_unconverted_index_is_refused_with_the_fix() {
-    for scan_up_to in [i64::MAX, 0] {
-        let db = open(scan_up_to, false);
-        db.execute_batch(
-            "UPDATE humemdb_objects SET object = 'humemdb_vec_mem_vec' WHERE type = 'table';
-             CREATE TABLE read_the_schema_again(id INTEGER PRIMARY KEY);",
-        )
-        .unwrap();
-        let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-        let error = db
-            .cypher(
-                SEARCH,
-                &[("q", q), ("t", "many".into()), ("k", 3i64.into())],
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("DROP INDEX `mem_vec`")
-                && error.contains("CREATE VECTOR INDEX mem_vec ON memory(embedding)"),
-            "scan_up_to {scan_up_to}: {error}"
-        );
-    }
-}
-
 /// A table whose filtered column `v` is declared `INTEGER` and holds integers, reals, text, and
 /// null, with an index on it, and a vector index.
 fn mixed(scan_up_to: i64) -> Database {

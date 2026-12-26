@@ -24,10 +24,7 @@ pub(crate) use on::direct_ran;
 #[cfg(feature = "failpoints")]
 pub(crate) use on::hit;
 #[cfg(feature = "failpoints")]
-pub use on::{
-    Action, CONVERSION_POINTS, COPY_POINTS, POINTS, arm, direct_on, direct_runs, disarm, hits,
-    set_direct,
-};
+pub use on::{Action, COPY_POINTS, POINTS, arm, direct_on, direct_runs, disarm, hits, set_direct};
 
 #[cfg(feature = "failpoints")]
 mod on {
@@ -47,9 +44,6 @@ mod on {
         "checkpoint.before",
         "checkpoint.after",
     ];
-
-    /// The points of the conversion of old vector indexes, at the open of a file that has one.
-    pub const CONVERSION_POINTS: [&str; 2] = ["vectors.removed", "vectors.made"];
 
     /// The points of the analytical copy (feature `analytics`, #158), in the order a build, a
     /// catch-up and a log trim reach them. Kept apart from [`POINTS`]: the worker of the write
@@ -119,9 +113,7 @@ mod on {
     /// Arm `name` to act at its `nth` hit from now (1 is the next one). Replaces what was armed.
     pub fn arm(name: &str, action: Action, nth: u64) {
         assert!(
-            POINTS.contains(&name)
-                || COPY_POINTS.contains(&name)
-                || CONVERSION_POINTS.contains(&name),
+            POINTS.contains(&name) || COPY_POINTS.contains(&name),
             "{name} is not a failpoint"
         );
         assert!(nth >= 1, "nth counts from 1");

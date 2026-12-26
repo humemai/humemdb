@@ -81,7 +81,6 @@ pub use exact_sum::Duck as BenchDuck;
 pub mod failpoints;
 #[cfg(not(feature = "failpoints"))]
 mod failpoints;
-mod old_vectors;
 #[cfg(feature = "analytics")]
 mod routing;
 mod rows;
@@ -690,7 +689,7 @@ impl Database {
         #[cfg(feature = "analytics")]
         copy_life::watch_end();
         // open the writer: it sets the file up (WAL is kept in the file)
-        db.writer_lease()?.convert_old_vectors(&db.shared)?;
+        catalog::refuse_old_vectors(&db.writer_lease()?.conn)?;
         if open_graph {
             // not a caller's statement: the thread that runs the first one is not this one's
             let lease = db.writer_lease()?;
@@ -3624,8 +3623,7 @@ impl Connection {
     }
 
     /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. A full-text index
-    /// is none, nor is an index that is not converted, and another index can have the name that
-    /// either would get.
+    /// is none, and another index can have the name that it would get.
     fn each_vector_index(
         &self,
         names: &[String],
@@ -3633,14 +3631,13 @@ impl Connection {
     ) -> Result<()> {
         for name in names {
             let index = humemdb_cypher::vector_index_name(name);
-            let converted: bool = self.conn.query_row(
+            let recorded: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM main.humemdb_objects WHERE name = ?1 \
-                 AND kind = 'VECTOR') AND NOT EXISTS (SELECT 1 FROM main.humemdb_objects \
-                 WHERE name = ?1 AND kind = 'VECTOR' AND object GLOB ?2 || '*')",
-                [name, humemdb_cypher::OLD_VECTOR_PREFIX],
+                 AND kind = 'VECTOR')",
+                [name],
                 |r| r.get(0),
             )?;
-            if converted && humemdb_vector::has_index(&self.conn, &index)? {
+            if recorded && humemdb_vector::has_index(&self.conn, &index)? {
                 f(&index)?;
             }
         }

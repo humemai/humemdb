@@ -2531,8 +2531,6 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
             names.push(r.get::<_, String>(0)?);
         }
     }
-    let shadows = catalog::vec1_shadows(&c.conn)?;
-    names.retain(|n| !shadows.contains(n));
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         // every column SQLite can select: the generated ones too, not the hidden ones of a virtual table

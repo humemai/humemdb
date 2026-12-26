@@ -353,56 +353,6 @@ fn a_merge_upsert_with_a_vector_in_a_map_compiles_and_writes() {
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
 
-/// Leave the record that the conversion of an old file leaves where it cannot make the index again
-/// (`src/old_vectors.rs`): the index is named, and its table is the one of HumemDB 0.7 and older.
-fn leave_unconverted(db: &Database, index: &str) {
-    for (kind, ends) in [
-        ("TRIGGER", ["insert", "update", "delete"].as_slice()),
-        ("INDEX", &["column"]),
-        ("TABLE", &["meta", "code", "link", "log", "first"]),
-    ] {
-        for end in ends {
-            db.execute_batch(&format!("DROP {kind} humemdb_vector_{index}_{end}"))
-                .unwrap();
-        }
-    }
-    db.execute_batch(&format!(
-        "UPDATE humemdb_objects SET object = 'humemdb_vec_{index}' WHERE type = 'table';
-         DELETE FROM humemdb_objects WHERE type = 'trigger';
-         CREATE TABLE humemdb_vec_{index}(not_converted);"
-    ))
-    .unwrap();
-}
-
-#[test]
-fn an_index_that_is_not_converted_is_refused_with_the_fix() {
-    let db = db();
-    db.cypher(
-        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
-        &[],
-    )
-    .unwrap();
-    leave_unconverted(&db, "doc_embedding");
-    for statement in [
-        INDEX,
-        "MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]",
-        "CREATE (:doc {id: 2, title: 'b', embedding: [0, 1, 0]})",
-    ] {
-        let error = db.cypher(statement, &[]).unwrap_err().to_string();
-        assert!(
-            error.contains("DROP INDEX `doc_embedding`")
-                && error.contains("CREATE VECTOR INDEX doc_embedding ON doc(embedding)"),
-            "{statement}: {error}"
-        );
-    }
-    // the fix the message names: drop, create again
-    db.cypher("DROP INDEX doc_embedding", &[]).unwrap();
-    db.cypher(INDEX, &[]).unwrap();
-    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
-        .unwrap();
-    assert_eq!(ids(&db, &[0.0, 1.0, 0.0]), vec![Value::from(1)]);
-}
-
 #[test]
 fn an_index_over_a_blob_of_the_wrong_length_is_refused_with_the_fix() {
     for schema in [
@@ -490,24 +440,6 @@ fn a_projected_vector_equals_a_json_list_property() {
 }
 
 #[test]
-fn a_current_index_with_json_valid_in_its_name_is_not_legacy() {
-    let db = Database::open_in_memory().unwrap();
-    db.execute_batch(SCHEMA).unwrap();
-    db.cypher(
-        &INDEX.replace("doc_embedding", "doc_json_valid_embedding"),
-        &[],
-    )
-    .unwrap();
-    db.cypher(
-        "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
-        &[],
-    )
-    .unwrap();
-    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
-        .unwrap();
-}
-
-#[test]
 fn a_repeated_if_not_exists_with_other_dimensions_leaves_the_index_alone() {
     let db = db();
     db.cypher(
@@ -520,15 +452,21 @@ fn a_repeated_if_not_exists_with_other_dimensions_leaves_the_index_alone() {
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
 
+/// Leave an index that new rows would not reach: a person dropped one of its triggers.
+fn break_index(db: &Database, index: &str) {
+    db.execute_batch(&format!("DROP TRIGGER humemdb_vector_{index}_insert"))
+        .unwrap();
+}
+
 #[test]
-fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
+fn a_map_without_the_vector_updates_the_rest_on_a_broken_index() {
     let db = db();
     db.cypher(
         "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
         &[],
     )
     .unwrap();
-    leave_unconverted(&db, "doc_embedding");
+    break_index(&db, "doc_embedding");
     db.cypher(
         "MATCH (d:doc {id: 1}) SET d += $p",
         &[(
@@ -553,14 +491,14 @@ fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
 }
 
 #[test]
-fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
+fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_broken_index() {
     let db = db();
     db.cypher(
         "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
         &[],
     )
     .unwrap();
-    leave_unconverted(&db, "doc_embedding");
+    break_index(&db, "doc_embedding");
     let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
     let error = db
         .cypher(
@@ -573,14 +511,14 @@ fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
 }
 
 #[test]
-fn a_merge_on_a_legacy_index_refuses_the_vector_only_in_the_branch_that_runs() {
+fn a_merge_on_a_broken_index_refuses_the_vector_only_in_the_branch_that_runs() {
     let db = db();
     db.cypher(
         "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
         &[],
     )
     .unwrap();
-    leave_unconverted(&db, "doc_embedding");
+    break_index(&db, "doc_embedding");
     let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
     // the row exists: ON MATCH SET runs and takes the vector
     let error = db
@@ -615,7 +553,7 @@ fn a_refused_merge_item_keeps_the_earlier_work_of_its_transaction() {
         &[],
     )
     .unwrap();
-    leave_unconverted(&db, "doc_embedding");
+    break_index(&db, "doc_embedding");
     // an earlier item of the MERGE writes `title`, where a trigger ends the transaction
     db.execute_batch(
         "CREATE TRIGGER doc_title_guard BEFORE UPDATE OF title ON doc
@@ -675,7 +613,7 @@ fn the_suggested_fixes_quote_the_names_they_use() {
     )
     .unwrap();
     db.cypher(index, &[]).unwrap();
-    leave_unconverted(&db, "my_20idx");
+    break_index(&db, "my_20idx");
     let error = db
         .cypher("MATCH (d:`my docs`) SET d.embedding = [1, 0, 0]", &[])
         .unwrap_err()

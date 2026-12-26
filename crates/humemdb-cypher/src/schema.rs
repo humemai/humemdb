@@ -22,7 +22,7 @@
 
 use crate::mapping::{
     Collation, Mapping, Property, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin,
-    SearchIndex, SearchKind, Similarity, ValueType, json_strings, parse_json_strings,
+    SearchIndex, SearchKind, Similarity, ValueType, json_strings,
 };
 use crate::render::{Dialect, quote};
 use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
@@ -34,9 +34,6 @@ pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
 /// The prefix of the tables and triggers that `humemdb-vector` makes for an index:
 /// `humemdb_vector_<index>_meta` is the table that every index has.
 pub(crate) const VECTOR_PREFIX: &str = "humemdb_vector_";
-/// The prefix of the table of a vector index that HumemDB 0.7 or older made, on SQLite's `vec1`,
-/// which HumemDB converts when it opens the file.
-pub const OLD_VECTOR_PREFIX: &str = "humemdb_vec_";
 /// The prefix of the key table of a search index over a table with a key that is not an integer:
 /// `humemdb_key_<index name>`.
 pub(crate) const KEY_PREFIX: &str = "humemdb_key_";
@@ -1114,43 +1111,6 @@ fn vector_steps(
         steps.push(entry.insert("trigger", object, sql, false));
     }
     steps
-}
-
-/// The steps that make a vector index of the record again, for an index of HumemDB 0.7 or older
-/// whose objects are gone: `None` when the mapping has no table of one key column for it. The rows
-/// of the record under its name must be deleted first.
-pub fn vector_index_again(mapping: &Mapping, name: &str) -> Option<(String, Vec<Step>)> {
-    let old = mapping
-        .record
-        .iter()
-        .find(|r| r.name == name && r.kind == "VECTOR" && r.object_type == "table")?;
-    let key = match (mapping.node_of(&old.table), mapping.edge_of(&old.table)) {
-        (Some(n), _) => &mapping.nodes[n].key,
-        (None, Some(e)) => match &mapping.relationships[e].origin {
-            RelationshipOrigin::Table { key, .. } => key,
-            RelationshipOrigin::ForeignKey { .. } => return None,
-        },
-        (None, None) => return None,
-    };
-    let [key] = key.as_slice() else { return None };
-    let columns = parse_json_strings(&old.columns).filter(|c| !c.is_empty())?;
-    let similarity = match old.similarity.as_deref() {
-        Some("euclidean") => Similarity::Euclidean,
-        _ => Similarity::Cosine,
-    };
-    let direct = mapping.is_row_id(&old.table, key)?;
-    let steps = vector_steps(
-        mapping,
-        name,
-        &old.entity,
-        &old.table,
-        key,
-        direct,
-        &columns,
-        old.dimensions,
-        similarity,
-    );
-    Some((key.clone(), steps))
 }
 
 /// The check that what a search index needs (FTS5 or `humemdb-vector`) is on the caller's connection,

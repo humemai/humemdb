@@ -804,7 +804,6 @@ impl Mapping {
                 || t.name.starts_with(crate::open_graph::PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
                 || t.name.starts_with(crate::schema::VECTOR_PREFIX)
-                || t.name.starts_with(crate::schema::OLD_VECTOR_PREFIX)
                 || t.name.starts_with(crate::schema::KEY_PREFIX)
             {
                 continue;
@@ -1129,15 +1128,6 @@ impl Mapping {
                 continue;
             }
             let mut problem = None;
-            if r.object.starts_with(crate::schema::OLD_VECTOR_PREFIX) {
-                let fix = format!(
-                    "the vector index {} was made by HumemDB 0.7 or older and is not converted: {}",
-                    r.name,
-                    "if the file is read-only, open it once where it can be written; else make the index again: "
-                ) + &self.search_statements(r);
-                broken.insert(r.name.clone(), fix);
-                continue;
-            }
             if r.kind == "VECTOR" && parse_json_strings(&r.columns).is_none_or(|c| c.len() != 1) {
                 let fix = format!(
                     "the vector index {} is broken: its record in humemdb_objects does not name one \

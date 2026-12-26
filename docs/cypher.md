@@ -957,11 +957,12 @@ A vector search of up to 100,000 rows compares the query with every one of them,
 
 ### Vector indexes of 0.7 and older
 
-Until 0.7 a vector index was a table of SQLite's `vec1` extension, which HumemDB no longer has. A file with such an index is converted when HumemDB first opens it: the old index is removed and the same index, by name, metric, and dimensions, is made from the column, in one transaction. The first open takes as long as `CREATE VECTOR INDEX` does, and another process that opens the file meanwhile can fail with `database is locked`. HumemDB 0.7 and older cannot search or write the converted table afterwards, so keep a copy of the file if you may go back.
+Until 0.7 a vector index was a table of SQLite's `vec1` extension, which HumemDB no longer has. A file with such an index is not opened, and nothing in it is changed. The vectors are in your own tables, so only the indexes are made again:
 
-- A file that cannot be written is opened as it is. Its tables are read as before, and a search of its vector index is refused with the fix.
-- An index over vectors kept as JSON text ([0.2.0 and older](#upgrading-from-020-vectors-are-stored-as-float32-blobs)) is removed and not made again. A search of it is refused with the statements that make it.
-- A `vec1` table that you made yourself with `CREATE VIRTUAL TABLE ... USING vec1` stays in the file, and nothing can read it: make a column of vectors and an index from your own data, or read it with HumemDB 0.7 first.
+1. Open the file with HumemDB 0.7.0 and run `DROP INDEX` for each vector index. The error names them.
+2. Open it with this version and run `CREATE VECTOR INDEX` again.
+
+A `vec1` table that you made yourself with `CREATE VIRTUAL TABLE ... USING vec1` stays in the file, and nothing can read it: copy its vectors to a table of your own with HumemDB 0.7.0 first.
 
 ### A vector index on relationships
 

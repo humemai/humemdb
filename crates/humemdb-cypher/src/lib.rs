@@ -31,7 +31,7 @@ pub mod write;
 use std::fmt;
 
 pub use render::Dialect;
-pub use schema::{OLD_VECTOR_PREFIX, vector_index_again, vector_index_name};
+pub use schema::vector_index_name;
 
 /// The crate name, so that the workspace has something to build and test.
 pub const NAME: &str = "humemdb-cypher";

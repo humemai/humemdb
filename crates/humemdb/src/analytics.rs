@@ -217,6 +217,8 @@ pub(crate) struct State(
     Keep,
     /// The limit on SQLite's log while the copy is read (#1039).
     LogBound,
+    /// [`Options::duckdb_memory`](crate::Options::duckdb_memory), 0 for DuckDB's own.
+    std::sync::atomic::AtomicU64,
 );
 
 #[derive(Default)]
@@ -347,7 +349,28 @@ pub struct CopyWork {
     pub build_ns: u64,
 }
 
+/// Hold the DuckDB database of the copy in `slot` to `memory` bytes, 0 for DuckDB's own limit.
+fn hold_memory(duck: &duckdb::Connection, memory: u64) -> Result<()> {
+    if memory == 0 {
+        return Ok(());
+    }
+    duck.execute_batch(&format!("SET memory_limit = '{memory}B'"))
+        .map_err(duck_error)
+}
+
 impl State {
+    /// The state of a database whose copy takes at most `memory` bytes.
+    pub(crate) fn with_memory(memory: Option<u64>) -> State {
+        let state = State::default();
+        let memory = memory.unwrap_or(0);
+        state.13.store(memory, std::sync::atomic::Ordering::Relaxed);
+        state
+    }
+
+    fn memory(&self) -> u64 {
+        self.13.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn keeps_log(&self) -> bool {
         self.7.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1137,6 +1160,7 @@ impl Database {
         if let Err(e) = &synced
             && gate.is_some()
             && !busy(e)
+            && !crate::is_interrupt(e)
             && !log_grew(e)
             && position >= 0
             && !schema_moved(e)
@@ -1197,11 +1221,18 @@ impl Database {
 
     /// Ask [`Options::progress`](crate::Options::progress) whether to stop this read (a yes is noted, see `noting_stops`).
     fn stop_asked(&self) -> bool {
+        // the caller's check, then the call's time limit, which stops once and stays stopped
         self.shared
             .writer
             .progress
             .as_ref()
             .is_some_and(|p| (p.check)())
+            || crate::limits::stop_now()
+    }
+
+    /// Whether anything can ask this read to stop.
+    fn stoppable(&self) -> bool {
+        self.shared.writer.progress.is_some() || crate::limits::timed()
     }
 
     /// Whether a wait of the copy's write for the writer is to end.
@@ -1212,7 +1243,7 @@ impl Database {
 
     /// The copy's lock, for a read that waits for the catch-up that holds it; the caller's check can stop the wait.
     fn lock_copy_or_stop(&self) -> Result<std::sync::MutexGuard<'_, Option<Sidecar>>> {
-        if self.shared.writer.progress.is_none() {
+        if !self.stoppable() {
             return Ok(lock(&self.shared.analytics.0));
         }
         loop {
@@ -1234,7 +1265,7 @@ impl Database {
     /// runs on a thread of its own, and this one asks every [`STOP_TICK`] and interrupts it. With no check, or in a
     /// read shorter than one tick, the check is not called.
     fn run_duck_stoppable(&self, duck: &mut Duck, sql: &str, params: &[Value]) -> Result<Rows> {
-        if self.shared.writer.progress.is_none() {
+        if !self.stoppable() {
             return run_duck(duck, sql, params);
         }
         let handle = duck.interrupt_handle();
@@ -1242,9 +1273,11 @@ impl Database {
         let mut stopped = false;
         let out = std::thread::scope(|s| {
             let conn = &mut *duck;
+            let limits = crate::limits::active();
             let run = s.spawn(move || {
                 // dropped when the statement has ended, whatever way: it wakes the caller
                 let _done = done;
+                crate::limits::cut_as(limits);
                 run_duck(conn, sql, params)
             });
             while !ended.wait(STOP_TICK) {
@@ -1502,7 +1535,7 @@ impl Database {
         // the thread drops `done` when the build is over. Another read's build that runs or waits already drops this one at
         // once: a running one holds the copy's lock, which the read finds taken, and a read that meets a queued build
         // runs on SQLite this once
-        let finished = if self.shared.writer.progress.is_none() {
+        let finished = if !self.stoppable() {
             ended.wait(limit)
         } else {
             let until = std::time::Instant::now() + limit;
@@ -2099,6 +2132,9 @@ impl Database {
             }
             if slot.is_none() {
                 *slot = open_existing(path, false)?;
+                if let Some(s) = slot.as_ref() {
+                    hold_memory(&s.duck, self.shared.analytics.memory())?;
+                }
             }
             // so far behind that a rebuild costs less: the router starts the background build
             if let Some(s) = slot.as_ref()
@@ -2907,6 +2943,9 @@ fn step(
     }
     if slot.is_none() {
         *slot = open_existing(path, false)?;
+        if let Some(s) = slot.as_ref() {
+            hold_memory(&s.duck, state.memory())?;
+        }
     }
     let usable = slot.as_ref().is_some_and(|s| {
         s.epoch == epoch
@@ -3062,6 +3101,7 @@ fn step(
         high,
         &go_on,
         &mark,
+        state.memory(),
     )?;
     state.10.add(7, started.elapsed().as_nanos() as u64);
     Ok(Step::Done { trim: Some(high) })
@@ -3476,6 +3516,7 @@ fn rebuild(
     high: i64,
     go_on: &dyn Fn() -> Result<()>,
     mark: &dyn Fn(&str) -> Result<String>,
+    memory: u64,
 ) -> Result<()> {
     // close and drop what is open, so that nothing of this process holds the old file
     *slot = None;
@@ -3514,6 +3555,7 @@ fn rebuild(
         std::fs::rename(&making, &new)
             .map_err(|e| Error::Open(format!("the analytical copy: {e}").into()))?;
         let duck = open_duck(&new).map_err(duck_error)?;
+        hold_memory(&duck, memory)?;
         for t in tables {
             let defs: Vec<String> = t
                 .columns
@@ -3568,6 +3610,7 @@ fn rebuild(
     crate::failpoints::hit("rebuild.after_swap")?;
     remove_logs(&new);
     let duck = open_duck(path).map_err(duck_error)?;
+    hold_memory(&duck, memory)?;
     *slot = Some(Sidecar {
         epoch: epoch.to_owned(),
         schema_version,
@@ -3617,7 +3660,9 @@ fn run_duck(duck: &duckdb::Connection, sql: &str, params: &[Value]) -> Result<Ro
                 let v: D = row.get(i).map_err(duck_error)?;
                 out.push_value(from_duck(v))?;
             }
-            out.end_row()?;
+            if !out.end_row()? {
+                break;
+            }
         }
         Ok(out)
     })();

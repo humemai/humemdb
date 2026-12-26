@@ -117,6 +117,8 @@ pub enum Error {
     /// The database was opened with [`crate::Options::restricted`], which does not take this
     /// statement.
     Forbidden(Message),
+    /// The call ran past the time limit of [`crate::Limits`] and was stopped.
+    Timeout(Message),
     /// For a transaction block to return when it wants its transaction rolled back; the text
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
@@ -168,7 +170,7 @@ fn sqlite_fix(e: &rusqlite::Error) -> Option<&'static str> {
 }
 
 /// Every code that [`Error::code`] gives. A code stays; the text of an error may change.
-pub const ERROR_CODES: [&str; 17] = [
+pub const ERROR_CODES: [&str; 18] = [
     "busy",
     "constraint",
     "corrupt",
@@ -185,6 +187,7 @@ pub const ERROR_CODES: [&str; 17] = [
     "refused",
     "rolled_back",
     "syntax",
+    "timeout",
     "too_large",
 ];
 
@@ -266,6 +269,7 @@ impl Error {
             Error::Misuse(_) => "misuse",
             Error::ReadOnly(_) => "read_only",
             Error::Forbidden(_) => "forbidden",
+            Error::Timeout(_) => "timeout",
             Error::Busy(_) => "busy",
             Error::Corrupt(_) => "corrupt",
             Error::Rollback(_) => "rolled_back",
@@ -284,6 +288,7 @@ impl Error {
             | Error::Misuse(m)
             | Error::ReadOnly(m)
             | Error::Forbidden(m)
+            | Error::Timeout(m)
             | Error::Busy(m)
             | Error::Corrupt(m)
             | Error::Rollback(m)
@@ -347,6 +352,7 @@ impl fmt::Display for Error {
             Error::Misuse(e) => write!(f, "misuse: {e}"),
             Error::ReadOnly(e) => write!(f, "read only: {e}"),
             Error::Forbidden(e) => write!(f, "forbidden: {e}"),
+            Error::Timeout(e) => write!(f, "timeout: {e}"),
             Error::Busy(e) => write!(f, "busy: {e}"),
             Error::Corrupt(e) => write!(f, "damaged file: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
@@ -366,10 +372,26 @@ impl std::error::Error for Error {
     }
 }
 
+impl Error {
+    pub(crate) fn timeout() -> Error {
+        Error::Timeout(Message::with_fix(
+            "the call ran past its time limit and was stopped: ",
+            "give it more time, or make the statement read or write less",
+        ))
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     /// An error that a function of `humemdb_cypher::functions` raised is Neo4j's error, or a
     /// refusal.
     fn from(e: rusqlite::Error) -> Self {
+        // the time limit stops a statement, and ends a wait for another process's lock
+        if let rusqlite::Error::SqliteFailure(f, _) = &e
+            && (f.code == rusqlite::ErrorCode::OperationInterrupted && crate::limits::fired()
+                || f.code == rusqlite::ErrorCode::DatabaseBusy && crate::limits::expired())
+        {
+            return Error::timeout();
+        }
         if not_authorized(&e)
             && let Some(why) = REFUSED.with(|r| r.borrow_mut().take())
         {

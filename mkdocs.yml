@@ -110,4 +110,5 @@ nav:
       - Dates and datetimes: dates.md
       - Transactions and concurrency: transactions.md
       - Errors: errors.md
+      - Limits for one call: call-limits.md
   - Limits: limits.md

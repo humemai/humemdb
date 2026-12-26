@@ -129,6 +129,10 @@ pub struct Rows {
     pub changes: Option<u64>,
     /// For the same statements: SQLite's `sqlite3_last_insert_rowid` on the writer after it.
     pub last_insert_rowid: Option<i64>,
+    /// A limit of [`crate::Limits`] cut rows from the end of the result.
+    pub truncated: bool,
+    /// The bytes of the rows, counted where [`crate::Limits::bytes`] limits them.
+    size: u64,
     /// The values, row after row, `width` of each.
     cells: Vec<Cell>,
     /// Every text, date, and datetime of the result, one after the other; `None` until the
@@ -163,6 +167,8 @@ impl Rows {
             types: None,
             changes: None,
             last_insert_rowid: None,
+            truncated: false,
+            size: 0,
             // room for the first row, so that a result of one row (an agent's usual) allocates
             // once for its values
             cells: Vec::with_capacity(width),
@@ -325,12 +331,22 @@ impl Rows {
 
     /// End the row being built: it must have one value for each column.
     #[inline]
-    pub(crate) fn end_row(&mut self) -> Result<()> {
+    ///
+    /// `false` when a limit of [`crate::Limits`] cut the row: it is dropped, as every row after
+    /// it, and a producer that only reads can stop.
+    pub(crate) fn end_row(&mut self) -> Result<bool> {
         debug_assert_eq!(self.cells.len(), (self.count as usize + 1) * self.width());
+        let limits = crate::limits::active();
+        if (self.truncated || limits.rows != usize::MAX || limits.bytes != usize::MAX)
+            && !self.within(limits.rows, limits.bytes)
+        {
+            self.cut();
+            return Ok(false);
+        }
         match self.count.checked_add(1) {
             Some(count) => {
                 self.count = count;
-                Ok(())
+                Ok(true)
             }
             None => Err(Error::ResultTooLarge(crate::Message::with_fix(
                 "the result has more than 4 billion rows: ",
@@ -338,6 +354,61 @@ impl Rows {
             ))),
         }
     }
+
+    /// Whether the row just built is within the limits; its bytes are counted where there is a
+    /// limit of them.
+    fn within(&mut self, rows: usize, bytes: usize) -> bool {
+        if self.truncated || self.len() >= rows {
+            return false;
+        }
+        if bytes == usize::MAX {
+            return true;
+        }
+        let row = &self.cells[self.len() * self.width()..];
+        let size = row.iter().map(|cell| match cell {
+            Cell::Text(_, len) | Cell::Date(_, len) | Cell::DateTime(_, len) => *len as usize,
+            Cell::Boxed(v) => value_size(v),
+            _ => 8,
+        });
+        let size = size.fold(self.size, |all, one| all.saturating_add(one as u64));
+        if size > bytes as u64 {
+            return false;
+        }
+        self.size = size;
+        true
+    }
+
+    /// Drop the row just built, and remember that the result was cut.
+    fn cut(&mut self) {
+        let start = self.len() * self.width();
+        let text_from = self.cells[start..].iter().find_map(|cell| match cell {
+            Cell::Text(at, len) | Cell::Date(at, len) | Cell::DateTime(at, len) if *len > 0 => {
+                Some(*at as usize)
+            }
+            _ => None,
+        });
+        if let (Some(at), Some(text)) = (text_from, &mut self.text) {
+            text.truncate(at);
+        }
+        self.cells.truncate(start);
+        self.truncated = true;
+    }
+}
+
+/// The bytes of a value as [`crate::Limits::bytes`] counts them.
+fn value_size(v: &Value) -> usize {
+    match v {
+        Value::Text(s) | Value::Date(s) | Value::DateTime(s) => s.len(),
+        Value::Blob(b) => b.len(),
+        Value::List(items) => items.iter().map(value_size).sum(),
+        Value::Map(map) => map_size(map),
+        Value::Entity(e) => map_size(&e.to_map()),
+        _ => 8,
+    }
+}
+
+fn map_size(map: &std::collections::BTreeMap<String, Value>) -> usize {
+    map.iter().map(|(k, v)| k.len() + value_size(v)).sum()
 }
 
 /// Whether `add` more bytes fit after `used` in a buffer that cells address with 32 bits.
@@ -353,6 +424,7 @@ impl PartialEq for Rows {
             && self.types() == other.types()
             && self.changes == other.changes
             && self.last_insert_rowid == other.last_insert_rowid
+            && self.truncated == other.truncated
             && self.len() == other.len()
             && self.iter().zip(other.iter()).all(|(a, b)| a == b)
     }

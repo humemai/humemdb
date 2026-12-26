@@ -70,6 +70,7 @@ mod fileid;
 mod fork_safe;
 mod fts;
 mod import;
+mod limits;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
 pub use copy_life::copy_threads;
@@ -123,6 +124,7 @@ pub use humemdb_cypher::write::Counters;
 #[doc(hidden)]
 pub use import::{ColumnType, RowSource};
 pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
+pub use limits::{Limits, LimitsScope};
 #[cfg(feature = "analytics")]
 pub use routing::{Engine, Routed};
 pub use rows::{CellRef, Row, Rows};
@@ -155,15 +157,34 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a call that the caller's [`Progress`] check stopped fails with: SQLite's `SQLITE_INTERRUPT`.
 pub(crate) fn interrupted() -> Error {
+    if limits::fired() {
+        return Error::timeout();
+    }
     Error::Sqlite(rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
         Some("interrupted".to_owned()),
     ))
 }
 
+/// Asked by SQLite while a statement runs: whether the time of the call ([`Limits`]), or the time
+/// that the router gave the statement, is up.
+fn time_is_up() -> bool {
+    limits::stop_now() || routed_time_is_up()
+}
+
+#[cfg(feature = "analytics")]
+use routing::time_is_up as routed_time_is_up;
+
+/// Without DuckDB there is no router to give a statement a time.
+#[cfg(not(feature = "analytics"))]
+fn routed_time_is_up() -> bool {
+    false
+}
+
 /// Whether the caller's check stopped what failed with `e`.
 fn is_interrupt(e: &Error) -> bool {
-    matches!(e, Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted)
+    matches!(e, Error::Timeout(_))
+        || matches!(e, Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted)
 }
 
 /// A check that SQLite makes while a statement runs, for a caller that must be able to stop it
@@ -253,6 +274,9 @@ pub struct Options {
     /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
     /// feature does: one without it leaves them as they are). From 0.7.0.
     pub duckdb: bool,
+    /// The most memory, in bytes, that DuckDB takes for the analytical copy; `None` is DuckDB's
+    /// own default, 80% of the machine's memory. SQLite's memory is not counted. Added after 0.7.0.
+    pub duckdb_memory: Option<u64>,
     /// For a database that callers who are not trusted send statements to: every connection
     /// refuses `ATTACH`, `DETACH`, `VACUUM`, loading extensions, temporary tables, views, and
     /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
@@ -314,6 +338,7 @@ impl Default for Options {
             durability: Durability::Relaxed,
             open_graph: false,
             duckdb: true,
+            duckdb_memory: None,
             restricted: false,
         }
     }
@@ -671,6 +696,12 @@ impl Database {
 
     pub fn open_with(path: impl AsRef<Path>, options: Options) -> Result<Database> {
         check_floor()?;
+        if options.duckdb_memory == Some(0) {
+            return Err(Error::Misuse(Message::with_fix(
+                "duckdb_memory is 0 bytes: ",
+                "leave it out for DuckDB's own limit, or give a number of bytes",
+            )));
+        }
         let path = path.as_ref().to_path_buf();
         let target = path
             .to_str()
@@ -840,7 +871,7 @@ impl Database {
                 shared_by_threads: AtomicBool::new(false),
                 foreign_keys: AtomicBool::new(true),
                 #[cfg(feature = "analytics")]
-                analytics: analytics::State::default(),
+                analytics: analytics::State::with_memory(options.duckdb_memory),
                 #[cfg(feature = "analytics")]
                 missed: worth::Missed::default(),
                 #[cfg(feature = "analytics")]
@@ -1460,6 +1491,7 @@ impl Transaction<'_> {
     /// block reports [`Error::Rollback`] before any text of the statement is read.
     fn pgvector<'s>(&self, sql: &'s str) -> Result<std::borrow::Cow<'s, str>> {
         self.conn.block_open()?;
+        limits::check()?;
         pgvector(sql)
     }
 
@@ -1670,6 +1702,7 @@ impl Transaction<'_> {
     /// the transaction.
     fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.block_open()?;
+        limits::check()?;
         failpoints::hit("tx.statement")?;
         let out = run();
         self.conn.after_write(self.shared);
@@ -2040,10 +2073,14 @@ impl Pool {
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
         loop {
+            // and ends the wait when the call's time is up ([`Limits::time`])
+            limits::check()?;
+            let left_of_call = limits::left().unwrap_or(Duration::MAX);
             if (turn.is_some() || idle.next == 0)
                 && let Some(conn) = idle.conns.pop()
             {
                 clear_checksum_fault();
+                conn.wait_no_longer()?;
                 return Ok(Lease {
                     pool: self,
                     slot: Some(conn),
@@ -2064,10 +2101,13 @@ impl Pool {
                     self.durability,
                     self.restricted,
                 ) {
-                    Ok(conn) => Ok(Lease {
-                        pool: self,
-                        slot: Some(Box::new(conn)),
-                    }),
+                    Ok(conn) => {
+                        conn.wait_no_longer()?;
+                        Ok(Lease {
+                            pool: self,
+                            slot: Some(Box::new(conn)),
+                        })
+                    }
                     Err(e) => {
                         let mut idle = lock(&self.idle);
                         idle.open -= 1;
@@ -2095,7 +2135,7 @@ impl Pool {
                     idle.waiting += 1;
                     idle = self
                         .freed
-                        .wait_timeout(idle, left.min(TURN_TICK))
+                        .wait_timeout(idle, left.min(TURN_TICK).min(left_of_call))
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                     idle.waiting -= 1;
@@ -2104,10 +2144,18 @@ impl Pool {
             }
             let Some(held) = held else {
                 idle.waiting += 1;
-                idle = self
-                    .freed
-                    .wait(idle)
-                    .unwrap_or_else(PoisonError::into_inner);
+                idle = match limits::left() {
+                    None => self
+                        .freed
+                        .wait(idle)
+                        .unwrap_or_else(PoisonError::into_inner),
+                    Some(left) => {
+                        self.freed
+                            .wait_timeout(idle, left)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                };
                 idle.waiting -= 1;
                 continue;
             };
@@ -2137,7 +2185,7 @@ impl Pool {
             idle.waiting += 1;
             idle = self
                 .freed
-                .wait_timeout(idle, left.max(Duration::from_millis(1)))
+                .wait_timeout(idle, left.min(left_of_call).max(Duration::from_millis(1)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
             idle.waiting -= 1;
@@ -2166,6 +2214,7 @@ impl Pool {
     /// connection that was lost.
     fn put(&self, conn: Option<Box<Connection>>) {
         let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
+        let conn = conn.filter(|c| c.wait_as_before().is_ok());
         let mut idle = lock(&self.idle);
         let surplus = match conn {
             Some(c) if idle.conns.len() < self.keep => {
@@ -2991,12 +3040,15 @@ fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
         now.column_names().map(str::to_owned).collect()
     };
     let n = columns.len();
+    let only_reads = now.readonly();
     let mut out = Rows::with_columns(columns);
     while let Some(r) = next {
         for i in 0..n {
             out.push_sql(r.get_ref(i)?)?;
         }
-        out.end_row()?;
+        if !out.end_row()? && only_reads {
+            break;
+        }
         next = found.next()?;
     }
     Ok(out)
@@ -3047,6 +3099,8 @@ struct Connection {
     ended: RefCell<Option<String>>,
     /// What the authorizer saw while SQLite prepared statements here.
     seen: Arc<Seen>,
+    /// SQLite's wait for a lock was shortened to the call's time.
+    short_wait: Cell<Option<Duration>>,
     /// The writer, not a reader.
     writer: bool,
     /// A connection of the read-only transactions: its state may be older than the newest, so
@@ -3560,37 +3614,29 @@ impl Connection {
             // SQLite takes zero or less as no check at all
             Some(p) if p.every > 0 => {
                 let check = p.check.clone();
-                #[cfg(feature = "analytics")]
-                {
-                    // the clock is looked at more often than a caller with a long `every` asks for its check, and
-                    // less often than one with a short: a rollback after the time was up is not stopped too
-                    let asked = i64::from(p.every);
-                    let every = p.every.min(routing::LIMIT_EVERY_MAX);
-                    let (mut to_check, mut to_look) = (0i64, 0i64);
-                    let look = move || {
-                        to_check += i64::from(every);
-                        to_look += i64::from(every);
-                        if to_check >= asked {
-                            to_check -= asked;
-                            if check() {
-                                return true;
-                            }
+                // the clocks are looked at more often than a caller with a long `every` asks for its check, and
+                // less often than one with a short: a rollback after the time was up is not stopped too
+                let asked = i64::from(p.every);
+                let every = p.every.min(limits::LIMIT_EVERY_MAX);
+                let (mut to_check, mut to_look) = (0i64, 0i64);
+                let look = move || {
+                    to_check += i64::from(every);
+                    to_look += i64::from(every);
+                    if to_check >= asked {
+                        to_check -= asked;
+                        if check() {
+                            return true;
                         }
-                        if to_look < i64::from(routing::LIMIT_EVERY) {
-                            return false;
-                        }
-                        to_look = 0;
-                        routing::time_is_up()
-                    };
-                    conn.progress_handler(every, Some(look))?;
-                }
-                #[cfg(not(feature = "analytics"))]
-                conn.progress_handler(p.every, Some(move || check()))?;
+                    }
+                    if to_look < i64::from(limits::LIMIT_EVERY) {
+                        return false;
+                    }
+                    to_look = 0;
+                    time_is_up()
+                };
+                conn.progress_handler(every, Some(look))?;
             }
-            #[cfg(feature = "analytics")]
-            _ => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
-            #[cfg(not(feature = "analytics"))]
-            _ => {}
+            _ => conn.progress_handler(limits::LIMIT_EVERY, Some(time_is_up))?,
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),
@@ -3602,6 +3648,7 @@ impl Connection {
             writer,
             snapshot: Cell::new(false),
             progress: progress.cloned(),
+            short_wait: Cell::new(None),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
             log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
@@ -3684,6 +3731,30 @@ impl Connection {
         // state is recorded, and a search inside a transaction measures again when it differs
         if self.conn.is_autocommit() {
             self.fitted.set(seen);
+        }
+        Ok(())
+    }
+
+    /// Let SQLite wait for another process's lock no longer than the call has ([`Limits::time`]).
+    fn wait_no_longer(&self) -> Result<()> {
+        if let Some(left) = limits::left() {
+            // a little more than is left: SQLite counts its sleeps, and a wait that gave up
+            // must be one whose time is up
+            let wait = left + Duration::from_millis(5);
+            let before: i64 =
+                self.own(|| self.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)))?;
+            let before = Duration::from_millis(before.max(0) as u64);
+            if wait < before {
+                self.conn.busy_timeout(wait)?;
+                self.short_wait.set(Some(before));
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_as_before(&self) -> Result<()> {
+        if let Some(before) = self.short_wait.take() {
+            self.conn.busy_timeout(before)?;
         }
         Ok(())
     }
@@ -5671,7 +5742,10 @@ impl Connection {
                                 }
                             }
                         }
-                        rows.end_row()?;
+                        // a read stops where a limit cuts it; a write runs to its end
+                        if !rows.end_row()? && program.access == Access::ReadOnly {
+                            break;
+                        }
                     }
                     drop(found);
                     self.last_query.set(Some((

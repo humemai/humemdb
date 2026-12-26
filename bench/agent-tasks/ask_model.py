@@ -55,7 +55,7 @@ def main():
     p.add_argument(
         "--cache",
         action="store_true",
-        help="send the prompt as two blocks of the same text and cache the first, the 29,000 tokens of documentation that every prompt shares: the model reads the same text, and the input costs less",
+        help="send the prompt as two blocks of the same text and cache the first, the documentation that every prompt shares: the model reads the same text, and the input costs less",
     )
     p.add_argument("--tasks", help="comma-separated task ids (default: all of the prompts file)")
     args = p.parse_args()

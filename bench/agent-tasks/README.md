@@ -109,7 +109,7 @@ The sources of every page of the documentation site (the `nav` of `mkdocs.yml`),
 
 Nothing that a page links to goes in: no research note, support matrix, or source file. `validate.py` fails if the list differs from the site's pages at that commit. A new pin changes every prompt and the set digest.
 
-The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index: no page describes searching from SQL, the reference SQL needs no index, and HumemDB creates none on these schemas today (below). For vectors, the pinned pages name no SQL function yet, since the pin predates [#240](https://github.com/humemai/humemdb/pull/240). It moves when the set is frozen, and `docs/cypher.md` then names `vec1_cos_distance` and `vec1_from_json`.
+The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index, since the reference SQL needs none. The prompt's conventions name `vec1_cos_distance` and `vec1_from_json`, and the pinned pages describe searching from SQL too (`docs/data-models.md`, `docs/cypher.md`).
 
 A command that should give this isolation, run from an empty directory. **It has not been run.** Before the first gate run, check that the context holds nothing but these two prompts.
 

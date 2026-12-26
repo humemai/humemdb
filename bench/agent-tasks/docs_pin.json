@@ -5,7 +5,7 @@
   "docs/install.md",
   "docs/quickstart-python.md",
   "docs/quickstart-rust.md",
-    "docs/data-models.md",
+  "docs/data-models.md",
   "docs/mapping.md",
   "docs/cypher.md",
   "docs/dates.md",

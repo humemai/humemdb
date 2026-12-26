@@ -114,6 +114,11 @@ fn quoted(name: &str) -> String {
 
 /// Runs `f` under a savepoint, so that it is done as a whole or not at all, inside a transaction or outside one.
 fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
+    // while another statement runs, an interrupt stays in force and the rollback below would be interrupted too, which would leave
+    // a half-made index
+    if conn.is_busy() {
+        return Err(fail("finish the other statements of this connection first"));
+    }
     conn.execute_batch("SAVEPOINT humemdb_vector")?;
     let done = f().and_then(|()| conn.execute_batch("RELEASE humemdb_vector"));
     if done.is_err() {

@@ -8,7 +8,7 @@ The data is a `.bin` file of the big-ann benchmarks: the number of rows and of d
 cargo run --release -p humemdb-vector-index-bench -- BASE.bin QUERIES.bin 100000 DIRECTORY
 ```
 
-With `--build` it measures an index over rows that are there: the time and the peak memory of the build on a number of threads, or, with `rows`, of the same rows inserted one by one into an index, and the recall that follows.
+With `--build` it measures an index over rows that are there: the time and the peak memory of the build on a number of threads, and the recall that follows. With `rows` in place of the number it gives the time and the recall of the same rows inserted one by one into an index.
 
 ```sh
 cargo run --release -p humemdb-vector-index-bench -- --build BASE.bin QUERIES.bin 100000 DIRECTORY 8

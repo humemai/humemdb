@@ -158,12 +158,14 @@ fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()
         create_index(&c, "i", "t", "v", dim, Metric::Cosine)?;
     }
     // in parts, so that the vectors are not all held while the index is built
-    let start = Instant::now();
+    // the time of the inserts alone, without the reading of the file
+    let mut seconds = 0.0;
     for from in (0..n).step_by(10_000) {
         let (_, rows) = read(base, from, 10_000.min(n - from))?;
+        let start = Instant::now();
         load(&c, &rows, from as i64 + 1)?;
+        seconds += start.elapsed().as_secs_f64();
     }
-    let mut seconds = start.elapsed().as_secs_f64();
     let held = status("VmRSS:")?;
     if how != "rows" {
         // the peak from here on

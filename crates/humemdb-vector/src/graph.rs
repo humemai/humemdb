@@ -737,25 +737,90 @@ impl Drop for StopsOnPanic<'_> {
     }
 }
 
-/// The slots below `end` that no walk from the start point reaches.
-fn unreached(built: &[Mutex<Vec<u32>>]) -> Vec<u32> {
-    let mut seen = vec![false; built.len()];
-    let mut todo = vec![START];
-    seen[START as usize] = true;
-    while let Some(slot) = todo.pop() {
-        for &n in built[slot as usize].lock().iter() {
-            if let Some(seen) = seen.get_mut(n as usize)
-                && !*seen
-            {
-                *seen = true;
-                todo.push(n);
+/// Which slots a walk from the start point reaches.
+struct Reached<'a> {
+    built: &'a [Mutex<Vec<u32>>],
+    seen: Vec<bool>,
+    todo: Vec<u32>,
+}
+
+impl<'a> Reached<'a> {
+    fn new(built: &'a [Mutex<Vec<u32>>]) -> ANNResult<Self> {
+        let mut seen = Vec::new();
+        seen.try_reserve_exact(built.len()).map_err(err)?;
+        seen.resize(built.len(), false);
+        // a slot is put on the list once, when it is first seen
+        let mut todo = Vec::new();
+        todo.try_reserve_exact(built.len()).map_err(err)?;
+        let mut reached = Self { built, seen, todo };
+        reached.from(START);
+        Ok(reached)
+    }
+
+    /// Marks `slot` and all that is reached from it.
+    fn from(&mut self, slot: u32) {
+        let Some(seen) = self.seen.get_mut(slot as usize) else {
+            return;
+        };
+        if std::mem::replace(seen, true) {
+            return;
+        }
+        self.todo.push(slot);
+        while let Some(slot) = self.todo.pop() {
+            for &n in self.built[slot as usize].lock().iter() {
+                if let Some(seen) = self.seen.get_mut(n as usize)
+                    && !std::mem::replace(seen, true)
+                {
+                    self.todo.push(n);
+                }
             }
         }
     }
-    (0..)
-        .zip(seen)
-        .filter_map(|(slot, seen)| (!seen).then_some(slot))
-        .collect()
+
+    fn holds(&self, slot: u32) -> bool {
+        self.seen.get(slot as usize).copied().unwrap_or(false)
+    }
+
+    fn lost(&self) -> ANNResult<Vec<u32>> {
+        let lost = (0..).zip(&self.seen).filter(|(_, seen)| !**seen);
+        let mut out = Vec::new();
+        out.try_reserve_exact(lost.clone().count()).map_err(err)?;
+        for (slot, _) in lost {
+            out.push(slot);
+        }
+        Ok(out)
+    }
+
+    /// Gives each slot that is still not reached a link from one that is and has room: from a neighbor of its own where one does,
+    /// so that a walk to its place finds it. No link is taken away, so nothing that was reached is lost.
+    fn link_the_lost(&mut self) -> ANNResult<()> {
+        let room = |reached: &Self, slot: u32| {
+            reached.holds(slot) && reached.built[slot as usize].lock().len() < MAX_DEGREE
+        };
+        let mut next = 0;
+        for slot in self.lost()? {
+            // reached by now through one that was linked before it
+            if self.holds(slot) {
+                continue;
+            }
+            let own = self.built[slot as usize]
+                .lock()
+                .iter()
+                .copied()
+                .find(|&n| room(self, n));
+            let from = own.or_else(|| {
+                let end = self.built.len() as u32;
+                let found = (0..end).map(|i| (next + i) % end).find(|&n| room(self, n));
+                next = found.unwrap_or(next);
+                found
+            });
+            if let Some(from) = from {
+                self.built[from as usize].lock().push(slot);
+                self.from(slot);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Calls `f` for each slot of `from..to` on the calling thread and `threads - 1` others, until all are done, one fails or panics,
@@ -849,7 +914,7 @@ pub(crate) fn build(
     // links to it would never be found: it is inserted again.
     for _ in 0..REPAIRS {
         let built = index.provider().built.as_deref().unwrap_or_default();
-        let lost = unreached(built);
+        let lost = Reached::new(built)?.lost()?;
         if lost.is_empty() {
             break;
         }
@@ -857,7 +922,9 @@ pub(crate) fn build(
             insert(lost[i as usize])
         })?;
     }
+    // what the inserts did not mend is linked by hand
     let built = index.provider_mut().built.take().unwrap_or_default();
+    Reached::new(&built)?.link_the_lost()?;
     drop(index);
     let mut store = store.write();
     for (slot, links) in (0..).zip(built) {
@@ -972,6 +1039,18 @@ mod tests {
             });
             assert!(got.is_err(), "panics: {panics}");
         }
+    }
+
+    #[test]
+    fn every_slot_is_reached_after_linking_the_lost() {
+        // 1 and 2 hang on the start; 3 to 5 point at each other and at 1, and nothing points at them; 6 is alone
+        let lists: [&[u32]; 7] = [&[1], &[2], &[], &[1, 4], &[5], &[3], &[]];
+        let built: Vec<_> = lists.iter().map(|l| Mutex::new(l.to_vec())).collect();
+        assert_eq!(Reached::new(&built).unwrap().lost().unwrap(), [3, 4, 5, 6]);
+        Reached::new(&built).unwrap().link_the_lost().unwrap();
+        assert!(Reached::new(&built).unwrap().lost().unwrap().is_empty());
+        // from its own neighbor
+        assert_eq!(*built[1].lock(), [2, 3]);
     }
 
     #[test]

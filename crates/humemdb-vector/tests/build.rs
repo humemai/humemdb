@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, insert, open, search};
-use humemdb_vector::{Metric, compared_all, create_index};
+use humemdb_vector::{Metric, compared_all, create_index, drop_index};
 use rusqlite::{Connection, ErrorCode, params};
 
 /// Rows 1 to `n` of a table without an index: every 50th is NULL, every 10th a copy of one vector.
@@ -95,6 +95,27 @@ fn a_build_that_is_rolled_back_leaves_nothing() {
     assert!(search(&c, &r.vector(), 10).is_err());
     create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
     check(&c, &r.vector(), 10, "again");
+}
+
+#[test]
+fn no_index_is_made_or_dropped_while_a_statement_runs() {
+    let dir = Dir::new("build-busy");
+    let mut r = Rng(23);
+    let c = open(&dir.db());
+    table(&c, 300, &mut r);
+    let mut q = c.prepare("SELECT id FROM t").unwrap();
+    let mut rows = q.query([]).unwrap();
+    assert!(rows.next().unwrap().is_some());
+    assert!(create_index(&c, "i", "t", "v", DIM, Metric::Cosine).is_err());
+    none_left(&c);
+    drop(rows);
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    let mut rows = q.query([]).unwrap();
+    assert!(rows.next().unwrap().is_some());
+    assert!(drop_index(&c, "i").is_err());
+    drop(rows);
+    drop_index(&c, "i").unwrap();
+    none_left(&c);
 }
 
 #[test]

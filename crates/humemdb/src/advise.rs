@@ -94,7 +94,6 @@ impl Connection {
                         Step::Query { sql, .. }
                         | Step::Execute { sql, .. }
                         | Step::Check { sql, .. } => vec![sql],
-                        Step::Choose(c) => vec![&c.probe, &c.scan],
                         Step::Delete(d) => d.removals.iter().map(|r| r.sql.as_str()).collect(),
                         // the temporary tables that hold the rows of a write, for the steps after
                         Step::Hold { columns } => {
@@ -801,7 +800,14 @@ impl Walk<'_> {
                     }
                 }
                 SelectTable::Sub(inner, _) => self.from(inner, own, on),
-                SelectTable::TableCall(..) => {}
+                // the filter of a vector search is an argument of it
+                SelectTable::TableCall(_, arguments, _) => {
+                    arguments
+                        .iter()
+                        .copied()
+                        .flatten()
+                        .for_each(|a| self.nested(a));
+                }
             }
             match constraint {
                 Some(JoinConstraint::On(e)) => on.push(e),

@@ -5,11 +5,11 @@
 //! - [`create_index`] indexes a column of `f32` little-endian blobs in a table with an `INTEGER PRIMARY KEY`. Triggers put each new,
 //!   changed, or deleted row into the graph inside the writer's own transaction, so commit, rollback, savepoints, and a kill are
 //!   SQLite's. A connection that has not called [`register`] cannot write to such a table. A database in memory gets no graph.
-//! - `SELECT rowid, distance FROM humemdb_vector_search(name, query, k)` searches, with a fourth argument, a JSON array of row ids,
-//!   to search only those. The distances come from the vectors in the table, so a row that is gone is never returned.
+//! - `SELECT rowid, distance FROM humemdb_vector_search(name, query, k)` searches, with a fourth argument that the aggregate
+//!   `humemdb_vector_ids(id)` makes, to search only those rows. The distances come from the vectors in the table, so a row that is gone is never returned.
 //!
-//! The graph starts at 256 vectors that are clearly apart from each other. Below that, and for as many rows as [`compares_all`] says,
-//! every search compares all rows and is exact.
+//! The graph starts at 256 vectors that are clearly apart from each other. Below that every search compares all rows and is
+//! exact, and so is one among few allowed rows. Among up to [`COMPARE_UP_TO`] of them, the codes in memory are compared.
 
 // the graph and the memory copy: nothing of SQLite in them
 pub mod distance;
@@ -19,9 +19,8 @@ mod store;
 mod sqlite;
 
 pub use sqlite::{
-    COMPARE_UP_TO, ForkLock, Keys, Metric, column_renamed, compares_all, create_index,
-    create_index_over_keys, drop_index, drop_remains, floats, has_index, lock_for_fork, register,
-    table_renamed,
+    COMPARE_UP_TO, ForkLock, Keys, Metric, column_renamed, create_index, create_index_over_keys,
+    drop_index, drop_remains, floats, has_index, lock_for_fork, register, table_renamed,
 };
 #[doc(hidden)]
 pub use sqlite::{Tuning, compared_all, register_tuned};

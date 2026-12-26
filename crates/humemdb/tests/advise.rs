@@ -289,6 +289,24 @@ fn temporary_tables_and_pgvector_text() {
     assert_eq!(statements(&db, sql).len(), 1);
 }
 
+/// The filter of a nearest-rows search, in Cypher and in SQL, reads the whole table without an index of its column.
+#[test]
+fn the_filter_of_a_vector_search() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, embedding BLOB);
+         CREATE VECTOR INDEX memory_v ON memory(embedding) WITH (metric = 'cosine', dimensions = 4)",
+    )
+    .unwrap();
+    let cypher = "MATCH (m:memory) SEARCH m IN (VECTOR INDEX memory_v FOR $q WHERE m.owner = 'ada' LIMIT 3) RETURN m.id";
+    let sql = "SELECT id FROM memory WHERE owner = 'ada' ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3";
+    for statement in [cypher, sql] {
+        let found = statements(&db, statement);
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert!(found[0].contains("owner"), "{statement}: {found:?}");
+    }
+}
+
 #[test]
 fn an_expression_that_starts_and_ends_with_a_parenthesis() {
     let db = events();

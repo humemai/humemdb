@@ -1,7 +1,7 @@
 //! The SQL functions over vectors, which are blobs of `f32` numbers: `vector_distance`, `vector_from_json`, `vector_to_json`, and the
 //! score that a search in Cypher gives.
 
-use rusqlite::functions::{Context, FunctionFlags};
+use rusqlite::functions::{Aggregate, Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 use rusqlite::{Connection, Result};
 
@@ -167,6 +167,37 @@ fn score(ctx: &Context<'_>) -> Result<S> {
     }))
 }
 
+/// `humemdb_vector_ids(id)`: the row ids of a group, eight bytes each, as [`super::search`] takes the rows it may answer with.
+struct Ids;
+
+impl Aggregate<Vec<u8>, S> for Ids {
+    fn init(&self, _: &mut Context<'_>) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+
+    fn step(&self, ctx: &mut Context<'_>, ids: &mut Vec<u8>) -> Result<()> {
+        ids.extend(ctx.get::<i64>(0)?.to_le_bytes());
+        Ok(())
+    }
+
+    fn finalize(&self, _: &mut Context<'_>, ids: Option<Vec<u8>>) -> Result<S> {
+        Ok(S::Blob(ids.unwrap_or_default()))
+    }
+}
+
+/// The ids that [`Ids`] made, each once, in order.
+pub(super) fn ids(blob: &[u8]) -> Result<Vec<i64>> {
+    let (ids, []) = blob.as_chunks::<8>() else {
+        return refuse("vector search: the allowed ids come from humemdb_vector_ids(id)".into());
+    };
+    let mut ids: Vec<i64> = ids.iter().map(|b| i64::from_le_bytes(*b)).collect();
+    if !ids.is_sorted_by(|a, b| a < b) {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    Ok(ids)
+}
+
 pub(super) fn register(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
@@ -174,5 +205,6 @@ pub(super) fn register(conn: &Connection) -> Result<()> {
     conn.create_scalar_function("vector_distance", 3, flags, |ctx| vector_distance(ctx))?;
     conn.create_scalar_function("vector_from_json", 1, flags, |ctx| from_json(ctx))?;
     conn.create_scalar_function("vector_to_json", 1, flags, |ctx| to_json(ctx))?;
-    conn.create_scalar_function("humemdb_vector_score", 3, flags, |ctx| score(ctx))
+    conn.create_scalar_function("humemdb_vector_score", 3, flags, |ctx| score(ctx))?;
+    conn.create_aggregate_function("humemdb_vector_ids", 1, flags, Ids)
 }

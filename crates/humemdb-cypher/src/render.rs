@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::functions;
 use crate::mapping::{Collation, Similarity};
-use crate::plan::{
-    KeyTable, Plan, REACH, SExpr, SearchMethod, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp,
-};
+use crate::plan::{KeyTable, Plan, REACH, SExpr, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp};
 use crate::syntax::ast::Length;
 
 /// The SQL dialect to render.
@@ -56,19 +54,6 @@ fn string(s: &str) -> String {
 /// The SQL of a plan whose top is a projection, or a relation (rendered as `SELECT *`).
 pub fn render(plan: &Plan, dialect: Dialect) -> String {
     Renderer { dialect }.select(plan)
-}
-
-/// The SQL of a probe: one row, the number of rows that its filter selects, counted up to
-/// `at_most + 1`.
-pub fn probe(p: &crate::plan::Probe, at_most: i64, dialect: Dialect) -> String {
-    let r = Renderer { dialect };
-    format!(
-        "SELECT count(*) FROM (SELECT 1 FROM {} AS {} WHERE ({}) LIMIT {})",
-        quote(&p.node),
-        quote(&p.alias),
-        r.expr(&p.filter),
-        at_most.saturating_add(1)
-    )
 }
 
 struct Renderer {
@@ -779,11 +764,6 @@ impl Renderer {
         let (f, node) = (quote(&sel.alias), quote(v.node));
         let node_key = format!("{f}.{}", quote(v.key));
         let filter = self.expr(&sel.filter);
-        // `LIMIT 0` makes SQLite skip the whole query
-        let limit = match skip_when {
-            None => v.k.clone(),
-            Some(g) => format!("CASE WHEN {g} THEN 0 ELSE {} END", v.k),
-        };
         // a key table maps the key to the row id of the index
         let (id, join_key) = match v.keys {
             None => (node_key.clone(), String::new()),
@@ -795,30 +775,18 @@ impl Renderer {
                 )
             }
         };
-        match sel.method {
-            // the rows the filter selects that the index holds (a vector of its dimensions), scored
-            // from their own row
-            SearchMethod::Scan => {
-                let eligible = crate::schema::vector_valid(
-                    &format!("{f}.{}", quote(v.column)),
-                    sel.dimensions,
-                );
-                format!(
-                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}",
-                    score = v.score(&f)
-                )
-            }
-            // the ids of the rows the filter selects, for the index to search among
-            SearchMethod::Index => {
-                let ids = format!(
-                    "(SELECT json_group_array({id}) FROM {node} AS {f}{join_key} WHERE ({filter}))"
-                );
-                format!(
-                    "{} ORDER BY \"score\" DESC, \"key\"",
-                    v.nearest(&quote("v"), &limit, Some(&ids))
-                )
-            }
-        }
+        // the ids of the rows the filter selects, for the index to search among; none where the rows are not asked for
+        let ids = format!(
+            "(SELECT humemdb_vector_ids({id}) FROM {node} AS {f}{join_key} WHERE ({filter}))"
+        );
+        let ids = match skip_when {
+            None => ids,
+            Some(g) => format!("CASE WHEN {g} THEN NULL ELSE {ids} END"),
+        };
+        format!(
+            "{} ORDER BY \"score\" DESC, \"key\"",
+            v.nearest(&quote("v"), &v.k, Some(&ids))
+        )
     }
 
     /// A key of `GROUP BY` or `ORDER BY`. SQLite reads an integer literal there, signed or not,

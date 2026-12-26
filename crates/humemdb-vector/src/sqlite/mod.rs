@@ -53,21 +53,16 @@ impl Metric {
     }
 }
 
-/// The usual limit of [`compares_all`].
-pub const COMPARE_UP_TO: usize = 10_000;
-
-/// How a search with a filter is answered: up to `limit` rows that the filter selects, each of them is compared, which is exact; more
-/// are searched through the graph, which has to walk past the rows that the filter leaves out. A search without a filter walks the
-/// graph as soon as there is one.
-pub fn compares_all(rows: usize, limit: usize) -> bool {
-    rows <= limit
-}
+/// How a search with a filter is answered: up to this many rows that the filter selects, the code of each is compared; more are searched
+/// through the graph, which has to walk past the rows that the filter leaves out. A search without a filter walks the graph as soon as
+/// there is one.
+pub const COMPARE_UP_TO: usize = 40_000;
 
 /// The two numbers of a search. For tests and measurements, not a setting for users.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
-    /// the limit of [`compares_all`]
-    pub exact_up_to: usize,
+    /// as [`COMPARE_UP_TO`]
+    pub compare_up_to: usize,
     /// the length of the graph's search list; every row in it is ranked again from its vector
     pub effort: usize,
     /// the threads that build a graph over rows that are there; 0: as many as the machine has, at most 8
@@ -77,7 +72,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            exact_up_to: COMPARE_UP_TO,
+            compare_up_to: COMPARE_UP_TO,
             effort: 200,
             build_threads: 0,
         }
@@ -114,12 +109,12 @@ fn fail(message: impl std::fmt::Display) -> Error {
 }
 
 /// Adds to `conn` the function that the triggers of an index call, `humemdb_vector_search`, and the functions over vectors.
-/// `compare_up_to` is the limit of [`compares_all`], usually [`COMPARE_UP_TO`].
+/// `compare_up_to` is usually [`COMPARE_UP_TO`].
 pub fn register(conn: &Connection, compare_up_to: usize) -> Result<()> {
     register_tuned(
         conn,
         Tuning {
-            exact_up_to: compare_up_to,
+            compare_up_to,
             ..Tuning::default()
         },
     )

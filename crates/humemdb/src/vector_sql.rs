@@ -351,6 +351,8 @@ struct Shape {
     /// The end of `FROM table [alias] [WHERE column IS NOT NULL]`, and whether it has the `WHERE`.
     at: usize,
     filtered: bool,
+    /// The condition of a `WHERE` that selects among the rows of the index.
+    filter: Option<(usize, usize)>,
     /// The name that `ORDER BY` uses for the distance, where a `*` in the list may hold a column of that name.
     named: Option<String>,
 }
@@ -518,6 +520,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
                         "json_group_object",
                         "jsonb_group_array",
                         "jsonb_group_object",
+                        "humemdb_vector_ids",
                     ]
                     .iter()
                     .any(|w| word(w)))
@@ -599,7 +602,8 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         return None;
     };
     let column = column_of(sql, &call[2..c1], owner)?;
-    // a filter is answered by the exact scan of the rows that pass it, but for the one that every row of the index passes
+    // a filter gives the index the rows to search among, but for the one that every row of the index passes
+    let mut filter = None;
     if let Some(c) = condition {
         let not_null = |n: usize, words: &[&str]| {
             c.len() == n + words.len()
@@ -610,7 +614,10 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
             .iter()
             .any(|&n| not_null(n, &["is", "not", "null"]) || not_null(n, &["notnull"]))
         {
-            return None;
+            if !moves(sql, c, &toks[1..from], base) {
+                return None;
+            }
+            filter = Some((c.first()?.s, c.last()?.e));
         }
     }
     // the metric is a literal
@@ -660,8 +667,30 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         limit: (k.s, k.e),
         at: toks[order - 1].e,
         filtered: condition.is_some(),
+        filter,
         named,
     })
+}
+
+/// Whether the condition `c` means the same in a `SELECT` of its own over the table: it uses no name that the list of this one, `list`,
+/// gives to an expression, which SQLite would read there, and none that the rewrite gives. One with a distance in it computes that for each row, as the exact scan does.
+fn moves(sql: &str, c: &[Tok], list: &[Tok], base: i32) -> bool {
+    let given: Vec<String> = list
+        .split(|t| t.depth == base && t.kind == K::Punct(b','))
+        .filter(|item| match item {
+            [_, dot, _] => dot.kind != K::Punct(b'.'),
+            _ => item.len() > 1,
+        })
+        .filter_map(|item| name_of(sql, item.last()?))
+        .collect();
+    !c.is_empty()
+        && !c.iter().any(|t| {
+            name_of(sql, t).is_some_and(|n| {
+                let ours = ["vector_distance", "humemdb_ids", "humemdb_key"];
+                ours.iter().any(|o| n.eq_ignore_ascii_case(o))
+                    || given.iter().any(|g| g.eq_ignore_ascii_case(&n))
+            })
+        })
 }
 
 /// What the rewrite needs to know of the index: its name in `humemdb-vector`, its key table if there is one,
@@ -682,31 +711,44 @@ pub(crate) fn rewrite(
 ) -> Option<String> {
     let toks = tokens(sql)?;
     let numbers = numbers(sql, &toks)?;
-    let mut added: Vec<(usize, String)> = recognise(sql, toks)
+    // what takes the place of a part of the text, or of nothing between two
+    let mut added: Vec<((usize, usize), String)> = recognise(sql, toks)
         .iter()
         .filter_map(|s| {
             let index = find(&s.table, &s.column, s.cosine, s.named.as_deref())?;
             let query = numbered(sql, &numbers, s.query);
             let limit = numbered(sql, &numbers, s.limit);
-            Some((s.at, condition(&query, &limit, s, &index)))
+            let filter = s.filter.map(|f| numbered(sql, &numbers, f));
+            let part = s.filter.unwrap_or((s.at, s.at));
+            Some((
+                part,
+                condition(&query, &limit, s, &index, filter.as_deref()),
+            ))
         })
         .collect();
     added.sort_by_key(|a| a.0);
+    // a search inside the condition of another is written with it
+    let mut end = 0;
+    added.retain(|(part, _)| {
+        let apart = part.0 >= end;
+        end = end.max(part.1);
+        apart
+    });
     // up to the first condition the text stays as it is, since SQLite names a column without a name by its text; after it, the
     // conditions have moved SQLite's own numbers
-    let mut from = added.first()?.0;
+    let mut from = added.first()?.0.0;
     let mut out = sql[..from].to_owned();
-    for (at, condition) in added {
-        out.push_str(&numbered(sql, &numbers, (from, at)));
+    for (part, condition) in added {
+        out.push_str(&numbered(sql, &numbers, (from, part.0)));
         out.push_str(&condition);
-        from = at;
+        from = part.1;
     }
     out.push_str(&numbered(sql, &numbers, (from, sql.len())));
     Some(out)
 }
 
-/// The condition that leaves a `SELECT` of the shape the rows that the index finds.
-fn condition(query: &str, k: &str, shape: &Shape, index: &Index) -> String {
+/// The condition that leaves a `SELECT` of the shape the rows that the index finds, among those that pass `filter`.
+fn condition(query: &str, k: &str, shape: &Shape, index: &Index, filter: Option<&str>) -> String {
     let dims = index
         .dimensions
         .map_or_else(|| "NULL".to_owned(), |d| d.to_string());
@@ -717,8 +759,28 @@ fn condition(query: &str, k: &str, shape: &Shape, index: &Index) -> String {
         "CASE WHEN CAST({k} AS INTEGER) < 0 THEN {} ELSE CAST({k} AS INTEGER) END",
         i64::MAX
     );
+    // The filter is a `SELECT` of its own over the table, before the search and not inside its arguments: its names find no column but
+    // the table's and those of the statement around, and its parameters come before those of the search, as in the text.
+    let (first, ids) = filter.map_or_else(Default::default, |filter| {
+        let table = quote_ident(&shape.table);
+        let passing = match &index.key_table {
+            None => format!(
+                "SELECT humemdb_vector_ids({key}) AS \"humemdb_ids\" FROM {table} AS {owner} WHERE ({filter})"
+            ),
+            Some(kt) => {
+                let kt = quote_ident(kt);
+                format!(
+                    "SELECT humemdb_vector_ids({kt}.\"rid\") AS \"humemdb_ids\" FROM (SELECT {key} AS \"humemdb_key\" FROM {table} AS {owner} WHERE ({filter})) AS \"p\" JOIN {kt} ON {kt}.\"key\" = \"p\".\"humemdb_key\""
+                )
+            }
+        };
+        (
+            format!("({passing}) AS \"f\" CROSS JOIN "),
+            ", \"f\".\"humemdb_ids\"",
+        )
+    });
     let rowids = format!(
-        "SELECT rowid AS \"r\" FROM humemdb_vector_search('{}', humemdb_query_vector({query}, {dims}), {wanted})",
+        "SELECT humemdb_vector_search.rowid AS \"r\" FROM {first}humemdb_vector_search('{}', humemdb_query_vector({query}, {dims}), {wanted}{ids})",
         index.search_table
     );
     let inner = match &index.key_table {
@@ -730,8 +792,11 @@ fn condition(query: &str, k: &str, shape: &Shape, index: &Index) -> String {
             )
         }
     };
-    let word = if shape.filtered { "AND" } else { "WHERE" };
-    format!(" {word} {key} IN ({inner})")
+    match (filter, shape.filtered) {
+        (Some(_), _) => format!("{key} IN ({inner})"),
+        (None, true) => format!(" AND {key} IN ({inner})"),
+        (None, false) => format!(" WHERE {key} IN ({inner})"),
+    }
 }
 
 // ---------------------------------------------------------------- pgvector operators
@@ -1674,6 +1739,7 @@ mod tests {
             "SELECT id, vector_distance(embedding, ?, 'cosine') ISNULL FROM memory ORDER BY [isnull] LIMIT 3",
             "SELECT id AS 'd', vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
             "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
+            "SELECT humemdb_vector_ids(id) FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
             "WITH memory(id, embedding) AS (SELECT 1, ?) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
             "WITH memory AS NOT MATERIALIZED (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
             "WITH near AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3) DELETE FROM memory WHERE id IN (SELECT id FROM near)",
@@ -1683,10 +1749,13 @@ mod tests {
             "SELECT id, vector_distance(embedding, ?, 'cosine') + 1 AS s FROM memory ORDER BY s LIMIT 3",
             "SELECT id AS d, vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
             "SELECT id, vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d DESC LIMIT 3",
-            "SELECT id FROM memory WHERE embedding IS NOT NULL AND owner = 'ada' ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
-            "SELECT id FROM memory WHERE owner IS NOT NULL ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
-            // a filter is the exact scan of the rows that pass it
-            "SELECT id FROM memory WHERE owner = ? ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10",
+            // a filter by a name that the list gives, and by the distance
+            "SELECT id, lower(owner) AS o FROM memory WHERE o = 'ada' ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
+            "SELECT id, lower(owner) \"o\" FROM memory WHERE [O] = 'ada' ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
+            "SELECT id FROM memory WHERE \"vector_distance\"(embedding, ?1, 'cosine') < 0.3 ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3",
+            "SELECT id FROM memory WHERE owner = humemdb_ids ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3",
+            "SELECT id FROM memory WHERE owner = \"Humemdb_Key\" ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3",
+            "SELECT id FROM memory WHERE vector_distance(embedding, ?1, 'cosine') < 0.3 ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10 OFFSET 2",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') DESC LIMIT 10",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine'), id LIMIT 10",
@@ -1706,6 +1775,44 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_selects_the_rows_that_the_index_searches_among() {
+        let out = rewrite(
+            "SELECT ?, m.owner FROM memory m WHERE owner = ? OR topic IN (?, 2) -- all\n ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT ?",
+            index,
+        )
+        .unwrap();
+        assert!(
+            out.starts_with(
+                "SELECT ?, m.owner FROM memory m WHERE \"m\".\"id\" IN (SELECT humemdb_vector_search.rowid"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("(SELECT humemdb_vector_ids(\"m\".\"id\") AS \"humemdb_ids\" FROM \"memory\" AS \"m\" WHERE (owner = ?2 OR topic IN (?3, 2)))"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with(" -- all\n ORDER BY vector_distance(embedding, ?4, 'cosine') LIMIT ?5"),
+            "{out}"
+        );
+        // SQLite numbers named parameters as they come, and the values are bound in the order of the text
+        let out = rewrite(
+            "SELECT id FROM memory WHERE owner = :owner ORDER BY vector_distance(embedding, :q, 'cosine') LIMIT :k",
+            index,
+        )
+        .unwrap();
+        let at = |name: &str| out.find(name).unwrap();
+        assert!(at(":owner") < at(":q") && at(":q") < at(":k"), "{out}");
+        // a search inside the filter runs as it is written
+        let out = rewrite(
+            "SELECT id FROM memory WHERE owner IN (SELECT owner FROM memory WHERE topic = 1) ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
+            index,
+        )
+        .unwrap();
+        assert_eq!(out.matches("humemdb_vector_search(").count(), 1, "{out}");
+    }
+
+    #[test]
     fn a_comment_does_not_hide_the_shape() {
         let out = rewrite(
             "-- near\nSELECT id FROM memory -- all of it\n ORDER BY vector_distance(embedding, ? /* q */, 'cosine') LIMIT 3 -- few",
@@ -1713,7 +1820,9 @@ mod tests {
         )
         .unwrap();
         assert!(
-            out.contains("FROM memory WHERE \"memory\".\"id\" IN (SELECT rowid"),
+            out.contains(
+                "FROM memory WHERE \"memory\".\"id\" IN (SELECT humemdb_vector_search.rowid"
+            ),
             "{out}"
         );
         assert!(out.contains(")) -- all of it\n ORDER BY"), "{out}");

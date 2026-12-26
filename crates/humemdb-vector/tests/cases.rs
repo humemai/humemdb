@@ -586,17 +586,17 @@ fn allowed_ids() {
     let dir = Dir::new("allowed");
     let (c, mut r) = filled(&dir, 300);
     let q = r.vector();
-    let ask = |ids: &str, k: i64| -> Vec<i64> {
+    let ask = |ids: &[i64], k: i64| -> Vec<i64> {
         let mut s = c
             .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, ?2, ?3)")
             .unwrap();
-        s.query_map(params![blob(&q), k, ids], |r| r.get(0))
+        s.query_map(params![blob(&q), k, common::ids(ids)], |r| r.get(0))
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap()
     };
     let some: Vec<i64> = (1..=300).step_by(3).collect();
-    let got = ask(&format!("{some:?}"), 10);
+    let got = ask(&some, 10);
     let mut best: Vec<(f64, i64)> = some
         .iter()
         .map(|id| (common::cosine(&q, &common::rows(&c)[id]), *id))
@@ -610,8 +610,8 @@ fn allowed_ids() {
             .count()
             >= 9
     );
-    assert_eq!(ask("[4, 5, 9999]", 10).len(), 2);
-    assert!(ask("[]", 10).is_empty());
+    assert_eq!(ask(&[9999, 5, 4, 5], 10).len(), 2);
+    assert!(ask(&[], 10).is_empty());
     // a permission list that is NULL
     let none: i64 = c
         .query_row(
@@ -1317,11 +1317,53 @@ fn an_index_of_a_newer_format_is_refused() {
     drop_index(&c, "i").unwrap();
 }
 
-/// A filtered search after many changes finds the nearest of the allowed rows.
+/// A graph that cannot code the query is left: the search reads the rows, and so does the next one.
+#[test]
+fn a_filtered_search_that_cannot_use_the_graph_reads_the_rows() {
+    let dir = Dir::new("no-code");
+    let mut r = Rng(12);
+    let c = open(&dir.db());
+    create(&c, Metric::L2);
+    for id in 1..=600 {
+        let v = r.vector();
+        insert(&c, id, &v);
+    }
+    c.execute(
+        "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'center'",
+        [blob(&[f32::NAN; DIM])],
+    )
+    .unwrap();
+    drop(c);
+    let q = r.vector();
+    let allowed: Vec<i64> = (1..=300).collect();
+    for compare_up_to in [0, 1000] {
+        let c = common::open_with(&dir.db(), compare_up_to, 100);
+        let want: Vec<i64> = nearest(&c, &q, 600, Metric::L2)
+            .into_iter()
+            .filter(|id| *id <= 300)
+            .take(10)
+            .collect();
+        for _ in 0..2 {
+            let got: Vec<i64> = c
+                .prepare_cached(
+                    "SELECT rowid FROM humemdb_vector_search('i', ?1, 10, ?2) ORDER BY distance",
+                )
+                .unwrap()
+                .query_map(params![blob(&q), common::ids(&allowed)], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(got, want, "{compare_up_to}");
+        }
+    }
+}
+
+/// A filtered search after many changes finds the nearest of the allowed rows, by the walk and by comparing their codes.
 #[test]
 fn a_filtered_search_after_many_changes() {
     let dir = Dir::new("filtered-churn");
     let (c, mut r) = filled(&dir, 1000);
+    let comparing = common::open_with(&dir.db(), usize::MAX, 20);
     c.execute_batch("BEGIN").unwrap();
     for id in 1..=1000 {
         match id % 3 {
@@ -1341,7 +1383,7 @@ fn a_filtered_search_after_many_changes() {
     }
     c.execute_batch("COMMIT").unwrap();
     let rows = common::rows(&c);
-    let (mut found, mut of) = (0, 0);
+    let (mut found, mut of) = ([0, 0], 0);
     for round in 0..40 {
         let q = r.vector();
         let allowed: Vec<i64> = rows
@@ -1355,17 +1397,23 @@ fn a_filtered_search_after_many_changes() {
             .collect();
         right.sort_by(|a, b| a.0.total_cmp(&b.0));
         right.truncate(10);
-        let got: Vec<i64> = c
-            .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, 10, ?2)")
-            .unwrap()
-            .query_map(params![blob(&q), format!("{allowed:?}")], |r| r.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        found += right.iter().filter(|x| got.contains(&x.1)).count();
+        let before = compared_all();
+        for (c, found) in [&c, &comparing].into_iter().zip(&mut found) {
+            let got: Vec<i64> = c
+                .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, 10, ?2)")
+                .unwrap()
+                .query_map(params![blob(&q), common::ids(&allowed)], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(got.iter().all(|id| allowed.contains(id)));
+            *found += right.iter().filter(|x| got.contains(&x.1)).count();
+        }
+        assert_eq!(compared_all(), before);
         of += right.len();
     }
-    assert!(found * 100 >= of * 95, "{found} of {of}");
+    assert!(found[0] * 100 >= of * 95, "{found:?} of {of}");
+    assert!(found[1] * 100 >= of * 99, "{found:?} of {of}");
 }
 
 /// An interrupt at any point of a write or a search is an error and no more.

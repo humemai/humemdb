@@ -4,7 +4,6 @@
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
 //! (Copyright (c) Microsoft Corporation, MIT license).
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
@@ -1015,32 +1014,54 @@ pub(crate) fn build(
     Ok(())
 }
 
+/// One bit for each slot: whether the walk may answer with its row.
 #[derive(Debug)]
-struct Allowed<'a> {
-    ids: &'a HashSet<i64>,
-    /// the id of each slot, read before the walk
-    p: ProviderRef<'a>,
-}
+struct Allowed(Vec<u64>);
 
-#[derive(Clone, Copy)]
-struct ProviderRef<'a>(&'a Provider);
-
-impl std::fmt::Debug for ProviderRef<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Provider")
+impl Allowed {
+    fn new(view: View<'_>, ids: &[i64]) -> Self {
+        let mut bits = vec![0; view.end() as usize / 64 + 1];
+        for slot in ids.iter().filter_map(|id| view.slot_of(*id)) {
+            bits[slot as usize / 64] |= 1 << (slot % 64);
+        }
+        Self(bits)
     }
 }
 
-impl QueryLabelProvider<u32> for Allowed<'_> {
+impl QueryLabelProvider<u32> for Allowed {
     fn is_match(&self, slot: u32) -> bool {
-        slot != START
-            && self
-                .p
-                .0
-                .view()
-                .id(slot)
-                .is_some_and(|id| self.ids.contains(&id))
+        self.0
+            .get(slot as usize / 64)
+            .is_some_and(|w| w >> (slot % 64) & 1 == 1)
     }
+}
+
+/// The rows of `ids` that look nearest to `v` (made by [`prepare`]), as [`search`] gives them, by comparing the code of each: `list` of
+/// them, and those that look as far as the last.
+pub(crate) fn compare(
+    view: View<'_>,
+    coder: &Coder,
+    v: &[f32],
+    list: usize,
+    ids: &[i64],
+) -> ANNResult<Vec<(f32, i64)>> {
+    let query = coder.encode(v)?;
+    let mut found: Vec<(f32, i64)> = ids
+        .iter()
+        .filter_map(|id| {
+            let code = view.code(view.slot_of(*id)?)?;
+            Some((coder.distance(&query, code)?, *id))
+        })
+        .collect();
+    if (1..found.len()).contains(&list) {
+        let last = found
+            .select_nth_unstable_by(list - 1, |a, b| a.0.total_cmp(&b.0))
+            .1
+            .0;
+        found.retain(|f| f.0 <= last);
+    }
+    found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(found)
 }
 
 /// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length: the distance of the codes and
@@ -1051,7 +1072,7 @@ pub(crate) fn search(
     coder: &Arc<Coder>,
     v: &[f32],
     list: usize,
-    allowed: Option<&HashSet<i64>>,
+    allowed: Option<&[i64]>,
 ) -> ANNResult<Vec<(f32, i64)>> {
     let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     let mut slots = vec![0u32; list];
@@ -1063,10 +1084,7 @@ pub(crate) fn search(
         Some(ids) => {
             // the walk goes over every row and collects the allowed ones; its list widens with the share it rejects (the sample and
             // the scale of the library's benchmarks)
-            let labels = Allowed {
-                ids,
-                p: ProviderRef(p),
-            };
+            let labels = Allowed::new(p.view(), ids);
             let strategy = Filtered::new(Strategy, &labels);
             let adaptive = AdaptiveL::new(100, 16.0).map_err(err)?;
             now(index.search_with(

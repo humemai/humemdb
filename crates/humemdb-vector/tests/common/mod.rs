@@ -59,8 +59,14 @@ impl Drop for Dir {
     }
 }
 
-/// A search for more than `exact_up_to` allowed rows walks the graph, and so does each search for all rows.
-pub fn open_with(path: &Path, exact_up_to: usize, effort: usize) -> Connection {
+/// The allowed ids of a search, as `humemdb_vector_ids` makes them.
+#[allow(dead_code)] // not every test target filters
+pub fn ids(ids: &[i64]) -> Vec<u8> {
+    ids.iter().flat_map(|id| id.to_le_bytes()).collect()
+}
+
+/// A search for more than `compare_up_to` allowed rows walks the graph, and so does each search for all rows.
+pub fn open_with(path: &Path, compare_up_to: usize, effort: usize) -> Connection {
     let c = Connection::open(path).unwrap();
     c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
         .unwrap();
@@ -69,7 +75,7 @@ pub fn open_with(path: &Path, exact_up_to: usize, effort: usize) -> Connection {
     register_tuned(
         &c,
         Tuning {
-            exact_up_to,
+            compare_up_to,
             effort,
             build_threads: 0,
         },

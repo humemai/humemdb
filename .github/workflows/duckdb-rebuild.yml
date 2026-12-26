@@ -5,7 +5,8 @@ name: duckdb-rebuild
 # (Swatinem/rust-cache keyed on the harness lockfile and the toolchain; runs on main save it, pull requests
 # only restore it), as in #633 for the analytics workflow:
 #   lint: format and lint (clippy in the release profile)
-#   smoke: builds the bundled DuckDB (release, fat LTO: the slow part) and runs the smallest scale once
+#   smoke: builds the bundled DuckDB (the slow part, so without LTO and with little optimization) and runs
+#   the smallest scale once
 # Shared runners: not a timed study (that runs on a Tower lane from the kit of the study). Runs when the
 # harness changes, or by hand.
 
@@ -56,6 +57,11 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # one run at the smallest scale, whose times nobody reads: a light build, of DuckDB's C++ too
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml

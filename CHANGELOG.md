@@ -1,3 +1,7 @@
+# Changes in 0.9.0
+
+- Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
+
 # Changes in 0.8.1
 
 - A vector search with a filter reads far fewer rows, in SQL and in Cypher. The filter selects its rows once, their 8-bit codes are compared in memory, and only the best few vectors are read from the file. An index on the filtered column (`CREATE INDEX`) makes the most of it.

@@ -30,8 +30,8 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyBool, PyByteArray, PyBytes, PyCapsule, PyDict, PyFloat, PyInt, PyIterator, PyList, PyString,
-    PyTuple, PyType,
+    PyBool, PyByteArray, PyBytes, PyCapsule, PyDict, PyFloat, PyInt, PyIterator, PyList, PyMapping,
+    PyString, PyTuple, PyType,
 };
 
 pyo3::create_exception!(
@@ -1884,7 +1884,7 @@ impl Connection {
         &self,
         py: Python<'_>,
         query: &str,
-        parameters: Option<&Bound<'_, PyDict>>,
+        parameters: Option<&Bound<'_, PyAny>>,
         vectors: &str,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
@@ -1945,7 +1945,7 @@ impl Connection {
         &self,
         py: Python<'_>,
         statement: &str,
-        parameters: Option<&Bound<'_, PyDict>>,
+        parameters: Option<&Bound<'_, PyAny>>,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
         let mut pairs = named_parameters(parameters, kwparameters)?;
@@ -1968,7 +1968,7 @@ impl Connection {
         &self,
         py: Python<'py>,
         query: &str,
-        parameters: Option<&Bound<'py, PyDict>>,
+        parameters: Option<&Bound<'py, PyAny>>,
         kwparameters: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let mut pairs = named_parameters(parameters, kwparameters)?;
@@ -2461,13 +2461,30 @@ impl Record {
     }
 }
 
-/// The parameters of a call, by name: the dict, then the keyword arguments. The names stay the
+/// The parameters of a call, by name: the mapping, then the keyword arguments. The names stay the
 /// Python strings that hold them, which the dict may drop while the statement runs without the
 /// interpreter lock, so [`borrowed_parameters`] lends their text.
 fn named_parameters<'py>(
-    parameters: Option<&Bound<'py, PyDict>>,
+    parameters: Option<&Bound<'py, PyAny>>,
     kwparameters: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Vec<(Bound<'py, PyString>, Value)>> {
+    let parameters = match parameters {
+        None => None,
+        Some(p) => match p.cast::<PyDict>() {
+            Ok(d) => Some(d.clone()),
+            Err(_) => {
+                let given = p.cast::<PyMapping>().map_err(|_| {
+                    ProgrammingError::new_err(
+                        "parameters are given by name, for the $name placeholders: write name=\"Ada\", or a dict such as {\"name\": \"Ada\"}",
+                    )
+                })?;
+                let d = PyDict::new(p.py());
+                d.update(given)?;
+                Some(d)
+            }
+        },
+    };
+    let parameters = parameters.as_ref();
     let n = parameters.map_or(0, |d| d.len()) + kwparameters.map_or(0, |d| d.len());
     let mut pairs = Vec::with_capacity(n);
     for d in [parameters, kwparameters].into_iter().flatten() {

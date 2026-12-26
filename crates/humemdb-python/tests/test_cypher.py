@@ -3,6 +3,7 @@ import gc
 import sys
 import uuid
 import warnings
+from types import MappingProxyType
 
 import pytest
 
@@ -694,3 +695,12 @@ def test_a_cached_read_sees_a_schema_change_made_by_another_process(tmp_path):
             assert c.cypher(query, id=1).single()["age"] == 36
     finally:
         c.close()
+
+
+def test_parameters_are_a_mapping_or_keywords(mem):
+    for given in ({"x": 1}, MappingProxyType({"x": 1})):
+        assert mem.cypher("RETURN $x AS x", given).single()["x"] == 1
+    assert mem.cypher("RETURN $x AS x", x=1).single()["x"] == 1
+    for wrong in ((1,), [1], "x", 1):
+        with pytest.raises(humemdb.ProgrammingError, match=r'given by name.*{"name": "Ada"}'):
+            mem.cypher("RETURN $x AS x", wrong)

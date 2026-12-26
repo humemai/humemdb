@@ -39,8 +39,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
-
 use crate::analytics::{CopyState, Gate, Gated, Started};
 use crate::fork_safe::RwLock;
 use crate::worth::{self, Estimate};
@@ -48,9 +46,9 @@ use crate::{Database, Result, Rows, Value, lock};
 
 /// What `query_routed` remembers of a text, per database (#616). Staying on SQLite is always a right
 /// answer, so a remembered "stays" can cost time and never correctness. A text is remembered as staying
-/// only when its verdict cannot depend on the bound values (no partial index, no `sqlite_stat4`) and
-/// the estimate says that even a copy with no changes waiting cannot win (`decide(est, 0, 0)`: the
-/// saving does not exceed zero, which no sum of missed savings changes). The verdict needs no schema
+/// only when the estimate says that even a copy with no changes waiting cannot win (`decide(est, 0, 0)`: the
+/// saving does not exceed zero, which no sum of missed savings changes), and says it for the most common value too where
+/// the plan can depend on the values (`Estimate::varies`, #1072). The verdict needs no schema
 /// version, snapshot or transaction: it is forgotten `window` after it was made (1 s), so a table that
 /// grew, an index that was dropped or a new `ANALYZE` is seen again. The worst extra time a stale
 /// verdict costs is that window: the reads of the text in it that DuckDB would have won run on SQLite
@@ -753,8 +751,8 @@ impl Memo {
 /// `?` (so `WHERE id = 12345` and `WHERE id = ?` share a verdict), built in a buffer that each thread keeps
 /// (no allocation on a hit).
 ///
-/// Why this is safe: the estimate reads SQLite's plan, which names a value as `?` and, with no partial
-/// index and no `sqlite_stat4` (the cases that are never remembered), is the same for every integer.
+/// Why this is safe: the estimate reads SQLite's plan, which names a value as `?` and is the same for every integer,
+/// but for a table with a partial index or with counts in `sqlite_stat4` (`Estimate::varies`, judged for the most common value).
 /// Two rare cases differ, a comparison of two constants (`1 = 0` and `1 = 1`) and an index on an
 /// expression that holds a literal (`t(a = 1)`), and there a shared verdict costs only time within the
 /// window. Only an integer directly after `=` is masked:
@@ -778,6 +776,11 @@ fn with_key<R>(sql: &str, f: impl FnOnce(&str) -> R) -> R {
         // not reached: `f` runs no routing
         Err(_) => f(sql),
     })
+}
+
+/// Whether the key of `sql` stands for texts with other values too.
+pub(crate) fn has_masked_value(sql: &str) -> bool {
+    with_key(sql, |key| key != sql)
 }
 
 fn mask_equalities(sql: &str, out: &mut String) {
@@ -855,23 +858,20 @@ pub struct Routed {
 /// What the schema says about the meaning of names, read once per schema version.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
-    /// Some index is partial, or the database has `sqlite_stat4`: SQLite's plan can then depend on
-    /// the bound values, so an estimate is kept per binding.
-    by_binding: bool,
-    /// The size estimate of a statement, by its text, a size signal (the last log entry in units of
-    /// 1024 while the copy is ready, the size of the file in pages on a log scale while it is
-    /// missing or due for a rebuild, so that a table that grew without DDL is sized again) and, when
-    /// the plan can depend on the bindings, the bindings. The plan and statistics are read once, not
-    /// on every call. Facts live for one schema version, so a new plan or `ANALYZE` empties it.
-    plans: std::sync::Mutex<std::collections::HashMap<(String, i64, String), Option<Estimate>>>,
+    /// The partial indexes, and the tables that have one, in lowercase: SQLite's plan of such a table can depend on the
+    /// values of the statement (`Estimate::varies`).
+    pub(crate) partial: HashSet<String>,
+    pub(crate) partial_tables: HashSet<String>,
+    /// How many rows the most common value of each index has, from `sqlite_stat4`, and when that was read.
+    pub(crate) skew: std::sync::Mutex<Option<(std::time::Instant, Arc<worth::Skew>)>>,
     /// The column names SQLite gives a read, by its text (`None`: SQLite does not take it as a read). They follow from
     /// the text and the schema alone, so they live as long as the facts do, and are asked of SQLite once, not on every
-    /// choice. Cleared at `NAMES_MAX` texts, as `plans` is.
+    /// choice. Cleared at `NAMES_MAX` texts.
     names: std::sync::Mutex<std::collections::HashMap<String, Option<Vec<String>>>>,
     /// Each table with its own columns and their types.
     catalog: scope::Catalog,
     /// The verdict on a text, by the classes of its bound values: it follows from those and the schema, so the
-    /// parser runs once. Cleared at `NAMES_MAX` texts, as `plans` is.
+    /// parser runs once. Cleared at `NAMES_MAX` texts.
     verdicts: std::sync::Mutex<Verdicts>,
     /// The schema version these facts were read at.
     pub(crate) version: i64,
@@ -892,7 +892,7 @@ pub(crate) fn whole_table(sql: &str, facts: &Facts) -> bool {
 type Verdicts = HashMap<String, Vec<(Box<[u8]>, Verdict)>>;
 type Verdict = std::result::Result<Arc<str>, Arc<str>>;
 
-/// The most texts whose column names a schema version's facts keep (and the most estimates, as `plans` clears at the same size).
+/// The most texts whose column names a schema version's facts keep.
 const NAMES_MAX: usize = 1024;
 
 impl Database {
@@ -1231,7 +1231,8 @@ impl Database {
         tried: bool,
     ) -> std::result::Result<(String, Estimate, Option<u64>), String> {
         // what the reads of this shape really took joins the estimate (#748)
-        let seen = self.shared.judged.seen(sql);
+        let mut seen = self.shared.judged.seen(sql);
+        let lost = seen.lost;
         // SQLite first, for a share of what DuckDB takes (#947). A wait for the copy is not in it: a read that takes
         // longer than that share is one that a fresh copy wins, and the choice below goes on to the wait or the catch-up.
         // It also comes before work in the background: a read that is quick on SQLite does not start any
@@ -1244,21 +1245,16 @@ impl Database {
                     .observing
                     .load(std::sync::atomic::Ordering::Relaxed);
             if first {
-                note(Some(Note::Quick(worth::cost::quick_ns(
-                    e.duck_ns(),
-                    seen.lost,
-                ))));
+                note(Some(Note::Quick(worth::cost::quick_ns(e.duck_ns(), lost))));
             }
             first
         };
         let building = self.copy_building();
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
         // fresh copy stays on SQLite without reading the state of the copy, and is remembered (#616). A
-        // verdict that depends on the bound values is not remembered.
+        // verdict that another value could change is not: the estimate is made anew for each read (#1072).
         let judged = &self.shared.judged;
-        let pre: Option<Option<Estimate>> = if facts.by_binding {
-            None
-        } else {
+        let pre: Estimate = {
             let (est, made) = match judged.fresh(sql) {
                 Some(e) => (e, false),
                 None => (
@@ -1267,6 +1263,10 @@ impl Database {
                     true,
                 ),
             };
+            let varies = est.as_ref().is_some_and(|e| e.varies);
+            if varies {
+                seen = worth::Observed::default();
+            }
             // the cache holds the plan's own estimate; what was seen is applied to a copy at each read
             let raw = est;
             let est = raw.clone().map(|e| e.with_observed(seen));
@@ -1275,7 +1275,7 @@ impl Database {
                 .as_ref()
                 .is_none_or(|e| !worth::decide(e, 0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
-            if made {
+            if made && !varies {
                 judged.record(sql, raw.clone(), stays, facts.version);
             }
             if stays && est.is_none() {
@@ -1295,8 +1295,8 @@ impl Database {
                     v.reason
                 ));
             }
-            // the plan's own estimate goes on: it is cached under the plan's key, and what was seen is applied to a copy
-            Some(raw)
+            // the plan's own estimate goes on: it is remembered as the plan gave it, and what was seen is applied to a copy
+            raw.expect("sized")
         };
         // a plain read of a table uses a copy that other reads paid for, and only one with nothing to catch up: it
         // waits for no work on the copy, starts none, and adds nothing to what pays for it (#985)
@@ -1305,14 +1305,6 @@ impl Database {
             return Err(PLAIN_READ.into());
         }
         if building {
-            // a verdict that depends on the bound values has no estimate yet
-            let pre = match pre {
-                Some(e) => Some(e),
-                None => self
-                    .snapshot(|c| worth::estimate(c, sql, params, facts))
-                    .ok()
-                    .and_then(|e| e.ok()),
-            };
             // a read that saves more than the predicted price of the whole catch-up that runs waits for it on the lock, and
             // then the copy is fresh (#748). The price is a prediction: the lock has no deadline, so a catch-up that runs
             // longer than predicted holds the read for as long
@@ -1320,15 +1312,10 @@ impl Database {
             let price = judged
                 .catch_up_price_ns
                 .load(std::sync::atomic::Ordering::Relaxed) as f64;
-            let v = pre
-                .as_ref()
-                .and_then(|e| e.clone())
-                .map(|e| worth::decide(&e.with_observed(seen), 0, 0.0));
+            let est = pre.with_observed(seen);
+            let v = worth::decide(&est, 0, 0.0);
             // no read waits for a retry of work that the writes outran
-            if let (Some(v), true) = (v, price > 0.0 && !self.copy_gave_up_for_log())
-                && v.saving > price
-            {
-                let est = pre.expect("pre").expect("sized").with_observed(seen);
+            if price > 0.0 && !self.copy_gave_up_for_log() && v.saving > price {
                 if quick_first(&est) {
                     return Err(QUICK.into());
                 }
@@ -1347,57 +1334,17 @@ impl Database {
                     .into(),
             );
         }
-        let (pending, signal, rebuild, useless_log, position) = match self
+        let (pending, rebuild, useless_log, position) = match self
             .copy_pending()
             .map_err(|e| format!("the copy cannot be read: {e}"))?
         {
-            CopyState::Ready { pending, high } => (pending, high >> 10, None, false, high),
-            CopyState::Rebuild {
-                version,
-                pages,
-                logged,
-            } => (
-                0,
-                // negative: never equal to a signal of the ready state
-                -1 - ((pages.max(0) as f64 + 1.0).log2() * 8.0) as i64,
-                Some(version),
-                logged,
-                -1,
-            ),
+            CopyState::Ready { pending, high } => (pending, None, false, high),
+            CopyState::Rebuild { version, logged } => (0, Some(version), logged, -1),
             CopyState::Busy => {
                 return Err("SQLite: copy building or catching up on another thread".into());
             }
         };
-        let key = (
-            sql.to_string(),
-            signal,
-            if facts.by_binding {
-                format!("{params:?}")
-            } else {
-                String::new()
-            },
-        );
-        let cached = crate::lock(&facts.plans).get(&key).cloned();
-        let est = match cached {
-            Some(e) => e,
-            None => {
-                let e = match pre {
-                    Some(e) => e,
-                    None => self
-                        .snapshot(|c| worth::estimate(c, sql, params, facts))
-                        .map_err(|e| format!("SQLite: the plan could not be read: {e}"))??,
-                };
-                let mut plans = crate::lock(&facts.plans);
-                if plans.len() >= 1024 {
-                    plans.clear();
-                }
-                plans.insert(key, e.clone());
-                e
-            }
-        };
-        let est = est
-            .ok_or("SQLite: the plan names something the estimate cannot size")?
-            .with_observed(seen);
+        let est = pre.with_observed(seen);
         if (rebuild.is_some() || pending > 0) && parse::plain_full_read(sql) {
             return Err(PLAIN_READ.into());
         }
@@ -1616,17 +1563,18 @@ impl Database {
             {
                 return Ok((version, facts.clone()));
             }
-            let by_binding = c
-                .conn
-                .query_row(
-                    "SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat4' \
-                     UNION ALL SELECT 1 FROM main.sqlite_schema s, pragma_index_list(s.name, 'main') l \
-                     WHERE s.type = 'table' AND l.partial = 1 LIMIT 1",
-                    [],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
+            let (mut partial, mut partial_tables) = (HashSet::new(), HashSet::new());
+            {
+                let mut st = c.conn.prepare(
+                    "SELECT lower(s.name), l.name FROM main.sqlite_schema s, pragma_index_list(s.name, 'main') l \
+                     WHERE s.type = 'table' AND l.partial = 1",
+                )?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    partial_tables.insert(r.get::<_, String>(0)?);
+                    partial.insert(r.get::<_, String>(1)?.to_lowercase());
+                }
+            }
             let mut tables = HashSet::new();
             {
                 let mut st = c.conn.prepare(
@@ -1656,8 +1604,9 @@ impl Database {
                 }
             }
             let facts = Arc::new(Facts {
-                by_binding,
-                plans: Default::default(),
+                partial,
+                partial_tables,
+                skew: Default::default(),
                 names: Default::default(),
                 catalog,
                 verdicts: Default::default(),
@@ -1847,6 +1796,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            varies: false,
             whole_table: false,
         };
         memo.record(LOOKUP, Some(est), true, 0);
@@ -1971,6 +1921,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            varies: false,
             whole_table: false,
         };
         memo.record(LOOKUP, Some(est.clone()), true, 0);
@@ -2111,10 +2062,11 @@ mod tests {
             }
         }
         Facts {
-            by_binding: false,
+            partial: Default::default(),
+            partial_tables: Default::default(),
+            skew: Default::default(),
             catalog,
             verdicts: Default::default(),
-            plans: Default::default(),
             names: Default::default(),
             version: 0,
             tables: Default::default(),

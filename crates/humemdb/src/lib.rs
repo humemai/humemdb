@@ -909,10 +909,11 @@ impl Database {
     }
 
     /// Run one SQL query that can never write: a `SELECT`, `WITH`, or `VALUES` that only
-    /// reads, or `EXPLAIN QUERY PLAN` of one. Anything else is [`Error::ReadOnly`] and does not
-    /// run, also `last_insert_rowid()`, `changes()`, and `total_changes()`, as in a
-    /// [read-only transaction](Database::read_transaction), which is how several reads see one
-    /// state. As [`Database::query`], it may run on the DuckDB copy. Added after 0.7.0.
+    /// reads, `EXPLAIN QUERY PLAN` of one, or a PRAGMA that only reads. Anything else is
+    /// [`Error::ReadOnly`] and does not run. `last_insert_rowid()`, `changes()`, and
+    /// `total_changes()` are asked of the connection that writes. Several reads that must see one
+    /// state go in a [read-only transaction](Database::read_transaction), which takes neither
+    /// these three nor a PRAGMA. As [`Database::query`], it may run on the DuckDB copy. Added after 0.7.0.
     pub fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         #[cfg(feature = "analytics")]
         if self.shared.duckdb && sql_kind(after_comments(sql)) == Kind::Read {
@@ -925,23 +926,27 @@ impl Database {
     pub(crate) fn read_sqlite(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         let sql = &*pgvector(sql)?;
         let start = after_comments(sql);
-        // changes() and last_insert_rowid() are the writer's: a reader has none of its own
-        let lower = sql.to_ascii_lowercase();
-        if sql_kind(start) == Kind::Read
-            && (lower.contains("changes") || lower.contains("last_insert_rowid"))
-        {
-            return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
-        }
         if first_word(sql).as_deref() == Some("PRAGMA") {
             return self.on_read_connection(|c| c.read_harmless(sql, params));
         }
-        self.on_read_connection(|conn| {
-            Transaction {
+        let mut own_state = false;
+        let read = self.on_read_connection(|conn| {
+            conn.seen.state.store(false, Ordering::Relaxed);
+            let read = Transaction {
                 conn,
                 shared: &self.shared,
             }
-            .read(sql, params)
-        })
+            .read(sql, params);
+            own_state = read.is_err()
+                && sql_kind(start) == Kind::Read
+                && conn.seen.state.load(Ordering::Relaxed);
+            read
+        });
+        // changes() and last_insert_rowid() are the writer's: a reader has none of its own
+        if own_state {
+            return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
+        }
+        read
     }
 
     /// Run one Cypher statement that can never write: a statement that would is
@@ -1073,9 +1078,17 @@ impl Database {
             if !read {
                 return c.cypher(sh, query, params, false, prior)?.rows();
             }
-            c.without_writes(|| match c.cypher(sh, query, params, true, None)? {
-                Ran::NotRead(..) => Err(read_only_refusal()),
-                ran => ran.rows(),
+            c.without_writes(|| {
+                // no router from here: the read runs on this connection, however large
+                #[cfg(feature = "analytics")]
+                let off = c.route_off.replace(true);
+                let ran = c.cypher(sh, query, params, true, None);
+                #[cfg(feature = "analytics")]
+                c.route_off.set(off);
+                match ran? {
+                    Ran::NotRead(..) => Err(read_only_refusal()),
+                    ran => ran.rows(),
+                }
             })
         })
     }
@@ -3175,10 +3188,10 @@ fn read_only_refusal() -> Error {
 
 /// Why a read-only transaction refused a statement, and what to do then.
 const READ_ONLY_WHY: &str = "a read cannot write: it takes SELECT, \
-     WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
-     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. ";
-const READ_ONLY_FIX: &str = "Write outside the block, or in a transaction that is not \
-     read-only";
+     WITH, and VALUES statements that only read, EXPLAIN QUERY PLAN of them, and Cypher reads, \
+     and this is none of these (a read-only transaction also refuses last_insert_rowid(), \
+     changes(), and total_changes()). ";
+const READ_ONLY_FIX: &str = "Write with execute or cypher, outside a read-only transaction";
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -3218,6 +3231,7 @@ fn authorize(
         pragma_value,
     } = ctx.action
         && seen.reading.load(Ordering::Relaxed)
+        && !seen.own.load(Ordering::Relaxed)
         && !reads_pragma(pragma_name, pragma_value)
     {
         error::refuse(read_only_refusal());
@@ -3677,12 +3691,18 @@ impl Connection {
     /// Run `f` with writes switched off on the writer (`PRAGMA query_only`, as a reader has
     /// it). A transaction block's writer is not here: this is for a call of its own.
     fn without_writes<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        // also after an ON that was interrupted, which SQLite has applied already, and a panic
+        struct Back<'a>(&'a Connection);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                let off = "PRAGMA query_only = OFF";
+                // SQLite applies it while it prepares, so an interrupt of the step leaves it off
+                let _ = self.0.own(|| self.0.conn.execute_batch(off));
+            }
+        }
+        let _back = Back(self);
         self.own(|| self.conn.execute_batch("PRAGMA query_only = ON"))?;
-        let out = f();
-        let restored = self.own(|| self.conn.execute_batch("PRAGMA query_only = OFF"));
-        let out = out?;
-        restored?;
-        Ok(out)
+        f()
     }
 
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
@@ -3733,9 +3753,11 @@ impl Connection {
             return;
         }
         let ask = |sql: &str| -> rusqlite::Result<bool> {
-            self.statements
-                .take(&self.conn, sql)?
-                .query_row([], |r| r.get(0))
+            self.own(|| {
+                self.statements
+                    .take(&self.conn, sql)?
+                    .query_row([], |r| r.get(0))
+            })
         };
         if self.seen.recheck.swap(false, Ordering::Relaxed) {
             // kept when the recheck fails: a read on the writer is right either way

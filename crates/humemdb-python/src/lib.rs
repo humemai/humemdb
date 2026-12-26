@@ -381,8 +381,7 @@ fn key(path: &Path) -> PathBuf {
     p
 }
 
-/// What a statement runs on: the shared `Database` (each call its own transaction), or the
-/// connection's open transaction block.
+/// The refusal of a read that never writes in a block that can.
 fn read_in_write_block() -> humemdb::Error {
     humemdb::Error::Misuse(
         "read() and read_cypher() are not taken in a `with` block that can write: use execute() \
@@ -391,6 +390,8 @@ fn read_in_write_block() -> humemdb::Error {
     )
 }
 
+/// What a statement runs on: the shared `Database` (each call its own transaction), or the
+/// connection's open transaction block.
 enum Target<'a> {
     Db(&'a Database),
     Tx(&'a OwnedTransaction),

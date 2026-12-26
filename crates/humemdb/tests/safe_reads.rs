@@ -101,6 +101,56 @@ fn a_read_never_writes() {
 }
 
 #[test]
+fn a_read_on_the_writer_runs_there_however_large() {
+    let dir = folder("large");
+    let mut options = Options::default();
+    options.readers = 0;
+    let db = Database::open_with(dir.join("a.db"), options).unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) \
+         INSERT INTO person SELECT i FROM n",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let rows = db
+            .read_cypher("MATCH (p:person) RETURN count(*)", &[])
+            .unwrap();
+        assert_eq!(rows.to_values(), [[Value::Integer(200_000)]]);
+        let rows = db.read("SELECT count(*) FROM person", &[]).unwrap();
+        assert_eq!(rows.to_values(), [[Value::Integer(200_000)]]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // a name that only contains the word is read by a reader, also while a block holds the writer
+    let dir = folder("named");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute("CREATE TABLE exchanges(a)", &[]).unwrap();
+    let block = db.begin().unwrap();
+    db.read("SELECT * FROM exchanges", &[]).unwrap();
+    drop(block);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_statement_leaves_no_temporary_objects_behind() {
+    let dir = folder("recheck");
+    let db = filled(Database::open_with(dir.join("a.db"), restricted()).unwrap());
+    db.transaction(|tx| {
+        let twice = vec![vec![Value::Integer(5)], vec![Value::Integer(5)]];
+        assert!(
+            tx.query_many("INSERT INTO person(id) VALUES (?)", &twice)
+                .is_err()
+        );
+        Ok(())
+    })
+    .unwrap();
+    // refused if the handle took the failed look at its temp objects for a yes
+    db.read_transaction(|tx| tx.query("SELECT 1", &[]).map(drop))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_restricted_database_reaches_no_other_file() {
     let dir = folder("restricted");
     let other = dir.join("other.db");

@@ -410,6 +410,23 @@ fn a_list_that_is_read_elsewhere_stays_a_list() {
         assert!(builds_a_list(db, q), "{q}");
         db.cypher(q, &[]).unwrap_or_else(|e| panic!("{q}: {e}"));
     }
+    // the list is gone after a `WITH` that does not name it, and the next part of a UNION has its own
+    let wrote = "MATCH (x)-[:wrote]->(m:Message)";
+    for q in [
+        format!("{collect}WITH collect(f) AS l UNWIND l AS x {wrote} WITH x.id AS id RETURN *"),
+        format!(
+            "{collect}WITH collect(f) AS l UNWIND l AS x {wrote} RETURN m.id AS id UNION ALL {collect}WITH collect(f) AS l UNWIND l AS x {wrote} RETURN x.id AS id"
+        ),
+    ] {
+        assert!(!builds_a_list(db, &q), "{q}");
+        assert!(!rows(db, &q).is_empty(), "{q}");
+    }
+    // a second list that only gives values keeps its order, though the first gives nodes
+    let q = format!(
+        "{collect}WITH collect(f) AS l UNWIND l AS x {wrote} WITH m ORDER BY m.len DESC WITH collect(DISTINCT m) AS ms UNWIND ms AS y RETURN y.len LIMIT 1"
+    );
+    assert!(builds_a_list(db, &q), "{q}");
+    assert_eq!(ints(db, &q), [[2]]);
     // two columns of one name are an error, whether or not one is the list
     let q = "MATCH (p:person) WITH collect(p) AS l, p AS l UNWIND l AS x MATCH (x) RETURN x.id";
     let e = db.cypher(q, &[]).expect_err(q).to_string();

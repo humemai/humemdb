@@ -1079,23 +1079,27 @@ pub fn resolve_with(
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
 ) -> Result<Bound, Error> {
-    let bound = resolve_clauses(text, query, mapping, param_types, false);
     // what runs with the elements of a list as values keeps its answer, and the order of its list
-    let unwinds = |c: &[ast::Clause]| matches!(c, [ast::Clause::With(_), ast::Clause::Unwind(_)]);
-    if bound.is_ok() || !query.clauses.windows(2).any(unwinds) {
-        return bound;
+    let mut bound = resolve_clauses(text, query, mapping, param_types, 0);
+    for (i, c) in query.clauses.windows(2).enumerate() {
+        if bound.is_ok() {
+            break;
+        }
+        if matches!(c, [ast::Clause::With(_), ast::Clause::Unwind(_)]) {
+            bound = resolve_clauses(text, query, mapping, param_types, i + 1);
+        }
     }
-    resolve_clauses(text, query, mapping, param_types, true)
+    bound
 }
 
-/// `unwound`: whether an `UNWIND` right after its `collect()` gives nodes and relationships (see
-/// [`Resolver::unwound_collect`]) instead of values.
+/// `unwound`: among how many of the first clauses an `UNWIND` right after its `collect()` gives nodes and
+/// relationships (see [`Resolver::unwound_collect`]) instead of values.
 fn resolve_clauses(
     text: &str,
     query: &ast::Query,
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
-    unwound: bool,
+    unwound: usize,
 ) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
@@ -1165,7 +1169,7 @@ fn resolve_clauses(
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => {
                 // not after a write, where a `WITH` only passes rows on
-                let unwound = (unwound && !clauses.iter().any(writes_graph))
+                let unwound = (i < unwound && !clauses.iter().any(writes_graph))
                     .then(|| r.unwound_collect(p, &query.clauses[i + 1..]))
                     .flatten();
                 let (projection, took) = r.projection(p, false, unwound)?;
@@ -3091,7 +3095,7 @@ impl Resolver<'_> {
                         return Err(self.refuse(
                             "read.with",
                             np.span,
-                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c). An element of a list is not matched either, unless it comes from WITH collect(n) AS ns UNWIND ns AS n, with only grouping keys beside the collect(), no write before it, and nothing later reading ns: otherwise match it again by its key, as in MATCH (m:Label {id: n.id})",
+                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c). An element of a list is not matched either, unless it comes from WITH collect(n) AS ns UNWIND ns AS n, with only grouping keys beside the collect(), no ORDER BY, LIMIT, or WHERE on that WITH, no write before it, and nothing later reading ns: otherwise match it again by its key, as in MATCH (m:Label {id: n.id})",
                         ));
                     }
                     return Err(self.semantic(
@@ -3519,14 +3523,21 @@ impl Resolver<'_> {
             var.kind,
             VarKind::Node { .. } | VarKind::Relationship { .. }
         );
-        // `*` passes the list on until a `WITH` that does not name it
-        let star = rest[1..]
-            .iter()
-            .any(|c| matches!(c, ast::Clause::With(p) | ast::Clause::Return(p) if p.star));
+        // `*` passes the list on, until a `WITH` without it
+        let star = rest.iter().find_map(|c| match c {
+            ast::Clause::With(p) | ast::Clause::Return(p) => Some(p.star),
+            _ => None,
+        });
+        // the next part of a `UNION` has variables of its own
+        let end = rest.iter().find_map(|c| match c {
+            ast::Clause::Union { span, .. } => Some(span.start),
+            _ => None,
+        });
+        let after = &self.text[x.span.end..end.unwrap_or(self.text.len())];
         (name.text.eq_ignore_ascii_case("collect")
             && entity
-            && !star
-            && !names(&self.text[x.span.end..], list))
+            && star != Some(true)
+            && !names(after, list))
         .then_some((at, x))
     }
 

@@ -1,3 +1,7 @@
+# Changes in 0.9.0
+
+- Python: `cypher()`, `advise()`, and `explain()` take any mapping as parameters, not only a `dict`. A tuple or a list raises `ProgrammingError`, which says to give parameters by name; it was a `TypeError` that did not.
+
 # Changes in 0.8.1
 
 - A vector search with a filter reads far fewer rows, in SQL and in Cypher. The filter selects its rows once, their 8-bit codes are compared in memory, and only the best few vectors are read from the file. An index on the filtered column (`CREATE INDEX`) makes the most of it.

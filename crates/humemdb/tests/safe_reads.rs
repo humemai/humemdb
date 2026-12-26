@@ -200,7 +200,7 @@ fn a_restricted_database_reaches_no_other_file() {
             "{sql}"
         );
     }
-    // in the middle of a script, the whole script is refused
+    // in the middle of a script, the script fails at it, and what ran before it stays
     let script = "INSERT INTO person VALUES (5, 'e'); ATTACH 'x.db' AS x";
     assert!(db.execute_batch(script).is_err());
     let load = db
@@ -271,6 +271,21 @@ fn a_restricted_database_still_works() {
         ] {
             db.query(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
+        // the temporary tables that a Cypher write leaves behind take no other name
+        for write in [
+            "MATCH (p:person) WITH p SET p.name = p.name RETURN p.id",
+            "MATCH (p:person) OPTIONAL MATCH (p)-[r:knows]->(q) SET p.name = p.name RETURN q.id",
+        ] {
+            db.cypher(write, &[])
+                .unwrap_or_else(|e| panic!("{write}: {e}"));
+        }
+        let mut forbidden = 0;
+        for held in ["humemdb_held", "humemdb_gone", "humemdb_carried"] {
+            let sql = format!("ALTER TABLE temp.{held} RENAME TO person_too");
+            let refused = db.execute(&sql, &[]).expect_err(&sql);
+            forbidden += usize::from(refused.code() == "forbidden");
+        }
+        assert!(forbidden > 0, "no temporary table of a Cypher write to try");
         // and the same harmless reads through the read that never writes
         for sql in [
             "PRAGMA table_info(person)",
@@ -278,6 +293,10 @@ fn a_restricted_database_still_works() {
             "SELECT name FROM pragma_table_info('person')",
             "SELECT name FROM pragma_table_list",
             "PRAGMA user_version",
+            "PRAGMA journal_mode",
+            "PRAGMA foreign_keys",
+            "PRAGMA integrity_check",
+            "EXPLAIN QUERY PLAN SELECT * FROM person WHERE id = last_insert_rowid()",
             "SELECT changes()",
             "SELECT total_changes()",
             "SELECT last_insert_rowid()",

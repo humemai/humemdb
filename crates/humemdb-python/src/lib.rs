@@ -384,8 +384,8 @@ fn key(path: &Path) -> PathBuf {
 /// The refusal of a read that never writes in a block that can.
 fn read_in_write_block() -> humemdb::Error {
     humemdb::Error::Misuse(
-        "read() and read_cypher() are not taken in a `with` block that can write: use execute() \
-         or cypher() there, or `conn.transaction(read_only=True)`"
+        "read() and read_cypher() are not taken in a transaction that can write: use execute() \
+         or cypher() there, or end it, or use `conn.transaction(read_only=True)`"
             .into(),
     )
 }

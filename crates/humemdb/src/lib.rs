@@ -938,7 +938,7 @@ impl Database {
             }
             .read(sql, params);
             own_state = read.is_err()
-                && sql_kind(start) == Kind::Read
+                && (sql_kind(start) == Kind::Read || explains_a_read(start))
                 && conn.seen.state.load(Ordering::Relaxed);
             read
         });
@@ -3274,6 +3274,10 @@ fn authorize(
         {
             local(seen)
         }
+        A::AlterTable {
+            database_name: "temp",
+            ..
+        } => local(seen),
         A::Function { function_name }
             if STATE_FUNCTIONS
                 .iter()
@@ -3406,6 +3410,11 @@ fn forbidden(seen: &Seen, ctx: &AuthContext<'_>) -> Option<Message> {
         A::CreateTable { .. } | A::CreateView { .. } if ctx.database_name == Some("temp") => {
             temporary()
         }
+        // a rename would give a table of HumemDB's own the name of one of the file's
+        A::AlterTable {
+            database_name: "temp",
+            ..
+        } => temporary(),
         A::CreateVtable { .. } | A::DropVtable { .. } if ctx.database_name == Some("temp") => {
             temporary()
         }
@@ -4684,9 +4693,12 @@ impl Connection {
     /// What [`Database::read`] takes and a read-only transaction does not: a PRAGMA that only
     /// reads, and a query of the connection's own state.
     fn read_harmless(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        // a PRAGMA that changes something is refused by the authorizer while `reading` is set;
+        // SQLite calls some that only read, such as journal_mode, not read only
+        let pragma = first_word(sql).as_deref() == Some("PRAGMA");
         self.seen.reading.store(true, Ordering::Relaxed);
         let out = self.prepare_as(sql, Kind::Other).and_then(|mut st| {
-            if !st.readonly() {
+            if !pragma && !st.readonly() {
                 return Err(read_only_refusal());
             }
             rows(&mut st, params)

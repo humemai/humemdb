@@ -38,6 +38,7 @@ paramstyle: Final[str]
 sqlite_version: Final[str]
 
 class Warning(Exception): ...
+
 class Error(Exception):
     """The base of every error."""
 

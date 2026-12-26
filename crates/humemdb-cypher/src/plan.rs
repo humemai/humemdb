@@ -141,6 +141,9 @@ pub struct WalkPlan {
     /// Whether the statement reads the relationships of a path (`u`), to keep them apart from
     /// those of the rest of the `MATCH`: without it they are not carried out of the walk.
     pub used: bool,
+    /// SQLite may build an index of the walk by its start, and only by it (see
+    /// [`crate::walk_start`]).
+    pub by_start: bool,
 }
 
 /// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
@@ -730,7 +733,8 @@ thread_local! {
 }
 
 /// For the test that compares the two forms of a read: the plans this thread builds while `whole`
-/// is set read every later pattern whole (see `crate::seed`).
+/// is set read every later pattern whole (see `crate::seed`), and search no walk by its start (see
+/// `crate::walk_start`).
 #[doc(hidden)]
 pub fn read_patterns_whole(whole: bool) {
     PATTERNS_WHOLE.with(|w| w.set(whole));
@@ -2021,11 +2025,15 @@ impl Planner<'_> {
         Ok(plan)
     }
 
-    /// Start each later pattern from the rows before it (see [`crate::seed`]). The plan for the
+    /// Start each later pattern from the rows before it (see [`crate::seed`]), and let each walk
+    /// be searched by its start (see [`crate::walk_start`]). The plan for the
     /// analytical copy stays as it is: it reads whole tables well.
     fn restrict_later(&mut self, plan: &mut Plan) {
         if !self.strict && !PATTERNS_WHOLE.with(|w| w.get()) {
             crate::seed::later_patterns(plan, &self.shared, self.m);
+            if self.walked {
+                crate::walk_start::search_by_start(plan, true, self.m);
+            }
         }
     }
 
@@ -2935,6 +2943,7 @@ impl Planner<'_> {
                 lo,
                 end: to_label,
                 used: false,
+                by_start: false,
             }),
             alias: alias.clone(),
         };

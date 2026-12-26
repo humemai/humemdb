@@ -243,7 +243,7 @@ fn restrict_walks(
 }
 
 /// The walks that one branch of a pattern joins, by their alias.
-fn walks(branch: &Plan) -> Vec<&str> {
+pub(crate) fn walks(branch: &Plan) -> Vec<&str> {
     match branch {
         Plan::Project { input, .. } | Plan::Filter { input, .. } => walks(input),
         Plan::Join { left, right, .. } => {
@@ -257,7 +257,7 @@ fn walks(branch: &Plan) -> Vec<&str> {
     }
 }
 
-fn walk_mut<'p>(p: &'p mut Plan, name: &str) -> Option<&'p mut WalkPlan> {
+pub(crate) fn walk_mut<'p>(p: &'p mut Plan, name: &str) -> Option<&'p mut WalkPlan> {
     match p {
         Plan::Walk { walk, alias } => (alias == name).then(|| walk.as_mut()),
         p => parts(p).1.into_iter().find_map(|c| walk_mut(c, name)),
@@ -265,7 +265,7 @@ fn walk_mut<'p>(p: &'p mut Plan, name: &str) -> Option<&'p mut WalkPlan> {
 }
 
 /// The column of the walk `walk` that the term joins to `key`, when it is one of its start.
-fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> {
+pub(crate) fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> {
     let SExpr::Binary(SqlOp::Eq, a, b) = term else {
         return None;
     };
@@ -579,7 +579,7 @@ fn and(a: SExpr, b: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
 }
 
-fn conjuncts<'e>(e: &'e SExpr, out: &mut Vec<&'e SExpr>) {
+pub(crate) fn conjuncts<'e>(e: &'e SExpr, out: &mut Vec<&'e SExpr>) {
     match e {
         SExpr::Binary(SqlOp::And, a, b) => {
             conjuncts(a, out);
@@ -590,7 +590,7 @@ fn conjuncts<'e>(e: &'e SExpr, out: &mut Vec<&'e SExpr>) {
 }
 
 /// The tables of one branch of a pattern, each with its alias.
-fn tables(branch: &Plan) -> Vec<(&str, &str)> {
+pub(crate) fn tables(branch: &Plan) -> Vec<(&str, &str)> {
     match branch {
         Plan::Scan { table, alias } => vec![(table, alias)],
         Plan::Expand {

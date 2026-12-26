@@ -219,7 +219,7 @@ pub struct Mapping {
     /// The search indexes of the record whose objects no longer fit the database (#817), by index
     /// name, with the refusal text that a search, a write, or a second `CREATE` of the index
     /// returns. Set by [`Mapping::check_search`]; an index that is not listed is whole.
-    pub broken: BTreeMap<String, String>,
+    pub broken: BTreeMap<String, (String, usize)>,
     /// The collation of each `(table, column)` that has another one than `BINARY`, set by
     /// [`Mapping::collate`]. A column that is not listed is compared as `BINARY`: a caller
     /// that leaves a column's collation out gets that collation's answers from SQL, which
@@ -1144,13 +1144,17 @@ impl Mapping {
             }
             let mut problem = None;
             if r.kind == "VECTOR" && parse_json_strings(&r.columns).is_none_or(|c| c.len() != 1) {
-                let fix = format!(
+                let why = format!(
                     "the vector index {} is broken: its record in humemdb_objects does not name one \
-                     column: run DROP INDEX `{}`, then CREATE VECTOR INDEX on the column again",
-                    r.name,
+                     column: ",
+                    r.name
+                );
+                let at = why.len();
+                let text = format!(
+                    "{why}run DROP INDEX `{}`, then CREATE VECTOR INDEX on the column again",
                     r.name.replace('`', "``")
                 );
-                broken.insert(r.name.clone(), fix);
+                broken.insert(r.name.clone(), (text, at));
                 continue;
             }
             if find("table", &r.object).is_none() {
@@ -1186,19 +1190,23 @@ impl Mapping {
 
     /// The text that refuses a use of a search index that does not fit its table (#817): the
     /// index, what is wrong, and the statements that make it again.
-    fn search_fix(&self, r: &Recorded, problem: &str) -> String {
-        format!(
+    fn search_fix(&self, r: &Recorded, problem: &str) -> (String, usize) {
+        let why = format!(
             "the {} index {} of the table {} does not fit it: {problem}, which happens when the \
              table was dropped and made again, or rebuilt, outside HumemDB, so a search would \
-             answer from the rows of the old table. Make the index again: {}",
+             answer from the rows of the old table. ",
             if r.kind == "VECTOR" {
                 "vector"
             } else {
                 "full-text"
             },
             r.name,
-            r.table,
-            self.search_statements(r)
+            r.table
+        );
+        let at = why.len();
+        (
+            format!("{why}Make the index again: {}", self.search_statements(r)),
+            at,
         )
     }
 
@@ -1254,7 +1262,12 @@ impl Mapping {
 
     /// The refusal for a search index that does not fit its table, if `name` is one (#817).
     pub fn broken_index(&self, name: &str) -> Option<&str> {
-        self.broken.get(name).map(String::as_str)
+        self.broken.get(name).map(|(text, _)| text.as_str())
+    }
+
+    /// [`Mapping::broken_index`] as what is wrong and the statements that mend it.
+    pub fn broken_index_parts(&self, name: &str) -> Option<(&str, &str)> {
+        self.broken.get(name).map(|(text, at)| text.split_at(*at))
     }
 
     /// The refusal for a write to a vector column that a broken index covers (#817).

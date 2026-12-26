@@ -6,6 +6,7 @@
 - Cypher: `n.embedding IN $lists` and `CASE n.embedding WHEN $list` find the vectors that `n.embedding = $list` finds. They missed a vector whose numbers were rounded when it was stored ([#1129](https://github.com/humemai/humemdb/issues/1129)).
 - SQL: `DROP INDEX name` drops a vector or a full-text index. Only Cypher's `DROP INDEX` did, and `DROP INDEX IF EXISTS` in SQL left the index there without a word ([#1131](https://github.com/humemai/humemdb/issues/1131)).
 - Rust, in the crate `humemdb-cypher`: `NewVectorIndex` has a field `vector_type`, and so has the record of an index in a `Mapping`.
+- Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
 
 # Changes in 0.8.1
 

@@ -1007,7 +1007,7 @@ impl Database {
                 {
                     return Err(crate::Error::Misuse(format!(
                         "shadow mode: the copy and SQLite disagree on `{sql}` ({params:?}): {why}"
-                    )));
+                    ).into()));
                 }
                 let mut rows = rows;
                 rows.from_copy = true;

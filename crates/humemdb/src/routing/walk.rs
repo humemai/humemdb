@@ -14,8 +14,9 @@
 //! * `LIKE` of a column against a written pattern compares both in lower case ASCII;
 //! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
-//! * in `OVER`, `ORDER BY` says where NULL goes; where the order of tied rows decides the answer, a window over
-//!   the whole partition first looks for ties and gives up when it finds some;
+//! * in `OVER`, `ORDER BY` says where NULL goes; where the order of tied rows decides the answer, each row
+//!   first looks for a row that ties with it (`lag` and `lead` also beside it, or in the whole partition when they
+//!   look further than one row) and gives up when there is one;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
@@ -1665,6 +1666,8 @@ impl Walk<'_> {
         }
         let (folds, choice) = (self.seen.folds, self.seen.choice);
         let mark = self.loose.len();
+        // how many rows away `lag` and `lead` look
+        let mut shift = 1;
         let (call, ex) = match args {
             None if name == "count" => ("count(*)".to_string(), Ex::new(T::Integer)),
             Some([]) if ranking => (format!("{name}()"), Ex::new(T::Integer)),
@@ -1677,6 +1680,7 @@ impl Walk<'_> {
                 if let Some(offset) = rest.first() {
                     match offset {
                         Expr::Literal(Literal::Numeric(n)) if n.parse::<i32>().is_ok() => {
+                            shift = n.parse::<i32>().unwrap_or(0);
                             texts.push((*n).to_string());
                         }
                         _ => {
@@ -1813,13 +1817,34 @@ impl Walk<'_> {
                     "a frame of ROWS without ORDER BY: the order of the rows decides it".into(),
                 );
             }
-            // asked of the whole partition, not of the row: a `WHERE` may drop the rows that tie before this
-            // is evaluated, and their order still decides what another row gets
-            let keys: Vec<&str> = order.iter().map(|(_, t)| t.as_str()).collect();
-            let whole = by(&partition);
+            // The rows before a row that ties with none are the same in any order of the others, and so is its number,
+            // and a count, sum, or extreme up to it. What `lag` and `lead` take from the next row to it is sure when
+            // that row ties with none either. A `WHERE` may drop rows that tie before this is evaluated: no other row
+            // depends on them. DuckDB reads these counts off the order it has sorted for the window itself.
+            let rows = |frame: &str| format!("count(*) OVER ({spec} {frame})");
+            let own = rows("RANGE BETWEEN CURRENT ROW AND CURRENT ROW");
+            let tied = match (name.as_str(), shift) {
+                ("lag", 1) => format!(
+                    "{own} > 1 OR {} > 2",
+                    rows("GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW")
+                ),
+                ("lead", 1) => format!(
+                    "{own} > 1 OR {} > 2",
+                    rows("GROUPS BETWEEN CURRENT ROW AND 1 FOLLOWING")
+                ),
+                // further away, the whole partition must have no ties
+                ("lag" | "lead", _) => {
+                    let keys: Vec<&str> = order.iter().map(|(_, t)| t.as_str()).collect();
+                    let whole = by(&partition);
+                    format!(
+                        "count(DISTINCT row({})) OVER ({whole}) < count(*) OVER ({whole})",
+                        keys.join(", ")
+                    )
+                }
+                _ => format!("{own} > 1"),
+            };
             sql = format!(
-                "CASE WHEN count(DISTINCT row({})) OVER ({whole}) < count(*) OVER ({whole}) THEN error('{GAVE_UP}rows tie in the order of a window') ELSE {sql} END",
-                keys.join(", ")
+                "CASE WHEN {tied} THEN error('{GAVE_UP}rows tie in the order of a window') ELSE {sql} END"
             );
         }
         // DuckDB does not know a `count`, `sum`, or `avg`, or a rank, before it reads the rows

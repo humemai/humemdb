@@ -9,6 +9,7 @@
 //! Recognising the shape is a scan of tokens, not a SQL parser (#22, #49): whatever it does not
 //! recognise stays as written and is an exact scan, which gives the same rows.
 
+use crate::Message;
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 
@@ -852,10 +853,13 @@ struct Operand {
 
 const NEST: &str = "wrap each operand of a distance operator in parentheses, as in `(a) <=> (b)`";
 
-fn chain(symbol: &str) -> String {
-    format!(
-        "`{symbol}` is next to another distance operator, and a distance is a number, not a \
-         vector: compare the distances instead, as in `(a <=> b) < (c <=> d)`"
+fn chain(symbol: &str) -> Message {
+    Message::with_fix(
+        format!(
+            "`{symbol}` is next to another distance operator, and a distance is a number, not a \
+             vector: "
+        ),
+        "compare the distances instead, as in `(a <=> b) < (c <=> d)`",
     )
 }
 
@@ -881,7 +885,7 @@ fn cast_name<'a>(sql: &'a str, toks: &[Tok], j: usize) -> Option<&'a str> {
 /// The fix for a statement that SQLite could not parse and that holds PostgreSQL's `x::type` cast
 /// of something that is not a vector (#618): SQLite has no such cast (its SQL is SQLite's, #11),
 /// so the error names the form SQLite reads. `None` when the text holds no such cast.
-pub(crate) fn cast_hint(sql: &str) -> Option<String> {
+pub(crate) fn cast_hint(sql: &str) -> Option<Message> {
     if !sql.contains("::") {
         return None;
     }
@@ -901,11 +905,16 @@ pub(crate) fn cast_hint(sql: &str) -> Option<String> {
         "text" | "varchar" | "char" | "uuid" | "json" | "jsonb" => "CAST(x AS TEXT)".to_owned(),
         _ => "CAST(x AS INTEGER), CAST(x AS REAL) or CAST(x AS TEXT)".to_owned(),
     };
-    Some(format!(
-        "`::{name}` is PostgreSQL's cast, and HumemDB's SQL is SQLite's, which has no `::` cast \
-         (only `::vector` on a vector is read): write {form} for `x::{name}` (date(x) and \
-         datetime(x) read a date or time text; CAST(x AS INTEGER), CAST(x AS REAL) and CAST(x AS \
-         TEXT) convert), and the same around a parameter, as in date(?)"
+    Some(Message::with_fix(
+        format!(
+            "`::{name}` is PostgreSQL's cast, and HumemDB's SQL is SQLite's, which has no `::` \
+             cast (only `::vector` on a vector is read): "
+        ),
+        format!(
+            "write {form} for `x::{name}` (date(x) and datetime(x) read a date or time text; \
+             CAST(x AS INTEGER), CAST(x AS REAL) and CAST(x AS TEXT) convert), and the same around \
+             a parameter, as in date(?)"
+        ),
     ))
 }
 
@@ -960,7 +969,7 @@ fn join_after(sql: &str, toks: &[Tok], i: usize) -> bool {
 /// so the statement would return rows that DuckDB does not. The word is refused when it stands
 /// unquoted, without `AS`, right after a table (a name, `schema.name` or a `)`) and right before
 /// a join, and the statement uses it nowhere else as a name (as in `anti.x`). `Ok` otherwise.
-pub(crate) fn duckdb_join_hint(sql: &str) -> Result<(), String> {
+pub(crate) fn duckdb_join_hint(sql: &str) -> Result<(), Message> {
     if !has_duckdb_join_word(sql) {
         return Ok(());
     }
@@ -1006,22 +1015,26 @@ pub(crate) fn duckdb_join_hint(sql: &str) -> Result<(), String> {
             _ => "a join on row_number() OVER () of both sides",
         };
         let upper = w.to_ascii_uppercase();
-        return Err(format!(
-            "`{upper} JOIN` is DuckDB's join, and HumemDB's SQL is SQLite's, which reads `{w}` as \
-             a name for the table before it and would join plainly, with other rows: write {form} \
-             instead (or `AS {w}` if `{w}` is meant as a name)"
+        return Err(Message::with_fix(
+            format!(
+                "`{upper} JOIN` is DuckDB's join, and HumemDB's SQL is SQLite's, which reads `{w}` \
+                 as a name for the table before it and would join plainly, with other rows: "
+            ),
+            format!("write {form} instead (or `AS {w}` if `{w}` is meant as a name)"),
         ));
     }
     Ok(())
 }
 
-fn check_cast(name: &str) -> Result<(), String> {
+fn check_cast(name: &str) -> Result<(), Message> {
     if name.eq_ignore_ascii_case("vector") {
         Ok(())
     } else {
-        Err(format!(
-            "`::{name}` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop \
-             the cast, or write `::vector`"
+        Err(Message::with_fix(
+            format!(
+                "`::{name}` is not supported: HumemDB vectors are float32, pgvector's `vector`: "
+            ),
+            "drop the cast, or write `::vector`",
         ))
     }
 }
@@ -1073,7 +1086,7 @@ fn strip_casts(
     toks: &[Tok],
     mut a: usize,
     mut b: usize,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize), Message> {
     // the last state that lost a cast (or the operand itself): groups above it are dropped only
     // when a cast was found under them
     let mut kept = (a, b);
@@ -1134,16 +1147,24 @@ fn strip_casts(
     }
 }
 
-fn too_much(limit: usize) -> String {
-    format!(
-        "an operand of a distance operator is wrapped in too many casts or parentheses (more than \
-         {limit} levels, or more work than that): drop the extra casts and parentheses"
+fn too_much(limit: usize) -> Message {
+    Message::with_fix(
+        format!(
+            "an operand of a distance operator is wrapped in too many casts or parentheses (more \
+             than {limit} levels, or more work than that): "
+        ),
+        "drop the extra casts and parentheses",
     )
 }
 
 /// The operand that ends just before the operator at token `op`.
-fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Operand, String> {
-    let missing = || format!("`{symbol}` has no vector on its left: write `column {symbol} query`");
+fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Operand, Message> {
+    let missing = || {
+        Message::with_fix(
+            format!("`{symbol}` has no vector on its left: "),
+            format!("write `column {symbol} query`"),
+        )
+    };
     let mut j = op.checked_sub(1).ok_or_else(missing)?;
     let whole_end = toks[j].e;
     // casts: `x::vector` and `x::vector(3)`
@@ -1202,8 +1223,9 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
     };
     if let Some(prev) = start.checked_sub(1).map(|k| &toks[k]) {
         if arithmetic(prev) {
-            return Err(format!(
-                "the left operand of `{symbol}` follows an operator: {NEST}"
+            return Err(Message::with_fix(
+                format!("the left operand of `{symbol}` follows an operator: "),
+                NEST,
             ));
         }
         if start >= 3 && vector_operator(toks, start - 3).is_some() {
@@ -1218,9 +1240,13 @@ fn operand_before(sql: &str, toks: &[Tok], op: usize, symbol: &str) -> Result<Op
 }
 
 /// The operand that starts at token `from`, just after an operator.
-fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<Operand, String> {
-    let missing =
-        || format!("`{symbol}` has no vector on its right: write `column {symbol} query`");
+fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<Operand, Message> {
+    let missing = || {
+        Message::with_fix(
+            format!("`{symbol}` has no vector on its right: "),
+            format!("write `column {symbol} query`"),
+        )
+    };
     let t = *toks.get(from).ok_or_else(missing)?;
     let mut j = from;
     match t.kind {
@@ -1262,8 +1288,9 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
     }
     if let Some(next) = toks.get(j + 1) {
         if arithmetic(next) {
-            return Err(format!(
-                "the right operand of `{symbol}` is followed by an operator: {NEST}"
+            return Err(Message::with_fix(
+                format!("the right operand of `{symbol}` is followed by an operator: "),
+                NEST,
             ));
         }
         if vector_operator(toks, j + 1).is_some() {
@@ -1284,7 +1311,7 @@ fn operand_after(sql: &str, toks: &[Tok], from: usize, symbol: &str) -> Result<O
 /// JSON array bound as text, or a float32 blob is a vector as it is); another cast is refused.
 /// The result is the form that is answered from a vector index, so `ORDER BY col <=> ? LIMIT k`
 /// runs as `ORDER BY vector_distance(col, ?, 'cosine') LIMIT k` does.
-pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>, Message> {
     use std::borrow::Cow;
     if !has_pgvector_operator(sql) {
         return Ok(Cow::Borrowed(sql));
@@ -1336,19 +1363,21 @@ fn emit(
     to: usize,
     depth: usize,
     out: &mut String,
-) -> Result<(), String> {
+) -> Result<(), Message> {
     let mut pos = from;
     while let Some(f) = found.get(*at).filter(|f| f.left.whole.0 < to) {
         if depth >= MAX_NESTING {
-            return Err(format!(
-                "distance operators are nested more than {MAX_NESTING} deep: write the inner \
-                 distance as a subquery or a CTE, or call vector_distance(a, b, metric) yourself"
+            return Err(Message::with_fix(
+                format!("distance operators are nested more than {MAX_NESTING} deep: "),
+                "write the inner distance as a subquery or a CTE, or call \
+                 vector_distance(a, b, metric) yourself",
             ));
         }
         // an operator whose operand runs past the span that holds it cannot be written inside it
         if f.right.whole.1 > to || f.left.whole.0 < pos {
-            return Err(format!(
-                "a distance operator is nested in a way that cannot be read: {NEST}"
+            return Err(Message::with_fix(
+                "a distance operator is nested in a way that cannot be read: ",
+                NEST,
             ));
         }
         *at += 1;
@@ -1413,7 +1442,7 @@ const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON tabl
 
 /// `None` when the statement is not `CREATE VECTOR INDEX name ON ...`; `Some(Err)` when it is but
 /// is malformed.
-pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String>> {
+pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, Message>> {
     // comments are skipped: `CREATE INDEX ... USING hnsw (...) /* note */` is the same statement
     let toks = tokens_in(sql, true)?;
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
@@ -1448,7 +1477,7 @@ const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column 
 /// cannot parse is read: the method word is an alias and chooses no algorithm, the operator class
 /// sets the metric, and a `WITH (...)` list is refused, never ignored. `None` for a `CREATE INDEX`
 /// without `USING` after the table name (SQLite's own statement).
-fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, String>> {
+fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, Message>> {
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
     let p = |i: usize, c: u8| toks.get(i).is_some_and(|t| t.kind == K::Punct(c));
     let mut i = 2;
@@ -1473,7 +1502,10 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
         return None;
     }
     i += 3;
-    let bad = |what: &str| Err(format!("CREATE INDEX ... USING: {what}: {PGVECTOR_FIX}"));
+    let bad = |what: &str| {
+        let why = format!("CREATE INDEX ... USING: {what}: ");
+        Err(Message::with_fix(why, PGVECTOR_FIX))
+    };
     let Some(method) = toks.get(i).and_then(|t| ident(sql, t)) else {
         return Some(bad("expected hnsw or ivfflat after USING"));
     };
@@ -1545,8 +1577,8 @@ fn parse_create_rest(
     mut i: usize,
     name: String,
     if_not_exists: bool,
-) -> Result<CreateIndex, String> {
-    let bad = |what: &str| format!("CREATE VECTOR INDEX: {what}: {CREATE_FIX}");
+) -> Result<CreateIndex, Message> {
+    let bad = |what: &str| Message::with_fix(format!("CREATE VECTOR INDEX: {what}: "), CREATE_FIX);
     let p = |i: usize, c: u8| toks.get(i).is_some_and(|t| t.kind == K::Punct(c));
     let table = toks
         .get(i)

@@ -255,9 +255,9 @@ impl Rows {
     fn span(used: usize, add: usize) -> Result<(u32, u32)> {
         match fits(used, add) {
             true => Ok((used as u32, add as u32)),
-            false => Err(Error::ResultTooLarge(crate::Message::fix_from(
-                "the result holds more than 4 GiB of text or bytes: add LIMIT, or read it in ranges",
-                "add LIMIT",
+            false => Err(Error::ResultTooLarge(crate::Message::with_fix(
+                "the result holds more than 4 GiB of text or bytes: ",
+                "add LIMIT, or read it in ranges",
             ))),
         }
     }
@@ -332,9 +332,9 @@ impl Rows {
                 self.count = count;
                 Ok(())
             }
-            None => Err(Error::ResultTooLarge(crate::Message::fix_from(
-                "the result has more than 4 billion rows: add LIMIT, or read it in ranges",
-                "add LIMIT",
+            None => Err(Error::ResultTooLarge(crate::Message::with_fix(
+                "the result has more than 4 billion rows: ",
+                "add LIMIT, or read it in ranges",
             ))),
         }
     }

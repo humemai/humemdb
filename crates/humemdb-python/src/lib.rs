@@ -268,8 +268,11 @@ struct Opened {
 }
 
 /// The refusal of a call that a transaction block does not take.
-fn run_outside(why: &str) -> humemdb::Error {
-    humemdb::Error::Misuse(humemdb::Message::fix_from(why, "run it outside"))
+fn run_outside(call: &str) -> humemdb::Error {
+    humemdb::Error::Misuse(humemdb::Message::with_fix(
+        format!("{call} cannot run inside a transaction block: "),
+        "run it outside",
+    ))
 }
 
 /// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
@@ -1927,9 +1930,7 @@ impl Connection {
     fn checksums(&self, py: Python<'_>) -> PyResult<bool> {
         self.run(py, |t| match t {
             Target::Db(db) => db.checksums(),
-            Target::Tx(_) => Err(run_outside(
-                "checksums() cannot run inside a transaction block: run it outside",
-            )),
+            Target::Tx(_) => Err(run_outside("checksums()")),
         })
     }
 
@@ -1938,9 +1939,7 @@ impl Connection {
     fn enable_checksums(&self, py: Python<'_>) -> PyResult<()> {
         self.run(py, |t| match t {
             Target::Db(db) => db.enable_checksums(),
-            Target::Tx(_) => Err(run_outside(
-                "enable_checksums() cannot run inside a transaction block: run it outside",
-            )),
+            Target::Tx(_) => Err(run_outside("enable_checksums()")),
         })
     }
 

@@ -410,12 +410,12 @@ pub(crate) fn with_declared(
         text.push_str(&format!("EDGE TABLES ({})", list(false)));
     }
     let fit = |why: String| {
-        crate::Error::Misuse(crate::Message::fix_from(
+        crate::Error::Misuse(crate::Message::with_fix(
             format!(
                 "the tables declared by CREATE NODE TABLE and CREATE REL TABLE no longer fit the \
-             database ({why}): restore what they name, or DROP TABLE the table that is gone"
+             database ({why}): "
             ),
-            "restore what",
+            "restore what they name, or DROP TABLE the table that is gone",
         ))
     };
     let def = graph_ddl::parse_declared(&text).map_err(fit)?;
@@ -543,12 +543,12 @@ pub(crate) fn mapping(
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
         let fit = |why: String| {
-            crate::Error::Misuse(crate::Message::fix_from(
+            crate::Error::Misuse(crate::Message::with_fix(
+                format!("the property graph {name} no longer fits the tables ({why}): "),
                 format!(
-                    "the property graph {name} no longer fits the tables ({why}): run DROP PROPERTY \
+                    "run DROP PROPERTY \
                  GRAPH {name}, or restore what it names"
                 ),
-                "run DROP",
             ))
         };
         match graph_ddl::parse(&sql).map_err(fit)? {

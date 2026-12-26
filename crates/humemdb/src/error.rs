@@ -12,11 +12,12 @@ pub struct Message {
 }
 
 impl Message {
-    /// `text`, whose advice is its end from the last `start` on. With no `start` in it, the
-    /// text has no advice.
-    pub fn fix_from(text: impl Into<String>, start: &str) -> Message {
-        let text = text.into();
-        let fix_at = text.rfind(start);
+    /// The message `before` followed by its advice `fix`. `before` ends with what separates
+    /// the two.
+    pub fn with_fix(before: impl Into<String>, fix: impl AsRef<str>) -> Message {
+        let mut text = before.into();
+        let fix_at = Some(text.len());
+        text.push_str(fix.as_ref());
         Message { text, fix_at }
     }
 
@@ -102,8 +103,9 @@ pub enum Error {
 }
 
 /// What a checksum fault says to do (#343).
-const CHECKSUM_FIX: &str = "a page of the database file failed its checksum, so the file was \
-changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the \
+const CHECKSUM_WHY: &str = "a page of the database file failed its checksum, so the file was \
+changed by something other than HumemDB. ";
+const CHECKSUM_FIX: &str = "Restore a backup. If another SQLite program wrote the \
 file (the data is then fine), run humemdb::repair_checksums(path) in Rust or \
 humemdb.repair_checksums(path) in Python on the closed file to write the checksums again";
 
@@ -340,7 +342,7 @@ impl From<rusqlite::Error> for Error {
                 // made reports only that it could not be made (full-text and vector indexes)
                 || (f.code == rusqlite::ErrorCode::Unknown && crate::checksum_fault_seen()))
         {
-            return Error::Corrupt(Message::fix_from(CHECKSUM_FIX, "Restore a backup"));
+            return Error::Corrupt(Message::with_fix(CHECKSUM_WHY, CHECKSUM_FIX));
         }
         if let rusqlite::Error::SqliteFailure(_, Some(m)) = &e
             && let Some((code, message)) = humemdb_cypher::functions::raised(m)

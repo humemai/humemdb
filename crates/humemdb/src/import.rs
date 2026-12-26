@@ -61,12 +61,12 @@ impl Format {
             Some("csv") => Ok(Format::Csv),
             Some("jsonl" | "ndjson") => Ok(Format::JsonLines),
             Some("json") => Ok(Format::JsonArray),
-            _ => Err(Error::Misuse(crate::Message::fix_from(
+            _ => Err(Error::Misuse(crate::Message::with_fix(
                 format!(
-                    "cannot tell the format of {} from its name: pass format='csv', 'jsonl', or 'json'",
+                    "cannot tell the format of {} from its name: ",
                     path.display()
                 ),
-                "pass format=",
+                "pass format='csv', 'jsonl', or 'json'",
             ))),
         }
     }
@@ -894,12 +894,12 @@ struct Stamp {
 }
 
 fn not_regular(path: &Path) -> Error {
-    data(crate::Message::fix_from(
+    data(crate::Message::with_fix(
         format!(
-            "{} is not a regular file: the file is read twice, so a pipe or a device cannot be imported; write it to a file first",
+            "{} is not a regular file: the file is read twice, so a pipe or a device cannot be imported; ",
             path.display()
         ),
-        "write it to a file",
+        "write it to a file first",
     ))
 }
 
@@ -936,12 +936,12 @@ fn open(path: &Path) -> Result<(File, Stamp)> {
 }
 
 fn changed(path: &Path) -> Error {
-    data(crate::Message::fix_from(
+    data(crate::Message::with_fix(
         format!(
-            "{} changed while it was imported (its size, modification time, or content differs between the two passes): nothing was imported, run it again when the file is complete",
+            "{} changed while it was imported (its size, modification time, or content differs between the two passes): nothing was imported, ",
             path.display()
         ),
-        "run it again",
+        "run it again when the file is complete",
     ))
 }
 
@@ -1036,12 +1036,9 @@ impl<R: BufRead> CsvReader<R> {
                             in_q = true;
                             quoted = true;
                         } else {
-                            return Err(data(crate::Message::fix_from(
-                                format!(
-                                    "line {}: a quote inside an unquoted field: quote the whole field and double its quotes",
-                                    self.line
-                                ),
-                                "quote the whole field",
+                            return Err(data(crate::Message::with_fix(
+                                format!("line {}: a quote inside an unquoted field: ", self.line),
+                                "quote the whole field and double its quotes",
                             )));
                         }
                     } else {
@@ -1317,11 +1314,11 @@ fn need_ident(what: &str, s: &str) -> Result<()> {
     if ident_ok(s) {
         Ok(())
     } else {
-        Err(Error::Misuse(crate::Message::fix_from(
+        Err(Error::Misuse(crate::Message::with_fix(
             format!(
-                "{what} `{s}` is not a name that a table can be made with (letters, digits, and _, not starting with a digit): rename it, in the data or in the call"
+                "{what} `{s}` is not a name that a table can be made with (letters, digits, and _, not starting with a digit): "
             ),
-            "rename it",
+            "rename it, in the data or in the call",
         )))
     }
 }
@@ -1399,11 +1396,9 @@ fn find_table<H: Host>(h: &H, name: &str) -> Result<Option<()>> {
     match rows.to_values().first().map(|r| &r[0]) {
         None => Ok(None),
         Some(Value::Text(t)) if t == name => Ok(Some(())),
-        Some(Value::Text(t)) => Err(Error::Misuse(crate::Message::fix_from(
-            format!(
-                "the table `{t}` exists and differs from `{name}` only in case: use `{t}`, or drop it"
-            ),
-            "use `",
+        Some(Value::Text(t)) => Err(Error::Misuse(crate::Message::with_fix(
+            format!("the table `{t}` exists and differs from `{name}` only in case: "),
+            format!("use `{t}`, or drop it"),
         ))),
         Some(_) => Ok(None),
     }
@@ -1621,14 +1616,14 @@ fn cypher_type(t: Option<Ty>) -> &'static str {
 }
 
 fn column_error(table: &str, name: &str, columns: &[String], input: &str) -> Error {
-    Error::Misuse(crate::Message::fix_from(
+    Error::Misuse(crate::Message::with_fix(
+        format!("the table {table} has no column {name}: "),
         format!(
-            "the table {table} has no column {name}: add it with ALTER TABLE {} ADD COLUMN {} <type>, or leave the column out of the {input} (the {input} has {})",
+            "add it with ALTER TABLE {} ADD COLUMN {} <type>, or leave the column out of the {input} (the {input} has {})",
             quote(table),
             quote(name),
             columns.join(", ")
         ),
-        "add it with",
     ))
 }
 
@@ -1663,9 +1658,9 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         Kind::Relationship { name, .. } => (name.as_str(), false),
     };
     if documents && format == Some(Format::Csv) {
-        return Err(Error::Misuse(crate::Message::fix_from(
-            "documents are JSON objects: use a JSON Lines or a JSON array file, or import the CSV as a table",
-            "use a JSON Lines",
+        return Err(Error::Misuse(crate::Message::with_fix(
+            "documents are JSON objects: ",
+            "use a JSON Lines or a JSON array file, or import the CSV as a table",
         )));
     }
     let exists = find_table(h, name)?.is_some();
@@ -1722,16 +1717,18 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
     {
         for (what, col) in [("source", source_key), ("target", target_key)] {
             if !shape.columns.contains(col) {
-                return Err(Error::Misuse(crate::Message::fix_from(
+                return Err(Error::Misuse(crate::Message::with_fix(
                     format!(
-                        "the {input} has no column {col} for the {what} of {name}; its columns are {}: name the columns of the two ends, as in {call}, relationship='{name}', source='{}', target='{}', source_key='{}', target_key='{}')",
-                        shape.columns.join(", "),
+                        "the {input} has no column {col} for the {what} of {name}; its columns are {}: ",
+                        shape.columns.join(", ")
+                    ),
+                    format!(
+                        "name the columns of the two ends, as in {call}, relationship='{name}', source='{}', target='{}', source_key='{}', target_key='{}')",
                         source.as_deref().unwrap_or("<label>"),
                         target.as_deref().unwrap_or("<label>"),
                         shape.columns.first().map_or("<column>", String::as_str),
-                        shape.columns.get(1).map_or("<column>", String::as_str),
+                        shape.columns.get(1).map_or("<column>", String::as_str)
                     ),
-                    "name the columns",
                 )));
             }
         }
@@ -1754,12 +1751,12 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             .map(|c| c.name.as_str())
             .collect();
         if !pk.is_empty() && !pk.contains(&k.as_str()) {
-            return Err(Error::Misuse(crate::Message::fix_from(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 format!(
-                    "key={k} is not the key of {name}, which is {}: leave key= out, or name it",
+                    "key={k} is not the key of {name}, which is {}: ",
                     pk.join(", ")
                 ),
-                "leave key= out",
+                "leave key= out, or name it",
             )));
         }
     }
@@ -1773,20 +1770,16 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         } => {
             for c in ["src", "dst"] {
                 if !table_cols.iter().any(|t| t.name == c) {
-                    return Err(Error::Misuse(crate::Message::fix_from(
-                        format!(
-                            "the relationship table {name} has no column {c}: a relationship table has the columns src and dst, as CREATE REL TABLE makes them"
-                        ),
-                        "a relationship table has",
+                    return Err(Error::Misuse(crate::Message::with_fix(
+                        format!("the relationship table {name} has no column {c}: "),
+                        "a relationship table has the columns src and dst, as CREATE REL TABLE makes them",
                     )));
                 }
             }
             if source_key == target_key {
-                return Err(Error::Misuse(crate::Message::fix_from(
-                    format!(
-                        "source_key and target_key are both {source_key}: name the two columns that hold the ends of {name}"
-                    ),
-                    "name the two columns",
+                return Err(Error::Misuse(crate::Message::with_fix(
+                    format!("source_key and target_key are both {source_key}: "),
+                    format!("name the two columns that hold the ends of {name}"),
                 )));
             }
             if exists {
@@ -1800,11 +1793,11 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                     .filter(|r| matches!(&r[1], Value::Text(f) if f == "src" || f == "dst"))
                     .count();
                 if ends < 2 {
-                    return Err(Error::Misuse(crate::Message::fix_from(
+                    return Err(Error::Misuse(crate::Message::with_fix(
                         format!(
-                            "{name} has no foreign keys on src and dst to node tables, so a graph would not see its rows: declare it with CREATE REL TABLE"
+                            "{name} has no foreign keys on src and dst to node tables, so a graph would not see its rows: "
                         ),
-                        "declare it with",
+                        "declare it with CREATE REL TABLE",
                     )));
                 }
                 for fk in found {
@@ -1817,12 +1810,12 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                         _ => continue,
                     };
                     if given.as_ref().is_some_and(|g| g != to) {
-                        return Err(Error::Misuse(crate::Message::fix_from(
+                        return Err(Error::Misuse(crate::Message::with_fix(
                             format!(
-                                "the {what} of {name} is {to}, not {}: leave out {what}= or name {to}",
+                                "the {what} of {name} is {to}, not {}: ",
                                 given.as_deref().unwrap_or_default()
                             ),
-                            "leave out",
+                            format!("leave out {what}= or name {to}"),
                         )));
                     }
                 }
@@ -2250,12 +2243,12 @@ fn row_error<H: Host>(
                 && r.is_empty()
             {
                 let end = if from == "src" { "source" } else { "target" };
-                return data(crate::Message::fix_from(
+                return data(crate::Message::with_fix(
                     format!(
-                        "{pos}: the {end} of {table} is {to_table} {to} {}, and there is no such {to_table}: import the nodes first",
+                        "{pos}: the {end} of {table} is {to_table} {to} {}, and there is no such {to_table}: ",
                         show(&row[i])
                     ),
-                    "import the nodes",
+                    "import the nodes first",
                 ));
             }
         }
@@ -2330,12 +2323,12 @@ fn create<H: Host>(
                 need_ident("the column", c)?;
             }
             let Some(k) = key else {
-                return Err(Error::Misuse(crate::Message::fix_from(
+                return Err(Error::Misuse(crate::Message::with_fix(
+                    format!("the label {name} has no table yet and a node table needs a key: "),
                     format!(
-                        "the label {name} has no table yet and a node table needs a key: pass key='<the column that identifies a node>' (the {input} has {})",
+                        "pass key='<the column that identifies a node>' (the {input} has {})",
                         columns.join(", ")
                     ),
-                    "pass key=",
                 )));
             };
             if !columns.contains(k) {
@@ -2348,11 +2341,13 @@ fn create<H: Host>(
                     &[Value::Text(name.to_owned())],
                 )?;
                 if !open.is_empty() {
-                    return Err(Error::Misuse(crate::Message::fix_from(
+                    return Err(Error::Misuse(crate::Message::with_fix(
                         format!(
-                            "the label {name} already has nodes in the open graph, and a table for it would split the label in two: move them first (INSERT INTO ... SELECT json_extract(props, ...) FROM humemdb_open_node WHERE kind = '{name}', then DELETE them), or import into a label of another name"
+                            "the label {name} already has nodes in the open graph, and a table for it would split the label in two: "
                         ),
-                        "move them first",
+                        format!(
+                            "move them first (INSERT INTO ... SELECT json_extract(props, ...) FROM humemdb_open_node WHERE kind = '{name}', then DELETE them), or import into a label of another name"
+                        ),
                     )));
                 }
             }
@@ -2378,19 +2373,19 @@ fn create<H: Host>(
         } => {
             for (what, end) in [("source", source), ("target", target)] {
                 let Some(label) = end else {
-                    return Err(Error::Misuse(crate::Message::fix_from(
+                    return Err(Error::Misuse(crate::Message::with_fix(
+                        format!("the relationship type {name} has no table yet: "),
                         format!(
-                            "the relationship type {name} has no table yet: say which labels it joins, as in {call}, relationship='{name}', source='<label>', target='<label>')"
+                            "say which labels it joins, as in {call}, relationship='{name}', source='<label>', target='<label>')"
                         ),
-                        "say which labels",
                     )));
                 };
                 if find_table(h, label)?.is_none() {
-                    return Err(Error::Misuse(crate::Message::fix_from(
+                    return Err(Error::Misuse(crate::Message::with_fix(
+                        format!("the {what} label {label} has no table: "),
                         format!(
-                            "the {what} label {label} has no table: import its nodes first, as in {call}, node='{label}', key='id'), or CREATE NODE TABLE {label}"
+                            "import its nodes first, as in {call}, node='{label}', key='id'), or CREATE NODE TABLE {label}"
                         ),
-                        "import its nodes",
                     )));
                 }
             }

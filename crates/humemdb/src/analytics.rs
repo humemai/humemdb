@@ -1045,23 +1045,23 @@ impl Database {
             .collect::<String>()
             .to_ascii_lowercase();
         if !FIRST_WORDS.contains(&word.as_str()) {
-            return Err(Error::Misuse(crate::Message::fix_from(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 format!(
-                    "an analytical query is read only and starts with one of {}: run a write with \
-                 execute, which SQLite takes",
+                    "an analytical query is read only and starts with one of {}: ",
                     FIRST_WORDS.join(", ")
                 ),
-                "run a write",
+                "run a write with \
+                 execute, which SQLite takes",
             )));
         }
         let file = self.copy_home().map_err(|why| Error::Misuse(why.into()))?;
         // a call inside a transaction block would read the committed data, not the block's: refused
         // before it takes anything
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
-            return Err(Error::Misuse(crate::Message::fix_from(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "this thread holds the writer in an open transaction block: the analytical copy holds \
-                 committed data, so call it outside the block",
-                "call it outside",
+                 committed data, so ",
+                "call it outside the block",
             )));
         }
         // a gated read is the router's, which has just asked
@@ -3069,13 +3069,13 @@ fn step(
 
 /// The error for a file at the copy's path that this code cannot show to be its own.
 fn not_ours(path: &Path, why: &str) -> Error {
-    Error::Open(crate::Message::fix_from(
+    Error::Open(crate::Message::with_fix(
         format!(
             "{} exists and is not an analytical copy that HumemDB made ({why}): HumemDB leaves it as it is. \
-         Move or delete it, and the next analytical call builds the copy there",
+         ",
             path.display()
         ),
-        "Move or delete",
+        "Move or delete it, and the next analytical call builds the copy there",
     ))
 }
 
@@ -3452,9 +3452,9 @@ fn lock_file(path: &Path) -> Result<File> {
         .map_err(|e| Error::Open(format!("{}: {e}", lock.display()).into()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Busy(crate::Message::fix_from(
+        Err(TryLockError::WouldBlock) => Err(Error::Busy(crate::Message::with_fix(
             format!(
-                "another process is building the analytical copy ({} is locked): call again",
+                "another process is building the analytical copy ({} is locked): ",
                 lock.display()
             ),
             "call again",

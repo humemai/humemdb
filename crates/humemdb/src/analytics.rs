@@ -1393,6 +1393,7 @@ impl Database {
                 duck_ns,
                 lost: 0,
                 beaten: 0,
+                stale: false,
             },
         );
     }

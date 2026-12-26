@@ -2492,9 +2492,8 @@ fn a_shape_that_is_slower_on_duckdb_than_on_sqlite_comes_back_to_sqlite_and_is_t
         assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
     }
     assert_eq!(db.route_observed(AGG).1, Some(5e9));
-    // then the figure of DuckDB is forgotten, and the prediction decides again
+    // then the prediction decides again, not that figure
     db.set_route_window(std::time::Duration::ZERO);
-    assert_eq!(db.route_observed(AGG).1, None);
     let again = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
     same(AGG, &sqlite_rows(&db), &again.rows);

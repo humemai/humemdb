@@ -171,6 +171,8 @@ pub(crate) struct Estimate {
     /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
     /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
     pub may_end_early: bool,
+    /// SQLite answers it with counts of whole tables, which no clock can stop: it gets no time first (#951).
+    pub only_counts: bool,
     /// Another value in the statement could give another plan and another engine (#1072): it reads a table with a partial
     /// index, or one whose values `sqlite_stat4` counts, and DuckDB would win with the most common value. The estimate then
     /// holds only for the values it was made with: it is not remembered, and neither is what the read took.
@@ -189,6 +191,8 @@ pub(crate) struct Observed {
     pub lost: u32,
     /// How many times in a row DuckDB took no less than SQLite's price for a read that was sent there (#616).
     pub beaten: u32,
+    /// `duck_ns` kept the shape on SQLite for a whole judgement, so DuckDB runs it once more before it counts again (#616).
+    pub stale: bool,
 }
 
 /// A new observation joins the smoothed one with this weight (one slow outlier moves the figure by half).
@@ -278,7 +282,7 @@ impl Estimate {
             return Some(cost::quick_ns(self.duck_ns(), lost));
         }
         self.duck_observed_ns
-            .filter(|duck| lost == 0 && *duck <= cost::SMALL_NS)
+            .filter(|duck| lost == 0 && !self.only_counts && *duck <= cost::SMALL_NS)
             .filter(|duck| self.sqlite_ns <= duck * cost::OVERPRICED)
     }
 }
@@ -604,13 +608,14 @@ pub(crate) fn estimate(
         || groups.values().all(|steps| steps[0].search);
     // SQLite counts a whole table in one instruction, which no clock can stop: a statement that does that and loops over
     // nothing else gets no time first, a `LIMIT` or not (#951)
-    if est.may_end_early && words.iter().any(|w| w == "count") {
+    if words.iter().any(|w| w == "count") {
         let ops: Vec<String> = c
             .prepare(&format!("EXPLAIN {sql}"))?
             .query_map(params_from_iter(params.iter()), |r| r.get(1))?
             .collect::<rusqlite::Result<_>>()?;
         let loops = |op: &String| matches!(op.as_str(), "Next" | "Prev" | "VNext" | "SorterNext");
-        est.may_end_early = !ops.iter().any(|op| op == "Count") || ops.iter().any(loops);
+        est.only_counts = ops.iter().any(|op| op == "Count") && !ops.iter().any(loops);
+        est.may_end_early &= !est.only_counts;
     }
     // the text is parsed again only where the plan is one scan
     est.whole_table = matches!(groups.values().next(), Some(steps) if groups.len() == 1
@@ -738,7 +743,6 @@ mod tests {
         assert_eq!(cost::quick_ns(0.6e6, 9), cost::QUICK_MIN_NS);
     }
 
-    /// Only a plan that starts from a whole table, with no `LIMIT` and no `EXISTS`, is sure to read what it says (#947).
     #[test]
     fn a_small_read_gets_one_try_on_sqlite_once_duckdb_answered_it() {
         let read = |sqlite_ns, duck_observed_ns| Estimate {
@@ -752,6 +756,11 @@ mod tests {
         // a price far above DuckDB's time, and a read that is not small
         assert_eq!(read(28e6, Some(3e6)).sqlite_first_ns(0), None);
         assert_eq!(read(30e6, Some(11e6)).sqlite_first_ns(0), None);
+        let counts = Estimate {
+            only_counts: true,
+            ..read(9e6, Some(3e6))
+        };
+        assert_eq!(counts.sqlite_first_ns(0), None);
         // one that may end early has its share, whatever it takes
         let early = Estimate {
             may_end_early: true,
@@ -761,6 +770,7 @@ mod tests {
         assert_eq!(early.sqlite_first_ns(1), Some(5e6));
     }
 
+    /// Only a plan that starts from a whole table, with no `LIMIT` and no `EXISTS`, is sure to read what it says (#947).
     #[test]
     fn the_plan_says_which_reads_may_end_early() {
         let db = crate::Database::open_in_memory().unwrap();
@@ -996,6 +1006,7 @@ mod tests {
             touched: 1e6,
             duck_observed_ns: None,
             may_end_early: false,
+            only_counts: false,
             varies: false,
             whole_table: false,
         }
@@ -1008,6 +1019,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            only_counts: false,
             varies: false,
             whole_table: false,
         }
@@ -1041,6 +1053,7 @@ mod tests {
             touched: 10.0,
             duck_observed_ns: None,
             may_end_early: false,
+            only_counts: false,
             varies: false,
             whole_table: false,
         };
@@ -1053,6 +1066,7 @@ mod tests {
             duck_ns: Some(20e6),
             lost: 0,
             beaten: 0,
+            stale: false,
         });
         assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
         // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
@@ -1062,6 +1076,7 @@ mod tests {
             duck_ns: Some(20e6),
             lost: 0,
             beaten: 0,
+            stale: false,
         });
         assert!(!decide(&small, 100_000, 0.0).duckdb);
         // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
@@ -1070,6 +1085,7 @@ mod tests {
             duck_ns: Some(900e6),
             lost: 0,
             beaten: 0,
+            stale: false,
         });
         assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
     }
@@ -1153,6 +1169,7 @@ mod tests {
                         touched: 1e6,
                         duck_observed_ns: None,
                         may_end_early: false,
+                        only_counts: false,
                         varies: false,
                         whole_table: false,
                     };

@@ -1,6 +1,6 @@
 # Unreleased
 
-- Cypher: a path without an upper bound that other patterns join, as in `MATCH (who:Person)<-[:WROTE]-(p:Post)<-[:REPLY_OF*0..]-(m) RETURN who.id, count(m)`, is walked once and then searched by its start node. It was read again from start to end for each row beside it, so the cost grew with the square of the data. LDBC's BI3 and BI9 have this shape. This is for a path in the first `MATCH`. A statement that may need only the first paths (a `LIMIT` with no aggregation before it, an `EXISTS { }`) keeps the earlier form, which stops early ([#1093](https://github.com/humemai/humemdb/issues/1093)).
+- Cypher: a path without an upper bound that other patterns join, as in `MATCH (who:Person)<-[:WROTE]-(p:Post)<-[:REPLY_OF*0..]-(m) RETURN who.id, count(m)`, is walked once and then searched by its start node. It was read again from start to end for each row beside it, so the cost grew with the square of the data. LDBC's BI3 and BI9 have this shape. This is for a path in a `MATCH` with no clause before it. A statement that may need only the first paths (a `LIMIT` with no aggregation before it, an `EXISTS { }`) keeps the earlier form, which stops early ([#1093](https://github.com/humemai/humemdb/issues/1093)).
 
 # Changes in 0.7.0
 

@@ -34,7 +34,7 @@ pub(crate) fn search_by_start(p: &mut Plan, to_end: bool, m: &Mapping) {
             group_by,
             ..
         } => {
-            let first_only = group_by.is_empty() && items.iter().any(|(e, _)| least_or_greatest(e));
+            let first_only = group_by.is_empty() && one_least_or_greatest(items);
             search_by_start(input, !first_only, m);
         }
         Plan::With { rows, body } => {
@@ -63,19 +63,18 @@ pub(crate) fn search_by_start(p: &mut Plan, to_end: bool, m: &Mapping) {
     }
 }
 
-/// Whether `e` holds a `min()` or `max()`, for which SQLite may read one row of an ordered input.
-fn least_or_greatest(e: &SExpr) -> bool {
-    let mut found = false;
-    crate::prune::expr_each(&mut e.clone(), &mut |x| {
-        found |= matches!(
-            x,
-            SExpr::Agg {
-                func: SqlAgg::Min | SqlAgg::Max,
-                ..
+/// Whether the only aggregate of `items` is a `min()` or `max()`: SQLite may then read one row of
+/// an ordered input.
+fn one_least_or_greatest(items: &[(SExpr, String)]) -> bool {
+    let mut found = Vec::new();
+    for (e, _) in items {
+        crate::prune::expr_each(&mut e.clone(), &mut |x| {
+            if let SExpr::Agg { func, .. } = x {
+                found.push(*func);
             }
-        );
-    });
-    found
+        });
+    }
+    matches!(found[..], [SqlAgg::Min | SqlAgg::Max])
 }
 
 /// Takes the `+` off the starts of the walks that the `SELECT` of `input` joins, where all the

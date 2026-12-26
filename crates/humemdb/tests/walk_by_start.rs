@@ -221,6 +221,7 @@ fn a_statement_that_needs_one_path_stops_there() {
         ("WITH b LIMIT 2 RETURN count(b) AS n", false),
         // SQLite may read the first row only
         ("RETURN min(a.id) AS n", false),
+        ("RETURN min(a.id) AS n, count(b) AS m", true),
         ("RETURN a.id AS a, count(b) AS n LIMIT 1", true),
         ("RETURN count(b) AS n", true),
         ("RETURN b.id AS id ORDER BY id", true),

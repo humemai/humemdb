@@ -10,7 +10,7 @@ const SEARCH: &str = "CALL db.index.vector.queryNodes('doc_embedding', 3, $v) YI
     RETURN node.id AS id ORDER BY score DESC, id";
 
 fn floats(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 fn list(v: &[f64]) -> Value {

@@ -36,7 +36,7 @@ use diskann_vector::{DistanceFunction, PureDistanceFunction};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
-use crate::store::{Changes, Node, START, Store, View};
+use crate::store::{Changes, Node, SLOTS, START, Store, View};
 
 /// Links per node that the prune aims for, and the most a node holds (the values of the library's stream example).
 pub(crate) const DEGREE: usize = 28;
@@ -55,6 +55,11 @@ const REPLACEMENTS: usize = 3;
 /// are inserted side by side into an almost empty graph do not see each other.
 const ALONE: u32 = 1_000;
 const NONE: u32 = u32::MAX;
+/// The error of a graph that has no slot left.
+pub(crate) const FULL: &str = "an index holds at most 2147483647 rows";
+/// The largest number, up or down, that is coded for l2: the library's distances multiply two of them, once for each dimension, in
+/// `f32`.
+const LARGEST: f64 = 1e15;
 /// The most threads a build is ever given.
 const MOST_THREADS: usize = 64;
 /// How often a build inserts again the rows that no walk reaches.
@@ -82,17 +87,20 @@ pub(crate) fn code_bytes(dim: usize) -> usize {
 
 /// 8-bit codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
 /// well as the first. For l2 the codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
-/// products, which keep little of the difference between rows that are far from zero and close to each other.
+/// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
+/// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
+/// overflow. A row more than [`LARGEST`] times as far out as is usual is coded as one that is not so far.
 pub(crate) struct Coder {
     quantizer: MinMaxQuantizer,
     dim: usize,
     cosine: bool,
     /// empty for cosine
     center: Vec<f32>,
+    scale: f64,
 }
 
 impl Coder {
-    pub(crate) fn new(dim: usize, cosine: bool, center: Vec<f32>) -> ANNResult<Self> {
+    pub(crate) fn new(dim: usize, cosine: bool, center: Vec<f32>, scale: f64) -> ANNResult<Self> {
         if !center.is_empty() && center.len() != dim {
             return Err(err("a center of other dimensions"));
         }
@@ -106,6 +114,7 @@ impl Coder {
             dim,
             cosine,
             center,
+            scale,
         })
     }
 
@@ -127,7 +136,14 @@ impl Coder {
         if self.center.is_empty() {
             self.quantizer.compress_into(v, code).map_err(err)?;
         } else {
-            let v: Vec<f32> = v.iter().zip(&self.center).map(|(x, c)| x - c).collect();
+            let v: Vec<f32> = v
+                .iter()
+                .zip(&self.center)
+                .map(|(x, c)| {
+                    let x = (f64::from(*x) - f64::from(*c)) * self.scale;
+                    x.clamp(-LARGEST, LARGEST) as f32
+                })
+                .collect();
             self.quantizer
                 .compress_into(v.as_slice(), code)
                 .map_err(err)?;
@@ -147,10 +163,11 @@ impl Coder {
     }
 }
 
-/// The start point of a graph, from `sample`, rows of `dim` numbers that [`prepare`] made: the mean of the rows [`AROUND`] the
-/// middle of the sample, where the middle is that of each dimension by itself. It is no row, so that a row that is deleted leaves
-/// no copy behind, and one row far from the rest does not move it.
-pub(crate) fn middle(sample: &[f32], dim: usize) -> ANNResult<Vec<f32>> {
+/// The start point of a graph, from `sample`, different rows of `dim` numbers that [`prepare`] made, and the middle distance of the
+/// sample from it. The point is the mean of the rows [`AROUND`] the middle of the sample, where the middle is that of each dimension by
+/// itself, so that one row far from the rest does not move it. Where that mean is a row of the sample, more rows are taken in until it
+/// is none: a row that is deleted leaves no copy behind.
+pub(crate) fn middle(sample: &[f32], dim: usize, cosine: bool) -> ANNResult<(Vec<f32>, f64)> {
     let rows = sample.len() / dim;
     if rows == 0 {
         return Err(err("no sample"));
@@ -164,18 +181,38 @@ pub(crate) fn middle(sample: &[f32], dim: usize) -> ANNResult<Vec<f32>> {
             *column.select_nth_unstable_by(rows / 2, f32::total_cmp).1
         })
         .collect();
-    let off = |row: &[f32]| -> f64 {
+    let off = |row: &[f32], from: &[f32]| -> f64 {
         row.iter()
-            .zip(&each)
+            .zip(from)
             .map(|(x, m)| (f64::from(*x) - f64::from(*m)).powi(2))
             .sum()
     };
-    let mut near: Vec<(f64, &[f32])> = sample.chunks_exact(dim).map(|r| (off(r), r)).collect();
+    let mut near: Vec<(f64, &[f32])> = sample
+        .chunks_exact(dim)
+        .map(|r| (off(r, &each), r))
+        .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.truncate(AROUND);
-    Ok((0..dim)
-        .map(|d| (near.iter().map(|r| f64::from(r.1[d])).sum::<f64>() / near.len() as f64) as f32)
-        .collect())
+    let mut sum = vec![0.0f64; dim];
+    let mut point = Vec::new();
+    for (i, (_, row)) in near.iter().enumerate() {
+        sum.iter_mut()
+            .zip(*row)
+            .for_each(|(s, x)| *s += f64::from(*x));
+        if i + 1 < AROUND.min(rows) {
+            continue;
+        }
+        let mean = sum.iter().map(|s| (s / (i + 1) as f64) as f32).collect();
+        point = prepare(mean, cosine);
+        if sample.chunks_exact(dim).all(|r| r != point) {
+            break;
+        }
+    }
+    let mut far: Vec<f64> = near.iter().map(|(_, r)| off(r, &point)).collect();
+    let usual = far
+        .select_nth_unstable_by(rows / 2, f64::total_cmp)
+        .1
+        .sqrt();
+    Ok((point, usual))
 }
 
 /// The store, held for reading while a graph call runs.
@@ -690,6 +727,9 @@ pub(crate) fn insert(
         changes,
     }
     .free_slot();
+    if slot >= SLOTS {
+        return Err(err(FULL));
+    }
     changes.put(
         slot,
         Node {
@@ -1014,6 +1054,50 @@ pub(crate) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_start_point_is_no_row_of_the_sample() {
+        // the mean of the eight in the middle is 100, the median itself
+        let near = [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 7.0].map(|x| 100.0 + x);
+        let far = (0..300).map(|i| if i % 2 == 0 { -1000.0 } else { 1200.0 } + i as f32);
+        let sample: Vec<f32> = near.into_iter().chain(far).collect();
+        let (point, _) = middle(&sample, 1, false).unwrap();
+        assert!(!sample.contains(&point[0]), "{point:?}");
+    }
+
+    #[test]
+    fn numbers_of_any_size_have_a_distance() {
+        for x in [1e-40f32, 1e-20, 1.0, 1e17, 9e17] {
+            for dim in [2, 1024] {
+                let v = |n: f32| {
+                    let mut v = vec![0.0; dim];
+                    v[1] = -n * x;
+                    v
+                };
+                let coder = Coder::new(dim, false, vec![1e-45; dim], 1.0 / f64::from(x)).unwrap();
+                let code = [0.0, 0.5, 1.0].map(|n| coder.encode(&v(n)).unwrap());
+                let d = [0, 1, 2].map(|i| coder.distance(&code[2], &code[i]).unwrap());
+                assert!(d[0] > d[1] && d[1] > d[2] && d[0] < 1.1, "{x} {dim}: {d:?}");
+            }
+        }
+        // far beyond what is usual
+        let coder = Coder::new(1024, false, vec![0.0; 1024], 1e40).unwrap();
+        let mut v = vec![0.0; 1024];
+        v[0] = -9e17;
+        let code = coder.encode(&v).unwrap();
+        assert!(coder.distance(&code, &code).unwrap().is_finite());
+    }
+
+    #[test]
+    fn a_graph_without_a_free_slot_takes_no_row() {
+        let coder = Arc::new(Coder::new(2, false, vec![0.0; 2], 1.0).unwrap());
+        let store = Arc::new(RwLock::new(Store::new(code_bytes(2), MAX_DEGREE)));
+        let mut changes = Changes::default();
+        let code = coder.encode(&[1.0, 2.0]).unwrap();
+        changes.put(SLOTS - 1, Node { id: 1, code });
+        let e = insert(&store, &mut changes, &coder, 2, &[1.0, 1.0]).unwrap_err();
+        assert!(e.to_string().contains(FULL), "{e}");
+    }
 
     #[test]
     fn each_slot_is_done_once() {

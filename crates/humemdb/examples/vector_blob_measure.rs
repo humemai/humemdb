@@ -36,7 +36,7 @@ fn main() {
             let val = |i: usize| -> Value {
                 let v = vec_of(i, d);
                 if blob {
-                    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+                    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
                 } else {
                     let items: Vec<String> = v.iter().map(|f| format!("{f}")).collect();
                     Value::Text(format!("[{}]", items.join(", ")))

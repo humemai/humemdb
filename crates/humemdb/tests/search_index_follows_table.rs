@@ -352,8 +352,8 @@ fn a_search_after_a_rename_outside_never_panics() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A full-text index `a-b` and a vector index `a_2db` give one name to `humemdb-vector`: a rename
-/// of the first one's table or column leaves the other one alone.
+/// A rename of the table or column of a full-text index `a-b` leaves a vector index of another table alone,
+/// whose name is how `humemdb-vector` would write the first.
 #[test]
 fn a_rename_leaves_the_vector_index_of_another_table_alone() {
     let (db, _, dir) = file("same-name");
@@ -399,7 +399,23 @@ fn an_index_without_its_meta_table_can_be_dropped_and_made_again() {
         .unwrap();
     let e = nearest(&db, "[1, 0]").unwrap_err();
     assert!(e.contains("DROP INDEX"), "{e}");
+    // a table that a person made under the name of another one stays, with the columns of the index's too
+    db.execute_batch(
+        "DROP TABLE humemdb_vector_zv_first; CREATE TABLE humemdb_vector_zv_first(id, v); \
+         INSERT INTO humemdb_vector_zv_first VALUES (7, 'mine')",
+    )
+    .unwrap();
     db.cypher("DROP INDEX zv", &[]).unwrap();
+    let e = db.execute(VECTOR, &[]).unwrap_err().to_string();
+    assert!(e.contains("humemdb_vector_zv_first already exists"), "{e}");
+    assert_eq!(
+        db.query("SELECT v FROM humemdb_vector_zv_first", &[])
+            .unwrap()
+            .to_values(),
+        [[Value::Text("mine".into())]]
+    );
+    db.execute("DROP TABLE humemdb_vector_zv_first", &[])
+        .unwrap();
     db.execute(VECTOR, &[]).unwrap();
     assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
     drop(db);

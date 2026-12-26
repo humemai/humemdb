@@ -843,7 +843,7 @@ fn a_connection_without_the_functions_cannot_write() {
             .is_err()
     );
     assert!(
-        c.query_row("SELECT humemdb_vector_row('i', 1)", [], |_| Ok(()))
+        c.query_row("SELECT humemdb_vector_row('i')", [], |_| Ok(()))
             .is_err()
     );
     c.execute_batch("DROP TABLE t; CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)").unwrap();
@@ -922,17 +922,21 @@ fn names_in_other_cases_missing_columns_and_renames() {
 }
 
 #[test]
-fn a_row_without_an_id_does_not_stand_for_the_whole_table() {
-    let dir = Dir::new("no-id");
-    let (c, _) = filled(&dir, 40);
-    c.execute_batch("BEGIN; UPDATE t SET other = 1").unwrap();
+fn a_table_named_like_a_part_of_the_index_takes_no_write() {
+    let dir = Dir::new("shadow");
+    let (c, mut r) = filled(&dir, 300);
+    // the name of the function, which no table stands in for
+    c.execute_batch("CREATE TABLE humemdb_vector_row(name, id, whole, incarnation)")
+        .unwrap();
+    let v = r.vector();
+    insert(&c, 301, &v);
+    assert_eq!(search(&c, &v, 1).unwrap()[0].0, 301);
+    c.execute_batch("CREATE TABLE humemdb_vector_transaction(x)")
+        .unwrap();
     let e = c
-        .execute(
-            "INSERT INTO humemdb_vector_row(name, id) VALUES('i', NULL)",
-            [],
-        )
+        .execute("INSERT INTO t(id, v) VALUES(302, ?1)", [blob(&v)])
         .unwrap_err();
-    assert!(e.to_string().contains("has an id"), "{e}");
+    assert!(e.to_string().contains("humemdb_vector_transaction"), "{e}");
 }
 
 #[test]
@@ -1464,6 +1468,90 @@ fn a_write_through_attach_fails() {
         .unwrap();
     let written = c.execute("INSERT INTO o.t(id, v) VALUES(99, ?1)", [blob(&r.vector())]);
     assert!(written.is_err(), "{written:?}");
+    // a copy of the file itself, in a transaction that writes to `main`
+    let copied = Dir::new("attach-copy");
+    let mut copy_of = Connection::open(copied.db()).unwrap();
+    copy(&c, &mut copy_of);
+    copy_of.close().unwrap();
+    c.execute("ATTACH ?1 AS same", [copied.db().to_str().unwrap()])
+        .unwrap();
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let e = c
+        .execute(
+            "INSERT INTO same.t(id, v) VALUES(99, ?1)",
+            [blob(&r.vector())],
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("attached database"), "{e}");
+    insert(&c, 99, &r.vector());
+    c.execute_batch("COMMIT").unwrap();
+    let there: i64 = c
+        .query_row("SELECT count(*) FROM same.t WHERE id = 99", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(there, 0);
+}
+
+/// A row that REPLACE takes away without a trigger leaves the vectors that are counted, also where the new row has none.
+#[test]
+fn a_row_replaced_by_one_without_a_vector_is_not_kept() {
+    let dir = Dir::new("replaced-null");
+    let (c, mut r) = filled(&dir, 10);
+    c.execute(
+        "INSERT INTO t(id, label, v) VALUES(50, 'a', ?1)",
+        [blob(&r.vector())],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT OR REPLACE INTO t(id, label, v) VALUES(51, 'a', NULL)",
+        [],
+    )
+    .unwrap();
+    let ids: (i64, i64) = c
+        .query_row(
+            "SELECT count(*), max(id) FROM humemdb_vector_i_first",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ids, (10, 10));
+}
+
+/// In a transaction that goes on, too.
+#[test]
+fn a_statement_with_one_wrong_vector_writes_none_of_its_rows() {
+    let dir = Dir::new("one-wrong");
+    let (c, mut r) = filled(&dir, 300);
+    c.execute_batch("BEGIN").unwrap();
+    let put = c.execute(
+        "INSERT INTO t(id, v) VALUES(400, ?1), (401, x'00')",
+        [blob(&r.vector())],
+    );
+    assert!(put.is_err());
+    c.execute_batch("COMMIT").unwrap();
+    assert_eq!(common::rows(&c).len(), 300);
+    assert_eq!(code_rows(&c), 301);
+    walked(&c, &r.vector(), 10);
+}
+
+/// Vectors of one size, whatever it is, are told apart by their codes.
+#[test]
+fn l2_data_of_any_size_is_walked_right() {
+    for size in [1e-30f32, 1e-13, 1e17] {
+        let dir = Dir::new(&format!("size-{size:e}"));
+        let mut r = Rng(5);
+        let c = open(&dir.db());
+        create(&c, Metric::L2);
+        let mut at = || -> Vec<f32> { r.vector().iter().map(|x| x * size).collect() };
+        c.execute_batch("BEGIN").unwrap();
+        for id in 1..=1000 {
+            insert(&c, id, &at());
+        }
+        c.execute_batch("COMMIT").unwrap();
+        let found = right_walks(&dir, &c, at);
+        assert!(found >= 27, "{size}: {found}");
+    }
 }
 
 #[test]

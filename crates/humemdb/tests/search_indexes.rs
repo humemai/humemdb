@@ -131,7 +131,7 @@ impl Fixture {
                         .as_chunks::<4>()
                         .0
                         .iter()
-                        .map(|c| f32::from_ne_bytes(*c))
+                        .map(|c| f32::from_le_bytes(*c))
                         .map(|x| (f64::from(x) * 1e4).round() / 1e4)
                         .collect(),
                     other => panic!("{other:?}"),
@@ -318,7 +318,7 @@ const WRITES: &[(&str, Write)] = &[
             Value::Blob(
                 vector
                     .iter()
-                    .flat_map(|x| (*x as f32).to_ne_bytes())
+                    .flat_map(|x| (*x as f32).to_le_bytes())
                     .collect(),
             )
         };

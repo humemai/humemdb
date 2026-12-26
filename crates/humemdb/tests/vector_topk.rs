@@ -20,7 +20,7 @@ fn vec_of(i: usize) -> Vec<f32> {
 }
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 /// The score the index reports, `(1 + cos) / 2`, in 64-bit floats.

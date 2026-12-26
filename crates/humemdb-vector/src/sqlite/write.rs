@@ -1,65 +1,86 @@
-//! `humemdb_vector_row(name, id, whole)`: the table that the triggers of an index write to. A row there puts the row `id` of the
-//! index's table, as it is now, into the index; `whole` asks to look at the table as a whole. Nothing is stored in it. SQLite tells
-//! it of the commit and the rollback of a transaction that wrote to it, and what the connection held for that transaction goes.
+//! `humemdb_vector_row(name)`: what the triggers of an index call for each row of theirs that changed. The trigger first leaves the
+//! row's id in the meta table of the index, as `row`, and the function takes it from there. A trigger names only tables of its own
+//! database, so the id of a row in an attached one, a copy of this file too, is never found in `main`, and the write is refused.
+//!
+//! And `humemdb_vector_transaction`, a table without rows: SQLite tells it of the commit and the rollback of a transaction that wrote
+//! to it, and what the connection held for that transaction goes. It is a table apart, since a rollback can come from within a
+//! statement of the function, and rusqlite lends a table to one call at a time.
 
 use std::borrow::Cow;
 use std::ffi::CStr;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{Null, ValueRef};
 use rusqlite::vtab::{
     Context, CreateVTab, Filters, IndexInfo, Inserts, Module, TransactionVTab, UpdateVTab, Updates,
-    VTab, VTabConfig, VTabConnection, VTabCursor, VTabKind,
+    VTab, VTabConnection, VTabCursor, VTabKind,
 };
-use rusqlite::{Connection, Result, ffi, types::ValueRef};
+use rusqlite::{Connection, Error, Result, ffi};
 
-use super::{Session, fail, index};
+use super::{ROW, Session, fail, index};
 
-pub(super) fn register(conn: &Connection, table: &str, session: Arc<Session>) -> Result<()> {
-    const MODULE: Module<WriteTable> = Module::update_module_with_tx();
-    conn.create_module(table, &MODULE, Some(Aux(session)))
+/// Has the connection hear of the end of its transaction. An ordinary table of this name has no such column, and is not written to.
+pub(super) const LISTEN: &str =
+    "INSERT INTO main.humemdb_vector_transaction(humemdb_listens) VALUES(NULL)";
+
+pub(super) fn register(conn: &Connection, session: Arc<Session>) -> Result<()> {
+    const MODULE: Module<Transaction> = Module::update_module_with_tx();
+    conn.create_module(
+        "humemdb_vector_transaction",
+        &MODULE,
+        Some(Aux(session.clone())),
+    )?;
+    // a schema that is not trusted may still call it: it only brings an index up to what its table holds
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
+    conn.create_scalar_function(ROW, 1, flags, move |ctx| {
+        let name: String = ctx.get(0)?;
+        // SAFETY: the connection that runs this statement, used only inside this call
+        let conn = unsafe { ctx.get_connection() }?;
+        let done = index::write_row(&conn, &session, &name).map(|()| Null);
+        done.map_err(|e| match e {
+            // rusqlite gives a function's error its code or its message: a full disk stays one
+            Error::SqliteFailure(e, Some(_)) if e.extended_code.get() != ffi::SQLITE_ERROR => {
+                Error::SqliteFailure(e, None)
+            }
+            e => e,
+        })
+    })
 }
 
 struct Aux(Arc<Session>);
 
-// a panic in a write fails its statement, and what the connection held is checked against the database before its next use
+// what the connection held is checked against the database before its next use
 impl std::panic::RefUnwindSafe for Aux {}
 
 #[repr(C)]
-struct WriteTable {
+struct Transaction {
     base: ffi::sqlite3_vtab,
-    db: *mut ffi::sqlite3,
     session: Arc<Session>,
 }
 
 // SAFETY: SQLite uses a table from one thread at a time, with its connection
-unsafe impl Send for WriteTable {}
+unsafe impl Send for Transaction {}
 
 // SAFETY: `base` is the first field, and the methods do what the module's contract asks
-unsafe impl VTab for WriteTable {
+unsafe impl VTab for Transaction {
     type Aux = Aux;
     type Cursor<'vtab> = Nothing<'vtab>;
 
     fn connect(
-        db: &mut VTabConnection,
+        _: &mut VTabConnection,
         aux: Option<&Aux>,
         _: &str,
         _: &str,
         _: &str,
         _: &[&str],
     ) -> Result<(Cow<'static, CStr>, Self)> {
-        let session = aux.ok_or_else(|| fail("no session"))?.0.clone();
-        // a schema that is not trusted may still write to it: it only brings an index up to what its table holds
-        db.config(VTabConfig::Innocuous)?;
-        // SAFETY: the handle is kept for the life of the table, which is the connection's
-        let db = unsafe { db.handle() };
         Ok((
-            Cow::Borrowed(c"CREATE TABLE x(name, id, whole, incarnation)"),
+            Cow::Borrowed(c"CREATE TABLE x(humemdb_listens)"),
             Self {
                 base: ffi::sqlite3_vtab::default(),
-                db,
-                session,
+                session: aux.ok_or_else(|| fail("no session"))?.0.clone(),
             },
         ))
     }
@@ -77,46 +98,25 @@ unsafe impl VTab for WriteTable {
     }
 }
 
-impl CreateVTab for WriteTable {
+impl CreateVTab for Transaction {
     const KIND: VTabKind = VTabKind::Eponymous;
 }
 
-impl UpdateVTab for WriteTable {
+impl UpdateVTab for Transaction {
     fn delete(&mut self, _: ValueRef<'_>) -> Result<()> {
-        Err(fail("only the triggers of an index write to this table"))
+        Ok(())
     }
 
-    fn insert(&mut self, args: &Inserts<'_>) -> Result<i64> {
-        // the first two are the rowids, then the columns
-        let name: String = args.get(2)?;
-        let id: Option<i64> = args.get(3)?;
-        let whole: Option<i64> = args.get(4)?;
-        let of: Option<i64> = args.get(5)?;
-        if id.is_none() && whole.is_none() {
-            return Err(fail("a row of an index has an id"));
-        }
-        // SAFETY: the handle is the connection that runs this statement, used only inside this call
-        let conn = unsafe { Connection::from_handle(self.db) }?;
-        // a panic must not cross into SQLite
-        catch_unwind(AssertUnwindSafe(|| {
-            index::write_row(
-                &conn,
-                &self.session,
-                &name,
-                id.filter(|_| whole.is_none()),
-                of,
-            )
-        }))
-        .map_err(|_| fail("the write of the index panicked"))??;
+    fn insert(&mut self, _: &Inserts<'_>) -> Result<i64> {
         Ok(0)
     }
 
     fn update(&mut self, _: &Updates<'_>) -> Result<()> {
-        Err(fail("only the triggers of an index write to this table"))
+        Ok(())
     }
 }
 
-impl TransactionVTab for WriteTable {
+impl TransactionVTab for Transaction {
     fn commit(&mut self) -> Result<()> {
         self.session.end_of_transaction();
         Ok(())
@@ -132,7 +132,7 @@ impl TransactionVTab for WriteTable {
 #[repr(C)]
 struct Nothing<'vtab> {
     base: ffi::sqlite3_vtab_cursor,
-    of: PhantomData<&'vtab WriteTable>,
+    of: PhantomData<&'vtab Transaction>,
 }
 
 // SAFETY: `base` is the first field, and the methods do what the module's contract asks

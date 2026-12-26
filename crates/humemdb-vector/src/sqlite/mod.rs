@@ -17,9 +17,23 @@ use rusqlite::{Connection, Error, OptionalExtension, Result};
 
 use index::{Open, Shared};
 
-/// The table that the triggers write to, one row for each row of theirs that changed. A table and not a function, so that the
-/// connection hears of its commit and its rollback.
+/// The function that the triggers call, once for each row of theirs that changed.
 const ROW: &str = "humemdb_vector_row";
+
+/// The tables of an index: the end of the name, and the columns.
+const TABLES: [(&str, &str); 5] = [
+    ("meta", "(k TEXT PRIMARY KEY, v)"),
+    (
+        "code",
+        "(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL)",
+    ),
+    ("link", "(slot INTEGER PRIMARY KEY, links BLOB NOT NULL)"),
+    (
+        "log",
+        "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
+    ),
+    ("first", "(id INTEGER PRIMARY KEY, v BLOB NOT NULL)"),
+];
 
 /// The distance of an index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +112,7 @@ fn fail(message: impl std::fmt::Display) -> Error {
     Error::UserFunctionError(format!("vector index: {message}").into())
 }
 
-/// Adds to `conn` the table that the triggers of an index write to, `humemdb_vector_search`, and the functions over vectors.
+/// Adds to `conn` the function that the triggers of an index call, `humemdb_vector_search`, and the functions over vectors.
 /// `compare_up_to` is the limit of [`compares_all`], usually [`COMPARE_UP_TO`].
 pub fn register(conn: &Connection, compare_up_to: usize) -> Result<()> {
     register_tuned(
@@ -120,7 +134,7 @@ pub fn register_tuned(conn: &Connection, tuning: Tuning) -> Result<()> {
 }
 
 fn add(conn: &Connection, session: Arc<Session>) -> Result<()> {
-    write::register(conn, ROW, session.clone())?;
+    write::register(conn, session.clone())?;
     functions::register(conn)?;
     search::register(conn, session)
 }
@@ -263,13 +277,13 @@ fn make(
     };
     let p = index::prefix(name);
     let (t, c, k) = (quoted(followed), quoted(&watched), quoted(&key));
-    // which index the triggers are of: those of an attached database must not write into an index of `main`
-    let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
-    let into = format!("INSERT INTO {ROW}(name, id, incarnation)");
-    let call = |row: &str| format!("{into} VALUES('{name}', {row}.{k}, {incarnation});");
+    let call = |row: &str, only: &str| {
+        format!(
+            "INSERT INTO {p}_meta(k, v) SELECT 'row', {row}.{k}{only}; SELECT {ROW}('{name}'){only};"
+        )
+    };
     // the row under the old key, where the key is another one now
-    let moved =
-        format!("{into} SELECT '{name}', OLD.{k}, {incarnation} WHERE OLD.{k} IS NOT NEW.{k};");
+    let moved = call("OLD", &format!(" WHERE OLD.{k} IS NOT NEW.{k}"));
     // An update of other columns leaves the index alone, also in a program that does not have its functions. The key has these
     // names too, and an update names no computed column.
     let of = if computed(conn, followed, &watched)? {
@@ -278,18 +292,16 @@ fn make(
         format!(" OF {k}, {c}, rowid, _rowid_, oid")
     };
     whole(conn, || {
+        for (table, columns) in TABLES {
+            conn.execute_batch(&format!("CREATE TABLE main.{p}_{table}{columns}"))?;
+        }
         conn.execute_batch(&format!(
-            "CREATE TABLE main.{p}_meta(k TEXT PRIMARY KEY, v);
-             CREATE TABLE main.{p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
-             CREATE TABLE main.{p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
-             CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER);
-             CREATE TABLE main.{p}_first(id INTEGER PRIMARY KEY, v BLOB NOT NULL);
-             CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
+            "CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE{of} ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
-            new = call("NEW"),
-            old = call("OLD"),
+            new = call("NEW", ""),
+            old = call("OLD", ""),
             vectors = quoted(table),
             vector = quoted(&column),
         ))?;
@@ -306,13 +318,13 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("format", index::FORMAT))?;
+        // which index this is, for the copies in memory: one that is made anew has another
+        let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
         put.execute(("incarnation", incarnation))?;
         keep_triggers(conn, &p)?;
-        conn.execute(
-            &format!("INSERT INTO {ROW}(name, whole) VALUES(?1, 1)"),
-            [name],
-        )?;
-        Ok(())
+        // no row: the table as a whole
+        put.execute(("row", None::<i64>))?;
+        conn.query_row(&format!("SELECT {ROW}(?1)"), [name], |_| Ok(()))
     })
 }
 
@@ -354,12 +366,12 @@ fn keep_triggers(conn: &Connection, p: &str) -> Result<()> {
     .map(drop)
 }
 
-/// Whether the database has an index of this name.
+/// Whether the database has an index of this name. A table that only has the name of an index's own is none.
 pub fn has_index(conn: &Connection, name: &str) -> Result<bool> {
     check_name(name)?;
     conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
-        [format!("{}_meta", index::prefix(name))],
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1 AND sql = 'CREATE TABLE ' || name || ?2)",
+        [&format!("{}_meta", index::prefix(name)), TABLES[0].1],
         |r| r.get(0),
     )
 }
@@ -369,8 +381,9 @@ pub fn has_index(conn: &Connection, name: &str) -> Result<bool> {
 /// does not count long values in the other columns.
 pub fn compared_bytes(conn: &Connection, limit: usize) -> Result<u64> {
     let metas: Vec<String> = conn
-        .prepare("SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name GLOB 'humemdb_vector_*_meta'")?
-        .query_map([], |r| r.get(0))?
+        .prepare("SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name GLOB 'humemdb_vector_*_meta' \
+                  AND sql = 'CREATE TABLE ' || name || ?1")?
+        .query_map([TABLES[0].1], |r| r.get(0))?
         .collect::<Result<_>>()?;
     let page: i64 = conn.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
     let page = page as u64;
@@ -407,66 +420,48 @@ pub fn compared_bytes(conn: &Connection, limit: usize) -> Result<u64> {
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.
 pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
-    check_name(name)?;
-    let p = index::prefix(name);
-    whole(conn, || {
-        let ours = conn
-            .query_row(
-                &format!("SELECT 1 FROM main.{p}_meta WHERE k = 'incarnation'"),
-                [],
-                |_| Ok(()),
-            )
-            .optional();
-        match ours {
-            Ok(Some(())) => {}
-            Ok(None) => return Err(fail(format!("no index '{name}'"))),
-            // no such table or column; anything else, a locked file for one, is SQLite's own error
-            Err(e) if e.to_string().contains("no such") => {
-                return Err(fail(format!("no index '{name}' ({e})")));
-            }
-            Err(e) => return Err(e),
-        }
-        conn.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS main.{p}_insert; DROP TRIGGER IF EXISTS main.{p}_update; DROP TRIGGER IF EXISTS main.{p}_delete;
-             DROP INDEX IF EXISTS main.{p}_column;
-             DROP TABLE IF EXISTS main.{p}_meta; DROP TABLE IF EXISTS main.{p}_code; DROP TABLE IF EXISTS main.{p}_link;
-             DROP TABLE IF EXISTS main.{p}_log; DROP TABLE IF EXISTS main.{p}_first;"
-        ))
-    })
+    if !has_index(conn, name)? {
+        return Err(fail(format!("no index '{name}'")));
+    }
+    drop_remains(conn, name)
 }
 
-/// What is left of an index whose `_meta` table is gone, so that [`drop_index`] cannot tell it: the
-/// tables that have the columns of an index's own and the empty index of the column. Anything else
-/// under those names stays. For a caller that has its own record of the index; the triggers on the
-/// indexed table are that record's to name.
+/// [`drop_index`] for a caller that has its own record of the index, which may have lost some of its tables: removes what is there.
+/// Only a table that is exactly as [`create_index`] makes it is the index's own; any other under its name stays.
 pub fn drop_remains(conn: &Connection, name: &str) -> Result<()> {
     check_name(name)?;
     let p = index::prefix(name);
+    let ours = |kind: &str, object: &str, test: &str, text: &str| -> Result<bool> {
+        conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = ?1 AND name = ?2 AND {test})"
+            ),
+            [kind, object, text],
+            |r| r.get(0),
+        )
+    };
     whole(conn, || {
-        for (table, columns) in [
-            ("code", "slot,id,code"),
-            ("link", "slot,links"),
-            ("log", "seq,token,slots,gone"),
-            ("first", "id,v"),
-        ] {
-            let ours: bool = conn.query_row(
-                "SELECT ifnull(group_concat(name, ','), '') = ?2 \
-                 FROM (SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid)",
-                [format!("{p}_{table}"), columns.to_owned()],
-                |r| r.get(0),
-            )?;
-            if ours {
-                conn.execute_batch(&format!("DROP TABLE main.{p}_{table}"))?;
+        // SQLite rewrites the text of a trigger, and of the index, when what they are on is renamed
+        for event in ["insert", "update", "delete"] {
+            let trigger = format!("{p}_{event}");
+            if ours("trigger", &trigger, "instr(sql, ?3)", &format!(" {ROW}("))? {
+                conn.execute_batch(&format!("DROP TRIGGER main.{trigger}"))?;
             }
         }
-        let ours: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema \
-             WHERE type = 'index' AND name = ?1 AND sql LIKE '% WHERE 0')",
-            [format!("{p}_column")],
-            |r| r.get(0),
-        )?;
-        if ours {
-            conn.execute_batch(&format!("DROP INDEX main.{p}_column"))?;
+        let column = format!("{p}_column");
+        if ours("index", &column, "sql GLOB ?3", "CREATE INDEX * WHERE 0")? {
+            conn.execute_batch(&format!("DROP INDEX main.{column}"))?;
+        }
+        for (table, columns) in TABLES {
+            let table = format!("{p}_{table}");
+            if ours(
+                "table",
+                &table,
+                "sql = ?3",
+                &format!("CREATE TABLE {table}{columns}"),
+            )? {
+                conn.execute_batch(&format!("DROP TABLE main.{table}"))?;
+            }
         }
         Ok(())
     })

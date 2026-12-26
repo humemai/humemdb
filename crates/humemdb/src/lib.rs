@@ -5301,11 +5301,7 @@ impl Connection {
                 Step::DropVectorIndex { index } => {
                     // an index that lost its tables is still in the record, which this statement
                     // clears; what is left of them goes with it
-                    if humemdb_vector::has_index(&self.conn, index)? {
-                        humemdb_vector::drop_index(&self.conn, index)?;
-                    } else {
-                        humemdb_vector::drop_remains(&self.conn, index)?;
-                    }
+                    humemdb_vector::drop_remains(&self.conn, index)?;
                 }
                 Step::Execute { sql, binds: b } => {
                     // one statement is kept prepared between calls (`INSERT` into and `DELETE`

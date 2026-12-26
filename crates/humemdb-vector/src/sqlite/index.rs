@@ -1,6 +1,7 @@
 //! The saved index and the memory copy: loading it, what one connection sees of it, and the write of one row.
 //!
-//! Tables, with `P` for `humemdb_vector_<name>`: `P_meta(k, v)`; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph;
+//! Tables, with `P` for `humemdb_vector_<name>`: `P_meta(k, v)`, where a trigger leaves the id of a written row for the
+//! function that it calls; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph;
 //! `P_log(seq, token, slots, gone)`, one entry for each write of a row once the graph has started. The last entry names the state of the
 //! index: a rollback or a savepoint takes entries away, and a number that is used again comes with another random `token`. An entry
 //! without `slots` says that the graph was written as a whole. And `P_first(id, v)`, the vectors counted before the graph starts, by row id.
@@ -21,9 +22,10 @@ use rusqlite::{
     Connection, Error, OpenFlags, OptionalExtension, Result, TransactionState, ffi, params,
 };
 
+use super::write::LISTEN;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
 use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
-use crate::store::{Changes, History, Node, START, Stamp, Store, View};
+use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, View};
 
 /// The graph starts at this many vectors that are clearly apart, see [`apart_from_all`].
 const START_AT: usize = 256;
@@ -294,10 +296,18 @@ fn coder(conn: &Connection, meta: &Meta) -> Result<Option<Arc<Coder>>> {
         ))?
         .query_row([], |r| r.get(0))
         .optional()?;
+    let scale: Option<f64> = conn
+        .prepare_cached(&format!(
+            "SELECT v FROM main.{}_meta WHERE k = 'scale'",
+            meta.p
+        ))?
+        .query_row([], |r| r.get(0))
+        .optional()?;
     center
-        .map(|c| {
+        .zip(scale)
+        .map(|(c, scale)| {
             let center = c.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
-            Coder::new(meta.dimensions, meta.cosine(), center.collect())
+            Coder::new(meta.dimensions, meta.cosine(), center.collect(), scale)
                 .map(Arc::new)
                 .map_err(fail)
         })
@@ -349,7 +359,7 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
 type Since = (Changes, BTreeSet<u32>, usize);
 
 /// Marks, among the slots of a log entry, one whose row was written, not only its links.
-const WRITTEN: u32 = 1 << 31;
+const WRITTEN: u32 = SLOTS;
 
 /// The slots of the log entries after `seq` as `conn` sees them, laid over `store`, those whose row was written, and the number
 /// of the entries that took a row out. `None` where
@@ -654,26 +664,27 @@ pub(super) fn used<'a>(
     Ok(u)
 }
 
-/// The row `id` of the index's table as it is now is put into the index: its node is made, replaced, or taken out. With no `id` the
-/// table is looked at as a whole, to start the graph. Called inside the write that changed the row.
-pub(super) fn write_row(
-    conn: &Connection,
-    session: &Session,
-    name: &str,
-    id: Option<i64>,
-    of: Option<i64>,
-) -> Result<()> {
+/// The row that the trigger left in the meta table is put into the index as it is now: its node is made, replaced, or taken out. With
+/// NULL for a row the table is looked at as a whole, to start the graph. Called inside the write that changed the row.
+pub(super) fn write_row(conn: &Connection, session: &Session, name: &str) -> Result<()> {
     if conn.transaction_state(Some("main"))? != TransactionState::Write {
-        return Err(fail("only the triggers of an index call this function"));
-    }
-    let mut meta = Meta::read(conn, name)?;
-    if let Some(of) = of
-        && of != state(conn, &meta.p)?.0.incarnation
-    {
         return Err(fail(format!(
-            "the written table has an index '{name}' of an attached database: an index is written only in the main database"
+            "index '{name}' is written only by its triggers, in the main database"
         )));
     }
+    let mut meta = Meta::read(conn, name)?;
+    let id: Option<i64> = conn
+        .prepare_cached(&format!(
+            "DELETE FROM main.{}_meta WHERE k = 'row' RETURNING v",
+            meta.p
+        ))?
+        .query_row([], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| {
+            fail(format!(
+                "the written table has an index '{name}' of an attached database: an index is written only in the main database"
+            ))
+        })?;
     if meta.dimensions == 0 {
         meta.measure(conn, id)?;
     }
@@ -688,9 +699,8 @@ pub(super) fn write_row(
         if on_file(conn) {
             let u = used(conn, &meta, &mut held)?;
             // the vector that was counted for this row goes with the row, and a vector of its own comes anew
-            if let Some(id) = id {
-                conn.prepare_cached(&format!("DELETE FROM main.{}_first WHERE id = ?1", meta.p))?
-                    .execute([id])?;
+            if id.is_some() {
+                uncount(conn, &meta, id)?;
             }
             if id.is_none() || vector.is_some() {
                 u.open = start(
@@ -700,6 +710,9 @@ pub(super) fn write_row(
                     id.zip(vector.as_deref()),
                     session.tuning,
                 )?;
+                if u.open.is_some() {
+                    conn.execute(LISTEN, [])?;
+                }
             }
         } else if id.is_none() {
             // for the vectors that the table holds: each is looked at, and a wrong one refused
@@ -709,8 +722,25 @@ pub(super) fn write_row(
     }
     let Some(id) = id else { return Ok(()) };
     let u = used(conn, &meta, &mut held)?;
+    conn.execute(LISTEN, [])?;
     put(conn, &meta, u, id, vector.as_deref())?;
     sweep(conn, &meta, u)
+}
+
+/// Takes out of `first` the row `id`, and each row that REPLACE took out of the table without a trigger.
+fn uncount(conn: &Connection, meta: &Meta, id: Option<i64>) -> Result<()> {
+    let counted: Vec<i64> = conn
+        .prepare_cached(&format!("SELECT id FROM main.{}_first", meta.p))?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut remove =
+        conn.prepare_cached(&format!("DELETE FROM main.{}_first WHERE id = ?1", meta.p))?;
+    for other in counted {
+        if Some(other) == id || !meta.there(conn, other)? {
+            remove.execute([other])?;
+        }
+    }
+    Ok(())
 }
 
 /// A row can leave the table without a trigger: REPLACE on a unique column removes the row that is in the way, and runs no delete
@@ -918,24 +948,12 @@ fn start(
 ) -> Result<Option<Open>> {
     let (p, cosine) = (&meta.p, meta.cosine());
     if let Some((id, v)) = row {
-        let mut q = conn.prepare_cached(&format!("SELECT id, v FROM main.{p}_first"))?;
+        let mut q = conn.prepare_cached(&format!("SELECT v FROM main.{p}_first"))?;
         let mut rows = q.query([])?;
         let mut others = Vec::new();
-        let mut gone = Vec::new();
         while let Some(r) = rows.next()? {
-            let other: i64 = r.get(0)?;
-            // a row that REPLACE took away without a trigger
-            if !meta.there(conn, other)? {
-                gone.push(other);
-                continue;
-            }
-            let b = r.get_ref(1)?.as_blob()?;
+            let b = r.get_ref(0)?.as_blob()?;
             others.extend(b.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
-        }
-        drop(rows);
-        for other in gone {
-            conn.prepare_cached(&format!("DELETE FROM main.{p}_first WHERE id = ?1"))?
-                .execute([other])?;
         }
         if !apart_from_all(&others, v, cosine) {
             return Ok(None);
@@ -1001,12 +1019,13 @@ fn start(
     }
     drop(rows);
 
-    let middle = prepare(
-        graph::middle(&sample, meta.dimensions).map_err(fail)?,
-        cosine,
-    );
-    let center = if cosine { Vec::new() } else { middle.clone() };
-    let coder = Arc::new(Coder::new(meta.dimensions, cosine, center).map_err(fail)?);
+    let (middle, usual) = graph::middle(&sample, meta.dimensions, cosine).map_err(fail)?;
+    let (center, scale) = if cosine {
+        (Vec::new(), 1.0)
+    } else {
+        (middle.clone(), 1.0 / usual)
+    };
+    let coder = Arc::new(Coder::new(meta.dimensions, cosine, center, scale).map_err(fail)?);
     let start = Node {
         id: 0,
         code: coder.encode(&middle).map_err(fail)?,
@@ -1031,6 +1050,9 @@ fn start(
         };
         let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
         slot += 1;
+        if slot >= SLOTS {
+            return Err(fail(graph::FULL));
+        }
         changes.put(slot, Node { id, code });
         if slot.is_multiple_of(4096) {
             store
@@ -1073,6 +1095,10 @@ fn start(
             .iter()
             .flat_map(|x| x.to_le_bytes())
             .collect::<Vec<u8>>()],
+    )?;
+    conn.execute(
+        &format!("INSERT INTO main.{p}_meta(k, v) VALUES('scale', ?1)"),
+        [scale],
     )?;
     let token: i64 = conn.query_row(
         &format!("INSERT INTO main.{p}_log(seq, token) VALUES(?1, random()) RETURNING token"),

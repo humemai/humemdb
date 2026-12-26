@@ -7,7 +7,7 @@ use humemdb::{Database, Value};
 const DIMS: usize = 8;
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 /// A deterministic vector for row `i` (a small LCG, so no two rows tie).

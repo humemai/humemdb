@@ -13,6 +13,8 @@ use crate::graph::Coder;
 
 /// The slot of the start point. It is part of the graph, holds no row, and is never a result.
 pub(crate) const START: u32 = 0;
+/// Slots are below this: a log entry marks a slot with the highest bit.
+pub(crate) const SLOTS: u32 = 1 << 31;
 
 const CHUNK: usize = 1024;
 

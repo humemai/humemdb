@@ -7,7 +7,7 @@ use humemdb::{Database, Value};
 const DIMS: usize = 8;
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 /// A deterministic unit-ish vector for row `i` (a small LCG, so no two rows tie).
@@ -486,7 +486,7 @@ fn a_vector_that_is_not_finite_as_a_float_is_refused() {
     let db = Database::open_in_memory().unwrap();
     let e = err(&db, "SELECT vector_distance('[1e100]', '[0]', 'l2')", &[]);
     assert!(e.contains("finite"), "{e}");
-    let nan = Value::Blob(f32::NAN.to_ne_bytes().to_vec());
+    let nan = Value::Blob(f32::NAN.to_le_bytes().to_vec());
     let e = err(&db, "SELECT vector_distance(?1, ?1, 'l2')", &[nan]);
     assert!(e.contains("NaN or an infinite"), "{e}");
 }

@@ -8,8 +8,9 @@ use rusqlite::ErrorCode;
 use crate::vector_sql::quote_ident;
 use crate::{Connection, Error, Result, Shared, catalog, failpoints, make_vector_index};
 
-/// An old index: its name, its table, and the text of its delete trigger.
-type OldIndex = (String, String, Option<String>);
+/// An old index: its name, its table, the text of its delete trigger, and whether the table is one of
+/// `vec1`. Another table by now, which has the name, is a person's own.
+type OldIndex = (String, String, Option<String>, bool);
 
 /// The old indexes that are not converted yet, with the trigger that says which key they follow.
 const OLD: &str = "SELECT o.name, o.object, s.sql, (SELECT t.sql FROM main.humemdb_objects AS t \
@@ -53,9 +54,9 @@ impl Connection {
         let mut rows = st.query([OLD_VECTOR_PREFIX])?;
         let mut old = Vec::new();
         while let Some(r) = rows.next()? {
-            // only a table of `vec1` is removed: another one of the name is a person's own
-            if catalog::is_vec1(&r.get::<_, String>(2)?) {
-                old.push((r.get(0)?, r.get(1)?, r.get(3)?));
+            let (table, sql): (String, String) = (r.get(1)?, r.get(2)?);
+            if sql != not_converted(&table) {
+                old.push((r.get(0)?, table, r.get(3)?, catalog::is_vec1(&sql)));
             }
         }
         Ok(old)
@@ -64,8 +65,11 @@ impl Connection {
     fn convert(&self, sh: &Shared) -> Result<()> {
         // another process may have done it before this one had the write lock
         let old = self.old_vectors()?;
-        for (name, table, _) in &old {
-            self.remove_old(name, table)?;
+        for (name, table, _, vec1) in &old {
+            self.detach_old(name, table, *vec1)?;
+            if *vec1 {
+                self.remove_old(table)?;
+            }
         }
         failpoints::hit("vectors.removed")?;
         // a declared mapping may leave the table out or not fit the file: then the inferred one says
@@ -78,7 +82,7 @@ impl Connection {
                 Err(_) => {}
             }
         }
-        for (name, table, trigger) in &old {
+        for (name, table, trigger, _) in old.iter().filter(|o| o.3) {
             self.conn.execute_batch("SAVEPOINT humemdb_convert")?;
             let made = match mappings
                 .iter()
@@ -90,8 +94,8 @@ impl Connection {
             }?;
             if !made {
                 self.conn.execute_batch(&format!(
-                    "ROLLBACK TO humemdb_convert; CREATE TABLE main.{}(not_converted)",
-                    quote_ident(table)
+                    "ROLLBACK TO humemdb_convert; {}",
+                    not_converted(table)
                 ))?;
             }
             self.conn.execute_batch("RELEASE humemdb_convert")?;
@@ -99,17 +103,22 @@ impl Connection {
         failpoints::hit("vectors.made")
     }
 
-    /// Remove the triggers, the key table, and the `vec1` table of an old index. SQLite cannot drop
-    /// a virtual table whose module it does not have, so its row is deleted from the schema, and its
-    /// own tables, which are ordinary ones, are dropped.
-    fn remove_old(&self, name: &str, table: &str) -> Result<()> {
+    /// Remove the triggers and the key table of an old index, and its record where its table is no
+    /// longer the index's. The key table is the index's own only as the record has it. So are the
+    /// triggers where another table has the index's name, but for the name of the table that they
+    /// are on, which SQLite rewrites; they write to the `vec1` table where there is one.
+    fn detach_old(&self, name: &str, table: &str, vec1: bool) -> Result<()> {
         let objects: Vec<(String, String)> = self
             .conn
             .prepare(
-                "SELECT type, object FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR' \
-                 AND object <> ?2",
+                "SELECT o.type, o.object FROM main.humemdb_objects AS o \
+                 JOIN main.sqlite_schema AS s ON s.type = o.type AND s.name = o.object \
+                 WHERE o.name = ?1 AND o.kind = 'VECTOR' AND o.object <> ?2 \
+                 AND CASE o.type WHEN 'trigger' THEN ?3 OR substr(s.sql, instr(s.sql, ' BEGIN ')) \
+                 = substr(o.sql, instr(o.sql, ' BEGIN ')) \
+                 ELSE s.sql = replace(o.sql, 'CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ') END",
             )?
-            .query_map([name, table], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map((name, table, vec1), |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (kind, object) in objects {
             let kind = if kind == "trigger" {
@@ -117,11 +126,22 @@ impl Connection {
             } else {
                 "TABLE"
             };
-            self.conn.execute_batch(&format!(
-                "DROP {kind} IF EXISTS main.{}",
-                quote_ident(&object)
-            ))?;
+            self.conn
+                .execute_batch(&format!("DROP {kind} main.{}", quote_ident(&object)))?;
         }
+        if !vec1 {
+            self.conn.execute(
+                "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR'",
+                [name],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Remove the `vec1` table of an old index. SQLite cannot drop a virtual table whose module it
+    /// does not have, so its row is deleted from the schema, and its own tables, which are ordinary
+    /// ones, are dropped.
+    fn remove_old(&self, table: &str) -> Result<()> {
         self.conn.execute_batch("PRAGMA writable_schema = ON")?;
         let deleted = self.conn.execute(
             "DELETE FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
@@ -139,8 +159,8 @@ impl Connection {
         Ok(())
     }
 
-    /// Whether the index is made: not where the table holds what is no vector, or another index has
-    /// its name.
+    /// Whether the index is made: not where the table holds what is no vector, or a person's table has
+    /// the name of one of its own.
     fn make_again(&self, name: &str, steps: &[Step]) -> rusqlite::Result<bool> {
         self.conn.execute(
             "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR'",
@@ -149,12 +169,6 @@ impl Connection {
         for step in steps {
             let done = match step {
                 Step::Execute { sql, .. } => self.conn.execute_batch(sql),
-                // the names `a-b` and `a_2db` were two tables of `vec1` and are one index now
-                Step::CreateVectorIndex(new)
-                    if humemdb_vector::has_index(&self.conn, &new.index)? =>
-                {
-                    return Ok(false);
-                }
                 Step::CreateVectorIndex(new) => make_vector_index(&self.conn, new),
                 other => unreachable!("not a step of an index: {other:?}"),
             };
@@ -171,6 +185,11 @@ impl Connection {
         }
         Ok(true)
     }
+}
+
+/// The statement, and SQLite's text of it, of the table that stands for an index that is not made again.
+fn not_converted(table: &str) -> String {
+    format!("CREATE TABLE {}(not_converted)", quote_ident(table))
 }
 
 /// Whether the old index had the key column `key`: each delete trigger of 0.6 and 0.7 takes a row out

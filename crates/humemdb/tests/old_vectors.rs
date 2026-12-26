@@ -86,13 +86,13 @@ fn converted(db: &Database) {
         .unwrap()
         .to_values();
     assert_eq!(edge, [ids(&[2])]);
-    // the empty tables of the indexes that cannot be made again
+    // the empty table of the index that cannot be made again
     assert_eq!(
         rows(
             db,
             "SELECT name FROM sqlite_schema WHERE name GLOB 'humemdb_vec_*' ORDER BY name"
         ),
-        [[text("humemdb_vec_a_2db")], [text("humemdb_vec_aged_v")]]
+        [[text("humemdb_vec_aged_v")]]
     );
 }
 
@@ -182,20 +182,14 @@ fn an_index_over_json_text_is_refused_until_it_is_made_again() {
 }
 
 #[test]
-fn an_integer_key_that_is_not_the_row_id_is_converted_and_a_name_taken_by_then_is_not() {
+fn an_integer_key_that_is_not_the_row_id_is_converted_and_so_are_two_names_alike() {
     let old = Old::new("loose");
     let db = Database::open(old.file()).unwrap();
     assert_eq!(nearest(&db, "a-b", 2, "[1.0, 0.0]"), ids(&[20, 10]));
-    // `a_2db` is what the new index calls `a-b`: it must not answer from the other table
-    let e = db
-        .cypher(
-            "CALL db.index.vector.queryNodes('a_2db', 1, [1.0, 0.0]) YIELD node RETURN node.id",
-            &[],
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("is not converted"), "{e}");
-    // nor does a change of its table touch the index that has the name
+    // `a_2db` is what the new index calls `a-b`: each answers from its own table
+    let twin = || rows(&db, "SELECT id FROM twin");
+    assert_eq!(nearest(&db, "a_2db", 9, "[1.0, 0.0]").len(), twin().len());
+    // and a change of the one's table does not touch the other
     db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
     db.execute_batch(
         "ALTER TABLE twin RENAME COLUMN embedding TO v; ALTER TABLE twin RENAME TO twin2",
@@ -406,4 +400,23 @@ fn another_virtual_table_under_the_name_of_an_old_index_is_left_alone() {
             "{own}"
         );
     }
+    // the old index is off its table: a write does not reach the other table, and nothing is left to drop
+    db.execute("DELETE FROM doc WHERE id = 4", &[]).unwrap();
+    db.execute(
+        "INSERT INTO doc VALUES (9, 'nine', vector_from_json('[1, 1]'))",
+        &[],
+    )
+    .unwrap();
+    db.cypher("DROP INDEX `doc vectors` IF EXISTS", &[])
+        .unwrap();
+    assert_eq!(
+        rows(&db, &format!("SELECT body FROM \"{table}\"")),
+        [[Value::Text("mine".into())]]
+    );
+    db.cypher(
+        "CREATE VECTOR INDEX `doc vectors` IF NOT EXISTS FOR (n:doc) ON n.embedding",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(nearest(&db, "doc vectors", 1, "[1.0, 1.0]"), ids(&[9]));
 }

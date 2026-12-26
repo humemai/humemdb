@@ -57,7 +57,7 @@ fn table(db: &Database) -> Vec<(String, Vec<f64>)> {
                     b.as_chunks::<4>()
                         .0
                         .iter()
-                        .map(|c| f64::from(f32::from_ne_bytes(*c)))
+                        .map(|c| f64::from(f32::from_le_bytes(*c)))
                         .collect(),
                 )),
                 _ => None,

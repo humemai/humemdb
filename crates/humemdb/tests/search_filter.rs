@@ -41,7 +41,7 @@ fn vectors() -> Vec<Vec<f64>> {
 
 /// A vector as the blob that the column holds: packed 32-bit floats.
 fn floats(v: &[f64]) -> Value {
-    Value::Blob(v.iter().flat_map(|x| (*x as f32).to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|x| (*x as f32).to_le_bytes()).collect())
 }
 
 /// `tenant`: 6 rows of 'rare', 56 of 'some', the rest 'many'; `topic` is `id % 5`.

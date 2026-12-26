@@ -42,7 +42,7 @@ for name, pattern, metric in [
     ("note_v", "(x:note)", "euclidean"),
     ("fact_v", "()-[x:FACT]-()", "cosine"),
     ("aged_v", "(x:aged)", "cosine"),
-    # a key that is not the row id, and two names that humemdb-vector knows as one
+    # a key that is not the row id, and a name that is how humemdb-vector writes the other
     ("a-b", "(x:loose)", "cosine"),
     ("a_2db", "(x:twin)", "cosine"),
 ]:

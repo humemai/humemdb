@@ -17,7 +17,7 @@ fn vec_of(i: usize, d: usize) -> Vec<f32> {
 }
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 fn main() {

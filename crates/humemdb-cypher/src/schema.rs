@@ -42,11 +42,14 @@ pub const OLD_VECTOR_PREFIX: &str = "humemdb_vec_";
 pub(crate) const KEY_PREFIX: &str = "humemdb_key_";
 
 /// The name that `humemdb-vector` knows the vector index `name` by: letters, digits, and `_`, any
-/// other byte as `_` and its two hexadecimal digits.
+/// other byte as `_` and its two hexadecimal digits. So is a `_` before two such digits, so that no
+/// two names become one: `a-b` is `a_2db`, and `a_2db` is `a_5f2db`.
 pub fn vector_index_name(name: &str) -> String {
     let mut out = String::new();
-    for b in name.bytes() {
-        if b.is_ascii_alphanumeric() || b == b'_' {
+    for (i, b) in name.bytes().enumerate() {
+        let next = name.as_bytes().get(i + 1..i + 3);
+        let like_a_byte = next.is_some_and(|n| n.iter().all(u8::is_ascii_hexdigit));
+        if b.is_ascii_alphanumeric() || (b == b'_' && !like_a_byte) {
             out.push(char::from(b));
         } else {
             out.push_str(&format!("_{b:02x}"));
@@ -747,7 +750,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         tokenizer: fulltext.then(|| tokenizer.to_owned()),
     };
     // SQLite names compare without regard to ASCII case, so `i` and `I` would share one search
-    // table, and so would `a-b` and `a_2db` for a vector index
+    // table
     if let Some(other) = mapping.search.iter().find(|o| {
         o.name != name
             && matches!(o.kind, SearchKind::FullText) == fulltext
@@ -1232,6 +1235,27 @@ fn drop(s: &Schema, mapping: &Mapping, constraint: bool, if_exists: bool) -> Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_two_vector_index_names_become_one() {
+        let named = super::vector_index_name;
+        assert_eq!(named("doc_v"), "doc_v");
+        assert_eq!(named("a-b"), "a_2db");
+        assert_eq!(named("a_2db"), "a_5f2db");
+        // every name of up to five of these
+        let letters = ["_", "-", "2", "d", "5", "f"];
+        let mut names = vec![String::new()];
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..5 {
+            names = names
+                .iter()
+                .flat_map(|n| letters.map(|l| format!("{n}{l}")))
+                .collect();
+            for n in &names {
+                assert!(seen.insert(named(n)), "{n}");
+            }
+        }
+    }
+
     use crate::mapping::{NodeSource, Property, ValueType};
     use crate::resolve::tests::sample;
     use crate::{Access, Dialect, Error, Options, Step, compile};

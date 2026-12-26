@@ -478,7 +478,7 @@ memory.execute("INSERT INTO knows VALUES (1, 2)")
 try:
     memory.cypher("MATCH (p:person {id: 1}) DELETE p")
 except humemdb.IntegrityError as error:
-    print(error.code)
+    print(error.neo4j_code)
 result = memory.cypher("MATCH (p:person {id: 1}) DETACH DELETE p RETURN count(p) AS gone")
 print(result.data())
 print(memory.execute("SELECT count(*) FROM knows").fetchall())

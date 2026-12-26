@@ -113,7 +113,7 @@ use rusqlite::types::ValueRef;
 pub use analytics::CopyWork;
 pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
-pub use error::Error;
+pub use error::{ERROR_CODES, Error, Message};
 pub use fts::fts_text;
 pub use humemdb_cypher::mapping::Mapping;
 /// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
@@ -601,11 +601,11 @@ pub fn without_mark(text: &str) -> &str {
 fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
     // SQLite reads a text up to its first NUL and drops the rest: a statement would run cut short
     if sql.contains('\0') {
-        return Err(Error::Misuse(
-            "the SQL text contains a NUL character: remove it (SQLite would read the text only \
-             up to it)"
-                .into(),
-        ));
+        return Err(Error::Misuse(crate::Message::with_fix(
+            "the SQL text contains a NUL character: ",
+            "remove it (SQLite would read the text only \
+             up to it)",
+        )));
     }
     let sql = without_mark(sql);
     vector_sql::duckdb_join_hint(sql).map_err(Error::Misuse)?;
@@ -667,7 +667,7 @@ impl Database {
         let path = path.as_ref().to_path_buf();
         let target = path
             .to_str()
-            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
+            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?
             .to_owned();
         refuse_uri(&target)?;
         // made absolute once: the pool opens more connections later, and a program that changes
@@ -675,7 +675,7 @@ impl Database {
         let path = std::path::absolute(&path).unwrap_or(path);
         let target = path
             .to_str()
-            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
+            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?
             .to_owned();
         let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
@@ -1121,20 +1121,20 @@ impl Database {
     fn read_snapshot(&self) -> Result<Lease<'_>> {
         let sh = &*self.shared;
         if sh.path.is_none() {
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "a read-only transaction needs a database in a file: a database in memory has no \
-                 WAL, so no connection can keep one state while another writes. Use a transaction \
-                 that can write instead"
-                    .into(),
-            ));
+                 WAL, so no connection can keep one state while another writes. ",
+                "Use a transaction \
+                 that can write instead",
+            )));
         }
         if self.writer_has_local() {
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "a read-only transaction runs on a connection of its own, which does not see the \
-                 temp tables, views, and attached databases of this handle: drop or detach them \
-                 first, or use a transaction that can write"
-                    .into(),
-            ));
+                 temp tables, views, and attached databases of this handle: ",
+                "drop or detach them \
+                 first, or use a transaction that can write",
+            )));
         }
         self.solo();
         let conn = sh.snapshots.get(&sh.target, true, &sh.file_id, None)?;
@@ -1260,11 +1260,11 @@ impl Database {
         // the thread is asked for only when a block holds the writer: `thread::current` clones
         // and drops an `Arc` on every call otherwise (#347)
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
-            return Err(Error::Misuse(
-                "this thread holds the writer in an open transaction block: run the statement \
-                 on the block's Transaction"
-                    .into(),
-            ));
+            return Err(Error::Misuse(crate::Message::with_fix(
+                "this thread holds the writer in an open transaction block: ",
+                "run the statement \
+                 on the block's Transaction",
+            )));
         }
         Ok(())
     }
@@ -1335,11 +1335,11 @@ impl Database {
             let undone = conn.rollback();
             out?;
             undone?;
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "the statement began a transaction and did not end it, so it was rolled back: \
-                 run a transaction with Database::transaction"
-                    .into(),
-            ));
+                 ",
+                "run a transaction with Database::transaction",
+            )));
         }
         // outside a transaction only: the log it reads holds what is committed
         #[cfg(feature = "analytics")]
@@ -1376,7 +1376,7 @@ impl Transaction<'_> {
         if self.conn.writer {
             return Ok(());
         }
-        Err(Error::Misuse(READ_ONLY.into()))
+        Err(read_only_refusal())
     }
 
     /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
@@ -1401,7 +1401,7 @@ impl Transaction<'_> {
                 return Ok(rows);
             }
         }
-        Err(Error::Misuse(READ_ONLY.into()))
+        Err(read_only_refusal())
     }
 
     /// Run one SQL statement that returns no rows; the number of rows it changed.
@@ -1543,7 +1543,7 @@ impl Transaction<'_> {
                 .conn
                 .cypher(self.shared, query, params, read_only, None)?
             {
-                Ran::NotRead(..) if read_only => Err(Error::Misuse(READ_ONLY.into())),
+                Ran::NotRead(..) if read_only => Err(read_only_refusal()),
                 ran => ran.rows(),
             }
         })
@@ -2019,11 +2019,14 @@ impl Pool {
             waited = match (block, waited) {
                 (Some(b), Some((w, since))) if b == w => {
                     if now.duration_since(since) >= BUSY_TIMEOUT {
-                        return Err(Error::Busy(format!(
-                            "the writer is held by an open transaction block, which did not end \
-                             in {} s: end the block (commit or roll back), or run this statement \
+                        return Err(Error::Busy(crate::Message::with_fix(
+                            format!(
+                                "the writer is held by an open transaction block, which did not end \
+                             in {} s: ",
+                                BUSY_TIMEOUT.as_secs()
+                            ),
+                            "end the block (commit or roll back), or run this statement \
                              in it",
-                            BUSY_TIMEOUT.as_secs()
                         )));
                     }
                     Some((w, since))
@@ -2174,9 +2177,9 @@ fn register_cksumvfs() -> Result<()> {
         sqlite3_register_cksumvfs(std::ptr::null())
     });
     if rc != rusqlite::ffi::SQLITE_OK {
-        return Err(Error::Open(format!(
-            "the checksum VFS did not register (SQLite result code {rc})"
-        )));
+        return Err(Error::Open(
+            format!("the checksum VFS did not register (SQLite result code {rc})").into(),
+        ));
     }
     Ok(())
 }
@@ -2201,9 +2204,9 @@ fn set_reserve_bytes(conn: &rusqlite::Connection, n: i32) -> Result<()> {
         )
     };
     if rc != rusqlite::ffi::SQLITE_OK {
-        return Err(Error::Open(format!(
-            "SQLite did not set the reserve bytes of the file (result code {rc})"
-        )));
+        return Err(Error::Open(
+            format!("SQLite did not set the reserve bytes of the file (result code {rc})").into(),
+        ));
     }
     Ok(())
 }
@@ -2256,7 +2259,9 @@ fn register_vec1(conn: &rusqlite::Connection) -> Result<()> {
             unsafe { rusqlite::ffi::sqlite3_free(err.cast()) };
             m
         };
-        return Err(Error::Open(format!("vec1 did not register: {message}")));
+        return Err(Error::Open(
+            format!("vec1 did not register: {message}").into(),
+        ));
     }
     Ok(())
 }
@@ -2270,9 +2275,14 @@ fn register_vec1(_conn: &rusqlite::Connection) -> Result<()> {
 fn refuse_uri(name: &str) -> Result<()> {
     // SQLite compares the prefix case-sensitively (`sqlite3ParseUri`)
     if name.starts_with("file:") {
-        return Err(Error::Open(format!(
-            "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a path: \
-             pass the plain path (for a file whose name starts with `file:`, write `./{name}`)"
+        return Err(Error::Open(crate::Message::with_fix(
+            format!(
+                "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a path: \
+             "
+            ),
+            format!(
+                "pass the plain path (for a file whose name starts with `file:`, write `./{name}`)"
+            ),
         )));
     }
     Ok(())
@@ -2410,9 +2420,9 @@ fn open_sqlite_at(
         }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
-            return Err(Error::Open(format!(
-                "{target}: the journal mode is {mode}, and HumemDB needs WAL"
-            )));
+            return Err(Error::Open(
+                format!("{target}: the journal mode is {mode}, and HumemDB needs WAL").into(),
+            ));
         }
         // set on every connection, since SQLite keeps it per connection and its own default
         // depends on how it was built
@@ -2473,11 +2483,14 @@ fn unwritable_folder(target: &str, e: rusqlite::Error) -> Error {
     if let rusqlite::Error::SqliteFailure(f, _) = &e
         && f.code == rusqlite::ErrorCode::ReadOnly
     {
-        return Error::Open(format!(
-            "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
+        return Error::Open(crate::Message::with_fix(
+            format!(
+                "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
              `{target}-shm` beside it to read a WAL database, and the folder (or the file) is \
-             read-only. Make the folder writable, or close every program that has the database open \
-             and copy it, with its `-wal` file, to a folder that is"
+             read-only. "
+            ),
+            "Make the folder writable, or close every program that has the database open \
+             and copy it, with its `-wal` file, to a folder that is",
         ));
     }
     Error::from(e)
@@ -2498,10 +2511,10 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
     let target = path
         .to_str()
-        .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?;
+        .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?;
     refuse_uri(target)?;
     if !path.is_file() {
-        return Err(Error::Open(format!("{target} is not a file")));
+        return Err(Error::Open(format!("{target} is not a file").into()));
     }
     register_cksumvfs()?;
     let open = |flags: rusqlite::OpenFlags| -> Result<rusqlite::Connection> {
@@ -2527,9 +2540,12 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
         let probe = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let found = integrity(&probe)?;
         if found != ["ok"] {
-            return Err(Error::Corrupt(format!(
-                "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: restore a backup",
-                found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+            return Err(Error::Corrupt(crate::Message::with_fix(
+                format!(
+                    "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: ",
+                    found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+                ),
+                "restore a backup",
             )));
         }
     }
@@ -2550,7 +2566,7 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
         return Err(Error::Corrupt(format!(
             "{target} fails PRAGMA integrity_check with the page check on after the rewrite ({})",
             after.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
-        )));
+        ).into()));
     }
     Ok(())
 }
@@ -2845,11 +2861,14 @@ fn check_sql_params(params: &[Value]) -> Result<()> {
             Value::Map(_) | Value::Entity(_) => "a map",
             _ => continue,
         };
-        return Err(Error::Misuse(format!(
-            "SQL parameter {} is {what}, but a ? placeholder takes one scalar: for IN, write one \
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!(
+                "SQL parameter {} is {what}, but a ? placeholder takes one scalar: ",
+                i + 1
+            ),
+            "for IN, write one \
              ? per item (`IN (?, ?, ?)`) and pass the items; for a whole list as one value, pass \
              its JSON text and read it with `IN (SELECT value FROM json_each(?))`",
-            i + 1
         )));
     }
     Ok(())
@@ -3013,14 +3032,17 @@ struct Seen {
     #[cfg(feature = "analytics")]
     log_limit: AtomicBool,
     /// The fix for the statement that the authorizer refused.
-    refused: Mutex<Option<String>>,
+    refused: Mutex<Option<Message>>,
     /// SQLite is preparing the caller's SQL inside a transaction block ([`CallerSql`]).
     caller_in_block: AtomicBool,
 }
 
 /// The fix for a transaction statement in the SQL of a block (#202).
-const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and RELEASE are \
-     refused in a transaction block, which begins and ends its own transaction: take the \
+const IN_BLOCK_WHY: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and RELEASE are \
+     refused in a transaction block, which begins and ends its own transaction: ";
+
+/// The fix for a transaction statement in the SQL of a block (#202).
+const IN_BLOCK_FIX: &str = "take the \
      statement out, and end the block to commit or roll back (return Ok or Err from \
      Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
      in Python, leave the `with` block, or raise an exception in it)";
@@ -3061,10 +3083,17 @@ fn explains_a_read(sql: &str) -> bool {
         && words.next().is_some_and(|w| sql_kind(w) == Kind::Read)
 }
 
+fn read_only_refusal() -> Error {
+    Error::Misuse(Message::with_fix(READ_ONLY_WHY, READ_ONLY_FIX))
+}
+
 /// Why a read-only transaction refused a statement.
-const READ_ONLY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
+const READ_ONLY_WHY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
      WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
-     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. Write outside the block, or in a transaction that is not \
+     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. ";
+
+/// Why a read-only transaction refused a statement.
+const READ_ONLY_FIX: &str = "Write outside the block, or in a transaction that is not \
      read-only";
 
 /// The functions whose answer is state of the connection that runs them.
@@ -3156,7 +3185,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
             if seen.caller_in_block.load(Ordering::Relaxed) =>
         {
             seen.touched.store(true, Ordering::Relaxed);
-            *lock(&seen.refused) = Some(TRANSACTION_IN_BLOCK.into());
+            *lock(&seen.refused) = Some(Message::with_fix(IN_BLOCK_WHY, IN_BLOCK_FIX));
             return Authorization::Deny;
         }
         _ => {}
@@ -3165,27 +3194,30 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
 }
 
 /// The fix for a PRAGMA that would break the one writer beside read-only connections.
-fn refused_pragma(name: &str, value: &str, file: bool) -> Option<String> {
+fn refused_pragma(name: &str, value: &str, file: bool) -> Option<Message> {
     let v = value.trim().to_ascii_lowercase();
     let off = matches!(v.as_str(), "0" | "off" | "false" | "no");
     if name.eq_ignore_ascii_case("query_only") && !off {
-        return Some(
+        return Some(Message::with_fix(
             "PRAGMA query_only would make HumemDB's one writer refuse every write: reads \
-             already run on read-only connections, so leave it off"
-                .into(),
-        );
+             already run on read-only connections, so ",
+            "leave it off",
+        ));
     }
     if name.eq_ignore_ascii_case("locking_mode") && v == "exclusive" {
-        return Some(
+        return Some(Message::with_fix(
             "PRAGMA locking_mode = EXCLUSIVE would lock the read-only connections out of the \
-             file, and HumemDB runs reads beside the writer: keep the locking mode NORMAL"
-                .into(),
-        );
+             file, and HumemDB runs reads beside the writer: ",
+            "keep the locking mode NORMAL",
+        ));
     }
     if file && name.eq_ignore_ascii_case("journal_mode") && v != "wal" {
-        return Some(format!(
-            "PRAGMA journal_mode = {value} would take the file out of WAL mode, which HumemDB \
-             needs to run reads beside the writer: keep WAL"
+        return Some(Message::with_fix(
+            format!(
+                "PRAGMA journal_mode = {value} would take the file out of WAL mode, which HumemDB \
+                 needs to run reads beside the writer: "
+            ),
+            "keep WAL",
         ));
     }
     None
@@ -3477,7 +3509,7 @@ impl Connection {
             _ => false,
         };
         match (tokenizer, vector_sql::cast_hint(sql)) {
-            (true, Some(fix)) => Error::Misuse(fix),
+            (true, Some(refusal)) => Error::Misuse(refusal),
             _ => self.sql_error(e),
         }
     }
@@ -3632,10 +3664,13 @@ impl Connection {
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
         if self.shadowed_by_temp(&c.table)? {
-            return Err(Error::Misuse(format!(
-                "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
-                 drop it, or rename it, and run the statement again",
-                c.name, c.table
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
+                 ",
+                    c.name, c.table
+                ),
+                "drop it, or rename it, and run the statement again",
             )));
         }
         let mapping = self.current_mapping(sh)?;
@@ -3682,18 +3717,24 @@ impl Connection {
         // triggers have a namespace of their own, so only tables, views and indexes take a name
         // (an index that does not fit its table is no success: it is refused, #817)
         if c.if_not_exists && name_taken(&c.name)? {
-            if let Some(fix) = mapping.broken_index(&c.name) {
-                return Err(Error::Misuse(fix.to_owned()));
+            if let Some((why, fix)) = mapping.broken_index_parts(&c.name) {
+                return Err(Error::Misuse(Message::with_fix(why, fix)));
             }
             return Ok(None);
         }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
         // name is taken
         if !c.if_not_exists && mapping.search_index(&c.name).is_some() {
-            return Err(Error::Misuse(format!(
-                "CREATE VECTOR INDEX: an index named {0} already exists: write CREATE VECTOR \
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX: an index named {0} already exists: ",
+                    c.name
+                ),
+                format!(
+                    "write CREATE VECTOR \
                  INDEX IF NOT EXISTS {0} ..., or run DROP INDEX {0} first",
-                c.name
+                    c.name
+                ),
             )));
         }
         // the SQL table and column name what the statement indexes: the table must be one the
@@ -3704,10 +3745,13 @@ impl Connection {
             .iter()
             .find(|n| n.table.eq_ignore_ascii_case(&c.table))
             .ok_or_else(|| {
-                Error::Misuse(format!(
-                    "CREATE VECTOR INDEX {}: there is no table named {}: name a table of this \
+                Error::Misuse(crate::Message::with_fix(
+                    format!(
+                        "CREATE VECTOR INDEX {}: there is no table named {}: ",
+                        c.name, c.table
+                    ),
+                    "name a table of this \
                      database",
-                    c.name, c.table
                 ))
             })?;
         let property = node
@@ -3715,10 +3759,13 @@ impl Connection {
             .iter()
             .find(|p| p.column.eq_ignore_ascii_case(&c.column))
             .ok_or_else(|| {
-                Error::Misuse(format!(
-                    "CREATE VECTOR INDEX {}: the table {} has no column named {}: name a column \
+                Error::Misuse(crate::Message::with_fix(
+                    format!(
+                        "CREATE VECTOR INDEX {}: the table {} has no column named {}: ",
+                        c.name, c.table, c.column
+                    ),
+                    "name a column \
                      of the table",
-                    c.name, c.table, c.column
                 ))
             })?;
         // a label that no other table carries: Cypher's index names one table by its label, and
@@ -3755,9 +3802,15 @@ impl Connection {
                 match bytes {
                     Some(b) if b > 0 && b % 4 == 0 => b / 4,
                     _ => {
-                        return Err(Error::Misuse(format!(
-                            "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
-                            c.name, table, column, c.name, table, column
+                        return Err(Error::Misuse(crate::Message::with_fix(
+                            format!(
+                                "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              ",
+                                c.name, table, column
+                            ),
+                            format!(
+                                "add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
+                                c.name, table, column
+                            ),
                         )));
                     }
                 }
@@ -3813,8 +3866,8 @@ impl Connection {
                         .is_some_and(|c| c.eq_ignore_ascii_case(column))
             })?;
             // an index that does not fit its table answers from the old one: refused (#817)
-            if let Some(fix) = mapping.broken_index(&found.name) {
-                *failure.borrow_mut() = Some(Error::Misuse(fix.to_owned()));
+            if let Some((why, fix)) = mapping.broken_index_parts(&found.name) {
+                *failure.borrow_mut() = Some(Error::Misuse(Message::with_fix(why, fix)));
                 return None;
             }
             let node = mapping
@@ -3952,7 +4005,7 @@ impl Connection {
     /// connection compiles against is the inferred one with the graph on top. One graph per
     /// database, since a Cypher statement names no graph.
     fn property_graph(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let stmt = graph_ddl::parse(sql).map_err(Error::Misuse)?;
+        let stmt = graph_ddl::parse(sql).map_err(|why| Error::Misuse(why.into()))?;
         let own = self.conn.is_autocommit();
         if own {
             self.conn
@@ -4005,16 +4058,24 @@ impl Connection {
                     }
                     if !or_replace {
                         return Err(Error::Misuse(if same {
-                            format!(
-                                "the property graph {name} exists: run DROP PROPERTY GRAPH {name} \
-                                 first, or CREATE OR REPLACE PROPERTY GRAPH {name} ..."
+                            Message::with_fix(
+                                format!("the property graph {name} exists: "),
+                                format!(
+                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
+                                     PROPERTY GRAPH {name} ..."
+                                ),
                             )
                         } else {
-                            format!(
-                                "the database has the property graph {name}, and a database has one \
-                                 graph (a Cypher statement names none): run DROP PROPERTY GRAPH \
-                                 {name} first, or CREATE OR REPLACE PROPERTY GRAPH {} ...",
-                                graph.name
+                            Message::with_fix(
+                                format!(
+                                    "the database has the property graph {name}, and a database has \
+                                     one graph (a Cypher statement names none): "
+                                ),
+                                format!(
+                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
+                                     PROPERTY GRAPH {} ...",
+                                    graph.name
+                                ),
                             )
                         }));
                     }
@@ -4027,7 +4088,8 @@ impl Connection {
                     &tables,
                     catalog::base_mapping(&tables, sh.declared.as_ref())?,
                 )?;
-                let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
+                let resolved = graph_ddl::resolve(&graph, &tables, &base)
+                    .map_err(|why| Error::Misuse(why.into()))?;
                 self.conn
                     .execute_batch(mapping::RECORD_DDL)
                     .map_err(sqlite)?;
@@ -4050,17 +4112,23 @@ impl Connection {
                 match stored.first() {
                     Some((have, _)) if have.eq_ignore_ascii_case(&name) => {}
                     Some((have, _)) => {
-                        return Err(Error::Misuse(format!(
-                            "there is no property graph named {name}; the database has {have}"
-                        )));
+                        return Err(Error::Misuse(
+                            format!(
+                                "there is no property graph named {name}; the database has {have}"
+                            )
+                            .into(),
+                        ));
                     }
                     None if if_exists => return Ok(()),
                     None => {
-                        return Err(Error::Misuse(format!(
-                            "there is no property graph named {name}: nothing to drop (the \
+                        return Err(Error::Misuse(
+                            format!(
+                                "there is no property graph named {name}: nothing to drop (the \
                              mapping is inferred from the tables; read it with \
                              `Database::property_graph`)"
-                        )));
+                            )
+                            .into(),
+                        ));
                     }
                 }
                 self.conn
@@ -4387,8 +4455,9 @@ impl Connection {
     /// `Err(Error::Rollback)` in a block whose transaction ended inside it.
     fn block_open(&self) -> Result<()> {
         match &*self.ended.borrow() {
-            Some(how) => Err(Error::Rollback(format!(
-                "{how}, so nothing more runs in this block: end it and run it again"
+            Some(how) => Err(Error::Rollback(crate::Message::with_fix(
+                format!("{how}, so nothing more runs in this block: "),
+                "end it and run it again",
             ))),
             None => Ok(()),
         }
@@ -4398,11 +4467,11 @@ impl Connection {
     fn commit_block(&self) -> Result<()> {
         self.block_open()?;
         if !self.in_transaction() {
-            return Err(Error::Rollback(
-                "the block's transaction ended inside the block, so it was not committed: run \
-                 the block again"
-                    .into(),
-            ));
+            return Err(Error::Rollback(crate::Message::with_fix(
+                "the block's transaction ended inside the block, so it was not committed: ",
+                "run \
+                 the block again",
+            )));
         }
         self.commit()
     }
@@ -5642,8 +5711,9 @@ fn value_type(v: &Value) -> Type {
 /// or the literal, unchecked. No Cypher parameter can have such a name.
 fn check_params(params: &[(&str, Value)]) -> Result<()> {
     if let Some((name, _)) = params.iter().find(|(n, _)| n.starts_with("humemdb.")) {
-        return Err(Error::Misuse(format!(
-            "the parameter ${name} is a name HumemDB fills itself; rename it (names that start with `humemdb.` are reserved)"
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!("the parameter ${name} is a name HumemDB fills itself; "),
+            "rename it (names that start with `humemdb.` are reserved)",
         )));
     }
     // names in order and all different (one parameter always is): what almost every call passes
@@ -5653,9 +5723,9 @@ fn check_params(params: &[(&str, Value)]) -> Result<()> {
     let mut names: Vec<&str> = params.iter().map(|(n, _)| *n).collect();
     names.sort_unstable();
     match names.windows(2).find(|w| w[0] == w[1]) {
-        Some(w) => Err(Error::Misuse(format!(
-            "the parameter ${} is given twice; pass each name once",
-            w[0]
+        Some(w) => Err(Error::Misuse(crate::Message::with_fix(
+            format!("the parameter ${} is given twice; ", w[0]),
+            "pass each name once",
         ))),
         None => Ok(()),
     }

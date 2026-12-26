@@ -981,12 +981,12 @@ impl Database {
             && Some(k) == key
             && at.elapsed() < LOOK_EVERY
         {
-            return why.map_or(Ok(()), |why| Err(Error::Open(why)));
+            return why.map_or(Ok(()), |why| Err(Error::Open(why.into())));
         }
         let refused = match crate::copy_mode::verdict(file, &path) {
             Verdict::Allowed => None,
             Verdict::Refused(why) => Some(why),
-            Verdict::Unknown(why) => return Err(Error::Open(why)),
+            Verdict::Unknown(why) => return Err(Error::Open(why.into())),
         };
         let remove = crate::copy_mode::any_wider(file, &copy_files(&path))
             || (refused.is_some()
@@ -1026,7 +1026,7 @@ impl Database {
             *lock(&self.shared.analytics.9) =
                 key.map(|k| (std::time::Instant::now(), k, why.clone()));
         }
-        why.map_or(Ok(()), |why| Err(Error::Open(why)))
+        why.map_or(Ok(()), |why| Err(Error::Open(why.into())))
     }
 
     /// [`Database::analytical_gated`]; with `join` a gated read waits on the copy's lock for the background catch-up that
@@ -1045,21 +1045,24 @@ impl Database {
             .collect::<String>()
             .to_ascii_lowercase();
         if !FIRST_WORDS.contains(&word.as_str()) {
-            return Err(Error::Misuse(format!(
-                "an analytical query is read only and starts with one of {}: run a write with \
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "an analytical query is read only and starts with one of {}: ",
+                    FIRST_WORDS.join(", ")
+                ),
+                "run a write with \
                  execute, which SQLite takes",
-                FIRST_WORDS.join(", ")
             )));
         }
-        let file = self.copy_home().map_err(Error::Misuse)?;
+        let file = self.copy_home().map_err(|why| Error::Misuse(why.into()))?;
         // a call inside a transaction block would read the committed data, not the block's: refused
         // before it takes anything
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "this thread holds the writer in an open transaction block: the analytical copy holds \
-                 committed data, so call it outside the block"
-                    .into(),
-            ));
+                 committed data, so ",
+                "call it outside the block",
+            )));
         }
         // a gated read is the router's, which has just asked
         if gate.is_none() {
@@ -2137,7 +2140,9 @@ impl Database {
             use crate::copy_mode::Verdict;
             match crate::copy_mode::verdict(file, path) {
                 Verdict::Allowed => {}
-                Verdict::Refused(why) | Verdict::Unknown(why) => return Err(Error::Open(why)),
+                Verdict::Refused(why) | Verdict::Unknown(why) => {
+                    return Err(Error::Open(why.into()));
+                }
             }
             if crate::copy_mode::any_wider(file, &copy_files(path)) {
                 *slot = None;
@@ -3064,10 +3069,13 @@ fn step(
 
 /// The error for a file at the copy's path that this code cannot show to be its own.
 fn not_ours(path: &Path, why: &str) -> Error {
-    Error::Open(format!(
-        "{} exists and is not an analytical copy that HumemDB made ({why}): HumemDB leaves it as it is. \
-         Move or delete it, and the next analytical call builds the copy there",
-        path.display()
+    Error::Open(crate::Message::with_fix(
+        format!(
+            "{} exists and is not an analytical copy that HumemDB made ({why}): HumemDB leaves it as it is. \
+         ",
+            path.display()
+        ),
+        "Move or delete it, and the next analytical call builds the copy there",
     ))
 }
 
@@ -3091,7 +3099,7 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
             Err(if text.contains("lock") {
                 Error::Busy(format!(
                     "another process has the analytical copy open ({text}): DuckDB lets one process open a file"
-                ))
+                ).into())
             } else {
                 not_ours(path, &text)
             })
@@ -3441,14 +3449,17 @@ fn lock_file(path: &Path) -> Result<File> {
         .truncate(false)
         .write(true)
         .open(&lock)
-        .map_err(|e| Error::Open(format!("{}: {e}", lock.display())))?;
+        .map_err(|e| Error::Open(format!("{}: {e}", lock.display()).into()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Busy(format!(
-            "another process is building the analytical copy ({} is locked): call again",
-            lock.display()
+        Err(TryLockError::WouldBlock) => Err(Error::Busy(crate::Message::with_fix(
+            format!(
+                "another process is building the analytical copy ({} is locked): ",
+                lock.display()
+            ),
+            "call again",
         ))),
-        Err(TryLockError::Error(e)) => Err(Error::Open(format!("{}: {e}", lock.display()))),
+        Err(TryLockError::Error(e)) => Err(Error::Open(format!("{}: {e}", lock.display()).into())),
     }
 }
 
@@ -3501,7 +3512,7 @@ fn rebuild(
                 .map_err(duck_error)?;
         }
         std::fs::rename(&making, &new)
-            .map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
+            .map_err(|e| Error::Open(format!("the analytical copy: {e}").into()))?;
         let duck = open_duck(&new).map_err(duck_error)?;
         for t in tables {
             let defs: Vec<String> = t
@@ -3552,7 +3563,8 @@ fn rebuild(
     // a log of the copy that was deleted (a kill inside a catch-up leaves one) would be replayed onto the new file
     remove_logs(path);
     crate::failpoints::hit("rebuild.swap")?;
-    std::fs::rename(&new, path).map_err(|e| Error::Open(format!("the analytical copy: {e}")))?;
+    std::fs::rename(&new, path)
+        .map_err(|e| Error::Open(format!("the analytical copy: {e}").into()))?;
     crate::failpoints::hit("rebuild.after_swap")?;
     remove_logs(&new);
     let duck = open_duck(path).map_err(duck_error)?;

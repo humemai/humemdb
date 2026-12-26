@@ -267,13 +267,25 @@ struct Opened {
     duckdb: bool,
 }
 
-/// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
-/// Cypher carries Neo4j's code as `code`.
+/// The refusal of a call that a transaction block does not take.
+fn run_outside(call: &str) -> humemdb::Error {
+    humemdb::Error::Misuse(humemdb::Message::with_fix(
+        format!("{call} cannot run inside a transaction block: "),
+        "run it outside",
+    ))
+}
+
+/// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
+/// engine's stable `code` and, where there is advice, `fix`; a statement error of Cypher also
+/// carries Neo4j's code as `neo4j_code`.
 fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     use humemdb::Error as E;
     let message = for_python(e.to_string());
-    let code = match &e {
-        E::Statement { code, .. } => Some(code.clone()),
+    let code = e.code();
+    let fix = e.fix().map(|fix| for_python(fix.to_owned()));
+    let neo4j_code = match &e {
+        // not the codes HumemDB makes up for its own failures, which are not Neo4j's
+        E::Statement { code, .. } if code.starts_with("Neo.") => Some(code.clone()),
         E::ParameterMissing(_) => Some("Neo.ClientError.Statement.ParameterMissing".to_owned()),
         _ => None,
     };
@@ -304,9 +316,14 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         E::Program(_) => InternalError::new_err(message),
         _ => DatabaseError::new_err(message),
     };
-    if let Some(code) = code {
-        // best effort: the exception is still right without the attribute
-        let _ = err.value(py).setattr("code", code);
+    // best effort: the exception is still right without the attributes
+    let value = err.value(py);
+    let _ = value.setattr("code", code);
+    if let Some(fix) = fix {
+        let _ = value.setattr("fix", fix);
+    }
+    if let Some(neo4j_code) = neo4j_code {
+        let _ = value.setattr("neo4j_code", neo4j_code);
     }
     err
 }
@@ -1518,7 +1535,7 @@ fn connect(
                  `./{}`)",
                 database.display(),
                 database.display()
-            ))));
+            ).into())));
         }
         if database.as_os_str() == ":memory:" {
             let db = Database::open_in_memory_with(options.clone()).map_err(ConnectError::Db)?;
@@ -1913,9 +1930,7 @@ impl Connection {
     fn checksums(&self, py: Python<'_>) -> PyResult<bool> {
         self.run(py, |t| match t {
             Target::Db(db) => db.checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "checksums() cannot run inside a transaction block: run it outside".into(),
-            )),
+            Target::Tx(_) => Err(run_outside("checksums()")),
         })
     }
 
@@ -1924,9 +1939,7 @@ impl Connection {
     fn enable_checksums(&self, py: Python<'_>) -> PyResult<()> {
         self.run(py, |t| match t {
             Target::Db(db) => db.enable_checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "enable_checksums() cannot run inside a transaction block: run it outside".into(),
-            )),
+            Target::Tx(_) => Err(run_outside("enable_checksums()")),
         })
     }
 
@@ -3102,6 +3115,15 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         m.add(name, ty)?;
     }
+    // what an exception that the binding raises itself says, and every one before its own
+    let base = py.get_type::<Error>();
+    base.setattr("fix", py.None())?;
+    base.setattr("neo4j_code", py.None())?;
+    base.setattr("code", "internal")?;
+    py.get_type::<InterfaceError>().setattr("code", "misuse")?;
+    py.get_type::<ProgrammingError>()
+        .setattr("code", "misuse")?;
+    py.get_type::<DataError>().setattr("code", "data")?;
     // every one-time set up runs now, so that no `fork()` can fall inside one of them (#866)
     #[cfg(unix)]
     {

@@ -2,9 +2,60 @@
 
 use std::fmt;
 
-/// What went wrong. A refusal carries the fix that `humemdb-cypher` names: the table, mapping
-/// entry, or option that would make the statement work. Unstable: #19 settles the error kinds
-/// that the bindings share.
+/// What an error of HumemDB's own says, and in it, where there is one, what to do about it
+/// ([`Error::fix`]). It reads as a `str`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    text: String,
+    /// Where the advice starts in `text`: it is always the end of it.
+    fix_at: Option<usize>,
+}
+
+impl Message {
+    /// The message `before` followed by its advice `fix`. `before` ends with what separates
+    /// the two.
+    pub fn with_fix(before: impl Into<String>, fix: impl AsRef<str>) -> Message {
+        let mut text = before.into();
+        let fix_at = Some(text.len());
+        text.push_str(fix.as_ref());
+        Message { text, fix_at }
+    }
+
+    /// The advice, where there is one.
+    pub fn fix(&self) -> Option<&str> {
+        self.fix_at.map(|at| &self.text[at..])
+    }
+}
+
+impl From<String> for Message {
+    fn from(text: String) -> Message {
+        Message { text, fix_at: None }
+    }
+}
+
+impl From<&str> for Message {
+    fn from(text: &str) -> Message {
+        text.to_owned().into()
+    }
+}
+
+impl std::ops::Deref for Message {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// What went wrong. Every error has a stable [`Error::code`] and, where there is one, its advice
+/// as [`Error::fix`]. A refusal carries the fix that `humemdb-cypher` names: the table, mapping
+/// entry, or option that would make the statement work.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -23,37 +74,38 @@ pub enum Error {
     /// The SQLite library is older than the floor ([`crate::SQLITE_FLOOR`]).
     SqliteTooOld { version: String },
     /// The file could not be set up as a HumemDB database.
-    Open(String),
+    Open(Message),
     /// A compiled program with a step or check this version cannot run.
     Program(String),
     /// A call the handle cannot take where it was made, with the fix: a statement on the
     /// `Database` from inside its own transaction block, SQL that leaves a transaction open
     /// outside a block, a transaction or savepoint statement inside one, or a PRAGMA that would
     /// break the one writer beside read-only connections.
-    Misuse(String),
+    Misuse(Message),
     /// A call waited for the writer while one transaction block held it for longer than
     /// [`crate::BUSY_TIMEOUT`], as SQLite's busy timeout ends a wait for another connection's
     /// lock; the text names the fix.
-    Busy(String),
+    Busy(Message),
     /// A page of the file failed its checksum: the file is damaged (bad storage, or a write by a
     /// program that does not keep the checksums), and what was read is not to be trusted. The
     /// text names the fix.
-    Corrupt(String),
+    Corrupt(Message),
     /// For a transaction block to return when it wants its transaction rolled back; the text
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
-    Rollback(String),
+    Rollback(Message),
     /// A result holds more text or bytes than a [`crate::Rows`] can address (4 GiB); the text
     /// names the fix.
-    ResultTooLarge(String),
+    ResultTooLarge(Message),
     /// A file that an import reads, or a row of it, cannot be imported; the text names the
     /// line and the fix (#751).
-    Data(String),
+    Data(Message),
 }
 
 /// What a checksum fault says to do (#343).
-const CHECKSUM_FIX: &str = "a page of the database file failed its checksum, so the file was \
-changed by something other than HumemDB. Restore a backup. If another SQLite program wrote the \
+const CHECKSUM_WHY: &str = "a page of the database file failed its checksum, so the file was \
+changed by something other than HumemDB. ";
+const CHECKSUM_FIX: &str = "Restore a backup. If another SQLite program wrote the \
 file (the data is then fine), run humemdb::repair_checksums(path) in Rust or \
 humemdb.repair_checksums(path) in Python on the closed file to write the checksums again";
 
@@ -67,6 +119,152 @@ search";
 const JSON_TEXT_FIX: &str = "If Cypher read this from a column declared JSON, a row holds text \
 that is not JSON, which SQL wrote: find it with SELECT * FROM <table> WHERE <column> IS NOT \
 NULL AND NOT json_valid(<column>)";
+
+/// What a foreign key that stops a write says to do.
+const FOREIGN_KEY_FIX: &str = "the row refers to a row that does not exist, or the row to \
+delete or change is still referred to. Write the referenced row first, or delete the referring \
+rows first. Foreign keys are enforced (PRAGMA foreign_keys = ON) and an existing file with rows \
+that break one still opens and reads";
+
+/// The advice that HumemDB adds to an error of SQLite's, where it has some.
+fn sqlite_fix(e: &rusqlite::Error) -> Option<&'static str> {
+    match e {
+        rusqlite::Error::SqliteFailure(c, _)
+            if c.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+        {
+            Some(FOREIGN_KEY_FIX)
+        }
+        rusqlite::Error::SqliteFailure(_, Some(m)) if m == "malformed JSON" => Some(JSON_TEXT_FIX),
+        e if from_search_text(e) => Some(SEARCH_TEXT_FIX),
+        _ => None,
+    }
+}
+
+/// Every code that [`Error::code`] gives. A code stays; the text of an error may change.
+pub const ERROR_CODES: [&str; 16] = [
+    "busy",
+    "constraint",
+    "corrupt",
+    "data",
+    "internal",
+    "interrupted",
+    "invalid",
+    "io",
+    "misuse",
+    "open",
+    "parameter",
+    "read_only",
+    "refused",
+    "rolled_back",
+    "syntax",
+    "too_large",
+];
+
+/// The code of an error by the code that Neo4j raises for it.
+fn by_neo4j_code(code: &str) -> &'static str {
+    let ends = |k: &str| code.ends_with(k);
+    if code.contains(".Schema.Constraint") {
+        "constraint"
+    } else if ends("ParameterMissing") {
+        "parameter"
+    } else if ends("TypeError") || ends("ArgumentError") || ends("ArithmeticError") {
+        "data"
+    } else if ends("SyntaxError") {
+        "syntax"
+    } else if code == "DuckDB" || code == "InternalError" {
+        // a failure of an engine, not of the statement
+        "internal"
+    } else {
+        "invalid"
+    }
+}
+
+/// The code of an error of SQLite's, or of `rusqlite`'s own.
+fn sqlite_code(e: &rusqlite::Error) -> &'static str {
+    use rusqlite::Error as E;
+    use rusqlite::ffi;
+    let (failure, message) = match e {
+        E::SqliteFailure(f, m) => (f, m.as_deref()),
+        E::SqlInputError { error, msg, .. } => (error, Some(msg.as_str())),
+        E::MultipleStatement | E::ExecuteReturnedResults | E::InvalidQuery => return "misuse",
+        E::InvalidParameterCount(..) | E::InvalidParameterName(_) => return "parameter",
+        _ => return "data",
+    };
+    match failure.extended_code.get() & 0xff {
+        ffi::SQLITE_BUSY | ffi::SQLITE_LOCKED | ffi::SQLITE_SCHEMA => "busy",
+        ffi::SQLITE_ABORT => "rolled_back",
+        ffi::SQLITE_READONLY => "read_only",
+        ffi::SQLITE_INTERRUPT => "interrupted",
+        ffi::SQLITE_PERM
+        | ffi::SQLITE_IOERR
+        | ffi::SQLITE_FULL
+        | ffi::SQLITE_NOLFS
+        | ffi::SQLITE_PROTOCOL => "io",
+        ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB | ffi::SQLITE_FORMAT => "corrupt",
+        ffi::SQLITE_CANTOPEN => "open",
+        ffi::SQLITE_TOOBIG => "too_large",
+        ffi::SQLITE_CONSTRAINT | ffi::SQLITE_MISMATCH => "constraint",
+        ffi::SQLITE_MISUSE => "misuse",
+        ffi::SQLITE_RANGE => "parameter",
+        ffi::SQLITE_ERROR => match message {
+            Some("malformed JSON") => "data",
+            Some(m)
+                if m.contains("syntax error")
+                    || m.starts_with("incomplete input")
+                    || m.starts_with("unrecognized token") =>
+            {
+                "syntax"
+            }
+            _ => "invalid",
+        },
+        _ => "internal",
+    }
+}
+
+impl Error {
+    /// A short code for what went wrong, one of [`ERROR_CODES`], for a program to act on.
+    pub fn code(&self) -> &'static str {
+        use humemdb_cypher::Error as C;
+        match self {
+            Error::Sqlite(e) => sqlite_code(e),
+            Error::Cypher(C::Syntax(_)) => "syntax",
+            Error::Cypher(C::Unsupported(_)) | Error::Refused { .. } => "refused",
+            Error::Cypher(C::Semantic(e)) => by_neo4j_code(e.code),
+            Error::Cypher(C::Mapping(_)) => "invalid",
+            Error::Statement { code, .. } => by_neo4j_code(code),
+            Error::ParameterMissing(_) => "parameter",
+            Error::SqliteTooOld { .. } | Error::Open(_) => "open",
+            Error::Program(_) => "internal",
+            Error::Misuse(_) => "misuse",
+            Error::Busy(_) => "busy",
+            Error::Corrupt(_) => "corrupt",
+            Error::Rollback(_) => "rolled_back",
+            Error::ResultTooLarge(_) => "too_large",
+            Error::Data(_) => "data",
+        }
+    }
+
+    /// What to do about it, where HumemDB has advice apart from the reason: the form to write
+    /// instead, or the step to take. The text of the error holds it too.
+    pub fn fix(&self) -> Option<&str> {
+        match self {
+            Error::Sqlite(e) => sqlite_fix(e),
+            Error::Refused { fix, .. } => Some(fix.as_str()).filter(|f| !f.is_empty()),
+            Error::Open(m)
+            | Error::Misuse(m)
+            | Error::Busy(m)
+            | Error::Corrupt(m)
+            | Error::Rollback(m)
+            | Error::ResultTooLarge(m)
+            | Error::Data(m) => m.fix(),
+            Error::Cypher(_)
+            | Error::Statement { .. }
+            | Error::ParameterMissing(_)
+            | Error::SqliteTooOld { .. }
+            | Error::Program(_) => None,
+        }
+    }
+}
 
 /// Whether FTS5 may have raised `e` for the text of a query. It does so while the statement runs,
 /// so the error has no place in the SQL, as most errors of preparing one have (`SqlInputError`).
@@ -89,28 +287,11 @@ fn from_search_text(e: &rusqlite::Error) -> bool {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Sqlite(rusqlite::Error::SqliteFailure(c, _))
-                if c.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
-            {
-                let Error::Sqlite(e) = self else {
-                    unreachable!()
-                };
-                write!(
-                    f,
-                    "SQLite: {e}: the row refers to a row that does not exist, or the row to \
-                     delete or change is still referred to. Write the referenced row first, or \
-                     delete the referring rows first. Foreign keys are enforced (PRAGMA \
-                     foreign_keys = ON) and an existing file with rows that break one still \
-                     opens and reads"
-                )
+            Error::Sqlite(e) if sqlite_fix(e) == Some(FOREIGN_KEY_FIX) => {
+                write!(f, "SQLite: {e}: {FOREIGN_KEY_FIX}")
             }
-            Error::Sqlite(e @ rusqlite::Error::SqliteFailure(_, Some(m)))
-                if m == "malformed JSON" =>
-            {
-                write!(f, "SQLite: {e}. {JSON_TEXT_FIX}")
-            }
-            Error::Sqlite(e) if from_search_text(e) => {
-                write!(f, "SQLite: {e}. {SEARCH_TEXT_FIX}")
+            Error::Sqlite(e) if sqlite_fix(e).is_some() => {
+                write!(f, "SQLite: {e}. {}", sqlite_fix(e).unwrap_or_default())
             }
             Error::Sqlite(e) => write!(f, "SQLite: {e}"),
             Error::Cypher(e) => write!(f, "Cypher: {e}"),
@@ -161,7 +342,7 @@ impl From<rusqlite::Error> for Error {
                 // made reports only that it could not be made (full-text and vector indexes)
                 || (f.code == rusqlite::ErrorCode::Unknown && crate::checksum_fault_seen()))
         {
-            return Error::Corrupt(CHECKSUM_FIX.to_owned());
+            return Error::Corrupt(Message::with_fix(CHECKSUM_WHY, CHECKSUM_FIX));
         }
         if let rusqlite::Error::SqliteFailure(_, Some(m)) = &e
             && let Some((code, message)) = humemdb_cypher::functions::raised(m)

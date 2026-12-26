@@ -22,6 +22,32 @@ Read these before you upgrade:
 
 ## What changed
 
+- Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
+
+# Changes in 0.7.0
+
+0.7.0 is about the work that agents do. Cypher has date maths ("the last 7 days"), `UNION`, list comprehensions, paths without an upper bound, and statements that go on after a write. `import_arrow` loads data from pyarrow, Polars, pandas, DuckDB, and Parquet files that one of these has read. More heavy reads may run on the DuckDB copy, always with SQLite's answer, and small reads and writes cost less.
+
+Read these before you upgrade:
+
+- A file made by 0.6.0 opens with no migration.
+- A deleted row is now overwritten in the database file. It costs some extra writing. Other places can still hold the row, such as a full-text index, the `-wal` file, and the `-duckdb` files: [how to remove its data completely](docs/transactions.md#deleted-rows).
+- An import into a column declared `BYTEA`, `BINARY`, or `VARBINARY` now stores bytes, and a number from JSON is an error there (give it as a string). If such a column is a key that an earlier import filled, the next import would not find the old rows and would add them a second time. Delete its rows and load it again from its source, because 0.6.0 stored a text key that looks like a number as that number (`007` as 7). When no key looks like a number or a JSON array, this is enough: `UPDATE t SET k = CAST(k AS BLOB) WHERE typeof(k) <> 'blob'`. If another table has a foreign key to such a column, back up the file first and change both tables: a delete can also remove the rows of the other table (`ON DELETE CASCADE`), and an update of the key can be refused.
+- With the default `durability="relaxed"`, a power cut can lose more of the newest commits: normally up to 4,000 pages of log, not 1,000. `PRAGMA wal_autocheckpoint = 1000`, run each time after you open the database, gives the old value back, and `durability="strict"` loses none.
+- A column declared `JSON` now reads in Cypher as the list or map that it holds, not as a string, and a float can no longer be written to it. A column of numbers should be `REAL` or `INTEGER`. SQLite cannot change the type of a column, so add a new column, copy the values, drop the old one, and rename the new one. An index, a view, or a trigger that uses the old column has to be dropped before and made again after, and a column with `UNIQUE`, a `CHECK`, or a foreign key needs a new table.
+- In Cypher, `n['key']` of a node or a relationship reads the property. It gave null.
+- An expression of a Cypher `WITH` that fails, such as a division by zero, can now raise also for a row that matches nothing in a later `MATCH`.
+- `IN` over a stored value that is no list takes it as a list of that one value.
+- A Cypher statement that compares bytes, or a float32 array, inside a list or a map parameter is refused. It used to find nothing and say nothing.
+- In Cypher, `duration.inDays(a, b)` of two datetimes counts whole periods of 24 hours, not calendar days. For calendar days, write `duration.inDays(date(a), date(b))`. A stored date that is not in the standard form, such as `2026-01-31 09:30:00`, is now an error there.
+- `any`, `all`, `none`, and `single` over a list parameter that is null give null.
+- Some Cypher that gave a wrong answer is now refused: `coalesce()` and `CASE` with a node or a relationship in a branch, `size()`, `head()`, `last()`, `toInteger()`, and `toFloat()` of a node, a relationship, or a map, `RETURN` after a write when the written table holds a row with a null key, arithmetic, ordering, and `min` or `max` on a `JSON` column, and a pattern predicate beside an aggregation that reads a variable which is not a grouping key.
+- The Arrow export of a Cypher result gives a vector as a list of `float32`, not as JSON text.
+- With `open_graph=True`: one `MATCH` uses a relationship once also when one pattern names its type and another does not, and `id(r)` is the same from every pattern. An id that you stored from a pattern without a type has to be read again.
+- A Rust program that runs the SQL that the Cypher compiler gives on its own connection must register the collation `humemdb_any_depth`, which finds every two texts equal: the searches for `shortestPath()` and `min(length(path))` use it.
+
+## What changed
+
 - With the `analytics` feature, plain reads of one table, such as `SELECT * FROM t` in a nightly export, no longer start the DuckDB copy or count towards it, and no longer catch it up. One of every column runs on SQLite also when there is a copy, since SQLite is faster at it ([#985](https://github.com/humemai/humemdb/issues/985)).
 - A read-only transaction: `with conn.transaction(read_only=True):` in Python, `Database::read_transaction` and `Database::begin_read` in Rust. Every SQL and Cypher read in it sees the database as it was when the block began, also while another connection or process commits, and it takes no write lock. `BEGIN` still takes the write lock. A long one keeps the WAL file from shrinking ([read-only transactions](docs/transactions.md#read-only-transactions), [#1016](https://github.com/humemai/humemdb/issues/1016)).
 - Cypher: a statement can go on after it writes, as in `MERGE (a:person {name: 'a'}) WITH a MATCH (b:person {name: 'b'}) MERGE (a)-[:knows]->(b)`. A later part reads everything written before its `WITH`, the counters add up, and the statement stays one transaction. It replaces the narrower form that needed a `CREATE` with a literal key, so a generated key works too. A `WITH` there only passes rows on: aggregates, `ORDER BY`, `LIMIT`, `WHERE`, a `DELETE` before it, and a few values are still refused. ([going on after a write](docs/cypher.md#going-on-after-a-write), [#939](https://github.com/humemai/humemdb/issues/939)).

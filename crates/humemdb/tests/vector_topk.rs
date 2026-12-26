@@ -352,7 +352,7 @@ fn a_fit_taken_in_a_rolled_back_transaction_is_not_kept_for_the_restored_state()
         Err(humemdb::Error::Misuse("roll back".into()))
     });
     assert!(
-        matches!(&rolled, Err(humemdb::Error::Misuse(m)) if m == "roll back"),
+        matches!(&rolled, Err(humemdb::Error::Misuse(m)) if &**m == "roll back"),
         "{rolled:?}"
     );
     // an unrelated drop brings the schema version back to the recorded one

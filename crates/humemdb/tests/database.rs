@@ -218,7 +218,10 @@ fn cypher_reads_the_blocks_own_sql_writes_and_rollback_undoes_both() {
         })
         .unwrap_err();
     // the block's error comes back as it was returned
-    assert!(matches!(&err, Error::Rollback(r) if r == "undo"), "{err:?}");
+    assert!(
+        matches!(&err, Error::Rollback(r) if &**r == "undo"),
+        "{err:?}"
+    );
     assert_eq!(names(&db), vec!["Ada".into(), "Grace".into()]);
     assert_eq!(one(&db.query(INDEXES, &[]).unwrap()), Value::from(0));
     assert_eq!(

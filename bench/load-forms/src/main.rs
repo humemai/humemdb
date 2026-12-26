@@ -768,7 +768,7 @@ fn cell(
             }
             Ok(chunks)
         };
-        go().map_err(|e| humemdb::Error::Misuse(e.to_string()))
+        go().map_err(|e| humemdb::Error::Misuse(e.to_string().into()))
     })?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let peak = vm_kib("VmHWM")?;
@@ -816,7 +816,7 @@ fn build_base(work: &Path, m: Model, rows: usize) -> R<()> {
             run_ddl(tx, &index_ddl(m))?;
             Ok(())
         };
-        go().map_err(|e| humemdb::Error::Misuse(e.to_string()))
+        go().map_err(|e| humemdb::Error::Misuse(e.to_string().into()))
     })?;
     drop(db);
     for s in ["-wal", "-shm"] {

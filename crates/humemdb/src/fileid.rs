@@ -50,9 +50,12 @@ pub fn file_identity(_path: &Path) -> Option<FileId> {
 
 /// The error of a path whose file is not the one that is open.
 pub fn replaced(path: &Path) -> crate::Error {
-    crate::Error::Open(format!(
-        "{}: the file was replaced or deleted while a connection to it is open: close every \
+    crate::Error::Open(crate::Message::with_fix(
+        format!(
+            "{}: the file was replaced or deleted while a connection to it is open: ",
+            path.display()
+        ),
+        "close every \
          connection to it first, then connect again",
-        path.display()
     ))
 }

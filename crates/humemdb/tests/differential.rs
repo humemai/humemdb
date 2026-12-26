@@ -3926,6 +3926,74 @@ const NAN_EXPRS: [&str; 12] = [
     "0.5 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 1e14 * 0",
 ];
 
+/// `r * NULL` is NULL in every row, and DuckDB still types it DOUBLE: an INTEGER beside it in one column of a
+/// compound SELECT, a `CASE`, or a `coalesce` came back as a REAL (found by the soak).
+#[test]
+fn a_real_times_null_gives_its_type_to_no_integer_beside_it() {
+    let dir = scratch("realnull");
+    let db = Database::open(dir.join("n.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE e (id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT);
+         INSERT INTO e VALUES (1, 3, 0.5, 'a'), (2, NULL, 1.5, 'b'), (3, 4, NULL, NULL), (4, -7, -2.0, 'a')",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    let mut bad = Vec::new();
+    for x in [
+        "r * NULL",
+        "NULL * r",
+        "r + NULL",
+        "NULL - r",
+        "-(r * NULL)",
+        "r * ?",
+        "1.5 * NULL",
+        "r * NULL * 2",
+        "i * NULL",
+        "NULL * NULL",
+        "-NULL",
+        "i + ?",
+    ] {
+        for sql in [
+            format!("SELECT i FROM e UNION SELECT {x} FROM e ORDER BY 1"),
+            format!("SELECT {x} FROM e UNION ALL SELECT i FROM e ORDER BY 1"),
+            format!("SELECT i FROM e EXCEPT SELECT {x} FROM e ORDER BY 1"),
+            format!("SELECT r FROM e UNION SELECT {x} FROM e ORDER BY 1"),
+            format!("SELECT id, coalesce({x}, i) FROM e ORDER BY 1"),
+            format!("SELECT id, coalesce({x}, r) FROM e ORDER BY 1"),
+            format!("SELECT id, ifnull({x}, id) FROM e ORDER BY 1"),
+            format!("SELECT id, CASE WHEN i > 0 THEN i ELSE {x} END FROM e ORDER BY 1"),
+            format!(
+                "SELECT t, max(coalesce({x}, i)), sum(coalesce({x}, i)) FROM e GROUP BY t ORDER BY 1"
+            ),
+            format!("SELECT id, coalesce(v, id) FROM (SELECT id, {x} AS v FROM e) q ORDER BY 1"),
+            format!("SELECT id, coalesce(max({x}) OVER (), id) FROM e ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} ORDER BY 1"),
+            format!("SELECT id FROM e WHERE NOT ({x}) ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = 1.5 OR id = 2 ORDER BY 1"),
+            format!("SELECT t, sum({x}), avg({x}), count({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT id, i / ({x}), ({x}) / 2.0, round({x}, 1) FROM e ORDER BY 1"),
+            format!("SELECT id, CAST({x} AS INTEGER), ({x}) || t FROM e ORDER BY 1"),
+        ] {
+            let params = vec![Value::Null; sql.matches('?').count()];
+            tally(&db, &sql, &params, &mut t, &mut bad);
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} statements differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    assert!(
+        t.routed > 50,
+        "routed {} kept {} refused {}",
+        t.routed,
+        t.kept,
+        t.refused
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_real_that_has_no_value_is_null_as_in_sqlite_in_every_place_of_737() {
     let dir = scratch("nan737");

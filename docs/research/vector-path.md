@@ -1,5 +1,7 @@
 # Vector path: vec1, tiervec, or both
 
+Update 2026-12-26: this note is history. The index for large collections that keep changing is planned for 0.8.0; its rules and steps are in [#479](https://github.com/humemai/humemdb/issues/479).
+
 Update 2026-12-09: the Rust write path is being ported (humemai/tiervec#418); open decision 2 is closed; see humemai/tiervec#499, #500, #502.
 
 Update 2026-12-24: the "about a thousand rows" of recommendation 3 is replaced by 100,000 as the default of `search_scan_up_to`, after the two timed runs of `bench/filtered-vector-timing` ([#160](https://github.com/humemai/humemdb/issues/160)).

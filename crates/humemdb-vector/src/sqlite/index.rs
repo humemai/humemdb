@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use rusqlite::types::ValueRef;
 use rusqlite::{
     Connection, Error, OpenFlags, OptionalExtension, Result, TransactionState, ffi, params,
@@ -51,6 +51,9 @@ pub(super) struct Meta {
     pub(super) table: String,
     pub(super) column: String,
     pub(super) key: String,
+    /// where another table gives the rows their integers: that table, whose key `key` then is, and the column of `table` it holds
+    pub(super) keys: Option<(String, String)>,
+    /// 0 until the first vector is there, where the index was made without them
     pub(super) dimensions: usize,
     pub(super) metric: Metric,
 }
@@ -60,7 +63,7 @@ impl Meta {
         check_name(name)?;
         let p = prefix(name);
         let mut q = conn
-            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'dimensions', 'metric', 'format')"))
+            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'format')"))
             .map_err(|e| {
                 // anything else, a locked file for one, is SQLite's own error
                 if e.to_string().contains("no such table") {
@@ -73,12 +76,15 @@ impl Meta {
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
         let mut format = 0i64;
+        let (mut keys, mut keyed) = (None, None);
         while let Some(r) = rows.next()? {
             match r.get::<_, String>(0)?.as_str() {
                 "format" => format = r.get(1)?,
                 "table" => table = Some(r.get::<_, String>(1)?),
                 "column" => column = Some(r.get::<_, String>(1)?),
                 "key" => key = Some(r.get::<_, String>(1)?),
+                "keys" => keys = Some(r.get::<_, String>(1)?),
+                "keyed" => keyed = Some(r.get::<_, String>(1)?),
                 "dimensions" => dimensions = r.get(1)?,
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
@@ -94,7 +100,7 @@ impl Meta {
             _ => None,
         };
         match (table, column, key, usize::try_from(dimensions), metric) {
-            (Some(table), Some(column), Some(key), Ok(dimensions @ 1..), Some(metric))
+            (Some(table), Some(column), Some(key), Ok(dimensions), Some(metric))
                 if format == FORMAT =>
             {
                 let meta = Meta {
@@ -102,6 +108,7 @@ impl Meta {
                     table,
                     column,
                     key,
+                    keys: keys.zip(keyed),
                     dimensions,
                     metric,
                 };
@@ -122,14 +129,19 @@ impl Meta {
                 "SELECT count(*) = 3 FROM main.sqlite_schema AS s JOIN main.{p}_meta AS m ON m.k = 'trigger:' || s.name AND m.v = s.sql \
                  WHERE s.type = 'trigger' AND s.name IN (?1, ?2, ?3) AND s.tbl_name = ?4 COLLATE NOCASE"
             ))?
-            .query_row(params![triggers[0], triggers[1], triggers[2], self.table], |r| r.get(0))?;
+            .query_row(params![triggers[0], triggers[1], triggers[2], self.followed()], |r| r.get(0))?;
         if there {
             return Ok(());
         }
         Err(fail(format!(
             "index '{name}' no longer follows the table '{}' (the table or its column was dropped, renamed, or made anew): drop the index and create it again",
-            self.table
+            self.followed()
         )))
+    }
+
+    /// The table that the triggers are on.
+    fn followed(&self) -> &str {
+        self.keys.as_ref().map_or(&self.table, |k| &k.0)
     }
 
     pub(super) fn cosine(&self) -> bool {
@@ -138,17 +150,23 @@ impl Meta {
 
     /// The numbers of a vector value; `None` for NULL.
     pub(super) fn floats(&self, v: ValueRef<'_>) -> Result<Option<Vec<f32>>> {
+        let refused = || {
+            let (holds, length) = match self.dimensions {
+                0 => (String::new(), ""),
+                d => (
+                    format!("{} bytes ({d} floats) of ", 4 * d),
+                    " of that length",
+                ),
+            };
+            fail(format!(
+                "the vector column holds {holds}finite 32-bit floats, as a blob: write it with \
+                 vector_from_json('[...]') or bind a float32 blob{length}"
+            ))
+        };
         let bytes = match v {
             ValueRef::Null => return Ok(None),
-            ValueRef::Blob(b) if b.len() == 4 * self.dimensions => b,
-            ValueRef::Blob(b) => {
-                return Err(fail(format!(
-                    "a vector of {} bytes in a column of {} floats",
-                    b.len(),
-                    self.dimensions
-                )));
-            }
-            _ => return Err(fail("a vector is a blob of f32 numbers")),
+            ValueRef::Blob(b) if !b.is_empty() && b.len() == 4 * self.dimensions => b,
+            _ => return Err(refused()),
         };
         let v: Vec<f32> = bytes
             .as_chunks::<4>()
@@ -157,7 +175,7 @@ impl Meta {
             .map(|b| f32::from_le_bytes(*b))
             .collect();
         if v.iter().any(|x| !x.is_finite()) {
-            return Err(fail("a vector holds finite numbers"));
+            return Err(refused());
         }
         // distances in the graph are sums of `f32` squares (cosine vectors are made of length 1 before that)
         if !self.cosine() && v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() > LONGEST_SQUARED
@@ -167,24 +185,66 @@ impl Meta {
         Ok(Some(v))
     }
 
-    // the columns are written with their table: a bare double-quoted name that is no column reads as a string
-    pub(super) fn row_sql(&self) -> String {
+    /// Takes the dimensions from the row `id`, or from any row, where the index has none yet.
+    fn measure(&mut self, conn: &Connection, id: Option<i64>) -> Result<()> {
+        let (vector, key, from) = self.parts();
+        let one = id.map_or(String::new(), |id| format!("AND {key} = {id}"));
+        let bytes: Option<i64> = conn
+            .query_row(
+                &format!("SELECT length({vector}) FROM {from} WHERE typeof({vector}) = 'blob' {one} LIMIT 1"),
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        // a length that no vector has is refused where the vector is read
+        self.dimensions = bytes.map_or(0, |b| b as usize / 4);
+        if self.dimensions > 0 {
+            conn.execute(
+                &format!(
+                    "INSERT INTO main.{}_meta(k, v) VALUES('dimensions', ?1)",
+                    self.p
+                ),
+                [self.dimensions as i64],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The vector, the row's integer, and the tables they are read from. The columns are written with their table: a bare
+    /// double-quoted name that is no column reads as a string.
+    fn parts(&self) -> (String, String, String) {
         let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
-        format!("SELECT t.{c} FROM main.{t} AS t WHERE t.{k} = ?1")
+        match &self.keys {
+            None => (format!("t.{c}"), format!("t.{k}"), format!("main.{t} AS t")),
+            Some((keys, keyed)) => (
+                format!("t.{c}"),
+                format!("k.{k}"),
+                format!(
+                    "main.{} AS k JOIN main.{t} AS t ON t.{} = k.\"key\"",
+                    quoted(keys),
+                    quoted(keyed)
+                ),
+            ),
+        }
+    }
+
+    pub(super) fn row_sql(&self) -> String {
+        let (vector, id, from) = self.parts();
+        format!("SELECT {vector} FROM {from} WHERE {id} = ?1")
     }
 
     /// Whether the table holds a vector under `id`.
     fn there(&self, conn: &Connection, id: i64) -> Result<bool> {
-        let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
+        let (vector, key, from) = self.parts();
         conn.prepare_cached(&format!(
-            "SELECT EXISTS (SELECT 1 FROM main.{t} AS t WHERE t.{k} = ?1 AND t.{c} IS NOT NULL)"
+            "SELECT EXISTS (SELECT 1 FROM {from} WHERE {key} = ?1 AND {vector} IS NOT NULL)"
         ))?
         .query_row([id], |r| r.get(0))
     }
 
     pub(super) fn rows_sql(&self) -> String {
-        let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
-        format!("SELECT t.{k}, t.{c} FROM main.{t} AS t WHERE t.{c} IS NOT NULL")
+        let (vector, id, from) = self.parts();
+        format!("SELECT {id}, {vector} FROM {from} WHERE {vector} IS NOT NULL")
     }
 
     fn row(&self, conn: &Connection, id: i64) -> Result<Option<Vec<f32>>> {
@@ -218,8 +278,11 @@ fn bytes(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-fn memory(e: std::collections::TryReserveError) -> rusqlite::Error {
-    fail(format!("no memory for the graph ({e})"))
+fn memory(e: std::collections::TryReserveError) -> Error {
+    Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_NOMEM),
+        Some(format!("vector index: no memory for the graph ({e})")),
+    )
 }
 
 /// The codes of an index whose graph has started.
@@ -364,6 +427,21 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
 /// By process too: a child of a fork must not use the reader connection that its parent opened.
 type Registry = HashMap<(u32, PathBuf, (u64, u64), String), Weak<Shared>>;
 static SHARED: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+/// Held from before a `fork` until after it, in the parent and in the child: see [`lock_for_fork`].
+pub struct ForkLock(#[allow(dead_code)] MutexGuard<'static, Registry>);
+
+/// For a process that calls `fork`: a child that inherits the lock of the memory copies held by a thread it does not have would wait
+/// for it for ever.
+pub fn lock_for_fork() -> ForkLock {
+    ForkLock(SHARED.lock())
+}
+
+/// Whether the database of `conn` is a file. One in memory has a name that is no file, or none.
+fn on_file(conn: &Connection) -> bool {
+    conn.path()
+        .is_some_and(|p| !p.is_empty() && Path::new(p).is_file())
+}
 
 /// Which file is at `path`: another one that takes its place gets a memory copy of its own.
 #[cfg(unix)]
@@ -588,7 +666,7 @@ pub(super) fn write_row(
     if conn.transaction_state(Some("main"))? != TransactionState::Write {
         return Err(fail("only the triggers of an index call this function"));
     }
-    let meta = Meta::read(conn, name)?;
+    let mut meta = Meta::read(conn, name)?;
     if let Some(of) = of
         && of != state(conn, &meta.p)?.0.incarnation
     {
@@ -596,31 +674,41 @@ pub(super) fn write_row(
             "the written table has an index '{name}' of an attached database: an index is written only in the main database"
         )));
     }
+    if meta.dimensions == 0 {
+        meta.measure(conn, id)?;
+    }
     let vector = match id {
         Some(id) => meta.row(conn, id)?.map(|v| prepare(v, meta.cosine())),
         None => None,
     };
     let mut held = session.used.lock();
-    let u = used(conn, &meta, &mut held)?;
     let (stamp, started) = state(conn, &meta.p)?;
     if !started {
-        // the vector that was counted for this row goes with the row, and a vector of its own comes anew
-        if let Some(id) = id {
-            conn.prepare_cached(&format!("DELETE FROM main.{}_first WHERE id = ?1", meta.p))?
-                .execute([id])?;
-        }
-        if id.is_none() || vector.is_some() {
-            u.open = start(
-                conn,
-                &meta,
-                stamp,
-                id.zip(vector.as_deref()),
-                session.tuning,
-            )?;
+        // in memory no graph is started, and every search compares all rows
+        if on_file(conn) {
+            let u = used(conn, &meta, &mut held)?;
+            // the vector that was counted for this row goes with the row, and a vector of its own comes anew
+            if let Some(id) = id {
+                conn.prepare_cached(&format!("DELETE FROM main.{}_first WHERE id = ?1", meta.p))?
+                    .execute([id])?;
+            }
+            if id.is_none() || vector.is_some() {
+                u.open = start(
+                    conn,
+                    &meta,
+                    stamp,
+                    id.zip(vector.as_deref()),
+                    session.tuning,
+                )?;
+            }
+        } else if id.is_none() {
+            // for the vectors that the table holds: each is looked at, and a wrong one refused
+            start(conn, &meta, stamp, None, session.tuning)?;
         }
         return Ok(());
     }
     let Some(id) = id else { return Ok(()) };
+    let u = used(conn, &meta, &mut held)?;
     put(conn, &meta, u, id, vector.as_deref())?;
     sweep(conn, &meta, u)
 }
@@ -881,6 +969,10 @@ fn start(
         }
     }
     conn.execute(&format!("DELETE FROM main.{p}_first"), [])?;
+    // no vector at all: the index may not have its dimensions yet
+    if counted == 0 || !on_file(conn) {
+        return Ok(None);
+    }
     if counted < START_AT {
         for (v, id) in first.chunks_exact(meta.dimensions).zip(first_ids) {
             keep(conn, p, id, v)?;

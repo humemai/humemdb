@@ -1,9 +1,12 @@
 //! The index in SQLite: its tables and triggers, and what [`register`] adds to a connection.
 
+mod functions;
 mod index;
 mod search;
 mod write;
 
+pub use functions::floats;
+pub use index::{ForkLock, lock_for_fork};
 pub use search::compared_all;
 
 use std::collections::HashMap;
@@ -36,10 +39,19 @@ impl Metric {
     }
 }
 
+/// The usual limit of [`compares_all`].
+pub const COMPARE_UP_TO: usize = 100_000;
+
+/// The one rule of how a search is answered, for a whole table and for the rows that a filter selects: up to `limit` rows, each of
+/// them is compared, which is exact; more are searched through the graph.
+pub fn compares_all(rows: usize, limit: usize) -> bool {
+    rows <= limit
+}
+
 /// The two numbers of a search. For tests and measurements, not a setting for users.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
-    /// up to this many rows every search compares all of them
+    /// the limit of [`compares_all`]
     pub exact_up_to: usize,
     /// the length of the graph's search list; every row in it is ranked again from its vector
     pub effort: usize,
@@ -50,7 +62,7 @@ pub struct Tuning {
 impl Default for Tuning {
     fn default() -> Self {
         Self {
-            exact_up_to: 100_000,
+            exact_up_to: COMPARE_UP_TO,
             effort: 200,
             build_threads: 0,
         }
@@ -86,9 +98,16 @@ fn fail(message: impl std::fmt::Display) -> Error {
     Error::UserFunctionError(format!("vector index: {message}").into())
 }
 
-/// Adds to `conn` the table that the triggers of an index write to, and `humemdb_vector_search`. The database must be a file, not in memory.
-pub fn register(conn: &Connection) -> Result<()> {
-    register_tuned(conn, Tuning::default())
+/// Adds to `conn` the table that the triggers of an index write to, `humemdb_vector_search`, and the functions over vectors.
+/// `compare_up_to` is the limit of [`compares_all`], usually [`COMPARE_UP_TO`].
+pub fn register(conn: &Connection, compare_up_to: usize) -> Result<()> {
+    register_tuned(
+        conn,
+        Tuning {
+            exact_up_to: compare_up_to,
+            ..Tuning::default()
+        },
+    )
 }
 
 /// [`register`] with other numbers, for tests and measurements.
@@ -102,6 +121,7 @@ pub fn register_tuned(conn: &Connection, tuning: Tuning) -> Result<()> {
 
 fn add(conn: &Connection, session: Arc<Session>) -> Result<()> {
     write::register(conn, ROW, session.clone())?;
+    functions::register(conn)?;
     search::register(conn, session)
 }
 
@@ -134,50 +154,115 @@ fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
     done
 }
 
-/// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Rows that the
-/// table holds already are taken in, on up to eight threads, within this call and its transaction: a kill, a rollback, or
-/// `sqlite3_interrupt` leaves no index. A progress handler is not called while the graph is built. [`register`] comes first.
+/// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Without
+/// `dimensions` the first vector gives them. Rows that the table holds already are taken in, on up to eight threads, within this
+/// call and its transaction: a kill, a rollback, or `sqlite3_interrupt` leaves no index. A progress handler is not called while the
+/// graph is built. [`register`] comes first.
 pub fn create_index(
     conn: &Connection,
     name: &str,
     table: &str,
     column: &str,
-    dimensions: usize,
+    dimensions: impl Into<Option<usize>>,
+    metric: Metric,
+) -> Result<()> {
+    make(conn, name, table, None, column, dimensions.into(), metric)
+}
+
+/// The integers that stand for the rows of a table whose key is not an `INTEGER PRIMARY KEY`.
+#[derive(Clone, Copy, Debug)]
+pub struct Keys<'a> {
+    /// a table with an `INTEGER PRIMARY KEY`, the row's integer, and the row's own key in a column named `key`
+    pub table: &'a str,
+    /// the column of the indexed table that `key` holds the values of
+    pub column: &'a str,
+}
+
+/// [`create_index`] for a table whose rows are known by the integers of `keys`, which are the row ids of a search too. The index
+/// follows the key table: whoever writes a row of `table` takes its entry out of the key table, and puts the row's key there again
+/// with a new integer.
+pub fn create_index_over_keys(
+    conn: &Connection,
+    name: &str,
+    table: &str,
+    keys: Keys<'_>,
+    column: &str,
+    dimensions: impl Into<Option<usize>>,
+    metric: Metric,
+) -> Result<()> {
+    make(
+        conn,
+        name,
+        table,
+        Some(keys),
+        column,
+        dimensions.into(),
+        metric,
+    )
+}
+
+/// The `INTEGER PRIMARY KEY` of a table: `VACUUM` may renumber the rows of a table without one, and no trigger sees it.
+fn integer_key(conn: &Connection, table: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT c.name FROM pragma_table_list AS t, pragma_table_info(t.name, 'main') AS c \
+         WHERE t.schema = 'main' AND t.name = ?1 COLLATE NOCASE AND t.type = 'table' AND t.wr = 0 \
+         AND c.pk = 1 AND upper(c.type) = 'INTEGER' \
+         AND (SELECT count(*) FROM pragma_table_info(t.name, 'main') WHERE pk > 0) = 1 \
+         AND NOT EXISTS (SELECT 1 FROM pragma_index_list(t.name, 'main') WHERE origin = 'pk')",
+        [table],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| {
+        fail(format!(
+            "'{table}' is not a table with an INTEGER PRIMARY KEY column"
+        ))
+    })
+}
+
+/// The column as the table writes it.
+fn column_of(conn: &Connection, table: &str, column: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
+        [table, column],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| fail(format!("'{table}' has no column '{column}'")))
+}
+
+/// Whether the table computes the column (`GENERATED ALWAYS AS`).
+fn computed(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT hidden IN (2, 3) FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2",
+        [table, column],
+        |r| r.get(0),
+    )
+}
+
+fn make(
+    conn: &Connection,
+    name: &str,
+    table: &str,
+    keys: Option<Keys<'_>>,
+    column: &str,
+    dimensions: Option<usize>,
     metric: Metric,
 ) -> Result<()> {
     check_name(name)?;
-    if dimensions == 0 {
+    if dimensions == Some(0) {
         return Err(fail("a vector has at least one dimension"));
     }
-    // VACUUM may renumber the rows of a table without such a key, and no trigger sees it
-    let key: Option<String> = conn
-        .query_row(
-            "SELECT c.name FROM pragma_table_list AS t, pragma_table_info(t.name, 'main') AS c \
-             WHERE t.schema = 'main' AND t.name = ?1 COLLATE NOCASE AND t.type = 'table' AND t.wr = 0 \
-             AND c.pk = 1 AND upper(c.type) = 'INTEGER' \
-             AND (SELECT count(*) FROM pragma_table_info(t.name, 'main') WHERE pk > 0) = 1 \
-             AND NOT EXISTS (SELECT 1 FROM pragma_index_list(t.name, 'main') WHERE origin = 'pk')",
-            [table],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(key) = key else {
-        return Err(fail(format!(
-            "'{table}' is not a table with an INTEGER PRIMARY KEY column"
-        )));
-    };
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
-            [table, column],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(column) = found else {
-        return Err(fail(format!("'{table}' has no column '{column}'")));
+    // the table that the triggers are on
+    let followed = keys.map_or(table, |k| k.table);
+    let key = integer_key(conn, followed)?;
+    let column = column_of(conn, table, column)?;
+    let watched = match keys {
+        Some(k) => column_of(conn, k.table, "key")?,
+        None => column.clone(),
     };
     let p = index::prefix(name);
-    let (t, c, k) = (quoted(table), quoted(&column), quoted(&key));
+    let (t, c, k) = (quoted(followed), quoted(&watched), quoted(&key));
     // which index the triggers are of: those of an attached database must not write into an index of `main`
     let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
     let into = format!("INSERT INTO {ROW}(name, id, incarnation)");
@@ -185,6 +270,13 @@ pub fn create_index(
     // the row under the old key, where the key is another one now
     let moved =
         format!("{into} SELECT '{name}', OLD.{k}, {incarnation} WHERE OLD.{k} IS NOT NEW.{k};");
+    // An update of other columns leaves the index alone, also in a program that does not have its functions. The key has these
+    // names too, and an update names no computed column.
+    let of = if computed(conn, followed, &watched)? {
+        String::new()
+    } else {
+        format!(" OF {k}, {c}, rowid, _rowid_, oid")
+    };
     whole(conn, || {
         conn.execute_batch(&format!(
             "CREATE TABLE main.{p}_meta(k TEXT PRIMARY KEY, v);
@@ -192,34 +284,125 @@ pub fn create_index(
              CREATE TABLE main.{p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
              CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER);
              CREATE TABLE main.{p}_first(id INTEGER PRIMARY KEY, v BLOB NOT NULL);
-             CREATE INDEX main.{p}_column ON {t}({c}) WHERE 0;
+             CREATE INDEX main.{p}_column ON {vectors}({vector}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
-             CREATE TRIGGER main.{p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
+             CREATE TRIGGER main.{p}_update AFTER UPDATE{of} ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
             new = call("NEW"),
             old = call("OLD"),
+            vectors = quoted(table),
+            vector = quoted(&column),
         ))?;
         let mut put = conn.prepare(&format!("INSERT INTO main.{p}_meta(k, v) VALUES(?1, ?2)"))?;
         put.execute(("table", table))?;
         put.execute(("column", &column))?;
         put.execute(("key", &key))?;
-        put.execute(("dimensions", dimensions as i64))?;
+        if let Some(k) = keys {
+            put.execute(("keys", k.table))?;
+            put.execute(("keyed", column_of(conn, table, k.column)?))?;
+        }
+        if let Some(d) = dimensions {
+            put.execute(("dimensions", d as i64))?;
+        }
         put.execute(("metric", metric.name()))?;
         put.execute(("format", index::FORMAT))?;
         put.execute(("incarnation", incarnation))?;
-        conn.execute(
-            &format!(
-                "INSERT INTO main.{p}_meta(k, v) SELECT 'trigger:' || name, sql FROM main.sqlite_schema \
-                 WHERE type = 'trigger' AND name IN ('{p}_insert', '{p}_update', '{p}_delete')"
-            ),
-            [],
-        )?;
+        keep_triggers(conn, &p)?;
         conn.execute(
             &format!("INSERT INTO {ROW}(name, whole) VALUES(?1, 1)"),
             [name],
         )?;
         Ok(())
     })
+}
+
+/// Says that the table of an index is called `to` now: `ALTER TABLE` renames it in the triggers only.
+pub fn table_renamed(conn: &Connection, name: &str, to: &str) -> Result<()> {
+    check_name(name)?;
+    let p = index::prefix(name);
+    conn.execute(
+        &format!("UPDATE main.{p}_meta SET v = ?1 WHERE k = 'table'"),
+        [to],
+    )?;
+    keep_triggers(conn, &p)
+}
+
+/// Says that the column `from` of the table of an index, its vector or its key, is called `to` now.
+pub fn column_renamed(conn: &Connection, name: &str, from: &str, to: &str) -> Result<()> {
+    check_name(name)?;
+    let p = index::prefix(name);
+    // over a key table, `key` is a column of that table
+    conn.execute(
+        &format!(
+            "UPDATE main.{p}_meta SET v = ?2 WHERE v = ?1 COLLATE NOCASE AND (k IN ('column', 'keyed') \
+             OR k = 'key' AND NOT EXISTS (SELECT 1 FROM main.{p}_meta WHERE k = 'keys'))"
+        ),
+        [from, to],
+    )?;
+    keep_triggers(conn, &p)
+}
+
+/// Writes down the triggers of an index as they are: by them [`Meta`](index::Meta) sees that the index follows its table.
+fn keep_triggers(conn: &Connection, p: &str) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT OR REPLACE INTO main.{p}_meta(k, v) SELECT 'trigger:' || name, sql FROM main.sqlite_schema \
+             WHERE type = 'trigger' AND name IN ('{p}_insert', '{p}_update', '{p}_delete')"
+        ),
+        [],
+    )
+    .map(drop)
+}
+
+/// Whether the database has an index of this name.
+pub fn has_index(conn: &Connection, name: &str) -> Result<bool> {
+    check_name(name)?;
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
+        [format!("{}_meta", index::prefix(name))],
+        |r| r.get(0),
+    )
+}
+
+/// The bytes of the pages with the vectors that a search of each index reads where it compares all rows, for a page cache that holds
+/// them: a vector that does not fit in what is left of a page starts another one. It reads the size of an index, not its rows, and
+/// does not count long values in the other columns.
+pub fn compared_bytes(conn: &Connection, limit: usize) -> Result<u64> {
+    let metas: Vec<String> = conn
+        .prepare("SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name GLOB 'humemdb_vector_*_meta'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let page: i64 = conn.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
+    let page = page as u64;
+    let mut bytes = 0;
+    for meta in metas {
+        let code = quoted(&format!("{}_code", &meta[..meta.len() - "_meta".len()]));
+        let sizes = conn.query_row(
+            &format!(
+                "SELECT coalesce((SELECT v FROM main.{} WHERE k = 'dimensions'), 0), \
+                     coalesce((SELECT max(slot) + 1 FROM main.{code}), 0)",
+                quoted(&meta)
+            ),
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        );
+        match sizes {
+            Ok((dimensions, rows)) => {
+                // with the row's header and a few small columns
+                let row = dimensions.max(0) as u64 * 4 + 64;
+                let row = if row > page {
+                    row.next_multiple_of(page)
+                } else {
+                    page / (page / row)
+                };
+                bytes += row * (rows.max(0) as u64).min(limit as u64);
+            }
+            // another connection dropped it after the names were read
+            Err(e) if e.to_string().contains("no such table") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(bytes)
 }
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.

@@ -1,7 +1,7 @@
 [package]
 name = "humemdb-vector"
 version = "0.6.0"
-description = "The vector index of HumemDB: a DiskANN graph in ordinary SQLite tables (not used by HumemDB yet)"
+description = "The vector index of HumemDB: a DiskANN graph in ordinary SQLite tables"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, open, open_with, search};
-use humemdb_vector::{Metric, compared_all, drop_index};
+use humemdb_vector::{Metric, compared_all, create_index, drop_index};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
 
@@ -413,6 +413,29 @@ fn an_update_of_the_vector_and_of_the_key() {
 }
 
 #[test]
+fn a_computed_vector_follows_the_columns_it_is_computed_from() {
+    let dir = Dir::new("computed");
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, j TEXT, v AS (vector_from_json(j)));
+         INSERT INTO t(id, j) VALUES (1, '[1, 0]'), (2, '[0, 1]')",
+    )
+    .unwrap();
+    create_index(&c, "i", "t", "v", 2, Metric::Cosine).unwrap();
+    for id in 3..400 {
+        c.execute(
+            "INSERT INTO t(id, j) VALUES (?1, ?2)",
+            params![id, format!("[-1, {id}]")],
+        )
+        .unwrap();
+    }
+    c.execute("UPDATE t SET j = '[1, 0.001]' WHERE id = 300", [])
+        .unwrap();
+    let nearest = search(&c, &[1.0, 0.0], 2).unwrap();
+    assert_eq!(nearest.iter().map(|n| n.0).collect::<Vec<_>>(), [1, 300]);
+}
+
+#[test]
 fn keys_zero_and_below() {
     let dir = Dir::new("key-zero");
     let (c, mut r) = filled(&dir, 300);
@@ -812,6 +835,13 @@ fn a_connection_without_the_functions_cannot_write() {
         .execute("INSERT INTO t(id, v) VALUES(99, ?1)", [blob(&r.vector())])
         .unwrap_err();
     assert!(e.to_string().contains("humemdb_vector_row"), "{e}");
+    // what the index does not follow, it can
+    assert_eq!(other.execute("UPDATE t SET other = 1", []).unwrap(), 40);
+    assert!(
+        other
+            .execute("UPDATE t SET oid = 98 WHERE id = 1", [])
+            .is_err()
+    );
     assert!(
         c.query_row("SELECT humemdb_vector_row('i', 1)", [], |_| Ok(()))
             .is_err()
@@ -1434,4 +1464,127 @@ fn a_write_through_attach_fails() {
         .unwrap();
     let written = c.execute("INSERT INTO o.t(id, v) VALUES(99, ?1)", [blob(&r.vector())]);
     assert!(written.is_err(), "{written:?}");
+}
+
+#[test]
+fn a_database_in_memory_compares_every_row() {
+    let c = Connection::open_in_memory().unwrap();
+    humemdb_vector::register(&c, 0).unwrap();
+    let mut r = Rng(12);
+    create(&c, Metric::Cosine);
+    for id in 1..=300 {
+        insert(&c, id, &r.vector());
+    }
+    c.execute_batch("DELETE FROM t WHERE id % 3 = 0; UPDATE t SET v = (SELECT v FROM t WHERE id = 1) WHERE id = 2")
+        .unwrap();
+    assert_eq!(code_rows(&c), 0);
+    check(&c, &r.vector(), 10, "in memory");
+    // copied to a file it gets its graph with the next rows
+    let dir = Dir::new("from-memory");
+    let mut file = open(&dir.db());
+    Backup::new(&c, &mut file)
+        .unwrap()
+        .run_to_completion(1000, Duration::ZERO, None)
+        .unwrap();
+    for id in 301..=600 {
+        insert(&file, id, &r.vector());
+    }
+    assert!(code_rows(&file) > 0);
+    walked(&file, &r.vector(), 10);
+}
+
+#[test]
+fn the_first_vector_gives_the_dimensions() {
+    let dir = Dir::new("dimensions");
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); INSERT INTO t VALUES(1, NULL)",
+    )
+    .unwrap();
+    humemdb_vector::create_index(&c, "i", "t", "v", None, Metric::Cosine).unwrap();
+    let q = [1.0; DIM];
+    assert!(search(&c, &q, 3).unwrap().is_empty());
+    // an empty blob is no vector, also while no vector has said how long one is
+    let e = c.execute("INSERT INTO t VALUES(2, x'')", []).unwrap_err();
+    assert!(e.to_string().contains("holds finite 32-bit"), "{e}");
+    let short: Vec<u8> = blob(&q)[..12].to_vec();
+    // taken back with its transaction
+    c.execute_batch("BEGIN").unwrap();
+    c.execute("INSERT INTO t VALUES(2, ?1)", [&short]).unwrap();
+    c.execute_batch("ROLLBACK").unwrap();
+    insert(&c, 2, &q);
+    assert_eq!(search(&c, &q, 3).unwrap().len(), 1);
+    assert!(c.execute("INSERT INTO t VALUES(3, ?1)", [&short]).is_err());
+    let e = search(&c, &q[..3], 1).unwrap_err();
+    assert!(
+        e.to_string().contains("the query vector has 3 floats"),
+        "{e}"
+    );
+
+    c.execute_batch("CREATE TABLE u(id INTEGER PRIMARY KEY, v BLOB); INSERT INTO u VALUES(1, x'')")
+        .unwrap();
+    assert!(humemdb_vector::create_index(&c, "j", "u", "v", None, Metric::L2).is_err());
+}
+
+/// A table with a text key, its key table, and triggers that keep the two together, as HumemDB makes them.
+#[test]
+fn rows_with_a_text_key_are_found_by_the_integers_of_a_key_table() {
+    let dir = Dir::new("text-keys");
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE doc(id TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID;
+         CREATE TABLE ids(rid INTEGER PRIMARY KEY AUTOINCREMENT, key NOT NULL UNIQUE);
+         CREATE TRIGGER a AFTER INSERT ON doc BEGIN INSERT INTO ids(key) VALUES(NEW.id); END;
+         CREATE TRIGGER d AFTER DELETE ON doc BEGIN DELETE FROM ids WHERE key = OLD.id; END;
+         CREATE TRIGGER u AFTER UPDATE ON doc BEGIN DELETE FROM ids WHERE key = OLD.id; INSERT INTO ids(key) VALUES(NEW.id); END;",
+    )
+    .unwrap();
+    let mut r = Rng(13);
+    let put = "INSERT INTO doc VALUES(?1, ?2)";
+    for i in 0..200 {
+        c.execute(put, params![format!("k{i}"), blob(&r.vector())])
+            .unwrap();
+    }
+    let keys = humemdb_vector::Keys {
+        table: "ids",
+        column: "id",
+    };
+    humemdb_vector::create_index_over_keys(&c, "i", "doc", keys, "v", DIM, Metric::Cosine).unwrap();
+    for i in 200..400 {
+        c.execute(put, params![format!("k{i}"), blob(&r.vector())])
+            .unwrap();
+    }
+    assert_eq!(code_rows(&c), 401);
+    let nearest = |q: &[f32]| -> Option<String> {
+        let before = compared_all();
+        let found = search(&c, q, 1).unwrap();
+        assert_eq!(compared_all(), before, "every row was compared");
+        c.query_row(
+            "SELECT key FROM ids WHERE rid = ?1",
+            [found.first()?.0],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    let q = r.vector();
+    c.execute_batch("BEGIN").unwrap();
+    c.execute("UPDATE doc SET v = ?1 WHERE id = 'k7'", [blob(&q)])
+        .unwrap();
+    assert_eq!(nearest(&q).as_deref(), Some("k7"));
+    c.execute_batch("ROLLBACK").unwrap();
+    assert_ne!(nearest(&q).as_deref(), Some("k7"));
+    c.execute(
+        "UPDATE doc SET v = ?1, id = 'new' WHERE id = 'k7'",
+        [blob(&q)],
+    )
+    .unwrap();
+    assert_eq!(nearest(&q).as_deref(), Some("new"));
+    c.execute_batch("ALTER TABLE doc RENAME TO docs").unwrap();
+    humemdb_vector::table_renamed(&c, "i", "docs").unwrap();
+    c.execute_batch("VACUUM").unwrap();
+    assert_eq!(nearest(&q).as_deref(), Some("new"));
+    c.execute_batch("DELETE FROM docs WHERE id = 'new'")
+        .unwrap();
+    assert_ne!(nearest(&q).as_deref(), Some("new"));
+    assert_eq!(code_rows(&c), 400);
 }

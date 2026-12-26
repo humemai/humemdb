@@ -18,7 +18,8 @@ use rusqlite::vtab::{
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use super::index::{self, Meta, Open};
-use super::{Metric, Session, fail};
+use super::{Metric, Session, compares_all, fail};
+use crate::distance::{self, Glance};
 use crate::graph::{self, prepare};
 use crate::store::{Changes, View};
 
@@ -187,21 +188,10 @@ unsafe impl VTabCursor for Cursor<'_> {
     }
 }
 
-/// The distance of HumemDB's `vector_distance`.
 fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
-    let pairs = a.iter().zip(b).map(|(x, y)| (f64::from(*x), f64::from(*y)));
     match metric {
-        Metric::Cosine => {
-            let (dot, aa, bb) = pairs.fold((0.0, 0.0, 0.0), |(d, a, b), (x, y)| {
-                (d + x * y, a + x * x, b + y * y)
-            });
-            if aa == 0.0 || bb == 0.0 {
-                1.0
-            } else {
-                1.0 - dot / f64::sqrt(aa * bb)
-            }
-        }
-        Metric::L2 => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt(),
+        Metric::Cosine => distance::cosine(a, b),
+        Metric::L2 => distance::squared_l2(a, b).sqrt(),
     }
 }
 
@@ -210,6 +200,7 @@ struct Nearest<'a> {
     query: &'a [f32],
     meta: &'a Meta,
     k: usize,
+    glance: Glance,
     /// the farthest on top, as the distance's bits (no distance is negative enough for the order of the bits to differ)
     held: BinaryHeap<(Far, i64)>,
 }
@@ -236,6 +227,13 @@ impl Nearest<'_> {
         let Some(v) = self.meta.floats(v)? else {
             return Ok(());
         };
+        // most rows are too far, which is quick to see
+        if self.held.len() >= self.k
+            && let Some((worst, _)) = self.held.peek()
+            && self.glance.beyond(self.query, &v, worst.0)
+        {
+            return Ok(());
+        }
         self.held
             .push((Far(distance(self.query, &v, self.meta.metric)), id));
         if self.held.len() > self.k {
@@ -301,12 +299,12 @@ fn candidates(
     k: usize,
     allowed: Option<&HashSet<i64>>,
 ) -> Result<Option<HashSet<i64>>> {
-    let mut held = session.used.lock();
-    let u = index::used(conn, meta, &mut held)?;
     let (stamp, started) = index::state(conn, &meta.p)?;
     if !started {
         return Ok(None);
     }
+    let mut held = session.used.lock();
+    let u = index::used(conn, meta, &mut held)?;
     let shared = u.shared.clone();
     // held from here through the walk: the copy does not move under it
     let mut base = shared.store.read_arc();
@@ -347,7 +345,7 @@ fn candidates(
     })
     .len();
     // a `k` of the size of the index asks for every row anyway; below, the search list is never longer than the index
-    if len <= session.tuning.exact_up_to.max(k) {
+    if compares_all(len, session.tuning.exact_up_to.max(k)) {
         u.open = taken;
         return Ok(None);
     }
@@ -381,6 +379,17 @@ fn search(
     let mut pin = conn.prepare_cached(&format!("SELECT v FROM main.{}_meta", meta.p))?;
     let mut pinned = pin.query([])?;
     pinned.next()?;
+    // no vector has been written yet
+    if meta.dimensions == 0 {
+        return Ok(Vec::new());
+    }
+    if query.len() != 4 * meta.dimensions {
+        return Err(fail(format!(
+            "the query vector has {} floats, and the column holds vectors of {}",
+            query.len() / 4,
+            meta.dimensions
+        )));
+    }
     let query = meta
         .floats(ValueRef::Blob(query))?
         .ok_or_else(|| fail("no query"))?;
@@ -391,9 +400,10 @@ fn search(
         query: &query,
         meta: &meta,
         k,
+        glance: Glance::new(meta.cosine(), meta.dimensions),
         held: BinaryHeap::new(),
     };
-    if allowed.is_some_and(|a| a.len() <= session.tuning.exact_up_to) {
+    if allowed.is_some_and(|a| compares_all(a.len(), session.tuning.exact_up_to)) {
         return exact(conn, nearest(), allowed);
     }
     let Some(mut ids) = candidates(conn, session, &meta, &query, k, allowed)? else {

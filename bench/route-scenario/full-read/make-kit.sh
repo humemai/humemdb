@@ -7,7 +7,7 @@ COMMIT="$(git -C "$REPO" rev-parse --verify "${1:?a commit}^{commit}")"
 DEST="${2:?a destination}"
 [ ! -e "$DEST" ] || { echo "$DEST exists: a kit is made once, never reused" >&2; exit 1; }
 mkdir -p "$DEST/src"
-git -C "$REPO" archive "$COMMIT" Cargo.toml Cargo.lock rust-toolchain.toml README.md LICENSE crates bench/route-scenario bench/overhead bench/crash bench/fuzz | tar -x -C "$DEST/src"
+git -C "$REPO" archive "$COMMIT" Cargo.toml Cargo.lock rust-toolchain.toml README.md LICENSE crates bench/route-scenario bench/overhead bench/crash bench/fuzz bench/vector-index | tar -x -C "$DEST/src"
 for f in kit/run_ab.sh kit/config.env full_read.py; do git -C "$REPO" show "$COMMIT:bench/route-scenario/full-read/$f" >"$DEST/${f#kit/}"; done
 chmod +x "$DEST/run_ab.sh"
 printf '%s\n' "$COMMIT" >"$DEST/COMMIT"

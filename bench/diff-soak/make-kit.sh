@@ -7,7 +7,7 @@ COMMIT="$(git -C "$REPO" rev-parse --verify "${1:?a commit}^{commit}")"
 DEST="${2:?a destination}"
 [ ! -e "$DEST" ] || { echo "$DEST exists: a kit is made once, never reused" >&2; exit 1; }
 mkdir -p "$DEST/src"
-git -C "$REPO" archive "$COMMIT" Cargo.toml Cargo.lock rust-toolchain.toml crates bench/overhead bench/crash bench/fuzz | tar -x -C "$DEST/src"
+git -C "$REPO" archive "$COMMIT" Cargo.toml Cargo.lock rust-toolchain.toml crates bench/overhead bench/crash bench/fuzz bench/vector-index | tar -x -C "$DEST/src"
 for f in run_ab.sh config.env; do git -C "$REPO" show "$COMMIT:bench/diff-soak/$f" > "$DEST/$f"; done
 chmod +x "$DEST/run_ab.sh"
 printf '%s\n' "$COMMIT" > "$DEST/COMMIT"

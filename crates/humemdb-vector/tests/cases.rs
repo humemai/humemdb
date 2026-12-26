@@ -145,6 +145,32 @@ fn insert_or_replace_with_and_without_recursive_triggers() {
     }
 }
 
+/// A connection whose view is older than the copy in memory, of a row that was another in that view and then changed back.
+#[test]
+fn a_row_changed_and_changed_back_is_found_in_the_view_between() {
+    let dir = Dir::new("back");
+    let (c, mut r) = filled(&dir, 300);
+    let reader = open(&dir.db());
+    let was = r.vector();
+    // the farthest from it: a walk that ranks row 5 by `was` does not come near it
+    let between: Vec<f32> = was.iter().map(|x| -x).collect();
+    let set = |v: &[f32]| {
+        c.execute("UPDATE t SET v = ?1 WHERE id = 5", [blob(v)])
+            .unwrap();
+    };
+    set(&was);
+    search(&reader, &was, 1).unwrap();
+    set(&between);
+    reader.execute_batch("BEGIN").unwrap();
+    reader
+        .query_row("SELECT count(*) FROM t", [], |_| Ok(()))
+        .unwrap();
+    set(&was);
+    walked(&reader, &between, 1);
+    assert_eq!(search(&reader, &between, 1).unwrap()[0].0, 5);
+    reader.execute_batch("COMMIT").unwrap();
+}
+
 /// A row that REPLACE removes over another unique column has no delete trigger: the writes that follow take it out of the graph.
 #[test]
 fn rows_replaced_on_another_column_do_not_pile_up() {

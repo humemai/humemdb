@@ -283,9 +283,13 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
 }
 
 /// The changes of some log entries, and the number of them that took a row out.
-type Since = (Changes, usize);
+type Since = (Changes, BTreeSet<u32>, usize);
 
-/// The slots of the log entries after `seq` as `conn` sees them, laid over `store`, and the number of the entries that took a row out. `None` where
+/// Marks, among the slots of a log entry, one whose row was written, not only its links.
+const WRITTEN: u32 = 1 << 31;
+
+/// The slots of the log entries after `seq` as `conn` sees them, laid over `store`, those whose row was written, and the number
+/// of the entries that took a row out. `None` where
 /// the log does not reach back that far, is not the one `store` was read from (a backup was restored over the file), or the graph was
 /// written as a whole: everything is to be loaded.
 fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Option<Since>> {
@@ -300,6 +304,7 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
         }
     }
     let mut slots = BTreeSet::new();
+    let mut written = BTreeSet::new();
     let mut gone = 0;
     let mut next = seq + 1;
     let mut q = conn.prepare_cached(&format!(
@@ -315,7 +320,12 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
             return Ok(None);
         }
         next += 1;
-        slots.extend(words(b));
+        for word in words(b) {
+            slots.insert(word & !WRITTEN);
+            if word & WRITTEN != 0 {
+                written.insert(word & !WRITTEN);
+            }
+        }
         gone += usize::from(r.get::<_, Option<bool>>(2)?.unwrap_or(false));
     }
     let mut changes = Changes::default();
@@ -348,7 +358,7 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
     }
     // these are saved already
     changes.take_touched();
-    Ok(Some((changes, gone)))
+    Ok(Some((changes, written, gone)))
 }
 
 /// By process too: a child of a fork must not use the reader connection that its parent opened.
@@ -372,7 +382,7 @@ fn file(_: &Path) -> Result<(u64, u64)> {
 /// What [`Shared::catch_up`] takes in.
 enum Newer {
     All(Box<Store>),
-    Writes(Box<Changes>, usize, Stamp),
+    Writes(Box<Changes>, BTreeSet<u32>, usize, Stamp),
 }
 
 /// The one memory copy of an index in this process.
@@ -437,8 +447,8 @@ impl Shared {
                 }
                 match new {
                     Newer::All(loaded) => *store = *loaded,
-                    Newer::Writes(changes, gone, stamp) => {
-                        let (had, has) = changes.changed(&store);
+                    Newer::Writes(changes, written, gone, stamp) => {
+                        let (had, has) = changes.changed(&store, &written);
                         if store.apply(*changes).is_err() {
                             store.stamp = Stamp::default();
                             return;
@@ -476,8 +486,8 @@ impl Shared {
         if stamp.incarnation == held.incarnation && stamp.seq > held.seq {
             // recursive: a `forget` that waits must not stop this transaction from ending
             let found = since(reader, &meta, &self.store.read_recursive(), held.seq)?;
-            if let Some((changes, gone)) = found {
-                return Ok(Some(Newer::Writes(Box::new(changes), gone, stamp)));
+            if let Some((changes, written, gone)) = found {
+                return Ok(Some(Newer::Writes(Box::new(changes), written, gone, stamp)));
             }
         }
         Ok(Some(Newer::All(Box::new(load(reader, &meta)?))))
@@ -528,7 +538,7 @@ impl Open {
             Changes::default()
         } else {
             match since(conn, meta, store, since_seq)? {
-                Some((changes, _)) => changes,
+                Some((changes, ..)) => changes,
                 None => return Ok(None),
             }
         };
@@ -711,7 +721,10 @@ fn put(
         },
         &touched,
     )?;
-    let slots: Vec<u32> = touched.iter().map(|t| t.0).collect();
+    let slots: Vec<u32> = touched
+        .iter()
+        .map(|&(slot, row)| if row { slot | WRITTEN } else { slot })
+        .collect();
     let token: i64 = conn
         .prepare_cached(&format!(
             "INSERT INTO main.{}_log(seq, token, slots, gone) VALUES(?1, random(), ?2, ?3) RETURNING token",

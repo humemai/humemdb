@@ -356,16 +356,19 @@ mod tests {
         // SAFETY: the child opens its own connection and leaves with `_exit`
         let child = unsafe { libc::fork() };
         if child == 0 {
-            let own = Connection::open(&path).unwrap();
-            let session = Arc::new(Session {
-                tuning: Tuning::default(),
-                used: Mutex::default(),
-            });
-            add(&own, session.clone()).unwrap();
-            insert(&own, 302);
-            let same = Arc::ptr_eq(&session.used.lock()["humemdb_vector_i"].shared, &parents);
+            // a panic must not get to the harness, which would end the child as one that passed
+            let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let own = Connection::open(&path).unwrap();
+                let session = Arc::new(Session {
+                    tuning: Tuning::default(),
+                    used: Mutex::default(),
+                });
+                add(&own, session.clone()).unwrap();
+                insert(&own, 302);
+                Arc::ptr_eq(&session.used.lock()["humemdb_vector_i"].shared, &parents)
+            }));
             // SAFETY: ends the child without running what the parent's process would run at its end
-            unsafe { libc::_exit(i32::from(same)) };
+            unsafe { libc::_exit(same.map_or(2, i32::from)) };
         }
         assert!(child > 0);
         let mut status = -1;

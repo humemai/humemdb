@@ -171,6 +171,10 @@ fn an_unknown_class_method_or_the_inner_product_is_refused_with_the_fix() {
             "vector_ip_ops is not read",
         ),
         (
+            "CREATE INDEX v ON memory USING hnsw (embedding halfvec_ip_ops)",
+            "halfvec_ip_ops is not read",
+        ),
+        (
             "CREATE INDEX v ON memory USING hnsw (embedding)",
             "expected an operator class",
         ),

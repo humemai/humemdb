@@ -98,7 +98,8 @@ jobs:
           path: ${{ runner.temp }}/tck-report.json
           if-no-files-found: ignore
       - name: humemdb-cypher packages on its own
-        run: cargo package -p humemdb-cypher
+        # humemdb-vector-form is not on crates.io, so it comes from here
+        run: cargo package -p humemdb-cypher --config 'patch.crates-io.humemdb-vector-form.path="crates/humemdb-vector-form"'
 
   # The house code style (#545): ruff check and format and shellcheck for Python and shell,
   # actionlint for the workflows, file hygiene. Rust is the check job above. The hooks install in

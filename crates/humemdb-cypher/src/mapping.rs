@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use humemdb_vector_form::VectorType;
+
 /// What the database says about its tables, read by the caller.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Catalog {
@@ -373,6 +375,17 @@ pub struct Recorded {
     pub object: String,
     /// The statement that created it.
     pub sql: String,
+    /// The type of the vectors of a vector index, which the index itself keeps and not the record: whoever reads the record asks
+    /// it of `humemdb_vector::vector_type`.
+    pub vector_type: VectorType,
+}
+
+/// How a value is stored in a vector column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Packed {
+    /// `None`: any number
+    pub dimensions: Option<i64>,
+    pub vector_type: VectorType,
 }
 
 /// A JSON array of strings, as the record keeps columns.
@@ -1091,13 +1104,15 @@ impl Mapping {
             .any(|p| p.column == column && p.value_type == ValueType::Vector)
     }
 
-    /// The vector index over a column of a table: `None` when there is none, else its declared
-    /// dimensions (`Some(None)` for an index that declares none).
-    pub fn vector_dimensions(&self, table: &str, column: &str) -> Option<Option<i64>> {
+    /// How the vector index over a column of a table has its vectors: `None` when there is no index.
+    pub fn packed(&self, table: &str, column: &str) -> Option<Packed> {
         self.record.iter().find_map(|r| {
             let covers = r.kind == "VECTOR" && r.object_type == "table" && r.table == table;
             let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
-            (covers && first.as_deref() == Some(column)).then_some(r.dimensions)
+            (covers && first.as_deref() == Some(column)).then_some(Packed {
+                dimensions: r.dimensions,
+                vector_type: r.vector_type,
+            })
         })
     }
 
@@ -1201,6 +1216,10 @@ impl Mapping {
             let dimensions = r
                 .dimensions
                 .map_or(String::new(), |d| format!(", dimensions = {d}"));
+            let vector_type = match r.vector_type {
+                VectorType::Float32 => String::new(),
+                t => format!(", type = '{}'", t.name()),
+            };
             // quoted where SQL needs it
             let name = |n: &str| {
                 let plain = !n.starts_with(|c: char| c.is_ascii_digit())
@@ -1212,7 +1231,7 @@ impl Mapping {
                 }
             };
             format!(
-                "CREATE VECTOR INDEX {} ON {}({}) WITH (metric = '{metric}'{dimensions})",
+                "CREATE VECTOR INDEX {} ON {}({}) WITH (metric = '{metric}'{dimensions}{vector_type})",
                 name(&r.name),
                 name(&r.table),
                 name(column)

@@ -171,9 +171,9 @@ fn refusals_name_the_fix() {
             "'cosine', 'l2' or 'ip'",
         ),
         (
-            "SELECT vector_distance(embedding, x'0102030405', 'cosine') FROM memory",
+            "SELECT vector_distance(embedding, x'0102030406', 'cosine') FROM memory",
             vec![],
-            "multiple of 4 bytes",
+            "a vector blob is 4 bytes for each number (float32), or 2 bytes for each number and one last byte 5 (float16)",
         ),
     ];
     for (sql, params, fix) in cases {
@@ -541,7 +541,10 @@ fn the_index_statement_is_idempotent_and_its_errors_name_the_fix() {
         )
         .unwrap_err()
         .to_string();
-    assert!(bad.contains("metric = '...' and dimensions = N"), "{bad}");
+    assert!(
+        bad.contains("metric = '...', dimensions = N, and type = '...'"),
+        "{bad}"
+    );
     // an empty column has no dimensions to read: say so, and let the statement give them
     let empty = Database::open_in_memory().unwrap();
     empty

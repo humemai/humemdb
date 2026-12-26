@@ -219,6 +219,59 @@ fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
 }
 
 #[test]
+fn a_created_float16_index_is_searched_and_compared_as_a_list() {
+    let (db, mut m) = fixture();
+    // the fixture has a float32 index on the column, and a column holds vectors of one type
+    for s in adapt(&m).mapping.search {
+        if s.columns == ["embedding"] {
+            humemdb_vector::drop_index(&db, &s.search_table).unwrap();
+        }
+    }
+    m["search"] = json!([]);
+    let create = |t: &str| {
+        format!(
+            "CREATE VECTOR INDEX half IF NOT EXISTS FOR (m:Memory) ON m.embedding OPTIONS {{indexConfig: {{`vector.dimensions`: 4, `vector.type`: '{t}'}}}}"
+        )
+    };
+    let refused = |q: &str| match run(&db, &m, q, json!({})) {
+        Response::Refused { fix, .. } => fix,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(&create("int8")).contains("'float32', the default, or 'float16'"));
+    let fix = refused(&create("float16"));
+    let convert = "UPDATE \"memory\" SET \"embedding\" = vector16(\"embedding\")";
+    assert!(
+        fix.contains("float32 vectors") && fix.contains(convert),
+        "{fix}"
+    );
+    db.execute_batch(convert).unwrap();
+    ok(run(&db, &m, &create("FLOAT16"), json!({})));
+    // the writes of Cypher, which convert by themselves, are in humemdb/tests/vector_float16.rs
+    db.execute(
+        "UPDATE memory SET embedding = vector16('[0.1, 0, 0, -1]') WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    let bytes: Vec<u8> = db
+        .query_row("SELECT embedding FROM memory WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(bytes, [0x66, 0x2e, 0, 0, 0, 0, 0, 0xbc, 5]);
+    let near = "CALL db.index.vector.queryNodes('half', 1, $v) YIELD node RETURN node.id AS id";
+    assert_eq!(
+        ids(&run(&db, &m, near, json!({"v": [0.1, 0.0, 0.0, -1.0]}))),
+        [1]
+    );
+    // the same list is found equal
+    let equal = "MATCH (m:Memory) WHERE m.embedding = $v RETURN m.id AS id";
+    assert_eq!(
+        ids(&run(&db, &m, equal, json!({"v": [0.1, 0, 0, -1]}))),
+        [1]
+    );
+}
+
+#[test]
 fn drop_removes_exactly_what_was_recorded() {
     let (db, m) = fixture();
     ok(run(&db, &m, CREATE_FT, json!({})));

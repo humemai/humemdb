@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
+use humemdb_vector_form::{self as form, VectorType};
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use rusqlite::types::ValueRef;
 use rusqlite::{
@@ -40,8 +41,16 @@ const THREADS: usize = 8;
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// The format of an index's tables, kept in its meta table. 1 was that of the first release.
-pub(super) const FORMAT: i64 = 2;
+/// The format of an index's tables, kept in its meta table. 1 was that of the first release. An index of float16 vectors has a higher
+/// one, so that a version that does not know them refuses to write its own float32 vectors there.
+pub(super) fn format_of(vectors: VectorType) -> i64 {
+    match vectors {
+        VectorType::Float32 => OLDEST,
+        VectorType::Float16 => NEWEST,
+    }
+}
+const OLDEST: i64 = 2;
+const NEWEST: i64 = 3;
 /// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
 
@@ -61,6 +70,8 @@ pub(super) struct Meta {
     /// 0 until the first vector is there, where the index was made without them
     pub(super) dimensions: usize,
     pub(super) metric: Metric,
+    /// that of the vectors in the column; an index that says nothing is one of float32
+    vector_type: VectorType,
 }
 
 impl Meta {
@@ -76,13 +87,14 @@ impl Meta {
             }
         };
         let mut q = conn
-            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'format')"))
+            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'type', 'format')"))
             .map_err(missing)?;
         let mut rows = q.query([])?;
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
         let mut format = 0i64;
         let (mut keys, mut keyed) = (None, None);
+        let mut vector_type = Some(VectorType::Float32);
         // a statement that was prepared before the table went finds that out here
         while let Some(r) = rows.next().map_err(missing)? {
             match r.get::<_, String>(0)?.as_str() {
@@ -93,15 +105,16 @@ impl Meta {
                 "keys" => keys = Some(r.get::<_, String>(1)?),
                 "keyed" => keyed = Some(r.get::<_, String>(1)?),
                 "dimensions" => dimensions = r.get(1)?,
+                "type" => vector_type = VectorType::named(r.get_ref(1)?.as_str()?),
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
         }
-        if format > FORMAT {
+        if format > NEWEST {
             return Err(fail(format!(
-                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {FORMAT}: update it"
+                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {NEWEST}: update it"
             )));
         }
-        if (1..FORMAT).contains(&format) {
+        if (1..OLDEST).contains(&format) {
             return Err(fail(format!(
                 "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
@@ -111,9 +124,15 @@ impl Meta {
             Some("l2") => Some(Metric::L2),
             _ => None,
         };
-        match (table, column, key, usize::try_from(dimensions), metric) {
-            (Some(table), Some(column), Some(key), Ok(dimensions), Some(metric))
-                if format == FORMAT =>
+        match (
+            table,
+            column,
+            key,
+            usize::try_from(dimensions),
+            metric.zip(vector_type),
+        ) {
+            (Some(table), Some(column), Some(key), Ok(dimensions), Some((metric, vector_type)))
+                if format == format_of(vector_type) =>
             {
                 let meta = Meta {
                     p,
@@ -123,6 +142,7 @@ impl Meta {
                     keys: keys.zip(keyed),
                     dimensions,
                     metric,
+                    vector_type,
                 };
                 meta.follows(conn, name)?;
                 Ok(meta)
@@ -160,56 +180,78 @@ impl Meta {
         self.metric == Metric::Cosine
     }
 
-    /// The numbers of a vector value; `None` for NULL.
+    /// The numbers of a value of the column, which has the type of the index; `None` for NULL.
     pub(super) fn floats(&self, v: ValueRef<'_>) -> Result<Option<Vec<f32>>> {
-        let refused = || {
-            let (holds, length) = match self.dimensions {
-                0 => (String::new(), ""),
-                d => (
-                    format!("{} bytes ({d} floats) of ", 4 * d),
-                    " of that length",
-                ),
-            };
-            fail(format!(
-                "the vector column holds {holds}finite 32-bit floats, as a blob: write it with \
-                 vector_from_json('[...]') or bind a float32 blob{length}"
-            ))
-        };
         let bytes = match v {
             ValueRef::Null => return Ok(None),
-            ValueRef::Blob(b) if !b.is_empty() && b.len() == 4 * self.dimensions => b,
-            _ => return Err(refused()),
+            ValueRef::Blob(b) => b,
+            _ => return Err(self.refused()),
         };
-        let v: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
-        if v.iter().any(|x| !x.is_finite()) {
-            return Err(refused());
+        match (self.vector_type, VectorType::of(bytes)) {
+            (VectorType::Float16, Some(VectorType::Float32)) => Err(fail(
+                "the vector column has an index of float16 vectors, and this is a float32 one: write it with vector16(?)",
+            )),
+            (VectorType::Float32, Some(VectorType::Float16)) => Err(fail(
+                "the vector column has an index of float32 vectors, and this is a float16 one: write the float32 vector, or vector_from_json(vector_to_json(?))",
+            )),
+            _ => self.numbers(bytes).map(Some),
         }
+    }
+
+    fn refused(&self) -> Error {
+        let t = self.vector_type;
+        let numbers = match t {
+            VectorType::Float32 => "32-bit floats",
+            VectorType::Float16 => "16-bit floats and a last byte 5",
+        };
+        let (holds, length) = match self.dimensions {
+            0 => (String::new(), ""),
+            d => (
+                format!("{} bytes ({d} floats) of ", t.bytes(d)),
+                " of that length",
+            ),
+        };
+        let write = match t {
+            VectorType::Float32 => "vector_from_json('[...]') or bind a float32 blob",
+            VectorType::Float16 => "vector16(?), from a JSON array or a float32 blob",
+        };
+        fail(format!(
+            "the vector column holds {holds}finite {numbers}, as a blob: write it with {write}{length}"
+        ))
+    }
+
+    /// The numbers of a vector of either type, of the dimensions of the index.
+    pub(super) fn numbers(&self, bytes: &[u8]) -> Result<Vec<f32>> {
+        // first: a blob of another length may be large
+        if form::dimensions(bytes) != Some(self.dimensions) {
+            return Err(self.refused());
+        }
+        let v = form::decode(bytes)
+            .filter(|v| v.iter().all(|x| x.is_finite()))
+            .ok_or_else(|| self.refused())?;
         // distances in the graph are sums of `f32` squares (cosine vectors are made of length 1 before that)
         if !self.cosine() && v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() > LONGEST_SQUARED
         {
             return Err(fail("a vector of length over 1e18 is too long for l2"));
         }
-        Ok(Some(v))
+        Ok(v)
     }
 
     /// Takes the dimensions from the row `id`, or from any row, where the index has none yet.
     fn measure(&mut self, conn: &Connection, id: Option<i64>) -> Result<()> {
         let (vector, key, from) = self.parts();
         let one = id.map_or(String::new(), |id| format!("AND {key} = {id}"));
-        let bytes: Option<i64> = conn
+        let dimensions = conn
             .query_row(
-                &format!("SELECT length({vector}) FROM {from} WHERE typeof({vector}) = 'blob' {one} LIMIT 1"),
+                &format!(
+                    "SELECT {vector} FROM {from} WHERE typeof({vector}) = 'blob' {one} LIMIT 1"
+                ),
                 [],
-                |r| r.get(0),
+                |r| Ok(form::dimensions(r.get_ref(0)?.as_blob()?)),
             )
             .optional()?;
-        // a length that no vector has is refused where the vector is read
-        self.dimensions = bytes.map_or(0, |b| b as usize / 4);
+        // a blob that is no vector is refused where it is read
+        self.dimensions = dimensions.flatten().unwrap_or(0);
         if self.dimensions > 0 {
             conn.execute(
                 &format!(
@@ -316,8 +358,8 @@ fn coder(conn: &Connection, meta: &Meta) -> Result<Option<Arc<Coder>>> {
     center
         .zip(scale)
         .map(|(c, scale)| {
-            let center = c.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b));
-            Coder::new(meta.dimensions, meta.cosine(), center.collect(), scale)
+            let center = form::decode(&c).unwrap_or_default();
+            Coder::new(meta.dimensions, meta.cosine(), center, scale)
                 .map(Arc::new)
                 .map_err(fail)
         })
@@ -1032,7 +1074,7 @@ fn start(
         let mut others = Vec::new();
         while let Some(r) = rows.next()? {
             let b = r.get_ref(0)?.as_blob()?;
-            others.extend(b.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
+            others.extend(form::decode(b).unwrap_or_default());
         }
         if !apart_from_all(&others, v, cosine) {
             return Ok(None);
@@ -1157,11 +1199,7 @@ fn start(
     }
     conn.execute(
         &format!("INSERT INTO main.{p}_meta(k, v) VALUES('center', ?1)"),
-        [coder
-            .center()
-            .iter()
-            .flat_map(|x| x.to_le_bytes())
-            .collect::<Vec<u8>>()],
+        [form::float32(coder.center())],
     )?;
     conn.execute(
         &format!("INSERT INTO main.{p}_meta(k, v) VALUES('scale', ?1)"),
@@ -1188,8 +1226,7 @@ fn start(
 }
 
 fn keep(conn: &Connection, p: &str, id: i64, v: &[f32]) -> Result<()> {
-    let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
     conn.prepare_cached(&format!("INSERT INTO main.{p}_first(id, v) VALUES(?1, ?2)"))?
-        .execute(params![id, b])?;
+        .execute(params![id, form::float32(v)])?;
     Ok(())
 }

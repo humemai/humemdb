@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, nearest, open, open_with, search};
-use humemdb_vector::{Metric, compared_all, create_index, drop_index};
+use humemdb_vector::{
+    Metric, VectorType, Vectors, compared_all, create_index, drop_index, vector_type,
+};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
 
@@ -1325,7 +1327,8 @@ fn a_deleted_row_leaves_nothing_in_the_file() {
 fn an_index_of_another_format_is_refused() {
     let dir = Dir::new("newer");
     let (c, mut r) = filled(&dir, 300);
-    for (format, says) in [(3, "newer"), (1, "create it again")] {
+    // 3 is that of an index of float16 vectors, and this one has float32
+    for (format, says) in [(4, "newer"), (3, "damaged"), (1, "create it again")] {
         c.execute(
             "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
             [format],
@@ -2169,4 +2172,302 @@ fn all_rows_near_the_start_point_deleted_in_one_transaction() {
             walked(&c, &r.vector(), 10);
         }
     }
+}
+
+const FLOAT16: Vectors = Vectors {
+    dimensions: Some(DIM),
+    vector_type: VectorType::Float16,
+};
+
+fn insert16(c: &Connection, id: i64, v: &[f32]) {
+    c.prepare_cached("INSERT INTO t(id, v) VALUES(?1, vector16(?2))")
+        .unwrap()
+        .execute(params![id, blob(v)])
+        .unwrap();
+}
+
+#[test]
+fn vector16_makes_the_bytes_that_python_gives_and_the_other_functions_read_them() {
+    let dir = Dir::new("vector16");
+    let c = open(&dir.db());
+    let one = |sql: &str| -> rusqlite::Result<rusqlite::types::Value> {
+        c.query_row(&format!("SELECT {sql}"), [], |r| r.get(0))
+    };
+    let same = |a: &str, b: &str| assert_eq!(one(a).unwrap(), one(b).unwrap(), "{a} and {b}");
+    // struct.pack('<4e', 1, -2, 0.1, 65504) and the byte 5
+    let bytes = "x'003c00c0662eff7b05'";
+    same("vector16('[1, -2, 0.1, 65504]')", bytes);
+    same("vector16(vector_from_json('[1, -2, 0.1, 65504]'))", bytes);
+    same(&format!("vector16({bytes})"), bytes);
+    same("vector16(NULL)", "NULL");
+    same("vector16('[65519, 1e-30]')", "vector16('[65504, 0]')");
+    same(
+        &format!("vector_to_json({bytes})"),
+        "'[1,-2,0.099975586,65504]'",
+    );
+    for metric in ["cosine", "l2", "ip"] {
+        same(
+            &format!("vector_distance(vector16('[1, 2]'), '[3, 0.5]', '{metric}')"),
+            &format!("vector_distance('[1, 2]', vector16('[3, 0.5]'), '{metric}')"),
+        );
+        same(
+            &format!("vector_distance(vector16('[1, 2]'), vector16('[3, 0.5]'), '{metric}')"),
+            &format!("vector_distance('[1, 2]', '[3, 0.5]', '{metric}')"),
+        );
+    }
+    same(
+        "humemdb_vector_score(vector16('[1, 2]'), '[3, 0.5]', 'euclidean')",
+        "humemdb_vector_score('[1, 2]', '[3, 0.5]', 'euclidean')",
+    );
+    for (sql, says) in [
+        (
+            "vector16('[1, 65520]')",
+            "65520 is too large for a float16 vector",
+        ),
+        ("vector16('[-1e30]')", "too large"),
+        ("vector16(x'0000c07f')", "NaN"),
+        ("vector16(x'0000807f')", "NaN or an infinite value"),
+        // NaN and infinity as float16 numbers
+        ("vector16(x'007e05')", "NaN"),
+        ("vector16(x'007c05')", "NaN or an infinite value"),
+        ("vector16('[]')", "at least one number"),
+        ("vector16(x'')", "at least one number"),
+        ("vector16('text')", "JSON array"),
+        ("vector16(1)", "an integer"),
+        ("vector16(x'05')", "1 bytes is neither"),
+        ("vector16(x'003c04')", "last byte 5"),
+        (
+            "vector_distance(x'003c04', '[1]', 'l2')",
+            "3 bytes is neither",
+        ),
+        ("vector_to_json(x'003c')", "2 bytes is neither"),
+    ] {
+        let e = one(sql).unwrap_err().to_string();
+        assert!(e.contains(says), "{sql}: {e}");
+    }
+}
+
+/// The same rows in both types: the exact answers agree as far as float16 rounds, and the graph finds as many of them.
+#[test]
+fn a_float16_index_finds_what_a_float32_one_finds() {
+    const N: i64 = 5_000;
+    const D: usize = 64;
+    let dir = Dir::new("both");
+    let c = open(&dir.db());
+    let mut r = Rng(77);
+    // around 50 centers, as embeddings lie
+    let mut wide = |scale: f32| -> Vec<f32> {
+        (0..D / DIM)
+            .flat_map(|_| r.vector())
+            .map(|x| x * scale)
+            .collect()
+    };
+    let centers: Vec<Vec<f32>> = (0..50).map(|_| wide(1.0)).collect();
+    let mut near = |i: usize| -> Vec<f32> {
+        let off = wide(0.7);
+        centers[i % 50]
+            .iter()
+            .zip(off)
+            .map(|(a, b)| a + b)
+            .collect()
+    };
+    for (metric, name) in [(Metric::Cosine, "cosine"), (Metric::L2, "l2")] {
+        c.execute_batch(
+            "DROP TABLE IF EXISTS f; DROP TABLE IF EXISTS h;
+             CREATE TABLE f(id INTEGER PRIMARY KEY, v BLOB); CREATE TABLE h(id INTEGER PRIMARY KEY, v BLOB); BEGIN",
+        )
+        .unwrap();
+        for id in 1..=N {
+            c.execute(
+                "INSERT INTO f VALUES(?1, ?2)",
+                params![id, blob(&near(id as usize))],
+            )
+            .unwrap();
+        }
+        c.execute_batch("INSERT INTO h SELECT id, vector16(v) FROM f; COMMIT")
+            .unwrap();
+        create_index(&c, &format!("f_{name}"), "f", "v", D, metric).unwrap();
+        let half = Vectors {
+            dimensions: Some(D),
+            vector_type: VectorType::Float16,
+        };
+        create_index(&c, &format!("h_{name}"), "h", "v", half, metric).unwrap();
+        assert_eq!(
+            vector_type(&c, &format!("h_{name}")).unwrap(),
+            VectorType::Float16
+        );
+        assert_eq!(
+            vector_type(&c, &format!("f_{name}")).unwrap(),
+            VectorType::Float32
+        );
+        let answer = |sql: String, q: &[f32]| -> Vec<(i64, f64)> {
+            c.prepare_cached(&sql)
+                .unwrap()
+                .query_map([blob(q)], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let exact = |t: &str| {
+            format!("SELECT id, vector_distance(v, ?1, '{name}') AS d FROM {t} ORDER BY d LIMIT 10")
+        };
+        let graph = |t: &str| {
+            format!("SELECT rowid, distance FROM humemdb_vector_search('{t}_{name}', ?1, 10)")
+        };
+        let (mut found32, mut found16, mut same) = (0, 0, 0);
+        for i in 0..200 {
+            let q = near(i);
+            let (e32, e16) = (answer(exact("f"), &q), answer(exact("h"), &q));
+            for (a, b) in e32.iter().zip(&e16) {
+                assert!((a.1 - b.1).abs() < 2e-3, "{name}: {a:?} {b:?}");
+            }
+            let among = |found: &[(i64, f64)]| {
+                found
+                    .iter()
+                    .filter(|f| e32.iter().any(|e| e.0 == f.0))
+                    .count()
+            };
+            same += among(&e16);
+            let before = compared_all();
+            found32 += among(&answer(graph("f"), &q));
+            found16 += among(&answer(graph("h"), &q));
+            assert_eq!(compared_all(), before, "every row was compared");
+        }
+        println!(
+            "{name}: recall@10 float32 {found32}/2000, float16 {found16}/2000, exact float16 {same}/2000"
+        );
+        assert!(found16 + 20 >= found32, "{name}: {found16} {found32}");
+        assert!(same >= 1_980, "{name}: {same}");
+    }
+}
+
+#[test]
+fn a_float16_index_through_writes_transactions_and_a_reopen() {
+    let dir = Dir::new("half-writes");
+    let mut r = Rng(3);
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)",
+    )
+    .unwrap();
+    create_index(&c, "i", "t", "v", FLOAT16, Metric::Cosine).unwrap();
+    let first = |c: &Connection, q: &[f32]| search(c, q, 1).unwrap()[0].0;
+    // the graph starts on the way
+    let vectors: Vec<Vec<f32>> = (0..=400).map(|_| r.vector()).collect();
+    for id in 1..=400 {
+        insert16(&c, id, &vectors[id as usize]);
+    }
+    assert_eq!(code_rows(&c), 401);
+    let near = |c: &Connection, id: i64| assert_eq!(first(c, &vectors[id as usize]), id);
+    (1..=400).step_by(37).for_each(|id| near(&c, id));
+    let bytes: i64 = c
+        .query_row("SELECT max(length(v)) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(bytes, 2 * DIM as i64 + 1);
+    let moved = r.vector();
+    c.execute_batch("BEGIN").unwrap();
+    c.execute("UPDATE t SET v = vector16(?1) WHERE id = 5", [blob(&moved)])
+        .unwrap();
+    c.execute("DELETE FROM t WHERE id = 6", []).unwrap();
+    assert_eq!(first(&c, &moved), 5);
+    assert_ne!(first(&c, &vectors[6]), 6);
+    c.execute_batch("ROLLBACK").unwrap();
+    near(&c, 5);
+    near(&c, 6);
+    c.execute("UPDATE t SET v = vector16(?1) WHERE id = 5", [blob(&moved)])
+        .unwrap();
+    c.execute("DELETE FROM t WHERE id = 6", []).unwrap();
+    // a query of any form
+    let ids: Vec<i64> = ["?1", "vector16(?1)", "vector_from_json(vector_to_json(?1))"]
+        .iter()
+        .map(|q| {
+            c.query_row(
+                &format!("SELECT rowid FROM humemdb_vector_search('i', {q}, 1)"),
+                [blob(&moved)],
+                |r| r.get(0),
+            )
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(ids, [5, 5, 5]);
+    drop(c);
+    let c = open(&dir.db());
+    assert_eq!(first(&c, &moved), 5);
+    assert_ne!(first(&c, &vectors[6]), 6);
+    insert16(&c, 500, &vectors[6]);
+    assert_eq!(first(&c, &vectors[6]), 500);
+    // the other type is refused in each direction, and nothing of the statement stays
+    let e = c
+        .execute("INSERT INTO t(id, v) VALUES(600, ?1)", [blob(&moved)])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("write it with vector16(?)"), "{e}");
+    let e = c
+        .execute("INSERT INTO t(id, v) VALUES(600, vector16('[1, 2]'))", [])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("17 bytes (8 floats)"), "{e}");
+    let e = create_index(&c, "j", "t", "v", DIM, Metric::Cosine)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("index of float32 vectors"), "{e}");
+    drop_index(&c, "i").unwrap();
+    c.execute("UPDATE t SET v = vector_from_json(vector_to_json(v))", [])
+        .unwrap();
+    let e = create_index(&c, "i", "t", "v", FLOAT16, Metric::Cosine)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("vector16(?)"), "{e}");
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    assert_eq!(first(&c, &moved), 5);
+    let e = c
+        .execute("UPDATE t SET v = vector16(v) WHERE id = 5", [])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("vector_from_json(vector_to_json(?))"), "{e}");
+}
+
+/// The meta table of 0.8.1 has no type.
+#[test]
+fn an_index_that_does_not_say_its_type_is_one_of_float32() {
+    let dir = Dir::new("no-type");
+    let (c, mut r) = filled(&dir, 300);
+    c.execute("DELETE FROM humemdb_vector_i_meta WHERE k = 'type'", [])
+        .unwrap();
+    assert_eq!(vector_type(&c, "i").unwrap(), VectorType::Float32);
+    insert(&c, 301, &r.vector());
+    walked(&c, &r.vector(), 10);
+    c.execute(
+        "INSERT INTO humemdb_vector_i_meta VALUES('type', 'int4')",
+        [],
+    )
+    .unwrap();
+    let e = search(&c, &r.vector(), 1).unwrap_err().to_string();
+    assert!(e.contains("damaged"), "{e}");
+}
+
+#[test]
+fn the_first_vector_gives_the_dimensions_of_a_float16_index() {
+    let dir = Dir::new("half-dimensions");
+    let c = open(&dir.db());
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let any = Vectors {
+        dimensions: None,
+        ..FLOAT16
+    };
+    create_index(&c, "i", "t", "v", any, Metric::L2).unwrap();
+    // of the wrong type, and no vector: neither gives the dimensions
+    for bad in ["x'0000803f'", "x'003c04'", "x'05'", "x''"] {
+        let e = c
+            .execute(&format!("INSERT INTO t VALUES(1, {bad})"), [])
+            .unwrap_err();
+        assert!(e.to_string().contains("vector16(?)"), "{bad}: {e}");
+    }
+    insert16(&c, 1, &[1.0; DIM]);
+    assert_eq!(search(&c, &[1.0; DIM], 3).unwrap(), [(1, 0.0)]);
+    assert!(
+        c.execute("INSERT INTO t VALUES(2, vector16('[1]'))", [])
+            .is_err()
+    );
 }

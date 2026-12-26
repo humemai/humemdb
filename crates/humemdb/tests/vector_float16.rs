@@ -1,0 +1,656 @@
+//! Half-size vectors (#658): a column whose vector index says `float16` holds two bytes a number and a last byte 5, whatever
+//! writes it, and is searched and read with the statements of a float32 one.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use humemdb::{
+    ColumnType, Database, Format, ImportKind, ImportOptions, OnConflict, Result, RowSource, Value,
+};
+
+const TABLE: &str = "CREATE TABLE doc(id INTEGER PRIMARY KEY, owner TEXT, embedding BLOB)";
+const INDEX: &str = "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', dimensions = 3, type = 'float16')";
+
+fn floats(v: &[f32]) -> Value {
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
+}
+
+fn list(v: &[f64]) -> Value {
+    Value::List(v.iter().map(|f| Value::Real(*f)).collect())
+}
+
+fn db() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(TABLE).unwrap();
+    db.execute(INDEX, &[]).unwrap();
+    db
+}
+
+fn q(db: &Database, sql: &str, params: &[Value]) -> Vec<Vec<Value>> {
+    db.query(sql, params).unwrap().to_values()
+}
+
+fn cypher(db: &Database, text: &str, params: &[(&str, Value)]) -> Vec<Vec<Value>> {
+    db.cypher(text, params).unwrap().to_values()
+}
+
+fn refused(r: Result<humemdb::Rows>) -> String {
+    r.unwrap_err().to_string()
+}
+
+/// The bytes of the vector of a row, and that they are those `vector16` makes of `json`.
+fn stored(db: &Database, id: i64, json: &str) {
+    let found = q(
+        db,
+        "SELECT embedding, vector16(?2) FROM doc WHERE id = ?1",
+        &[id.into(), json.into()],
+    );
+    assert_eq!(found[0][0], found[0][1], "{id}");
+    assert!(
+        matches!(&found[0][0], Value::Blob(b) if b.len() == 7),
+        "{id}"
+    );
+}
+
+const NEAREST: &str =
+    "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 1";
+const NODES: &str = "CALL db.index.vector.queryNodes('doc_v', 1, $v) YIELD node, score \
+     RETURN node.id AS id, score";
+
+#[test]
+fn every_cypher_write_stores_float16_and_a_read_gives_the_list() {
+    let db = db();
+    let v = |x: f64| list(&[x, 0.5, -0.25]);
+    let row = |id: i64, e: Value| {
+        Value::Map(BTreeMap::from([
+            ("id".to_owned(), id.into()),
+            ("e".to_owned(), e),
+        ]))
+    };
+    type Write<'a> = (i64, &'a str, Vec<(&'a str, Value)>);
+    let writes: Vec<Write> = vec![
+        (
+            1,
+            "CREATE (:doc {id: 1, embedding: $v})",
+            vec![("v", v(0.1))],
+        ),
+        (
+            2,
+            "CREATE (:doc {id: 2, embedding: [0.1, 0.5, -0.25]})",
+            vec![],
+        ),
+        (
+            3,
+            "CREATE (:doc {id: 3, embedding: $v})",
+            vec![("v", floats(&[0.1, 0.5, -0.25]))],
+        ),
+        (
+            4,
+            "CREATE (:doc {id: 4, embedding: vector($v, 3, FLOAT32)})",
+            vec![("v", v(0.1))],
+        ),
+        (
+            5,
+            "MERGE (d:doc {id: 5}) ON CREATE SET d.embedding = $v",
+            vec![("v", v(0.1))],
+        ),
+        (
+            5,
+            "MERGE (d:doc {id: 5}) ON MATCH SET d.embedding = $v",
+            vec![("v", v(0.1))],
+        ),
+        (
+            6,
+            "MERGE (d:doc {id: 6}) SET d += {embedding: $v}",
+            vec![("v", v(0.1))],
+        ),
+        (
+            1,
+            "MATCH (d:doc {id: 1}) SET d.embedding = $v",
+            vec![("v", v(0.1))],
+        ),
+        (
+            1,
+            "MATCH (d:doc {id: 1}) SET d += $m",
+            vec![(
+                "m",
+                Value::Map(BTreeMap::from([("embedding".to_owned(), v(0.1))])),
+            )],
+        ),
+        (
+            1,
+            "MATCH (d:doc {id: 1}), (o:doc {id: 2}) SET d.embedding = o.embedding",
+            vec![],
+        ),
+        (
+            7,
+            "UNWIND $rows AS r CREATE (:doc {id: r.id, embedding: r.e})",
+            vec![(
+                "rows",
+                Value::List(vec![row(7, v(0.1)), row(8, floats(&[0.1, 0.5, -0.25]))]),
+            )],
+        ),
+        (
+            9,
+            "UNWIND $rows AS r MERGE (d:doc {id: r.id}) SET d.embedding = r.e",
+            vec![("rows", Value::List(vec![row(9, v(0.1)), row(7, v(0.1))]))],
+        ),
+        (
+            9,
+            "UNWIND $rows AS r MATCH (d:doc {id: r.id}) SET d.embedding = vector(r.e, 3, FLOAT32)",
+            vec![("rows", Value::List(vec![row(9, v(0.1))]))],
+        ),
+    ];
+    for (id, text, params) in writes {
+        db.cypher(text, &params)
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        stored(&db, id, "[0.1, 0.5, -0.25]");
+    }
+    stored(&db, 8, "[0.1, 0.5, -0.25]");
+    // the number that float16 has for 0.1
+    let read = cypher(
+        &db,
+        "MATCH (d:doc {id: 7}) RETURN d.embedding AS e, size(d.embedding) AS n",
+        &[],
+    );
+    let Value::List(items) = &read[0][0] else {
+        panic!("{read:?}")
+    };
+    assert!(matches!(items[0], Value::Real(x) if (x - 0.099_975_586).abs() < 1e-8));
+    assert_eq!(items[1..], [Value::Real(0.5), Value::Real(-0.25)]);
+    assert_eq!(read[0][1], Value::from(3));
+    // what was written equals what is there, also after a WITH
+    for text in [
+        "MATCH (d:doc) WHERE d.embedding = $v RETURN count(*) AS n",
+        "MATCH (d:doc) WITH d.embedding AS e WHERE e = $v RETURN count(*) AS n",
+    ] {
+        assert_eq!(
+            cypher(&db, text, &[("v", v(0.1))])[0][0],
+            Value::from(9),
+            "{text}"
+        );
+        assert_eq!(
+            cypher(&db, text, &[("v", v(0.2))])[0][0],
+            Value::from(0),
+            "{text}"
+        );
+        assert_eq!(
+            cypher(&db, text, &[("v", v(1e9))])[0][0],
+            Value::from(0),
+            "{text}"
+        );
+    }
+    let score = cypher(
+        &db,
+        "MATCH (d:doc {id: 7}) RETURN vector.similarity.cosine(d.embedding, $v) > 0.999 AS s",
+        &[("v", v(0.1))],
+    );
+    assert_eq!(score[0][0], Value::Boolean(true));
+    for (value, says) in [
+        (v(65520.0), "65520 is too large for a float16 vector"),
+        (list(&[1.0, 2.0]), "declares 3"),
+        (floats(&[1.0, 2.0]), "takes"),
+    ] {
+        let e = refused(db.cypher(
+            "MATCH (d:doc {id: 1}) SET d.embedding = $v",
+            &[("v", value)],
+        ));
+        assert!(e.contains(says), "{e}");
+    }
+    db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = null", &[])
+        .unwrap();
+    assert_eq!(
+        q(&db, "SELECT embedding FROM doc WHERE id = 1", &[])[0][0],
+        Value::Null
+    );
+}
+
+#[test]
+fn sql_and_cypher_write_and_search_one_column() {
+    let db = db();
+    db.execute(
+        "INSERT INTO doc VALUES (1, 'ada', vector16(?1))",
+        &[floats(&[1.0, 0.0, 0.1])],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO doc VALUES (2, 'bob', vector16(?1))",
+        &["[0, 1, 0.1]".into()],
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE (:doc {id: 3, owner: 'ada', embedding: $v})",
+        &[("v", list(&[0.0, 0.1, 1.0]))],
+    )
+    .unwrap();
+    for (v, id) in [
+        ([1.0, 0.0, 0.1], 1),
+        ([0.0, 1.0, 0.1], 2),
+        ([0.0, 0.1, 1.0], 3),
+    ] {
+        let narrow = v.map(|x| x as f32);
+        let half = q(&db, "SELECT vector16(?1)", &[floats(&narrow)])[0][0].clone();
+        let json = format!("{v:?}");
+        for query in [floats(&narrow), half.clone(), json.as_str().into()] {
+            assert_eq!(
+                q(&db, NEAREST, std::slice::from_ref(&query))[0][0],
+                Value::from(id)
+            );
+            let op = "SELECT id FROM doc ORDER BY embedding <=> ?1 LIMIT 1";
+            assert_eq!(q(&db, op, &[query])[0][0], Value::from(id));
+        }
+        for query in [floats(&narrow), half, list(&v)] {
+            let found = cypher(&db, NODES, &[("v", query)]);
+            assert_eq!(found[0][0], Value::from(id));
+            assert!(
+                matches!(found[0][1], Value::Real(s) if s > 0.999),
+                "{found:?}"
+            );
+        }
+    }
+    // the index is what answers
+    let plan = format!(
+        "{:?}",
+        q(
+            &db,
+            &format!("EXPLAIN QUERY PLAN {NEAREST}"),
+            &[floats(&[1.0; 3])]
+        )
+    );
+    assert!(plan.contains("humemdb_vector_search"), "{plan}");
+    // a filter, and a join
+    db.execute_batch("CREATE TABLE person(name TEXT PRIMARY KEY, age INTEGER); INSERT INTO person VALUES ('ada', 36), ('bob', 50)")
+        .unwrap();
+    let near2 = floats(&[0.0, 1.0, 0.1]);
+    for sql in [
+        "SELECT id FROM doc WHERE owner = 'ada' ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 1",
+        "SELECT d.id FROM doc d JOIN person p ON p.name = d.owner WHERE p.age < 40 ORDER BY vector_distance(d.embedding, ?1, 'cosine') LIMIT 1",
+    ] {
+        assert_eq!(
+            q(&db, sql, std::slice::from_ref(&near2))[0][0],
+            Value::from(3),
+            "{sql}"
+        );
+    }
+    let filtered = "MATCH (d:doc) SEARCH d IN (VECTOR INDEX doc_v FOR $v WHERE d.owner = 'ada' LIMIT 1) RETURN d.id AS id";
+    assert_eq!(cypher(&db, filtered, &[("v", near2)])[0][0], Value::from(3));
+}
+
+/// The `UPDATE` that a refused index names for a value that is no vector leaves the vectors that can be converted.
+#[test]
+fn the_repair_of_a_mixed_column_keeps_the_vectors_of_the_other_type() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB); INSERT INTO doc VALUES (1, x'0102'), (2, vector_from_json('[1, 0, 0]'))")
+        .unwrap();
+    let make = "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', dimensions = 3, type = 'float16')";
+    let e = db.execute(make, &[]).unwrap_err().to_string();
+    let from = e.find("UPDATE").unwrap();
+    let to = e[from..].find(", or write it again").unwrap();
+    db.execute(&e[from..from + to], &[]).unwrap();
+    assert_eq!(
+        q(&db, "SELECT id FROM doc WHERE embedding IS NOT NULL", &[]),
+        [[Value::from(2)]]
+    );
+    // and then the index names the conversion
+    let e = db.execute(make, &[]).unwrap_err().to_string();
+    assert!(e.contains("holds float32 vectors"), "{e}");
+}
+
+#[test]
+fn the_wrong_type_is_refused_with_the_fix() {
+    let v = floats(&[1.0, 0.0, 0.0]);
+    let db = db();
+    let e = refused(db.query(
+        "INSERT INTO doc VALUES (1, 'a', ?1) RETURNING id",
+        std::slice::from_ref(&v),
+    ));
+    assert!(e.contains("write it with vector16(?)"), "{e}");
+    let e = refused(db.query(
+        "INSERT INTO doc VALUES (1, 'a', '[1, 0, 0]') RETURNING id",
+        &[],
+    ));
+    assert!(e.contains("vector16(?)"), "{e}");
+    assert_eq!(
+        q(&db, "SELECT count(*) FROM doc", &[])[0][0],
+        Value::from(0)
+    );
+
+    // a version that knows no float16 refuses this format, and so writes no float32 vector here
+    let format = "SELECT v FROM humemdb_vector_doc_v_meta WHERE k = 'format'";
+    assert_eq!(q(&db, format, &[])[0][0], Value::from(3));
+
+    // an index of the other type over the same column, also while it is empty
+    for with in ["", " WITH (metric = 'l2', dimensions = 3)"] {
+        let e = db
+            .execute(
+                &format!("CREATE VECTOR INDEX other ON doc(embedding){with}"),
+                &[],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(if with.is_empty() {
+                "dimensions"
+            } else {
+                "of float16 vectors already"
+            }),
+            "{e}"
+        );
+    }
+
+    // columns that hold vectors already: of the other type, of both, and as text
+    let other = Database::open_in_memory().unwrap();
+    other.execute_batch(TABLE).unwrap();
+    other
+        .execute(
+            "INSERT INTO doc VALUES (1, 'a', ?1), (2, 'b', vector16(?1)), (3, 'c', NULL)",
+            &[v],
+        )
+        .unwrap();
+    let e = other.execute(INDEX, &[]).unwrap_err().to_string();
+    let fix = "UPDATE \"doc\" SET \"embedding\" = vector16(\"embedding\")";
+    assert!(
+        e.contains("holds float32 vectors") && e.contains(fix),
+        "{e}"
+    );
+    let float32 = "CREATE VECTOR INDEX doc_v ON doc(embedding)";
+    let e = other.execute(float32, &[]).unwrap_err().to_string();
+    let back = "UPDATE \"doc\" SET \"embedding\" = vector_from_json(vector_to_json(\"embedding\"))";
+    assert!(
+        e.contains("holds float16 vectors") && e.contains(back),
+        "{e}"
+    );
+    other.execute(fix, &[]).unwrap();
+    // the dimensions are those of the first vector
+    other
+        .execute(
+            "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (type = 'float16')",
+            &[],
+        )
+        .unwrap();
+    stored(&other, 1, "[1, 0, 0]");
+    // and back again
+    other.cypher("DROP INDEX doc_v", &[]).unwrap();
+    other.execute(back, &[]).unwrap();
+    other.execute(float32, &[]).unwrap();
+    let e = other
+        .execute(
+            "UPDATE doc SET embedding = vector16(embedding) WHERE id = 1",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("this is a float16 one"), "{e}");
+    // Cypher writes the type of the index here too
+    let half = q(&other, "SELECT vector16('[0, 1, 0]')", &[])[0][0].clone();
+    other
+        .cypher("MATCH (d:doc {id: 3}) SET d.embedding = $v", &[("v", half)])
+        .unwrap();
+    assert_eq!(
+        q(
+            &other,
+            "SELECT length(embedding) FROM doc WHERE id = 3",
+            &[]
+        )[0][0],
+        Value::from(12)
+    );
+
+    other.cypher("DROP INDEX doc_v", &[]).unwrap();
+    other
+        .execute("UPDATE doc SET embedding = '[1, 0, 0]'", &[])
+        .unwrap();
+    let e = other.execute(INDEX, &[]).unwrap_err().to_string();
+    assert!(e.contains("= vector16(\"embedding\") WHERE typeof"), "{e}");
+    for (sql, says) in [
+        (
+            "CREATE VECTOR INDEX i ON doc(embedding) WITH (type = 'int8')",
+            "'float32' or 'float16'",
+        ),
+        (
+            "CREATE VECTOR INDEX i ON doc(embedding) WITH (type = float16)",
+            "type = '...'",
+        ),
+        (
+            "CREATE VECTOR INDEX i IF NOT EXISTS FOR (d:doc) ON d.embedding OPTIONS {indexConfig: {`vector.type`: 'float64'}}",
+            "'float32', the default, or 'float16'",
+        ),
+    ] {
+        let run = if sql.contains(" FOR ") {
+            other.cypher(sql, &[]).map(drop)
+        } else {
+            other.execute(sql, &[]).map(drop)
+        };
+        let e = run.unwrap_err().to_string();
+        assert!(e.contains(says), "{sql}: {e}");
+    }
+}
+
+#[test]
+fn pgvectors_halfvec_operator_classes_make_float16_indexes() {
+    for (class, op) in [("halfvec_cosine_ops", "<=>"), ("HALFVEC_L2_OPS", "<->")] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(TABLE).unwrap();
+        db.execute_batch(
+            "INSERT INTO doc VALUES (1, 'a', vector16('[1, 0]')), (2, 'b', vector16('[0, 1]'))",
+        )
+        .unwrap();
+        db.execute(
+            &format!("CREATE INDEX doc_v ON doc USING hnsw (embedding {class})"),
+            &[],
+        )
+        .unwrap();
+        let near = format!("SELECT id FROM doc ORDER BY embedding {op} ?1 LIMIT 1");
+        assert_eq!(q(&db, &near, &["[0, 1]".into()])[0][0], Value::from(2));
+        let e = db
+            .execute(
+                "INSERT INTO doc VALUES (3, 'c', ?1)",
+                &[floats(&[1.0, 0.0])],
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("vector16(?)"), "{e}");
+    }
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("humemdb-half-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Rows(Vec<(String, ColumnType)>, std::vec::IntoIter<Vec<Value>>);
+
+impl RowSource for Rows {
+    fn columns(&self) -> &[(String, ColumnType)] {
+        &self.0
+    }
+    fn next_row(&mut self) -> Result<Option<Vec<Value>>> {
+        Ok(self.1.next())
+    }
+}
+
+#[test]
+fn an_import_stores_the_type_of_the_index() {
+    let dir = Dir::new("import");
+    let db = db();
+    let options = |format, on_conflict| ImportOptions {
+        kind: ImportKind::Table {
+            name: "doc".into(),
+            key: None,
+        },
+        format,
+        on_conflict,
+    };
+    let csv = dir.0.join("a.csv");
+    std::fs::write(&csv, "id,embedding\n1,\"[1, 0, 0.1]\"\n2,\n").unwrap();
+    db.import_file(&csv, &options(None, OnConflict::Fail))
+        .unwrap();
+    let lines = dir.0.join("b.jsonl");
+    std::fs::write(
+        &lines,
+        "{\"id\": 3, \"embedding\": [0, 1, 0.1]}\n{\"id\": 1, \"embedding\": [0, 0, 1]}\n",
+    )
+    .unwrap();
+    db.import_file(
+        &lines,
+        &options(Some(Format::JsonLines), OnConflict::Replace),
+    )
+    .unwrap();
+    let columns = vec![
+        ("id".to_owned(), ColumnType::Integer),
+        ("embedding".to_owned(), ColumnType::Vector),
+    ];
+    let rows = vec![
+        vec![4.into(), floats(&[0.5, 0.5, 0.1])],
+        vec![5.into(), Value::Null],
+    ];
+    let tx = db.begin().unwrap();
+    tx.import_rows(
+        &mut Rows(columns.clone(), rows.into_iter()),
+        &options(None, OnConflict::Fail),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    for (id, json) in [(1, "[0, 0, 1]"), (3, "[0, 1, 0.1]"), (4, "[0.5, 0.5, 0.1]")] {
+        stored(&db, id, json);
+    }
+    assert_eq!(
+        q(&db, "SELECT count(*) FROM doc WHERE embedding IS NULL", &[])[0][0],
+        Value::from(2)
+    );
+    assert_eq!(
+        q(&db, NEAREST, &[floats(&[0.0, 1.0, 0.1])])[0][0],
+        Value::from(3)
+    );
+    let tx = db.begin().unwrap();
+    let too_large = vec![vec![6.into(), floats(&[1e6, 0.0, 0.0])]];
+    let e = tx
+        .import_rows(
+            &mut Rows(columns, too_large.into_iter()),
+            &options(None, OnConflict::Fail),
+        )
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("too large for a float16 vector"),
+        "{e}"
+    );
+}
+
+/// The type is the index's own: another process, and a key that is no integer, see it too, and a vector takes half the file.
+#[test]
+fn a_file_of_float16_vectors_is_half_as_large_and_opens_again() {
+    let dir = Dir::new("file");
+    let vector = |i: i64| -> Vec<f32> {
+        (0..768)
+            .map(|d| ((i * 7919 + d * 104_729) % 2_003) as f32 / 1_000.0 - 1.0)
+            .collect()
+    };
+    let mut sizes = Vec::new();
+    for t in ["float32", "float16"] {
+        let file = dir.0.join(format!("{t}.db"));
+        let db = Database::open(&file).unwrap();
+        db.execute_batch("CREATE TABLE doc(id TEXT PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        db.execute(
+            &format!(
+                "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (dimensions = 768, type = '{t}')"
+            ),
+            &[],
+        )
+        .unwrap();
+        db.transaction(|tx| {
+            for i in 0..400 {
+                tx.cypher(
+                    "CREATE (:doc {id: $id, embedding: $v})",
+                    &[("id", format!("k{i}").into()), ("v", floats(&vector(i)))],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let db = Database::open(&file).unwrap();
+        db.cypher(
+            "CREATE (:doc {id: 'new', embedding: $v})",
+            &[("v", floats(&vector(1_000)))],
+        )
+        .unwrap();
+        for (i, id) in [(1_000, "new"), (7, "k7")] {
+            assert_eq!(
+                q(&db, NEAREST, &[floats(&vector(i))])[0][0],
+                Value::from(id)
+            );
+        }
+        let bytes = q(
+            &db,
+            "SELECT max(length(embedding)), min(length(embedding)) FROM doc",
+            &[],
+        );
+        let pages = q(
+            &db,
+            "SELECT sum(pgsize) / 401 FROM dbstat WHERE name = 'doc'",
+            &[],
+        );
+        println!(
+            "{t}: {:?} bytes a vector, {:?} bytes a row of the table",
+            bytes[0], pages[0]
+        );
+        assert_eq!(bytes[0][0], bytes[0][1]);
+        sizes.push(bytes[0][0].clone());
+    }
+    assert_eq!(sizes, [Value::from(3072), Value::from(1537)]);
+}
+
+/// The analytical copy holds the same bytes, and a read of the vectors has SQLite's answer.
+#[cfg(feature = "analytics")]
+#[test]
+fn a_read_beside_the_copy_has_the_same_vectors() {
+    let dir = Dir::new("copy");
+    let db = Database::open(dir.0.join("a.db")).unwrap();
+    db.execute_batch(TABLE).unwrap();
+    db.execute(INDEX, &[]).unwrap();
+    for i in 0..20 {
+        db.cypher(
+            "CREATE (:doc {id: $i, owner: 'a', embedding: $v})",
+            &[("i", i.into()), ("v", list(&[0.1, 0.5, i as f64]))],
+        )
+        .unwrap();
+    }
+    let sql = "SELECT id, embedding FROM doc ORDER BY id";
+    assert_eq!(
+        db.analytical_internal(sql, &[]).unwrap().to_values(),
+        q(&db, sql, &[])
+    );
+    use humemdb::Engine;
+    for sql in [
+        "SELECT id, embedding FROM doc ORDER BY id",
+        "SELECT vector_to_json(embedding) FROM doc ORDER BY id",
+    ] {
+        let on = |e| db.query_on(sql, &[], e).unwrap().rows.to_values();
+        assert_eq!(on(Engine::DuckDb), on(Engine::Sqlite), "{sql}");
+    }
+    for text in [
+        "MATCH (d:doc) RETURN d.id AS id, d.embedding AS e ORDER BY id",
+        "MATCH (d:doc) RETURN d.embedding AS e, count(*) AS n",
+        "MATCH (d:doc) WHERE d.embedding IS NOT NULL RETURN d.owner AS o, count(d.embedding) AS n",
+        "MATCH (d:doc) RETURN max(size(d.embedding)) AS n",
+        "MATCH (d:doc) WHERE d.embedding = [0.1, 0.5, 3] RETURN count(*) AS n",
+    ] {
+        let on = |e| {
+            let found = db.cypher_on(text, &[], e).unwrap();
+            println!("{text}: {:?} {}", found.engine, found.reason);
+            found.rows.to_values()
+        };
+        assert_eq!(on(Engine::DuckDb), on(Engine::Sqlite), "{text}");
+    }
+}

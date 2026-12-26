@@ -17,7 +17,7 @@ name: release
 #   3. a successful run of the `wheels` workflow on that very commit, started by hand (its run id is an input),
 #      with the five wheels: `gh workflow run wheels.yml --ref <tag>`. Such a run builds without the shared
 #      compiler cache; the runs of a push, a pull request, and the schedule use it and are refused;
-#   4. the environment `pypi`, which the owner configures with required reviewers (a reference to an
+#   4. the environment `pypi`, which takes version tags only and asks for no approval (a reference to an
 #      environment that does not exist creates an unprotected one, so steps 1 to 3 do not depend on it);
 #   5. a trusted publisher registered on PyPI for this repository, this workflow, and that environment.
 # A merge to main, a pushed tag, and a pull request can never reach the upload step.

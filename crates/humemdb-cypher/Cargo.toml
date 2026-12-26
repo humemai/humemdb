@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# which blobs are vectors: the vector index reads the same
+humemdb-vector-form = { path = "../humemdb-vector-form", version = "0" }
 # The parser, used by the `syntax` module only. Pinned exactly: a new release is taken after the
 # harness in docs/research/experiments/cypher has run on it (docs/README.md, parser row).
 decypher = { version = "=0.7.1", default-features = false }

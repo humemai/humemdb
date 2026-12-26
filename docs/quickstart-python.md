@@ -72,7 +72,7 @@ From 0.7.0, `result.engine` (and `cursor.engine` for SQL) says whether `"sqlite"
 
 ## Search, with a filter
 
-A vector index covers a column that holds a vector as a BLOB of 32-bit floats (`vector_from_json` makes one from a JSON array), and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.
+A vector index covers a column that holds a vector as a BLOB of 32-bit floats (`vector_from_json` makes one from a JSON array; [16-bit ones](cypher.md#half-size-vectors-float16) take half the space), and `SEARCH` ranks the rows by their distance to a vector. The filter goes inside the search, so the hits are the nearest of the rows that pass it, here the notes of one owner.
 
 ```python
 conn.executescript(

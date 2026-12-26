@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 humemdb-cypher = { path = "../humemdb-cypher" }
 humemdb-vector = { path = "../humemdb-vector" }
+humemdb-vector-form = { path = "../humemdb-vector-form" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it: its
 # bundled SQLite is the one HumemDB always runs, and build.rs compiles cksumvfs against its header.
 # The hooks feature gives the authorizer that sends a read that needs the writer's connection

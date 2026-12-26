@@ -1,9 +1,11 @@
-//! The SQL functions over vectors, which are blobs of `f32` numbers: `vector_distance`, `vector_from_json`, `vector_to_json`, and the
-//! score that a search in Cypher gives.
+//! The SQL functions over vectors, which are blobs of float32 or float16 numbers: `vector_distance`, `vector_from_json`, `vector16`,
+//! `vector_to_json`, and the score that a search in Cypher gives.
 
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 use rusqlite::{Connection, Result};
+
+use humemdb_vector_form as form;
 
 use crate::distance;
 
@@ -30,25 +32,23 @@ fn json_floats(text: &str) -> Option<Vec<f32>> {
         .collect()
 }
 
-/// A vector argument: a blob of 32-bit floats, or a JSON array as text. `who` names the function
+/// A vector argument: a float32 or float16 blob, or a JSON array as text. `who` names the function
 /// in the errors.
 pub fn floats(who: &str, v: ValueRef<'_>) -> Result<Vec<f32>> {
     match v {
         ValueRef::Blob(b) => {
-            if b.len() % 4 != 0 {
-                return refuse(format!(
-                    "{who}: a vector blob is a multiple of 4 bytes (32-bit floats), and this one \
-                     has {} bytes: write the vector with vector_from_json('[...]') or bind a \
-                     float32 blob",
-                    b.len()
-                ));
-            }
-            let v: Vec<f32> = b
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_le_bytes(*c))
-                .collect();
+            let v = match form::decode(b) {
+                Some(v) => v,
+                None if b.is_empty() => Vec::new(),
+                None => {
+                    return refuse(format!(
+                        "{who}: {}, and this one of {} bytes is neither: write the vector with \
+                         vector_from_json('[...]') or bind a float32 blob",
+                        form::FORMS,
+                        b.len()
+                    ));
+                }
+            };
             if v.iter().any(|x| !x.is_finite()) {
                 return refuse(format!(
                     "{who}: a vector holds a NaN or an infinite value, which has no distance: \
@@ -132,7 +132,22 @@ fn from_json(ctx: &Context<'_>) -> Result<S> {
     if v.is_empty() {
         return refuse("vector_from_json: a vector has at least one number".into());
     }
-    Ok(S::Blob(v.iter().flat_map(|n| n.to_le_bytes()).collect()))
+    Ok(S::Blob(form::float32(&v)))
+}
+
+/// A vector as a float16 blob.
+fn vector16(ctx: &Context<'_>) -> Result<S> {
+    if matches!(ctx.get_raw(0), ValueRef::Null) {
+        return Ok(S::Null);
+    }
+    let v = floats("vector16", ctx.get_raw(0))?;
+    if v.is_empty() {
+        return refuse("vector16: a vector has at least one number".into());
+    }
+    match form::float16(&v) {
+        Ok(b) => Ok(S::Blob(b)),
+        Err(e) => refuse(format!("vector16: {e}")),
+    }
 }
 
 /// A blob as a JSON array, each number as short as it can be written and read back the same.
@@ -242,6 +257,7 @@ pub(super) fn register(conn: &Connection) -> Result<()> {
         | FunctionFlags::SQLITE_INNOCUOUS;
     conn.create_scalar_function("vector_distance", 3, flags, |ctx| vector_distance(ctx))?;
     conn.create_scalar_function("vector_from_json", 1, flags, |ctx| from_json(ctx))?;
+    conn.create_scalar_function("vector16", 1, flags, |ctx| vector16(ctx))?;
     conn.create_scalar_function("vector_to_json", 1, flags, |ctx| to_json(ctx))?;
     conn.create_scalar_function("humemdb_vector_score", 3, flags, |ctx| score(ctx))?;
     conn.create_aggregate_function("humemdb_vector_ids", 1, flags, Ids)

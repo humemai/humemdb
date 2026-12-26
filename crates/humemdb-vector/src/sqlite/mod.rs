@@ -12,6 +12,7 @@ pub use search::compared_all;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use humemdb_vector_form::VectorType;
 use parking_lot::{Mutex, ReentrantMutex};
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
@@ -54,6 +55,29 @@ impl Metric {
             Metric::Cosine => "cosine",
             Metric::L2 => "l2",
         }
+    }
+}
+
+/// The vectors of an index: how many numbers each has, which the first vector tells where this does not, and their type. A count
+/// alone stands for vectors of float32.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Vectors {
+    pub dimensions: Option<usize>,
+    pub vector_type: VectorType,
+}
+
+impl From<Option<usize>> for Vectors {
+    fn from(dimensions: Option<usize>) -> Self {
+        Self {
+            dimensions,
+            vector_type: VectorType::Float32,
+        }
+    }
+}
+
+impl From<usize> for Vectors {
+    fn from(dimensions: usize) -> Self {
+        Some(dimensions).into()
     }
 }
 
@@ -230,8 +254,7 @@ fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
     done
 }
 
-/// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Without
-/// `dimensions` the first vector gives them. Rows that the table holds already are taken in, on up to eight threads, within this
+/// Indexes `column` of `table`, whose values are `vectors`, as blobs, or NULL. The other indexes of the column have the same type. Rows that the table holds already are taken in, on up to eight threads, within this
 /// call and its transaction: a kill, a rollback, or `sqlite3_interrupt` leaves no index. A progress handler is not called while the
 /// graph is built. [`register`] comes first.
 pub fn create_index(
@@ -239,10 +262,10 @@ pub fn create_index(
     name: &str,
     table: &str,
     column: &str,
-    dimensions: impl Into<Option<usize>>,
+    vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
-    make(conn, name, table, None, column, dimensions.into(), metric)
+    make(conn, name, table, None, column, vectors.into(), metric)
 }
 
 /// The integers that stand for the rows of a table whose key is not an `INTEGER PRIMARY KEY`.
@@ -263,7 +286,7 @@ pub fn create_index_over_keys(
     table: &str,
     keys: Keys<'_>,
     column: &str,
-    dimensions: impl Into<Option<usize>>,
+    vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
     make(
@@ -272,7 +295,7 @@ pub fn create_index_over_keys(
         table,
         Some(keys),
         column,
-        dimensions.into(),
+        vectors.into(),
         metric,
     )
 }
@@ -322,9 +345,10 @@ fn make(
     table: &str,
     keys: Option<Keys<'_>>,
     column: &str,
-    dimensions: Option<usize>,
+    vectors: Vectors,
     metric: Metric,
 ) -> Result<()> {
+    let dimensions = vectors.dimensions;
     check_name(name)?;
     write::refuse_shadows(conn)?;
     if dimensions == Some(0) {
@@ -380,7 +404,8 @@ fn make(
             put.execute(("dimensions", d as i64))?;
         }
         put.execute(("metric", metric.name()))?;
-        put.execute(("format", index::FORMAT))?;
+        put.execute(("type", vectors.vector_type.name()))?;
+        put.execute(("format", index::format_of(vectors.vector_type)))?;
         // which index this is, for the copies in memory: one that is made anew has another
         let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
         put.execute(("incarnation", incarnation))?;
@@ -437,6 +462,24 @@ pub fn has_index(conn: &Connection, name: &str) -> Result<bool> {
         [&format!("{}_meta", index::prefix(name)), TABLES[0].1],
         |r| r.get(0),
     )
+}
+
+/// The type of the vectors of an index; that of an index that is not there is `Float32`.
+pub fn vector_type(conn: &Connection, name: &str) -> Result<VectorType> {
+    if !has_index(conn, name)? {
+        return Ok(VectorType::Float32);
+    }
+    let t: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT v FROM main.{}_meta WHERE k = 'type'",
+                index::prefix(name)
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(t.and_then(|t| VectorType::named(&t)).unwrap_or_default())
 }
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.

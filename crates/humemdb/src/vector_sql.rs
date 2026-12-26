@@ -299,41 +299,47 @@ pub(crate) fn mentions(sql: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(b"vector_distance"))
 }
 
-/// Number the bare `?` of a statement as SQLite does (`?1`, `?2`, ...), so that the rewritten
-/// text can name one parameter twice. `None` for a statement with a `$x` or `@x`.
-fn numbered(sql: &str, toks: &[Tok]) -> Option<String> {
-    let mut out = String::with_capacity(sql.len() + 8);
-    let (mut at, mut n) = (0, 0usize);
+/// The numbers that SQLite gives to the bare `?` of a statement, with where each stands, so that text can be added that
+/// names one parameter twice. `None` for a statement with a `$x` or `@x`.
+fn numbers(sql: &str, toks: &[Tok]) -> Option<Vec<(usize, usize)>> {
+    let mut out = Vec::new();
+    let mut n = 0usize;
     let mut names: Vec<&str> = Vec::new();
     for t in toks.iter().filter(|t| t.kind == K::Param) {
         let text = &sql[t.s..t.e];
-        out.push_str(&sql[at..t.s]);
-        at = t.e;
         match text.as_bytes()[0] {
             b'?' if text.len() == 1 => {
                 n += 1;
-                out.push_str(&format!("?{n}"));
+                out.push((t.s, n));
             }
             // `?N`: SQLite's next bare `?` is one more than the largest number so far
-            b'?' => {
-                n = n.max(text[1..].parse::<usize>().ok()?);
-                out.push_str(text);
-            }
+            b'?' => n = n.max(text[1..].parse::<usize>().ok()?),
             b':' => {
                 if !names.contains(&text) {
                     names.push(text);
                     n += 1;
                 }
-                out.push_str(text);
             }
             _ => return None,
         }
     }
-    out.push_str(&sql[at..]);
     Some(out)
 }
 
-/// A recognised `SELECT`: the parts that the rewrite uses, as byte ranges of the numbered text.
+/// A part of the statement with its bare `?` numbered.
+fn numbered(sql: &str, numbers: &[(usize, usize)], (from, to): (usize, usize)) -> String {
+    let mut out = String::with_capacity(to - from + 8);
+    let mut at = from;
+    for (mark, n) in numbers.iter().filter(|m| (from..to).contains(&m.0)) {
+        out.push_str(&sql[at..=*mark]);
+        out.push_str(&n.to_string());
+        at = mark + 1;
+    }
+    out.push_str(&sql[at..to]);
+    out
+}
+
+/// A recognised `SELECT`: the parts that the rewrite uses, as byte ranges of the text.
 struct Shape {
     table: String,
     alias: Option<String>,
@@ -386,12 +392,13 @@ fn with_names(sql: &str, toks: &[Tok]) -> Vec<String> {
     names
 }
 
-/// Every `SELECT` of the shape in the numbered text: the statement itself (after `EXPLAIN QUERY PLAN` too), and those in
-/// parentheses, which are CTEs and subqueries.
-fn recognise(sql: &str) -> Vec<Shape> {
-    let Some(mut toks) = tokens(sql) else {
-        return Vec::new();
-    };
+/// How many `SELECT`s in parentheses are looked at, each by a scan of its text: enough for a statement that a person or a
+/// program means, and a bound on the work for any other.
+const SELECTS: usize = 64;
+
+/// Every `SELECT` of the shape: the statement itself (after `EXPLAIN QUERY PLAN` too), and those in
+/// parentheses, which are CTEs and subqueries, up to [`SELECTS`] of them.
+fn recognise(sql: &str, mut toks: Vec<Tok>) -> Vec<Shape> {
     if toks.last().is_some_and(|t| t.kind == K::Punct(b';')) {
         toks.pop();
     }
@@ -421,6 +428,7 @@ fn recognise(sql: &str) -> Vec<Shape> {
     }
     let inner = (start..toks.len())
         .filter(|&i| toks[i].kind == K::Punct(b'(') && word(i + 1, "select"))
+        .take(SELECTS)
         .filter_map(|i| {
             let end = (i + 1..toks.len())
                 .find(|&j| toks[j].depth == toks[i].depth && toks[j].kind == K::Punct(b')'))?;
@@ -566,6 +574,9 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
                 let mut end = item.len() - 1;
                 if end > 0 && is_word(sql, &item[end - 1], "as") {
                     end -= 1;
+                } else if is_word(sql, last, "isnull") || is_word(sql, last, "notnull") {
+                    // an operator and no name
+                    return None;
                 }
                 found = Some(&item[..end]);
             }
@@ -669,32 +680,33 @@ pub(crate) fn rewrite(
     sql: &str,
     mut find: impl FnMut(&str, &str, bool, Option<&str>) -> Option<Index>,
 ) -> Option<String> {
-    let text = numbered(sql, &tokens(sql)?)?;
-    let mut added: Vec<(usize, String)> = recognise(&text)
+    let toks = tokens(sql)?;
+    let numbers = numbers(sql, &toks)?;
+    let mut added: Vec<(usize, String)> = recognise(sql, toks)
         .iter()
         .filter_map(|s| {
             let index = find(&s.table, &s.column, s.cosine, s.named.as_deref())?;
-            Some((s.at, condition(&text, s, &index)))
+            let query = numbered(sql, &numbers, s.query);
+            let limit = numbered(sql, &numbers, s.limit);
+            Some((s.at, condition(&query, &limit, s, &index)))
         })
         .collect();
-    if added.is_empty() {
-        return None;
-    }
     added.sort_by_key(|a| a.0);
-    let (mut out, mut from) = (String::with_capacity(2 * text.len()), 0);
+    // up to the first condition the text stays as it is, since SQLite names a column without a name by its text; after it, the
+    // conditions have moved SQLite's own numbers
+    let mut from = added.first()?.0;
+    let mut out = sql[..from].to_owned();
     for (at, condition) in added {
-        out.push_str(&text[from..at]);
+        out.push_str(&numbered(sql, &numbers, (from, at)));
         out.push_str(&condition);
         from = at;
     }
-    out.push_str(&text[from..]);
+    out.push_str(&numbered(sql, &numbers, (from, sql.len())));
     Some(out)
 }
 
 /// The condition that leaves a `SELECT` of the shape the rows that the index finds.
-fn condition(text: &str, shape: &Shape, index: &Index) -> String {
-    let query = &text[shape.query.0..shape.query.1];
-    let k = &text[shape.limit.0..shape.limit.1];
+fn condition(query: &str, k: &str, shape: &Shape, index: &Index) -> String {
     let dims = index
         .dimensions
         .map_or_else(|| "NULL".to_owned(), |d| d.to_string());
@@ -1659,6 +1671,7 @@ mod tests {
         let no = [
             "WITH 'memory' AS (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
             "WITH humemdb_key_i AS (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "SELECT id, vector_distance(embedding, ?, 'cosine') ISNULL FROM memory ORDER BY [isnull] LIMIT 3",
             "SELECT id AS 'd', vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
             "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
             "WITH memory(id, embedding) AS (SELECT 1, ?) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
@@ -1713,7 +1726,7 @@ mod tests {
             index,
         )
         .unwrap();
-        assert!(out.starts_with("SELECT ?1 FROM memory WHERE"), "{out}");
+        assert!(out.starts_with("SELECT ? FROM memory WHERE"), "{out}");
         assert!(out.contains("humemdb_query_vector(?2, 8)"), "{out}");
         assert!(out.ends_with("LIMIT ?3"), "{out}");
     }

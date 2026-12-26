@@ -291,6 +291,8 @@ fn a_search_in_a_cte_or_a_subquery_asks_the_index() {
              UNION ALL SELECT id FROM (SELECT id FROM record WHERE id NOT IN (SELECT id FROM top) ORDER BY id LIMIT 5)"
         ),
         format!("WITH RECURSIVE a(x) AS (SELECT 1), top AS MATERIALIZED ({near}) SELECT * FROM a, top"),
+        "WITH top AS (SELECT id || ? FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3) SELECT count([id || ?]) FROM top".to_owned(),
+        format!("/* ten */ {near} -- of them"),
         "SELECT title FROM record WHERE id IN (SELECT id FROM memory WHERE embedding IS NOT NULL \
          ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 7) ORDER BY id"
             .to_owned(),

@@ -1,3 +1,18 @@
+# Unreleased: 0.8.0
+
+- A vector index is now HumemDB's own: a graph in ordinary SQLite tables, built with Microsoft's [DiskANN](https://github.com/microsoft/DiskANN) crates, which every write keeps current in its own transaction. The statements are the same in SQL and Cypher. A search of up to 100,000 rows compares them all and is exact, as before; a search of more rows walks the graph, reads a small part of them, and is approximate. A database in memory has no graph ([exact or approximate](docs/cypher.md#exact-or-approximate), [#1079](https://github.com/humemai/humemdb/issues/1079)).
+- A file with a vector index of 0.6 or 0.7 is converted when it is first opened, which takes as long as making the index. **0.7 and older cannot search or write the converted tables**, so keep a copy if you may go back ([how](docs/cypher.md#vector-indexes-of-07-and-older)).
+- **Breaking**: SQLite's `vec1` extension is no longer in HumemDB. A `vec1` table that you made yourself cannot be read any more; HumemDB leaves it in the file. The four `vec1_*` SQL functions are gone:
+
+  | Before | Now |
+  |---|---|
+  | `vec1_from_json(text)` | `vector_from_json(text)` |
+  | `vec1_to_json(blob)` | `vector_to_json(blob)` |
+  | `vec1_cos_distance(a, b)` | `vector_distance(a, b, 'cosine')` |
+  | `vec1_l2_distance(a, b)`, the squared distance | `vector_distance(a, b, 'l2')`, the distance itself |
+
+- `CREATE VECTOR INDEX` over a column that holds a value which is neither a vector nor null, such as a number, is refused with the fix. It left such a row out before.
+
 # Unreleased
 
 - With the `analytics` feature, plain reads of one table, such as `SELECT * FROM t` in a nightly export, no longer start the DuckDB copy or count towards it, and no longer catch it up. One of every column runs on SQLite also when there is a copy, since SQLite is faster at it ([#985](https://github.com/humemai/humemdb/issues/985)).

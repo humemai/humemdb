@@ -1,6 +1,6 @@
 # Using each data model
 
-A HumemDB database is one SQLite file, and SQLite runs every write; from 0.6 a read can also run on a DuckDB copy kept beside the file ([limits](limits.md#duckdb-in-the-python-package)). Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the `vec1` functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
+A HumemDB database is one SQLite file, and SQLite runs every write; from 0.6 a read can also run on a DuckDB copy kept beside the file ([limits](limits.md#duckdb-in-the-python-package)). Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the vector functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
 Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.6.0` has that `0.4.1` lacked.
 
@@ -356,7 +356,7 @@ rows = [
 ]
 with conn.transaction():
     for id_, person, body, vec in rows:
-        conn.execute("INSERT INTO memory VALUES (?, ?, ?, vec1_from_json(?))", (id_, person, body, vec))
+        conn.execute("INSERT INTO memory VALUES (?, ?, ?, vector_from_json(?))", (id_, person, body, vec))
         conn.execute("INSERT INTO memory_fts(rowid, body) VALUES (?, ?)", (id_, body))
 print(conn.execute("SELECT rowid FROM memory_fts WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts)", ("apple",)).fetchall())
 ```
@@ -391,15 +391,15 @@ In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [p
 
 ## Vector
 
-A vector is a `BLOB` of packed 32-bit floats. `vec1_from_json` makes one, and `vec1_cos_distance` and `vec1_l2_distance` (the squared distance) compare two. The query below reads every row, so its time grows with the table; an index is made with Cypher.
+A vector is a `BLOB` of packed 32-bit floats. `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
 
 ```python
 query = "[0.1, 0.9, 0]"
 print(
     conn.execute(
-        "SELECT id, round(vec1_cos_distance(embedding, vec1_from_json(?1)), 3) "
+        "SELECT id, round(vector_distance(embedding, vector_from_json(?1), 'cosine'), 3) "
         "FROM memory WHERE embedding IS NOT NULL "
-        "ORDER BY vec1_cos_distance(embedding, vec1_from_json(?1)) LIMIT 2",
+        "ORDER BY vector_distance(embedding, vector_from_json(?1), 'cosine') LIMIT 2",
         (query,),
     ).fetchall()
 )
@@ -413,15 +413,15 @@ print(
 conn.execute("CREATE VECTOR INDEX IF NOT EXISTS memory_embedding ON memory(embedding) WITH (metric = 'cosine')")
 print(
     conn.execute(
-        "SELECT id, round(vector_distance(embedding, vec1_from_json(?1), 'cosine'), 3) AS distance FROM memory "
-        "ORDER BY vector_distance(embedding, vec1_from_json(?1), 'cosine') LIMIT 2",
+        "SELECT id, round(vector_distance(embedding, vector_from_json(?1), 'cosine'), 3) AS distance FROM memory "
+        "ORDER BY vector_distance(embedding, vector_from_json(?1), 'cosine') LIMIT 2",
         (query,),
     ).fetchall()
 )
 print(
     conn.execute(
-        "SELECT id, round(embedding <=> vec1_from_json(?1), 3) AS distance FROM memory "
-        "ORDER BY embedding <=> vec1_from_json(?1) LIMIT 2",
+        "SELECT id, round(embedding <=> vector_from_json(?1), 3) AS distance FROM memory "
+        "ORDER BY embedding <=> vector_from_json(?1) LIMIT 2",
         (query,),
     ).fetchall()
 )
@@ -514,7 +514,7 @@ All of this is one file, so one statement can use several models. The query belo
 
 ```python
 sql = """
-    SELECT m.id, p.name, round(vec1_cos_distance(m.embedding, vec1_from_json(?1)), 3)
+    SELECT m.id, p.name, round(vector_distance(m.embedding, vector_from_json(?1), 'cosine'), 3)
     FROM knows k
     JOIN person p ON p.id = k.dst
     JOIN memory m ON m.person_id = p.id
@@ -523,7 +523,7 @@ sql = """
       AND memory_fts MATCH ?3
       AND m.embedding IS NOT NULL
       AND EXISTS (SELECT 1 FROM event e WHERE json_extract(e.doc, '$.user') = 'u' || p.id)
-    ORDER BY vec1_cos_distance(m.embedding, vec1_from_json(?1))
+    ORDER BY vector_distance(m.embedding, vector_from_json(?1), 'cosine')
     LIMIT 3
 """
 print(conn.execute(sql, ("[1, 0, 0]", "Ada", "apple")).fetchall())
@@ -717,7 +717,7 @@ source.close()
 |---|---|---|
 | Table, document, key-value, time series | everything above except `import_arrow` | heavy reads of tables and rowid time series may run on a DuckDB copy; `import_file` for CSV, JSON, and JSON Lines files; `BEGIN`, `COMMIT`, and `ROLLBACK` as in `sqlite3` |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher | an index is dropped with its table and follows a rename |
-| Vector | `vec1` functions, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | an index is dropped with its table and follows a rename |
+| Vector | `vector_distance`, `vector_from_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | an index is dropped with its table and follows a rename |
 | Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()` | heavy reads may run on a DuckDB copy; `open_graph=True` for names nobody declared; `import_file` for nodes and relationships |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

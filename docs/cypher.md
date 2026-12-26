@@ -107,7 +107,7 @@ print(sorted(row["name"] for row in result.data()))
 ['Ada', 'Alan']
 ```
 
-Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER BY`, `SKIP`, and `LIMIT`: an `ORDER BY` after the last part sorts that part, not the whole. The statement is one SQL statement, so every part reads the same state of the database. It always runs on SQLite, also where DuckDB is on. A [filtered vector search](#a-filter-inside-a-vector-search) inside a `UNION` ranks every selected row, however many, which on a trained IVF index may give other hits than the same part run alone.
+Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER BY`, `SKIP`, and `LIMIT`: an `ORDER BY` after the last part sorts that part, not the whole. The statement is one SQL statement, so every part reads the same state of the database. It always runs on SQLite, also where DuckDB is on. A [filtered vector search](#a-filter-inside-a-vector-search) inside a `UNION` ranks every selected row, however many, so with more than 100,000 rows selected it is exact where the same part run alone is approximate.
 
 | Rule | What happens otherwise |
 |---|---|
@@ -771,15 +771,15 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a `vec1` table. A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats in the format of `vec1` (machine byte order, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vec1_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j. The default tokenizer of a full-text index is `porter unicode61`, which stems words; `cjk` uses `trigram` ([#620](https://github.com/humemai/humemdb/issues/620)).
+A full-text index is an FTS5 table, and a vector index is a graph in ordinary SQLite tables, which HumemDB searches in place of reading every row once a table is large ([exact or approximate](#exact-or-approximate)). A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats (little-endian, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vector_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j. The default tokenizer of a full-text index is `porter unicode61`, which stems words; `cjk` uses `trigram` ([#620](https://github.com/humemai/humemdb/issues/620)).
 
 ```python
 conn.executescript(
     """
     CREATE TABLE doc(id INTEGER PRIMARY KEY, title TEXT, embedding BLOB);
     INSERT INTO doc VALUES
-        (1, 'red apple', vec1_from_json('[1.0, 0.0, 0.0]')),
-        (2, 'green pear', vec1_from_json('[0.0, 1.0, 0.0]'));
+        (1, 'red apple', vector_from_json('[1.0, 0.0, 0.0]')),
+        (2, 'green pear', vector_from_json('[0.0, 1.0, 0.0]'));
     """
 )
 conn.cypher("CREATE FULLTEXT INDEX doc_title IF NOT EXISTS FOR (d:doc) ON EACH [d.title]")
@@ -862,14 +862,14 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 ### Upgrading from 0.2.0: vectors are stored as float32 blobs
 
-Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats in `vec1`'s format ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector, on `CREATE VECTOR INDEX`, and on a Cypher vector search of that index ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. SQL through `execute()` is not checked: a blob written with SQL to that column drops the row from the old index, so migrate before any SQL write too. To migrate, check the column, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
+Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector, on `CREATE VECTOR INDEX`, and on a Cypher vector search of that index ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. To migrate, check the column, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
 
 1. `SELECT id, embedding FROM note WHERE typeof(embedding) = 'text' AND NOT (CASE WHEN json_valid(embedding) THEN json_type(embedding) = 'array' AND json_array_length(embedding) = 3 ELSE 0 END)` (SQL, `execute()`): text that is not a JSON array of 3 values, which the old index skipped. Correct each row or set it to `NULL` before you go on, because the new index refuses text and a blob of the wrong length.
 2. `DROP INDEX note_embedding` (Cypher, `cypher()`)
-3. `UPDATE note SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
+3. `UPDATE note SET embedding = vector_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
 4. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
 
-A `STRICT` table whose vector column is declared `TEXT` refuses a blob in step 3, and its text cannot be copied into a `STRICT` `BLOB` column either, so there the conversion rebuilds the table ([SQLite's procedure](https://www.sqlite.org/lang_altertable.html#otheralter)). A rebuild removes every index and trigger on the table, HumemDB's included ([an index belongs to its table](#an-index-belongs-to-its-table)), and the drops, the rebuild, and the making again belong in one transaction: a writer that gets in between could insert a duplicate before the constraint is made again, and a failure part way would leave the table without its indexes and constraints. After step 1, open the transaction first (`BEGIN IMMEDIATE`, which both `with conn.transaction():` and `db.transaction` run, so it holds the writer from its first statement), and make reading what to restore its first step, before any drop, so that no other connection can commit a trigger between the reads and the rebuild, which `DROP TABLE` would remove for good: list HumemDB's indexes on the table with `SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note' AND kind <> 'UNIQUENESS'`; list its uniqueness constraints with `SELECT name, entity, columns FROM humemdb_objects WHERE tbl = 'note' AND kind = 'UNIQUENESS'` and keep each one's name, entity, and every property in `columns`; and save your own indexes and triggers with `SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND NOT ((type, name) IN (SELECT type, object FROM humemdb_objects))`. The last condition leaves out the SQLite indexes behind HumemDB's named constraints and range indexes (`humemdb_objects.object` holds the name of the SQLite object and `type` its type; SQLite lets an index and a trigger share a name, so a trigger of yours named like a HumemDB index on another table is kept), which `CREATE CONSTRAINT` and `CREATE INDEX` make again; replaying them as SQL would take their names. Then, in the same transaction (`with conn.transaction():` in Python, `db.transaction(|tx| ...)` in Rust), SQL with `execute()` and Cypher with `cypher()` on the same handle, so that an error anywhere rolls back every step (run it on a dedicated connection that no other thread uses during the migration, because a block belongs to the connection and a failure rolls back the writes of any thread that shares it, [threads and several handles](transactions.md#threads-and-several-handles)): `DROP INDEX` for each HumemDB index (Cypher) and `DROP CONSTRAINT` for each constraint (Cypher); `CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT` with the columns of `note`; `INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note`; `DROP TABLE note`; `ALTER TABLE note_new RENAME TO note`; the saved statements (SQL); then HumemDB's indexes again with their `CREATE ... INDEX` statements, step 4 for the vector index, and each uniqueness constraint with `CREATE CONSTRAINT <name> IF NOT EXISTS FOR (n:<entity>) REQUIRE n.<property> IS UNIQUE` for one property, or `REQUIRE (n.text, n.category) IS UNIQUE` for the two names in `columns` (Cypher). `columns` holds the SQL columns: under a [property graph](mapping.md) that gives a column another property name (`text AS body`), write the property name in `REQUIRE`, here `(n.body, n.category)`, because the column name is not a property of that graph and the constraint would not be made again.
+A `STRICT` table whose vector column is declared `TEXT` refuses a blob in step 3, and its text cannot be copied into a `STRICT` `BLOB` column either, so there the conversion rebuilds the table ([SQLite's procedure](https://www.sqlite.org/lang_altertable.html#otheralter)). A rebuild removes every index and trigger on the table, HumemDB's included ([an index belongs to its table](#an-index-belongs-to-its-table)), and the drops, the rebuild, and the making again belong in one transaction: a writer that gets in between could insert a duplicate before the constraint is made again, and a failure part way would leave the table without its indexes and constraints. After step 1, open the transaction first (`BEGIN IMMEDIATE`, which both `with conn.transaction():` and `db.transaction` run, so it holds the writer from its first statement), and make reading what to restore its first step, before any drop, so that no other connection can commit a trigger between the reads and the rebuild, which `DROP TABLE` would remove for good: list HumemDB's indexes on the table with `SELECT DISTINCT name, kind FROM humemdb_objects WHERE tbl = 'note' AND kind <> 'UNIQUENESS'`; list its uniqueness constraints with `SELECT name, entity, columns FROM humemdb_objects WHERE tbl = 'note' AND kind = 'UNIQUENESS'` and keep each one's name, entity, and every property in `columns`; and save your own indexes and triggers with `SELECT sql FROM sqlite_schema WHERE tbl_name = 'note' AND type IN ('index', 'trigger') AND sql IS NOT NULL AND name NOT LIKE 'humemdb%' AND NOT ((type, name) IN (SELECT type, object FROM humemdb_objects))`. The last condition leaves out the SQLite indexes behind HumemDB's named constraints and range indexes (`humemdb_objects.object` holds the name of the SQLite object and `type` its type; SQLite lets an index and a trigger share a name, so a trigger of yours named like a HumemDB index on another table is kept), which `CREATE CONSTRAINT` and `CREATE INDEX` make again; replaying them as SQL would take their names. Then, in the same transaction (`with conn.transaction():` in Python, `db.transaction(|tx| ...)` in Rust), SQL with `execute()` and Cypher with `cypher()` on the same handle, so that an error anywhere rolls back every step (run it on a dedicated connection that no other thread uses during the migration, because a block belongs to the connection and a failure rolls back the writes of any thread that shares it, [threads and several handles](transactions.md#threads-and-several-handles)): `DROP INDEX` for each HumemDB index (Cypher) and `DROP CONSTRAINT` for each constraint (Cypher); `CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT` with the columns of `note`; `INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note`; `DROP TABLE note`; `ALTER TABLE note_new RENAME TO note`; the saved statements (SQL); then HumemDB's indexes again with their `CREATE ... INDEX` statements, step 4 for the vector index, and each uniqueness constraint with `CREATE CONSTRAINT <name> IF NOT EXISTS FOR (n:<entity>) REQUIRE n.<property> IS UNIQUE` for one property, or `REQUIRE (n.text, n.category) IS UNIQUE` for the two names in `columns` (Cypher). `columns` holds the SQL columns: under a [property graph](mapping.md) that gives a column another property name (`text AS body`), write the property name in `REQUIRE`, here `(n.body, n.category)`, because the column name is not a property of that graph and the constraint would not be made again.
 
 The check and the conversion were run on the code of this release with a column that held a JSON array of 3 values, a JSON array of 2, the text `unknown`, and `NULL`: the check returned the `unknown` row and the array of 2, and the conversion turned only the array of 3 into a blob once those two were set to `NULL`. The `STRICT` rebuild was run the same way on a table that also had a full-text index and a plain SQLite index: after it, the plain index was back, and a row inserted afterwards was found by both the full-text and the vector search. The drop and the index steps were run on a file made by `0.2.0`. The whole recipe, with the drops, the rebuild, and the recreation in one `db.transaction`, was run on a `STRICT` table under a property graph with `text AS body`, a named composite constraint, a named range index, a full-text index, a SQL index of its own, and a vector index (`crates/humemdb/tests/strict_recipe_transaction.rs`): its vector column was already `BLOB`, so the `CASE` passed the blobs through; it committed with the same indexes (the full-text index included, which found a known row afterwards), constraint, and `humemdb_objects` rows as before, and an error after the last step rolled back the table, the indexes, the constraint, and the catalog rows. That test was run in Rust only; the Python block is the same transaction, and was not run for this recipe.
 
@@ -893,10 +893,10 @@ conn.executescript(
     """
     CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, note TEXT, embedding BLOB);
     INSERT INTO memory VALUES
-        (1, 'ada', 'likes tea', vec1_from_json('[1.0, 0.0]')),
-        (2, 'ada', 'likes trains', vec1_from_json('[0.9, 0.1]')),
-        (3, 'bob', 'likes tea', vec1_from_json('[0.99, 0.01]')),
-        (4, 'bob', 'likes jazz', vec1_from_json('[0.0, 1.0]'));
+        (1, 'ada', 'likes tea', vector_from_json('[1.0, 0.0]')),
+        (2, 'ada', 'likes trains', vector_from_json('[0.9, 0.1]')),
+        (3, 'bob', 'likes tea', vector_from_json('[0.99, 0.01]')),
+        (4, 'bob', 'likes jazz', vector_from_json('[0.0, 1.0]'));
     """
 )
 conn.cypher(
@@ -934,7 +934,7 @@ The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE f
 - The `MATCH` is one node pattern with one label and no properties, for the table that the index covers. A `SEARCH` after `OPTIONAL MATCH` or a longer pattern, `SKIP` inside it, a name that is not a literal, and the `FULLTEXT INDEX` form are refused with their fix.
 - The filter reads the searched node, parameters, and literals. Neo4j takes equality, ranges, and `IN` joined by `AND` on the properties that the index declares with `WITH [...]`; here any condition on a property of the node passes, since SQL selects the rows, and no declaration is needed.
 - When fewer than `k` rows pass the filter, you get those rows.
-- The rows come from one of two plans that return the same rows in the same order on the flat index, which is what HumemDB builds, picked when the statement runs by how many rows the filter selects. Up to 100,000 rows, the search ranks only those, scoring each from its own row. With more, it asks the `vec1` table for every row id, nearest first, scores them from their node rows, and keeps the first `k` that pass. Neither plan reads a vector from the `vec1` table by row id, so a selected row costs no lookup that grows with the table. The index plan still asks `vec1` for every row id, so its total work grows with the table even when the filter selects the same rows. The limit is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust). On an IVF index that you trained yourself, the first plan is exact and the second is approximate, so the two can return different rows; set a lower limit to have the index used for fewer selected rows (Rust only: Python has no setting for it). `explain` names the plan and the count. An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the count and the first plan read the table. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes and on the plan. On the flat index, the first plan was the faster one at every share measured, up to 99,000 rows of 768 dimensions, with an index on the filter's column ([the study](https://github.com/humemai/humemdb/tree/main/bench/filtered-vector-timing)); more rows than that are not measured.
+- The rows come from one of two plans, picked when the statement runs by how many rows the filter selects. Up to 100,000 rows, the search compares the query with each of them, so the hits are exact. With more, it walks the graph of the index and passes over the rows that the filter does not select, so the hits are approximate ([exact or approximate](#exact-or-approximate)). The limit is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust; Python has no setting for it), and the same limit holds for a search without a filter. `explain` names the plan and the count. An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the count and the first plan read the table. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes and on the plan.
 
 How search differs from Neo4j:
 
@@ -942,7 +942,25 @@ How search differs from Neo4j:
 - The full-text score is FTS5's `bm25()` with the sign flipped, so higher is still better, but the values differ from Neo4j's.
 - Vector scores use Neo4j's formulas for `cosine` and `euclidean`.
 - The index name is a literal in the statement. `db.index.fulltext.queryRelationships` and a full-text index on a relationship type are not supported.
-- Once a table has a vector index, only a connection with `vec1` can write to it, since the triggers write the `vec1` table. HumemDB has it built in.
+- Once a table has a vector index, only HumemDB can insert or delete its rows, or change a key or a vector, since the triggers call its functions. Another program can read the table and change its other columns.
+
+### Exact or approximate
+
+A vector search of up to 100,000 rows compares the query with every one of them, and its answer is exact. A search of more rows walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact in both cases, since they are computed from the vectors of the table.
+
+- The graph is made when the column holds 256 vectors that are clearly different, and each write after that changes it, in the same transaction. A search sees the rows of its own transaction.
+- The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.
+- `CREATE VECTOR INDEX` over rows that are there makes the graph on up to eight threads. Ctrl-C, or a check that stops statements, takes effect only when the graph is done.
+- A database in memory (`:memory:`) has no graph, so every search of it is exact and reads every row.
+- One index covers one column and has one metric, `cosine` or `euclidean` (`l2` in SQL).
+
+### Vector indexes of 0.7 and older
+
+Until 0.7 a vector index was a table of SQLite's `vec1` extension, which HumemDB no longer has. A file with such an index is converted when HumemDB first opens it: the old index is removed and the same index, by name, metric, and dimensions, is made from the column, in one transaction. The first open takes as long as `CREATE VECTOR INDEX` does, and another process that opens the file meanwhile can fail with `database is locked`. HumemDB 0.7 and older cannot search or write the converted table afterwards, so keep a copy of the file if you may go back.
+
+- A file that cannot be written is opened as it is. Its tables are read as before, and a search of its vector index is refused with the fix.
+- An index over vectors kept as JSON text ([0.2.0 and older](#upgrading-from-020-vectors-are-stored-as-float32-blobs)) is removed and not made again. A search of it is refused with the statements that make it.
+- A `vec1` table that you made yourself with `CREATE VIRTUAL TABLE ... USING vec1` stays in the file, and nothing can read it: make a column of vectors and an index from your own data, or read it with HumemDB 0.7 first.
 
 ### A vector index on relationships
 
@@ -957,9 +975,9 @@ facts.executescript(
     INSERT INTO entity VALUES (1, 'Ada'), (2, 'Tea'), (3, 'Jazz');
     CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
     INSERT INTO fact VALUES
-        (1, 1, 2, 'ada', vec1_from_json('[1.0, 0.0]')),
-        (2, 1, 3, 'ada', vec1_from_json('[0.0, 1.0]')),
-        (3, 2, 3, 'bob', vec1_from_json('[0.9, 0.1]'));
+        (1, 1, 2, 'ada', vector_from_json('[1.0, 0.0]')),
+        (2, 1, 3, 'ada', vector_from_json('[0.0, 1.0]')),
+        (3, 2, 3, 'bob', vector_from_json('[0.9, 0.1]'));
     CREATE PROPERTY GRAPH g
         VERTEX TABLES (entity LABEL Entity)
         EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
@@ -995,7 +1013,7 @@ print(inside.data())
 [{'id': 3}]
 ```
 
-The index is the node index with the edge table in place of the node table: a `vec1` table, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL (with the exception of `INSERT OR REPLACE` through a second unique column when recursive triggers are off, see [Recursive triggers](#recursive-triggers)), and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
+The index is the node index with the edge table in place of the node table: its tables, three triggers on the edge table, and, for a key that is not an integer, the key table of [Text keys](#text-keys). Rows follow every write to the edge table, through Cypher or through SQL, and `DROP INDEX fact_embedding` removes it. `queryRelationships(name, k, vector)` yields `relationship` and `score`, with the scores of `queryNodes`. The `SEARCH` form is `MATCH ()-[r:TYPE]-() SEARCH r IN (VECTOR INDEX name FOR $vector [WHERE filter] LIMIT k) [SCORE AS s]`: Neo4j's grammar takes a relationship variable there, and the filter reads the properties of `r`.
 
 - The relationship type must be the one of an edge table of the mapping, with a key of one column. A relationship that is a foreign key of a node table has no table of its own and holds no properties, so the command is refused with that fix, as is a type that no table carries, a type on several tables, and an edge table with a composite key.
 - Only the edges that `MATCH ()-[r:TYPE]-()` binds are hits. The search leaves out a row of the edge table whose `src` or `dst` is `NULL` or has no node before it takes the nearest `k`, so it returns `k` hits when the table holds that many valid edges, and a node deleted later takes its edges out of the results at once. The search first takes the plain nearest `k`, and keeps them when every one has both ends; only when one does not, it ranks the rows that pass, which reads the whole table. Such a row can only exist when a column allows `NULL`, a foreign key is not enforced, or a row already breaks it; with `NOT NULL` on both columns, enforced foreign keys, and no existing violation, the check removes nothing.
@@ -1026,14 +1044,14 @@ print(ranked.data())
 | Either argument is null | null |
 | The two lists have different lengths | `ArgumentError`, as in Neo4j |
 | A list is empty or holds a value that is not a number | `ArgumentError` |
-| Cosine of a vector whose elements are all zero | `ArgumentError`, where `vec1_cos_distance` answers 1 |
+| Cosine of a vector whose elements are all zero | `ArgumentError`, where `vector_distance` answers 1 |
 | An argument that is not a list (a string, a number) | `SyntaxError`, as in Neo4j |
 
-The numbers are read as 32-bit floats, as `vec1` stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. A filter in the `MATCH` applies before the ranking, so the function ranks exactly the rows that the filter selects (`MATCH (m:memory {user_id: 'u1'}) RETURN m.id ORDER BY vector.similarity.cosine(m.embedding, $q) DESC LIMIT 2` gives the two best of one user's rows). `db.index.vector.queryNodes` ranks first and filters after, which gives fewer rows when the filter is selective. The function reads every row it is asked about, so its time grows with the rows that the filter selects: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
+The numbers are read as 32-bit floats, as the column stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. A filter in the `MATCH` applies before the ranking, so the function ranks exactly the rows that the filter selects (`MATCH (m:memory {user_id: 'u1'}) RETURN m.id ORDER BY vector.similarity.cosine(m.embedding, $q) DESC LIMIT 2` gives the two best of one user's rows). `db.index.vector.queryNodes` ranks first and filters after, which gives fewer rows when the filter is selective. The function reads every row it is asked about, so its time grows with the rows that the filter selects: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
 
 ### Text keys
 
-An FTS5 table and a `vec1` table find a row by an integer. When the key of the node table is an integer, that integer is used. For any other key, such as a text id, the command makes one more table in your file, the key table `humemdb_key_<index name>`, with a `rid INTEGER PRIMARY KEY AUTOINCREMENT` and the node key, unique. The search table holds `rid`, and a search maps it back to the key. The FTS5 table of a text key keeps its own copy of the text. Each index has its own key table. HumemDB makes a key table only when you run `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX`, writes it to `humemdb_objects`, and `DROP INDEX` removes it.
+A search index finds a row by an integer. When the key of the node table is an integer, that integer is used. For any other key, such as a text id, the command makes one more table in your file, the key table `humemdb_key_<index name>`, with a `rid INTEGER PRIMARY KEY AUTOINCREMENT` and the node key, unique. The search index holds `rid`, and a search maps it back to the key. The FTS5 table of a text key keeps its own copy of the text. Each index has its own key table. HumemDB makes a key table only when you run `CREATE FULLTEXT INDEX` or `CREATE VECTOR INDEX`, writes it to `humemdb_objects`, and `DROP INDEX` removes it.
 
 ```python
 conn.executescript(
@@ -1064,7 +1082,7 @@ plum [{'id': 'n1'}]
 
 ### Recursive triggers
 
-HumemDB sets `PRAGMA recursive_triggers = ON` on every connection it opens. SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this on, and the triggers of a search index need them to take the old row out of the index. Without it, a full-text search returns a row for text that the row no longer holds, and `INSERT OR REPLACE` on a table with a vector index fails ([#243](https://github.com/humemai/humemdb/issues/243)).
+HumemDB sets `PRAGMA recursive_triggers = ON` on every connection it opens. SQLite fires the delete triggers of a row that `INSERT OR REPLACE` removes only with this on, and the triggers of a search index need them to take the old row out of the index. Without it, a full-text search returns a row for text that the row no longer holds ([#243](https://github.com/humemai/humemdb/issues/243)).
 
 The setting changes what your own triggers do, on every table of the file:
 
@@ -1075,20 +1093,20 @@ If you need the old behaviour, `PRAGMA recursive_triggers = OFF` works on the wr
 
 Another program that writes the file with the setting off, as the `sqlite3` shell does, gets the old results:
 
-- For an integer key, a full-text search can return a row for old text after `INSERT OR REPLACE`, and `INSERT OR REPLACE` on a table with a vector index fails.
-- For a text key, full-text search stays right. A vector search can return fewer rows than you ask for after `INSERT OR REPLACE` removes a row through a second unique column. `DROP INDEX` and the same `CREATE` again rebuild the index.
+- For an integer key, a full-text search can return a row for old text after `INSERT OR REPLACE`. For a text key it stays right.
+- A vector search stays right, and such a program cannot replace a row of a table with a vector index at all, since it does not have the functions of its triggers.
 
 ## Vector distance in SQL
 
-The `vec1` functions are built in, so SQL can rank rows by a vector without an index, whatever the type of the table's key.
+These functions are built in, so SQL can rank rows by a vector without an index, whatever the type of the table's key.
 
 | Function | Result |
 |---|---|
-| `vec1_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob. Spaces are the only whitespace it accepts, and null gives null |
-| `vec1_cos_distance(a, b)` | the cosine distance, `1 - cos`: 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros |
-| `vec1_l2_distance(a, b)` | the **squared** Euclidean distance |
+| `vector_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob; null gives null |
+| `vector_to_json(blob)` | the JSON array of a vector; null gives null |
+| `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product. Null gives null |
 
-Both distance functions take two blobs of the same length. Any other argument, null included, is an error, so leave out the rows that have no vector. The query reads every row of the table, so its time grows with the table.
+Two vectors of different lengths are an error. SQLite sorts null first, so leave out the rows that have no vector. The query reads every row of the table, so its time grows with the table.
 
 ```python
 import json
@@ -1099,12 +1117,12 @@ notes.executescript(
     """
     CREATE TABLE note(id TEXT PRIMARY KEY, body TEXT, embedding BLOB);
     INSERT INTO note VALUES
-        ('n1', 'apple pie', vec1_from_json('[1, 0, 0]')), ('n2', 'pear tart', vec1_from_json('[0, 1, 0]')), ('n3', 'plum jam', NULL);
+        ('n1', 'apple pie', vector_from_json('[1, 0, 0]')), ('n2', 'pear tart', vector_from_json('[0, 1, 0]')), ('n3', 'plum jam', NULL);
     """
 )
 nearest = notes.execute(
     """
-    SELECT id, vec1_cos_distance(embedding, vec1_from_json(?)) AS distance
+    SELECT id, vector_distance(embedding, vector_from_json(?), 'cosine') AS distance
     FROM note
     WHERE embedding IS NOT NULL
     ORDER BY distance
@@ -1114,19 +1132,19 @@ nearest = notes.execute(
 ).fetchall()
 for note_id, distance in nearest:
     print(note_id, round(distance, 4))
-print(notes.execute("SELECT vec1_l2_distance(vec1_from_json('[1, 0]'), vec1_from_json('[0, 1]'))").fetchone()[0])
-for wrong in ("vec1_from_json(NULL), vec1_from_json('[1]')", "vec1_from_json('[1, 0]'), vec1_from_json('[1]')"):
-    try:
-        notes.execute(f"SELECT vec1_cos_distance({wrong})").fetchall()
-    except humemdb.Error:
-        print("error")
+print(notes.execute("SELECT vector_to_json(embedding) FROM note WHERE id = 'n1'").fetchone()[0])
+print(round(notes.execute("SELECT vector_distance('[1, 0]', '[0, 1]', 'l2')").fetchone()[0], 4))
+try:
+    notes.execute("SELECT vector_distance('[1, 0]', '[1]', 'cosine')").fetchall()
+except humemdb.Error:
+    print("error")
 ```
 
 ```text
 n2 0.0061
 n1 0.8896
-2.0
-error
+[1,0,0]
+1.4142
 error
 ```
 
@@ -1136,9 +1154,9 @@ error
 
 | Statement | What it does |
 |---|---|
-| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, the same `vec1` table with the same triggers, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
-| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'` (the number of `vec1_cos_distance`), and the Euclidean distance for `'l2'` (the square root of `vec1_l2_distance`). the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
-| `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: the `k` nearest rows are asked of the index and ranked with the same function. Otherwise it is an exact scan of the table, with the same rows and the same distances |
+| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
+| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, and the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
+| `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: it compares every row up to 100,000 rows and walks the graph above that ([exact or approximate](#exact-or-approximate)). Otherwise it is an exact scan of the table |
 
 ```python
 import humemdb
@@ -1148,9 +1166,9 @@ db.executescript(
     """
     CREATE TABLE memory(id INTEGER PRIMARY KEY, owner TEXT, body TEXT, embedding BLOB);
     INSERT INTO memory VALUES
-        (1, 'ada', 'apple pie', vec1_from_json('[1, 0, 0]')),
-        (2, 'bob', 'pear tart', vec1_from_json('[0, 1, 0]')),
-        (3, 'ada', 'plum jam', vec1_from_json('[0.7, 0.7, 0]'));
+        (1, 'ada', 'apple pie', vector_from_json('[1, 0, 0]')),
+        (2, 'bob', 'pear tart', vector_from_json('[0, 1, 0]')),
+        (3, 'ada', 'plum jam', vector_from_json('[0.7, 0.7, 0]'));
     CREATE VECTOR INDEX memory_embedding ON memory(embedding) WITH (metric = 'cosine');
     """
 )
@@ -1202,9 +1220,9 @@ db.executescript(
     """
     CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB);
     INSERT INTO memory VALUES
-        (1, vec1_from_json('[1, 0]')),
-        (2, vec1_from_json('[0, 2]')),
-        (3, vec1_from_json('[3, 4]'));
+        (1, vector_from_json('[1, 0]')),
+        (2, vector_from_json('[0, 2]')),
+        (3, vector_from_json('[3, 4]'));
     """
 )
 print(
@@ -1225,16 +1243,16 @@ except humemdb.ProgrammingError as e:
 misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop the cast, or write `::vector`
 ```
 
-- Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vec1_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.
+- Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vector_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.
 - PostgreSQL's `::type` cast of a value that is not a vector (`created::date`, `id::text`) is not read: HumemDB's SQL is SQLite's, which has no such cast. A statement that fails on it is refused with the SQLite form: `date(x)`, `datetime(x)`, `CAST(x AS INTEGER)`, `CAST(x AS REAL)` or `CAST(x AS TEXT)` (#618).
 - The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
 - One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
-- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own (a `vec1` table today), which is what the catalog shows (`humemdb_vec_<name>`, declared `USING vec1`) and never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
+- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own, a DiskANN graph in tables named `humemdb_vector_<name>_...`, never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
 
 What the index changes and what it does not:
 
-- The result is the same with and without the index (the test that guards it compares ids and distances on 200 rows, for integer and text keys, and both metrics). The index changes the time, not the answer. The statement is recognised by its shape and nothing more: one `SELECT` over one table (an alias is fine), `ORDER BY vector_distance(...)` as the only sort key with `ASC` or no direction, and a `LIMIT` that is a number or a parameter. A query vector may be a parameter, a JSON text, or a call such as `vec1_from_json(?)`, but not a column. Any other statement runs as SQLite runs it, which is the exact scan.
-- A search runs on the writer connection (a statement that mentions `vector_distance` is not given to a reader), and its cost is one index search, except in a saturated near-tie. The index ranks in 32-bit floats, so when the candidates it returns (`2 * LIMIT + 64`) are all within float32 error of the LIMIT-th, the boundary is not separated and the index is asked for every row: such a search scans the whole index, and the cost grows with its size. It is not bounded, because a bound would bring back the wrong row that this step prevents (#581). In that case the fallback also needs memory in proportion to the index (vec1 allocates a result heap of the index's size, plus sort space), and a failed allocation returns an error, not a wrong answer.
+- Up to 100,000 rows, the result is the same with and without the index: the search compares every row. Above that the index reads a small part of the rows, and the result is approximate ([exact or approximate](#exact-or-approximate)). The statement is recognised by its shape and nothing more: one `SELECT` over one table (an alias is fine), `ORDER BY vector_distance(...)` as the only sort key with `ASC` or no direction, and a `LIMIT` that is a number or a parameter. A query vector may be a parameter, a JSON text, or a call such as `vector_from_json(?)`, but not a column. Any other statement runs as SQLite runs it, which is the exact scan.
+- A search runs on the writer connection (a statement that mentions `vector_distance` is not given to a reader), and its cost is one index search.
 - A `WHERE` filter is applied inside the search: the result is the `k` nearest of the rows that pass it, never the `k` nearest of the table with some of them removed. A statement with a `WHERE` is an exact scan of the rows that pass the filter, not an index search (the index would hand back the nearest rows of the whole table, which a selective filter removes; the same choice between the two plans that a filtered Cypher search makes is not built for SQL yet).
 - A row whose vector is null has no distance. SQLite sorts null first, so the exact scan puts such rows first; the index holds none of them, so the search answered from it leaves them out. Add `WHERE embedding IS NOT NULL` to leave them out in both.
 - `DESC`, a second sort key, `OFFSET`, a join, a `GROUP BY`, and `ORDER BY` of the function in a subquery are exact scans. The metric of the statement must be the one of the index: an index of `'cosine'` does not answer `'l2'`.
@@ -1244,10 +1262,8 @@ What is refused, with the fix in the error:
 | Statement | Error says |
 |---|---|
 | vectors of different lengths | the query vector must have the dimensions of the column |
-| text that is not a JSON array of numbers | pass a JSON array, a float32 blob, or `vec1_from_json('[...]')` |
+| text that is not a JSON array of numbers | pass a JSON array, a float32 blob, or `vector_from_json('[...]')` |
 | a metric other than `'cosine'` and `'l2'` | use `'cosine'` or `'l2'` |
 | a number, or a blob that is not a multiple of 4 bytes | bind the query vector as a blob or as `'[...]'` text |
 | `CREATE VECTOR INDEX` of an empty column | add `WITH (dimensions = N)` |
 | `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or drop the index first |
-
-`vec1`'s own table-valued search stays usable as [the Cypher index above](#keyword-and-vector-search) creates it, but this is the form to write.

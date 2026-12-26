@@ -279,6 +279,14 @@ fn ident(sql: &str, t: &Tok) -> Option<String> {
     }
 }
 
+/// An identifier token, or the text in single quotes that SQLite takes where it expects a name.
+fn name_of(sql: &str, t: &Tok) -> Option<String> {
+    match t.kind {
+        K::Str if sql.as_bytes()[t.s] == b'\'' => Some(sql[t.s + 1..t.e - 1].replace("''", "'")),
+        _ => ident(sql, t),
+    }
+}
+
 pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -373,7 +381,7 @@ fn with_names(sql: &str, toks: &[Tok]) -> Vec<String> {
             };
             at = before;
         }
-        names.extend(ident(sql, &toks[at]));
+        names.extend(name_of(sql, &toks[at]));
     }
     names
 }
@@ -404,6 +412,13 @@ fn recognise(sql: &str) -> Vec<Shape> {
         return Vec::new();
     }
     let names = with_names(sql, &toks);
+    // the text that is added names tables of HumemDB
+    if names
+        .iter()
+        .any(|n| n.to_ascii_lowercase().starts_with("humemdb_"))
+    {
+        return Vec::new();
+    }
     let inner = (start..toks.len())
         .filter(|&i| toks[i].kind == K::Punct(b'(') && word(i + 1, "select"))
         .filter_map(|i| {
@@ -478,7 +493,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
     // it the candidates only: `count(*)` would count them
     if from[0] > select[0] {
         for i in select[0]..from[0] {
-            let word = |w: &str| is_word(sql, &toks[i], w);
+            let word = |w: &str| ident(sql, &toks[i]).is_some_and(|n| n.eq_ignore_ascii_case(w));
             let call = toks.get(i + 1).is_some_and(|n| n.kind == K::Punct(b'('));
             if word("over")
                 || (call
@@ -543,7 +558,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
             let last = item.last()?;
             if last.kind == K::Punct(b'*') {
                 named = Some(name.clone());
-            } else if ident(sql, last).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
+            } else if name_of(sql, last).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
                 // SQLite takes the first of two columns of that name
                 if found.is_some() {
                     return None;
@@ -1642,6 +1657,10 @@ mod tests {
             assert!(out.contains("humemdb_query_vector("), "{out}");
         }
         let no = [
+            "WITH 'memory' AS (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "WITH humemdb_key_i AS (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "SELECT id AS 'd', vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
+            "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
             "WITH memory(id, embedding) AS (SELECT 1, ?) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
             "WITH memory AS NOT MATERIALIZED (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
             "WITH near AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3) DELETE FROM memory WHERE id IN (SELECT id FROM near)",

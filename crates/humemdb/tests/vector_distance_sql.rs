@@ -234,6 +234,8 @@ fn only_the_index_path_leaves_out_a_row_without_a_vector() {
         "{from_index:?}"
     );
     assert_eq!(from_index.len(), 3);
+    let commented = "-- the nearest\n/* three */ SELECT id FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3";
+    assert_eq!(rows(&db, commented, &q), from_index);
 }
 
 #[test]
@@ -267,7 +269,7 @@ fn the_search_equals_the_cypher_procedure() {
 
 /// Whether SQLite's plan of the statement asks the index.
 fn asks_the_index(db: &Database, sql: &str, params: &[Value]) -> bool {
-    rows(db, &format!("EXPLAIN QUERY PLAN {sql}"), params)
+    rows(db, &format!("-- how\nEXPLAIN QUERY PLAN {sql}"), params)
         .iter()
         .any(|r| format!("{r:?}").contains("humemdb_vector_search"))
 }
@@ -326,6 +328,45 @@ fn a_search_in_a_cte_or_a_subquery_asks_the_index() {
     }
 }
 
+/// A transaction that only reads explains and answers a search as any other call does.
+#[test]
+fn a_transaction_that_only_reads_asks_the_index() {
+    let path = std::env::temp_dir().join(format!("humemdb-read-asks-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE VECTOR INDEX e ON memory(embedding) WITH (metric = 'cosine', dimensions = 8)",
+    )
+    .unwrap();
+    for i in 1..=50 {
+        db.execute(
+            "INSERT INTO memory VALUES (?1, ?2)",
+            &[Value::from(i), blob(&vector(i as u64))],
+        )
+        .unwrap();
+    }
+    let sql = "WITH top AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 5) SELECT id FROM top";
+    let plan = format!("/* how */ EXPLAIN QUERY PLAN {sql}");
+    let q = [blob(&vector(1000))];
+    let (got, how) = db
+        .read_transaction(|tx| {
+            Ok((
+                tx.query(sql, &q)?.to_values(),
+                tx.query(&plan, &q)?.to_values(),
+            ))
+        })
+        .unwrap();
+    assert_eq!((got.len(), &got), (5, &rows(&db, sql, &q)));
+    assert!(
+        format!("{how:?}").contains("humemdb_vector_search"),
+        "{how:?}"
+    );
+    assert_eq!(how, rows(&db, &plan, &q));
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
 /// Two searches in one statement, as in a search over two indexes whose ranks are put together.
 #[test]
 fn two_searches_of_one_statement_ask_both_indexes() {
@@ -363,6 +404,12 @@ fn a_name_that_means_something_else_is_not_the_index() {
         // the `*` holds a column `owner`, which SQLite sorts by
         "SELECT *, vector_distance(embedding, ?, 'cosine') AS owner FROM memory ORDER BY owner LIMIT 9",
         "WITH memory AS (SELECT id + 5 AS id, embedding FROM main.memory) SELECT * FROM (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "WITH 'memory' AS (SELECT id + 5 AS id, embedding FROM main.memory) SELECT * FROM (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "SELECT id AS 'd', vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 2",
+        "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 1",
+        "WITH humemdb_key_e AS (SELECT 1 AS x) SELECT x, id FROM humemdb_key_e, (SELECT id FROM memory \
          ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
         "SELECT v.id FROM memory v JOIN memory r ON r.id = v.id WHERE r.id BETWEEN 10 AND 90 \
          ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 9",

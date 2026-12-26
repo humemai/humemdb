@@ -3922,7 +3922,7 @@ impl Connection {
             return self.schema_statement(sh, sql)?.rows();
         }
         if vector_sql::mentions(sql)
-            && (kind == Kind::Read || explains_a_read(after_comments(sql)))
+            && (sql_kind(after_comments(sql)) == Kind::Read || explains_a_read(after_comments(sql)))
             && let Some(asked) = self.vector_search(sh, sql)?
         {
             return self.query_as(&asked, kind, params);

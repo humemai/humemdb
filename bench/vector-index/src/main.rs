@@ -148,7 +148,10 @@ fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()
     let (dim, queries) = read(queries, 0, QUERIES)?;
     let path = dir.join(format!("build-{how}.sqlite"));
     remove_database(&path);
-    let threads = how.parse().unwrap_or(0);
+    let threads = match how {
+        "rows" => 0,
+        n => n.parse().map_err(|_| "HOW: rows, or a number of threads")?,
+    };
     let c = open_on(&path, usize::MAX, 0, threads)?;
     c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")?;
     if how == "rows" {
@@ -161,7 +164,7 @@ fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()
         load(&c, &rows, from as i64 + 1)?;
     }
     let mut seconds = start.elapsed().as_secs_f64();
-    let held = memory()?;
+    let held = status("VmRSS:")?;
     if how != "rows" {
         // the peak from here on
         std::fs::write("/proc/self/clear_refs", "5")?;

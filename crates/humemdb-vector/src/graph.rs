@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -53,6 +54,10 @@ const REPLACEMENTS: usize = 3;
 /// are inserted side by side into an almost empty graph do not see each other.
 const ALONE: u32 = 1_000;
 const NONE: u32 = u32::MAX;
+/// The most threads a build is ever given.
+const MOST_THREADS: usize = 64;
+/// How often a build inserts again the rows that no walk reaches.
+const REPAIRS: usize = 2;
 
 fn err<E: std::fmt::Display>(e: E) -> ANNError {
     ANNError::message(e.to_string())
@@ -626,6 +631,8 @@ fn index(
     changes: Changes,
     coder: Arc<Coder>,
     built: Option<Vec<Mutex<Vec<u32>>>>,
+    // the threads that will call at the same time, for the library to keep their working memory
+    threads: Option<NonZeroUsize>,
 ) -> ANNResult<DiskANNIndex<Provider>> {
     use graph::config::{Builder, MaxDegree};
     let metric = if coder.cosine {
@@ -653,7 +660,7 @@ fn index(
     Ok(DiskANNIndex::new(
         config.build().map_err(err)?,
         provider,
-        None,
+        threads,
     ))
 }
 
@@ -685,7 +692,7 @@ pub(crate) fn insert(
             code: code.clone(),
         },
     );
-    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
+    let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     now(index.insert(&Strategy, &DefaultContext, &slot, &*code))?;
     *changes = taken(index);
     Ok(())
@@ -706,7 +713,7 @@ pub(crate) fn remove(
     .slot_of(id) else {
         return Ok(());
     };
-    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
+    let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     now(index.inplace_delete(
         Strategy,
         &DefaultContext,
@@ -719,6 +726,38 @@ pub(crate) fn remove(
     Ok(())
 }
 
+/// Tells the other threads to stop when its own unwinds.
+struct StopsOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for StopsOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The slots below `end` that no walk from the start point reaches.
+fn unreached(built: &[Mutex<Vec<u32>>]) -> Vec<u32> {
+    let mut seen = vec![false; built.len()];
+    let mut todo = vec![START];
+    seen[START as usize] = true;
+    while let Some(slot) = todo.pop() {
+        for &n in built[slot as usize].lock().iter() {
+            if let Some(seen) = seen.get_mut(n as usize)
+                && !*seen
+            {
+                *seen = true;
+                todo.push(n);
+            }
+        }
+    }
+    (0..)
+        .zip(seen)
+        .filter_map(|(slot, seen)| (!seen).then_some(slot))
+        .collect()
+}
+
 /// Calls `f` for each slot of `from..to` on the calling thread and `threads - 1` others, until all are done, one fails or panics,
 /// or `stop_asked`, which only the calling thread calls, says so.
 fn each(
@@ -728,9 +767,12 @@ fn each(
     stop_asked: &mut dyn FnMut() -> bool,
     f: impl Fn(u32) -> ANNResult<()> + Sync,
 ) -> ANNResult<()> {
+    // no more threads than there are slots
+    let threads = threads.min(to.saturating_sub(from) as usize);
     let next = AtomicU32::new(from);
     let stop = AtomicBool::new(false);
     let work = |asked: &mut dyn FnMut() -> bool| -> ANNResult<()> {
+        let _stops = StopsOnPanic(&stop);
         while !stop.load(Ordering::Relaxed) {
             if asked() {
                 stop.store(true, Ordering::Relaxed);
@@ -757,7 +799,6 @@ fn each(
         for other in others {
             // joined here, a panic of a thread is an error and goes no further
             let other = other.join().unwrap_or_else(|_| {
-                stop.store(true, Ordering::Relaxed);
                 Err(ANNError::message("a thread that built the graph panicked"))
             });
             done = done.and(other);
@@ -780,10 +821,22 @@ pub(crate) fn build(
         changes: &Changes::default(),
     }
     .end();
+    // every list at its full size now, so that no list grows while the threads run
     let mut built = Vec::new();
     built.try_reserve_exact(end as usize).map_err(err)?;
-    built.resize_with(end as usize, Mutex::default);
-    let mut index = index(base, Changes::default(), coder.clone(), Some(built))?;
+    for _ in 0..end {
+        let mut links = Vec::new();
+        links.try_reserve_exact(MAX_DEGREE).map_err(err)?;
+        built.push(Mutex::new(links));
+    }
+    let threads = threads.clamp(1, MOST_THREADS);
+    let mut index = index(
+        base,
+        Changes::default(),
+        coder.clone(),
+        Some(built),
+        NonZeroUsize::new(threads),
+    )?;
     let insert = |slot: u32| {
         let code = index.provider().view().code(slot);
         let code = code.ok_or_else(|| ANNError::message("a row of the build has no code"))?;
@@ -792,6 +845,18 @@ pub(crate) fn build(
     let alone = end.min(START + 1 + ALONE);
     each(START + 1, alone, 1, stop_asked, insert)?;
     each(alone, end, threads, stop_asked, insert)?;
+    // Two threads that rewrite one list can lose a link, and so can a prune among many copies of a vector. A row that lost all
+    // links to it would never be found: it is inserted again.
+    for _ in 0..REPAIRS {
+        let built = index.provider().built.as_deref().unwrap_or_default();
+        let lost = unreached(built);
+        if lost.is_empty() {
+            break;
+        }
+        each(0, lost.len() as u32, 1, stop_asked, |i| {
+            insert(lost[i as usize])
+        })?;
+    }
     let built = index.provider_mut().built.take().unwrap_or_default();
     drop(index);
     let mut store = store.write();
@@ -839,7 +904,7 @@ pub(crate) fn search(
     list: usize,
     allowed: Option<&HashSet<i64>>,
 ) -> ANNResult<Vec<i64>> {
-    let index = index(base, std::mem::take(changes), coder.clone(), None)?;
+    let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
     let mut out = IdDistance::new(&mut slots, &mut far);

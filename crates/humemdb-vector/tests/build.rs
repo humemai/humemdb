@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, insert, open, search};
@@ -67,7 +69,7 @@ fn a_graph_built_on_threads_answers_like_the_table() {
     for (id, v) in rows.iter().filter(|(id, _)| *id % 10 != 1) {
         missed += usize::from(!search(&c, v, 10).unwrap().iter().any(|g| g.0 == *id));
     }
-    assert!(missed * 200 < rows.len(), "{missed} rows are not found");
+    assert!(missed <= 2, "{missed} rows are not found");
     assert_eq!(compared_all(), before, "every row was compared");
 
     // and it goes on as any index: the file alone holds it
@@ -108,15 +110,15 @@ fn a_row_that_is_no_vector_fails_the_build() {
     insert(&c, 4000, &r.vector());
 }
 
-#[test]
-fn an_interrupted_build_leaves_nothing() {
-    const DIMS: usize = 64;
-    let dir = Dir::new("build-interrupt");
+const DIMS: usize = 64;
+/// Rows whose build takes seconds, so that what happens a moment after its start happens in the middle of it.
+const MANY: i64 = 30_000;
+
+fn many(c: &Connection) {
     let mut r = Rng(20);
-    let c = open(&dir.db());
     c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
         .unwrap();
-    for id in 1..=30_000 {
+    for id in 1..=MANY {
         let v: Vec<f32> = (0..DIMS / DIM).flat_map(|_| r.vector()).collect();
         c.prepare_cached("INSERT INTO t(id, v) VALUES(?1, ?2)")
             .unwrap()
@@ -124,8 +126,14 @@ fn an_interrupted_build_leaves_nothing() {
             .unwrap();
     }
     c.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn an_interrupted_build_leaves_nothing() {
+    let dir = Dir::new("build-interrupt");
+    let c = open(&dir.db());
+    many(&c);
     let handle = c.get_interrupt_handle();
-    // the whole build takes seconds; this is in the middle of it
     let interrupter = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
         handle.interrupt();
@@ -138,6 +146,53 @@ fn an_interrupted_build_leaves_nothing() {
         "{e}"
     );
     none_left(&c);
-    assert_eq!(count(&c, "SELECT count(*) FROM t"), 30_000);
+    assert_eq!(count(&c, "SELECT count(*) FROM t"), MANY);
     c.execute_batch("DELETE FROM t WHERE id = 1").unwrap();
+}
+
+/// The child of the next test: builds until it is killed.
+#[test]
+fn killed_build_child() {
+    let Some(path) = std::env::var_os("HUMEMDB_VECTOR_KILL_BUILD") else {
+        return;
+    };
+    let c = open(path.as_ref());
+    println!("building");
+    create_index(&c, "i", "t", "v", DIMS, Metric::Cosine).unwrap();
+    println!("built");
+}
+
+#[test]
+fn a_killed_build_leaves_nothing() {
+    let dir = Dir::new("build-kill");
+    let c = open(&dir.db());
+    many(&c);
+    c.close().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killed_build_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("HUMEMDB_VECTOR_KILL_BUILD", dir.db())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(
+        out.any(|l| l.unwrap().contains("building")),
+        "the child did not start"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        !out.any(|l| l.unwrap().contains("built")),
+        "the build was over before the kill"
+    );
+    let c = open(&dir.db());
+    none_left(&c);
+    assert_eq!(count(&c, "SELECT count(*) FROM t"), MANY);
+    create_index(&c, "i", "t", "v", DIMS, Metric::Cosine).unwrap();
 }

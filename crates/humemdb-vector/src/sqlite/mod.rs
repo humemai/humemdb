@@ -124,8 +124,8 @@ fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Rows that the
-/// table holds already are taken in, on up to eight threads, within this call and its transaction: a kill, a rollback, or an
-/// interrupt leaves no index. [`register`] comes first.
+/// table holds already are taken in, on up to eight threads, within this call and its transaction: a kill, a rollback, or
+/// `sqlite3_interrupt` leaves no index. A progress handler is not called while the graph is built. [`register`] comes first.
 pub fn create_index(
     conn: &Connection,
     name: &str,

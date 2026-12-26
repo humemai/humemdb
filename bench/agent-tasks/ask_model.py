@@ -6,7 +6,7 @@ system prompt, tool, temperature, or example, and it does not retry a reply that
 
     ANTHROPIC_API_KEY=... uv run --no-project --with anthropic python ask_model.py \
         --prompts prompts.jsonl --model claude-haiku-5-5 --run 1 \
-        --out statements.jsonl --usage usage.jsonl --max-cost 0.50
+        --cache --out statements.jsonl --usage usage.jsonl --max-cost 1.20
 
 The key is read from the environment variable only, and nothing here prints or stores it. The
 cost is counted from the token counts that the service returns, with the prices below; the run

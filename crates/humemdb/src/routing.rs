@@ -336,12 +336,11 @@ pub(crate) enum First<T> {
 }
 
 /// The reason of a read that SQLite ended within the time it got first.
-pub(crate) const QUICK: &str =
-    "SQLite answered: a read that may end early gets a share of DuckDB's expected time there first";
+pub(crate) const QUICK: &str = "SQLite answered: a read that may end early, or a small one, gets some of DuckDB's time there first";
 
 impl Database {
-    /// [`Database::try_copy`], and before it, for a read that may end early, SQLite for a quarter of DuckDB's time
-    /// (#947). The plan says only the most that such a read can touch, so `ORDER BY ts DESC LIMIT 10` looks like a scan
+    /// [`Database::try_copy`], and before it, for a read that may end early or is small, SQLite for some of DuckDB's time
+    /// (`Estimate::sqlite_first_ns`, #947). The plan says only the most that such a read can touch, so `ORDER BY ts DESC LIMIT 10` looks like a scan
     /// of the whole table. `lite` runs the read on SQLite.
     pub(crate) fn quick_or_copy<T>(
         &self,
@@ -593,10 +592,14 @@ impl Memo {
     }
 
     /// The times that the reads of a shape took outlive its judgement. The tries that SQLite lost do not: one slow run
-    /// would keep a read that is quick there away from it (#947).
+    /// would keep a read that is quick there away from it (#947). Nor does DuckDB's time of a shape that stayed on SQLite because
+    /// of it: DuckDB runs it once more, so that one slow run there does not decide for good.
     fn kept(&self, j: &Judged) -> worth::Observed {
+        let over = self.is_over(j);
+        let small = j.quick_ns > 0.0 && j.est.as_ref().is_some_and(|e| !e.may_end_early);
         worth::Observed {
-            lost: if self.is_over(j) { 0 } else { j.seen.lost },
+            lost: if over { 0 } else { j.seen.lost },
+            duck_ns: j.seen.duck_ns.filter(|_| !(over && (j.stays || small))),
             ..j.seen
         }
     }
@@ -646,6 +649,12 @@ impl Memo {
                     &mut j.seen.lite_ns
                 };
                 *slot = Some(worth::smooth(*slot, ns));
+                if duck
+                    && let Some(e) = &j.est
+                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
+                {
+                    j.seen.beaten = 0;
+                }
                 // a remembered "stays" that what was seen contradicts is judged again at the next read
                 if !duck
                     && j.stays
@@ -698,12 +707,19 @@ impl Memo {
         self.suspects.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Forgets what DuckDB took for this shape, so that the prediction is tried again.
-    fn forget_duck(&self, sql: &str) {
+    /// DuckDB took no less than SQLite's price for this shape, which was sent there: it stays on SQLite for a judgement that
+    /// starts now, and each time that it comes to this again without DuckDB having won in between, for twice as long.
+    fn beaten(&self, sql: &str) {
         with_key(sql, |key| {
             let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(j) = map.get_mut(key) {
-                j.seen.duck_ns = None;
+            // a read that does not look for the remembered verdict first (Cypher) comes here each time: nothing is renewed
+            if let Some(j) = map.get_mut(key)
+                && !j.stays
+            {
+                j.stays = true;
+                j.at = std::time::Instant::now();
+                j.span = j.seen.beaten.min(SPAN_MAX);
+                j.seen.beaten += 1;
             }
         });
     }
@@ -1237,17 +1253,18 @@ impl Database {
         // longer than that share is one that a fresh copy wins, and the choice below goes on to the wait or the catch-up.
         // It also comes before work in the background: a read that is quick on SQLite does not start any
         let quick_first = |e: &Estimate| {
-            let first = !tried
-                && e.may_end_early
-                && self
-                    .shared
-                    .judged
-                    .observing
-                    .load(std::sync::atomic::Ordering::Relaxed);
-            if first {
-                note(Some(Note::Quick(worth::cost::quick_ns(e.duck_ns(), lost))));
+            let time = e.sqlite_first_ns(lost).filter(|_| {
+                !tried
+                    && self
+                        .shared
+                        .judged
+                        .observing
+                        .load(std::sync::atomic::Ordering::Relaxed)
+            });
+            if let Some(ns) = time {
+                note(Some(Note::Quick(ns)));
             }
-            first
+            time.is_some()
         };
         let building = self.copy_building();
         // the estimate with no changes waiting comes first: a read that DuckDB could not win even with a
@@ -1282,9 +1299,10 @@ impl Database {
                 return Err("SQLite: the plan names something the estimate cannot size".into());
             }
             if stays {
-                if est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
-                    // DuckDB took no less than SQLite: the prediction is tried again later, not the old time
-                    judged.forget_duck(sql);
+                if !made && est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some()) {
+                    // DuckDB took no less than SQLite: the shape stays until this new judgement is over, and then the
+                    // prediction is tried again, not the old time (`Memo::kept`)
+                    judged.beaten(sql);
                 }
                 // SQLite's time is kept when it is more than DuckDB's fixed cost, so that a shape that the plan sized too
                 // small can be judged again (`observe_sqlite`)
@@ -1349,10 +1367,6 @@ impl Database {
             return Err(PLAIN_READ.into());
         }
         let verdict = worth::decide(&est, pending, self.shared.missed.get());
-        // DuckDB took no less than SQLite for this shape: the prediction is tried again later, not the old time
-        if est.duck_observed_ns.is_some() && verdict.saving <= 0.0 {
-            self.shared.judged.forget_duck(sql);
-        }
         // a catch-up that failed in the background fails again here: no read waits for it again until the schema
         // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb

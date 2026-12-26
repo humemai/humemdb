@@ -26,6 +26,11 @@
 //! a lookup by a key does, is one like any other. Of the rest nothing is remembered (`Estimate::varies`): each read is judged
 //! for its own values, and what one value took says nothing of another.
 //!
+//! A small read is won by whichever engine has the smaller cost for a statement, which no price per row tells. So once
+//! DuckDB answered one, SQLite gets as long for the next, and keeps the shape when it ends in that time
+//! (`Estimate::sqlite_first_ns`, #616). A shape that DuckDB took longer for than SQLite's price stays on SQLite until its
+//! judgement is over, and then DuckDB is tried once more.
+//!
 //! One slow read is not what a statement costs (#791). A busy machine or a cold page can make a lookup that takes
 //! microseconds take milliseconds once, and taken as it is, that one time would send the statement to DuckDB and
 //! start a build of the copy that nothing needs. So for a statement that the plan keeps on SQLite, a read slower than
@@ -135,6 +140,14 @@ pub(crate) mod cost {
     /// The least time SQLite gets: a few rows by an index take 0.02 ms, whatever the share came down to.
     pub const QUICK_MIN_NS: f64 = 100_000.0;
 
+    /// How far the price of a scan can be above what SQLite takes, and so how much more than DuckDB's own time a read may
+    /// cost by the plan and still get SQLite's try (`Estimate::sqlite_first_ns`, #616): the price is that of a row that is
+    /// grouped or sorted, and a row that a filter drops takes a ninth of it.
+    pub const OVERPRICED: f64 = 9.0;
+    /// The longest that DuckDB takes for a small read, ns: that of a window function over 10,000 rows. A try that is lost costs
+    /// at most this.
+    pub const SMALL_NS: f64 = 10e6;
+
     /// How long SQLite gets first, ns, when DuckDB takes `duck_ns` and the last `lost` reads of the shape did not end
     /// in their time.
     pub fn quick_ns(duck_ns: f64, lost: u32) -> f64 {
@@ -174,6 +187,8 @@ pub(crate) struct Observed {
     pub duck_ns: Option<f64>,
     /// How many reads in a row did not end within the time that SQLite got first (#947).
     pub lost: u32,
+    /// How many times in a row DuckDB took no less than SQLite's price for a read that was sent there (#616).
+    pub beaten: u32,
 }
 
 /// A new observation joins the smoothed one with this weight (one slow outlier moves the figure by half).
@@ -247,6 +262,24 @@ impl Skew {
             }
         }
         Ok(skew)
+    }
+}
+
+impl Estimate {
+    /// How long SQLite gets first for a read that goes to DuckDB, ns, when the last `lost` tries did not end in their time.
+    ///
+    /// * A read that may end early gets a share (`cost::quick_ns`, #947).
+    /// * A small one gets as long as DuckDB took for it, once in a judgement (#616). DuckDB has a cost for each statement
+    ///   that no row pays for, and it is known only once the statement ran there. With few rows it is most of the time, and
+    ///   the price per row is too rough to say which engine wins. A try that is lost costs one more read of the same length in
+    ///   each judgement, and one that is won keeps the shape on SQLite for the judgement, or until it does not end in that time.
+    pub fn sqlite_first_ns(&self, lost: u32) -> Option<f64> {
+        if self.may_end_early {
+            return Some(cost::quick_ns(self.duck_ns(), lost));
+        }
+        self.duck_observed_ns
+            .filter(|duck| lost == 0 && *duck <= cost::SMALL_NS)
+            .filter(|duck| self.sqlite_ns <= duck * cost::OVERPRICED)
     }
 }
 
@@ -707,6 +740,28 @@ mod tests {
 
     /// Only a plan that starts from a whole table, with no `LIMIT` and no `EXISTS`, is sure to read what it says (#947).
     #[test]
+    fn a_small_read_gets_one_try_on_sqlite_once_duckdb_answered_it() {
+        let read = |sqlite_ns, duck_observed_ns| Estimate {
+            sqlite_ns,
+            duck_observed_ns,
+            ..heavy()
+        };
+        assert_eq!(read(9e6, None).sqlite_first_ns(0), None);
+        assert_eq!(read(9e6, Some(3e6)).sqlite_first_ns(0), Some(3e6));
+        assert_eq!(read(9e6, Some(3e6)).sqlite_first_ns(1), None);
+        // a price far above DuckDB's time, and a read that is not small
+        assert_eq!(read(28e6, Some(3e6)).sqlite_first_ns(0), None);
+        assert_eq!(read(30e6, Some(11e6)).sqlite_first_ns(0), None);
+        // one that may end early has its share, whatever it takes
+        let early = Estimate {
+            may_end_early: true,
+            ..read(450e6, Some(40e6))
+        };
+        assert_eq!(early.sqlite_first_ns(0), Some(10e6));
+        assert_eq!(early.sqlite_first_ns(1), Some(5e6));
+    }
+
+    #[test]
     fn the_plan_says_which_reads_may_end_early() {
         let db = crate::Database::open_in_memory().unwrap();
         db.execute_batch(
@@ -997,6 +1052,7 @@ mod tests {
             lite_ns: Some(600e6),
             duck_ns: Some(20e6),
             lost: 0,
+            beaten: 0,
         });
         assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
         // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
@@ -1005,6 +1061,7 @@ mod tests {
             lite_ns: Some(120e6),
             duck_ns: Some(20e6),
             lost: 0,
+            beaten: 0,
         });
         assert!(!decide(&small, 100_000, 0.0).duckdb);
         // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
@@ -1012,6 +1069,7 @@ mod tests {
             lite_ns: Some(600e6),
             duck_ns: Some(900e6),
             lost: 0,
+            beaten: 0,
         });
         assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
     }

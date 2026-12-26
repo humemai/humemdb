@@ -2485,12 +2485,16 @@ fn a_shape_that_is_slower_on_duckdb_than_on_sqlite_comes_back_to_sqlite_and_is_t
     // a debug build reads 600,000 rows for longer than the default window of a judgement
     db.set_route_window(std::time::Duration::from_secs(3600));
     db.query_routed(AGG, &[]).unwrap();
-    // SQLite took 2 s and DuckDB took 5 s: the choice is SQLite, and the figure of DuckDB is forgotten
+    // SQLite took 2 s and DuckDB took 5 s: the choice is SQLite, for as long as a judgement holds
     db.set_route_observed(AGG, Some(2e9), Some(5e9));
-    let got = db.query_routed(AGG, &[]).unwrap();
-    assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    for _ in 0..3 {
+        let got = db.query_routed(AGG, &[]).unwrap();
+        assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    }
+    assert_eq!(db.route_observed(AGG).1, Some(5e9));
+    // then the figure of DuckDB is forgotten, and the prediction decides again
+    db.set_route_window(std::time::Duration::ZERO);
     assert_eq!(db.route_observed(AGG).1, None);
-    // the prediction decides again
     let again = db.query_routed(AGG, &[]).unwrap();
     assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
     same(AGG, &sqlite_rows(&db), &again.rows);

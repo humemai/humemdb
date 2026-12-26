@@ -1392,6 +1392,7 @@ impl Database {
                 lite_ns,
                 duck_ns,
                 lost: 0,
+                beaten: 0,
             },
         );
     }

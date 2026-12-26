@@ -166,3 +166,49 @@ fn a_dropped_temporary_table_with_autoincrement_leaves_the_copy_in_use() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A file with 30,000 rows in `t`: the plan's price of a scan is 13.5 ms.
+fn made_small(name: &str) -> (Database, std::path::PathBuf) {
+    let (db, dir) = made(name);
+    db.execute("DELETE FROM t WHERE id > 30000", &[]).unwrap();
+    let forced = db
+        .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    db.set_route_window(std::time::Duration::from_secs(3600));
+    (db, dir)
+}
+
+#[test]
+fn a_small_read_that_sqlite_ends_sooner_stays_there_after_one_run_on_duckdb() {
+    let (db, dir) = made_small("small");
+    // the plan prices each row as one that is grouped, and all are dropped by the filter
+    let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
+    db.query_routed(sql, &[]).unwrap();
+    // DuckDB's time is set, not measured: 9.9 ms, below the price and more than SQLite takes
+    let got = some_read_on(Engine::Sqlite, || {
+        db.set_route_observed(sql, None, Some(9.9e6));
+        db.query_routed(sql, &[]).unwrap()
+    });
+    assert!(got.reason.contains("there first"), "{}", got.reason);
+    // DuckDB's time is forgotten with the judgement, and it runs once more
+    db.set_route_window(std::time::Duration::ZERO);
+    assert_eq!(db.route_observed(sql).1, None);
+    let again = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_small_read_that_duckdb_ends_sooner_goes_there_after_its_try() {
+    let (db, dir) = made_small("small-lost");
+    let sql = "SELECT y, count(*), avg(x), min(ts), max(ts) FROM t GROUP BY y";
+    db.query_routed(sql, &[]).unwrap();
+    // SQLite has 1.6 ms for 30,000 rows into 50 groups
+    db.set_route_observed(sql, None, Some(1.6e6));
+    for _ in 0..5 {
+        let got = db.query_routed(sql, &[]).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

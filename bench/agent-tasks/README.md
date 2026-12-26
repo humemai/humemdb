@@ -1,6 +1,6 @@
-# Agent memory tasks (first draft)
+# Agent memory tasks
 
-100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. **This is a draft, not frozen, and nothing has been scored.** No model was asked to write statements. HumemDB has run only the reference statements, in CI, to test the runner.
+100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. The last run, for 0.7.0, met the bar: [its results](gate/2026-12-26-7909ff8f/README.md). CI runs only the reference statements, to test the runner.
 
 ## Files
 

@@ -952,6 +952,7 @@ A vector search walks a graph that links each vector to near ones (DiskANN, as [
 - The graph is made when the column holds 256 vectors that are clearly different, and each write after that changes it, in the same transaction. A search sees the rows of its own transaction.
 - The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.
 - Data that changes over time needs no new index. After a change of the embedding model, drop the index, write the new vectors, and create it again: vectors of two models cannot be compared.
+- With `cosine`, a vector of only zeros has no direction and is at distance 1 from every other. The graph puts it last, so a search can leave it out.
 - `CREATE VECTOR INDEX` over rows that are there makes the graph on up to eight threads. Ctrl-C, or a check that stops statements, takes effect only when the graph is done.
 - A database in memory (`:memory:`) has no graph, so every search of it is exact and reads every row.
 - One index covers one column and has one metric, `cosine` or `euclidean` (`l2` in SQL).

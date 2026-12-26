@@ -955,15 +955,6 @@ A vector search of up to 100,000 rows compares the query with every one of them,
 - A database in memory (`:memory:`) has no graph, so every search of it is exact and reads every row.
 - One index covers one column and has one metric, `cosine` or `euclidean` (`l2` in SQL).
 
-### Vector indexes of 0.7 and older
-
-Until 0.7 a vector index was a table of SQLite's `vec1` extension, which HumemDB no longer has. A file with such an index is not opened, and nothing in it is changed. The vectors are in your own tables, so only the indexes are made again:
-
-1. Open the file with HumemDB 0.7.0 and run `DROP INDEX` for each vector index. The error names them.
-2. Open it with this version and run `CREATE VECTOR INDEX` again.
-
-A `vec1` table that you made yourself with `CREATE VIRTUAL TABLE ... USING vec1` stays in the file, and nothing can read it: copy its vectors to a table of your own with HumemDB 0.7.0 first.
-
 ### A vector index on relationships
 
 An agent that stores each fact as an edge between two entities searches the facts by an embedding on the edge. The same index works on an edge table, with Neo4j's syntax: the relationship type of an `EDGE TABLES` entry of [`CREATE PROPERTY GRAPH`](mapping.md), whose vector is a column of the edge table.

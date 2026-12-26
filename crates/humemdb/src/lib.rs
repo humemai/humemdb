@@ -689,7 +689,7 @@ impl Database {
         #[cfg(feature = "analytics")]
         copy_life::watch_end();
         // open the writer: it sets the file up (WAL is kept in the file)
-        catalog::refuse_old_vectors(&db.writer_lease()?.conn)?;
+        drop(db.writer_lease()?);
         if open_graph {
             // not a caller's statement: the thread that runs the first one is not this one's
             let lease = db.writer_lease()?;

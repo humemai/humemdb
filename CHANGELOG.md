@@ -1,8 +1,8 @@
 # Unreleased: 0.8.0
 
 - A vector index is now HumemDB's own: a graph in ordinary SQLite tables, built with Microsoft's [DiskANN](https://github.com/microsoft/DiskANN) crates, which every write keeps current in its own transaction. The statements are the same in SQL and Cypher. A search of up to 100,000 rows compares them all and is exact, as before; a search of more rows walks the graph, reads a small part of them, and is approximate. A database in memory has no graph ([exact or approximate](docs/cypher.md#exact-or-approximate), [#1079](https://github.com/humemai/humemdb/issues/1079)).
-- **Breaking**: a file with a vector index of 0.7 or older is not opened. Drop its vector indexes with 0.7.0 first, then open it with 0.8.0 and create them again; the vectors stay in your tables ([how](docs/cypher.md#vector-indexes-of-07-and-older)).
-- **Breaking**: SQLite's `vec1` extension is no longer in HumemDB. A `vec1` table that you made yourself cannot be read any more; HumemDB leaves it in the file. The four `vec1_*` SQL functions are gone:
+- **Breaking**: a vector index made by 0.7 or older does not work in 0.8.0. Drop it with 0.7.0 before you upgrade, then create it again.
+- **Breaking**: SQLite's `vec1` extension is no longer in HumemDB. The four `vec1_*` SQL functions are gone:
 
   | Before | Now |
   |---|---|

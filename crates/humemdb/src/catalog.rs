@@ -13,38 +13,7 @@ use humemdb_cypher::mapping::{
 use humemdb_cypher::traversal::{self, IndexInfo};
 use rusqlite::Connection;
 
-use crate::{Error, Result};
-
-/// Refuse a file with a vector index of HumemDB 0.7 or older, which was a table of SQLite's `vec1`:
-/// this version has no `vec1`, and the triggers of the index would fail every write of its table.
-pub(crate) fn refuse_old_vectors(db: &Connection) -> Result<()> {
-    let recorded: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'humemdb_objects')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !recorded {
-        return Ok(());
-    }
-    let drops: Vec<String> = db
-        .prepare(
-            "SELECT DISTINCT name FROM main.humemdb_objects WHERE kind = 'VECTOR' \
-             AND type = 'table' AND object GLOB 'humemdb_vec_*' ORDER BY name",
-        )?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|name| Ok(format!("DROP INDEX `{}`", name?.replace('`', "``"))))
-        .collect::<rusqlite::Result<_>>()?;
-    if drops.is_empty() {
-        return Ok(());
-    }
-    Err(Error::Open(format!(
-        "the file has vector indexes of HumemDB 0.7 or older, which this version cannot read. \
-         Nothing in the file was changed, and the vectors are in your own tables. Open it with \
-         HumemDB 0.7.0, run {} with cypher(), then open it with this version and run CREATE VECTOR \
-         INDEX again",
-        drops.join(", ")
-    )))
-}
+use crate::Result;
 
 /// The user's tables, in the order they were created: no internal, virtual, or shadow table.
 pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {

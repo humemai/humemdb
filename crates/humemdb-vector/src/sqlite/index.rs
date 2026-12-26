@@ -50,7 +50,14 @@ impl Meta {
         let p = prefix(name);
         let mut q = conn
             .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'dimensions', 'metric')"))
-            .map_err(|e| fail(format!("no index '{name}' ({e})")))?;
+            .map_err(|e| {
+                // anything else, a locked file for one, is SQLite's own error
+                if e.to_string().contains("no such table") {
+                    fail(format!("no index '{name}' ({e})"))
+                } else {
+                    e
+                }
+            })?;
         let mut rows = q.query([])?;
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
@@ -240,9 +247,19 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
 type Since = (Changes, Vec<(i64, i64)>);
 
 /// The slots of the log entries after `seq` as `conn` sees them, laid over `store`, and the rows that each entry wrote. `None` where
-/// the log does not reach back that far, or the graph was written as a whole: everything is to be loaded.
+/// the log does not reach back that far, is not the one `store` was read from (a backup was restored over the file), or the graph was
+/// written as a whole: everything is to be loaded.
 fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Option<Since>> {
     let p = &meta.p;
+    if seq > 0 {
+        let token: Option<i64> = conn
+            .prepare_cached(&format!("SELECT token FROM main.{p}_log WHERE seq = ?1"))?
+            .query_row([seq], |r| r.get(0))
+            .optional()?;
+        if token != Some(store.stamp.token) {
+            return Ok(None);
+        }
+    }
     let mut slots = BTreeSet::new();
     let mut ids = Vec::new();
     let mut next = seq + 1;

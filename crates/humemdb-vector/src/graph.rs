@@ -95,7 +95,8 @@ impl Coder {
         let range = Positive::<f64>::new(CODE_RANGE).map_err(err)?;
         let coder = Self::new(ScalarQuantizationParameters::new(range).train(view), cosine);
         let mut start = <f32 as ComputeMedoid>::compute_medoid(view);
-        let step = coder.quantizer.scale();
+        // `scale` spans the whole range of the codes
+        let step = coder.quantizer.scale() / f32::from(u8::MAX);
         for (i, x) in start.iter_mut().enumerate().step_by(8) {
             *x += if i % 16 == 0 { step } else { -step };
         }

@@ -4,9 +4,11 @@ mod common;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, open, search};
 use humemdb_vector::{Metric, compared_all, drop_index};
+use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
 
 fn filled(dir: &Dir, n: i64) -> (Connection, Rng) {
@@ -381,6 +383,37 @@ fn half_of_the_rows_identical_and_half_of_those_deleted() {
         got.iter().all(|g| g.0 % 4 == 2 && g.1.abs() < 1e-9),
         "{got:?}"
     );
+}
+
+#[test]
+fn a_backup_restored_over_the_open_file() {
+    let dir = Dir::new("restored");
+    let other_dir = Dir::new("restored-other");
+    let (mut c, mut r) = filled(&dir, 100);
+    // another file that starts as a copy of this one and then goes its own way
+    let mut other = open(&other_dir.db());
+    copy(&c, &mut other);
+    // the memory copy of the first file takes in 20 writes
+    for id in 101..=120 {
+        insert(&c, id, &r.vector());
+    }
+    walked(&c, &r.vector(), 10);
+    // the other one gets one write more, so the numbers of its log run past those the copy holds
+    let new: Vec<Vec<f32>> = (0..21).map(|_| r.vector()).collect();
+    for (id, v) in (201..).zip(&new) {
+        insert(&other, id, v);
+    }
+    copy(&other, &mut c);
+    for (id, v) in (201..).zip(&new) {
+        assert_eq!(search(&c, v, 1).unwrap()[0].0, id);
+    }
+}
+
+fn copy(from: &Connection, to: &mut Connection) {
+    Backup::new(from, to)
+        .unwrap()
+        .run_to_completion(1000, Duration::ZERO, None)
+        .unwrap();
 }
 
 #[test]

@@ -21,3 +21,7 @@ parking_lot = { version = "0.12.5", features = ["arc_lock", "send_guard"] }
 rusqlite = { version = "=0.44.0", features = ["bundled", "functions", "vtab"] }
 # the allowed ids of a search, a JSON array
 serde_json = "1.0.157"
+
+[dev-dependencies]
+# to restore a backup over an open file
+rusqlite = { version = "=0.44.0", features = ["backup"] }

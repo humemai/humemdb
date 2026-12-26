@@ -131,6 +131,9 @@ fn main() -> Res<()> {
         return Err("BASE.bin QUERIES.bin ROWS DIRECTORY".into());
     };
     let n: usize = n.to_str().ok_or("ROWS")?.parse()?;
+    if n < 2_000 {
+        return Err("ROWS: at least 2000".into());
+    }
     let small = 10_000.min(n / 2);
     let (dim, rows) = read(base, 0, n)?;
     let (_, queries) = read(queries, 0, QUERIES)?;

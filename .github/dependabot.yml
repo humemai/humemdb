@@ -24,6 +24,10 @@ updates:
         patterns:
           - rusqlite
           - libsqlite3-sys
+      # the four DiskANN crates are released together and pinned exactly (crates/humemdb-vector)
+      diskann:
+        patterns:
+          - "diskann*"
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:

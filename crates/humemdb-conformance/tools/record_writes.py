@@ -133,7 +133,19 @@ def run_step(base, tx, step, params, ids, int_ids, label_sets):
     return answer
 
 
-def run_case(base, driver, steps, block, all_params, ids, int_ids, label_sets):
+def run_case(*args):
+    """`run_once`, again when Neo4j could not fetch the URL of a `LOAD CSV`: that says nothing about the statement, and the
+    failed statement was rolled back."""
+    for wait in (5, 20, 60, 0):
+        answers, commit = run_once(*args)
+        failed = [a for a in answers if a.get("code", "").endswith(".ExternalResourceFailed")]
+        if not wait or not failed:
+            return answers, commit
+        print(f"again in {wait} s: {failed[0].get('message')}")
+        time.sleep(wait)
+
+
+def run_once(base, driver, steps, block, all_params, ids, int_ids, label_sets):
     """The answer of each statement, and the error of the commit when a block's commit raised."""
     commit = None
     with driver.session() as s:

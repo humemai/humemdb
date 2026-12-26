@@ -337,18 +337,19 @@ fn candidates(
     let Some(coder) = base.coder.clone() else {
         return Ok(None);
     };
-    if (View {
+    let len = (View {
         store: &base,
         changes,
     })
-    .len()
-        <= session.tuning.exact_up_to
-    {
+    .len();
+    // a `k` of the size of the index asks for every row anyway; below, the search list is never longer than the index
+    if len <= session.tuning.exact_up_to.max(k) {
         u.open = taken;
         return Ok(None);
     }
     let v = prepare(query.to_vec(), meta.cosine());
-    let list = session.tuning.effort.max(k);
+    // one place more: the start point takes one and is no answer
+    let list = session.tuning.effort.max(k).min(len) + 1;
     match graph::search(base, changes, &coder, &v, list, allowed) {
         Ok(ids) => {
             written.extend(ids);
@@ -376,17 +377,6 @@ fn search(
     let mut pin = conn.prepare_cached(&format!("SELECT v FROM main.{}_meta", meta.p))?;
     let mut pinned = pin.query([])?;
     pinned.next()?;
-    // without its triggers the index does not follow the table: the table was dropped, or made anew
-    let followed: bool = conn
-        .prepare_cached("SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (?1, ?2, ?3)")?
-        .query_row([format!("{}_insert", meta.p), format!("{}_update", meta.p), format!("{}_delete", meta.p)], |r| {
-            r.get(0)
-        })?;
-    if !followed {
-        return Err(fail(format!(
-            "the triggers of index '{name}' are gone with its table: create the index again"
-        )));
-    }
     let query = meta
         .floats(ValueRef::Blob(query))?
         .ok_or_else(|| fail("no query"))?;

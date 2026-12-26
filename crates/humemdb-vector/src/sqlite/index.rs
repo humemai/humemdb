@@ -29,8 +29,9 @@ const SAMPLE: usize = 1_000;
 /// Writes whose changed rows are kept, on disk and in memory, for a connection that is behind.
 const KEPT: i64 = 10_000;
 
+/// The start of the names of an index's tables and triggers. SQLite's names do not tell letter cases apart.
 pub(super) fn prefix(name: &str) -> String {
-    format!("humemdb_vector_{name}")
+    format!("humemdb_vector_{}", name.to_ascii_lowercase())
 }
 
 /// What an index is over.
@@ -69,17 +70,37 @@ impl Meta {
         };
         match (table, column, key, usize::try_from(dimensions), metric) {
             (Some(table), Some(column), Some(key), Ok(dimensions @ 1..), Some(metric)) => {
-                Ok(Meta {
+                let meta = Meta {
                     p,
                     table,
                     column,
                     key,
                     dimensions,
                     metric,
-                })
+                };
+                meta.follows(conn, name)?;
+                Ok(meta)
             }
             _ => Err(fail(format!("the meta table of index '{name}' is damaged"))),
         }
+    }
+
+    /// Without its triggers on its table the index does not follow it: the table was dropped, renamed, or made anew.
+    fn follows(&self, conn: &Connection, name: &str) -> Result<()> {
+        let triggers = ["insert", "update", "delete"].map(|t| format!("{}_{t}", self.p));
+        let there: bool = conn
+            .prepare_cached(
+                "SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (?1, ?2, ?3) \
+                 AND tbl_name = ?4 COLLATE NOCASE",
+            )?
+            .query_row(params![triggers[0], triggers[1], triggers[2], self.table], |r| r.get(0))?;
+        if there {
+            return Ok(());
+        }
+        Err(fail(format!(
+            "index '{name}' no longer follows the table '{}' (dropped or renamed): drop the index and create it again",
+            self.table
+        )))
     }
 
     pub(super) fn cosine(&self) -> bool {
@@ -112,22 +133,15 @@ impl Meta {
         Ok(Some(v))
     }
 
+    // the columns are written with their table: a bare double-quoted name that is no column reads as a string
     pub(super) fn row_sql(&self) -> String {
-        format!(
-            "SELECT {} FROM main.{} WHERE {} = ?1",
-            quoted(&self.column),
-            quoted(&self.table),
-            quoted(&self.key)
-        )
+        let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
+        format!("SELECT t.{c} FROM main.{t} AS t WHERE t.{k} = ?1")
     }
 
     pub(super) fn rows_sql(&self) -> String {
-        format!(
-            "SELECT {}, {c} FROM main.{} WHERE {c} IS NOT NULL",
-            quoted(&self.key),
-            quoted(&self.table),
-            c = quoted(&self.column)
-        )
+        let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
+        format!("SELECT t.{k}, t.{c} FROM main.{t} AS t WHERE t.{c} IS NOT NULL")
     }
 
     fn row(&self, conn: &Connection, id: i64) -> Result<Option<Vec<f32>>> {

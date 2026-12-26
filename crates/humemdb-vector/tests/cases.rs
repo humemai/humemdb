@@ -375,7 +375,7 @@ fn half_of_the_rows_identical_and_half_of_those_deleted() {
     c.execute("DELETE FROM t WHERE id % 4 = 0", []).unwrap();
     let before = compared_all();
     let got = search(&c, &one, 100).unwrap();
-    eprintln!("HALF {}", compared_all() - before);
+    assert_eq!(compared_all(), before, "every row was compared");
     assert_eq!(got.len(), 100);
     assert!(
         got.iter().all(|g| g.0 % 4 == 2 && g.1.abs() < 1e-9),
@@ -419,8 +419,67 @@ fn a_connection_without_the_functions_cannot_write() {
         search(&c, &r.vector(), 1)
             .unwrap_err()
             .to_string()
-            .contains("triggers")
+            .contains("no longer follows")
     );
+}
+
+#[test]
+fn a_very_large_k_asks_for_every_row() {
+    let dir = Dir::new("large-k");
+    let (c, mut r) = filled(&dir, 100);
+    let mut s = c
+        .prepare("SELECT count(*) FROM humemdb_vector_search('i', ?1, 9223372036854775807)")
+        .unwrap();
+    assert_eq!(
+        s.query_row([blob(&r.vector())], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        100
+    );
+}
+
+#[test]
+fn names_in_other_cases_missing_columns_and_renames() {
+    let dir = Dir::new("names");
+    let (c, mut r) = filled(&dir, 50);
+    let n: i64 = c
+        .query_row(
+            "SELECT count(*) FROM humemdb_vector_search('I', ?1, 3)",
+            [blob(&r.vector())],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 3);
+    c.execute_batch("CREATE TABLE u(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let e = humemdb_vector::create_index(&c, "j", "u", "vv", DIM, Metric::L2).unwrap_err();
+    assert!(e.to_string().contains("no column"), "{e}");
+    // a column that is renamed: its old name is not read as a string
+    c.execute_batch("ALTER TABLE t RENAME COLUMN v TO w")
+        .unwrap();
+    let e = c
+        .execute("INSERT INTO t(id, w) VALUES(99, ?1)", [blob(&r.vector())])
+        .unwrap_err();
+    assert!(e.to_string().contains("no such column"), "{e}");
+    assert!(
+        search(&c, &r.vector(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("no such column")
+    );
+    c.execute_batch("ALTER TABLE t RENAME COLUMN w TO v; ALTER TABLE t RENAME TO old; CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    assert!(
+        search(&c, &r.vector(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("no longer follows")
+    );
+    assert!(
+        c.execute("INSERT INTO old(id, v) VALUES(99, ?1)", [blob(&r.vector())])
+            .is_err()
+    );
+    drop_index(&c, "i").unwrap();
+    insert(&c, 1, &r.vector());
 }
 
 #[test]

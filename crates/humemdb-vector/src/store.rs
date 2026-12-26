@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, TryReserveError, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use parking_lot::Mutex;
 
@@ -209,6 +210,8 @@ pub(crate) struct Changes {
     ids: HashMap<i64, Option<u32>>,
     /// slots that the changes emptied and have not filled again
     freed: BTreeSet<u32>,
+    /// no free slot of the store below this is left to fill, so that they are not all looked at again for each new row
+    past: AtomicU32,
     end: u32,
     /// the rows of the store plus or minus the changes
     grown: isize,
@@ -332,12 +335,16 @@ impl<'a> View<'a> {
     /// A slot that holds nothing: the lowest one that was emptied, else a new one.
     pub(crate) fn free_slot(self) -> u32 {
         let emptied = self.changes.freed.first().copied();
+        let past = self.changes.past.load(Ordering::Relaxed);
         let kept = self
             .store
             .free
-            .iter()
+            .range(past..)
             .copied()
             .find(|s| !self.changes.nodes.contains_key(s));
+        self.changes
+            .past
+            .store(kept.unwrap_or(self.store.end), Ordering::Relaxed);
         match (emptied, kept) {
             (Some(a), Some(b)) => a.min(b),
             (Some(a), None) | (None, Some(a)) => a,

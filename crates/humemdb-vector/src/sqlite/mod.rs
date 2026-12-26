@@ -112,13 +112,12 @@ fn quoted(name: &str) -> String {
 /// Runs `f` under a savepoint, so that it is done as a whole or not at all, inside a transaction or outside one.
 fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
     conn.execute_batch("SAVEPOINT humemdb_vector")?;
-    let done = f();
+    let done = f().and_then(|()| conn.execute_batch("RELEASE humemdb_vector"));
     if done.is_err() {
-        // the error of `f` is the one to report
-        let _ = conn.execute_batch("ROLLBACK TO humemdb_vector");
+        // a RELEASE that fails, on a busy file for one, leaves the savepoint open; the first error is the one to report
+        let _ = conn.execute_batch("ROLLBACK TO humemdb_vector; RELEASE humemdb_vector");
     }
-    let released = conn.execute_batch("RELEASE humemdb_vector");
-    done.and(released)
+    done
 }
 
 /// Indexes `column` of `table`, whose vectors are blobs of `dimensions` `f32` numbers in little-endian order, or NULL. Rows that the
@@ -151,26 +150,36 @@ pub fn create_index(
             "'{table}' is not a table with an INTEGER PRIMARY KEY column"
         )));
     };
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT name FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
+            [table, column],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(column) = found else {
+        return Err(fail(format!("'{table}' has no column '{column}'")));
+    };
     let p = index::prefix(name);
-    let (t, c, k) = (quoted(table), quoted(column), quoted(&key));
+    let (t, c, k) = (quoted(table), quoted(&column), quoted(&key));
     let call = |row: &str| format!("SELECT {ROW}('{name}', {row}.{k});");
+    // the row under the old key, where the key is another one now
+    let moved = format!("SELECT {ROW}('{name}', OLD.{k}) WHERE OLD.{k} IS NOT NEW.{k};");
     whole(conn, || {
-        // the column is in the table
-        conn.prepare(&format!("SELECT {k}, {c} FROM main.{t}"))?;
         conn.execute_batch(&format!(
             "CREATE TABLE {p}_meta(k TEXT PRIMARY KEY, v);
              CREATE TABLE {p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
              CREATE TABLE {p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
              CREATE TABLE {p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
              CREATE TRIGGER {p}_insert AFTER INSERT ON {t} BEGIN {new} END;
-             CREATE TRIGGER {p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {old} {new} END;
+             CREATE TRIGGER {p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER {p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
             new = call("NEW"),
             old = call("OLD"),
         ))?;
         let mut put = conn.prepare(&format!("INSERT INTO {p}_meta(k, v) VALUES(?1, ?2)"))?;
         put.execute(("table", table))?;
-        put.execute(("column", column))?;
+        put.execute(("column", &column))?;
         put.execute(("key", &key))?;
         put.execute(("dimensions", dimensions as i64))?;
         put.execute(("metric", metric.name()))?;

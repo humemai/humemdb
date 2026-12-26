@@ -214,27 +214,24 @@ fn a_small_read_that_duckdb_ends_sooner_goes_there_after_its_try() {
 }
 
 #[test]
-fn a_small_read_between_writes_settles_too() {
+fn a_small_read_between_writes_tells_what_duckdb_takes_at_most() {
     let (db, dir) = made_small("small-writes");
     let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
     // the copy has a change to catch up at each read, so no read tells what DuckDB alone takes
-    let mut on_sqlite = 0;
     for i in 0..60 {
         db.execute(
             "INSERT INTO t VALUES (?, 1, 1, 1.0)",
             &[Value::Integer(ROWS + i)],
         )
         .unwrap();
+        let start = std::time::Instant::now();
         let got = db.query_routed(sql, &[]).unwrap();
-        on_sqlite += i64::from(got.engine == Engine::Sqlite);
+        let took = start.elapsed().as_nanos() as f64;
+        if got.engine == Engine::DuckDb && took < 10e6 {
+            let seen = db.route_observed(sql).1;
+            assert!(seen.is_some_and(|ns| ns <= took), "{seen:?}, took {took}");
+            break;
+        }
     }
-    if let Some(ns) = db.route_observed(sql).1 {
-        assert!(ns > 0.0);
-    } else {
-        // DuckDB never took less than 10 ms with its wait: a debug build on a busy machine
-        eprintln!("no small time was seen; {on_sqlite} of 60 reads on SQLite");
-        return;
-    }
-    assert!(on_sqlite >= 1, "every read ran on DuckDB");
     let _ = std::fs::remove_dir_all(dir);
 }

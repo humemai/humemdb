@@ -35,16 +35,22 @@ fn made(name: &str) -> (Database, std::path::PathBuf) {
     (db, dir)
 }
 
-/// Whether one of a few reads ran on `engine`: a busy machine can take a single one past its time.
+/// Whether a read runs on `engine` within 20 s: a busy machine takes one past its time, and those that follow it too while
+/// another test builds its copy.
 fn some_read_on(engine: Engine, read: impl Fn() -> Routed) -> Routed {
-    let mut last = read();
-    for _ in 0..30 {
+    let start = std::time::Instant::now();
+    loop {
+        let last = read();
         if last.engine == engine {
             return last;
         }
-        last = read();
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "no read ran on {engine:?}: {}",
+            last.reason
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    panic!("no read ran on {engine:?}: {}", last.reason);
 }
 
 #[test]
@@ -163,6 +169,86 @@ fn a_dropped_temporary_table_with_autoincrement_leaves_the_copy_in_use() {
         std::thread::scope(|s| {
             assert_eq!(s.spawn(read).join().unwrap(), Value::Integer(0), "{sql}");
         });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A file with `rows` rows in `t`: the plan's price of a scan of 30,000 is 13.5 ms.
+fn made_small(name: &str, rows: i64) -> (Database, std::path::PathBuf) {
+    let (db, dir) = made(name);
+    db.execute("DELETE FROM t WHERE id > ?", &[Value::Integer(rows)])
+        .unwrap();
+    let forced = db
+        .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
+        .unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    db.set_route_window(std::time::Duration::from_secs(3600));
+    (db, dir)
+}
+
+#[test]
+fn a_small_read_that_sqlite_ends_sooner_stays_there_after_one_run_on_duckdb() {
+    let (db, dir) = made_small("small", 12_000);
+    // the plan prices both scans, and each row as one that is grouped. SQLite makes one scan, whose filter drops every row,
+    // so it takes a small part of the 9.9 ms below in a debug build on a slow machine too
+    let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 AND y IN (SELECT y FROM t) GROUP BY y";
+    db.query_routed(sql, &[]).unwrap();
+    // DuckDB's time is set, not measured: 9.9 ms, below the price and more than SQLite takes
+    let got = some_read_on(Engine::Sqlite, || {
+        db.set_route_observed(sql, None, Some(9.9e6));
+        db.query_routed(sql, &[]).unwrap()
+    });
+    assert!(got.reason.contains("there first"), "{}", got.reason);
+    // when the judgement is over, DuckDB runs it once more
+    db.set_route_window(std::time::Duration::ZERO);
+    let again = db.query_routed(sql, &[]).unwrap();
+    assert_eq!(again.engine, Engine::DuckDb, "{}", again.reason);
+    assert_ne!(db.route_observed(sql).1, Some(9.9e6));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_small_read_that_duckdb_ends_sooner_goes_there_after_its_try() {
+    let (db, dir) = made_small("small-lost", 30_000);
+    let sql = "SELECT y, count(*), avg(x), min(ts), max(ts) FROM t GROUP BY y";
+    db.query_routed(sql, &[]).unwrap();
+    // SQLite has 1.6 ms for 30,000 rows into 50 groups
+    db.set_route_observed(sql, None, Some(1.6e6));
+    for _ in 0..5 {
+        let got = db.query_routed(sql, &[]).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_small_read_between_writes_tells_what_duckdb_takes_at_most() {
+    let (db, dir) = made_small("small-writes", 30_000);
+    let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
+    // the copy has a change to catch up at each read, so no read tells what DuckDB alone takes
+    let mut longest = 0f64;
+    for i in 0..60 {
+        db.execute(
+            "INSERT INTO t VALUES (?, 1, 1, 1.0)",
+            &[Value::Integer(ROWS + i)],
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        let got = db.query_routed(sql, &[]).unwrap();
+        let took = start.elapsed().as_nanos() as f64;
+        if got.engine != Engine::DuckDb {
+            continue;
+        }
+        longest = longest.max(took);
+        if took < 10e6 {
+            // this read told it, or an earlier one whose own part was below the 10 ms that the whole call was not
+            let seen = db.route_observed(sql).1;
+            assert!(
+                seen.is_some_and(|ns| ns <= longest),
+                "{seen:?}, longest {longest}"
+            );
+            break;
+        }
     }
     let _ = std::fs::remove_dir_all(dir);
 }

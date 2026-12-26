@@ -760,6 +760,7 @@ impl<'a> Planner<'a> {
             origins: BTreeMap::new(),
             kinds: BTreeMap::new(),
             sure_numbers: BTreeSet::new(),
+            grouped_kinds: BTreeSet::new(),
             json_values: BTreeSet::new(),
             compared: BTreeSet::new(),
             node_columns: false,
@@ -1453,6 +1454,8 @@ struct Planner<'a> {
     kinds: BTreeMap<VarId, Kinds>,
     /// Value variables that hold a number read only from columns that cannot hold text (#432).
     sure_numbers: BTreeSet<VarId>,
+    /// the variables of a `WITH` whose JSON type, carried beside them, is already the one that rows are grouped by
+    grouped_kinds: BTreeSet<VarId>,
     /// The variables of a `WITH` whose value comes from a column of JSON ([`Planner::reads_json_column`]).
     json_values: BTreeSet<VarId>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
@@ -3511,16 +3514,24 @@ impl Planner<'_> {
                     let (carry, kind) = if p.last { (None, kind) } else { (kind, None) };
                     if let Some(kind) = carry {
                         let n = self.name("j");
-                        // an integer and a real are one number, and a null is none: they group as one
-                        let kind = SExpr::Case {
-                            subject: Some(Box::new(kind.clone())),
-                            branches: vec![
-                                (SExpr::Str("integer".into()), SExpr::Str("real".into())),
-                                // an explicit null and a missing key are one value
-                                (SExpr::Str("null".into()), SExpr::Null),
-                            ],
-                            otherwise: Some(Box::new(kind)),
+                        // an integer and a real are one number, and a null is none: they group as one. A value that an
+                        // earlier `WITH` made has that already. The rule names its value twice, and SQLite puts the rule
+                        // before it in place of both: each `WITH` would double the text
+                        let kind = if matches!(&it.expr, Expr::Var(v) if self.grouped_kinds.contains(v))
+                        {
+                            kind
+                        } else {
+                            SExpr::Case {
+                                subject: Some(Box::new(kind.clone())),
+                                branches: vec![
+                                    (SExpr::Str("integer".into()), SExpr::Str("real".into())),
+                                    // an explicit null and a missing key are one value
+                                    (SExpr::Str("null".into()), SExpr::Null),
+                                ],
+                                otherwise: Some(Box::new(kind)),
+                            }
                         };
+                        self.grouped_kinds.insert(it.var);
                         if p.aggregating && !it.aggregate {
                             group_by.push(kind.clone());
                         }

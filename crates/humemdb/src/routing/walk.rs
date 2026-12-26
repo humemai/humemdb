@@ -15,7 +15,8 @@
 //! * `strftime` is a part of the text of a date, and `CAST` of a REAL to an INTEGER truncates first;
 //! * `round` is `humemdb_round`, which asks SQLite;
 //! * in `OVER`, `ORDER BY` says where NULL goes; where the order of tied rows decides the answer, each row
-//!   first looks for a row that ties with it and gives up when there is one;
+//!   first looks for a row that ties with it (`lag` and `lead` also beside it, or in the whole partition when they
+//!   look further than one row) and gives up when there is one;
 //! * a decimal literal is `CAST('0.1' AS DOUBLE)`, a DOUBLE where DuckDB reads a DECIMAL (#627);
 //! * an expression of `+ - *` that is a REAL is `humemdb_nan_null(expr)`: `0 * inf` and `inf - inf` have no
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and

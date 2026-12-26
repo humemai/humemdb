@@ -3366,6 +3366,47 @@ fn filter_may_use_the_copy_only_where_its_rows_are_sqlites() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// One tie among 5,000 rows is found wherever it is, also beside the edges of the 2,048 rows that DuckDB takes at a time,
+/// and only the partition that has it gives up.
+#[test]
+fn a_window_finds_a_single_tie_in_a_large_partition() {
+    let dir = scratch("window-tie");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    let ties = [2, 1000, 2047, 2048, 2049, 4096, 4097, 5000];
+    db.execute_batch("CREATE TABLE w (id INTEGER PRIMARY KEY, g INTEGER, o INTEGER, v REAL)")
+        .unwrap();
+    // partition 0 has no tie; in each of the others the row at one place has the key of the row before it
+    for (g, at) in [0].iter().chain(&ties).enumerate() {
+        db.execute(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000)
+             INSERT INTO w (g, o, v) SELECT ?1, x - (x = ?2), x * 0.1 FROM c ORDER BY x * 7919 % 5003",
+            &[Value::Integer(g as i64), Value::Integer(*at)],
+        )
+        .unwrap();
+    }
+    for call in [
+        "row_number() OVER (PARTITION BY g ORDER BY o)",
+        "lag(id) OVER (PARTITION BY g ORDER BY o)",
+        "lead(id) OVER (PARTITION BY g ORDER BY o)",
+        "lead(id) OVER (PARTITION BY g ORDER BY o DESC)",
+        "lag(id, 2) OVER (PARTITION BY g ORDER BY o)",
+        "sum(v) OVER (PARTITION BY g ORDER BY o ROWS UNBOUNDED PRECEDING)",
+    ] {
+        for g in 0..=ties.len() {
+            let sql = format!("SELECT id, {call} FROM w WHERE g = {g} ORDER BY id");
+            if g > 0 {
+                stays_on_sqlite(&db, &sql, &[], "gave up");
+                continue;
+            }
+            let want = db.query(&sql, &[]).unwrap();
+            let got = db.query_on(&sql, &[], Engine::DuckDb).unwrap();
+            assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+            same(&sql, &want, &got.rows);
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 const WINDOW_SCHEMA: &str = "
     CREATE TABLE w (id INTEGER PRIMARY KEY, g TEXT, k INTEGER, v REAL, n INTEGER, t TEXT, r REAL, s REAL);
     INSERT INTO w (g, k, v, n, t, r, s) VALUES ('a', 1, 0.1, 1, 'x', -1.0, 0.0), ('a', 2, 100.5, 2, 'y', 0.0, 1.0),

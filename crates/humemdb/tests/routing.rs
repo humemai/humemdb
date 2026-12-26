@@ -3719,6 +3719,10 @@ fn compound_selects_answer_on_the_copy() {
             "SELECT id FROM m WHERE n IN (SELECT n FROM o UNION SELECT 1) ORDER BY 1",
             "in a subquery of an expression",
         ),
+        (
+            "WITH c AS (SELECT n FROM m UNION SELECT n FROM o) SELECT id FROM m WHERE EXISTS (SELECT 1 FROM c WHERE c.n = m.n)",
+            "in a subquery of an expression",
+        ),
         ("SELECT n FROM m UNION VALUES (1)", "`VALUES`"),
         // `o.n` is not found as `n` in the first part, so SQLite sorts by the `n` of the second, the other column
         (
@@ -3727,6 +3731,35 @@ fn compound_selects_answer_on_the_copy() {
         ),
     ] {
         stays_on_sqlite(&db, sql, &[], why);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// DuckDB calls the second `id` of a subquery `id_1` (#1068): a name that this can give is not read from there, and
+/// every other column still is.
+#[test]
+fn a_name_that_duckdb_may_give_to_another_column_stays_on_sqlite() {
+    let (db, dir) = with_and_compound_database("renamed");
+    copy_answers(
+        &db,
+        &[
+            (
+                "SELECT d.r FROM (SELECT m.id, o.id, m.r FROM m JOIN o ON o.id = m.id) AS d ORDER BY 1",
+                &[],
+            ),
+            (
+                "SELECT d.id_x, d.id2 FROM (SELECT 1 AS id, 2 AS id, 3 AS id_x, 4 AS id2) AS d",
+                &[],
+            ),
+        ],
+    );
+    for sql in [
+        "SELECT d.id_1 FROM (SELECT 1 AS id, 2 AS id, 3 AS id_1) AS d",
+        "SELECT d.ID_1 FROM (SELECT 1 AS id, 2 AS Id, 3 AS Id_1) AS d",
+        "SELECT d.id_2 FROM (SELECT 1 AS id, 2 AS id, 3 AS id, 4 AS id_2) AS d",
+        "SELECT d.id_1_1 FROM (SELECT 1 AS id, 2 AS id, 3 AS id_1, 4 AS id_1_1) AS d",
+    ] {
+        stays_on_sqlite(&db, sql, &[], "DuckDB may give that name");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

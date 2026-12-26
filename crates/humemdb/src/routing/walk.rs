@@ -196,10 +196,14 @@ fn compound_sort_column(e: &Expr<'_>, cols: &[Col], later: &[Vec<String>]) -> R<
     })
 }
 
-fn has_a_name_twice(cols: &[Col]) -> bool {
+/// Whether DuckDB may give another column of the subquery the name `name`: it calls a second `id` `id_1`, and a column
+/// that was called `id_1` then `id_1_1`.
+fn renamed_to(name: &str, cols: &[Col]) -> bool {
     let mut seen = std::collections::HashSet::new();
     cols.iter()
-        .any(|c| c.name != "\0" && !seen.insert(c.name.as_str()))
+        .filter(|c| c.name != "\0" && !seen.insert(c.name.as_str()))
+        .filter_map(|twice| name.strip_prefix(twice.name.as_str()))
+        .any(|rest| rest.starts_with('_') && rest.bytes().all(|b| b == b'_' || b.is_ascii_digit()))
 }
 
 /// The name without its quotes, lowercase.
@@ -712,6 +716,9 @@ impl Walk<'_> {
         };
         def.read = true;
         let def = def.clone();
+        if def.seen.compound && self.in_expression > 0 {
+            return Err("a compound SELECT in a subquery of an expression is not checked".into());
+        }
         if def.outer_join {
             // the outer join of a subquery of an expression, wherever it is written (duckdb/duckdb#30364)
             if self.in_expression > 0 {
@@ -1408,10 +1415,9 @@ impl Walk<'_> {
                 if found.next().is_some() {
                     return Err(format!("`{name}` names two columns"));
                 }
-                // DuckDB calls the second `id` of a subquery `id_1`, which may be the name of a third column
-                if !source.table && has_a_name_twice(&source.cols) {
+                if !source.table && renamed_to(&name, &source.cols) {
                     return Err(format!(
-                        "`{name}` is a column of a subquery that gives one name to two columns, which DuckDB renames"
+                        "`{name}` is a column of a subquery in which DuckDB may give that name to another column"
                     ));
                 }
                 if !c.faithful {

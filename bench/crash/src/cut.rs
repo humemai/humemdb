@@ -412,6 +412,15 @@ static METHODS: ffi::sqlite3_io_methods = ffi::sqlite3_io_methods {
     xUnfetch: None,
 };
 
+/// The one name of an existing file. Connections of one process may spell its path in two ways
+/// (on Windows `C:\RUNNER~1\x` and `\\?\C:\runneradmin\x`), and a sync through one of them flushes
+/// the writes of all.
+unsafe fn one_name(name: *const c_char) -> String {
+    let given = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+    std::fs::canonicalize(&*given)
+        .map_or_else(|_| given.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 unsafe extern "C" fn v_open(
     v: *mut ffi::sqlite3_vfs,
     name: ffi::sqlite3_filename,
@@ -429,7 +438,7 @@ unsafe extern "C" fn v_open(
             return rc;
         }
         if !name.is_null() && flags & (ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_WAL) != 0 {
-            let n = CStr::from_ptr(name).to_string_lossy().into_owned();
+            let n = one_name(name);
             (*shim).watched = Box::into_raw(Box::new(n));
         }
         (*shim).base.pMethods = &METHODS;
@@ -440,7 +449,7 @@ unsafe extern "C" fn v_open(
 unsafe extern "C" fn v_delete(v: *mut ffi::sqlite3_vfs, name: *const c_char, sync: c_int) -> c_int {
     unsafe {
         let b = base_vfs(v);
-        let path = CStr::from_ptr(name).to_string_lossy().into_owned();
+        let path = one_name(name);
         if let Some(st) = state().as_mut() {
             if st.dead {
                 return ffi::SQLITE_IOERR_DELETE;

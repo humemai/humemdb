@@ -2604,7 +2604,6 @@ mod tests {
             "SELECT rowid FROM t",
             "SELECT true",
             "SELECT 9223372036854775808",
-            "SELECT a FROM t UNION SELECT b FROM u",
             "SELECT \"max\"(1, 2)",
             "SELECT a FROM t WHERE a = '5.5'",
             "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",

@@ -36,6 +36,8 @@ pub struct Seen {
     pub choice: bool,
     /// A window function.
     pub window: bool,
+    /// A compound `SELECT`.
+    pub compound: bool,
 }
 
 impl Seen {
@@ -49,6 +51,7 @@ impl Seen {
         self.named |= other.named;
         self.choice |= other.choice;
         self.window |= other.window;
+        self.compound |= other.compound;
     }
 }
 

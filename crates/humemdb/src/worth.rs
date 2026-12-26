@@ -686,6 +686,65 @@ mod tests {
         }
     }
 
+    /// Tables of `WITH` and compound selects are sized too, so that the automatic choice can send them to the copy
+    /// (#857): under another name, read twice, and with the name of a table of the schema.
+    #[test]
+    fn a_read_with_with_or_a_compound_is_sized() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE w (id INTEGER PRIMARY KEY, g INTEGER, n INTEGER); CREATE INDEX w_g ON w (g); \
+             CREATE TABLE a (id INTEGER PRIMARY KEY, g INTEGER); \
+             WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000) INSERT INTO w SELECT i, i % 9, i FROM c; \
+             INSERT INTO a SELECT id, g FROM w WHERE id < 101",
+        )
+        .unwrap();
+        let grouped = "SELECT g, count(*) AS c FROM w GROUP BY g";
+        for (sql, rows) in [
+            (
+                format!("WITH q AS ({grouped}) SELECT * FROM q AS x"),
+                1000.0,
+            ),
+            (
+                format!("WITH q AS ({grouped}) SELECT * FROM q x JOIN q AS y ON y.g = x.g"),
+                1000.0,
+            ),
+            (
+                format!(
+                    "WITH q AS MATERIALIZED ({grouped}) SELECT (SELECT max(c) FROM q), x.g FROM q AS x"
+                ),
+                1000.0,
+            ),
+            (
+                "WITH a AS (SELECT g FROM main.a GROUP BY g) SELECT * FROM a AS x, a".to_string(),
+                100.0,
+            ),
+            (
+                "WITH q AS (SELECT 1 AS one) SELECT one, n FROM q, w".to_string(),
+                1000.0,
+            ),
+            (
+                "SELECT g FROM w UNION SELECT g FROM a ORDER BY 1".to_string(),
+                1100.0,
+            ),
+            (
+                "SELECT g FROM w UNION ALL SELECT g FROM a UNION ALL SELECT 1".to_string(),
+                1100.0,
+            ),
+            (
+                "SELECT g FROM w INTERSECT SELECT g FROM a EXCEPT SELECT n FROM w".to_string(),
+                1100.0,
+            ),
+        ] {
+            let (_, facts) = db.facts().unwrap();
+            let est = db
+                .snapshot(|c| estimate(c, &sql, &[], &facts))
+                .unwrap()
+                .unwrap();
+            let est = est.unwrap_or_else(|| panic!("not sized: {sql}"));
+            assert_eq!(est.duck_rows, rows, "{sql}");
+        }
+    }
+
     /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.
     #[test]
     fn an_index_made_or_dropped_after_the_first_estimate_changes_the_next_one() {

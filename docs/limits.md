@@ -43,8 +43,10 @@ Which reads may use the copy is decided from the parsed statement, with the type
 | `FILTER (WHERE ...)` behind `count`, `sum`, `avg`, `min`, `max` | the condition is one that `WHERE` may use, without a subquery |
 | `row_number`, `rank`, `dense_rank`, `lag`, `lead` with `OVER` | there is an `ORDER BY` in `OVER`; `lag` and `lead` take a written integer offset and a written default of the value's type |
 | `count`, `sum`, `avg`, `min`, `max` with `OVER` | no frame, or a `ROWS` or `RANGE` frame from `UNBOUNDED PRECEDING` to `CURRENT ROW` or `UNBOUNDED FOLLOWING`, without `EXCLUDE` |
+| `WITH` | not recursive; each table of it is read somewhere, by none but the parts after it; its body names no column of a `SELECT` around it |
+| `UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT` | each column has the same type in every part (or is NULL in some), `ORDER BY` names a column number or a column of the first part, and the compound `SELECT` is not inside `IN`, `EXISTS`, or a scalar subquery |
 
-Where the order of tied rows decides the answer (`row_number`, `lag`, `lead`, and a running `ROWS` frame), a read in which two rows of a partition tie in the `ORDER BY` of `OVER` runs on SQLite; add a key, such as `ORDER BY created, id`, to let it use the copy. These run on SQLite too: a constant, a parameter, a subquery, or a sum of integers inside `OVER`, a named window (`WINDOW`), a `LIMIT` without `ORDER BY` in a statement with a window function, and every other window function, such as `first_value` or `ntile`.
+Where the order of tied rows decides the answer (`row_number`, `lag`, `lead`, and a running `ROWS` frame), a read in which two rows of a partition tie in the `ORDER BY` of `OVER` runs on SQLite; add a key, such as `ORDER BY created, id`, to let it use the copy. These run on SQLite too: a constant, a parameter, a subquery, or a sum of integers inside `OVER`, a named window (`WINDOW`), a `LIMIT` without `ORDER BY` in a statement with a window function or a compound `SELECT`, a sum of integers inside a table of `WITH` or a part of a compound `SELECT`, and every other window function, such as `first_value` or `ntile`.
 
 A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every `LIKE` read of that handle runs on SQLite.
 

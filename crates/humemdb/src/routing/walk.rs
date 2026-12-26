@@ -21,9 +21,10 @@
 //!   value, which is NULL in SQLite and NaN in DuckDB, where NaN is a value that sorts last, equals itself and
 //!   is counted (#737). NaN passes through `+ - *`, so one wrap around the whole chain is enough.
 use sqlite3_parser::ast::{
-    As, Distinctness, Expr, FrameBound, FrameExclude, FrameMode, FromClause, FunctionTail,
-    JoinConstraint, JoinOperator, JoinType, LikeOperator, Literal, Name, NullsOrder, OneSelect,
-    Operator, Over, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator, With,
+    As, CompoundOperator, CompoundSelect, Distinctness, Expr, FrameBound, FrameExclude, FrameMode,
+    FromClause, FunctionTail, JoinConstraint, JoinOperator, JoinType, LikeOperator, Limit, Literal,
+    Name, NullsOrder, OneSelect, Operator, Over, ResultColumn, Select, SelectTable, SortOrder,
+    SortedColumn, UnaryOperator, With,
 };
 
 use super::{
@@ -34,6 +35,8 @@ use super::{
 use crate::Value;
 use crate::exact_sum::GAVE_UP;
 
+/// The most `SELECT`s of one compound that are written for DuckDB.
+const MAX_PARTS: usize = 64;
 /// Deeper than this, the statement stays on SQLite (#857: the walk is recursive, the parser is not).
 pub const MAX_DEPTH: usize = 200;
 /// SQLite refuses a `LIKE` pattern longer than this many bytes.
@@ -129,6 +132,68 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
         return Err("a sum of integers beside a HAVING that DuckDB may decide without the groups, where SQLite adds the sum".into());
     }
     Ok(sql)
+}
+
+/// A term of `ORDER BY` with its direction.
+fn sorted(mut term: String, t: &SortedColumn<'_>) -> String {
+    match t.order {
+        Some(SortOrder::Asc) => term.push_str(" ASC"),
+        Some(SortOrder::Desc) => term.push_str(" DESC"),
+        None => {}
+    }
+    match t.nulls {
+        Some(NullsOrder::First) => term.push_str(" NULLS FIRST"),
+        Some(NullsOrder::Last) => term.push_str(" NULLS LAST"),
+        None => {}
+    }
+    term
+}
+
+/// Whether SQLite surely finds the result column at `at` of the first part by its name. Over two sources or
+/// more, `a.x` is found by `x` only while no other source has an `x`; if one does, SQLite looks for the name in the
+/// next part, and may sort by another column.
+fn surely_named(first: &OneSelect<'_>, at: usize) -> bool {
+    let OneSelect::Select { columns, from, .. } = first else {
+        return false;
+    };
+    let one_source = from.as_ref().is_none_or(|f| {
+        f.joins.as_ref().is_none_or(|j| j.is_empty())
+            && !matches!(f.select, Some(SelectTable::Sub(..)))
+    });
+    // `*` moves the places, and may give the name of a column of two sources
+    one_source
+        || !columns
+            .iter()
+            .any(|c| matches!(c, ResultColumn::Star | ResultColumn::TableStar(_)))
+            && matches!(
+                columns.get(at),
+                Some(ResultColumn::Expr(_, Some(_)) | ResultColumn::Expr(Expr::Id(_), _))
+            )
+}
+
+/// The column that a term of `ORDER BY` of a compound `SELECT` sorts by: its number, or a name that the first part
+/// has there and no part has at another place. SQLite looks for a name in one part after another, and takes an
+/// expression when it is written as a result column of one; only the plain cases are read.
+fn compound_sort_column(e: &Expr<'_>, cols: &[Col], later: &[Vec<String>]) -> R<usize> {
+    let at = match e {
+        Expr::Literal(Literal::Numeric(n)) => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=cols.len()).contains(n)),
+        Expr::Id(_) | Expr::Name(_) => lone_name(e).and_then(|name| {
+            let mut found = cols.iter().enumerate().filter(|(_, c)| c.name == name);
+            let at = found.next()?.0;
+            let elsewhere = later
+                .iter()
+                .enumerate()
+                .any(|(other, names)| other != at && names.contains(&name));
+            (found.next().is_none() && !elsewhere).then_some(at + 1)
+        }),
+        _ => None,
+    };
+    at.ok_or_else(|| {
+        "`ORDER BY` of a compound SELECT by other than a column number or a column name of its first part".into()
+    })
 }
 
 fn has_a_name_twice(cols: &[Col]) -> bool {
@@ -423,6 +488,29 @@ fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
     for c in s.with.iter().flat_map(|w| w.ctes.iter()) {
         n += params_in_select(c.select, depth + 1)?;
     }
+    let parts = s
+        .body
+        .compounds
+        .iter()
+        .flat_map(|v| v.iter())
+        .map(|c| &c.select);
+    for part in std::iter::once(&s.body.select).chain(parts) {
+        n += params_in_core(part, depth)?;
+    }
+    for t in s.order_by.iter().flat_map(|o| o.iter()) {
+        n += params_in(&t.expr, depth)?;
+    }
+    if let Some(l) = s.limit {
+        n += params_in(&l.expr, depth)?;
+        if let Some(o) = &l.offset {
+            n += params_in(o, depth)?;
+        }
+    }
+    Ok(n)
+}
+
+fn params_in_core(select: &OneSelect<'_>, depth: usize) -> R<usize> {
+    let mut n = 0;
     if let OneSelect::Select {
         columns,
         from,
@@ -430,7 +518,7 @@ fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
         group_by,
         having,
         ..
-    } = &s.body.select
+    } = select
     {
         for c in columns.iter() {
             if let ResultColumn::Expr(e, _) = c {
@@ -448,15 +536,6 @@ fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
         }
         if let Some(e) = having {
             n += params_in(e, depth)?;
-        }
-    }
-    for t in s.order_by.iter().flat_map(|o| o.iter()) {
-        n += params_in(&t.expr, depth)?;
-    }
-    if let Some(l) = s.limit {
-        n += params_in(&l.expr, depth)?;
-        if let Some(o) = &l.offset {
-            n += params_in(o, depth)?;
         }
     }
     Ok(n)
@@ -549,11 +628,11 @@ impl Walk<'_> {
         depth: usize,
     ) -> R<(Vec<Col>, String)> {
         let Some(with) = &s.with else {
-            return self.core(s, outer, top, exists, depth);
+            return self.body(s, outer, top, exists, depth);
         };
         let base = self.ctes.len();
         let mut sql = self.with(with, depth)?;
-        let (cols, body) = self.core(s, outer, top, exists, depth)?;
+        let (cols, body) = self.body(s, outer, top, exists, depth)?;
         // SQLite never looks into a table that nothing reads, which DuckDB would check, and may refuse
         if self
             .ctes
@@ -647,7 +726,8 @@ impl Walk<'_> {
         Ok(Some(def))
     }
 
-    fn core(
+    /// What follows a `WITH`: one `SELECT`, or several joined by `UNION`, `INTERSECT`, and `EXCEPT`.
+    fn body(
         &mut self,
         s: &Select<'_>,
         outer: Option<&Scope<'_>>,
@@ -655,9 +735,125 @@ impl Walk<'_> {
         exists: bool,
         depth: usize,
     ) -> R<(Vec<Col>, String)> {
-        if s.body.compounds.is_some() {
-            return Err("`UNION`, `EXCEPT`, and `INTERSECT` do not mean the same in DuckDB".into());
+        match &s.body.compounds {
+            Some(rest) => self.compound(s, rest, outer, depth),
+            None => self.core(
+                &s.body.select,
+                s.order_by,
+                s.limit,
+                outer,
+                top,
+                exists,
+                depth,
+            ),
         }
+    }
+
+    /// Both engines compare the rows of a compound `SELECT` alike once each column has one type on every side:
+    /// NULL equals NULL, `-0.0` equals `0.0`, and text is compared by its bytes. SQLite keeps each value's own
+    /// type, where DuckDB casts a column to one type, and reads the operators from left to right, where DuckDB
+    /// binds `INTERSECT` first. Without `ORDER BY` the rows have no order.
+    fn compound(
+        &mut self,
+        s: &Select<'_>,
+        rest: &[CompoundSelect<'_>],
+        outer: Option<&Scope<'_>>,
+        depth: usize,
+    ) -> R<(Vec<Col>, String)> {
+        if self.in_expression > 0 {
+            return Err("a compound SELECT in a subquery of an expression is not checked".into());
+        }
+        if rest.len() >= MAX_PARTS {
+            return Err("a compound SELECT of too many parts to check".into());
+        }
+        // the columns, and the names that each later part has at each place
+        let (mut cols, first) = self.part_of_compound(&s.body.select, outer, depth)?;
+        let mut later: Vec<Vec<String>> = vec![Vec::new(); cols.len()];
+        let mut sql = format!("({first})");
+        // an operator that DuckDB binds after `INTERSECT` is in the text
+        let mut looser = false;
+        for part in rest {
+            let (more, text) = self.part_of_compound(&part.select, outer, depth)?;
+            if more.len() != cols.len() {
+                return Err(
+                    "the parts of a compound SELECT have different numbers of columns".into(),
+                );
+            }
+            for (at, (col, other)) in cols.iter_mut().zip(more).enumerate() {
+                col.ex = rules::same_column(col.ex, other.ex)?;
+                col.seen.add(other.seen);
+                later[at].push(other.name);
+            }
+            let op = match part.operator {
+                CompoundOperator::Union => "UNION",
+                CompoundOperator::UnionAll => "UNION ALL",
+                CompoundOperator::Except => "EXCEPT",
+                CompoundOperator::Intersect => {
+                    if std::mem::take(&mut looser) {
+                        sql = format!("({sql})");
+                    }
+                    "INTERSECT"
+                }
+            };
+            looser |= part.operator != CompoundOperator::Intersect;
+            sql.push_str(&format!(" {op} ({text})"));
+        }
+        // a text of the copy begins with a word, and here `ORDER BY` and `LIMIT` are those of the whole
+        let mut sql = format!(
+            "SELECT * FROM ({sql}) AS {}",
+            quoted(&format!("{GENERATED}u"))
+        );
+        if let Some(order) = s.order_by {
+            let mut terms = Vec::new();
+            for t in order {
+                let at = compound_sort_column(&t.expr, &cols, &later)?;
+                if !matches!(t.expr, Expr::Literal(_)) && !surely_named(&s.body.select, at - 1) {
+                    return Err("`ORDER BY` of a compound SELECT by a column that SQLite may not find by its name in the first part, over a join".into());
+                }
+                terms.push(sorted(at.to_string(), t));
+            }
+            sql.push_str(" ORDER BY ");
+            sql.push_str(&terms.join(", "));
+        }
+        if let Some(limit) = s.limit {
+            if limit.offset.is_some() {
+                return Err("`OFFSET`: neither SQLite nor DuckDB applies it in every case".into());
+            }
+            if s.order_by.is_none() {
+                return Err("`LIMIT` without ORDER BY in a compound SELECT: the engines may keep other rows".into());
+            }
+            sql.push_str(" LIMIT ");
+            sql.push_str(&self.count(&limit.expr)?);
+        }
+        self.seen.compound = true;
+        Ok((cols, sql))
+    }
+
+    fn part_of_compound(
+        &mut self,
+        select: &OneSelect<'_>,
+        outer: Option<&Scope<'_>>,
+        depth: usize,
+    ) -> R<(Vec<Col>, String)> {
+        let (out, seen) = self.part(|w| w.core(select, None, None, outer, false, false, depth))?;
+        // DuckDB may never read one side of `INTERSECT` or `EXCEPT`
+        if seen.int_sum {
+            return Err("a sum of integers in a compound SELECT: DuckDB may never evaluate it, where SQLite adds it and raises on an overflow".into());
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn core(
+        &mut self,
+        select: &OneSelect<'_>,
+        order_by: Option<&[SortedColumn<'_>]>,
+        limit: Option<&Limit<'_>>,
+        outer: Option<&Scope<'_>>,
+        top: bool,
+        exists: bool,
+        depth: usize,
+    ) -> R<(Vec<Col>, String)> {
         let OneSelect::Select {
             distinctness,
             columns,
@@ -666,7 +862,7 @@ impl Walk<'_> {
             group_by,
             having,
             window_clause,
-        } = &s.body.select
+        } = select
         else {
             return Err("`VALUES` does not mean the same in DuckDB".into());
         };
@@ -878,7 +1074,7 @@ impl Walk<'_> {
             sql.push_str(&node.sql);
         }
         let mut in_order = Seen::default();
-        if let Some(order) = s.order_by {
+        if let Some(order) = order_by {
             let (terms, seen) = self.part(|w| {
                 let mut terms = Vec::new();
                 for t in order {
@@ -889,7 +1085,7 @@ impl Walk<'_> {
                     if alias.is_some_and(|a| starred.contains(&a.name)) {
                         return Err("`ORDER BY` a result name that `*` gives too: SQLite takes the first of them".into());
                     }
-                    let mut term = match alias {
+                    let term = match alias {
                         Some(a) => {
                             w.seen.add(a.seen);
                             a.position.to_string()
@@ -903,17 +1099,7 @@ impl Walk<'_> {
                             node.sql
                         }
                     };
-                    match t.order {
-                        Some(SortOrder::Asc) => term.push_str(" ASC"),
-                        Some(SortOrder::Desc) => term.push_str(" DESC"),
-                        None => {}
-                    }
-                    match t.nulls {
-                        Some(NullsOrder::First) => term.push_str(" NULLS FIRST"),
-                        Some(NullsOrder::Last) => term.push_str(" NULLS LAST"),
-                        None => {}
-                    }
-                    terms.push(term);
+                    terms.push(sorted(term, t));
                 }
                 Ok(terms)
             })?;
@@ -949,14 +1135,18 @@ impl Walk<'_> {
         self.loose.extend(outward);
         // SQLite runs an `EXISTS` without its `OFFSET`, and DuckDB 2.0.1 can skip the wrong rows of a sorted read
         // (duckdb/duckdb#29016, fixed in 2.0.2.dev: that half can be looked at again with 2.0.2)
-        if s.limit.is_some_and(|l| l.offset.is_some()) {
+        if limit.is_some_and(|l| l.offset.is_some()) {
             return Err("`OFFSET`: neither SQLite nor DuckDB applies it in every case".into());
         }
         // SQLite gives the rows in the order of a window, which DuckDB need not keep
-        if s.limit.is_some() && s.order_by.is_none() && self.seen.window {
+        if limit.is_some() && order_by.is_none() && self.seen.window {
             return Err("`LIMIT` without ORDER BY beside a window function: the engines may keep other rows".into());
         }
-        if let Some(limit) = s.limit {
+        // and the rows of a compound SELECT in the order of its own comparison, or of none
+        if limit.is_some() && order_by.is_none() && self.seen.compound {
+            return Err("`LIMIT` without ORDER BY beside a compound SELECT: the engines may keep other rows".into());
+        }
+        if let Some(limit) = limit {
             sql.push_str(" LIMIT ");
             sql.push_str(&self.count(&limit.expr)?);
         }

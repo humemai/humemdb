@@ -1,7 +1,8 @@
 //! Random statements by grammar (#651): random schemas whose table, view, column, and alias names collide on
 //! purpose (among them words that DuckDB reads in its own way), and random reads over them: names in every
 //! clause, correlated and nested subqueries, derived tables beside other sources, every join, result names used
-//! as column names, signed constants as sort and group columns, integers near the overflow limit.
+//! as column names, signed constants as sort and group columns, integers near the overflow limit, tables of
+//! `WITH` whose names are those of tables and aliases, and compound selects.
 //!
 //! Every statement runs on SQLite and, when the router's check allows it, on the copy. The rows are compared in
 //! order when the statement fixes it: a statement with `ORDER BY` or `LIMIT` is also sorted by all of its result
@@ -419,12 +420,25 @@ pub struct Query {
     order: Vec<(Expr, &'static str)>,
     limit: Option<Expr>,
     offset: Option<Expr>,
+    /// The tables of `WITH`: name, the names given to the columns, the hint after `AS`, and the body.
+    with: Vec<(Name, Vec<Name>, &'static str, Box<Query>)>,
+    /// The parts after `UNION`, `INTERSECT`, or `EXCEPT`.
+    parts: Vec<(&'static str, Box<Query>)>,
     /// Gives one value: a `LIMIT` may not be taken from it unless it is an aggregate without `GROUP BY`.
     scalar: bool,
     single_row: bool,
 }
 
 impl Query {
+    /// Whether a `FROM` of this statement, or of a subquery in one, names `table`.
+    fn reads(&self, table: &str) -> bool {
+        self.from.iter().any(|s| match &s.from {
+            FromItem::Table(t) => t.text == table,
+            FromItem::Sub(q) => q.reads(table),
+        }) || self.with.iter().any(|w| w.3.reads(table))
+            || self.parts.iter().any(|p| p.1.reads(table))
+    }
+
     fn width(&self) -> usize {
         self.items
             .iter()
@@ -464,6 +478,28 @@ impl Query {
 
     /// The text, with the parameters in the order they are written.
     pub fn render(&self, out: &mut String, p: &mut Vec<Value>) {
+        for (n, (name, columns, hint, body)) in self.with.iter().enumerate() {
+            out.push_str(if n == 0 { "WITH " } else { ", " });
+            out.push_str(&name.render());
+            if !columns.is_empty() {
+                let columns: Vec<String> = columns.iter().map(Name::render).collect();
+                out.push_str(&format!("({})", columns.join(", ")));
+            }
+            out.push_str(" AS ");
+            out.push_str(hint);
+            out.push('(');
+            body.render(out, p);
+            out.push_str(") ");
+        }
+        self.render_select(out, p);
+        for (operator, part) in &self.parts {
+            out.push_str(operator);
+            part.render_select(out, p);
+        }
+        self.render_tail(out, p);
+    }
+
+    fn render_select(&self, out: &mut String, p: &mut Vec<Value>) {
         out.push_str("SELECT ");
         if self.distinct {
             out.push_str("DISTINCT ");
@@ -520,9 +556,17 @@ impl Query {
             out.push_str(" HAVING ");
             e.render(out, p);
         }
+    }
+
+    fn render_tail(&self, out: &mut String, p: &mut Vec<Value>) {
         if self.ordered() {
             let mut n = 0;
-            for (e, dir) in self.order.iter().filter(|t| self.may_sort_by(&t.0)) {
+            // a compound SELECT takes a column number or a name, and SQLite refuses most else
+            let compound = !self.parts.is_empty();
+            for (e, dir) in self.order.iter().filter(|t| {
+                self.may_sort_by(&t.0)
+                    && (!compound || matches!(t.0, Expr::Lit(_) | Expr::Col(None, _)))
+            }) {
                 out.push_str(if n == 0 { " ORDER BY " } else { ", " });
                 e.render(out, p);
                 out.push_str(dir);
@@ -666,6 +710,8 @@ enum Kind {
     Scalar(Ty),
     In(Ty),
     Exists,
+    /// A later part of a compound SELECT.
+    Part,
 }
 
 struct Gen<'a> {
@@ -673,6 +719,10 @@ struct Gen<'a> {
     schema: &'a Schema,
     /// The subqueries still allowed in this statement.
     subqueries: usize,
+    /// The tables of `WITH` that are seen here.
+    ctes: Vec<(String, Vec<(String, Ty)>)>,
+    /// The types that the columns of the next `SELECT` must have: it is a part of a compound SELECT.
+    want: Option<Vec<Ty>>,
 }
 
 const COMPARE: [&str; 9] = ["=", "=", "=", "<>", "<", "<=", ">", ">=", "IS"];
@@ -681,6 +731,46 @@ impl Gen<'_> {
     fn query(&mut self, kind: Kind, outer: &[Scope], depth: usize) -> (Query, Vec<(String, Ty)>) {
         let mut q = Query::default();
         let mut scope = Scope::default();
+        let want = self.want.take();
+        // WITH, whose bodies see no SELECT around them
+        let base = self.ctes.len();
+        let may_with = matches!(kind, Kind::Top | Kind::Derived | Kind::In(_));
+        if may_with && depth < 2 && self.g.chance(if kind == Kind::Top { 16 } else { 4 }) {
+            for _ in 0..1 + self.g.next(6).saturating_sub(3) {
+                let (body, mut cols) = self.query(Kind::Derived, &[], depth + 1);
+                // often the name of a table or an alias; mostly not of one that the body reads
+                let mut name = String::new();
+                for _ in 0..4 {
+                    name = if self.g.chance(50) {
+                        (*self.g.pick(&TABLES)).to_string()
+                    } else {
+                        (*self.g.pick(&["c", "w", "d"])).to_string()
+                    };
+                    if !body.reads(&name) || self.g.chance(4) {
+                        break;
+                    }
+                }
+                if self.ctes[base..].iter().any(|c| c.0 == name) {
+                    continue;
+                }
+                let mut renamed = Vec::new();
+                if self.g.chance(30) && body.width() == cols.len() {
+                    for (at, col) in cols.iter_mut().enumerate() {
+                        col.0 = column_name(self.g);
+                        if renamed.iter().any(|r: &Name| r.text == col.0) {
+                            col.0 = format!("c{at}");
+                        }
+                        renamed.push(written(self.g, &col.0, 10));
+                    }
+                }
+                let hint = *self
+                    .g
+                    .pick(&["", "", "", "MATERIALIZED ", "NOT MATERIALIZED "]);
+                q.with
+                    .push((written(self.g, &name, 8), renamed, hint, Box::new(body)));
+                self.ctes.push((name, cols));
+            }
+        }
         // the sources
         let sources = match self.g.next(20) {
             0..=11 => 1,
@@ -698,6 +788,25 @@ impl Gen<'_> {
                 // a derived table sees the SELECTs around this one and no source beside it
                 let (sub, cols) = self.query(Kind::Derived, outer, depth + 1);
                 (FromItem::Sub(Box::new(sub)), None, cols)
+            } else if !self.ctes.is_empty()
+                && self.g.chance(if n == 0 && self.ctes.len() > base {
+                    95
+                } else {
+                    40
+                })
+            {
+                // most often the last one of a WITH of this SELECT, so that it is read
+                let at = if n == 0 && self.ctes.len() > base && self.g.chance(90) {
+                    self.ctes.len() - 1
+                } else {
+                    self.g.next(self.ctes.len())
+                };
+                let (t, cols) = self.ctes[at].clone();
+                (
+                    FromItem::Table(written(self.g, &t, 8)),
+                    Some(t.clone()),
+                    cols,
+                )
             } else {
                 let schema = self.schema;
                 let t = self.g.pick(&schema.tables);
@@ -772,10 +881,12 @@ impl Gen<'_> {
                 _ => 3,
             },
         };
+        let count = want.as_ref().map_or(count, Vec::len);
         let mut plan = Vec::new();
-        for _ in 0..count {
-            let ty = match kind {
-                Kind::Scalar(t) | Kind::In(t) => t,
+        for at in 0..count {
+            let ty = match (&want, kind) {
+                (Some(want), _) => want[at],
+                (None, Kind::Scalar(t) | Kind::In(t)) => t,
                 _ => some_type(self.g),
             };
             let alias = self
@@ -883,7 +994,9 @@ impl Gen<'_> {
         // the result columns
         let mut columns = Vec::new();
         let star = !aggregate && sources > 0 && matches!(kind, Kind::Top | Kind::Derived);
-        let stars = sources > 0 && matches!(kind, Kind::Top | Kind::Derived | Kind::Exists);
+        let stars = sources > 0
+            && want.is_none()
+            && matches!(kind, Kind::Top | Kind::Derived | Kind::Exists);
         if aggregate && stars && self.g.chance(4) {
             q.items.push(Item::Star);
             for (_, cols) in &scopes[scopes.len() - 1].sources {
@@ -961,9 +1074,32 @@ impl Gen<'_> {
             q.having = Some(self.having(&keys, &scopes, depth));
         }
         q.distinct = self.g.chance(6);
+        // UNION and the like, with parts whose columns have the types of this one's
+        let compound = match kind {
+            Kind::Top => 9,
+            Kind::Derived => 6,
+            Kind::In(_) | Kind::Exists => 2,
+            _ => 0,
+        };
+        if depth < 2 && !columns.is_empty() && self.g.chance(compound) {
+            let types: Vec<Ty> = columns.iter().map(|c| c.1).collect();
+            for _ in 0..1 + self.g.next(2) {
+                self.want = Some(types.clone());
+                let (part, _) = self.query(Kind::Part, outer, depth + 1);
+                let operator = *self.g.pick(&[
+                    " UNION ",
+                    " UNION ",
+                    " UNION ALL ",
+                    " UNION ALL ",
+                    " INTERSECT ",
+                    " EXCEPT ",
+                ]);
+                q.parts.push((operator, Box::new(part)));
+            }
+        }
         q.single_row = aggregate && !grouped;
         q.scalar = matches!(kind, Kind::Scalar(_));
-        if self.g.chance(if kind == Kind::Top { 35 } else { 10 }) {
+        if kind != Kind::Part && self.g.chance(if kind == Kind::Top { 35 } else { 10 }) {
             let n = if self.g.chance(20) { 2 } else { 1 };
             for _ in 0..n {
                 let term = match self.g.next(10) {
@@ -992,6 +1128,7 @@ impl Gen<'_> {
             }
         }
         let limit = match kind {
+            Kind::Part => false,
             Kind::Scalar(_) => !q.single_row || self.g.chance(10),
             Kind::Exists => self.g.chance(12),
             _ => self.g.chance(9),
@@ -1016,6 +1153,7 @@ impl Gen<'_> {
         {
             self.outer_by_alias(&mut q, &mut columns, &scopes);
         }
+        self.ctes.truncate(base);
         (q, columns)
     }
 
@@ -1455,6 +1593,8 @@ pub fn statement(g: &mut Rng, schema: &Schema) -> Query {
         g,
         schema,
         subqueries,
+        ctes: Vec::new(),
+        want: None,
     }
     .query(Kind::Top, &[], 0)
     .0
@@ -1565,6 +1705,25 @@ fn simpler(q: &Query) -> Vec<Query> {
     }
     if q.distinct {
         with(&|c| c.distinct = false);
+    }
+    for n in 0..q.with.len() {
+        with(&|c| {
+            c.with.remove(n);
+        });
+        for s in simpler(&q.with[n].3) {
+            with(&|c| *c.with[n].3 = s.clone());
+        }
+        if !q.with[n].2.is_empty() {
+            with(&|c| c.with[n].2 = "");
+        }
+    }
+    for n in 0..q.parts.len() {
+        with(&|c| {
+            c.parts.remove(n);
+        });
+        for s in simpler(&q.parts[n].1) {
+            with(&|c| *c.parts[n].1 = s.clone());
+        }
     }
     for n in 0..q.from.len() {
         if q.from.len() > 1 {
@@ -1917,6 +2076,9 @@ pub struct Stats {
     pub mismatches: usize,
     /// Routed statements that hold a `FILTER`.
     pub filtered: usize,
+    /// Routed statements that begin with `WITH`, and that hold a compound SELECT.
+    pub with: usize,
+    pub compound: usize,
     pub distinct: BTreeSet<String>,
 }
 
@@ -1954,7 +2116,14 @@ pub fn batch(
             match check(&db, &q) {
                 Outcome::Routed => {
                     st.routed += 1;
-                    st.filtered += usize::from(q.text().0.contains("FILTER ("));
+                    let text = q.text().0;
+                    st.filtered += usize::from(text.contains("FILTER ("));
+                    st.with += usize::from(text.contains("WITH "));
+                    st.compound += usize::from(
+                        [" UNION ", " INTERSECT ", " EXCEPT "]
+                            .iter()
+                            .any(|op| text.contains(op)),
+                    );
                 }
                 Outcome::Kept(error) => {
                     st.kept += 1;

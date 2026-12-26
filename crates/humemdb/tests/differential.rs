@@ -510,7 +510,35 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 17] = [
+const TYPED_CLASSES: [(&str, &[&str]); 19] = [
+    (
+        "tables of WITH",
+        &[
+            "WITH c AS (SELECT i, {n} AS x FROM e) SELECT i, count(*), max(x) FROM c GROUP BY i ORDER BY i",
+            "WITH c AS (SELECT id, {c} AS x FROM e), d AS (SELECT id, x FROM c WHERE id {o} 7) SELECT c.id, d.x FROM c JOIN d ON d.id = c.id ORDER BY c.id",
+            "WITH c(k, x) AS MATERIALIZED (SELECT i, sum(r) FROM e GROUP BY i) SELECT k, x, (SELECT max(x) FROM c) FROM c ORDER BY k",
+            "WITH e AS (SELECT * FROM e WHERE id > {k}) SELECT count(*), min(i) FROM e",
+            "WITH c AS (SELECT i FROM e) SELECT id FROM e WHERE {c} IN (SELECT i FROM c) ORDER BY id",
+            "WITH f AS (SELECT i AS a FROM e), c AS NOT MATERIALIZED (WITH e AS (SELECT a FROM f) SELECT a FROM e) SELECT count(*), sum(a) FILTER (WHERE a > 0) IS NULL FROM c",
+            "SELECT id, (WITH c AS (SELECT {c} AS x) SELECT x FROM c) FROM e ORDER BY id",
+            "WITH c AS (SELECT {c} AS x, id FROM e) SELECT x, row_number() OVER (ORDER BY x, id) AS n FROM c ORDER BY n LIMIT 5",
+        ],
+    ),
+    (
+        "compound selects",
+        &[
+            "SELECT {c} FROM e UNION SELECT {c} FROM e ORDER BY 1",
+            "SELECT i, r FROM e UNION SELECT j, s FROM e ORDER BY 1, 2",
+            "SELECT r FROM e UNION ALL SELECT {n} FROM e ORDER BY 1",
+            "SELECT i FROM e INTERSECT SELECT j FROM e UNION SELECT id FROM e EXCEPT SELECT {k} ORDER BY 1",
+            "SELECT s FROM e UNION SELECT r FROM e INTERSECT SELECT r * s FROM e ORDER BY 1 DESC",
+            "SELECT t FROM e EXCEPT SELECT t FROM f ORDER BY t NULLS LAST LIMIT 4",
+            "SELECT i AS x, count(*) AS n FROM e GROUP BY i UNION ALL SELECT NULL, count(*) FROM e ORDER BY x, n",
+            "SELECT count(*), max(x) FROM (SELECT {c} AS x FROM e UNION SELECT {c} FROM e WHERE id {o} 7)",
+            "WITH c AS (SELECT {c} AS x FROM e) SELECT x FROM c UNION SELECT {k} ORDER BY 1",
+            "SELECT id, {c} FROM e WHERE id {o} {k} UNION SELECT id, {c} FROM e ORDER BY 1, 2",
+        ],
+    ),
     (
         "sum and avg of a column of a subquery",
         &[
@@ -1850,8 +1878,15 @@ fn statements_by_grammar_answer_as_sqlite_does() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
     println!(
-        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both",
-        st.cases, st.routed, st.kept, st.copy_errors, st.refused
+        "grammar: {} statements, {} routed, {} kept ({} after the copy raised), {} refused by both; routed with WITH {}, compound {}",
+        st.cases, st.routed, st.kept, st.copy_errors, st.refused, st.with, st.compound
+    );
+    // the newer forms are among what reaches the copy
+    assert!(
+        st.with * 50 >= st.routed && st.compound * 100 >= st.routed,
+        "too few WITH ({}) or compound ({}) statements reached the copy",
+        st.with,
+        st.compound
     );
     // a generator that is mostly refused proves little; it reaches the copy with about a third, give or take a percent by seed
     assert!(
@@ -3009,7 +3044,10 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
             f.statement
         );
     });
-    println!("GRAMMAR seed={seed} routed_with_filter={}", g.filtered);
+    println!(
+        "GRAMMAR seed={seed} routed_with_filter={} routed_with_with={} routed_compound={}",
+        g.filtered, g.with, g.compound
+    );
     st.cases += g.cases;
     st.routed += g.routed;
     st.kept += g.kept;

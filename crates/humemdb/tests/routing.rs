@@ -3630,3 +3630,103 @@ fn reads_with_tables_of_with_answer_on_the_copy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Compound selects (#857): the columns have one type on both sides, rows are compared as SQLite compares them, and
+/// the operators are read from left to right.
+#[test]
+fn compound_selects_answer_on_the_copy() {
+    let (db, dir) = with_and_compound_database("compound");
+    let params = [Value::Integer(1), Value::Integer(2), Value::Integer(3)];
+    copy_answers(
+        &db,
+        &[
+            (
+                "SELECT agent FROM m UNION SELECT agent FROM o ORDER BY 1",
+                &[],
+            ),
+            (
+                "SELECT agent AS who, n FROM m UNION ALL SELECT agent, n FROM o ORDER BY who DESC, 2",
+                &[],
+            ),
+            // NULL equals NULL, and -0.0 equals 0.0
+            ("SELECT r FROM m UNION SELECT r * -1 FROM m ORDER BY 1", &[]),
+            ("SELECT n FROM m INTERSECT SELECT n FROM o ORDER BY n", &[]),
+            (
+                "SELECT m.n AS v FROM m, o UNION SELECT m.n FROM m ORDER BY v",
+                &[],
+            ),
+            (
+                "SELECT n FROM m EXCEPT SELECT n FROM o ORDER BY n NULLS LAST",
+                &[],
+            ),
+            // SQLite: ((1, 2) and then 2), where DuckDB without brackets would answer 1 and 2
+            ("SELECT 1 UNION SELECT 2 INTERSECT SELECT 2", &[]),
+            (
+                "SELECT id FROM o UNION ALL SELECT id FROM m EXCEPT SELECT 2 INTERSECT SELECT id FROM m UNION SELECT 9 ORDER BY 1",
+                &[],
+            ),
+            (
+                "SELECT agent, count(*) AS c FROM m GROUP BY agent UNION ALL SELECT NULL, count(*) FROM m ORDER BY 2, 1 LIMIT 2",
+                &[],
+            ),
+            (
+                "SELECT id FROM m WHERE id > ? UNION SELECT id + ? FROM o ORDER BY 1 LIMIT ?",
+                &params,
+            ),
+            (
+                "WITH c AS (SELECT agent FROM m UNION SELECT agent FROM o) SELECT count(*), count(agent) FROM c",
+                &[],
+            ),
+            (
+                "SELECT count(*) FROM (SELECT n FROM m UNION SELECT n FROM o) AS u",
+                &[],
+            ),
+        ],
+    );
+    for (sql, why) in [
+        ("SELECT n FROM m UNION SELECT r FROM m", "another type"),
+        ("SELECT n FROM m UNION SELECT agent FROM m", "another type"),
+        ("SELECT n FROM m UNION SELECT n = 1 FROM m", "another type"),
+        (
+            "SELECT n FROM m UNION SELECT n FROM o LIMIT 2",
+            "`LIMIT` without ORDER BY",
+        ),
+        (
+            "SELECT * FROM (SELECT n FROM m UNION SELECT n FROM o) LIMIT 2",
+            "`LIMIT` without ORDER BY",
+        ),
+        (
+            "WITH c AS (SELECT n FROM m UNION SELECT n FROM o) SELECT n FROM c LIMIT 2",
+            "`LIMIT` without ORDER BY",
+        ),
+        (
+            "SELECT n FROM m UNION SELECT n FROM o ORDER BY 1 LIMIT 2 OFFSET 1",
+            "`OFFSET`",
+        ),
+        (
+            "SELECT m.n FROM m UNION SELECT n FROM o ORDER BY m.n",
+            "`ORDER BY` of a compound SELECT",
+        ),
+        (
+            "SELECT n + 0 FROM m UNION SELECT n FROM o ORDER BY n + 0",
+            "`ORDER BY` of a compound SELECT",
+        ),
+        (
+            "SELECT sum(n) FROM m UNION SELECT sum(n) FROM o",
+            "a sum of integers in a compound SELECT",
+        ),
+        (
+            "SELECT id FROM m WHERE n IN (SELECT n FROM o UNION SELECT 1) ORDER BY 1",
+            "in a subquery of an expression",
+        ),
+        ("SELECT n FROM m UNION VALUES (1)", "`VALUES`"),
+        // `o.n` is not found as `n` in the first part, so SQLite sorts by the `n` of the second, the other column
+        (
+            "SELECT o.n, o.id FROM m, o UNION SELECT id, n AS z FROM o ORDER BY n",
+            "over a join",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

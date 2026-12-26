@@ -171,7 +171,7 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 
 ## Nodes from `collect()` and `UNWIND`
 
-A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again, so that a later clause can match from them, set them, or delete them:
+A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again when a later clause needs them as nodes: to match from them, set them, or delete them (added after 0.6.0):
 
 ```cypher
 MATCH (:Person {id: $id})-[:KNOWS*1..2]-(f:Person)
@@ -181,9 +181,9 @@ MATCH (friend)<-[:HAS_CREATOR]-(m:Message)
 RETURN friend.id, m.id
 ```
 
-It runs as `WITH DISTINCT f AS friend`: no list is built, and the `MATCH` after it starts from those nodes and can use the indexes of the relationships. Without `DISTINCT` a node that was collected twice stays two rows. A null is left out, as `collect()` leaves it out, and an empty list gives no row. Relationships work the same way, and so do grouping keys beside the `collect()` (`WITH tag, collect(f) AS friends`).
+It runs as `WITH DISTINCT f AS friend`: no list is built, and the `MATCH` after it starts from those nodes and can use the indexes of the relationships. Without `DISTINCT` a node that was collected twice stays two rows. A null is left out, as `collect()` leaves it out, and an empty list gives no row. Relationships work the same way, and so do grouping keys beside the `collect()` (`WITH tag, collect(f) AS friends`). As after any other `MATCH`, the rows come in no fixed order without an `ORDER BY` after it.
 
-This holds when all of these do. Otherwise the elements of the list are [values](#values-of-unknown-type-lists-and-nodes-in-lists): their properties can be read, but they cannot be matched, set, or deleted.
+This holds when all of these do. Otherwise, and in a statement that only reads their properties, the elements of the list are [values](#values-of-unknown-type-lists-and-nodes-in-lists): their properties can be read, but they cannot be matched, set, or deleted.
 
 | What it needs | If not |
 |---|---|

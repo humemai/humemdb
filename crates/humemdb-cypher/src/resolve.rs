@@ -1079,6 +1079,24 @@ pub fn resolve_with(
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
 ) -> Result<Bound, Error> {
+    let bound = resolve_clauses(text, query, mapping, param_types, false);
+    // what runs with the elements of a list as values keeps its answer, and the order of its list
+    let unwinds = |c: &[ast::Clause]| matches!(c, [ast::Clause::With(_), ast::Clause::Unwind(_)]);
+    if bound.is_ok() || !query.clauses.windows(2).any(unwinds) {
+        return bound;
+    }
+    resolve_clauses(text, query, mapping, param_types, true)
+}
+
+/// `unwound`: whether an `UNWIND` right after its `collect()` gives nodes and relationships (see
+/// [`Resolver::unwound_collect`]) instead of values.
+fn resolve_clauses(
+    text: &str,
+    query: &ast::Query,
+    mapping: &Mapping,
+    param_types: &BTreeMap<String, Type>,
+    unwound: bool,
+) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
         m: mapping,
@@ -1147,7 +1165,7 @@ pub fn resolve_with(
             ast::Clause::Delete(c) => r.delete_clause(c)?,
             ast::Clause::With(p) => {
                 // not after a write, where a `WITH` only passes rows on
-                let unwound = (!clauses.iter().any(writes_graph))
+                let unwound = (unwound && !clauses.iter().any(writes_graph))
                     .then(|| r.unwound_collect(p, &query.clauses[i + 1..]))
                     .flatten();
                 let (projection, took) = r.projection(p, false, unwound)?;
@@ -3073,7 +3091,7 @@ impl Resolver<'_> {
                         return Err(self.refuse(
                             "read.with",
                             np.span,
-                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c). An element of a list is not matched either, unless it comes from WITH collect(n) AS ns UNWIND ns AS n with no other aggregate and nothing else reading ns: otherwise match it again by its key, as in MATCH (m:Label {id: n.id})",
+                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c). An element of a list is not matched either, unless it comes from WITH collect(n) AS ns UNWIND ns AS n, with only grouping keys beside the collect(), no write before it, and nothing later reading ns: otherwise match it again by its key, as in MATCH (m:Label {id: n.id})",
                         ));
                     }
                     return Err(self.semantic(
@@ -3477,7 +3495,10 @@ impl Resolver<'_> {
         if p.items.iter().any(|i| named(i) == x.text) {
             return None;
         }
-        let at = p.items.iter().position(|i| named(i) == *list)?;
+        let mut same = (0..p.items.len()).filter(|&i| named(&p.items[i]) == *list);
+        let (Some(at), None) = (same.next(), same.next()) else {
+            return None;
+        };
         let ast::ExprKind::Function {
             name, arguments, ..
         } = &p.items[at].expression.kind

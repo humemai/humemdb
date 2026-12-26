@@ -1,6 +1,7 @@
 //! `WITH collect(n) AS ns UNWIND ns AS n` keeps `n` a node or a relationship, so that a later
 //! clause can match, set, or delete it (#939). It is compiled as `WITH n` without the nulls, and
-//! as `WITH DISTINCT n` for `collect(DISTINCT n)`; a list that something else reads stays a list.
+//! as `WITH DISTINCT n` for `collect(DISTINCT n)`. A list that something else reads stays a list, and so does one
+//! whose elements are read as values only.
 
 use humemdb::{Database, Options, Value};
 use rusqlite::Connection;
@@ -237,7 +238,8 @@ fn random_graphs_give_the_answers_of_the_list_that_is_kept() {
                         let taken = head.clone() + &tail.replace("{k}", k);
                         let list =
                             format!("{head}WITH {k}x, size(l) AS s {}", kept.replace("{k}", k));
-                        assert!(!builds_a_list(&g.db, &taken), "{taken}");
+                        let needs = ["(x)", "(z)"].iter().any(|n| taken.contains(n));
+                        assert_eq!(builds_a_list(&g.db, &taken), !needs, "{taken}");
                         assert!(builds_a_list(&g.db, &list), "{list}");
                         let got = sorted(rows(&g.db, &taken));
                         answered += usize::from(!got.is_empty());
@@ -400,6 +402,18 @@ fn a_list_that_is_read_elsewhere_stays_a_list() {
         let e = db.cypher(&matched, &[]).expect_err(&matched).to_string();
         assert!(e.contains("match it again by its key"), "{matched}: {e}");
     }
+    // what runs with values stays on them, though `x` could be a node: the first refuses nodes of two tables
+    for q in [
+        "MATCH (a:person) WITH collect(a) AS l UNWIND l AS x RETURN x UNION ALL MATCH (b:post) WITH collect(b) AS l UNWIND l AS x RETURN x",
+        "MATCH (a:person) WITH a ORDER BY a.age WITH collect(a) AS l UNWIND l AS x RETURN x.id LIMIT 2",
+    ] {
+        assert!(builds_a_list(db, q), "{q}");
+        db.cypher(q, &[]).unwrap_or_else(|e| panic!("{q}: {e}"));
+    }
+    // two columns of one name are an error, whether or not one is the list
+    let q = "MATCH (p:person) WITH collect(p) AS l, p AS l UNWIND l AS x MATCH (x) RETURN x.id";
+    let e = db.cypher(q, &[]).expect_err(q).to_string();
+    assert!(e.contains("same name"), "{e}");
     // the way docs/cypher.md names to match an element that stays a value
     let q = "MATCH (p:person) WITH collect(p) AS people UNWIND people AS x \
              MATCH (again:person {id: x.id})-[:knows]->(f) \

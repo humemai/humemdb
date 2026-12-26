@@ -241,7 +241,7 @@ pub fn binary(op: Operator, l: Operand, r: Operand) -> R<Ex> {
             arithmetic_operand(b)?;
             Ok(Ex::new(match (a.t, b.t) {
                 (T::Integer, T::Integer) => T::Integer,
-                // NULL in every row, and a DOUBLE to DuckDB, which casts an INTEGER beside it in a column
+                // also with a NULL on the other side: DuckDB types that DOUBLE, and casts an INTEGER beside it in a column
                 (T::Real, _) | (_, T::Real) => T::Real,
                 // a BIGINT to DuckDB, which any number beside it takes in
                 _ => T::Null,

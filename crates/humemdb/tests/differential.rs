@@ -3967,6 +3967,12 @@ fn a_real_times_null_gives_its_type_to_no_integer_beside_it() {
             ),
             format!("SELECT id, coalesce(v, id) FROM (SELECT id, {x} AS v FROM e) q ORDER BY 1"),
             format!("SELECT id, coalesce(max({x}) OVER (), id) FROM e ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} ORDER BY 1"),
+            format!("SELECT id FROM e WHERE NOT ({x}) ORDER BY 1"),
+            format!("SELECT id FROM e WHERE {x} = 1.5 OR id = 2 ORDER BY 1"),
+            format!("SELECT t, sum({x}), avg({x}), count({x}) FROM e GROUP BY t ORDER BY 1"),
+            format!("SELECT id, i / ({x}), ({x}) / 2.0, round({x}, 1) FROM e ORDER BY 1"),
+            format!("SELECT id, CAST({x} AS INTEGER), ({x}) || t FROM e ORDER BY 1"),
         ] {
             let params = vec![Value::Null; sql.matches('?').count()];
             tally(&db, &sql, &params, &mut t, &mut bad);

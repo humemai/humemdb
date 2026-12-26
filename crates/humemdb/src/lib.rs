@@ -2842,6 +2842,14 @@ fn declared(st: &rusqlite::Statement<'_>) -> Vec<Option<String>> {
         .collect()
 }
 
+/// A schema statement that HumemDB runs itself takes no parameters, and says so as SQLite does.
+fn no_parameters(params: &[Value]) -> Result<()> {
+    match params.len() {
+        0 => Ok(()),
+        n => Err(Error::from(rusqlite::Error::InvalidParameterCount(n, 0))),
+    }
+}
+
 /// A SQL placeholder takes one scalar, as in every SQL driver (`sqlite3` refuses a list too). A
 /// list or a map bound as text would make `IN (?)` match nothing without an error (#544), so it
 /// is refused with the fix named. Cypher parameters are not checked here: a list is a value there.
@@ -3439,7 +3447,8 @@ impl Connection {
     /// TABLE` of a table that they declared.
     fn is_graph_schema(&self, sql: &str) -> bool {
         use humemdb_cypher::graph_schema::Route;
-        if vector_sql::is_create_index(sql) {
+        // (a lookup that fails is made again where the statement runs, which gives its error)
+        if vector_sql::is_create_index(sql) || !matches!(self.dropped_search_index(sql), Ok(None)) {
             return true;
         }
         match humemdb_cypher::graph_schema::route(sql) {
@@ -3451,6 +3460,35 @@ impl Connection {
             }
             _ => false,
         }
+    }
+
+    /// The vector or full-text index that a `DROP INDEX` names (#1131): SQLite knows it as tables and triggers, not as an index.
+    /// An index that SQLite finds by the name takes the statement: an ordinary one, or a temp one where the statement does not
+    /// say `main`.
+    fn dropped_search_index(&self, sql: &str) -> Result<Option<String>> {
+        let Some((name, main)) = vector_sql::dropped_index(sql) else {
+            return Ok(None);
+        };
+        let one = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Result<Option<String>> {
+            match self.conn.query_row(sql, p, |r| r.get(0)) {
+                Ok(name) => Ok(Some(name)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(self.sql_error(e)),
+            }
+        };
+        let record =
+            "SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name = 'humemdb_objects'";
+        if one(record, &[])?.is_none() {
+            return Ok(None);
+        }
+        one(
+            "SELECT name FROM main.humemdb_objects WHERE kind IN ('VECTOR', 'FULLTEXT') \
+             AND name = ?1 COLLATE NOCASE \
+             AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND name = ?1 COLLATE NOCASE) \
+             AND (?2 OR NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'index' AND name = ?1 COLLATE NOCASE)) \
+             ORDER BY name = ?1 DESC LIMIT 1",
+            &[&name, &main],
+        )
     }
 
     /// `DROP TABLE` or `ALTER TABLE ... RENAME` of a table that has a search index (#817): the
@@ -3923,13 +3961,24 @@ impl Connection {
             self.change_indexed_table(sh, sql, &change, &names)?;
             return Ok(Ran::Rows(Rows::with_columns(Arc::from(Vec::new()))));
         }
-        let own = vector_sql::is_create_index(sql) && self.conn.is_autocommit();
+        let drops = vector_sql::dropped_index(sql).is_some();
+        let own = (drops || vector_sql::is_create_index(sql)) && self.conn.is_autocommit();
         if own {
             self.conn
                 .execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| self.sql_error(e))?;
         }
-        let out = self.schema_text(sh, sql).and_then(|text| match text {
+        let text = if drops {
+            // the index can be gone, or SQLite can have one of the name, since the statement was read
+            match self.dropped_search_index(sql) {
+                Ok(Some(name)) => Ok(Some(format!("DROP INDEX `{}`", name.replace('`', "``")))),
+                Ok(None) => self.execute(sql, &[]).map(|_| None),
+                Err(e) => Err(e),
+            }
+        } else {
+            self.schema_text(sh, sql)
+        };
+        let out = text.and_then(|text| match text {
             Some(text) => self.internally(|| self.cypher(sh, &text, &[], false, None)),
             None => Ok(Ran::Rows(Rows::with_columns(Arc::from(Vec::new())))),
         });
@@ -3950,6 +3999,7 @@ impl Connection {
             return Ok(0);
         }
         if self.is_graph_schema(sql) {
+            no_parameters(params)?;
             self.schema_statement(sh, sql)?;
             return Ok(0);
         }
@@ -3964,6 +4014,7 @@ impl Connection {
             return Ok(Rows::with_columns(Arc::from(Vec::new())));
         }
         if kind == Kind::Other && self.is_graph_schema(sql) {
+            no_parameters(params)?;
             return self.schema_statement(sh, sql)?.rows();
         }
         if vector_sql::mentions(sql)
@@ -3980,10 +4031,12 @@ impl Connection {
     /// of several statements always does.
     fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
         let parts = statements_of(sql);
-        if !parts
-            .iter()
-            .any(|p| graph_ddl::is_graph_statement(p) || self.is_graph_schema(p))
-        {
+        if !parts.iter().any(|p| {
+            // (what a DROP INDEX drops is known when it runs: a statement before it can change that)
+            graph_ddl::is_graph_statement(p)
+                || self.is_graph_schema(p)
+                || vector_sql::dropped_index(p).is_some()
+        }) {
             return self.execute_batch(sql);
         }
         // the same rule as a text without graph statements: one transaction, ended by a

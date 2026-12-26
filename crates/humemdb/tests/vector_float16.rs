@@ -703,6 +703,8 @@ fn in_and_case_compare_a_vector_as_equals_does() {
             "NOT d.embedding = '[0.123456789012,1]'",
             "NOT d.embedding IN ['[0.123456789012,1]']",
             "NOT d.embedding IN ['[0.123456789012,1]', $w]",
+            "NOT d.embedding IN [trim('[0.123456789012,1]')]",
+            "CASE d.embedding WHEN trim('[0.123456789012,1]') THEN false ELSE true END",
             "CASE d.embedding WHEN '[0.123456789012,1]' THEN false ELSE true END",
         ] {
             let params: Vec<(&str, Value)> = [
@@ -752,4 +754,31 @@ fn a_long_list_and_a_list_with_blanks_are_compared_with_a_vector() {
         found(&format!("d.embedding IN [{}]", items.join(", "))),
         Value::from(true)
     );
+}
+
+/// Text that the query gives stays text through a `WITH`, a stored text that holds a list is a list, and `CASE`s inside each
+/// other do not double the statement with each level.
+#[test]
+fn text_keeps_its_kind_and_nested_cases_stay_small_beside_a_vector() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, tags TEXT);
+         CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', dimensions = 2);
+         INSERT INTO doc VALUES (1, vector_from_json('[1,2]'), '[1, 2]');",
+    )
+    .unwrap();
+    for (test, want) in [
+        ("WITH d, '[1,2]' AS s RETURN d.embedding IN [s] AS r", false),
+        ("WITH d, d.tags AS s RETURN d.embedding IN [s] AS r", true),
+        ("RETURN d.embedding IN [d.tags] AS r", true),
+    ] {
+        let r = cypher(&db, &format!("MATCH (d:doc) {test}"), &[]);
+        assert_eq!(r[0][0], Value::from(want), "{test}");
+    }
+    let mut e = String::from("[1, 2]");
+    for _ in 0..25 {
+        e = format!("CASE {e} WHEN d.embedding THEN [1, 2] WHEN [2] THEN [3] ELSE [4] END");
+    }
+    let r = cypher(&db, &format!("MATCH (d:doc) RETURN {e} = [1, 2] AS r"), &[]);
+    assert_eq!(r[0][0], Value::from(true));
 }

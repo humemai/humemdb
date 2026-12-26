@@ -220,7 +220,7 @@ From 0.7.0, HumemDB opens a database with `PRAGMA secure_delete = ON`: what a de
 Other places can still hold a deleted row. To remove its data completely, after the delete:
 
 1. Optimize each full-text index that held it: `INSERT INTO humemdb_fts_<name>(humemdb_fts_<name>) VALUES('optimize')` for an index named `<name>`, or the same statement with the name of your own FTS5 table.
-2. Build each vector index that held it again: `DROP INDEX <name>`, which is a Cypher statement (`cypher()`), also for an index made in SQL, then the `CREATE VECTOR INDEX` statement that made it.
+2. Build each vector index that held it again: `DROP INDEX <name>`, then the `CREATE VECTOR INDEX` statement that made it.
 3. If you have run `ANALYZE`, run it again: its statistics can hold sample values of indexed columns.
 4. Run `VACUUM` once if the row was deleted by a version before 0.7.0, or with the setting off.
 5. If there are `-duckdb` files beside the database, they hold DuckDB's own copy, also one left from a time when DuckDB was on. Close the database and delete them: with DuckDB on, they are built again from the database.

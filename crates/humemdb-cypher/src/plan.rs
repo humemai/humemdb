@@ -3924,10 +3924,9 @@ impl Planner<'_> {
 
     /// `x`, the value of `e`, as it is compared with a stored vector of type `t`: the vector reads as floats, so a list is read
     /// the same way (1 equals 1.0), and so is each list in a list. A string that the query
-    /// gives is no list, whatever it holds; a column of text can hold a list.
+    /// gives or computes is no list, whatever it holds; a column of text can hold a list.
     fn beside_vector(&self, t: Option<VectorType>, e: &Expr, x: SExpr) -> SExpr {
-        let string = matches!(e, Expr::Str(_) | Expr::Param(..))
-            && self.b.type_of(self.m, e) == Type::String;
+        let string = !self.b.is_stored(e) && self.b.type_of(self.m, e) == Type::String;
         match t {
             Some(t) if !string && !self.is_vector_prop(e) => {
                 SExpr::Call(SqlFn::VectorList(t), vec![x])
@@ -4817,7 +4816,8 @@ impl Planner<'_> {
 
     /// Whether each `WHEN` of a simple `CASE` is written as `=`. The subject or a `WHEN` carries its JSON type (SQLite would
     /// compare '3' with a column of integers as the number), or the subject is read in a different way beside some of the
-    /// `WHEN`s: a list beside a stored vector and beside another list.
+    /// `WHEN`s: a list beside a stored vector and beside another list. (That writes the subject once for each `WHEN`, so not for
+    /// one that holds a `CASE`, which would double with each level.)
     fn kinded_case(&mut self, subject: &Expr, branches: &[(Expr, Expr)]) -> Result<bool, Error> {
         if self.json_kind(subject)?.is_some() {
             return Ok(true);
@@ -4828,6 +4828,13 @@ impl Planner<'_> {
                 return Ok(true);
             }
             read.push(self.b.vector_of(self.m, w));
+        }
+        let mut left = vec![subject];
+        while let Some(e) = left.pop() {
+            if matches!(e, Expr::Case(..)) {
+                return Ok(false);
+            }
+            left.extend(crate::resolve::children(e));
         }
         Ok(!self.is_vector_prop(subject) && read.windows(2).any(|r| r[0] != r[1]))
     }

@@ -752,7 +752,7 @@ Neo.ClientError.Statement.ParameterMissing: expected parameter $id
 
 ## Indexes and constraints
 
-`CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. The other constraints of Neo4j on a node label (`IS NODE KEY`, `IS NOT NULL`, `IS :: TYPE`) declare the graph schema: on a label that no table carries they make its node table, see [Declaring a graph in graph terms](mapping.md#declaring-a-graph-in-graph-terms), and a uniqueness constraint takes no `IF NOT EXISTS` there. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An index that you created in SQL is yours: drop it in SQL.
+`CREATE INDEX ... IF NOT EXISTS` and a uniqueness constraint on a property of a mapped label compile to SQLite indexes. The other constraints of Neo4j on a node label (`IS NODE KEY`, `IS NOT NULL`, `IS :: TYPE`) declare the graph schema: on a label that no table carries they make its node table, see [Declaring a graph in graph terms](mapping.md#declaring-a-graph-in-graph-terms), and a uniqueness constraint takes no `IF NOT EXISTS` there. `DROP INDEX` and `DROP CONSTRAINT` drop what HumemDB created. An ordinary index that you created in SQL is yours: drop it in SQL. SQL's `DROP INDEX` drops a vector or a full-text index too.
 
 The indexes of a traversal are another matter: `CREATE PROPERTY GRAPH` makes them from the mapping, and `DROP INDEX` can drop one by its name (`humemdb_traversal_<table>_<columns>`), see [Indexes for traversals](mapping.md#indexes-for-traversals).
 
@@ -910,7 +910,7 @@ SQLite: vector index: the vector column has an index of float16 vectors, and thi
 Up to `0.2.0` a vector under a vector index was JSON text; since `0.3.0` it is a blob of `dimensions * 4` bytes, packed 32-bit floats ([#484](https://github.com/humemai/humemdb/pull/484)). This is a breaking change with no compatibility path: text in a vector column is refused, and a database whose vector index was made by `0.2.0` or earlier is refused on a Cypher write to that vector, on `CREATE VECTOR INDEX`, and on a Cypher vector search of that index ([#497](https://github.com/humemai/humemdb/pull/497)), with the fix in the message. To migrate, check the column, drop the index, convert the column once, and make the index again (here for the table `note`, the column `embedding`, and the index `note_embedding` with 3 dimensions):
 
 1. `SELECT id, embedding FROM note WHERE typeof(embedding) = 'text' AND NOT (CASE WHEN json_valid(embedding) THEN json_type(embedding) = 'array' AND json_array_length(embedding) = 3 ELSE 0 END)` (SQL, `execute()`): text that is not a JSON array of 3 values, which the old index skipped. Correct each row or set it to `NULL` before you go on, because the new index refuses text and a blob of the wrong length.
-2. `DROP INDEX note_embedding` (Cypher, `cypher()`)
+2. `DROP INDEX note_embedding` (SQL or Cypher)
 3. `UPDATE note SET embedding = vector_from_json(embedding) WHERE typeof(embedding) = 'text' AND json_valid(embedding) AND json_type(embedding) = 'array'` (SQL, `execute()`)
 4. `` CREATE VECTOR INDEX note_embedding IF NOT EXISTS FOR (n:note) ON n.embedding OPTIONS {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}} `` (Cypher, `cypher()`)
 
@@ -1195,7 +1195,7 @@ error
 
 | Statement | What it does |
 |---|---|
-| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N, type = 'float16')]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. `type` is `'float32'` (the default) or [`'float16'`](#half-size-vectors-float16). The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
+| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N, type = 'float16')]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. `type` is `'float32'` (the default) or [`'float16'`](#half-size-vectors-float16). The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `DROP INDEX name` removes it, in SQL and in Cypher |
 | `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, and the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes), a [float16](#half-size-vectors-float16) blob, or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
 | `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: it walks the graph and can miss a row ([exact or approximate](#exact-or-approximate)). Otherwise it is an exact scan of the table |
 

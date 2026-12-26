@@ -425,7 +425,7 @@ fn the_pattern_after_the_unwind_starts_from_the_friends() {
          MATCH (f)-[:wrote]->(post:post), (post)-[:tagged]->(t:tag {id: knownId}), (post)-[:tagged]->(other:tag) \
          WHERE NOT t = other \
          WITH other.name AS name, count(post) AS posts RETURN name, posts ORDER BY posts DESC, name LIMIT 10";
-    assert_eq!(ints(&g.db, &ic9), [[3, 2], [2, 1]]);
+    assert_eq!(ints(&g.db, ic9), [[3, 2], [2, 1]]);
     assert!(rows(&g.db, ic6).is_empty());
     let run = Connection::open(g.dir.join("g.db")).unwrap();
     humemdb_conformance::register_functions(&run).unwrap();

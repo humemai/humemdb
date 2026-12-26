@@ -1,6 +1,6 @@
 # The HumemDB server: design of the first version
 
-Design note, 2026-12-25, for [#569](https://github.com/humemai/humemdb/issues/569) and the milestone 0.8.0. Nothing here is built. The parts marked *decided* are the owner's; the rest is the proposal that the issues of the milestone build and test.
+Design note, 2026-12-25, for [#569](https://github.com/humemai/humemdb/issues/569) and the milestone 0.9.0. Nothing here is built. The parts marked *decided* are the owner's; the rest is the proposal that the issues of the milestone build and test.
 
 ## What it is for
 

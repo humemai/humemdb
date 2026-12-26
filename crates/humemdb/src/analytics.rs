@@ -297,6 +297,8 @@ struct Keep {
     started: std::sync::atomic::AtomicU64,
     /// The position of the log that the copy was last seen to hold.
     at: std::sync::atomic::AtomicI64,
+    /// What a catch-up of this database takes beside its rows and changes.
+    base: crate::worth::CatchUpBase,
     /// Until when no background catch-up starts, and no routed read waits for the write lock, after a catch-up that
     /// could not write.
     pause: std::sync::Mutex<Option<std::time::Instant>>,
@@ -1295,6 +1297,11 @@ impl Database {
         (self.snapshot(schema_mark).ok() == Some(failure.schema)).then_some(failure)
     }
 
+    /// What a catch-up of this database takes beside its rows and changes, ns.
+    pub(crate) fn catch_up_base(&self) -> f64 {
+        self.shared.analytics.11.base.ns()
+    }
+
     /// Whether the copy's thread still has work, its tidying included (for the tests).
     #[doc(hidden)]
     pub fn copy_is_building(&self) -> bool {
@@ -1967,8 +1974,8 @@ impl Database {
         keep.started.store(total, Relaxed);
         // a read that arrives meanwhile and saves more than this waits for it
         let rows = keep.rows.load(Relaxed).max(0) as f64;
-        let price =
-            crate::worth::cost::catchup_ns(rows, i64::try_from(waiting).unwrap_or(i64::MAX));
+        let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
+        let price = crate::worth::cost::catchup_ns(keep.base.ns(), rows, waiting);
         let _ = self.start_work(Work::KeepUp, price as u64, None);
     }
 
@@ -2990,9 +2997,11 @@ fn step(
         };
         if applied {
             let at = if crate::copy_life::on_worker() { 4 } else { 1 };
+            let took = started.elapsed().as_nanos() as u64;
             state.10.add(at, 1);
-            state.10.add(at + 1, started.elapsed().as_nanos() as u64);
+            state.10.add(at + 1, took);
             state.10.add(at + 2, (high - from) as u64);
+            state.11.base.add(took as f64, side.rows, high - from);
         }
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
@@ -3678,6 +3687,47 @@ mod tests {
 
     thread_local! {
         static BEFORE_STALE_REMOVAL: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    #[test]
+    fn a_read_after_each_write_does_not_wait_for_a_slow_disk() {
+        // shadow mode tries the copy for every read, whatever it costs
+        if crate::routing::shadow_mode() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("humemdb-slow-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Database::open(dir.join("w.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, y INTEGER, x REAL);
+             WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 100000)
+             INSERT INTO t SELECT i, i % 30, i * 0.1 FROM s",
+        )
+        .unwrap();
+        db.query_on("SELECT count(*) FROM t", &[], crate::Engine::DuckDb)
+            .unwrap();
+        let ask = |sql: &str| {
+            db.execute("INSERT INTO t (y, x) VALUES (1, 1.0)", &[])
+                .unwrap();
+            db.query_routed(sql, &[]).unwrap()
+        };
+        // 100,000 rows are 45 ms on SQLite by the plan: the first read of a shape waits for one change
+        let first = ask("SELECT y, sum(x) FROM t GROUP BY y");
+        assert_eq!(first.engine, crate::Engine::DuckDb, "{}", first.reason);
+        let own = db.copy_work().read_catch_ups;
+        assert!(own > 0);
+        // the last two catch-ups took 100 ms for the disk alone: other shapes do not wait
+        for _ in 0..2 {
+            db.shared.analytics.11.base.add(1e8, 0, 1);
+        }
+        for f in ["min", "max"] {
+            let read = ask(&format!("SELECT y, {f}(x) FROM t GROUP BY y"));
+            assert_eq!(read.engine, crate::Engine::Sqlite, "{}", read.reason);
+        }
+        assert_eq!(db.copy_work().read_catch_ups, own);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // a build that is asked while the thread catches the copy up is not taken for that catch-up: it is done after it

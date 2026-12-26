@@ -653,7 +653,7 @@ impl Memo {
                 j.seen.stale &= !duck;
                 if duck
                     && let Some(e) = &j.est
-                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
+                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0, 0.0).duckdb
                 {
                     j.seen.beaten = 0;
                 }
@@ -661,7 +661,7 @@ impl Memo {
                 if !duck
                     && j.stays
                     && let Some(e) = &j.est
-                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0).duckdb
+                    && worth::decide(&e.clone().with_observed(j.seen), 0, 0.0, 0.0).duckdb
                 {
                     j.stays = false;
                     j.span = 0;
@@ -1148,7 +1148,8 @@ impl Database {
                     let Some(e) = est.as_ref() else {
                         return Ok(std::time::Duration::ZERO);
                     };
-                    let v = worth::decide(e, pending, self.shared.missed.get());
+                    let v =
+                        worth::decide(e, pending, self.shared.missed.get(), self.catch_up_base());
                     if pending > 0 && parse::plain_full_read(sql) {
                         return Err(PLAIN_READ.to_string());
                     }
@@ -1317,7 +1318,7 @@ impl Database {
             // a plan that the estimate cannot size is never sent to the copy: it stays on SQLite, and is remembered as such
             let stays = est
                 .as_ref()
-                .is_none_or(|e| !worth::decide(e, 0, 0.0).duckdb);
+                .is_none_or(|e| !worth::decide(e, 0, 0.0, 0.0).duckdb);
             // only a new estimate starts a window: a text read every second must still be judged again
             let by_time = stays && est.as_ref().is_some_and(|e| e.duck_observed_ns.is_some());
             if made && !varies {
@@ -1333,7 +1334,7 @@ impl Database {
                 // SQLite's time is kept when it is more than DuckDB's fixed cost, so that a shape that the plan sized too
                 // small can be judged again (`observe_sqlite`)
                 note(Some(Note::Seen));
-                let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0);
+                let v = worth::decide(est.as_ref().expect("stays"), 0, 0.0, 0.0);
                 return Err(format!(
                     "SQLite is enough even with no changes waiting: {}",
                     v.reason
@@ -1357,7 +1358,7 @@ impl Database {
                 .catch_up_price_ns
                 .load(std::sync::atomic::Ordering::Relaxed) as f64;
             let est = pre.with_observed(seen);
-            let v = worth::decide(&est, 0, 0.0);
+            let v = worth::decide(&est, 0, 0.0, 0.0);
             // no read waits for a retry of work that the writes outran
             if price > 0.0 && !self.copy_gave_up_for_log() && v.saving > price {
                 if quick_first(&est) {
@@ -1392,7 +1393,8 @@ impl Database {
         if (rebuild.is_some() || pending > 0) && parse::plain_full_read(sql) {
             return Err(PLAIN_READ.into());
         }
-        let verdict = worth::decide(&est, pending, self.shared.missed.get());
+        let base = self.catch_up_base();
+        let verdict = worth::decide(&est, pending, self.shared.missed.get(), base);
         // a catch-up that failed in the background fails again here: no read waits for it again until the schema
         // changes or a forced read runs; one that failed on a value, until the log moves (#823)
         if verdict.duckdb
@@ -1404,7 +1406,7 @@ impl Database {
         // background work that was not used since it was last started is paid for again by what was missed (#748)
         let debt = self.shared.judged.backoff();
         let missed = self.shared.missed.get();
-        let wait = worth::cost::catchup_ns(est.duck_rows, pending);
+        let wait = worth::cost::catchup_ns(base, est.duck_rows, pending);
         // after work that gave up for SQLite's log, a read that repays a catch-up by itself waits its turn too
         let gave_up = self.copy_gave_up_for_log();
         let own = gave_up && verdict.duckdb && pending > 0;
@@ -1418,7 +1420,7 @@ impl Database {
             }
             self.shared.missed.reset();
             note(Some(Note::Seen));
-            let price = worth::cost::catchup_ns(est.duck_rows, pending) as u64;
+            let price = worth::cost::catchup_ns(base, est.duck_rows, pending) as u64;
             return Err(match self.start_build(price) {
                 Started::Building => format!("SQLite: copy catching up (started in the background, no read waits for it). {}", verdict.reason),
                 Started::NoReader => "SQLite: the pool has no reader connection (`Options.readers` is 0), so no background catch-up of the copy starts; a forced read catches it up".to_string(),

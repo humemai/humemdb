@@ -15,3 +15,18 @@ cargo run --release -p humemdb-vector-index-bench -- --build BASE.bin QUERIES.bi
 ```
 
 It writes its database into `DIRECTORY`, which needs about three times the size of the vectors it reads.
+
+## The kit: beside HumemDB 0.7.0
+
+`kit/` measures the vector index of a commit (arm B) against that of HumemDB 0.7.0, vec1 flat (arm A, the published wheel), through the Python package: the same tables, the same statements, the same questions. Each answer is checked against an exact search. A search without a filter walks the graph in B and compares every row in A. Arm G is B built to walk the graph for every filter too; only its searches are measured, and beside B they show from how many selected rows the graph is faster than comparing them.
+
+| cell | what it measures |
+| --- | --- |
+| `build` | `CREATE VECTOR INDEX` over the rows that are there: time, peak memory, file bytes beside the table without index |
+| `first_search`, `search` | the first search of a new connection, then searches with no filter and with filters that keep 10% and 1% of the rows: time, recall@10, memory |
+| `write_single`, `write_batch`, `write_end` | insert, update, and delete, one and 1,000 in a transaction, with the index and without one, on disk |
+| `churn` | searches alone, then while another process writes |
+
+768 numbers is `wiki-cohere-768`; 384 is clustered vectors with a fixed seed. DuckDB is off.
+
+`bash kit/make_kit.sh COMMIT FOLDER` writes the kit folder; a Worker runs one label of it at a time with `OUT=<label> bash ./run_ab.sh`. The labels are at the top of `kit/run_ab.sh`. Give a timed label 2 cores.

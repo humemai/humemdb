@@ -58,6 +58,28 @@ refused inside a block
     - Outside a block, a read sees the last commit, and a write raises `ProgrammingError`, because the call holds the writer. In a `:memory:` database a read raises `ProgrammingError` too.
     - Inside a block, a read sees the rows inserted so far, and a write is part of the call. The block cannot end, and no second `executemany` with more than one chunk can start in it, until the call ends.
 
+## Keep the connection open
+
+Connect once when the program starts, run as many transactions as you like, and close at the end. When the last connection to a file closes, HumemDB copies the write-ahead log into the file, waits until the disk has it, and removes the log. That is right at the end of a program, and slow after each small write: connecting and closing around every transaction can cost a thousand times the transaction itself.
+
+`with humemdb.connect(...) as conn:` commits at the end and does not close, as in Python's `sqlite3`. To close as well, use `contextlib.closing`:
+
+```python
+from contextlib import closing
+
+with closing(humemdb.connect("memory.db")) as conn:
+    for body in ("first", "second"):
+        with conn.transaction():
+            conn.execute("INSERT INTO note(body) VALUES (?)", (body,))
+    print(conn.execute("SELECT count(*) FROM note").fetchone()[0])
+```
+
+```text
+3
+```
+
+A program that ends without `close()` loses no committed row. To copy the file, close every connection first. While one is open, make the copy with `VACUUM INTO 'copy.db'`.
+
 ## Read-only transactions
 
 A block takes the write lock, so writers wait until it ends. When several reads have to fit together and nothing is written, such as a memory, its relationships, and its history, use a read-only one:

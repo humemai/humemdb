@@ -259,8 +259,9 @@ impl Nearest<'_> {
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let (mut idle, mut last) = (0, f32::NEG_INFINITY);
         for (looks, id) in found {
-            // rows of the same code are read all: nothing but the vector tells which is nearer
-            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) && looks > last {
+            // rows of the same code are read all: nothing but the vector tells which is nearer. So are those whose codes are at no
+            // distance, which the rounding of `f32` can put a little below zero, in any order
+            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) && looks > last.max(0.0) {
                 break;
             }
             last = looks;

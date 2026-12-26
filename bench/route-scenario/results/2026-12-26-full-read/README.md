@@ -17,6 +17,6 @@ A `SELECT` with no filter, grouping, sort, or join, on SQLite and on the DuckDB 
 
 Times in ms: the median of three rounds, each the median of up to 9 reads. A ratio above 1 means that DuckDB is slower. Both engines gave the same rows in every cell (a checksum per read).
 
-Commit `7eb442a1`, Intel Core i9-12900HK (turbo off), DuckDB on 2 threads, other jobs on the machine. The Rust program names the engine (`query_on`). The Python package cannot, so its DuckDB side holds the reads that `cursor.engine` says the copy answered. Since this result the router keeps a read of every column on SQLite, so the Python side of those rows cannot be measured again with this kit.
+`main` at `db06478e` with this kit added, Intel Core i9-12900HK (turbo off), DuckDB on 2 threads, other jobs on the machine. The Rust program names the engine (`query_on`). The Python package cannot, so its DuckDB side holds the reads that `cursor.engine` says the copy answered. Since this result the router keeps a read of every column on SQLite, so the Python side of those rows cannot be measured again with this kit.
 
 The lines are in `r1.jsonl` to `r3.jsonl`, one for each table, read, size, and engine; `../../full-read` holds the kit.

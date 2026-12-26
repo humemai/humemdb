@@ -1301,9 +1301,9 @@ def op_vec(rec, sc):
         def scan(a, i):
             v = qs[i % 200].tobytes()
             if a.kind == "hdb":
-                sql = "select id from v order by vector_distance(embedding, ?, 'cosine') limit 10"
+                sql = "select id from v where embedding is not null order by vector_distance(embedding, ?, 'cosine') limit 10"
             else:
-                sql = "select id from v order by vec_distance_cosine(embedding, ?) limit 10"
+                sql = "select id from v where embedding is not null order by vec_distance_cosine(embedding, ?) limit 10"
             return a.conn.execute(sql, (v,)).fetchall()
 
         h, b = per_call(arms, scan, 40 if n >= 100_000 else 200, warm=3)

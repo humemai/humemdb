@@ -1138,6 +1138,16 @@ impl Mapping {
                 broken.insert(r.name.clone(), fix);
                 continue;
             }
+            if r.kind == "VECTOR" && parse_json_strings(&r.columns).is_none_or(|c| c.len() != 1) {
+                let fix = format!(
+                    "the vector index {} is broken: its record in humemdb_objects does not name one \
+                     column: run DROP INDEX `{}`, then CREATE VECTOR INDEX on the column again",
+                    r.name,
+                    r.name.replace('`', "``")
+                );
+                broken.insert(r.name.clone(), fix);
+                continue;
+            }
             if find("table", &r.object).is_none() {
                 problem = Some(format!("its search table {} is gone", r.object));
             }

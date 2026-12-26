@@ -56,7 +56,7 @@ fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
             v.len()
         ));
     }
-    Ok(S::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect()))
+    Ok(S::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect()))
 }
 
 /// Register the helper that the index path calls.

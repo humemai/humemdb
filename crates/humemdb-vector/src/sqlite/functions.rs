@@ -47,7 +47,7 @@ pub fn floats(who: &str, v: ValueRef<'_>) -> Result<Vec<f32>> {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|c| f32::from_ne_bytes(*c))
+                .map(|c| f32::from_le_bytes(*c))
                 .collect();
             if v.iter().any(|x| !x.is_finite()) {
                 return refuse(format!(

@@ -366,3 +366,44 @@ fn a_kill_during_the_conversion_leaves_the_old_file() {
         converted(&Database::open(old.file()).unwrap());
     }
 }
+
+/// An old index whose table was dropped and whose name another virtual table has by now: only a
+/// table of `vec1` is removed.
+#[test]
+fn another_virtual_table_under_the_name_of_an_old_index_is_left_alone() {
+    let old = Old::new("replaced");
+    let raw = rusqlite::Connection::open(old.file()).unwrap();
+    let table: String = raw
+        .query_row(
+            "SELECT object FROM humemdb_objects WHERE name = 'doc vectors' AND kind = 'VECTOR' \
+             AND type = 'table' AND object NOT LIKE 'humemdb\\_key\\_%' ESCAPE '\\'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    raw.execute_batch(&format!(
+        "PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = '{table}'; \
+         PRAGMA writable_schema = RESET; \
+         DROP TABLE \"{table}_config\"; DROP TABLE \"{table}_base\"; DROP TABLE \"{table}_idx\"; \
+         DROP TABLE \"{table}_model\"; DROP TABLE \"{table}_meta\"; \
+         CREATE VIRTUAL TABLE \"{table}\" USING fts5(body); \
+         INSERT INTO \"{table}\" VALUES ('mine')"
+    ))
+    .unwrap();
+    drop(raw);
+    let db = Database::open(old.file()).unwrap();
+    assert_eq!(
+        rows(&db, &format!("SELECT body FROM \"{table}\"")),
+        [[Value::Text("mine".into())]]
+    );
+    for own in ["config", "data", "idx"] {
+        assert_eq!(
+            rows(
+                &db,
+                &format!("SELECT count(*) FROM sqlite_schema WHERE name = '{table}_{own}'")
+            ),
+            [ids(&[1])],
+            "{own}"
+        );
+    }
+}

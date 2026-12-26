@@ -435,6 +435,43 @@ pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
     })
 }
 
+/// What is left of an index whose `_meta` table is gone, so that [`drop_index`] cannot tell it: the
+/// tables that have the columns of an index's own and the empty index of the column. Anything else
+/// under those names stays. For a caller that has its own record of the index; the triggers on the
+/// indexed table are that record's to name.
+pub fn drop_remains(conn: &Connection, name: &str) -> Result<()> {
+    check_name(name)?;
+    let p = index::prefix(name);
+    whole(conn, || {
+        for (table, columns) in [
+            ("code", "slot,id,code"),
+            ("link", "slot,links"),
+            ("log", "seq,token,slots,gone"),
+            ("first", "id,v"),
+        ] {
+            let ours: bool = conn.query_row(
+                "SELECT ifnull(group_concat(name, ','), '') = ?2 \
+                 FROM (SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid)",
+                [format!("{p}_{table}"), columns.to_owned()],
+                |r| r.get(0),
+            )?;
+            if ours {
+                conn.execute_batch(&format!("DROP TABLE main.{p}_{table}"))?;
+            }
+        }
+        let ours: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema \
+             WHERE type = 'index' AND name = ?1 AND sql LIKE '% WHERE 0')",
+            [format!("{p}_column")],
+            |r| r.get(0),
+        )?;
+        if ours {
+            conn.execute_batch(&format!("DROP INDEX main.{p}_column"))?;
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

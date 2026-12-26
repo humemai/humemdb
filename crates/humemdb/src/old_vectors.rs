@@ -12,10 +12,9 @@ use crate::{Connection, Error, Result, Shared, catalog, failpoints, make_vector_
 type OldIndex = (String, String, Option<String>);
 
 /// The old indexes that are not converted yet, with the trigger that says which key they follow.
-const OLD: &str = "SELECT o.name, o.object, (SELECT t.sql FROM main.humemdb_objects AS t \
+const OLD: &str = "SELECT o.name, o.object, s.sql, (SELECT t.sql FROM main.humemdb_objects AS t \
     WHERE t.name = o.name AND t.object = o.object || '_delete') FROM main.humemdb_objects AS o \
     JOIN main.sqlite_schema AS s ON s.type = 'table' AND s.name = o.object \
-    AND s.sql LIKE 'CREATE VIRTUAL TABLE%' \
     WHERE o.kind = 'VECTOR' AND o.type = 'table' AND o.object GLOB ?1 || '*'";
 
 impl Connection {
@@ -51,10 +50,15 @@ impl Connection {
             return Ok(Vec::new());
         }
         let mut st = self.conn.prepare(OLD)?;
-        let found = st.query_map([OLD_VECTOR_PREFIX], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        let mut rows = st.query([OLD_VECTOR_PREFIX])?;
+        let mut old = Vec::new();
+        while let Some(r) = rows.next()? {
+            // only a table of `vec1` is removed: another one of the name is a person's own
+            if catalog::is_vec1(&r.get::<_, String>(2)?) {
+                old.push((r.get(0)?, r.get(1)?, r.get(3)?));
+            }
+        }
+        Ok(old)
     }
 
     fn convert(&self, sh: &Shared) -> Result<()> {

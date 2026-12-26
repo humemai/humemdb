@@ -839,7 +839,7 @@ fn elements(a: Arg<'_>, not_zero: bool) -> Option<Vec<f64>> {
 
 /// The 32-bit floats of a blob, in machine byte order.
 fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c))
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c))
 }
 
 /// A blob of packed 32-bit floats as the JSON list of its elements.
@@ -913,7 +913,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
         )));
     }
     Ok(Out::Blob(
-        x.iter().flat_map(|n| (*n as f32).to_ne_bytes()).collect(),
+        x.iter().flat_map(|n| (*n as f32).to_le_bytes()).collect(),
     ))
 }
 

@@ -15,29 +15,146 @@ use rusqlite::Connection;
 
 use crate::Result;
 
-/// True of a table `s` that SQLite's `vec1` made for a table of its own, which a person made with
-/// HumemDB 0.7 or older. SQLite does not know it as a shadow table, and nothing can read it.
-pub(crate) const OF_VEC1: &str = "EXISTS (SELECT 1 FROM main.sqlite_schema AS v \
-    WHERE v.sql LIKE 'CREATE VIRTUAL TABLE%' \
-    AND ltrim(substr(v.sql, instr(upper(v.sql), 'USING') + 5), char(9, 10, 13, 32, 34, 39, 91, 96)) LIKE 'vec1%' \
-    AND s.name IN (v.name || '_config', \
-    v.name || '_base', v.name || '_idx', v.name || '_model', v.name || '_meta'))";
+/// The tables that SQLite's `vec1` made for a table of its own, which a person made with HumemDB
+/// 0.7 or older. SQLite does not know them as shadow tables, and nothing can read them.
+pub(crate) fn vec1_shadows(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut st = db.prepare(
+        "SELECT name, sql FROM main.sqlite_schema \
+         WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+    )?;
+    let mut rows = st.query([])?;
+    let mut shadows = BTreeSet::new();
+    while let Some(r) = rows.next()? {
+        let (name, sql): (String, String) = (r.get(0)?, r.get(1)?);
+        if is_vec1(&sql) {
+            shadows
+                .extend(["config", "base", "idx", "model", "meta"].map(|s| format!("{name}_{s}")));
+        }
+    }
+    Ok(shadows)
+}
+
+/// Whether a virtual table was declared `USING vec1`: the module is the token after the `USING`
+/// that follows the table's name, so a quoted name that contains the word does not count.
+pub(crate) fn is_vec1(sql: &str) -> bool {
+    let mut tokens = Tokens(sql);
+    let mut next = || tokens.next();
+    // CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module
+    let word =
+        |t: Option<Token>, w: &str| matches!(t, Some(Token::Word(x)) if x.eq_ignore_ascii_case(w));
+    if !(word(next(), "create") && word(next(), "virtual") && word(next(), "table")) {
+        return false;
+    }
+    let mut t = next();
+    if word(t.clone(), "if") {
+        if !(word(next(), "not") && word(next(), "exists")) {
+            return false;
+        }
+        t = next();
+    }
+    // the name, with a schema before it
+    if !matches!(t, Some(Token::Word(_) | Token::Quoted(_))) {
+        return false;
+    }
+    t = next();
+    if matches!(t, Some(Token::Punct('.'))) {
+        next();
+        t = next();
+    }
+    if !word(t, "using") {
+        return false;
+    }
+    matches!(next(), Some(Token::Word(m) | Token::Quoted(m)) if m.eq_ignore_ascii_case("vec1"))
+}
+
+#[derive(Clone)]
+enum Token {
+    Word(String),
+    Quoted(String),
+    Punct(char),
+}
+
+/// SQLite's tokens, as far as a `CREATE VIRTUAL TABLE` head needs: blanks and comments skipped,
+/// quoted names (`"x"`, `'x'`, `` `x` ``, `[x]`) one token each.
+struct Tokens<'a>(&'a str);
+
+impl Iterator for Tokens<'_> {
+    type Item = Token;
+
+    fn next(&mut self) -> Option<Token> {
+        loop {
+            // SQLite's tokenizer skips space, \t, \n, \f and \r only (not \v, not U+00A0)
+            let s = self.0.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
+            if let Some(r) = s.strip_prefix("--") {
+                self.0 = r.split_once('\n').map_or("", |(_, tail)| tail);
+            } else if let Some(r) = s.strip_prefix("/*") {
+                self.0 = r.split_once("*/").map_or("", |(_, tail)| tail);
+            } else {
+                self.0 = s;
+                break;
+            }
+        }
+        let first = self.0.chars().next()?;
+        if let Some(close) = match first {
+            '"' | '\'' | '`' => Some(first),
+            '[' => Some(']'),
+            _ => None,
+        } {
+            let mut text = String::new();
+            let mut rest = &self.0[1..];
+            loop {
+                match rest.find(close) {
+                    None => {
+                        self.0 = "";
+                        return Some(Token::Quoted(text + rest));
+                    }
+                    Some(i) => {
+                        text.push_str(&rest[..i]);
+                        rest = &rest[i + close.len_utf8()..];
+                        // a doubled quote is one quote inside the name
+                        if close != ']' && rest.starts_with(close) {
+                            text.push(close);
+                            rest = &rest[close.len_utf8()..];
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            self.0 = rest;
+            return Some(Token::Quoted(text));
+        }
+        // SQLite's identifier characters: ASCII letters, digits, `_`, `$`, and every character
+        // outside ASCII (`v🚀` is one name)
+        let id_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii();
+        if id_char(first) && first != '$' {
+            let end = self.0.find(|c: char| !id_char(c)).unwrap_or(self.0.len());
+            let (w, rest) = self.0.split_at(end);
+            self.0 = rest;
+            return Some(Token::Word(w.to_owned()));
+        }
+        self.0 = &self.0[first.len_utf8()..];
+        Some(Token::Punct(first))
+    }
+}
 
 /// The user's tables, in the order they were created: no internal, virtual, or shadow table.
 pub(crate) fn read_catalog(db: &Connection) -> Result<Catalog> {
     let mut names = Vec::new();
     {
-        let mut st = db.prepare(&format!(
+        let mut st = db.prepare(
             "SELECT s.name FROM sqlite_schema s \
              JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
-             WHERE s.type = 'table' AND t.type = 'table' AND NOT {OF_VEC1} \
-             AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY s.rowid"
-        ))?;
+             WHERE s.type = 'table' AND t.type = 'table' \
+             AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY s.rowid",
+        )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             names.push(r.get::<_, String>(0)?);
         }
     }
+    let shadows = vec1_shadows(db)?;
+    names.retain(|n| !shadows.contains(n));
     let enforced: bool = db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
     let mut tables = Vec::with_capacity(names.len());
     for name in names {
@@ -607,4 +724,38 @@ pub(crate) fn traversal_drop(db: &Connection) -> Result<()> {
         [traversal::RECORD_KIND],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod vec1_tests {
+    use super::is_vec1;
+
+    #[test]
+    fn using_may_follow_any_white_space() {
+        assert!(is_vec1("CREATE VIRTUAL TABLE v USING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE v\nUSING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE v\tUSING\r\n  vec1 (a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v USING fts5(a)"));
+        assert!(!is_vec1("CREATE TABLE reusing_vec1(a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v USING vec10(a)"));
+        // the module is read from the declaration, not from inside a quoted name
+        assert!(!is_vec1(
+            "CREATE VIRTUAL TABLE \"notes\tusing vec1\" USING fts5(a)"
+        ));
+        assert!(!is_vec1("CREATE TABLE \"notes\tusing vec1_model\" (a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE \"a using b\" USING vec1(a)"));
+        assert!(is_vec1(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS main.[v] /* using x */ USING -- c\n vec1(a)"
+        ));
+        // a name with characters outside ASCII is one name, as SQLite reads it
+        assert!(is_vec1("CREATE VIRTUAL TABLE v🚀 USING vec1(vector)"));
+        assert!(is_vec1(
+            "CREATE VIRTUAL TABLE notizen_für_später USING vec1(a)"
+        ));
+        // U+00A0 is not white space to SQLite: a table named by one non-breaking space
+        assert!(is_vec1("CREATE VIRTUAL TABLE \u{a0} USING vec1(a)"));
+        assert!(is_vec1("CREATE VIRTUAL TABLE \u{a0}\u{a0}x USING vec1(a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE \u{a0} USING fts5(a)"));
+        assert!(!is_vec1("CREATE VIRTUAL TABLE v🚀 USING fts5(a)"));
+    }
 }

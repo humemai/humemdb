@@ -20,8 +20,8 @@ mod sqlite;
 
 pub use sqlite::{
     COMPARE_UP_TO, ForkLock, Keys, Metric, column_renamed, compared_bytes, compares_all,
-    create_index, create_index_over_keys, drop_index, floats, has_index, lock_for_fork, register,
-    table_renamed,
+    create_index, create_index_over_keys, drop_index, drop_remains, floats, has_index,
+    lock_for_fork, register, table_renamed,
 };
 #[doc(hidden)]
 pub use sqlite::{Tuning, compared_all, register_tuned};

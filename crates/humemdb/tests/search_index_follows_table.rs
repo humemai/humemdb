@@ -351,3 +351,89 @@ fn a_search_after_a_rename_outside_never_panics() {
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A full-text index `a-b` and a vector index `a_2db` give one name to `humemdb-vector`: a rename
+/// of the first one's table or column leaves the other one alone.
+#[test]
+fn a_rename_leaves_the_vector_index_of_another_table_alone() {
+    let (db, _, dir) = file("same-name");
+    db.execute_batch(
+        "CREATE TABLE w(id INTEGER PRIMARY KEY, e TEXT); CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX `a-b` IF NOT EXISTS FOR (n:w) ON EACH [n.e]",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX a_2db ON z(e) WITH (metric = 'l2')",
+        &[],
+    )
+    .unwrap();
+    db.execute("ALTER TABLE w RENAME COLUMN e TO body", &[])
+        .unwrap();
+    db.execute("ALTER TABLE w RENAME TO w2", &[]).unwrap();
+    db.execute("INSERT INTO z VALUES (2, vector_from_json('[0, 1]'))", &[])
+        .unwrap();
+    assert_eq!(nearest(&db, "[0, 1]"), Ok(vec![2]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An index that lost its `_meta` table is refused, and `DROP INDEX` removes what is left of it, so
+/// that it can be made again.
+#[test]
+fn an_index_without_its_meta_table_can_be_dropped_and_made_again() {
+    let (db, path, dir) = file("no-meta");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE humemdb_vector_zv_meta")
+        .unwrap();
+    let e = nearest(&db, "[1, 0]").unwrap_err();
+    assert!(e.contains("DROP INDEX"), "{e}");
+    db.cypher("DROP INDEX zv", &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A record that names no column is a broken index, not a panic.
+#[test]
+fn a_record_without_a_column_refuses_the_index() {
+    let (db, path, dir) = file("no-column");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE humemdb_objects SET columns = '[]' WHERE name = 'zv'; CREATE TABLE bump(a)",
+        )
+        .unwrap();
+    let e = db
+        .cypher(
+            "CALL db.index.vector.queryNodes('zv', 1, [1.0, 0.0]) YIELD node RETURN node.id",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("does not name one column"), "{e}");
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]), "the exact scan");
+    db.cypher("DROP INDEX zv", &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}

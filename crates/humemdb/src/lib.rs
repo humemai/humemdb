@@ -3623,8 +3623,9 @@ impl Connection {
         ended
     }
 
-    /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. An index that is
-    /// not converted is not there, and another index can have the name that it would get.
+    /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. A full-text index
+    /// is none, nor is an index that is not converted, and another index can have the name that
+    /// either would get.
     fn each_vector_index(
         &self,
         names: &[String],
@@ -3632,13 +3633,14 @@ impl Connection {
     ) -> Result<()> {
         for name in names {
             let index = humemdb_cypher::vector_index_name(name);
-            let old: bool = self.conn.query_row(
+            let converted: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM main.humemdb_objects WHERE name = ?1 \
-                 AND kind = 'VECTOR' AND object GLOB ?2 || '*')",
+                 AND kind = 'VECTOR') AND NOT EXISTS (SELECT 1 FROM main.humemdb_objects \
+                 WHERE name = ?1 AND kind = 'VECTOR' AND object GLOB ?2 || '*')",
                 [name, humemdb_cypher::OLD_VECTOR_PREFIX],
                 |r| r.get(0),
             )?;
-            if !old && humemdb_vector::has_index(&self.conn, &index)? {
+            if converted && humemdb_vector::has_index(&self.conn, &index)? {
                 f(&index)?;
             }
         }
@@ -3861,7 +3863,9 @@ impl Connection {
             let found = mapping.search.iter().find(|s| {
                 s.kind == SearchKind::Vector(want)
                     && s.table.eq_ignore_ascii_case(table)
-                    && s.columns[0].eq_ignore_ascii_case(column)
+                    && s.columns
+                        .first()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(column))
             })?;
             // an index that does not fit its table answers from the old one: refused (#817)
             if let Some(fix) = mapping.broken_index(&found.name) {
@@ -5295,9 +5299,12 @@ impl Connection {
                     make_vector_index(&self.conn, new)?;
                 }
                 Step::DropVectorIndex { index } => {
-                    // an index that lost its tables is still in the record, which this statement clears
+                    // an index that lost its tables is still in the record, which this statement
+                    // clears; what is left of them goes with it
                     if humemdb_vector::has_index(&self.conn, index)? {
                         humemdb_vector::drop_index(&self.conn, index)?;
+                    } else {
+                        humemdb_vector::drop_remains(&self.conn, index)?;
                     }
                 }
                 Step::Execute { sql, binds: b } => {

@@ -2508,19 +2508,20 @@ fn capture_triggers(c: &Connection) -> Result<Vec<String>> {
 fn tables(c: &Connection) -> Result<Vec<Table>> {
     let mut names = Vec::new();
     {
-        let mut st = c.conn.prepare(&format!(
+        let mut st = c.conn.prepare(
             "SELECT s.name FROM main.sqlite_schema s \
              JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
              WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
              AND s.name NOT LIKE 'humemdb\\_%' ESCAPE '\\' AND t.type = 'table' AND NOT t.wr \
-             AND NOT {} ORDER BY s.name",
-            catalog::OF_VEC1
-        ))?;
+             ORDER BY s.name",
+        )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             names.push(r.get::<_, String>(0)?);
         }
     }
+    let shadows = catalog::vec1_shadows(&c.conn)?;
+    names.retain(|n| !shadows.contains(n));
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         // every column SQLite can select: the generated ones too, not the hidden ones of a virtual table

@@ -1565,7 +1565,7 @@ fn document(columns: &[(String, ColumnType)], row: Vec<Value>) -> Result<String>
                 b.as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|c| finite(name, shortest(f32::from_ne_bytes(*c))))
+                    .map(|c| finite(name, shortest(f32::from_le_bytes(*c))))
                     .collect::<Result<_>>()?,
             ),
             Value::Blob(_) => {

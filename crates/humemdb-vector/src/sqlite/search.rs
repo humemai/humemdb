@@ -21,7 +21,7 @@ use super::index::{self, Meta, Open};
 use super::{Metric, Session, compares_all, fail};
 use crate::distance::{self, Glance};
 use crate::graph::{self, prepare};
-use crate::store::{Changes, View};
+use crate::store::{Changes, START, View};
 
 const FUNCTION: &str = "humemdb_vector_search";
 
@@ -312,6 +312,8 @@ fn candidates(
     let mut taken = u.open.take().filter(|o| o.is(stamp, &base));
     let mut own;
     let mut fresh;
+    // the rows written since what this connection sees, where the copy is ahead of it
+    let mut ahead = 0;
     let changes: &mut Changes = match &mut taken {
         Some(open) => {
             if let Some(store) = &open.own {
@@ -324,6 +326,7 @@ fn candidates(
             let Some(ids) = base.history.after(stamp.seq) else {
                 return Ok(None);
             };
+            ahead = ids.len();
             written = ids;
             own = Changes::default();
             &mut own
@@ -345,7 +348,21 @@ fn candidates(
     })
     .len();
     // a `k` of the size of the index asks for every row anyway; below, the search list is never longer than the index
-    if compares_all(len, session.tuning.exact_up_to.max(k)) {
+    let limit = session.tuning.exact_up_to.max(k);
+    // the newer copy has up to `ahead` rows more or fewer than this connection sees: where that
+    // decides which way the search goes, its own rows are counted, so that one view of the database
+    // is searched one way
+    let seen = if len.saturating_sub(ahead) <= limit && limit < len.saturating_add(ahead) {
+        conn.query_row(
+            // but for the start point of the graph, which holds no row
+            &format!("SELECT count(*) FROM main.{}_code WHERE slot <> ?1", meta.p),
+            [START],
+            |r| r.get::<_, i64>(0),
+        )? as usize
+    } else {
+        len
+    };
+    if compares_all(seen, limit) {
         u.open = taken;
         return Ok(None);
     }
@@ -420,4 +437,64 @@ fn search(
         return exact(conn, nearest(), allowed);
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use parking_lot::Mutex;
+
+    use super::super::{Tuning, add, create_index};
+    use super::*;
+
+    /// A transaction that sees as many rows as are compared all goes on comparing them all when
+    /// another connection has written one more and the shared copy holds it.
+    #[test]
+    fn a_copy_ahead_of_the_snapshot_does_not_change_which_way_it_is_searched() {
+        let path =
+            std::env::temp_dir().join(format!("humemdb-vector-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let open = || {
+            let conn = Connection::open(&path).unwrap();
+            conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+                .unwrap();
+            let session = Arc::new(Session {
+                tuning: Tuning {
+                    exact_up_to: 300,
+                    ..Tuning::default()
+                },
+                used: Mutex::default(),
+            });
+            add(&conn, session.clone()).unwrap();
+            (conn, session)
+        };
+        let insert = |conn: &Connection, id: i64| {
+            let v: Vec<u8> = [(id % 20) as f32, (id / 20) as f32]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect();
+            conn.execute("INSERT INTO t(id, v) VALUES(?1, ?2)", (id, v))
+                .unwrap();
+        };
+        let walks = |conn: &Connection, session: &Session| {
+            let meta = Meta::read(conn, "i").unwrap();
+            candidates(conn, session, &meta, &[1.0, 1.0], 3, None)
+                .unwrap()
+                .is_some()
+        };
+        let (reader, own) = open();
+        reader
+            .execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        (1..=300).for_each(|id| insert(&reader, id));
+        create_index(&reader, "i", "t", "v", 2, Metric::L2).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        assert!(!walks(&reader, &own));
+        let (writer, other) = open();
+        insert(&writer, 301);
+        assert!(walks(&writer, &other), "the shared copy now holds 301 rows");
+        assert!(!walks(&reader, &own), "the transaction still sees 300");
+        reader.execute_batch("COMMIT").unwrap();
+        drop((reader, writer));
+        std::fs::remove_file(path).unwrap();
+    }
 }

@@ -1,3 +1,7 @@
+# Unreleased
+
+- Cypher: a path without an upper bound that other patterns join, as in `MATCH (who:Person)<-[:WROTE]-(p:Post)<-[:REPLY_OF*0..]-(m) RETURN who.id, count(m)`, is listed once and then searched by the nodes it starts and ends at, where the schema allows each node at most one relationship to go on by: a foreign key column such as `comment.parent`, or a relationship table with a `UNIQUE` column. It was read again from start to end for each row beside it, so the cost grew with the square of the data. Other paths, and any path beside one of them, a path in a `MATCH` after another clause, and a statement that may need only the first paths (a `LIMIT` with no aggregation before it, an `EXISTS { }`) keep the earlier form ([#1093](https://github.com/humemai/humemdb/issues/1093)).
+
 # Changes in 0.7.0
 
 0.7.0 is about the work that agents do. Cypher has date maths ("the last 7 days"), `UNION`, list comprehensions, paths without an upper bound, and statements that go on after a write. `import_arrow` loads data from pyarrow, Polars, pandas, DuckDB, and Parquet files that one of these has read. More heavy reads may run on the DuckDB copy, always with SQLite's answer, and small reads and writes cost less.

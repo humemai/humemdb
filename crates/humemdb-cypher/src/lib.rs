@@ -25,6 +25,7 @@ mod seed;
 pub mod syntax;
 pub mod temporal;
 pub mod traversal;
+mod walk_ends;
 pub mod write;
 
 use std::fmt;

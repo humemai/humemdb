@@ -1218,9 +1218,9 @@ pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
 pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
 /// The support matrix ids of `DELETE` and `DETACH DELETE`.
-const CHOICE_FIX: &str = "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH";
 pub(crate) const DELETE: &str = "write.delete";
 pub(crate) const DETACH_DELETE: &str = "write.detach_delete";
+const CHOICE_FIX: &str = "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH";
 const DELETE_FIX: &str = "DELETE takes variables that a MATCH binds to nodes or relationships: match what to delete, as in MATCH (n:Label {key: $key}) DELETE n, or UNWIND the list and match each";
 
 /// The labels of a node source.

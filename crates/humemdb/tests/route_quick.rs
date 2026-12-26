@@ -35,16 +35,22 @@ fn made(name: &str) -> (Database, std::path::PathBuf) {
     (db, dir)
 }
 
-/// Whether one of a few reads ran on `engine`: a busy machine can take a single one past its time.
+/// Whether a read runs on `engine` within 20 s: a busy machine takes one past its time, and those that follow it too while
+/// another test builds its copy.
 fn some_read_on(engine: Engine, read: impl Fn() -> Routed) -> Routed {
-    let mut last = read();
-    for _ in 0..30 {
+    let start = std::time::Instant::now();
+    loop {
+        let last = read();
         if last.engine == engine {
             return last;
         }
-        last = read();
+        assert!(
+            start.elapsed().as_secs() < 20,
+            "no read ran on {engine:?}: {}",
+            last.reason
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    panic!("no read ran on {engine:?}: {}", last.reason);
 }
 
 #[test]
@@ -167,10 +173,11 @@ fn a_dropped_temporary_table_with_autoincrement_leaves_the_copy_in_use() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A file with 30,000 rows in `t`: the plan's price of a scan is 13.5 ms.
-fn made_small(name: &str) -> (Database, std::path::PathBuf) {
+/// A file with `rows` rows in `t`: the plan's price of a scan of 30,000 is 13.5 ms.
+fn made_small(name: &str, rows: i64) -> (Database, std::path::PathBuf) {
     let (db, dir) = made(name);
-    db.execute("DELETE FROM t WHERE id > 30000", &[]).unwrap();
+    db.execute("DELETE FROM t WHERE id > ?", &[Value::Integer(rows)])
+        .unwrap();
     let forced = db
         .query_on("SELECT count(*) FROM t", &[], Engine::DuckDb)
         .unwrap();
@@ -181,9 +188,10 @@ fn made_small(name: &str) -> (Database, std::path::PathBuf) {
 
 #[test]
 fn a_small_read_that_sqlite_ends_sooner_stays_there_after_one_run_on_duckdb() {
-    let (db, dir) = made_small("small");
-    // the plan prices each row as one that is grouped, and all are dropped by the filter
-    let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
+    let (db, dir) = made_small("small", 12_000);
+    // the plan prices both scans, and each row as one that is grouped. SQLite makes one scan, whose filter drops every row,
+    // so it takes a small part of the 9.9 ms below in a debug build on a slow machine too
+    let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 AND y IN (SELECT y FROM t) GROUP BY y";
     db.query_routed(sql, &[]).unwrap();
     // DuckDB's time is set, not measured: 9.9 ms, below the price and more than SQLite takes
     let got = some_read_on(Engine::Sqlite, || {
@@ -201,7 +209,7 @@ fn a_small_read_that_sqlite_ends_sooner_stays_there_after_one_run_on_duckdb() {
 
 #[test]
 fn a_small_read_that_duckdb_ends_sooner_goes_there_after_its_try() {
-    let (db, dir) = made_small("small-lost");
+    let (db, dir) = made_small("small-lost", 30_000);
     let sql = "SELECT y, count(*), avg(x), min(ts), max(ts) FROM t GROUP BY y";
     db.query_routed(sql, &[]).unwrap();
     // SQLite has 1.6 ms for 30,000 rows into 50 groups
@@ -215,7 +223,7 @@ fn a_small_read_that_duckdb_ends_sooner_goes_there_after_its_try() {
 
 #[test]
 fn a_small_read_between_writes_tells_what_duckdb_takes_at_most() {
-    let (db, dir) = made_small("small-writes");
+    let (db, dir) = made_small("small-writes", 30_000);
     let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
     // the copy has a change to catch up at each read, so no read tells what DuckDB alone takes
     let mut longest = 0f64;

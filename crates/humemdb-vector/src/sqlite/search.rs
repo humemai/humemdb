@@ -348,7 +348,7 @@ fn candidates(
     })
     .len();
     // a `k` of the size of the index asks for every row anyway; below, the search list is never longer than the index
-    let limit = session.tuning.exact_up_to.max(k);
+    let limit = k;
     // the newer copy has up to `ahead` rows more or fewer than this connection sees: where that
     // decides which way the search goes, its own rows are counted, so that one view of the database
     // is searched one way
@@ -458,10 +458,7 @@ mod tests {
             conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
                 .unwrap();
             let session = Arc::new(Session {
-                tuning: Tuning {
-                    exact_up_to: 300,
-                    ..Tuning::default()
-                },
+                tuning: Tuning::default(),
                 used: Mutex::default(),
             });
             add(&conn, session.clone()).unwrap();
@@ -477,7 +474,7 @@ mod tests {
         };
         let walks = |conn: &Connection, session: &Session| {
             let meta = Meta::read(conn, "i").unwrap();
-            candidates(conn, session, &meta, &[1.0, 1.0], 3, None)
+            candidates(conn, session, &meta, &[1.0, 1.0], 300, None)
                 .unwrap()
                 .is_some()
         };

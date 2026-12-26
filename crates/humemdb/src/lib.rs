@@ -229,10 +229,11 @@ pub struct Options {
     pub readers: usize,
     /// A check made while statements run, which can stop them ([`Progress`]).
     pub progress: Option<Progress>,
-    /// A vector search compares every vector, which is exact, when the table, or what a filter
-    /// inside the search selects of it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`), has this many
-    /// rows or fewer, and walks the graph of the index otherwise, which is approximate. 0 always
-    /// walks the graph, and a very large number never does. The default is 100,000.
+    /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`) compares
+    /// every row that the filter selects, which is exact, when they are this many or fewer, and
+    /// walks the graph of the index otherwise, which is approximate. 0 always walks the graph, and
+    /// a very large number never does. A search without a filter walks the graph whenever there is
+    /// one. The default is 10,000.
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
@@ -311,8 +312,8 @@ impl Default for Options {
 }
 
 impl Options {
-    /// These options, with a vector search that compares every vector of `rows` rows or fewer, and
-    /// walks the graph of the index for more.
+    /// These options, with a filtered vector search that compares every row where the filter selects
+    /// `rows` or fewer, and walks the graph of the index for more.
     #[must_use]
     pub fn with_search_scan_up_to(mut self, rows: i64) -> Options {
         self.search_scan_up_to = rows;

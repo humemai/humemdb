@@ -183,7 +183,7 @@ Known differences that no case shows yet: SQLite's `IF NOT EXISTS` looks at the 
 | full-text query | Lucene query syntax | FTS5 query syntax (`AND`, `OR`, `NOT`, phrases, prefixes); `field:value` is not understood |
 | Chinese, Japanese, Korean | the `cjk` analyzer, bigrams | a `trigram` table finds substrings of three characters or more; a shorter query reads the columns with `LIKE`, score 0. On the fixture both find the same rows; they differ where a bigram of the query stands without the whole word |
 | vector score | `(1 + cos) / 2` (cosine), `1 / (1 + d²)` (euclidean) | the same formulas, from the stored float32 vector |
-| vector candidates | HNSW | every row up to 100,000 rows, a DiskANN graph above that |
+| vector candidates | HNSW | a DiskANN graph |
 
 So a case lists its score columns under `scores`: their values are not compared, only the order of the rows they sort.
 

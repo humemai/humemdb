@@ -54,10 +54,11 @@ impl Metric {
 }
 
 /// The usual limit of [`compares_all`].
-pub const COMPARE_UP_TO: usize = 100_000;
+pub const COMPARE_UP_TO: usize = 10_000;
 
-/// The one rule of how a search is answered, for a whole table and for the rows that a filter selects: up to `limit` rows, each of
-/// them is compared, which is exact; more are searched through the graph.
+/// How a search with a filter is answered: up to `limit` rows that the filter selects, each of them is compared, which is exact; more
+/// are searched through the graph, which has to walk past the rows that the filter leaves out. A search without a filter walks the
+/// graph as soon as there is one.
 pub fn compares_all(rows: usize, limit: usize) -> bool {
     rows <= limit
 }

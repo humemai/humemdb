@@ -88,6 +88,9 @@ pub(crate) mod cost {
     /// 1.45 above and 1.39 below every cell (`bench/route-fit/fit_catchup.py` checks it). The per-change price
     /// is rounded up from 4.4 to 4.9 us measured above 10,000 changes. The wait of the unique-index count that
     /// follows a catch-up (`counts_agree`) is not in these cells and is not charged.
+    ///
+    /// The base is the least one: a catch-up ends with commits that wait for the disk, which took under 0.3 ms there
+    /// and take 15 ms on another disk, so each database measures its own ([`super::CatchUpBase`]).
     pub const CATCHUP_BASE_NS: f64 = 300_000.0;
     pub const CATCHUP_NS_PER_ROW: f64 = 2.3;
     pub const CATCHUP_NS_PER_CHANGE: f64 = 5_000.0;
@@ -101,10 +104,11 @@ pub(crate) mod cost {
     pub const BUILD_NS_PER_ROW: f64 = 450.0;
     pub const BUILD_NS_PER_BYTE: f64 = 3.5;
 
-    /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending.
-    pub fn catchup_ns(rows: f64, pending: i64) -> f64 {
+    /// The wait to catch up `pending` changes on tables of `rows` rows in all, ns; zero when none are pending. `base` is
+    /// what this database's catch-ups take beside their changes ([`super::CatchUpBase::ns`]).
+    pub fn catchup_ns(base: f64, rows: f64, pending: i64) -> f64 {
         if pending > 0 {
-            CATCHUP_BASE_NS + CATCHUP_NS_PER_ROW * rows + CATCHUP_NS_PER_CHANGE * pending as f64
+            base + CATCHUP_NS_PER_ROW * rows + CATCHUP_NS_PER_CHANGE * pending as f64
         } else {
             0.0
         }
@@ -123,7 +127,7 @@ pub(crate) mod cost {
     /// the state the router reads decide with it, so the build that starts is the build that runs.
     pub fn rebuild_is_cheaper(tables: f64, rows: i64, bytes: f64, pending: i64) -> bool {
         let rows = rows.max(0) as f64;
-        pending > 0 && catchup_ns(rows, pending) > build_ns(tables, rows, bytes)
+        pending > 0 && catchup_ns(CATCHUP_BASE_NS, rows, pending) > build_ns(tables, rows, bytes)
     }
 
     /// Rows SQLite finds by an equality on an index with no statistics (its own default guess), and
@@ -337,12 +341,35 @@ pub(crate) fn due(saving: f64, missed: f64, price: f64, debt: f64) -> bool {
     saving + missed > price * (1.0 + debt)
 }
 
+/// What a catch-up of this database takes beside its changes, measured: the waits for the disk, which differ by 50 times
+/// from one disk to another. It is the lower of the last two catch-ups, so that a single slow one changes nothing, and
+/// never under the price of the calibration.
+#[derive(Default)]
+pub(crate) struct CatchUpBase([std::sync::atomic::AtomicU64; 2]);
+
+impl CatchUpBase {
+    /// A catch-up of `changes` changes took `ns`. The rows it read are not taken off: that is known only roughly, and a
+    /// price that is too high by them only moves the catch-up to the background.
+    pub fn add(&self, ns: f64, changes: i64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let own = (ns - cost::CATCHUP_NS_PER_CHANGE * changes as f64).max(0.0);
+        self.0[0].store(self.0[1].swap(own as u64, Relaxed), Relaxed);
+    }
+
+    pub fn ns(&self) -> f64 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let least = self.0[0].load(Relaxed).min(self.0[1].load(Relaxed));
+        (least as f64).max(cost::CATCHUP_BASE_NS)
+    }
+}
+
 /// W2. DuckDB answers when this read alone saves more than the wait to catch up (no read waits for a catch-up that
 /// it does not repay itself, #748). Otherwise SQLite answers; when the savings missed before it, with this one, pass
 /// the wait, the catch-up starts in the background (`catch_up`) and the reads after it find a fresh copy. A
 /// statement that DuckDB would not win with a fresh copy never goes there or starts a catch-up, whatever was missed.
 /// The caller adds a positive `saving` to `Missed` when this says SQLite, and resets it when a catch-up starts.
-pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
+/// `base` is [`CatchUpBase::ns`], and is not read when nothing is pending.
+pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64, base: f64) -> Verdict {
     if e.whole_table {
         return Verdict {
             duckdb: false,
@@ -354,7 +381,7 @@ pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
     }
     let duck_ns = e.duck_ns();
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
-    let wait = cost::catchup_ns(e.duck_rows, pending);
+    let wait = cost::catchup_ns(base, e.duck_rows, pending);
     let duckdb = saving > 0.0 && saving > wait;
     let catch_up = !duckdb && pending > 0 && saving > 0.0 && due(saving, missed, wait, 0.0);
     let ms = |ns: f64| ns / 1e6;
@@ -727,7 +754,7 @@ pub(crate) fn estimate(
                 sqlite_ns: most_common_ns,
                 ..est.clone()
             };
-            decide(&most_common, 0, 0.0).duckdb
+            decide(&most_common, 0, 0.0, 0.0).duckdb
         });
     Ok(Ok(Some(est)))
 }
@@ -1027,21 +1054,46 @@ mod tests {
 
     #[test]
     fn the_rule() {
-        assert!(decide(&heavy(), 0, 0.0).duckdb);
+        assert!(decide(&heavy(), 0, 0.0, cost::CATCHUP_BASE_NS).duckdb);
         // 440 ms saved, 200 000 changes pending: 1 s of catch-up, so one read does not pay it
-        assert!(!decide(&heavy(), 200_000, 0.0).duckdb);
+        assert!(!decide(&heavy(), 200_000, 0.0, cost::CATCHUP_BASE_NS).duckdb);
         // but with 600 ms missed before it, the sum does: the catch-up starts in the background, and this read
         // stays on SQLite (it never waits for a catch-up that it does not repay itself)
-        let v = decide(&heavy(), 200_000, 600e6);
+        let v = decide(&heavy(), 200_000, 600e6, cost::CATCHUP_BASE_NS);
         assert!(!v.duckdb && v.catch_up);
         // a catch-up that this read repays alone is waited for: 440 ms saved, 10 000 changes pending (50 ms)
-        assert!(decide(&heavy(), 10_000, 0.0).duckdb);
+        assert!(decide(&heavy(), 10_000, 0.0, cost::CATCHUP_BASE_NS).duckdb);
         // nothing pending: no catch-up to start
-        assert!(!decide(&heavy(), 0, 0.0).catch_up);
-        assert!(!decide(&lookup(), 200_000, 1e12).catch_up);
+        assert!(!decide(&heavy(), 0, 0.0, cost::CATCHUP_BASE_NS).catch_up);
+        assert!(!decide(&lookup(), 200_000, 1e12, cost::CATCHUP_BASE_NS).catch_up);
         // a read that DuckDB would not win never goes there, whatever was missed
-        assert!(!decide(&lookup(), 0, 1e12).duckdb);
-        assert!(decide(&lookup(), 0, 0.0).saving < 0.0);
+        assert!(!decide(&lookup(), 0, 1e12, cost::CATCHUP_BASE_NS).duckdb);
+        assert!(decide(&lookup(), 0, 0.0, cost::CATCHUP_BASE_NS).saving < 0.0);
+    }
+
+    #[test]
+    fn the_wait_for_the_disk_is_measured() {
+        let base = CatchUpBase::default();
+        assert_eq!(base.ns(), cost::CATCHUP_BASE_NS);
+        // one slow catch-up changes nothing, a second one does: 15 ms beside 10 changes
+        base.add(15.05e6, 10);
+        assert_eq!(base.ns(), cost::CATCHUP_BASE_NS);
+        base.add(16.05e6, 10);
+        assert_eq!(base.ns(), 15e6);
+        // a read that saves 2 ms waited for a change at the calibrated price, and does not at the measured one
+        let small = Estimate {
+            sqlite_ns: 2.6e6,
+            duck_rows: 1e4,
+            ..heavy()
+        };
+        assert!(decide(&small, 1, 0.0, cost::CATCHUP_BASE_NS).duckdb);
+        let v = decide(&small, 1, 0.0, base.ns());
+        assert!(!v.duckdb && !v.catch_up && v.saving > 0.0);
+        // the reads that miss it start one in the background together
+        assert!(decide(&small, 1, 14e6, base.ns()).catch_up);
+        // a fast one brings the price down at once
+        base.add(0.4e6, 1);
+        assert_eq!(base.ns(), 0.395e6);
     }
 
     #[test]
@@ -1059,7 +1111,7 @@ mod tests {
         };
         // predicted: no saving at all, so it never leaves SQLite, whatever is missed
         assert!(guess.clone().duck_ns() > cost::SQLITE_FIXED_NS + guess.sqlite_ns);
-        assert!(!decide(&guess, 0, 1e12).duckdb);
+        assert!(!decide(&guess, 0, 1e12, cost::CATCHUP_BASE_NS).duckdb);
         // observed: SQLite 600 ms, DuckDB 20 ms
         let seen = guess.clone().with_observed(Observed {
             lite_ns: Some(600e6),
@@ -1068,9 +1120,9 @@ mod tests {
             beaten: 0,
             stale: false,
         });
-        assert!((decide(&seen, 0, 0.0).saving - 580e6).abs() < 1.0);
+        assert!((decide(&seen, 0, 0.0, cost::CATCHUP_BASE_NS).saving - 580e6).abs() < 1.0);
         // the catch-up of 100,000 changes (0.5 s) is repaid by one such read, and is not by a read that saved 100 ms
-        assert!(decide(&seen, 100_000, 0.0).duckdb);
+        assert!(decide(&seen, 100_000, 0.0, cost::CATCHUP_BASE_NS).duckdb);
         let small = guess.with_observed(Observed {
             lite_ns: Some(120e6),
             duck_ns: Some(20e6),
@@ -1078,7 +1130,7 @@ mod tests {
             beaten: 0,
             stale: false,
         });
-        assert!(!decide(&small, 100_000, 0.0).duckdb);
+        assert!(!decide(&small, 100_000, 0.0, cost::CATCHUP_BASE_NS).duckdb);
         // DuckDB took longer than SQLite: no saving, the choice comes back to SQLite
         let worse = seen.with_observed(Observed {
             lite_ns: Some(600e6),
@@ -1087,7 +1139,10 @@ mod tests {
             beaten: 0,
             stale: false,
         });
-        assert!(decide(&worse, 0, 1e12).saving < 0.0 && !decide(&worse, 0, 1e12).duckdb);
+        assert!(
+            decide(&worse, 0, 1e12, cost::CATCHUP_BASE_NS).saving < 0.0
+                && !decide(&worse, 0, 1e12, cost::CATCHUP_BASE_NS).duckdb
+        );
     }
 
     #[test]
@@ -1104,17 +1159,18 @@ mod tests {
         let missed = Missed::default();
         let mut total = 0.0;
         for e in reads {
-            let v = decide(e, pending, missed.get());
+            let v = decide(e, pending, missed.get(), cost::CATCHUP_BASE_NS);
             let duck = cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
             if v.catch_up {
                 // in the background: its price is paid, and this read runs on SQLite
-                total +=
-                    cost::catchup_ns(e.duck_rows, pending) + cost::SQLITE_FIXED_NS + e.sqlite_ns;
+                total += cost::catchup_ns(cost::CATCHUP_BASE_NS, e.duck_rows, pending)
+                    + cost::SQLITE_FIXED_NS
+                    + e.sqlite_ns;
                 pending = 0;
                 missed.reset();
             } else if v.duckdb {
                 if pending > 0 {
-                    total += cost::catchup_ns(e.duck_rows, pending);
+                    total += cost::catchup_ns(cost::CATCHUP_BASE_NS, e.duck_rows, pending);
                     pending = 0;
                 }
                 missed.reset();
@@ -1137,9 +1193,9 @@ mod tests {
             .map(|e| cost::SQLITE_FIXED_NS + e.sqlite_ns)
             .sum();
         let duck = |e: &Estimate| cost::DUCK_FIXED_NS + e.duck_rows * cost::DUCK_NS_PER_ROW;
-        let wait = reads
-            .first()
-            .map_or(0.0, |e| cost::catchup_ns(e.duck_rows, pending));
+        let wait = reads.first().map_or(0.0, |e| {
+            cost::catchup_ns(cost::CATCHUP_BASE_NS, e.duck_rows, pending)
+        });
         let first: f64 = wait
             + reads
                 .iter()
@@ -1200,7 +1256,7 @@ mod tests {
         loop {
             reads += 1;
             assert!(reads < 1000, "the copy is never caught up");
-            let v = decide(&heavy(), 1_000_006, missed.get());
+            let v = decide(&heavy(), 1_000_006, missed.get(), cost::CATCHUP_BASE_NS);
             if v.catch_up {
                 break;
             }
@@ -1215,7 +1271,7 @@ mod tests {
     fn small_reads_alone_never_trigger_a_catch_up() {
         let missed = Missed::default();
         for _ in 0..100_000 {
-            let v = decide(&lookup(), 1_000_006, missed.get());
+            let v = decide(&lookup(), 1_000_006, missed.get(), cost::CATCHUP_BASE_NS);
             assert!(!v.duckdb);
             if v.saving > 0.0 {
                 missed.add(v.saving);

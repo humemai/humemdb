@@ -192,7 +192,7 @@ def search(db, a, q, name):
     column, _, rest = FILTERS[name]
     cypher = (f"MATCH (d:doc) SEARCH d IN (VECTOR INDEX doc_v FOR $q WHERE d.{column} = $p LIMIT {K}) "
               "SCORE AS s RETURN d.id AS id ORDER BY s DESC")
-    return [r[0] for r in db.cypher(cypher, {"q": q, "p": rest}).fetchall()]
+    return [r["id"] for r in db.cypher(cypher, {"q": q, "p": rest}).data()]
 
 
 def row_values(i, v):

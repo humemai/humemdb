@@ -147,6 +147,7 @@ fn decode(program: &Program, rows: &Rows) -> Option<Rows> {
         }
         out.end_row().ok()?;
     }
+    out.truncated |= rows.truncated;
     out.notices = program.notes.iter().map(crate::notice).collect();
     out.types = Some(program.column_types.clone());
     out.from_copy = true;

@@ -48,4 +48,5 @@ IntegrityError constraint
 | `refused` | not supported: the advice says what to write instead |
 | `rolled_back` | the transaction was rolled back |
 | `syntax` | the statement does not parse |
+| `timeout` | the call ran past its [time limit](call-limits.md) and was stopped |
 | `too_large` | a value or a result is over a size limit |

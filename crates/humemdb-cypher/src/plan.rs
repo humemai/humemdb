@@ -46,6 +46,9 @@ pub enum Plan {
         right: Box<Plan>,
         outer: bool,
         on: SExpr,
+        /// The rows keep the order of `left`, which SQLite reads first (`CROSS JOIN`): set where
+        /// ordered rows became a table of their own (see [`crate::seed`]).
+        in_order: bool,
     },
     /// One row per element of a JSON list, the element in column `value` of `alias`.
     Unwind {
@@ -778,6 +781,7 @@ impl<'a> Planner<'a> {
             strict: false,
             key_seeded: false,
             walked: false,
+            carried: false,
             shared: BTreeSet::new(),
         }
     }
@@ -926,6 +930,7 @@ impl<'a> Planner<'a> {
                                 }))
                                 .collect(),
                         ),
+                        in_order: false,
                     };
                     lay
                 }
@@ -950,6 +955,7 @@ impl<'a> Planner<'a> {
                             }),
                             outer: true,
                             on: eq(own, kept),
+                            in_order: false,
                         };
                         lay
                     }
@@ -1538,6 +1544,9 @@ struct Planner<'a> {
     key_seeded: bool,
     /// A walk was planned (see [`Planned::walked`]).
     walked: bool,
+    /// A `MATCH` is being planned after rows that a walk can start from (see
+    /// [`crate::seed::seeds_walks`]): it then weighs the ends those rows hold.
+    carried: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -2238,6 +2247,7 @@ impl Planner<'_> {
                 right: Box::new(joined),
                 outer: false,
                 on: SExpr::Bool(true),
+                in_order: false,
             }
         };
         Ok(
@@ -2267,7 +2277,14 @@ impl Planner<'_> {
             self.pushdown = None;
             return self.reach_between(rel, optional, &spec, filter);
         }
+        let walks = paths
+            .iter()
+            .flat_map(|p| &p.steps)
+            .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded));
+        self.carried =
+            walks && !matches!(rel, Plan::Unit) && crate::seed::seeds_walks(&rel, self.m);
         let related = self.match_relation(paths, &unread, set_only);
+        self.carried = false;
         self.pushdown = None;
         let (m, lays) = related?;
         let mut on = Vec::new();
@@ -2292,6 +2309,7 @@ impl Planner<'_> {
                 right: Box::new(m),
                 outer: true,
                 on: and(on),
+                in_order: false,
             }
         } else {
             let joined = if matches!(rel, Plan::Unit) && on.is_empty() {
@@ -2302,6 +2320,7 @@ impl Planner<'_> {
                     right: Box::new(m),
                     outer: false,
                     on: and(on),
+                    in_order: false,
                 }
             };
             match f {
@@ -2722,8 +2741,10 @@ impl Planner<'_> {
     ///
     /// The walk starts from the nodes of one end that pass the tests of the `WHERE` and the
     /// property maps that read that end alone: from the right end, following the relationships
-    /// back, when its tests are narrower. The statement applies every test again, so this only
-    /// leaves out paths that could not be returned.
+    /// back, when its tests are narrower. An end that an earlier clause matched starts from the
+    /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
+    /// than an end with no `=` test. The statement applies every test again, so this only leaves
+    /// out paths that could not be returned.
     fn walk(
         &mut self,
         step: &Step,
@@ -2744,7 +2765,14 @@ impl Planner<'_> {
                 .collect()
         };
         let (lt, rt) = (tests_of(left), tests_of(step.node));
-        let back = self.narrowness(step.node, r.1, &rt) > self.narrowness(left, l.1, &lt);
+        let rank = |v: VarId, label: usize, tests: &[&Expr]| {
+            let own = 2 * self.narrowness(v, label, tests);
+            // below any `=` test, which may name one node by a unique column
+            let seeds =
+                self.carried && self.cols.contains_key(&v) && crate::seed::seeds_by(self.m, label);
+            if seeds { own.max(3) } else { own }
+        };
+        let back = rank(step.node, r.1, &rt) > rank(left, l.1, &lt);
         let (from, to, tests) = if back {
             ((r, step.node), l, rt)
         } else {
@@ -3445,6 +3473,7 @@ impl Planner<'_> {
                 right: Box::new(walk),
                 outer: false,
                 on: SExpr::Bool(true),
+                in_order: false,
             };
         }
         if !preds.is_empty() {

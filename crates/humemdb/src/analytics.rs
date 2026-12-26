@@ -1299,7 +1299,17 @@ impl Database {
 
     /// What a catch-up of this database takes beside its rows and changes, ns.
     pub(crate) fn catch_up_base(&self) -> f64 {
-        self.shared.analytics.11.base.ns()
+        // the machine's clock may be off (`set_route_observing(false)`)
+        if self
+            .shared
+            .judged
+            .observing
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.shared.analytics.11.base.ns()
+        } else {
+            crate::worth::cost::CATCHUP_BASE_NS
+        }
     }
 
     /// Whether the copy's thread still has work, its tidying included (for the tests).
@@ -1377,8 +1387,9 @@ impl Database {
         self.shared.judged.len()
     }
 
-    /// Test only: with `false` the choice keeps no time that a read really took, and the estimate alone decides, as
-    /// before #748 (for a test whose scenario rests on the prediction, since a debug build runs SQLite far slower).
+    /// Test only: with `false` the choice uses no time that a read or a catch-up really took, and the estimate alone
+    /// decides, as before #748 (for a test whose scenario rests on the prediction, since a debug build runs SQLite far
+    /// slower, and a busy disk makes a catch-up take far longer).
     #[doc(hidden)]
     pub fn set_route_observing(&self, on: bool) {
         let memo = &self.shared.judged;
@@ -1975,7 +1986,7 @@ impl Database {
         // a read that arrives meanwhile and saves more than this waits for it
         let rows = keep.rows.load(Relaxed).max(0) as f64;
         let waiting = i64::try_from(waiting).unwrap_or(i64::MAX);
-        let price = crate::worth::cost::catchup_ns(keep.base.ns(), rows, waiting);
+        let price = crate::worth::cost::catchup_ns(self.catch_up_base(), rows, waiting);
         let _ = self.start_work(Work::KeepUp, price as u64, None);
     }
 

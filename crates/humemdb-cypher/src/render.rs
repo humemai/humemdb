@@ -440,6 +440,7 @@ impl Renderer {
                 right,
                 outer,
                 on: cond,
+                in_order,
             } => {
                 let l = self.from(left, wheres);
                 let mut inner = Vec::new();
@@ -473,7 +474,14 @@ impl Renderer {
                             on(cond)
                         }
                     ),
-                    (false, false) => format!("{l} {} {r}{}", self.join(cond), on(cond)),
+                    (false, false) => {
+                        let join = if *in_order {
+                            "CROSS JOIN"
+                        } else {
+                            self.join(cond)
+                        };
+                        format!("{l} {join} {r}{}", on(cond))
+                    }
                 }
             }
             Plan::Unwind { input, list, alias } => {

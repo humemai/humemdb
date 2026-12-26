@@ -2,7 +2,7 @@
 run of the same model (its usage.jsonl), so that no figure is typed.
 
     uv run --no-project python estimate.py --prompts prompts.jsonl \
-        --usage heldout/results/2026-12-03/claude-sonnet-5-5/usage.jsonl --prompts-of-usage old-prompts.jsonl
+        --usage heldout/results/2026-12-03/claude-sonnet-5-5/usage.jsonl --usage-chars 7447280
 
 The characters of a prompt become tokens at the ratio of that earlier run (its prompts' characters
 over the input tokens it was charged for, cached or not); the output of a reply is that run's mean.
@@ -15,7 +15,7 @@ import argparse
 import json
 from pathlib import Path
 
-from ask_model import DOCS_END, PRICES
+from ask_model import DOCS_END, prices
 
 
 def main():
@@ -30,11 +30,16 @@ def main():
     chars_per_token = args.usage_chars / tokens_in
     out_per_reply = sum(u["output_tokens"] for u in usage) / len(usage)
     rows = [json.loads(line) for line in Path(args.prompts).read_text().splitlines() if line.strip()]
-    price_in, price_out, price_write, price_read = PRICES[args.model]
     docs = len(rows[0]["prompt"][: rows[0]["prompt"].index(DOCS_END) + len(DOCS_END)]) / chars_per_token
     rest = sum(len(r["prompt"]) for r in rows) / chars_per_token - docs * len(rows)
     n = len(rows)
-    cost = (docs * price_write + docs * (n - 1) * price_read + rest * price_in + out_per_reply * n * price_out) / 1e6
+    # each request is priced by its own length; the first writes the documentation to the cache, the rest read it
+    cost = 0.0
+    for i, r in enumerate(rows):
+        tokens = len(r["prompt"]) / chars_per_token
+        price_in, price_out, price_write, price_read = prices(args.model, tokens)
+        cost += docs * (price_write if i == 0 else price_read) + (tokens - docs) * price_in + out_per_reply * price_out
+    cost /= 1e6
     print(
         json.dumps(
             {

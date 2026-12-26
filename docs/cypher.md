@@ -89,7 +89,7 @@ The inside is one pattern with an optional `WHERE`. A `RETURN`, `WITH`, `UNION`,
 
 ## UNION and UNION ALL
 
-`UNION ALL` puts the rows of two or more reads one after the other, and `UNION` also removes the duplicate rows of the whole result (added after 0.6.0):
+`UNION ALL` puts the rows of two or more reads one after the other, and `UNION` also removes the duplicate rows of the whole result (from 0.7.0):
 
 ```python
 result = conn.cypher(
@@ -171,7 +171,7 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 
 ## Nodes from `collect()` and `UNWIND`
 
-A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again when a later clause needs them as nodes: to match from them, set them, or delete them (added after 0.6.0):
+A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again when a later clause needs them as nodes: to match from them, set them, or delete them (from 0.7.0):
 
 ```python
 result = conn.cypher(
@@ -286,7 +286,7 @@ print(result.data())
 
 - **How it runs.** As one recursive query on SQLite that carries the relationships used so far. It is not held to the 64 branches of a bounded path, and it never runs on DuckDB. An interrupt stops it, as any read.
 - **What it costs.** It lists paths, so it costs what they cost. On a tree or a chain that is one path for each node reached. On a graph with many cycles the number of paths grows exponentially, and `DISTINCT`, `count(DISTINCT ...)`, and `min(length(path))` over an undirected path do not make it cheaper: the paths are still walked. Give such a graph an upper bound. `shortestPath()`, and `min(length(path))` over a directed path between new ends, [search instead](#path-length-and-shortestpath) and do not list paths.
-- **Where it starts.** It starts from the nodes of one end that pass the `WHERE` and property map tests of that end alone, whichever end is narrower, so name an end in the same `MATCH`, as `{name: 'Ada'}` does above. With no such test, and also when the node was bound by an earlier clause or outside an `EXISTS { }`, it starts from every node of the label and the other patterns pick the rows afterwards, which is slow on a large table.
+- **Where it starts.** It starts from the nodes of one end that pass the `WHERE` and property map tests of that end alone, whichever end is narrower, so name an end in the same `MATCH`, as `{name: 'Ada'}` does above. A node that an earlier `WITH` carried narrows it too, where the carried rows are few (reached from a node looked up by its whole key or another unique column, or ending in a `LIMIT` of a number up to 100): the walk starts from the carried nodes only, whichever end of the path they are (an `=` test on the other end still wins), also in an `OPTIONAL MATCH`, and the earlier rows are computed once into a table that `explain` shows as `humemdb_rows1`. Otherwise it starts from every node of the label and the other patterns pick the rows afterwards, which is slow on a large table. That is so for more carried rows, for rows that came out of an earlier unbounded path or a search with no such `LIMIT`, for a node bound by another part of the same `MATCH` or outside an `EXISTS { }`, after a search, and when a `MATCH` or `UNWIND` stands between the `ORDER BY` and the walk: an upper bound, as `*0..30`, then starts from the matched rows.
 - **Not supported.** A variable or a property map on the relationship, as for a bounded path.
 
 ## Creating nodes
@@ -316,11 +316,11 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 | The labels are exactly the labels of one node table | refused, with the labels to write or the SQL that creates the table |
 | Each property is a property of that table's mapping | refused, with the `ALTER TABLE ... ADD COLUMN` to run |
 | Each value has the declared type of its property, and the statement fixes that type | refused: for example, write `toFloat($x)` for an integer in a float property |
-| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes for a property that is neither bytes nor a vector (a bytes property takes bytes and null alone under a key; bytes under a key were added after 0.6.0), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
+| A value read under a key of a parameter's map (`row.id` after `UNWIND $rows AS row`, `$map.id`) has the declared type on every row; the check runs before the first write. A missing key is null | refused: a boolean for a string, an integer for a float (pass `2.0`), a date or a datetime, bytes for a property that is neither bytes nor a vector (a bytes property takes bytes and null alone under a key; bytes under a key: from 0.7.0), a key of a key (`row.a.b`), and the value projected first (`WITH row.id AS id`). A map as a value is Neo4j's `TypeError` |
 | A property without a declared type takes integers, floats, strings, and bytes | refused, since a boolean or a list would read back as another type |
 | A list goes into a property declared as JSON: one simple type, no null | refused |
 | A date or a datetime goes into a column of its type, in the [stored form](dates.md) (a datetime in UTC) | refused |
-| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column (added after 0.6.0: `date()`, `localdatetime()`, and any of the four in a read; also [`datetime({epochMillis: n})` and `datetime({epochSeconds: n})`](dates.md#a-datetime-from-a-number-since-1970)) | refused: another argument than [one string](dates.md#a-date-in-the-statement), [a date or datetime](dates.md#the-date-of-a-datetime), or that map (`read.temporal`, or `TypeError` for a number), and a column of another type, with the fix: declare the column |
+| `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument, in a read or a write: the statement reads the clock once, in UTC, so every use gets the same time. `datetime()` goes into a column declared `datetime` in the [stored form](dates.md), `date()` and `localdatetime()` into one of their type, and `timestamp()` (milliseconds since 1970) into an integer column (from 0.7.0: `date()`, `localdatetime()`, and any of the four in a read; also [`datetime({epochMillis: n})` and `datetime({epochSeconds: n})`](dates.md#a-datetime-from-a-number-since-1970)) | refused: another argument than [one string](dates.md#a-date-in-the-statement), [a date or datetime](dates.md#the-date-of-a-datetime), or that map (`read.temporal`, or `TypeError` for a number), and a column of another type, with the fix: declare the column |
 | The key is given, or the table generates it (`INTEGER PRIMARY KEY` or a default) | refused |
 | A null property is not written, so the column's default applies | the default is a property that Neo4j would not have, and a notice names it |
 | A table's `ON CONFLICT` clause does not apply: a write that breaks a constraint fails | `IntegrityError` in Python, `ConstraintValidationFailed` in Rust |
@@ -328,7 +328,7 @@ Counters(nodes_created=2, nodes_deleted=0, relationships_created=0, relationship
 
 #### Bytes in a list or a map parameter
 
-What the next paragraph says came after 0.6.0. In 0.6.0, a key of a row or a map cannot write bytes, and a statement that matches bytes there is not refused: it finds no rows and says nothing. Pass bytes that you match on as a parameter of their own.
+What the next paragraph says holds from 0.7.0. In 0.6.0, a key of a row or a map cannot write bytes, and a statement that matches bytes there is not refused: it finds no rows and says nothing. Pass bytes that you match on as a parameter of their own.
 
 The rows of `UNWIND $rows`, another list or map parameter, or a node passed back may hold bytes or a float32 array, and a statement may write them as the value of a property from a key of a row or a map (`{hash: row.hash}`, `SET n.hash = row.hash`, `SET n += row`), not from a bare element of a list. It may not read or compare them there (a pattern of `MATCH` or `MERGE`, `WHERE`, `RETURN`, `WITH`, `ORDER BY`, a function): a list or a map is carried as JSON, which has no bytes, so the statement is refused (`read.params`). A key that the statement never reads may hold anything. Nor do `count(r)`, `r IS NULL`, `size($rows)`, and `WITH row AS x` read what a row holds; `count(DISTINCT r)`, `collect(r)`, and `RETURN r` do. To match on bytes, pass them as a parameter of their own (`{hash: $h}`), and run the statement once for each value.
 
@@ -665,7 +665,7 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
 
-Refused with a message that says how to write it: `coalesce()` or `CASE` with a node or a relationship in a branch (read the property in each branch; `IS NULL` and `count()` of it work, and so does `count(DISTINCT ...)` of nodes from one table), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+Refused with a message that says how to write it: `coalesce()` or `CASE` with a node or a relationship in a branch (read the property in each branch; `IS NULL` and `count()` of it work, and so does `count(DISTINCT ...)` of nodes from one table), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three: from 0.7.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
 
 ## What is refused
 
@@ -809,7 +809,7 @@ print(near.data())
 [{'title': 'green pear'}, {'title': 'red apple'}]
 ```
 
-The text of a full-text search is [FTS5's query language](https://www.sqlite.org/fts5.html#full_text_query_syntax). For words from a person or a model, pass `humemdb.fts_text(text)` (added after 0.6.0; `humemdb::fts_text` in Rust). It searches for any of the words and cannot be a syntax error ([how](data-models.md#text-search)):
+The text of a full-text search is [FTS5's query language](https://www.sqlite.org/fts5.html#full_text_query_syntax). For words from a person or a model, pass `humemdb.fts_text(text)` (from 0.7.0; `humemdb::fts_text` in Rust). It searches for any of the words and cannot be a syntax error ([how](data-models.md#text-search)):
 
 ```python
 question = "what's a red-apple or a pear?"
@@ -827,7 +827,7 @@ print(words.data())
 
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
-A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key was added after 0.6.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). An index with the Euclidean metric refuses a vector longer than 1e18. `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key: from 0.7.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). An index with the Euclidean metric refuses a vector longer than 1e18. `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
 
 ```python
 import struct

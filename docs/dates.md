@@ -124,7 +124,7 @@ review
 
 ## The time now, and durations
 
-Added after 0.6.0: the clock in a read, `date()` and `localdatetime()` with no argument in a write too, `duration()`, the measures other than `duration.inDays()`, `date(x)` outside those measures, `datetime(x)` and `localdatetime(x)` anywhere, and `.year`, `.month`, and `.day`. In 0.6.0, `duration.inDays()` gives only `.days`, and of two datetimes written without `date()` counts calendar days, not whole periods of 24 hours.
+From 0.7.0: the clock in a read, `date()` and `localdatetime()` with no argument in a write too, `duration()`, the measures other than `duration.inDays()`, `date(x)` outside those measures, `datetime(x)` and `localdatetime(x)` anywhere, and `.year`, `.month`, and `.day`. In 0.6.0, `duration.inDays()` gives only `.days`, and of two datetimes written without `date()` counts calendar days, not whole periods of 24 hours.
 
 `date()`, `datetime()`, `localdatetime()`, and `timestamp()` with no argument read the clock once for each statement, in UTC. A duration is added to a date, a datetime, or a local datetime, or taken away from it, so a statement can ask for the last 7 days, and the comparison searches the index of the column:
 
@@ -150,7 +150,7 @@ A result outside the years 0000 to 9999 raises an error.
 
 ## The date of a datetime
 
-Added after 0.6.0.
+From 0.7.0.
 
 `date(x)` takes the date of a date or datetime, on its own wall clock. `localdatetime(x)` drops the offset of a datetime, and `datetime(x)` reads a local datetime in UTC. They work wherever an expression does: `WHERE`, `RETURN`, grouping, `ORDER BY`, and the values of `CREATE` and `SET`. So a statement can ask for the events of one day, or of today with `date(e.at) = date()`:
 
@@ -172,7 +172,7 @@ A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that
 
 ## A datetime from a number since 1970
 
-Added after 0.6.0.
+From 0.7.0.
 
 `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are the datetime in UTC that many milliseconds or seconds after 1970-01-01T00:00:00Z, before it when `n` is negative. So a statement can read the parts of a time that a column holds as a number:
 

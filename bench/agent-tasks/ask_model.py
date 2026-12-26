@@ -6,7 +6,7 @@ system prompt, tool, temperature, or example, and it does not retry a reply that
 
     ANTHROPIC_API_KEY=... uv run --no-project --with anthropic python ask_model.py \
         --prompts prompts.jsonl --model claude-haiku-5-5 --run 1 \
-        --out statements.jsonl --usage usage.jsonl --max-cost 0.50
+        --cache --out statements.jsonl --usage usage.jsonl --max-cost 1.20
 
 The key is read from the environment variable only, and nothing here prints or stores it. The
 cost is counted from the token counts that the service returns, with the prices below; the run
@@ -21,16 +21,25 @@ import sys
 import threading
 from pathlib import Path
 
-# USD per million tokens, for a prompt of up to 100,000 tokens: input, output, writing the prompt
+# USD per million tokens: input, output, writing the prompt
 # cache (1.25 times the input price), reading it. Anthropic's price list as the claude-api skill
 # cached it on 2026-11-03 (the response's usage block gives tokens, not prices)
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
     "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
 }
+# Claude Haiku 5.5 is priced by prompt length: a request over 100,000 input tokens, cache writes and reads
+# included, pays these instead (the price list on platform.claude.com, read 2026-12-26)
+LONG_PROMPT_TOKENS = 100_000
+LONG_PRICES = {"claude-haiku-5-5": (0.50, 2.50, 0.625, 0.05)}
 MAX_TOKENS = 16000
 # the line that ends the documentation in a prompt (prompt.py)
 DOCS_END = "===== end of the documentation =====\n"
+
+
+def prices(model, prompt_tokens):
+    """The prices of one request, from the number of input tokens it sends."""
+    return LONG_PRICES.get(model, PRICES[model]) if prompt_tokens > LONG_PROMPT_TOKENS else PRICES[model]
 
 
 def main():
@@ -46,7 +55,7 @@ def main():
     p.add_argument(
         "--cache",
         action="store_true",
-        help="send the prompt as two blocks of the same text and cache the first, the 29,000 tokens of documentation that every prompt shares: the model reads the same text, and the input costs less",
+        help="send the prompt as two blocks of the same text and cache the first, the documentation that every prompt shares: the model reads the same text, and the input costs less",
     )
     p.add_argument("--tasks", help="comma-separated task ids (default: all of the prompts file)")
     args = p.parse_args()
@@ -58,7 +67,6 @@ def main():
     if args.tasks:
         keep = set(args.tasks.split(","))
         rows = [r for r in rows if r["task_id"] in keep]
-    price_in, price_out, price_write, price_read = PRICES[args.model]
     lock = threading.Lock()
     spent = [0.0]
     out_file = open(args.out, "a", encoding="utf-8")
@@ -96,6 +104,7 @@ def main():
         u = message.usage
         written = getattr(u, "cache_creation_input_tokens", 0) or 0
         read = getattr(u, "cache_read_input_tokens", 0) or 0
+        price_in, price_out, price_write, price_read = prices(args.model, u.input_tokens + written + read)
         cost = (
             u.input_tokens * price_in + u.output_tokens * price_out + written * price_write + read * price_read
         ) / 1e6

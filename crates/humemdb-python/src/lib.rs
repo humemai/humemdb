@@ -1466,7 +1466,7 @@ fn fts_text(text: &str) -> String {
 /// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
 /// then refused).
 ///
-/// `duckdb=False` keeps DuckDB off (added after 0.6.0): every read runs on SQLite, no copy of the file is built,
+/// `duckdb=False` keeps DuckDB off (from 0.7.0): every read runs on SQLite, no copy of the file is built,
 /// DuckDB is never started, and the triggers and change log of an earlier copy are dropped at the open. DuckDB is on by
 /// default.
 ///

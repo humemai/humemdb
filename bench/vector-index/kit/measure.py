@@ -6,6 +6,7 @@ The arm A is HumemDB 0.7.0 (a vector index is a flat table of vec1), the arm B t
 
 import argparse
 import json
+import multiprocessing
 import os
 import shutil
 import subprocess
@@ -159,23 +160,36 @@ def kept(ids, name):
 
 
 def truth(x, ids, queries, metric):
-    """The distances, and for each filter the distance of the k-th nearest row that it keeps."""
+    """For each filter and query the ids of the k nearest rows that it keeps; a row as near as the k-th counts, so that ties are not misses."""
     d = distances(np.asarray(x), queries, metric)
     out = {}
     for name in FILTERS:
         columns = np.searchsorted(ids, kept(ids, name))
-        k = min(K, len(columns))
-        out[name] = (np.partition(d[:, columns], k - 1, axis=1)[:, k - 1], k)
-    return d, out
+        assert len(columns) >= K, (name, len(columns))
+        near = d[:, columns]
+        bound = np.partition(near, K - 1, axis=1)[:, K - 1]
+        out[name] = [set(ids[columns[row <= b + 1e-5]].tolist()) for row, b in zip(near, bound)]
+    return out
 
 
-def score(found, d_row, ids, bound, k, name):
-    """recall@k of one answer; a row as near as the k-th counts, so that ties are not misses."""
+def table_truth(a):
+    base, queries = vectors(a)
+    return truth(base[: a.n], np.arange(1, a.n + 1), queries, a.metric)
+
+
+def apart(f, *args):
+    """f in a process of its own, so that its memory is not in what this one measures."""
+    with multiprocessing.get_context("fork").Pool(1) as pool:
+        return pool.apply(f, args)
+
+
+def score(found, near, ids, name):
+    """recall@k of one answer."""
     found = np.asarray(found, dtype=np.int64)
-    if len(found) == 0 or len(set(found.tolist())) != len(found) or len(kept(found, name)) != len(found) \
+    if len(found) != K or len(set(found.tolist())) != len(found) or len(kept(found, name)) != len(found) \
             or not np.isin(found, ids).all():
-        raise SystemExit(f"wrong answer: no row, a row twice, outside the filter {name}, or not in the table: {found.tolist()}")
-    return float((d_row[np.searchsorted(ids, found)] <= bound + 1e-5).sum()) / k
+        raise SystemExit(f"wrong answer: not {K} rows, a row twice, outside the filter {name}, or not in the table: {found.tolist()}")
+    return len(near.intersection(found.tolist())) / K
 
 
 # ------------------------------------------------------------------ statements
@@ -228,9 +242,9 @@ def build(a):
 
 
 def search_cell(a):
-    base, queries = vectors(a)
+    want = apart(table_truth, a)
+    _, queries = vectors(a)
     ids = np.arange(1, a.n + 1)
-    d, want = truth(base[: a.n], ids, queries, a.metric)
     blobs = [q.tobytes() for q in queries]
     before = reset_peak()
     db = connect(a.db, a.arm)
@@ -248,15 +262,12 @@ def search_cell(a):
             clock = time.perf_counter()
             found = search(db, a, q, name)
             ms.append((time.perf_counter() - clock) * 1e3)
-            bound, k = want[name]
-            recalls.append(score(found, d[i], ids, bound[i], k, name))
+            recalls.append(score(found, want[name][i], ids, name))
             if i >= 19 and time.perf_counter() - began > a.seconds:
                 break
         recall = float(np.mean(recalls))
         # 0.7.0 compares every row at every size, the new index does so for a filter that selects few, and arm G never does.
-        # Half of the limit: the filters of the made vectors do not select the same share of every table to the row
-        chosen = FILTERS[name]
-        exact = a.arm == "A" or (a.arm == "B" and chosen is not None and a.n / chosen[1] <= EXACT_UP_TO / 2)
+        exact = a.arm == "A" or (a.arm == "B" and name != "all" and len(kept(ids, name)) <= EXACT_UP_TO)
         floor = 0.999 if exact else 0.5 if name == "all" else 0.0
         if recall < floor:
             raise SystemExit(f"wrong answer: recall {recall} under {floor}, arm {a.arm}, {a.n} rows, filter {name}")
@@ -270,9 +281,8 @@ def recall_now(db, a, queries, count=20):
     rows = sorted(db.execute("SELECT id, embedding FROM doc").fetchall())
     ids = np.array([r[0] for r in rows], dtype=np.int64)
     x = np.frombuffer(b"".join(r[1] for r in rows), dtype="<f4").reshape(len(ids), a.dim)
-    d, want = truth(x, ids, queries[:count], a.metric)
-    bound, k = want["all"]
-    got = [score(search(db, a, q.tobytes(), "all"), d[i], ids, bound[i], k, "all") for i, q in enumerate(queries[:count])]
+    want = truth(x, ids, queries[:count], a.metric)["all"]
+    got = [score(search(db, a, q.tobytes(), "all"), want[i], ids, "all") for i, q in enumerate(queries[:count])]
     recall = float(np.mean(got))
     floor = 0.999 if a.arm == "A" else 0.5
     if recall < floor:
@@ -334,6 +344,7 @@ def writer(a):
     pool = base[len(base) - POOL :]
     db = connect(a.db, a.arm)
     old = np.random.default_rng(11).permutation(np.arange(1, a.n + 1))
+    # updates take the even places of `old`, deletes the odd ones, so that none meets a row that is gone
     done = busy = i = 0
     print("ready", flush=True)
     began = time.perf_counter()
@@ -343,9 +354,11 @@ def writer(a):
             if turn == 0:
                 db.execute(INSERT, row_values(a.n + 1 + i, pool[i % POOL]))
             elif turn == 1:
-                db.execute(UPDATE, (int(old[i % len(old)]), pool[(i + POOL // 2) % POOL].tobytes()))
+                db.execute(UPDATE, (int(old[2 * (i // 3) % len(old)]), pool[(i + POOL // 2) % POOL].tobytes()))
             else:
-                db.execute(DELETE, (int(old[len(old) - 1 - i % len(old)]),))
+                if 2 * (i // 3) + 1 >= len(old):
+                    raise SystemExit("the writer has no row left to delete")
+                db.execute(DELETE, (int(old[2 * (i // 3) + 1]),))
             done += 1
         except Exception as e:
             if not locked(e):
@@ -370,6 +383,8 @@ def churn(a):
     def loop():
         ms, busy, began, i = [], 0, time.perf_counter(), 0
         while time.perf_counter() - began < a.seconds or len(ms) < 20:
+            if time.perf_counter() - began > 10 * a.seconds + 30:
+                raise SystemExit(f"{len(ms)} searches and {busy} busy answers in {10 * a.seconds + 30:.0f} s")
             clock = time.perf_counter()
             try:
                 found = search(db, a, blobs[i % len(blobs)], "all")

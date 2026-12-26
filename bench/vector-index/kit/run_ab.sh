@@ -185,7 +185,7 @@ summary)
     env_header >"$O/env.txt"
     for r in 1 2 3; do
         d="$HERE/results/m-r$r"
-        [ -s "$d/rows.jsonl" ] && [ ! -e "$d/INVALID.txt" ] && grep -q '^finished .* rc 0 ' "$d/env.txt" || { echo "$d is missing or invalid" >&2; exit 2; }
+        [ -s "$d/rows.jsonl" ] && [ ! -e "$d/INVALID.txt" ] && grep -q '^finished .* rc 0$' "$d/env.txt" && grep -qx "dry $DRY" "$d/env.txt" || { echo "$d is missing or invalid" >&2; exit 2; }
     done
     summary "$HERE/results/m-r1" "$HERE/results/m-r2" "$HERE/results/m-r3" >"$O/summary.md.new"
     mv "$O/summary.md.new" "$O/summary.md"
@@ -212,7 +212,7 @@ m-r*)
     # the kernel adds the time of a throttle when it ends: without the load one that is still active ends within seconds
     sleep 5
     throttle end >>"$O/env.txt"
-    printf 'finished %s rc %s pkg_temp_milli_c %s\n' "$(date -Is)" "$rc" "$(pkg_temp)" >>"$O/env.txt"
+    printf 'pkg_temp_milli_c_end %s\n' "$(pkg_temp)" >>"$O/env.txt"
     if [ "$DRY" != 1 ]; then cp "$HUMEMOPS_RUN_SAMPLES" "$O/run-samples-at-end.jsonl"; fi
     if [ "$rc" != 0 ]; then
         echo "INVALID: a cell failed, see run.log" >"$O/INVALID.txt"
@@ -226,5 +226,6 @@ m-r*)
         printf 'INVALID: cpus %s were throttled for %s%% of this run (at most %s%%); redo it as a new kit folder\n' "$(allowed)" "$pct" "$max" | tee "$O/INVALID.txt" >&2
         exit 3
     fi
+    printf 'finished %s rc 0\n' "$(date -Is)" >>"$O/env.txt"
     ;;
 esac

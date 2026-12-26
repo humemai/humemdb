@@ -2,20 +2,20 @@
 
 mod index;
 mod search;
+mod write;
 
 pub use search::compared_all;
 
 use std::collections::HashMap;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Error, OptionalExtension, Result};
 
 use index::{Open, Shared};
 
-/// The row function that the triggers call.
+/// The table that the triggers write to, one row for each row of theirs that changed. A table and not a function, so that the
+/// connection hears of its commit and its rollback.
 const ROW: &str = "humemdb_vector_row";
 
 /// The distance of an index.
@@ -69,11 +69,20 @@ struct Used {
     open: Option<Open>,
 }
 
+impl Session {
+    /// What the connection held for a transaction that wrote is of no use once it has ended, and may be a whole graph.
+    fn end_of_transaction(&self) {
+        for u in self.used.lock().values_mut() {
+            u.open = None;
+        }
+    }
+}
+
 fn fail(message: impl std::fmt::Display) -> Error {
     Error::UserFunctionError(format!("vector index: {message}").into())
 }
 
-/// Adds to `conn` the function that the triggers of an index call, and `humemdb_vector_search`. The database must be a file, not in memory.
+/// Adds to `conn` the table that the triggers of an index write to, and `humemdb_vector_search`. The database must be a file, not in memory.
 pub fn register(conn: &Connection) -> Result<()> {
     register_tuned(conn, Tuning::default())
 }
@@ -84,18 +93,11 @@ pub fn register_tuned(conn: &Connection, tuning: Tuning) -> Result<()> {
         tuning,
         used: Mutex::default(),
     });
-    // a schema that is not trusted may still call it: it only brings an index up to what its table holds
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
-    let s = AssertUnwindSafe(session.clone());
-    conn.create_scalar_function(ROW, 2, flags, move |ctx| {
-        let s = &s;
-        let name: String = ctx.get(0)?;
-        let id: Option<i64> = ctx.get(1)?;
-        // SAFETY: the connection is used only inside this call, on the thread that runs the statement
-        let conn = unsafe { ctx.get_connection() }?;
-        index::write_row(&conn, s, &name, id)?;
-        Ok(rusqlite::types::Null)
-    })?;
+    add(conn, session)
+}
+
+fn add(conn: &Connection, session: Arc<Session>) -> Result<()> {
+    write::register(conn, ROW, session.clone())?;
     search::register(conn, session)
 }
 
@@ -149,7 +151,8 @@ pub fn create_index(
             "SELECT c.name FROM pragma_table_list AS t, pragma_table_info(t.name, 'main') AS c \
              WHERE t.schema = 'main' AND t.name = ?1 COLLATE NOCASE AND t.type = 'table' AND t.wr = 0 \
              AND c.pk = 1 AND upper(c.type) = 'INTEGER' \
-             AND (SELECT count(*) FROM pragma_table_info(t.name, 'main') WHERE pk > 0) = 1",
+             AND (SELECT count(*) FROM pragma_table_info(t.name, 'main') WHERE pk > 0) = 1 \
+             AND NOT EXISTS (SELECT 1 FROM pragma_index_list(t.name, 'main') WHERE origin = 'pk')",
             [table],
             |r| r.get(0),
         )
@@ -171,46 +174,174 @@ pub fn create_index(
     };
     let p = index::prefix(name);
     let (t, c, k) = (quoted(table), quoted(&column), quoted(&key));
-    let call = |row: &str| format!("SELECT {ROW}('{name}', {row}.{k});");
+    let call = |row: &str| format!("INSERT INTO {ROW}(name, id) VALUES('{name}', {row}.{k});");
     // the row under the old key, where the key is another one now
-    let moved = format!("SELECT {ROW}('{name}', OLD.{k}) WHERE OLD.{k} IS NOT NEW.{k};");
+    let moved = format!(
+        "INSERT INTO {ROW}(name, id) SELECT '{name}', OLD.{k} WHERE OLD.{k} IS NOT NEW.{k};"
+    );
     whole(conn, || {
         conn.execute_batch(&format!(
-            "CREATE TABLE {p}_meta(k TEXT PRIMARY KEY, v);
-             CREATE TABLE {p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
-             CREATE TABLE {p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
-             CREATE TABLE {p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
-             CREATE TABLE {p}_first(n INTEGER PRIMARY KEY, v BLOB NOT NULL);
-             CREATE TRIGGER {p}_insert AFTER INSERT ON {t} BEGIN {new} END;
-             CREATE TRIGGER {p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
-             CREATE TRIGGER {p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
+            "CREATE TABLE main.{p}_meta(k TEXT PRIMARY KEY, v);
+             CREATE TABLE main.{p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
+             CREATE TABLE main.{p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
+             CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
+             CREATE TABLE main.{p}_first(n INTEGER PRIMARY KEY, v BLOB NOT NULL);
+             CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
+             CREATE TRIGGER main.{p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
+             CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
             new = call("NEW"),
             old = call("OLD"),
         ))?;
-        let mut put = conn.prepare(&format!("INSERT INTO {p}_meta(k, v) VALUES(?1, ?2)"))?;
+        let mut put = conn.prepare(&format!("INSERT INTO main.{p}_meta(k, v) VALUES(?1, ?2)"))?;
         put.execute(("table", table))?;
         put.execute(("column", &column))?;
         put.execute(("key", &key))?;
         put.execute(("dimensions", dimensions as i64))?;
         put.execute(("metric", metric.name()))?;
         conn.execute(
-            &format!("INSERT INTO {p}_meta(k, v) VALUES('incarnation', random() | 1)"),
+            &format!("INSERT INTO main.{p}_meta(k, v) VALUES('incarnation', random() | 1)"),
             [],
         )?;
-        // no row: look at the table as a whole
-        conn.query_row(&format!("SELECT {ROW}(?1, NULL)"), [name], |_| Ok(()))
+        conn.execute(
+            &format!(
+                "INSERT INTO main.{p}_meta(k, v) SELECT 'trigger:' || name, sql FROM main.sqlite_schema \
+                 WHERE type = 'trigger' AND name IN ('{p}_insert', '{p}_update', '{p}_delete')"
+            ),
+            [],
+        )?;
+        conn.execute(
+            &format!("INSERT INTO {ROW}(name, whole) VALUES(?1, 1)"),
+            [name],
+        )?;
+        Ok(())
     })
 }
 
-/// Removes an index, its triggers, and its tables.
+/// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.
 pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
     check_name(name)?;
     let p = index::prefix(name);
     whole(conn, || {
+        let ours = conn
+            .query_row(
+                &format!("SELECT 1 FROM main.{p}_meta WHERE k = 'incarnation'"),
+                [],
+                |_| Ok(()),
+            )
+            .optional();
+        match ours {
+            Ok(Some(())) => {}
+            Ok(None) => return Err(fail(format!("no index '{name}'"))),
+            // no such table or column; anything else, a locked file for one, is SQLite's own error
+            Err(e) if e.to_string().contains("no such") => {
+                return Err(fail(format!("no index '{name}' ({e})")));
+            }
+            Err(e) => return Err(e),
+        }
         conn.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS {p}_insert; DROP TRIGGER IF EXISTS {p}_update; DROP TRIGGER IF EXISTS {p}_delete;
-             DROP TABLE IF EXISTS {p}_meta; DROP TABLE IF EXISTS {p}_code; DROP TABLE IF EXISTS {p}_link;
-             DROP TABLE IF EXISTS {p}_log; DROP TABLE IF EXISTS {p}_first;"
+            "DROP TRIGGER IF EXISTS main.{p}_insert; DROP TRIGGER IF EXISTS main.{p}_update; DROP TRIGGER IF EXISTS main.{p}_delete;
+             DROP TABLE IF EXISTS main.{p}_meta; DROP TABLE IF EXISTS main.{p}_code; DROP TABLE IF EXISTS main.{p}_link;
+             DROP TABLE IF EXISTS main.{p}_log; DROP TABLE IF EXISTS main.{p}_first;"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A file of its own with 300 rows under an index `i`, and the session of its connection.
+    fn indexed(name: &str, journal: &str) -> (PathBuf, Connection, Arc<Session>) {
+        let path =
+            std::env::temp_dir().join(format!("humemdb-vector-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.query_row(&format!("PRAGMA journal_mode = {journal}"), [], |_| Ok(()))
+            .unwrap();
+        let session = Arc::new(Session {
+            tuning: Tuning::default(),
+            used: Mutex::default(),
+        });
+        add(&conn, session.clone()).unwrap();
+        conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        for id in 1..=300 {
+            insert(&conn, id);
+        }
+        create_index(&conn, "i", "t", "v", 2, Metric::L2).unwrap();
+        (path, conn, session)
+    }
+
+    fn insert(conn: &Connection, id: i64) {
+        let v: Vec<u8> = [(id % 20) as f32, (id / 20) as f32]
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        conn.execute("INSERT INTO t(id, v) VALUES(?1, ?2)", (id, v))
+            .unwrap();
+    }
+
+    #[test]
+    fn what_a_transaction_laid_over_the_graph_goes_when_it_ends() {
+        let (path, conn, session) = indexed("held", "WAL");
+        let held = || {
+            let used = session.used.lock();
+            used.values().filter(|u| u.open.is_some()).count()
+        };
+        assert_eq!(held(), 0, "after create_index");
+        for (id, end) in [(301, "COMMIT"), (302, "ROLLBACK")] {
+            conn.execute_batch("BEGIN").unwrap();
+            insert(&conn, id);
+            assert_eq!(held(), 1);
+            conn.execute_batch(end).unwrap();
+            assert_eq!(held(), 0, "after {end}");
+        }
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// The shared copy is read with the metric of what is read, not of the transaction of the connection that asks for it.
+    #[test]
+    fn an_index_made_anew_and_rolled_back_leaves_the_copy_its_metric() {
+        let (path, conn, session) = indexed("anew", "WAL");
+        drop((conn, session));
+        let conn = Connection::open(&path).unwrap();
+        let session = Arc::new(Session {
+            tuning: Tuning::default(),
+            used: Mutex::default(),
+        });
+        add(&conn, session.clone()).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        drop_index(&conn, "i").unwrap();
+        create_index(&conn, "i", "t", "v", 2, Metric::Cosine).unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
+        let shared = session.used.lock()["humemdb_vector_i"].shared.clone();
+        let cosine = shared.store.read().coder.as_ref().map(|c| c.cosine());
+        assert_eq!(cosine, Some(false));
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Without a write-ahead log a reader's transaction holds off every commit.
+    #[test]
+    fn a_commit_does_not_wait_for_a_walk_through_the_copy() {
+        let (path, conn, session) = indexed("commit", "DELETE");
+        insert(&conn, 301);
+        let shared = session.used.lock()["humemdb_vector_i"].shared.clone();
+        // a walk holds the copy while another thread brings it up to date
+        let walk = shared.store.read_arc();
+        let other = shared.clone();
+        let catching = std::thread::spawn(move || other.catch_up("humemdb_vector_i"));
+        std::thread::sleep(Duration::from_millis(500));
+        let writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(Duration::ZERO).unwrap();
+        writer.execute_batch("CREATE TABLE x(a)").unwrap();
+        drop(walk);
+        catching.join().unwrap();
+        drop((writer, conn));
+        std::fs::remove_file(path).unwrap();
+    }
 }

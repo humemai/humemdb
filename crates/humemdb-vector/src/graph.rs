@@ -142,6 +142,11 @@ impl Coder {
         self.quantizer.dim()
     }
 
+    #[cfg(test)]
+    pub(crate) fn cosine(&self) -> bool {
+        self.cosine
+    }
+
     pub(crate) fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
         if v.len() != self.dim() {
             return Err(ANNError::message("wrong dimension"));

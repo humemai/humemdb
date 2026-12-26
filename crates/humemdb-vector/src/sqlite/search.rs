@@ -152,6 +152,10 @@ unsafe impl VTabCursor for Cursor<'_> {
                     .map_err(|e| fail(format!("the allowed ids are a JSON array of integers: {e}")))
             })
             .transpose()?;
+        // a list that is NULL, a permission list that came out empty-handed for one, allows no row
+        if mask & 0b1000 != 0 && allowed.is_none() {
+            return Ok(());
+        }
         let Some(query) = query else { return Ok(()) };
         // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the connection that runs this statement
         let (table, conn) = unsafe { (&*self.table, Connection::from_handle((*self.table).db)?) };

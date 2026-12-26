@@ -145,6 +145,121 @@ fn insert_or_replace_with_and_without_recursive_triggers() {
     }
 }
 
+/// A row that REPLACE removes over another unique column has no delete trigger: the writes that follow take it out of the graph.
+#[test]
+fn rows_replaced_on_another_column_do_not_pile_up() {
+    let dir = Dir::new("replaced-many");
+    let (c, mut r) = filled(&dir, 300);
+    for i in 0..1000 {
+        c.execute(
+            "INSERT OR REPLACE INTO t(label, v) VALUES('a', ?1)",
+            [blob(&r.vector())],
+        )
+        .unwrap();
+        // and an update that puts one row in the place of another
+        if i % 10 == 0 {
+            c.execute(
+                "UPDATE OR REPLACE t SET label = 'a', v = ?1 WHERE id = ?2",
+                params![blob(&r.vector()), 1 + i / 10],
+            )
+            .unwrap();
+        }
+    }
+    let live = common::rows(&c).len() as i64;
+    assert!(live <= 301, "{live}");
+    let nodes = code_rows(&c);
+    assert!(
+        nodes <= live + live / 6 + 1,
+        "{nodes} nodes for {live} rows"
+    );
+    for _ in 0..20 {
+        walked(&c, &r.vector(), 10);
+    }
+}
+
+/// How many of 30 walks of an l2 index find 9 of the 10 rows that comparing every row finds.
+fn right_walks(dir: &Dir, c: &Connection, mut query: impl FnMut() -> Vec<f32>) -> usize {
+    let exact = open_with(&dir.db(), usize::MAX, 0);
+    (0..30)
+        .filter(|_| {
+            let q = query();
+            let right = search(&exact, &q, 10).unwrap();
+            let before = compared_all();
+            let got = search(c, &q, 10).unwrap();
+            assert_eq!(compared_all(), before, "every row was compared");
+            got.iter().filter(|g| right.contains(g)).count() >= 9
+        })
+        .count()
+}
+
+/// Positions in metres, say: large numbers that are close to each other beside their length.
+#[test]
+fn l2_data_far_from_the_origin_starts_a_graph() {
+    let dir = Dir::new("offset");
+    let mut r = Rng(3);
+    let c = open(&dir.db());
+    create(&c, Metric::L2);
+    let mut at = || -> Vec<f32> {
+        r.vector()
+            .iter()
+            .map(|x| 5_000_000.0 + x * 4000.0)
+            .collect()
+    };
+    for id in 1..=400 {
+        insert(&c, id, &at());
+    }
+    assert_eq!(code_rows(&c), 400 + 1);
+    let found = right_walks(&dir, &c, at);
+    assert!(found >= 27, "{found}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_put_in_the_place_of_another_gets_a_copy_of_its_own() {
+    let (dir, other) = (Dir::new("moved"), Dir::new("moved-other"));
+    filled(&dir, 300).0.close().unwrap();
+    filled(&other, 400).0.close().unwrap();
+    // without a write-ahead log, whose file beside the database would be taken for the new file's
+    let plain = |path: &std::path::Path| {
+        let c = open(path);
+        c.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))
+            .unwrap();
+        c
+    };
+    plain(&other.db()).close().unwrap();
+    let mut r = Rng(23);
+    let old = plain(&dir.db());
+    walked(&old, &r.vector(), 10);
+    std::fs::rename(other.db(), dir.db()).unwrap();
+    // `old` is still open on the file that was there, and holds its copy
+    let c = plain(&dir.db());
+    walked(&c, &r.vector(), 10);
+}
+
+/// Nothing is dropped by its name alone, and nothing outside the database of the index.
+#[test]
+fn drop_index_drops_only_an_index() {
+    let dir = Dir::new("drop-only");
+    let (c, _) = filled(&dir, 40);
+    c.execute_batch(
+        "CREATE TABLE humemdb_vector_items_code(x); CREATE TABLE humemdb_vector_items_meta(k, v);
+         CREATE TEMP TABLE humemdb_vector_i_code(x);",
+    )
+    .unwrap();
+    assert!(drop_index(&c, "items").is_err());
+    assert!(drop_index(&c, "none").is_err());
+    drop_index(&c, "i").unwrap();
+    let left: i64 = c
+        .query_row(
+            "SELECT (SELECT count(*) FROM main.sqlite_schema WHERE name LIKE 'humemdb_vector_items%') \
+             + (SELECT count(*) FROM temp.sqlite_schema WHERE name = 'humemdb_vector_i_code')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 3);
+}
+
 #[test]
 fn delete_without_where_and_again() {
     let dir = Dir::new("delete-all");
@@ -333,6 +448,15 @@ fn allowed_ids() {
     );
     assert_eq!(ask("[4, 5, 9999]", 10).len(), 2);
     assert!(ask("[]", 10).is_empty());
+    // a permission list that is NULL
+    let none: i64 = c
+        .query_row(
+            "SELECT count(*) FROM humemdb_vector_search('i', ?1, 10, NULL)",
+            [blob(&q)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(none, 0);
 }
 
 #[test]
@@ -616,12 +740,12 @@ fn names_in_other_cases_missing_columns_and_renames() {
     let e = c
         .execute("INSERT INTO t(id, w) VALUES(99, ?1)", [blob(&r.vector())])
         .unwrap_err();
-    assert!(e.to_string().contains("no such column"), "{e}");
+    assert!(e.to_string().contains("no longer follows"), "{e}");
     assert!(
         search(&c, &r.vector(), 1)
             .unwrap_err()
             .to_string()
-            .contains("no such column")
+            .contains("no longer follows")
     );
     c.execute_batch("ALTER TABLE t RENAME COLUMN w TO v; ALTER TABLE t RENAME TO old; CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
         .unwrap();
@@ -637,6 +761,27 @@ fn names_in_other_cases_missing_columns_and_renames() {
     );
     drop_index(&c, "i").unwrap();
     insert(&c, 1, &r.vector());
+    // a column that takes the name of the indexed one, which the triggers still watch under its new name
+    humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::L2).unwrap();
+    c.execute_batch("ALTER TABLE t RENAME COLUMN v TO w; ALTER TABLE t ADD COLUMN v BLOB")
+        .unwrap();
+    let e = search(&c, &r.vector(), 1).unwrap_err();
+    assert!(e.to_string().contains("no longer follows"), "{e}");
+    drop_index(&c, "i").unwrap();
+}
+
+#[test]
+fn a_row_without_an_id_does_not_stand_for_the_whole_table() {
+    let dir = Dir::new("no-id");
+    let (c, _) = filled(&dir, 40);
+    c.execute_batch("BEGIN; UPDATE t SET other = 1").unwrap();
+    let e = c
+        .execute(
+            "INSERT INTO humemdb_vector_row(name, id) VALUES('i', NULL)",
+            [],
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("has an id"), "{e}");
 }
 
 #[test]
@@ -648,7 +793,10 @@ fn tables_without_an_integer_key_are_refused() {
          CREATE TABLE d(id INTEGER PRIMARY KEY, v BLOB) WITHOUT ROWID; CREATE TABLE e(x INTEGER, y INTEGER, v BLOB, PRIMARY KEY(x, y));",
     )
     .unwrap();
-    for t in ["a", "b", "d", "e", "none"] {
+    // `DESC` makes it a key beside the rowid, which may hold NULL and is renumbered by VACUUM
+    c.execute_batch("CREATE TABLE f(id INTEGER PRIMARY KEY DESC, v BLOB)")
+        .unwrap();
+    for t in ["a", "b", "d", "e", "f", "none"] {
         assert!(
             humemdb_vector::create_index(&c, "i", t, "v", DIM, Metric::L2).is_err(),
             "{t}"

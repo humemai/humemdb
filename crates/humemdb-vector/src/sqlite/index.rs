@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
@@ -33,9 +33,13 @@ const THREADS: usize = 8;
 /// Writes whose changed rows are kept, on disk and in memory, for a connection that is behind.
 const KEPT: i64 = 10_000;
 
+const PREFIX: &str = "humemdb_vector_";
+/// The slots that each write looks at for a row that the table no longer has, see [`sweep`].
+const SWEEP: u32 = 8;
+
 /// The start of the names of an index's tables and triggers. SQLite's names do not tell letter cases apart.
 pub(super) fn prefix(name: &str) -> String {
-    format!("humemdb_vector_{}", name.to_ascii_lowercase())
+    format!("{PREFIX}{}", name.to_ascii_lowercase())
 }
 
 /// What an index is over.
@@ -96,20 +100,22 @@ impl Meta {
         }
     }
 
-    /// Without its triggers on its table the index does not follow it: the table was dropped, renamed, or made anew.
+    /// The index follows its table while its triggers are as they were made: a table that was dropped or made anew takes them
+    /// with it, and SQLite rewrites their text when the table or a column they name is renamed.
     fn follows(&self, conn: &Connection, name: &str) -> Result<()> {
-        let triggers = ["insert", "update", "delete"].map(|t| format!("{}_{t}", self.p));
+        let p = &self.p;
+        let triggers = ["insert", "update", "delete"].map(|t| format!("{p}_{t}"));
         let there: bool = conn
-            .prepare_cached(
-                "SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (?1, ?2, ?3) \
-                 AND tbl_name = ?4 COLLATE NOCASE",
-            )?
+            .prepare_cached(&format!(
+                "SELECT count(*) = 3 FROM main.sqlite_schema AS s JOIN main.{p}_meta AS m ON m.k = 'trigger:' || s.name AND m.v = s.sql \
+                 WHERE s.type = 'trigger' AND s.name IN (?1, ?2, ?3) AND s.tbl_name = ?4 COLLATE NOCASE"
+            ))?
             .query_row(params![triggers[0], triggers[1], triggers[2], self.table], |r| r.get(0))?;
         if there {
             return Ok(());
         }
         Err(fail(format!(
-            "index '{name}' no longer follows the table '{}' (dropped or renamed): drop the index and create it again",
+            "index '{name}' no longer follows the table '{}' (the table or its column was dropped, renamed, or made anew): drop the index and create it again",
             self.table
         )))
     }
@@ -148,6 +154,15 @@ impl Meta {
     pub(super) fn row_sql(&self) -> String {
         let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
         format!("SELECT t.{c} FROM main.{t} AS t WHERE t.{k} = ?1")
+    }
+
+    /// Whether the table holds a vector under `id`.
+    fn there(&self, conn: &Connection, id: i64) -> Result<bool> {
+        let (t, c, k) = (quoted(&self.table), quoted(&self.column), quoted(&self.key));
+        conn.prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM main.{t} AS t WHERE t.{k} = ?1 AND t.{c} IS NOT NULL)"
+        ))?
+        .query_row([id], |r| r.get(0))
     }
 
     pub(super) fn rows_sql(&self) -> String {
@@ -316,8 +331,28 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
     Ok(Some((changes, ids)))
 }
 
-type Registry = HashMap<(PathBuf, String), Weak<Shared>>;
+type Registry = HashMap<(PathBuf, (u64, u64), String), Weak<Shared>>;
 static SHARED: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+/// Which file is at `path`: another one that takes its place gets a memory copy of its own.
+#[cfg(unix)]
+fn file(path: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).map_err(fail)?;
+    Ok((m.dev(), m.ino()))
+}
+
+/// Windows does not let an open database file be replaced.
+#[cfg(not(unix))]
+fn file(_: &Path) -> Result<(u64, u64)> {
+    Ok((0, 0))
+}
+
+/// What [`Shared::catch_up`] takes in.
+enum Newer {
+    All(Box<Store>),
+    Writes(Box<Changes>, Vec<(i64, i64)>, Stamp),
+}
 
 /// The one memory copy of an index in this process.
 pub(super) struct Shared {
@@ -334,7 +369,7 @@ impl Shared {
             .ok_or_else(|| fail("the database must be a file"))?;
         let path = std::fs::canonicalize(path).map_err(fail)?;
         let mut all = SHARED.lock();
-        let key = (path.clone(), meta.p.clone());
+        let key = (path.clone(), file(&path)?, meta.p.clone());
         if let Some(s) = all.get(&key).and_then(Weak::upgrade) {
             return Ok(s);
         }
@@ -357,41 +392,62 @@ impl Shared {
 
     /// Takes in what has been committed. Where that fails (the file is locked, the index is not committed yet, no memory) the copy
     /// stays behind, which every user of it allows for.
-    fn catch_up(&self, meta: &Meta) {
+    pub(super) fn catch_up(&self, p: &str) {
+        // only this function changes what the store holds, under the lock of `reader`; `forget` alone takes its stamp away
         let reader = self.reader.lock();
-        if reader.execute_batch("BEGIN").is_ok() {
-            if self.take_in(&reader, meta).is_err() {
-                self.forget();
+        let held = self.store.read().stamp;
+        if reader.execute_batch("BEGIN").is_err() {
+            return;
+        }
+        let new = self.newer(&reader, p, held);
+        // before the store is locked for writing, which waits for the walks: no commit waits for them through this transaction
+        let _ = reader.execute_batch("COMMIT");
+        match new {
+            Ok(None) => {}
+            Ok(Some(new)) => {
+                let mut store = self.store.write();
+                if store.stamp != held {
+                    return;
+                }
+                match new {
+                    Newer::All(loaded) => *store = *loaded,
+                    Newer::Writes(changes, ids, stamp) => {
+                        if store.apply(*changes).is_err() {
+                            store.stamp = Stamp::default();
+                            return;
+                        }
+                        for (seq, id) in ids {
+                            store.history.push(seq, id, KEPT as usize);
+                        }
+                        store.stamp = stamp;
+                    }
+                }
             }
-            let _ = reader.execute_batch("COMMIT");
+            Err(_) => self.forget(),
         }
     }
 
-    fn take_in(&self, reader: &Connection, meta: &Meta) -> Result<()> {
+    /// What `reader` sees that the store, at `held`, does not hold.
+    fn newer(&self, reader: &Connection, p: &str, held: Stamp) -> Result<Option<Newer>> {
+        // the metric and the dimensions are those of the data that is read here, not of the caller's transaction
         // an index that is not committed yet, or a locked file
-        let Ok((stamp, _)) = state(reader, &meta.p) else {
-            return Ok(());
+        let Ok(meta) = Meta::read(reader, p.trim_start_matches(PREFIX)) else {
+            return Ok(None);
         };
-        let held = self.store.read().stamp;
+        let Ok((stamp, _)) = state(reader, p) else {
+            return Ok(None);
+        };
         if stamp == held {
-            return Ok(());
+            return Ok(None);
         }
         if stamp.incarnation == held.incarnation && stamp.seq > held.seq {
-            // only this function changes the store, under the lock of `reader`
-            let found = since(reader, meta, &self.store.read(), held.seq)?;
+            // recursive: a `forget` that waits must not stop this transaction from ending
+            let found = since(reader, &meta, &self.store.read_recursive(), held.seq)?;
             if let Some((changes, ids)) = found {
-                let mut store = self.store.write();
-                store.apply(changes).map_err(memory)?;
-                for (seq, id) in ids {
-                    store.history.push(seq, id, KEPT as usize);
-                }
-                store.stamp = stamp;
-                return Ok(());
+                return Ok(Some(Newer::Writes(Box::new(changes), ids, stamp)));
             }
         }
-        let loaded = load(reader, meta)?;
-        *self.store.write() = loaded;
-        Ok(())
+        Ok(Some(Newer::All(Box::new(load(reader, &meta)?))))
     }
 
     /// The copy is loaded again the next time: after any error of a graph call.
@@ -463,7 +519,7 @@ pub(super) fn used<'a>(
         used.insert(meta.p.clone(), Used { shared, open: None });
     }
     let u = used.get_mut(&meta.p).ok_or_else(|| fail("no index"))?;
-    u.shared.catch_up(meta);
+    u.shared.catch_up(&meta.p);
     Ok(u)
 }
 
@@ -493,20 +549,71 @@ pub(super) fn write_row(
         return Ok(());
     }
     let Some(id) = id else { return Ok(()) };
+    put(conn, &meta, u, id, vector.as_deref())?;
+    sweep(conn, &meta, u)
+}
 
+/// A row can leave the table without a trigger: REPLACE on a unique column removes the row that is in the way, and runs no delete
+/// trigger unless the connection that writes has `recursive_triggers`. So each write looks at the next [`SWEEP`] slots of the graph
+/// and takes out what the table no longer has: the rows that are gone stay at most about a seventh of those that are there.
+fn sweep(conn: &Connection, meta: &Meta, u: &mut Used) -> Result<()> {
+    let p = &meta.p;
+    let from: u32 = conn
+        .prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = 'swept'"))?
+        .query_row([], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    let mut ids = Vec::new();
+    let mut next = from;
+    if let Some(open) = &u.open {
+        let store = open.own.clone().unwrap_or_else(|| u.shared.store.clone());
+        let store = store.read();
+        let view = View {
+            store: &store,
+            changes: &open.changes,
+        };
+        // all but the start point
+        let slots = view.end() - START - 1;
+        for _ in 0..SWEEP.min(slots) {
+            next %= slots;
+            ids.extend(view.id(START + 1 + next));
+            next += 1;
+        }
+    }
+    for id in ids {
+        if !meta.there(conn, id)? {
+            put(conn, meta, u, id, None)?;
+        }
+    }
+    conn.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('swept', ?1)"
+    ))?
+    .execute([next])?;
+    Ok(())
+}
+
+/// Puts `vector` into the graph as the row `id`, or takes the row out, and saves what that changed.
+fn put(
+    conn: &Connection,
+    meta: &Meta,
+    u: &mut Used,
+    id: i64,
+    vector: Option<&[f32]>,
+) -> Result<()> {
+    let (stamp, _) = state(conn, &meta.p)?;
     let shared = u.shared.clone();
     let held = {
         let base = shared.store.read();
         match u.open.take().filter(|o| o.is(stamp, &base)) {
             Some(open) => Some(open),
-            None => Open::over(conn, &meta, &base, stamp)?,
+            None => Open::over(conn, meta, &base, stamp)?,
         }
     };
     let mut open = match held {
         Some(open) => open,
         // nothing to lay over the shared copy: a copy of this connection's own
         None => {
-            let own = Arc::new(RwLock::new(load(conn, &meta)?));
+            let own = Arc::new(RwLock::new(load(conn, meta)?));
             Open {
                 own: Some(own),
                 since: stamp.seq,
@@ -518,9 +625,9 @@ pub(super) fn write_row(
     let store = open.own.clone().unwrap_or_else(|| shared.store.clone());
     let coder = match store.read().coder.clone() {
         Some(c) => c,
-        None => coder(conn, &meta)?.ok_or_else(|| fail("no quantizer"))?,
+        None => coder(conn, meta)?.ok_or_else(|| fail("no quantizer"))?,
     };
-    let done = match &vector {
+    let done = match vector {
         Some(v) => graph::insert(&store, &mut open.changes, &coder, id, v),
         None => graph::remove(&store, &mut open.changes, &coder, id),
     };
@@ -599,8 +706,9 @@ fn hash(v: &[f32]) -> u64 {
 
 /// Whether two vectors that [`prepare`] made are far enough from each other to count for the start of the graph: codes trained on
 /// rows that are nearly the same get a range far too narrow for what comes later. For cosine, a distance over 0.0001. For l2, where
-/// there is no scale but that of the numbers, a distance over a thousandth of the longer vector.
-fn apart(a: &[f32], b: &[f32], cosine: bool) -> bool {
+/// there is no scale but that of the numbers, a distance over a thousandth of the `spread` of the vectors at hand, and over a
+/// hundred-thousandth of their length, below which `f32` numbers hold little but rounding.
+fn apart(a: &[f32], b: &[f32], cosine: bool, spread: f64) -> bool {
     let (mut d, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
     for (a, b) in a.iter().zip(b) {
         let (a, b) = (f64::from(*a), f64::from(*b));
@@ -612,8 +720,38 @@ fn apart(a: &[f32], b: &[f32], cosine: bool) -> bool {
         // of unit vectors, twice the cosine distance
         d > 2e-4
     } else {
-        d > 1e-6 * x.max(y)
+        d > 1e-6 * spread && d > 1e-10 * x.max(y)
     }
+}
+
+/// Whether `v` is apart from each of `others`, vectors of its length one after another.
+fn apart_from_all(others: &[f32], v: &[f32], cosine: bool) -> bool {
+    // for l2, the mean squared distance of them all from their mean
+    let spread = if cosine {
+        0.0
+    } else {
+        let n = (others.len() / v.len() + 1) as f64;
+        let mut mean: Vec<f64> = v.iter().map(|x| f64::from(*x)).collect();
+        for o in others.chunks_exact(v.len()) {
+            mean.iter_mut()
+                .zip(o)
+                .for_each(|(m, x)| *m += f64::from(*x));
+        }
+        mean.iter_mut().for_each(|m| *m /= n);
+        others
+            .chunks_exact(v.len())
+            .chain([v])
+            .flat_map(|o| {
+                o.iter()
+                    .zip(&mean)
+                    .map(|(x, m)| (f64::from(*x) - m).powi(2))
+            })
+            .sum::<f64>()
+            / n
+    };
+    others
+        .chunks_exact(v.len())
+        .all(|o| apart(o, v, cosine, spread))
 }
 
 /// Before the graph has started: counts `vector`, a row that was just written, or looks at the table; starts the graph once the table
@@ -630,18 +768,15 @@ fn start(
     if let Some(v) = vector {
         let mut q = conn.prepare_cached(&format!("SELECT v FROM main.{p}_first"))?;
         let mut rows = q.query([])?;
-        let mut counted = 0;
-        let mut other = Vec::with_capacity(v.len());
+        let mut others = Vec::new();
         while let Some(r) = rows.next()? {
-            other.clear();
             let b = r.get_ref(0)?.as_blob()?;
-            other.extend(b.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
-            if !apart(&other, v, cosine) {
-                return Ok(None);
-            }
-            counted += 1;
+            others.extend(b.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
         }
-        if counted + 1 < START_AT {
+        if !apart_from_all(&others, v, cosine) {
+            return Ok(None);
+        }
+        if others.len() / v.len() + 1 < START_AT {
             keep(conn, p, v)?;
             return Ok(None);
         }
@@ -660,10 +795,7 @@ fn start(
             rows_held += 1;
             if counted < START_AT {
                 let v = prepare(v, cosine);
-                if first
-                    .chunks_exact(meta.dimensions)
-                    .all(|c| apart(c, &v, cosine))
-                {
+                if apart_from_all(&first, &v, cosine) {
                     first.extend(v);
                     counted += 1;
                 }

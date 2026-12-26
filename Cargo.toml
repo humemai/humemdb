@@ -6,6 +6,7 @@ members = [
     "crates/humemdb-vector-form",
     "crates/humemdb-conformance",
     "crates/humemdb-python",
+    "crates/humemdb-server",
     "bench/overhead",
     "bench/crash",
     "bench/fuzz",

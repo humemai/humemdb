@@ -58,6 +58,7 @@ cache-keys = [
     { file = "src/**/*.rs" },
     { file = "../humemdb/src/**/*.rs" },
     { file = "../humemdb-cypher/src/**/*.rs" },
+    { file = "../humemdb-server/src/**/*.rs" },
 ]
 
 [tool.pytest.ini_options]

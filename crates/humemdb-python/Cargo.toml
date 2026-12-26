@@ -23,6 +23,8 @@ humemdb = { path = "../humemdb" }
 # the lowest Python moves.
 pyo3 = { version = "=0.30.1", features = ["abi3-py311"] }
 humemdb-cypher = { path = "../humemdb-cypher" }
+# `humemdb serve`, which the command of the package starts.
+humemdb-server = { path = "../humemdb-server" }
 # Pinned exactly, the same as in crates/humemdb/Cargo.toml, and moved with it: the binding reads
 # its errors to choose the Python exception.
 rusqlite = "=0.44.0"

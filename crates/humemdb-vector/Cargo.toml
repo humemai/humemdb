@@ -23,5 +23,5 @@ rusqlite = { version = "=0.44.0", features = ["bundled", "functions", "vtab"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]
-# to restore a backup over an open file
-rusqlite = { version = "=0.44.0", features = ["backup"] }
+# to restore a backup over an open file, and to open a blob for writing
+rusqlite = { version = "=0.44.0", features = ["backup", "blob"] }

@@ -260,6 +260,85 @@ fn drop_index_drops_only_an_index() {
     assert_eq!(left, 3);
 }
 
+/// An error that rolls the whole transaction back from inside a write of the index is returned, not waited on.
+#[test]
+fn a_full_database_fails_the_write_and_no_more() {
+    let dir = Dir::new("full");
+    let (c, mut r) = filled(&dir, 300);
+    let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    c.query_row(
+        &format!("PRAGMA max_page_count = {}", pages + 3),
+        [],
+        |_| Ok(()),
+    )
+    .unwrap();
+    let mut id = 1000;
+    let error = loop {
+        id += 1;
+        if let Err(e) = c.execute(
+            "INSERT INTO t(id, v) VALUES(?1, ?2)",
+            params![id, blob(&r.vector())],
+        ) {
+            break e;
+        }
+        assert!(id < 100_000, "the database never filled");
+    };
+    assert!(error.to_string().contains("full"), "{error}");
+    c.query_row("PRAGMA max_page_count = 1000000", [], |_| Ok(()))
+        .unwrap();
+    insert(&c, id, &r.vector());
+    walked(&c, &r.vector(), 10);
+}
+
+/// A name that looks like the start of the index's own tables.
+#[test]
+fn an_index_named_like_its_tables_is_walked() {
+    let dir = Dir::new("prefixed");
+    let mut r = Rng(3);
+    let c = open(&dir.db());
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    for id in 1..=300 {
+        insert(&c, id, &r.vector());
+    }
+    humemdb_vector::create_index(&c, "humemdb_vector_docs", "t", "v", DIM, Metric::Cosine).unwrap();
+    let before = compared_all();
+    let found: i64 = c
+        .query_row(
+            "SELECT count(*) FROM humemdb_vector_search('humemdb_vector_docs', ?1, 10)",
+            [blob(&r.vector())],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((found, compared_all()), (10, before));
+}
+
+/// SQLite's incremental writes of a blob run no trigger: the indexed column cannot be opened for them.
+#[test]
+fn a_vector_cannot_be_rewritten_behind_the_index() {
+    let dir = Dir::new("blob-write");
+    let (c, _) = filled(&dir, 40);
+    let e = c.blob_open(rusqlite::MAIN_DB, "t", "v", 1, false).err();
+    assert!(e.is_some_and(|e| e.to_string().contains("indexed column")));
+    c.blob_open(rusqlite::MAIN_DB, "t", "v", 1, true).unwrap();
+    drop_index(&c, "i").unwrap();
+    c.blob_open(rusqlite::MAIN_DB, "t", "v", 1, false).unwrap();
+}
+
+#[test]
+fn an_exclusive_lock_is_refused() {
+    let dir = Dir::new("exclusive");
+    let (c, mut r) = filled(&dir, 40);
+    c.close().unwrap();
+    let c = open(&dir.db());
+    c.query_row("PRAGMA locking_mode = EXCLUSIVE", [], |_| Ok(()))
+        .unwrap();
+    let e = c
+        .execute("INSERT INTO t(id, v) VALUES(99, ?1)", [blob(&r.vector())])
+        .unwrap_err();
+    assert!(e.to_string().contains("EXCLUSIVE"), "{e}");
+}
+
 #[test]
 fn delete_without_where_and_again() {
     let dir = Dir::new("delete-all");

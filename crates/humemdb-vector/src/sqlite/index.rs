@@ -431,7 +431,7 @@ impl Shared {
     fn newer(&self, reader: &Connection, p: &str, held: Stamp) -> Result<Option<Newer>> {
         // the metric and the dimensions are those of the data that is read here, not of the caller's transaction
         // an index that is not committed yet, or a locked file
-        let Ok(meta) = Meta::read(reader, p.trim_start_matches(PREFIX)) else {
+        let Ok(meta) = Meta::read(reader, p.strip_prefix(PREFIX).unwrap_or(p)) else {
             return Ok(None);
         };
         let Ok((stamp, _)) = state(reader, p) else {
@@ -514,6 +514,16 @@ pub(super) fn used<'a>(
     meta: &Meta,
     used: &'a mut HashMap<String, Used>,
 ) -> Result<&'a mut Used> {
+    // the shared copy is read through a connection of its own, which an exclusive lock shuts out: every write would load the
+    // whole graph
+    let exclusive: bool = conn
+        .prepare_cached("SELECT locking_mode = 'exclusive' FROM pragma_locking_mode('main')")?
+        .query_row([], |r| r.get(0))?;
+    if exclusive {
+        return Err(fail(
+            "an index cannot be used with PRAGMA locking_mode = EXCLUSIVE",
+        ));
+    }
     if !used.contains_key(&meta.p) {
         let shared = Shared::of(conn, meta)?;
         used.insert(meta.p.clone(), Used { shared, open: None });

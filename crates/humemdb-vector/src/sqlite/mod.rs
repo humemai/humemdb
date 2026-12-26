@@ -70,10 +70,14 @@ struct Used {
 }
 
 impl Session {
-    /// What the connection held for a transaction that wrote is of no use once it has ended, and may be a whole graph.
+    /// What the connection held for a transaction that wrote is of no use once it has ended, and may be a whole graph. It must not
+    /// wait: an interrupt, a full disk, or an I/O error rolls the transaction back within a statement of the write that holds the
+    /// lock. What is held then is checked against the database before its next use, as always.
     fn end_of_transaction(&self) {
-        for u in self.used.lock().values_mut() {
-            u.open = None;
+        if let Some(mut used) = self.used.try_lock() {
+            for u in used.values_mut() {
+                u.open = None;
+            }
         }
     }
 }
@@ -186,6 +190,7 @@ pub fn create_index(
              CREATE TABLE main.{p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
              CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
              CREATE TABLE main.{p}_first(n INTEGER PRIMARY KEY, v BLOB NOT NULL);
+             CREATE INDEX main.{p}_column ON {t}({c}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER main.{p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
@@ -240,6 +245,7 @@ pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
         }
         conn.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS main.{p}_insert; DROP TRIGGER IF EXISTS main.{p}_update; DROP TRIGGER IF EXISTS main.{p}_delete;
+             DROP INDEX IF EXISTS main.{p}_column;
              DROP TABLE IF EXISTS main.{p}_meta; DROP TABLE IF EXISTS main.{p}_code; DROP TABLE IF EXISTS main.{p}_link;
              DROP TABLE IF EXISTS main.{p}_log; DROP TABLE IF EXISTS main.{p}_first;"
         ))

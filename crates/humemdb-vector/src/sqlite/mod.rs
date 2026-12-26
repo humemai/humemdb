@@ -70,7 +70,7 @@ fn fail(message: impl std::fmt::Display) -> Error {
     Error::UserFunctionError(format!("vector index: {message}").into())
 }
 
-/// Adds to `conn` the function that the triggers of an index call, and `humemdb_vector_search`. The database is a file.
+/// Adds to `conn` the function that the triggers of an index call, and `humemdb_vector_search`. The database must be a file, not in memory.
 pub fn register(conn: &Connection) -> Result<()> {
     register_tuned(conn, Tuning::default())
 }

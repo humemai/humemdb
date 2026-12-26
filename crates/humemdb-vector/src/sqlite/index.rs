@@ -327,7 +327,7 @@ impl Shared {
         let path = conn
             .path()
             .filter(|p| !p.is_empty())
-            .ok_or_else(|| fail("the database is a file"))?;
+            .ok_or_else(|| fail("the database must be a file"))?;
         let path = std::fs::canonicalize(path).map_err(fail)?;
         let mut all = SHARED.lock();
         let key = (path.clone(), meta.p.clone());

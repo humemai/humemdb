@@ -9,7 +9,7 @@
 //!
 //! A path without an upper bound is such a relation wherever it stands: its recursive table starts
 //! from every node of a table. Where it starts at a node the two share, its seed keeps only the
-//! keys the earlier rows hold, however many those rows are.
+//! keys the earlier rows hold, where those rows are few.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,16 +103,17 @@ fn restrict_join(
         }
         _ => return,
     };
+    // earlier rows that may be most of a table: searching from each costs more than one pass,
+    // and SQLite may read the whole of a walk again for each
+    if !few(left, m) {
+        return;
+    }
     let keys = shared_keys(on, alias, shared);
     // every way to match a pattern walks the same steps
     if branches.iter().any(|b| !walks(b).is_empty()) {
         if restrict_walks(left, &mut branches, &keys, m, rows) {
             *in_order = !*outer;
         }
-        return;
-    }
-    // earlier rows that may be most of a table: searching from each costs more than one pass
-    if !few(left, m, rows) {
         return;
     }
     // a pattern that looks a value up starts from it, which may be far less than the earlier rows
@@ -283,20 +284,21 @@ const MAX_FEW: i64 = 100;
 /// Whether the rows of `p` are few however large the graph is: each part of them holds a node
 /// found by a whole unique key, or is what a `LIMIT` of at most [`MAX_FEW`] leaves, and everything
 /// else is reached from those. A range, an `IN` list, or any other equality may keep most of a
-/// table, and then the pattern is read whole. `rows` are the tables of rows made so far.
-pub(crate) fn few(p: &Plan, m: &Mapping, rows: &[(String, Plan)]) -> bool {
-    let mut graph = Joined {
-        rows,
-        ..Joined::default()
-    };
+/// table, and then the pattern is read whole.
+fn few(p: &Plan, m: &Mapping) -> bool {
+    let mut graph = Joined::default();
     graph.read(p, m) && graph.all_found(m)
+}
+
+/// Whether a walk that starts at a node of the rows `p` gets its seed limited to them (see
+/// [`restrict_walks`]): the planner weighs such an end only then.
+pub(crate) fn seeds_walks(p: &Plan, m: &Mapping) -> bool {
+    few(p, m) && (!ordered(&mut p.clone(), &[]) || in_order(p, &[]))
 }
 
 /// The tables that the earlier rows read and the terms that join them.
 #[derive(Default)]
 struct Joined<'p> {
-    /// The tables of rows made so far.
-    rows: &'p [(String, Plan)],
     /// Each alias that reads rows, with its table where it is one of the database.
     sources: BTreeMap<&'p str, Option<&'p str>>,
     /// The columns of each relation that another one is made of.
@@ -313,11 +315,7 @@ impl<'p> Joined<'p> {
             Plan::Unit => true,
             Plan::Scan { table, alias } => {
                 if table.starts_with(ROWS) {
-                    // a table made for a walk may hold any number of rows
-                    let all = self.rows;
-                    if all.iter().any(|(n, r)| n == table && few(r, m, all)) {
-                        self.few.insert(ROWS);
-                    }
+                    self.few.insert(ROWS);
                     self.sources.insert(ROWS, None);
                 } else {
                     self.sources.insert(alias, Some(table));
@@ -344,10 +342,7 @@ impl<'p> Joined<'p> {
                 // a lookup in an OPTIONAL MATCH drops none of the rows before it: they are few
                 // by themselves, or not at all
                 let before = if *outer {
-                    let mut own = Joined {
-                        rows: self.rows,
-                        ..Joined::default()
-                    };
+                    let mut own = Joined::default();
                     if !(own.read(left, m) && own.all_found(m)) {
                         return false;
                     }

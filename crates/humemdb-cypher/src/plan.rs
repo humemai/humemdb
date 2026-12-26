@@ -782,7 +782,7 @@ impl<'a> Planner<'a> {
             strict: false,
             key_seeded: false,
             walked: false,
-            carried: None,
+            carried: false,
             shared: BTreeSet::new(),
         }
     }
@@ -1545,9 +1545,9 @@ struct Planner<'a> {
     key_seeded: bool,
     /// A walk was planned (see [`Planned::walked`]).
     walked: bool,
-    /// While a `MATCH` after other clauses is planned: whether the rows before it are few (see
-    /// [`crate::seed::few`]). A walk then weighs the ends those rows hold.
-    carried: Option<bool>,
+    /// A `MATCH` is being planned after rows that a walk can start from (see
+    /// [`crate::seed::seeds_walks`]): it then weighs the ends those rows hold.
+    carried: bool,
 }
 
 /// Temporal columns: table, column, and the form it holds.
@@ -2293,9 +2293,9 @@ impl Planner<'_> {
             self.pushdown = None;
             return self.reach_between(rel, optional, &spec, filter);
         }
-        self.carried = (!matches!(rel, Plan::Unit)).then(|| crate::seed::few(&rel, self.m, &[]));
+        self.carried = !matches!(rel, Plan::Unit) && crate::seed::seeds_walks(&rel, self.m);
         let related = self.match_relation(paths, &unread, set_only);
-        self.carried = None;
+        self.carried = false;
         self.pushdown = None;
         let (m, lays) = related?;
         let mut on = Vec::new();
@@ -2753,9 +2753,9 @@ impl Planner<'_> {
     /// The walk starts from the nodes of one end that pass the tests of the `WHERE` and the
     /// property maps that read that end alone: from the right end, following the relationships
     /// back, when its tests are narrower. An end that an earlier clause matched starts from the
-    /// nodes those rows hold ([`crate::seed`]), and counts as narrower than any test but a whole
-    /// key when the rows are few, and than no test when they are not. The statement applies every
-    /// test again, so this only leaves out paths that could not be returned.
+    /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
+    /// than any test but a whole key. The statement applies every test again, so this only leaves
+    /// out paths that could not be returned.
     fn walk(
         &mut self,
         step: &Step,
@@ -2778,10 +2778,14 @@ impl Planner<'_> {
         let (lt, rt) = (tests_of(left), tests_of(step.node));
         let rank = |v: VarId, label: usize, tests: &[&Expr]| {
             let own = 2 * self.narrowness(v, label, tests);
-            match self.carried {
-                Some(few) if self.cols.contains_key(&v) => own.max(if few { 5 } else { 1 }),
-                _ => own,
-            }
+            // a key that compares otherwise is not used to limit a seed
+            let n = &self.m.nodes[label];
+            let seeds = self.carried
+                && self.cols.contains_key(&v)
+                && n.key
+                    .first()
+                    .is_some_and(|k| self.m.collation(&n.table, k) == Collation::Binary);
+            if seeds { own.max(5) } else { own }
         };
         let back = rank(step.node, r.1, &rt) > rank(left, l.1, &lt);
         let (from, to, tests) = if back {

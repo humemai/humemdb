@@ -58,7 +58,8 @@ fn open(name: &str) -> (Database, std::path::PathBuf) {
         sql += &format!("INSERT INTO knows (src, dst) VALUES ({a}, {b});");
     }
     for p in 1..=3 {
-        sql += &format!("INSERT INTO post VALUES ({p}, {});", p * 10);
+        // post 1 is among the newest messages of person 1, between comments
+        sql += &format!("INSERT INTO post VALUES ({p}, {});", 102 + p);
         sql += &format!("INSERT INTO wrote_post VALUES ({p}, {p});");
     }
     // comment c replies to post 1..3 (c <= 3), or to the comment three before it
@@ -170,7 +171,7 @@ fn a_walk_from_carried_nodes_starts_from_them_only() {
     let cases: Vec<(&str, Vec<String>)> = vec![
         // a carried start
         (
-            "MATCH (a:person) WHERE a.id IN [2, 5] WITH a MATCH p = (a)-[:knows*]->(b:person) RETURN a.id, b.id, length(p)",
+            "MATCH (a:person) WHERE a.id IN [2, 5] WITH a LIMIT 10 MATCH p = (a)-[:knows*]->(b:person) RETURN a.id, b.id, length(p)",
             walked(&[2, 5], false, 1),
         ),
         // a carried end, and a free start
@@ -188,11 +189,6 @@ fn a_walk_from_carried_nodes_starts_from_them_only() {
             "MATCH (a:person) WITH a ORDER BY a.id DESC LIMIT 5 WITH a ORDER BY a.id LIMIT 2 MATCH p = (a)-[:knows*]->(b:person) RETURN a.id, b.id, length(p)",
             walked(&[5, 6], false, 1),
         ),
-        // many carried rows
-        (
-            "MATCH (a:person) WHERE a.id > 1 WITH a MATCH p = (a)-[:knows*]->(b:person) RETURN a.id, b.id, length(p)",
-            walked(&(2..=PEOPLE).collect::<Vec<_>>(), false, 1),
-        ),
     ];
     for (query, expected) in cases {
         let got = rows(&db, query);
@@ -208,7 +204,7 @@ fn optional_match_both_ends_and_an_end_with_tests() {
     let (db, path) = open("optional");
     let cases = [
         // no path leaves the carried row with a null
-        "MATCH (a:person) WHERE a.id IN [1, 9] WITH a OPTIONAL MATCH (a)-[:knows*]->(b:person) RETURN a.id, b.id",
+        "MATCH (a:person) WHERE a.id IN [1, 9] WITH a LIMIT 10 OPTIONAL MATCH (a)-[:knows*]->(b:person) RETURN a.id, b.id",
         // both ends carried
         "MATCH (a:person {id: 1}), (b:person {id: 4}) WITH a, b MATCH p = (a)-[:knows*]->(b) RETURN a.id, b.id, length(p)",
         // the other end has a test of its own
@@ -237,35 +233,63 @@ fn optional_match_both_ends_and_an_end_with_tests() {
 #[test]
 fn a_message_of_either_table_carried_in_order() {
     let (db, path) = open("message");
-    // with and without an ORDER BY of its own: the rows of the WITH keep their order
+    // the rows come in the order they had when the walk started from every node: here the posts
+    // first, then the comments, each in the order of the WITH
     let stage = "MATCH (:person {id: 1})<-[:has_creator]-(m) WITH m, m.id AS id, m.at AS at ORDER BY at DESC, id ASC LIMIT 6 ";
     let walk = "MATCH (m)-[:reply_of*0..]->(p:post), (p)-[:has_creator]->(who) RETURN id, at, p.id, who.id";
     let query = format!("{stage}{walk}");
     let got = rows(&db, &query);
+    assert_eq!(got, whole(&db, &query));
     assert_eq!(
         sorted(got.clone()),
         sorted(rows(&db, &query.replace("*0..]", "*0..8]")))
     );
-    assert_eq!(got, whole(&db, &query));
     assert_eq!(got.len(), 6);
-    let key = |r: &Vec<Value>| match (&r[1], &r[0]) {
+    // posts and comments are among them: comments have the ids above the posts' here
+    assert!(got.iter().any(|r| r[0] == r[2]), "{got:?}");
+    assert_starts_from_the_rows(&db, &path, &query);
+    let ordered = rows(&db, &format!("{query} ORDER BY at DESC, id ASC"));
+    assert_eq!(sorted(ordered), sorted(got));
+    // of one table, the rows keep the order of the WITH
+    let one = "MATCH (m:comment) WITH m ORDER BY m.at DESC, m.id LIMIT 6 MATCH (m)-[:reply_of*]->(p:post) RETURN m.at, m.id";
+    let key = |r: &Vec<Value>| match (&r[0], &r[1]) {
         (Value::Integer(at), Value::Integer(id)) => (-at, *id),
         other => panic!("{other:?}"),
     };
+    let got = rows(&db, one);
+    assert_eq!(got.len(), 6);
     assert!(got.is_sorted_by_key(key), "{got:?}");
-    assert_starts_from_the_rows(&db, &path, &query);
-    let ordered = format!("{query} ORDER BY at DESC, id ASC");
-    assert_eq!(rows(&db, &ordered), got);
-    // a second pattern after the walk, and one more walk after it
+    assert_eq!(got, whole(&db, one));
+    assert_starts_from_the_rows(&db, &path, one);
+    // a second pattern after the walk
     let more = format!(
         "{stage}MATCH (m)-[:reply_of*0..]->(p:post) MATCH (p)-[:has_creator]->(who) RETURN id, at, p.id, who.id"
     );
-    let got = rows(&db, &more);
-    assert!(got.is_sorted_by_key(key), "{got:?}");
-    assert_eq!(sorted(got), sorted(whole(&db, &more)));
+    assert_eq!(sorted(rows(&db, &more)), sorted(whole(&db, &more)));
     // a tie under the LIMIT is broken once: the walk starts from the rows that are joined
     let tied = "MATCH (m:comment) WITH m ORDER BY m.at LIMIT 3 MATCH (m)-[:reply_of*]->(p:post) RETURN m.id, p.id";
     assert_eq!(rows(&db, tied).len(), 3);
     assert_starts_from_the_rows(&db, &path, tied);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Many carried rows: SQLite could read the whole walk again for each, so the statement stays
+/// as it was, and so does an end that is weighed only when its rows limit the seed.
+#[test]
+fn many_carried_rows_and_order_behind_a_match_are_left_as_they_were() {
+    let (db, path) = open("many");
+    for query in [
+        "MATCH (a:person) WHERE a.id > 1 WITH a MATCH (b:person)-[:knows*]->(a) RETURN a.id, b.id",
+        "MATCH (a:person) WITH a ORDER BY a.id MATCH (a)-[:knows*]->(b:person) RETURN a.id, b.id",
+        "MATCH (a:person {id: 1}) WITH a ORDER BY a.id MATCH (a)-[:knows]->(x) MATCH (a)-[:knows*]->(b:person) WHERE b.id > 3 RETURN x.id, b.id",
+    ] {
+        let (sql, _) = plan(&db, &path, query);
+        assert!(!sql.contains("humemdb_rows"), "{query}\n{sql}");
+        assert_eq!(
+            sorted(rows(&db, query)),
+            sorted(whole(&db, query)),
+            "{query}"
+        );
+    }
     std::fs::remove_file(path).unwrap();
 }

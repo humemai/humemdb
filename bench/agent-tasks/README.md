@@ -1,6 +1,6 @@
-# Agent memory tasks (first draft)
+# Agent memory tasks
 
-100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. **This is a draft, not frozen, and nothing has been scored.** No model was asked to write statements. HumemDB has run only the reference statements, in CI, to test the runner.
+100 tasks that an agent does with its memory, each with a schema, a plain-language request, and the expected rows or end state. They are meant to measure the release bar of [#226](https://github.com/humemai/humemdb/issues/226): at least 80% right on the first try through the installed package. The last run, for 0.7.0, met the bar: [its results](gate/2026-12-26-7909ff8f/README.md). CI runs only the reference statements, to test the runner.
 
 ## Files
 
@@ -15,7 +15,7 @@
 | `run_humemdb.py` | runs model-written statements through the installed HumemDB package |
 | `ask_model.py` | asks a model for the statements, one first try per task, and counts the cost; the first run is [pre-registered](preregistration-2026-12-03.md) |
 | `make_heldout.py`, `heldout/` | the held-out set, written by a model that saw neither the code nor the first 100 tasks; use it with `AGENT_TASKS_SET=heldout` ([how it was made](heldout/README.md), [pre-registration](heldout/preregistration.md)) |
-| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the pre-registrations of the runs on `4fbd1c1` ([0.2.0.dev0](preregistration-gate-0.2.0.dev0.md)) and `34595a3` ([0.2.0](preregistration-gate-0.2.0.md)), `458090f` ([0.3.0](preregistration-gate-0.3.0.md), results in `gate/2026-12-14-458090f/`, tables by `gate_report.py`), and `7909ff8f` ([0.7.0](preregistration-gate-0.7.0.md)) |
+| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the pre-registrations of the runs on `4fbd1c1` ([0.2.0.dev0](preregistration-gate-0.2.0.dev0.md)) and `34595a3` ([0.2.0](preregistration-gate-0.2.0.md)), `458090f` ([0.3.0](preregistration-gate-0.3.0.md), results in `gate/2026-12-14-458090f/`, tables by `gate_report.py`), and `7909ff8f` ([0.7.0](preregistration-gate-0.7.0.md), results in `gate/2026-12-26-7909ff8f/`) |
 | `sql-forms-480/` | the measurement of #480: which SQL form for a vector index (pgvector `<=>`, `vector_distance` in `ORDER BY`, vec1's table-valued) agents write correctly, with its pre-registration, kit, scorer, and results |
 | `run_neo4j.py` | checks the reference Cypher on Neo4j, and runs model-written Cypher there; it wipes that database |
 | `score.py`, `common.py` | the verdicts and the comparison rules |

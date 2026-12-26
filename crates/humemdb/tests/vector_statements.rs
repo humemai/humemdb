@@ -194,6 +194,70 @@ fn a_where_in_sql_searches_among_the_rows_that_pass() {
             };
             searches.push((each(near), each(&format!("{near} + 0"))));
         }
+        // joins: on a key, a row of the index more than once or never, a table that may be missing, and a filter of either table
+        db.execute_batch(
+            "CREATE TABLE tag(doc, tag INTEGER, note TEXT); CREATE INDEX tag_doc ON tag(doc);
+             INSERT INTO tag SELECT doc.id, value, 'n' || value FROM doc, json_each('[1, 2, 3]') WHERE part < 8;
+             CREATE TABLE part(id INTEGER PRIMARY KEY, year INTEGER); INSERT INTO part SELECT DISTINCT part, 1950 + part FROM doc",
+        )
+        .unwrap();
+        // keys of the table in another one, as numbers and as texts of any form, some of rows that are not there
+        db.execute_batch(
+            "CREATE TABLE seen(doc_id, at INTEGER, part INTEGER);
+             INSERT INTO seen SELECT CASE id % 5 WHEN 0 THEN id WHEN 1 THEN ' ' || id WHEN 2 THEN id + 0.0 WHEN 3 THEN id || '.0' ELSE id + 0.5 END, id, 1 FROM doc;
+             INSERT INTO seen VALUES (NULL, 1, 1), ('x', 1, 1), (x'31', 1, 1), (100000, 1, 1), ('1e2', 1, 1), (3, 700, 1), (3, 701, 1)",
+        )
+        .unwrap();
+        for (from, filter) in [
+            ("seen s JOIN doc ON doc.id = s.doc_id", "s.at > 40"),
+            (
+                "doc JOIN seen AS s ON s.doc_id = doc.id",
+                "s.at < 500 OR s.at = 701",
+            ),
+            (
+                "doc JOIN seen AS s ON s.doc_id = doc.id",
+                "s.at < 500 AND doc.part > 2",
+            ),
+            ("doc", "id IN (SELECT doc_id FROM seen WHERE at < 500)"),
+            (
+                "doc",
+                "id IN (SELECT doc_id FROM seen WHERE seen.part = 1 AND at % 10 = doc.part)",
+            ),
+            (
+                "doc",
+                "id IN (SELECT at FROM seen WHERE \"embedding\" IS NOT NULL)",
+            ),
+            (
+                "doc JOIN part p ON p.id = doc.part",
+                "year BETWEEN 1951 AND 1956",
+            ),
+            (
+                "part p JOIN doc ON p.id = doc.part",
+                "p.year <> 1953 AND doc.part > 1",
+            ),
+            ("doc, part p", "p.id = part AND year > 1954"),
+            ("doc JOIN tag t ON t.doc = doc.id", "t.tag >= 2"),
+            ("doc JOIN tag t ON t.doc = doc.id AND t.tag = 3", "1"),
+            (
+                "doc LEFT JOIN tag t ON t.doc = doc.id",
+                "t.tag IS NULL OR t.tag = 1",
+            ),
+            (
+                "doc JOIN part p ON p.id = doc.part LEFT JOIN tag t ON t.doc = doc.id",
+                "p.year < 1955",
+            ),
+        ] {
+            searches.push((
+                whole("doc.id AS id", from, filter, near),
+                whole("doc.id AS id", from, filter, &format!("{near} + 0")),
+            ));
+        }
+        let left = |order: &str| {
+            format!(
+                "SELECT doc.id FROM doc LEFT JOIN tag t ON t.doc = doc.id AND t.tag = 1 ORDER BY {order} LIMIT 10"
+            )
+        };
+        searches.push((left(near), left(&format!("{near} + 0"))));
         for filter in ["\"key\" < 6 AND rid > 0", "doc.rowid % 2 = 0"] {
             searches.push((
                 whole("id", "doc", filter, near),
@@ -230,6 +294,107 @@ fn a_where_in_sql_searches_among_the_rows_that_pass() {
             assert_eq!(row[1], Value::Integer(1));
         }
     }
+}
+
+/// Where the rows of a join are told without the table of the vectors, they are the rows of the join.
+#[test]
+fn a_join_without_the_table_of_the_vectors_has_the_same_rows() {
+    let dir = Dir::new("apart");
+    let db = Database::open(dir.file()).unwrap();
+    const BIG: i64 = 1 << 53;
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE TABLE other(id INTEGER, doc_id, part INTEGER);
+         CREATE TABLE more(id INTEGER);
+         CREATE TABLE allowed(id INTEGER, part INTEGER)",
+    )
+    .unwrap();
+    for i in 0..40 {
+        let id = if i == 39 { BIG } else { i };
+        db.query(
+            "INSERT INTO doc VALUES (?, ?)",
+            &[id.into(), blob(&vector(i))],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine')",
+        &[],
+    )
+    .unwrap();
+    // `USING (id)` takes the column of the first table that has it
+    db.execute_batch(
+        "INSERT INTO other SELECT id + 1000, id, 1 FROM doc WHERE id < 20;
+         INSERT INTO more SELECT id FROM doc WHERE id < 10;
+         INSERT INTO allowed SELECT id, id % 2 FROM doc",
+    )
+    .unwrap();
+    let near = "ORDER BY vector_distance(d.embedding, ?, 'cosine')";
+    let same = |rest: &str, n: usize| {
+        let ids = |sql: String| -> Vec<Value> {
+            let rows = db.query(&sql, &[blob(&vector(39))]).unwrap();
+            rows.to_values().into_iter().map(|r| r[0].clone()).collect()
+        };
+        let found = ids(format!("SELECT d.id AS n FROM {rest} {near} LIMIT 5"));
+        assert_eq!(
+            found,
+            ids(format!("SELECT d.id AS n FROM {rest} {near} + 0 LIMIT 5")),
+            "{rest}"
+        );
+        assert_eq!(found.len(), n, "{rest}");
+    };
+    same(
+        "doc d JOIN other o ON d.id = o.doc_id JOIN more USING (id)",
+        5,
+    );
+    // a key as a number with a point, and as a text of one
+    for key in [
+        "9007199254740992.0",
+        "'9007199254740992.0'",
+        "char(11) || '9007199254740992'",
+        "'9007199254740992' || char(11, 10)",
+    ] {
+        db.execute_batch(&format!(
+            "DELETE FROM other; INSERT INTO other VALUES (1, {key}, 1)"
+        ))
+        .unwrap();
+        same("doc d JOIN other o ON d.id = o.doc_id", 1);
+        same("doc d WHERE d.id IN (SELECT doc_id FROM other)", 1);
+    }
+    // a table and a view of another database: a column that the order may mean, and rows that may be others each time
+    db.execute_batch(
+        "ATTACH ':memory:' AS aux;
+         CREATE TABLE aux.far(id INTEGER, distance REAL);
+         INSERT INTO aux.far SELECT id, -id FROM main.doc WHERE id < 30;
+         CREATE VIEW aux.some AS SELECT id FROM far ORDER BY random() LIMIT 3",
+    )
+    .unwrap();
+    let last = db
+        .query(
+            "SELECT f.*, vector_distance(d.embedding, ?, 'cosine') AS distance FROM doc d JOIN far f ON d.id = f.id ORDER BY distance LIMIT 1",
+            &[blob(&vector(39))],
+        )
+        .unwrap();
+    assert_eq!(last.to_values()[0][0], Value::Integer(29));
+    for _ in 0..20 {
+        let sql = format!("SELECT d.id FROM doc d JOIN aux.some s ON s.id = d.id {near} LIMIT 3");
+        assert_eq!(
+            db.query(&sql, &[blob(&vector(39))])
+                .unwrap()
+                .to_values()
+                .len(),
+            3
+        );
+    }
+    db.execute_batch("DETACH aux").unwrap();
+    // a name of the inner table that is gone is one of the table around
+    db.execute_batch("ALTER TABLE doc ADD COLUMN part INTEGER; UPDATE doc SET part = id < 3")
+        .unwrap();
+    let inner = "doc d WHERE d.id IN (SELECT id FROM allowed WHERE part = 1)";
+    same(inner, 5);
+    db.execute_batch("ALTER TABLE allowed DROP COLUMN part")
+        .unwrap();
+    same(inner, 3);
 }
 
 #[test]

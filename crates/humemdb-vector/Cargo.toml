@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-vector"
-version = "0.8.0"
+version = "0.8.1"
 description = "The vector index of HumemDB: a DiskANN graph in ordinary SQLite tables"
 edition.workspace = true
 license.workspace = true

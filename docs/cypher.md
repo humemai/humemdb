@@ -949,7 +949,8 @@ How search differs from Neo4j:
 
 A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 200 rows or fewer, and in a database in memory.
 
-- The graph is made when the column holds 256 vectors that are clearly different, and each write after that changes it, in the same transaction. A search sees the rows of its own transaction.
+- The graph is made when the column holds 256 vectors that are clearly different, and each transaction after that brings it up to date as it commits. The rows of one transaction go into the graph together, on up to eight threads, so 1,000 rows in one transaction take much less time than 1,000 transactions. A search sees the rows of its own transaction: it compares the rows that are not in the graph yet one by one.
+- The commit does that work, so Ctrl-C, a check that stops statements, or a full disk can make the `COMMIT` fail, and then nothing of the transaction is kept.
 - The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.
 - Data that changes over time needs no new index. After a change of the embedding model, drop the index, write the new vectors, and create it again: vectors of two models cannot be compared.
 - With `cosine`, a vector of only zeros has no direction and is at distance 1 from every other. The graph puts it last, so a search can leave it out.
@@ -1246,11 +1247,53 @@ misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `v
 
 What the index changes and what it does not:
 
-- With the index the search reads a small part of the rows, and the result is approximate; without it every row is compared, and the result is exact ([exact or approximate](#exact-or-approximate)). The `SELECT` is recognised by its shape and nothing more: one table (an alias is fine), `ORDER BY vector_distance(...)`, or the name that the list gives to it (`vector_distance(...) AS distance ... ORDER BY distance`), as the only sort key with `ASC` or no direction, and a `LIMIT` that is a number or a parameter. It may be the whole statement, or stand in a `WITH` or a subquery, which is how to join the nearest rows with other tables. A query vector may be a parameter, a JSON text, or a call such as `vector_from_json(?)`, but not a column. Any other `SELECT` runs as SQLite runs it, which is the exact scan. `EXPLAIN QUERY PLAN` tells the two apart: its plan names `humemdb_vector_search` where the index is asked.
+- With the index the search reads a small part of the rows, and the result is approximate; without it every row is compared, and the result is exact ([exact or approximate](#exact-or-approximate)). The `SELECT` is recognised by its shape and nothing more: one table (an alias is fine) or [a join](#joins-in-a-nearest-rows-search), `ORDER BY vector_distance(...)`, or the name that the list gives to it (`vector_distance(...) AS distance ... ORDER BY distance`), as the only sort key with `ASC` or no direction, and a `LIMIT` that is a number or a parameter. It may be the whole statement, or stand in a `WITH` or a subquery, which is how to do more with the nearest rows. A query vector may be a parameter, a JSON text, or a call such as `vector_from_json(?)`, but not a column. Any other `SELECT` runs as SQLite runs it, which is the exact scan. `EXPLAIN QUERY PLAN` tells the two apart: its plan names `humemdb_vector_search` where the index is asked.
 - A search runs on the writer connection (a statement that mentions `vector_distance` is not given to a reader), and its cost is one index search.
 - A `WHERE` filter is applied inside the search: the result is the `k` nearest of the rows that pass it, never the `k` nearest of the table with some of them removed. The rows that pass are selected first, through an ordinary index of the filtered column where there is one, and the vector index ranks those, as for [a filtered search in Cypher](#exact-or-approximate). Make such an index (`CREATE INDEX memory_owner ON memory(owner)`) for each column you filter by: without it SQLite reads the whole table, vectors included, to find the rows. Two filters are answered by an exact scan instead: one that uses a name the `SELECT` list gives to an expression, and one that holds a `vector_distance(...)`, such as `WHERE vector_distance(embedding, ?1, 'cosine') < 0.3`.
 - A row whose vector is null has no distance. SQLite sorts null first, so the exact scan puts such rows first; the index holds none of them, so the search answered from it leaves them out. Add `WHERE embedding IS NOT NULL` to leave them out in both; the index still answers.
-- `DESC`, a second sort key, `OFFSET`, a join, and a `GROUP BY` in the same `SELECT` are exact scans; put the nearest-rows `SELECT` in a `WITH` and join its rows outside it. In a statement that writes, every search is an exact scan. The metric of the statement must be the one of the index: an index of `'cosine'` does not answer `'l2'`.
+- `DESC`, a second sort key, `OFFSET`, and a `GROUP BY` in the same `SELECT` are exact scans; put the nearest-rows `SELECT` in a `WITH` and do the rest outside it. In a statement that writes, every search is an exact scan. The metric of the statement must be the one of the index: an index of `'cosine'` does not answer `'l2'`.
+
+#### Joins in a nearest-rows search
+
+The vectors often stand in a table of their own, and the filter reads another one. Both forms use the vector index:
+
+```python
+import humemdb
+
+with humemdb.connect("records.db") as db:
+    db.executescript("""
+        CREATE TABLE records(id INTEGER PRIMARY KEY, title TEXT, year INTEGER);
+        CREATE INDEX records_year ON records(year);
+        CREATE TABLE vectors(id INTEGER PRIMARY KEY, embedding BLOB);
+        INSERT INTO records VALUES (1, 'old', 1920), (2, 'middle', 1970), (3, 'late', 1980);
+        INSERT INTO vectors VALUES (1, vector_from_json('[1, 0]')),
+            (2, vector_from_json('[0, 1]')), (3, vector_from_json('[1, 1]'));
+        CREATE VECTOR INDEX vectors_embedding ON vectors(embedding) WITH (metric = 'cosine');
+    """)
+    join = """
+        SELECT v.id, r.title
+        FROM vectors v JOIN records r ON r.id = v.id
+        WHERE r.year BETWEEN 1950 AND 1987
+        ORDER BY vector_distance(v.embedding, ?, 'cosine')
+        LIMIT 10"""
+    inside = """
+        SELECT id
+        FROM vectors
+        WHERE id IN (SELECT id FROM records WHERE year BETWEEN 1950 AND 1987)
+        ORDER BY vector_distance(embedding, ?, 'cosine')
+        LIMIT 10"""
+    print(db.execute(join, ("[1, 0]",)).fetchall())
+    print(db.execute(inside, ("[1, 0]",)).fetchall())
+```
+
+```text
+[(3, 'late'), (2, 'middle')]
+[(3,), (2,)]
+```
+
+- The answer is that of the join: its first rows by distance. A vector that is in the join with three rows of the other table is three rows of the answer.
+- Make an index on the filtered column of the other table: `CREATE INDEX records_year ON records(year)`. These two forms are the fastest where `id` is the `INTEGER PRIMARY KEY` of the table of vectors: the keys are read from `records` alone.
+- It can be any number of tables with `JOIN`, `CROSS JOIN`, commas, and `LEFT JOIN`, with the table of vectors anywhere but on the right of a `LEFT JOIN`. `NATURAL`, `RIGHT`, and `FULL` joins are exact scans, and so is a join that reads a random number or a `LIMIT`, in a subquery, a `WITH`, or a view: its rows are read twice, and could be other ones the second time.
 
 What is refused, with the fix in the error:
 

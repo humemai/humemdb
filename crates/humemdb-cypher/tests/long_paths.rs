@@ -194,3 +194,21 @@ fn a_property_counts_only_for_the_table_that_maps_it() {
     let query = "MATCH (s:Item)-[:LINK*1..63]->(b:Item), (s)-[:LINK]->(t:Item) RETURN b.name";
     run(&m, query).unwrap_or_else(|e| panic!("{query}: {e}"));
 }
+
+/// SQLite puts the text of a column in each place that names it, so a rule that names its value twice, laid over itself by every
+/// `ORDER BY`, doubled the statement each time (found by the fuzzer).
+#[test]
+fn the_type_of_a_json_value_is_looked_at_once_however_far_it_is_carried() {
+    let rules = |orders: usize| {
+        let query = format!(
+            "MATCH (p:Person) WITH p.p.name AS name, count(*) AS c {} RETURN name, c",
+            "ORDER BY c ".repeat(orders)
+        );
+        let program = compile(&query, &mapping(), Dialect::Sqlite, &Options::default()).unwrap();
+        format!("{program:?}")
+            .matches("WHEN 'integer' THEN 'real'")
+            .count()
+    };
+    assert!(rules(1) > 0);
+    assert_eq!(rules(1), rules(20));
+}

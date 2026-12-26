@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-duckdb-rebuild"
-version = "0.8.0"
+version = "0.8.1"
 description = "Cold rebuild of a DuckDB analytical copy from a SQLite file through humemdb's own connection (issue #22); measurement harness, not published"
 edition = "2024"
 license = "Apache-2.0"

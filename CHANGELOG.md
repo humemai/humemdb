@@ -2,6 +2,10 @@
 
 - A vector search with a filter reads far fewer rows, in SQL and in Cypher. The filter selects its rows once, their 8-bit codes are compared in memory, and only the best few vectors are read from the file. An index on the filtered column (`CREATE INDEX`) makes the most of it.
 - SQL: a nearest-rows `SELECT` with a `WHERE`, such as `WHERE owner = ? ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10`, now uses the vector index. It compared the vector of every row that passed before. With more than 200 rows that pass, the answer is now approximate.
+- SQL: a nearest-rows `SELECT` over a join uses the vector index too, such as `FROM vectors v JOIN records r ON r.id = v.id WHERE r.year > 1950 ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 10`, and so does one that stands after a `WITH` ([joins](docs/cypher.md#joins-in-a-nearest-rows-search)).
+- Many vectors written in one transaction go into the vector index together at the commit, on several threads. 1,000 inserts, updates, or deletes in a transaction take about a quarter of the time they took in 0.8.0 ([#1124](https://github.com/humemai/humemdb/issues/1124)). A search inside the transaction finds the rows before that. A commit now does the work, so an interrupt or a full disk can make the `COMMIT` fail, which rolls the transaction back.
+- **Breaking**: a vector index made by 0.8.0 must be made again: `DROP INDEX`, then `CREATE VECTOR INDEX`. Until then its searches and writes are refused with that advice.
+- Cypher: a value read from a map or a JSON property, carried through many `WITH` or `ORDER BY` clauses, no longer doubles the time of the query with each of them.
 - Rust, in the crate `humemdb-cypher`: `Step::Choose` and `Options::search_scan_up_to` are gone. A filtered vector search is one `Step::Query`.
 
 # Changes in 0.8.0

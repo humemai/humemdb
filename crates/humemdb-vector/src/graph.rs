@@ -1,9 +1,10 @@
-//! The graph algorithms of the crate `diskann` over [`View`]: insert, delete in place, and search, with 8-bit codes. And [`build`],
+//! The graph algorithms of the crate `diskann` over [`View`]: [`write`] and search, with 8-bit codes. And [`build`],
 //! which puts the rows of a whole table into the graph on several threads.
 //!
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
 //! (Copyright (c) Microsoft Corporation, MIT license).
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
@@ -33,7 +34,7 @@ use diskann_vector::distance::Metric;
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
-use crate::store::{Changes, Node, SLOTS, START, Store, View};
+use crate::store::{Changes, Node, SLOTS, START, Slots, Store, View};
 
 /// Links per node that the prune aims for, and the most a node holds (the values of the library's stream example).
 pub(crate) const DEGREE: usize = 28;
@@ -51,7 +52,8 @@ const REPLACEMENTS: usize = 3;
 /// The rows that a build inserts one after another before its threads start, so that there is a graph for them to walk. Rows that
 /// are inserted side by side into an almost empty graph do not see each other.
 const ALONE: u32 = 1_000;
-const NONE: u32 = u32::MAX;
+/// The new rows for each thread below which a write uses fewer threads: to start one takes about as long as to insert a few rows.
+const TOGETHER: usize = 4;
 /// The error of a graph that has no slot left.
 pub(crate) const FULL: &str = "an index holds at most 2147483647 rows";
 /// The largest number, up or down, that is coded: the library's distances multiply two of them, once for each dimension, in
@@ -263,8 +265,8 @@ struct Provider {
     base: Base,
     changes: Changes,
     coder: Arc<Coder>,
-    /// the slot that is being deleted, or [`NONE`]
-    deleted: AtomicU32,
+    /// the slots that are being deleted: no list may point at them any more
+    deleted: Slots,
     /// While [`build`] runs: the links of each slot, a lock for each, and the store holds the rows alone. `None` otherwise: the
     /// links are in the changes and the store.
     built: Option<Vec<Mutex<Vec<u32>>>>,
@@ -280,7 +282,7 @@ impl Provider {
 
     /// Whether a list may point at this slot.
     fn linkable(&self, slot: u32) -> bool {
-        self.view().code(slot).is_some() && self.deleted.load(Ordering::Relaxed) != slot
+        self.view().code(slot).is_some() && !self.deleted.contains(&slot)
     }
 
     fn links(&self, slot: u32, out: &mut Vec<u32>) {
@@ -325,13 +327,7 @@ impl Provider {
                     add(&mut held.lock());
                 }
             }
-            None => {
-                let mut list = Vec::new();
-                self.view().links(slot, &mut list);
-                if add(&mut list) {
-                    self.changes.set_links(slot, list);
-                }
-            }
+            None => self.view().edit_links(slot, add),
         }
     }
 }
@@ -363,8 +359,8 @@ impl<'v> provider::SetElement<&'v [u8]> for Provider {
 }
 
 impl provider::Delete for Provider {
-    fn delete(&self, _: &DefaultContext, id: &u32) -> impl Future<Output = ANNResult<()>> + Send {
-        self.deleted.store(*id, Ordering::Relaxed);
+    /// [`write`] has noted it, with all others that go.
+    fn delete(&self, _: &DefaultContext, _: &u32) -> impl Future<Output = ANNResult<()>> + Send {
         std::future::ready(Ok(()))
     }
 
@@ -732,7 +728,7 @@ fn index(
         base,
         changes,
         coder,
-        deleted: AtomicU32::new(NONE),
+        deleted: Slots::default(),
         built,
     };
     Ok(DiskANNIndex::new(
@@ -746,65 +742,95 @@ fn taken(mut index: DiskANNIndex<Provider>) -> Changes {
     std::mem::take(&mut index.provider_mut().changes)
 }
 
-/// Puts the row `id` with the vector `v` (made by [`prepare`]) into the graph of `store` plus `changes`, in place of the row's old node.
-/// On an error `changes` is left empty: it is to be thrown away with whatever memory it was over.
-pub(crate) fn insert(
+/// Takes the rows `gone` out of the graph of `store` plus `changes`, with the library's in-place delete, and puts the rows `new`, each
+/// with its code, into it, in place of their old nodes: on up to `threads` threads. `stop_asked` is called between rows, on the calling
+/// thread. Gives the number of the rows `gone` that were there. On an error `changes` is left empty: it is to be thrown away with
+/// whatever memory it was over.
+pub(crate) fn write(
     store: &Arc<RwLock<Store>>,
     changes: &mut Changes,
     coder: &Arc<Coder>,
-    id: i64,
-    v: &[f32],
-) -> ANNResult<()> {
-    remove(store, changes, coder, id)?;
-    let code = coder.encode(v)?;
-    let base = store.read_arc_recursive();
-    let slot = View {
-        store: &base,
-        changes,
+    gone: &[i64],
+    new: Vec<(i64, Arc<[u8]>)>,
+    threads: usize,
+    stop_asked: &mut dyn FnMut() -> bool,
+) -> ANNResult<usize> {
+    let threads = threads
+        .min((gone.len() + new.len()) / TOGETHER)
+        .clamp(1, MOST_THREADS);
+    let mut index = index(
+        store.read_arc_recursive(),
+        std::mem::take(changes),
+        coder.clone(),
+        None,
+        NonZeroUsize::new(threads),
+    )?;
+    let view = index.provider().view();
+    let there = |id: i64| view.slot_of(id).map(|slot| (slot, id));
+    let mut old: Vec<(u32, i64)> = gone.iter().filter_map(|&id| there(id)).collect();
+    let taken_out = old.len();
+    old.extend(new.iter().filter_map(|&(id, _)| there(id)));
+    // A few at a time, side by side: what takes the place of a link to one of them is none of the others. With more at once, all that is
+    // around a node could go together, and the node and what is behind it would be cut off.
+    for old in old.chunks(threads * TOGETHER) {
+        index.provider_mut().deleted = old.iter().map(|&(slot, _)| slot).collect();
+        each(0, old.len() as u32, threads, stop_asked, |i| {
+            now(index.inplace_delete(
+                Strategy,
+                &DefaultContext,
+                &old[i as usize].0,
+                REPLACEMENTS,
+                InplaceDeleteMethod::TwoHopAndOneHop,
+            ))
+        })?;
+        let p = index.provider_mut();
+        // the slots may take new rows
+        p.deleted = Slots::default();
+        for &(slot, id) in old {
+            p.changes.remove(slot, id);
+        }
     }
-    .free_slot();
-    if slot >= SLOTS {
-        return Err(err(FULL));
+    let held = index.provider().view().len() as u32;
+    let mut slots = Vec::with_capacity(new.len());
+    for (id, code) in new {
+        let slot = index.provider().view().free_slot();
+        if slot >= SLOTS {
+            return Err(err(FULL));
+        }
+        index.provider_mut().changes.put(slot, Node { id, code });
+        slots.push(slot);
     }
-    changes.put(
-        slot,
-        Node {
-            id,
-            code: code.clone(),
-        },
-    );
-    let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
-    now(index.insert(&Strategy, &DefaultContext, &slot, &*code))?;
-    *changes = taken(index);
-    Ok(())
-}
-
-/// Takes the row `id` out of the graph, if it is in it, with the library's in-place delete.
-pub(crate) fn remove(
-    store: &Arc<RwLock<Store>>,
-    changes: &mut Changes,
-    coder: &Arc<Coder>,
-    id: i64,
-) -> ANNResult<()> {
-    let base = store.read_arc_recursive();
-    let Some(slot) = (View {
-        store: &base,
-        changes,
-    })
-    .slot_of(id) else {
-        return Ok(());
+    let insert = |slot: u32| {
+        let code = index.provider().view().code(slot);
+        let code = code.ok_or_else(|| ANNError::message("a new row has no code"))?;
+        now(index.insert(&Strategy, &DefaultContext, &slot, code))
     };
-    let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
-    now(index.inplace_delete(
-        Strategy,
-        &DefaultContext,
-        &slot,
-        REPLACEMENTS,
-        InplaceDeleteMethod::TwoHopAndOneHop,
-    ))?;
+    let end = slots.len() as u32;
+    let alone = ALONE.saturating_sub(held).min(end);
+    each(0, alone, 1, stop_asked, |i| insert(slots[i as usize]))?;
+    each(alone, end, threads, stop_asked, |i| {
+        insert(slots[i as usize])
+    })?;
+    if threads > 1 {
+        // Two threads that rewrite one list can lose a link: a row that none of its neighbors points at is inserted again.
+        let p = index.provider();
+        let (mut own, mut theirs) = (Vec::new(), Vec::new());
+        for &slot in &slots {
+            if stop_asked() {
+                return Err(ANNError::message("interrupted"));
+            }
+            p.links(slot, &mut own);
+            let known = own.iter().any(|&n| {
+                p.links(n, &mut theirs);
+                theirs.contains(&slot)
+            });
+            if !known {
+                insert(slot)?;
+            }
+        }
+    }
     *changes = taken(index);
-    changes.remove(slot, id);
-    Ok(())
+    Ok(taken_out)
 }
 
 /// Tells the other threads to stop when its own unwinds.
@@ -1014,17 +1040,38 @@ pub(crate) fn build(
     Ok(())
 }
 
+/// The rows that a search may answer with.
+#[derive(Clone, Copy)]
+pub(crate) enum Of<'a> {
+    These(&'a [i64]),
+    AllBut(&'a HashSet<i64>),
+}
+
 /// One bit for each slot: whether the walk may answer with its row.
 #[derive(Debug)]
 struct Allowed(Vec<u64>);
 
 impl Allowed {
-    fn new(view: View<'_>, ids: &[i64]) -> Self {
-        let mut bits = vec![0; view.end() as usize / 64 + 1];
-        for slot in ids.iter().filter_map(|id| view.slot_of(*id)) {
-            bits[slot as usize / 64] |= 1 << (slot % 64);
+    /// `None` where that is every row.
+    fn new(view: View<'_>, of: Of<'_>) -> Option<Self> {
+        let words = view.end() as usize / 64 + 1;
+        match of {
+            Of::These(ids) => {
+                let mut bits = vec![0; words];
+                for slot in ids.iter().filter_map(|id| view.slot_of(*id)) {
+                    bits[slot as usize / 64] |= 1 << (slot % 64);
+                }
+                Some(Self(bits))
+            }
+            Of::AllBut(ids) => {
+                let mut bits = Vec::new();
+                for slot in ids.iter().filter_map(|id| view.slot_of(*id)) {
+                    bits.resize(words, u64::MAX);
+                    bits[slot as usize / 64] &= !(1 << (slot % 64));
+                }
+                (!bits.is_empty()).then_some(Self(bits))
+            }
         }
-        Self(bits)
     }
 }
 
@@ -1065,14 +1112,14 @@ pub(crate) fn compare(
 }
 
 /// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length: the distance of the codes and
-/// the id, the nearest first. With `allowed`, only those rows.
+/// the id, the nearest first.
 pub(crate) fn search(
     base: Base,
     changes: &mut Changes,
     coder: &Arc<Coder>,
     v: &[f32],
     list: usize,
-    allowed: Option<&[i64]>,
+    of: Of<'_>,
 ) -> ANNResult<Vec<(f32, i64)>> {
     let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     let mut slots = vec![0u32; list];
@@ -1080,11 +1127,10 @@ pub(crate) fn search(
     let mut out = IdDistance::new(&mut slots, &mut far);
     let knn = Knn::new(list, Some(1)).map_err(err)?;
     let p = index.provider();
-    match allowed {
-        Some(ids) => {
+    match Allowed::new(p.view(), of) {
+        Some(labels) => {
             // the walk goes over every row and collects the allowed ones; its list widens with the share it rejects (the sample and
             // the scale of the library's benchmarks)
-            let labels = Allowed::new(p.view(), ids);
             let strategy = Filtered::new(Strategy, &labels);
             let adaptive = AdaptiveL::new(100, 16.0).map_err(err)?;
             now(index.search_with(
@@ -1191,7 +1237,8 @@ mod tests {
         let mut changes = Changes::default();
         let code = coder.encode(&[1.0, 2.0]).unwrap();
         changes.put(SLOTS - 1, Node { id: 1, code });
-        let e = insert(&store, &mut changes, &coder, 2, &[1.0, 1.0]).unwrap_err();
+        let new = vec![(2, coder.encode(&[1.0, 1.0]).unwrap())];
+        let e = write(&store, &mut changes, &coder, &[], new, 1, &mut || false).unwrap_err();
         assert!(e.to_string().contains(FULL), "{e}");
     }
 

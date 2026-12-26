@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-route-lookup"
-version = "0.8.0"
+version = "0.8.1"
 description = "The cost of the engine choice on a small lookup (issue #616); measurement harness, not published"
 edition = "2024"
 license = "Apache-2.0"

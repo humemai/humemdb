@@ -66,7 +66,14 @@ fn a_start_that_is_rolled_back_starts_again() {
     let dir = Dir::new("start-rollback");
     let (c, mut r) = filled(&dir, START - 1);
     c.execute_batch("BEGIN").unwrap();
-    insert(&c, START, &r.vector());
+    // so many that a search has the next write put them into the graph
+    for id in START..START + 1_100 {
+        insert(&c, id, &r.vector());
+    }
+    check(&c, &r.vector(), 5, "the rows wait");
+    assert_eq!(code_rows(&c), 0);
+    insert(&c, START + 1_100, &r.vector());
+    assert_eq!(code_rows(&c), START + 1_101);
     walked(&c, &r.vector(), 5);
     c.execute_batch("ROLLBACK").unwrap();
     assert_eq!(code_rows(&c), 0);
@@ -579,6 +586,22 @@ fn l2_distances() {
         .filter(|g| all[..5].iter().any(|a| a.1 == g.0))
         .count();
     assert!(same >= 4, "{got:?} {:?}", &all[..5]);
+}
+
+/// A join has a row many times: its id is kept once, and not only at the end.
+#[test]
+fn an_allowed_id_that_comes_often_is_kept_once() {
+    let dir = Dir::new("often");
+    let c = open(&dir.db());
+    let ids: Vec<u8> = c
+        .query_row(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299999)
+             SELECT humemdb_vector_ids(i * 7 % 1000) FROM n",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ids, common::ids(&(0..1000).collect::<Vec<i64>>()));
 }
 
 #[test]
@@ -1299,22 +1322,28 @@ fn a_deleted_row_leaves_nothing_in_the_file() {
 }
 
 #[test]
-fn an_index_of_a_newer_format_is_refused() {
+fn an_index_of_another_format_is_refused() {
     let dir = Dir::new("newer");
     let (c, mut r) = filled(&dir, 300);
-    c.execute(
-        "UPDATE humemdb_vector_i_meta SET v = 2 WHERE k = 'format'",
-        [],
-    )
-    .unwrap();
-    for e in [
-        search(&c, &r.vector(), 1).unwrap_err(),
-        c.execute("INSERT INTO t(id, v) VALUES(999, ?1)", [blob(&r.vector())])
-            .unwrap_err(),
-    ] {
-        assert!(e.to_string().contains("newer"), "{e}");
+    for (format, says) in [(3, "newer"), (1, "create it again")] {
+        c.execute(
+            "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
+            [format],
+        )
+        .unwrap();
+        for e in [
+            search(&c, &r.vector(), 1).unwrap_err(),
+            c.execute("INSERT INTO t(id, v) VALUES(999, ?1)", [blob(&r.vector())])
+                .unwrap_err(),
+        ] {
+            assert!(e.to_string().contains(says), "{e}");
+        }
     }
+    // one of the first format has no table of rows that wait
+    c.execute_batch("DROP TABLE humemdb_vector_i_wait").unwrap();
     drop_index(&c, "i").unwrap();
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    walked(&c, &r.vector(), 10);
 }
 
 /// A graph that cannot code the query is left: the search reads the rows, and so does the next one.
@@ -1451,6 +1480,106 @@ fn an_interrupted_write_or_search_leaves_the_index_right() {
         }
     }
     assert!(failed > 0);
+}
+
+/// Many changes in one transaction go into the graph together as it commits, on several threads. Before that a search finds them, and an
+/// interrupt of the commit takes all of them back.
+#[test]
+fn many_changes_in_one_transaction() {
+    let dir = Dir::new("many");
+    let (mut c, mut r) = filled(&dir, 3_000);
+    // a connection that is behind, and catches up from the log
+    let other = open(&dir.db());
+    walked(&other, &r.vector(), 10);
+    let wait = |c: &Connection| -> i64 {
+        c.query_row("SELECT count(*) FROM humemdb_vector_i_wait", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let before = common::rows(&c);
+    for commits in [false, true] {
+        c.execute_batch("BEGIN; DELETE FROM t WHERE id % 3 = 0")
+            .unwrap();
+        for id in (1..=3_000).filter(|id| id % 3 == 1) {
+            c.execute(
+                "UPDATE t SET v = ?2 WHERE id = ?1",
+                params![id, blob(&r.vector())],
+            )
+            .unwrap();
+        }
+        let v = r.vector();
+        insert(&c, 5_000, &v);
+        c.execute_batch("SAVEPOINT s").unwrap();
+        for id in 6_000..6_100 {
+            insert(&c, id, &v);
+        }
+        c.execute_batch("ROLLBACK TO s; RELEASE s").unwrap();
+        assert_eq!(wait(&c), 2_001);
+        assert_eq!(search(&c, &v, 1).unwrap()[0].0, 5_000);
+        check(&c, &r.vector(), 10, "before the commit");
+        for id in 7_000..8_000 {
+            insert(&c, id, &r.vector());
+        }
+        if !commits {
+            c.progress_handler(50, Some(|| true)).unwrap();
+            let e = c.execute_batch("COMMIT").unwrap_err();
+            c.progress_handler(0, None::<fn() -> bool>).unwrap();
+            assert!(e.to_string().contains("interrupt"), "{e}");
+            if !c.is_autocommit() {
+                c.execute_batch("ROLLBACK").unwrap();
+            }
+            assert_eq!(common::rows(&c), before);
+            assert_eq!(code_rows(&c), 3_001);
+            walked(&c, &r.vector(), 10);
+            continue;
+        }
+        c.execute_batch("COMMIT").unwrap();
+    }
+    assert_eq!(wait(&c), 0);
+    // each row once, and the start point
+    assert_eq!(code_rows(&c), 3_002);
+    let lost: i64 = c
+        .query_row(
+            "SELECT count(*) FROM t WHERE id NOT IN (SELECT id FROM humemdb_vector_i_code)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(lost, 0);
+    for c in [&c, &other, &open(&dir.db())] {
+        let (mut found, mut of) = (0, 0);
+        for _ in 0..30 {
+            let (f, o) = check(c, &r.vector(), 10, "after the commit");
+            (found, of) = (found + f, of + o);
+        }
+        assert!(found * 100 >= of * 95, "{found} of {of}");
+    }
+    // the memory copy counts the rows as the table does: a search for all but one of them walks no graph that is short
+    let rows = common::rows(&c).len();
+    assert_eq!(search(&c, &r.vector(), rows).unwrap().len(), rows);
+}
+
+/// Rows that take the place of others without a trigger, many in one transaction with rows that are deleted: each is taken out once.
+#[test]
+fn many_rows_that_replace_others_in_one_transaction() {
+    let dir = Dir::new("many-replaced");
+    let (c, mut r) = filled(&dir, 1_000);
+    c.execute_batch("UPDATE t SET label = 'l' || id").unwrap();
+    c.execute_batch("BEGIN; DELETE FROM t WHERE id <= 200")
+        .unwrap();
+    for id in 201..=600 {
+        c.execute(
+            "INSERT OR REPLACE INTO t(id, label, v) VALUES(?1, 'l' || ?2, ?3)",
+            params![id + 5_000, id, blob(&r.vector())],
+        )
+        .unwrap();
+    }
+    c.execute_batch("COMMIT").unwrap();
+    // 600 written rows looked at every slot
+    assert_eq!(code_rows(&c), 801);
+    walked(&c, &r.vector(), 10);
+    assert_eq!(search(&c, &r.vector(), 800).unwrap().len(), 800);
 }
 
 /// Rows that go and come again and again do not grow the graph.
@@ -1869,4 +1998,175 @@ fn rows_with_a_text_key_are_found_by_the_integers_of_a_key_table() {
         .unwrap();
     assert_ne!(nearest(&q).as_deref(), Some("new"));
     assert_eq!(code_rows(&c), 400);
+}
+
+/// The commit writes to the tables of the index, and the user still sees the row of their own insert.
+#[test]
+fn the_last_inserted_row_is_the_users() {
+    let dir = Dir::new("rowid");
+    let (c, mut r) = filled(&dir, 300);
+    insert(&c, 7_000, &r.vector());
+    assert_eq!(c.last_insert_rowid(), 7_000);
+    c.execute_batch("BEGIN").unwrap();
+    insert(&c, 8_000, &r.vector());
+    c.execute("DELETE FROM t WHERE id = 5", []).unwrap();
+    c.execute_batch("COMMIT").unwrap();
+    assert_eq!(c.last_insert_rowid(), 8_000);
+    walked(&c, &r.vector(), 10);
+}
+
+/// The statement that reads the meta table was prepared before, and finds only as it runs that the table is gone.
+#[test]
+fn an_index_dropped_in_the_transaction_that_wrote_to_it() {
+    let dir = Dir::new("dropped");
+    let (c, mut r) = filled(&dir, 300);
+    insert(&c, 7_000, &r.vector());
+    c.execute_batch("BEGIN").unwrap();
+    insert(&c, 7_001, &r.vector());
+    drop_index(&c, "i").unwrap();
+    c.execute_batch("COMMIT").unwrap();
+    // and one of the same name that is made in its place
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    insert(&c, 7_002, &r.vector());
+    drop_index(&c, "i").unwrap();
+    create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    insert(&c, 7_003, &r.vector());
+    c.execute_batch("COMMIT").unwrap();
+    assert_eq!(code_rows(&c), 305);
+    walked(&c, &r.vector(), 10);
+}
+
+/// The `k` nearest of the rows `ids`.
+fn among(c: &Connection, q: &[f32], k: i64, ids: &[i64]) -> Vec<(i64, f64)> {
+    c.prepare("SELECT rowid, distance FROM humemdb_vector_search('i', ?1, ?2, ?3)")
+        .unwrap()
+        .query_map(params![blob(q), k, common::ids(ids)], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// The graph still has the rows that a transaction changed where they were: they do not take the places of the ones that are near now.
+#[test]
+fn rows_moved_away_in_the_transaction_hide_no_other() {
+    let dir = Dir::new("moved-away");
+    let (c, mut r) = filled(&dir, 3_000);
+    let q = r.vector();
+    let near = search(&c, &q, 600).unwrap();
+    c.execute_batch("BEGIN").unwrap();
+    let away: Vec<f32> = q.iter().map(|x| -x).collect();
+    for (id, _) in &near[..500] {
+        c.execute(
+            "UPDATE t SET v = ?2 WHERE id = ?1",
+            params![id, blob(&away)],
+        )
+        .unwrap();
+    }
+    let exact: Vec<i64> = near[500..510].iter().map(|n| n.0).collect();
+    let all: Vec<i64> = (1..=3_000).collect();
+    for allowed in [None, Some(&all[..])] {
+        let found = match allowed {
+            None => search(&c, &q, 10).unwrap(),
+            Some(ids) => among(&c, &q, 10, ids),
+        };
+        let right = found.iter().filter(|f| exact.contains(&f.0)).count();
+        assert!(right >= 9, "{right} of 10");
+    }
+    c.execute_batch("ROLLBACK").unwrap();
+    walked(&c, &q, 10);
+}
+
+/// The graph that a copy of a file has in memory would fall behind.
+#[test]
+fn a_copy_in_memory_of_a_file_with_a_graph_takes_no_write() {
+    let dir = Dir::new("into-memory");
+    let (c, mut r) = filled(&dir, 300);
+    let mut m = Connection::open_in_memory().unwrap();
+    copy(&c, &mut m);
+    humemdb_vector::register(&m, 200).unwrap();
+    let e = m
+        .execute("DELETE FROM t WHERE id = 1", [])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("must be a file"), "{e}");
+    walked(&c, &r.vector(), 10);
+}
+
+/// An interrupt that comes while the graph is being written: the commit fails, does not hang, and leaves everything as it was.
+#[test]
+fn an_interrupt_while_the_commit_writes_the_graph() {
+    let dir = Dir::new("stopped");
+    let (c, mut r) = filled(&dir, 1_000);
+    let before = common::rows(&c);
+    let mut stopped = 0;
+    for wait in 0..60 {
+        c.execute_batch("BEGIN").unwrap();
+        for id in 5_000..5_600 {
+            insert(&c, id, &r.vector());
+        }
+        let handle = c.get_interrupt_handle();
+        let done = std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(wait * 3));
+                handle.interrupt();
+            });
+            c.execute_batch("COMMIT")
+        });
+        if let Err(e) = done {
+            assert!(e.to_string().contains("interrupt"), "{e}");
+            stopped += 1;
+            if !c.is_autocommit() {
+                c.execute_batch("ROLLBACK").unwrap();
+            }
+            assert_eq!(common::rows(&c), before);
+        } else {
+            c.execute("DELETE FROM t WHERE id >= 5000", []).unwrap();
+        }
+        walked(&c, &r.vector(), 10);
+    }
+    assert!(stopped > 0);
+}
+
+/// Deleted together, the rows around the start point of the graph do not cut the rest off from it.
+#[test]
+fn all_rows_near_the_start_point_deleted_in_one_transaction() {
+    for rounds in [1, 2, 3] {
+        let dir = Dir::new("around-start");
+        let (c, mut r) = filled(&dir, 3_000);
+        let links = |slot: i64| -> Vec<i64> {
+            let b: Vec<u8> = c
+                .query_row(
+                    "SELECT links FROM humemdb_vector_i_link WHERE slot = ?1",
+                    [slot],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let slots = b.as_chunks::<4>().0.iter();
+            slots.map(|b| u32::from_le_bytes(*b).into()).collect()
+        };
+        let mut near = std::collections::BTreeSet::from([0]);
+        for _ in 0..rounds {
+            near = near
+                .iter()
+                .flat_map(|s| links(*s))
+                .chain(near.clone())
+                .collect();
+        }
+        c.execute_batch("BEGIN").unwrap();
+        for slot in near.iter().filter(|s| **s != 0) {
+            c.execute(
+                "DELETE FROM t WHERE id = (SELECT id FROM humemdb_vector_i_code WHERE slot = ?1)",
+                [slot],
+            )
+            .unwrap();
+        }
+        c.execute_batch("COMMIT").unwrap();
+        eprintln!("{rounds}: {} of 3000 deleted", near.len() - 1);
+        for _ in 0..20 {
+            walked(&c, &r.vector(), 10);
+        }
+    }
 }

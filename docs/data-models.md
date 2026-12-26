@@ -2,7 +2,7 @@
 
 A HumemDB database is one SQLite file, and SQLite runs every write; from 0.6 a read can also run on a DuckDB copy kept beside the file ([limits](limits.md#duckdb-in-the-python-package)). Each data model is a way to lay out tables in that file, so every model below is plain SQL (or Cypher for the graph). Another SQLite program can read the same tables; the vector functions and Cypher need HumemDB. You do not need to learn a second API. This page gives, for each model, the statement that creates it, how to write and read it, and the one mistake to avoid.
 
-Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.8.0` has that `0.7.0` lacked.
+Every block on this page runs in CI against the wheel of the pull request, with the output shown. Install it with `uv add humemdb`. The last section lists what `0.8.1` has that `0.8.0` lacked.
 
 | Model | What to create | Language | The one rule |
 |---|---|---|---|
@@ -713,11 +713,11 @@ source.close()
 
 ## What the released version does
 
-| | `0.8.0` (on PyPI) | added since `0.7.0` |
+| | `0.8.1` (on PyPI) | added since `0.8.0` |
 |---|---|---|
 | Table, document, key-value, time series | everything above | nothing |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher, `fts_text` | nothing |
-| Vector | `vector_from_json`, `vector_to_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, and pgvector operators in SQL | an index of its own, a DiskANN graph that every write keeps current; a search reads a small part of the rows |
-| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, a graph with no declared tables (`open_graph=True`), `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy | a path without an upper bound beside other patterns costs far less where it cannot branch |
+| Vector | `vector_from_json`, `vector_to_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, pgvector operators in SQL, and an index of its own, a DiskANN graph that every write keeps current | a filtered search and a search over a join use the index in SQL; many vectors in one transaction are written together |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, a graph with no declared tables (`open_graph=True`), `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy | nothing |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

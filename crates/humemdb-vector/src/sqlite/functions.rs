@@ -170,18 +170,59 @@ fn score(ctx: &Context<'_>) -> Result<S> {
 /// `humemdb_vector_ids(id)`: the row ids of a group, eight bytes each, as [`super::search`] takes the rows it may answer with.
 struct Ids;
 
-impl Aggregate<Vec<u8>, S> for Ids {
-    fn init(&self, _: &mut Context<'_>) -> Result<Vec<u8>> {
-        Ok(Vec::new())
+/// The ids so far, and the number of them at which those that are there more than once are dropped: a join may have a row many times.
+struct Group {
+    ids: Vec<i64>,
+    full: usize,
+}
+
+impl Aggregate<Group, S> for Ids {
+    fn init(&self, _: &mut Context<'_>) -> Result<Group> {
+        Ok(Group {
+            ids: Vec::new(),
+            full: 1 << 16,
+        })
     }
 
-    fn step(&self, ctx: &mut Context<'_>, ids: &mut Vec<u8>) -> Result<()> {
-        ids.extend(ctx.get::<i64>(0)?.to_le_bytes());
+    fn step(&self, ctx: &mut Context<'_>, group: &mut Group) -> Result<()> {
+        // what an integer key can be equal to, as SQLite compares them
+        let whole = |x: f64| {
+            let fits = (i64::MIN as f64..i64::MAX as f64).contains(&x);
+            (fits && x.fract() == 0.0).then_some(x as i64)
+        };
+        let id = match ctx.get_raw(0) {
+            ValueRef::Integer(id) => Some(id),
+            ValueRef::Real(x) => whole(x),
+            ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|t| {
+                let t = t.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+                t.parse().ok().or_else(|| whole(t.parse().ok()?))
+            }),
+            ValueRef::Null | ValueRef::Blob(_) => None,
+        };
+        if let Some(id) = id {
+            group.ids.push(id);
+            if group.ids.len() == group.full {
+                once(&mut group.ids);
+                group.full = group.full.max(2 * group.ids.len());
+            }
+        }
         Ok(())
     }
 
-    fn finalize(&self, _: &mut Context<'_>, ids: Option<Vec<u8>>) -> Result<S> {
-        Ok(S::Blob(ids.unwrap_or_default()))
+    fn finalize(&self, _: &mut Context<'_>, group: Option<Group>) -> Result<S> {
+        let mut ids = group.map_or_else(Vec::new, |g| g.ids);
+        once(&mut ids);
+        Ok(S::Blob(
+            ids.iter().flat_map(|id| id.to_le_bytes()).collect(),
+        ))
+    }
+}
+
+/// Each id once, in order.
+fn once(ids: &mut Vec<i64>) {
+    if !ids.is_sorted_by(|a, b| a < b) {
+        ids.sort_unstable();
+        ids.dedup();
     }
 }
 
@@ -191,10 +232,7 @@ pub(super) fn ids(blob: &[u8]) -> Result<Vec<i64>> {
         return refuse("vector search: the allowed ids come from humemdb_vector_ids(id)".into());
     };
     let mut ids: Vec<i64> = ids.iter().map(|b| i64::from_le_bytes(*b)).collect();
-    if !ids.is_sorted_by(|a, b| a < b) {
-        ids.sort_unstable();
-        ids.dedup();
-    }
+    once(&mut ids);
     Ok(ids)
 }
 

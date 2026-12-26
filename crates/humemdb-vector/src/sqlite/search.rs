@@ -20,7 +20,7 @@ use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 use super::index::{self, Meta, Open};
 use super::{Metric, Session, fail, functions};
 use crate::distance::{self, Glance};
-use crate::graph::{self, prepare};
+use crate::graph::{self, Of, prepare};
 use crate::store::{Changes, START, View};
 
 const FUNCTION: &str = "humemdb_vector_search";
@@ -34,6 +34,9 @@ struct Aux(Arc<Session>);
 
 // a panic in a search leaves nothing half done: the mutex of the session is released, and its cache is taken out before use
 impl std::panic::RefUnwindSafe for Aux {}
+
+/// The rows that wait for the end of a transaction, above which a search asks the next write to put them into the graph.
+const MANY: usize = 1_000;
 
 /// The first column that is an argument: column 0 is `distance`.
 const FIRST: c_int = 1;
@@ -67,6 +70,8 @@ unsafe impl VTab for SearchTable {
         db.config(VTabConfig::DirectOnly)?;
         // SAFETY: the handle is kept for the life of the table, which is the connection's
         let db = unsafe { db.handle() };
+        // SAFETY: the module was registered with the session of this connection
+        unsafe { session.keep(db) }?;
         let columns =
             c"CREATE TABLE x(distance REAL, name HIDDEN, query HIDDEN, k HIDDEN, allowed HIDDEN)";
         Ok((
@@ -124,6 +129,12 @@ unsafe impl VTab for SearchTable {
     }
 }
 
+impl Drop for SearchTable {
+    fn drop(&mut self) {
+        self.session.let_go();
+    }
+}
+
 #[repr(C)]
 struct Cursor<'vtab> {
     base: ffi::sqlite3_vtab_cursor,
@@ -155,7 +166,10 @@ unsafe impl VTabCursor for Cursor<'_> {
         let Some(query) = query else { return Ok(()) };
         // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the connection that runs this statement
         let (table, conn) = unsafe { (&*self.table, Connection::from_handle((*self.table).db)?) };
-        self.found = search(&conn, &table.session, &name, &query, k, allowed.as_deref())?;
+        let session = &table.session;
+        self.found = session.with(&conn, |conn| {
+            search(conn, session, &name, &query, k, allowed.as_deref())
+        })?;
         Ok(())
     }
 
@@ -311,7 +325,7 @@ fn exact(
     Ok(nearest.found())
 }
 
-/// Rows to read: those written since the connection's view, all of them, and those that the graph finds, the nearest by their codes
+/// Rows to read: those written since the connection's view and those that wait for the end of its transaction, all of them, and those that the graph finds, the nearest by their codes
 /// first.
 struct Candidates {
     written: HashSet<i64>,
@@ -322,11 +336,18 @@ struct Candidates {
 fn candidates(
     conn: &Connection,
     session: &Session,
+    name: &str,
     meta: &Meta,
     query: &[f32],
     k: usize,
     allowed: Option<&[i64]>,
 ) -> Result<Option<Candidates>> {
+    let waiting = index::waiting(conn, meta)?;
+    if waiting.len() > MANY
+        && let Some(hurry) = session.waiting.lock().get_mut(name)
+    {
+        *hurry = true;
+    }
     let (stamp, started) = index::state(conn, &meta.p)?;
     if !started {
         return Ok(None);
@@ -398,8 +419,23 @@ fn candidates(
     // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
     // place more, since the start point takes one and is no answer
     let list = session.tuning.effort.max(k.saturating_mul(3)).min(len) + 1;
-    let found = match allowed {
-        Some(ids) if ids.len() <= session.tuning.compare_up_to => {
+    // the graph has these as they were, or not at all: it is asked for others
+    written.extend(waiting);
+    let asked: Vec<i64>;
+    let of = match allowed {
+        Some(ids) if written.is_empty() => Of::These(ids),
+        Some(ids) => {
+            asked = ids
+                .iter()
+                .copied()
+                .filter(|id| !written.contains(id))
+                .collect();
+            Of::These(&asked)
+        }
+        None => Of::AllBut(&written),
+    };
+    let found = match of {
+        Of::These(ids) if ids.len() <= session.tuning.compare_up_to => {
             let view = View {
                 store: &base,
                 changes,
@@ -409,11 +445,10 @@ fn candidates(
             drop(base);
             found
         }
-        _ => graph::search(base, changes, &coder, &v, list, allowed),
+        _ => graph::search(base, changes, &coder, &v, list, of),
     };
     match found {
-        Ok(mut found) => {
-            found.retain(|(_, id)| !written.contains(id));
+        Ok(found) => {
             u.open = taken;
             Ok(Some(Candidates { written, found }))
         }
@@ -466,7 +501,7 @@ fn search(
     if allowed.is_some_and(|a| a.len() <= session.tuning.effort.max(k.saturating_mul(3))) {
         return exact(conn, nearest(), allowed);
     }
-    let Some(mut rows) = candidates(conn, session, &meta, &query, k, allowed)? else {
+    let Some(mut rows) = candidates(conn, session, name, &meta, &query, k, allowed)? else {
         return exact(conn, nearest(), allowed);
     };
     if let Some(a) = allowed {
@@ -485,8 +520,6 @@ fn search(
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
-
     use super::super::{Tuning, add, create_index};
     use super::*;
 
@@ -501,10 +534,7 @@ mod tests {
             let conn = Connection::open(&path).unwrap();
             conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
                 .unwrap();
-            let session = Arc::new(Session {
-                tuning: Tuning::default(),
-                used: Mutex::default(),
-            });
+            let session = Arc::new(Session::new(Tuning::default()));
             add(&conn, session.clone()).unwrap();
             (conn, session)
         };
@@ -518,7 +548,7 @@ mod tests {
         };
         let walks = |conn: &Connection, session: &Session| {
             let meta = Meta::read(conn, "i").unwrap();
-            candidates(conn, session, &meta, &[1.0, 1.0], 300, None)
+            candidates(conn, session, "i", &meta, &[1.0, 1.0], 300, None)
                 .unwrap()
                 .is_some()
         };

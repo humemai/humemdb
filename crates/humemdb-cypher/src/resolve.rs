@@ -686,6 +686,17 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
     }
 }
 
+/// What a `CASE` or a `coalesce()` picks from, nulls aside; nothing for another expression.
+fn picked(e: &Expr) -> Vec<&Expr> {
+    let mut from: Vec<&Expr> = match e {
+        Expr::Case(_, bs, o) => bs.iter().map(|(_, v)| v).chain(o.as_deref()).collect(),
+        Expr::Call(Func::Coalesce, args) => args.iter().collect(),
+        _ => Vec::new(),
+    };
+    from.retain(|x| **x != Expr::Null);
+    from
+}
+
 /// Whether `e` is a whole vector, which is a blob and not the JSON text of its type.
 fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     match e {
@@ -1113,6 +1124,7 @@ fn resolve_clauses(
         open_labels: BTreeSet::new(),
         unknown: Vec::new(),
         in_aggregate: false,
+        presence: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
@@ -1243,6 +1255,7 @@ pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
 /// The support matrix ids of `DELETE` and `DETACH DELETE`.
 pub(crate) const DELETE: &str = "write.delete";
 pub(crate) const DETACH_DELETE: &str = "write.detach_delete";
+const CHOICE_FIX: &str = "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH";
 const DELETE_FIX: &str = "DELETE takes variables that a MATCH binds to nodes or relationships: match what to delete, as in MATCH (n:Label {key: $key}) DELETE n, or UNWIND the list and match each";
 
 fn writes_graph(c: &Clause) -> bool {
@@ -1450,6 +1463,8 @@ struct Resolver<'a> {
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
     in_aggregate: bool,
+    /// The next expression is asked only whether it is null (see [`Resolver::choice`]).
+    presence: bool,
     /// Variables that hold a list whose elements mix types (see `mixed`).
     mixed_vars: BTreeSet<VarId>,
     /// Variables whose value is a date on some rows and a datetime on others (or their
@@ -3601,19 +3616,14 @@ impl Resolver<'_> {
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
-            // a node that coalesce() or CASE picks is its key to SQL: a property read from it is
-            // null, and a result is the key
-            if matches!(&expr, Expr::Case(..) | Expr::Call(Func::Coalesce, _))
+            // (one out of a list too: its properties would come back as JSON text)
+            if !picked(&expr).is_empty()
                 && matches!(
                     type_of(self.m, &self.vars, &expr),
                     Type::Node | Type::Relationship
                 )
             {
-                return Err(self.refuse(
-                    "read.with",
-                    p.span,
-                    "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH",
-                ));
+                return Err(self.refuse("read.with", p.span, CHOICE_FIX));
             }
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
@@ -3920,6 +3930,54 @@ impl Resolver<'_> {
     }
 
     fn expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
+        let presence = std::mem::take(&mut self.presence);
+        let found = self.any_expr(e, agg)?;
+        if !presence {
+            self.choice(&found, e.span)?;
+        }
+        Ok(found)
+    }
+
+    /// A matched node that `coalesce()` or `CASE` picks is its key to SQL: a property read from it is null,
+    /// and a result, an element of a list, or an operand is the key. Only whether it is null is right, so
+    /// `IS NULL` and `count()` take it. A node out of a list is the node, but beside a value of another type
+    /// its JSON text would be the answer.
+    fn choice(&self, e: &Expr, span: Span) -> Result<(), Error> {
+        let from = picked(e);
+        let key = |x: &&Expr| matches!(x, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)));
+        let entity = |x: &&Expr| {
+            matches!(
+                type_of(self.m, &self.vars, x),
+                Type::Node | Type::Relationship
+            )
+        };
+        if from.iter().any(key)
+            || (from.iter().any(entity) && type_of(self.m, &self.vars, e) == Type::Any)
+        {
+            return Err(self.refuse("read.with", span, CHOICE_FIX));
+        }
+        Ok(())
+    }
+
+    /// Whether no two different nodes that `e` picks from can have equal keys: they are one variable, or all
+    /// of one table.
+    fn keys_apart(&self, e: &Expr) -> bool {
+        let from = picked(e);
+        let source = |x: &Expr| match x {
+            Expr::Var(v) => match &self.vars[*v].kind {
+                VarKind::Node { labels } if labels.len() == 1 => Some((true, labels[0])),
+                VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                    Some((false, sources[0]))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        from.windows(2)
+            .all(|w| w[0] == w[1] || (source(w[0]).is_some() && source(w[0]) == source(w[1])))
+    }
+
+    fn any_expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
         use ast::ExprKind as K;
         Ok(match &e.kind {
             K::Null => Expr::Null,
@@ -4126,7 +4184,10 @@ impl Resolver<'_> {
                 };
                 let x = match path {
                     Some(v) => Box::new(Expr::Var(v)),
-                    None => self.boxed(operand, agg)?,
+                    None => {
+                        self.presence = true;
+                        self.boxed(operand, agg)?
+                    }
                 };
                 Expr::IsNull(*negated, x)
             }
@@ -4164,6 +4225,17 @@ impl Resolver<'_> {
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
                 if subject.is_some() && bs.is_empty() {
                     return Ok(otherwise.map_or(Expr::Null, |o| *o));
+                }
+                // nodes are compared as `=` compares them: their keys alone can be those of two tables
+                if let (Some(s), Some(Type::Node | Type::Relationship)) = (&subject, st) {
+                    let eq = BinaryOp::Eq;
+                    let bs = bs.into_iter().map(|(w, t)| {
+                        let w = Box::new(w);
+                        let same = fold_equality(eq, s, &w)
+                            .unwrap_or_else(|| Expr::Binary(eq, s.clone(), w));
+                        (same, t)
+                    });
+                    return Ok(Expr::Case(None, bs.collect(), otherwise));
                 }
                 Expr::Case(subject, bs, otherwise)
             }
@@ -4912,9 +4984,14 @@ impl Resolver<'_> {
             }
             self.arity(name, args, 1, span)?;
             let outer = std::mem::replace(&mut self.in_aggregate, true);
+            self.presence = a == Agg::Count;
             let arg = self.expr(&args[0], false);
             self.in_aggregate = outer;
             let arg = arg?;
+            // the keys of two tables can be equal
+            if distinct && !self.keys_apart(&arg) {
+                self.choice(&arg, args[0].span)?;
+            }
             let t = type_of(self.m, &self.vars, &arg);
             if matches!(a, Agg::Sum | Agg::Avg) && not_number(&t) {
                 return Err(self.type_error(
@@ -5140,11 +5217,26 @@ impl Resolver<'_> {
                     t,
                     Type::List(_) | Type::Map | Type::Node | Type::Relationship
                 ))
-                || (f == Func::Size && matches!(t, Type::Integer | Type::Float | Type::Boolean))
+                || (f == Func::Size
+                    && matches!(
+                        t,
+                        Type::Integer
+                            | Type::Float
+                            | Type::Boolean
+                            | Type::Map
+                            | Type::Node
+                            | Type::Relationship
+                    ))
                 || (matches!(f, Func::Head | Func::Last)
                     && matches!(
                         t,
-                        Type::String | Type::Integer | Type::Float | Type::Boolean
+                        Type::String
+                            | Type::Integer
+                            | Type::Float
+                            | Type::Boolean
+                            | Type::Map
+                            | Type::Node
+                            | Type::Relationship
                     ))
                 || (f == Func::Abs && matches!(t, Type::List(_)))
             {
@@ -5155,7 +5247,10 @@ impl Resolver<'_> {
                 ));
             }
             if matches!(f, Func::ToInteger | Func::ToFloat)
-                && matches!(t, Type::List(_) | Type::Map)
+                && matches!(
+                    t,
+                    Type::List(_) | Type::Map | Type::Node | Type::Relationship
+                )
             {
                 return Err(self.semantic(
                     "TypeError",

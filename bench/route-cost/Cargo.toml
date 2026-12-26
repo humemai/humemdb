@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-route-cost"
-version = "0.6.0"
+version = "0.7.0"
 description = "The cost of the engine choice on a large read, and of Cypher over the same SQL (issue #616); measurement harness, not published"
 edition = "2024"
 license = "Apache-2.0"

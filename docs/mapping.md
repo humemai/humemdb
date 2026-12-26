@@ -206,7 +206,7 @@ The type of a property comes from the declared type of its column, by SQLite's a
 
 | Declared type contains | Property type |
 |---|---|
-| `JSON`, as the whole name (added after 0.6.0) | JSON: a list or a map |
+| `JSON`, as the whole name (from 0.7.0) | JSON: a list or a map |
 | `INT` | integer |
 | `CHAR`, `CLOB`, or `TEXT` | string |
 | `BLOB` | bytes |
@@ -217,7 +217,7 @@ The type of a property comes from the declared type of its column, by SQLite's a
 
 The rules apply from the top. Dates and datetimes are never inferred. To compare them, [declare their types](dates.md).
 
-What a write in Cypher does with a column of each declared type (the `JSON` row is added after 0.6.0; up to 0.6.0 such a column is read as a float):
+What a write in Cypher does with a column of each declared type (the `JSON` row holds from 0.7.0; up to 0.6.0 such a column is read as a float):
 
 | Declared as | Read as | `['x','y']` | `true` | `'s'` |
 |---|---|---|---|---|
@@ -231,7 +231,7 @@ A refused write to a `JSONB` or date column says what the column is declared. `J
 
 ### A column declared JSON
 
-Added after 0.6.0. A column that `CREATE TABLE` declares `JSON` is a [list property](#a-list-column): lists go in, and `UNWIND`, `IN`, `size()`, and an index such as `tags[0]` work on it. Cypher writes lists only, and reads a map that SQL wrote as a map.
+From 0.7.0. A column that `CREATE TABLE` declares `JSON` is a [list property](#a-list-column): lists go in, and `UNWIND`, `IN`, `size()`, and an index such as `tags[0]` work on it. Cypher writes lists only, and reads a map that SQL wrote as a map.
 
 ```python
 tagged = humemdb.connect(":memory:")

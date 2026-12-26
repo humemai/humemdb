@@ -3,7 +3,7 @@ HumemDB is an early release, so a reader who lands on any page sees it."""
 
 BANNER = [
     '<div class="hm-banner" markdown>',
-    "**Early release.** `0.6.0` is on PyPI (`uv add humemdb`), and the API will change.",
+    "**Early release.** `0.7.0` is on PyPI (`uv add humemdb`), and the API will change.",
     "</div>",
 ]
 

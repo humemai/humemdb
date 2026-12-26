@@ -142,7 +142,7 @@ conn.close()
 (1,)
 ```
 
-A cursor and a Cypher result are also Arrow streams (the Arrow PyCapsule interface), so libraries such as pyarrow and Polars can read them. Neither is a dependency of HumemDB. The other direction is [`conn.import_arrow`](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet) (added after 0.6.0), which loads a table or frame of these libraries.
+A cursor and a Cypher result are also Arrow streams (the Arrow PyCapsule interface), so libraries such as pyarrow and Polars can read them. Neither is a dependency of HumemDB. The other direction is [`conn.import_arrow`](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet) (from 0.7.0), which loads a table or frame of these libraries.
 
 ## From a shell
 

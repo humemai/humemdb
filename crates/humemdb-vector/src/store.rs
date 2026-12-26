@@ -194,6 +194,38 @@ impl Store {
         Ok(())
     }
 
+    /// Puts a saved row in its slot. The slots come in order, each one once.
+    pub(crate) fn place(
+        &mut self,
+        slot: u32,
+        id: i64,
+        code: &[u8],
+        links: impl Iterator<Item = u32>,
+    ) -> Result<(), TryReserveError> {
+        self.grow(slot)?;
+        let (c, i) = (slot as usize / CHUNK, slot as usize % CHUNK);
+        let (n, w) = (self.code_bytes, self.max_degree + 1);
+        let chunk = &mut self.chunks[c];
+        chunk.used[i] = true;
+        chunk.ids[i] = id;
+        chunk.codes[i * n..][..n].copy_from_slice(code);
+        let (held, row) = chunk.links[i * w..][..w]
+            .split_first_mut()
+            .expect("a row of links starts with their number");
+        *held = 0;
+        for (to, link) in row.iter_mut().zip(links) {
+            *to = link;
+            *held += 1;
+        }
+        if slot != START {
+            self.ids.try_reserve(1)?;
+            self.ids.insert(id, slot);
+        }
+        self.free.extend(self.end..slot);
+        self.end = self.end.max(slot + 1);
+        Ok(())
+    }
+
     /// Sets the links of a slot that holds a row.
     pub(crate) fn set_links(&mut self, slot: u32, links: &[u32]) {
         if self.at(slot).is_none() {

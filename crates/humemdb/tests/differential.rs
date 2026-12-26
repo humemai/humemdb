@@ -510,7 +510,7 @@ fn fill_shape(g: &mut Lcg, shape: &str) -> String {
 }
 
 /// Each class of statement that the types allow and the token rules refused.
-const TYPED_CLASSES: [(&str, &[&str]); 16] = [
+const TYPED_CLASSES: [(&str, &[&str]); 17] = [
     (
         "sum and avg of a column of a subquery",
         &[
@@ -678,6 +678,19 @@ const TYPED_CLASSES: [(&str, &[&str]); 16] = [
         ],
     ),
     (
+        "FILTER",
+        &[
+            "SELECT count(*) FILTER (WHERE i {o} 1), count({c}) FILTER (WHERE {n}), count(DISTINCT t) FILTER (WHERE j > 0) FROM e",
+            "SELECT sum({n}) FILTER (WHERE i {o} 1), avg({n}) FILTER (WHERE t {o} 'a'), min({c}) FILTER (WHERE r IS NOT NULL), max({c}) FILTER (WHERE r > 0.5 OR s < 0) FROM e",
+            "SELECT t, count(*) FILTER (WHERE j {o} {k}), sum(s) FILTER (WHERE id % 2 = 0 AND i > 0), sum(s) FILTER (WHERE id {o} 7) FROM e GROUP BY t ORDER BY t",
+            "SELECT i, sum(j) FILTER (WHERE r {o} 1.0), avg(j) FILTER (WHERE s BETWEEN 0 AND 10) FROM e GROUP BY i ORDER BY i",
+            "SELECT t FROM e GROUP BY t HAVING count(*) FILTER (WHERE i {o} 1) > 1 ORDER BY count(*) FILTER (WHERE j > 0), t",
+            "SELECT sum(CASE WHEN i {o} 1 THEN 1 ELSE 0 END) FILTER (WHERE t LIKE '%a%'), sum(coalesce(r, 0.5)) FILTER (WHERE NOT (i {o} j)) FROM e",
+            "SELECT count(*) FILTER (WHERE substr(t, 1, 1) = 'a'), sum(i) FILTER (WHERE 0), max(r) FILTER (WHERE NULL), avg(s) FILTER (WHERE j) FROM e",
+            "SELECT sum(s) FILTER (WHERE i {o} 1) / count(*) FILTER (WHERE r IS NULL), round(avg(r) FILTER (WHERE id > {k}), 2) FROM e",
+        ],
+    ),
+    (
         "CAST and strftime",
         &[
             "SELECT id, CAST(r AS INTEGER), CAST(i AS REAL), CAST(i AS TEXT), CAST({n} AS INTEGER) FROM e ORDER BY id",
@@ -690,6 +703,189 @@ const TYPED_CLASSES: [(&str, &[&str]); 16] = [
         ],
     ),
 ];
+
+/// A statement with one to three window functions, and `FILTER`, over `e`, a join, or the groups of `e`.
+/// The `ORDER BY` of a window ties often (`i`, `t`), now and then (`r`, `s`), or never (`id` among the terms).
+fn window_shape(g: &mut Lcg) -> String {
+    let grouped = g.next(5) == 0;
+    let joined = !grouped && g.next(6) == 0;
+    let column = |g: &mut Lcg| {
+        let c = if grouped {
+            *g.pick(&[
+                "i", "count(*)", "sum(s)", "avg(r)", "min(t)", "max(j)", "sum(i)",
+            ])
+        } else {
+            *g.pick(&[
+                "e.i",
+                "e.j",
+                "e.r",
+                "e.s",
+                "e.t",
+                "e.id",
+                "e.i + e.j",
+                "e.r * e.s",
+                "e.i / 3",
+            ])
+        };
+        c.to_string()
+    };
+    let spec = |g: &mut Lcg| {
+        let mut spec = String::new();
+        if g.next(3) > 0 {
+            let p = if grouped {
+                "i"
+            } else {
+                *g.pick(&["e.i", "e.t", "e.j", "e.r", "e.i > 1"])
+            };
+            spec = format!("PARTITION BY {p}");
+        }
+        if g.next(6) > 0 {
+            let mut order = Vec::new();
+            for _ in 0..1 + g.next(2) {
+                let way = *g.pick(&["", " ASC", " DESC", " DESC NULLS FIRST", " NULLS LAST"]);
+                order.push(format!("{}{way}", column(g)));
+            }
+            // a key that no two rows share
+            if g.next(2) == 0 {
+                order.push(
+                    if grouped {
+                        "i"
+                    } else if joined {
+                        "e.id, f.id"
+                    } else {
+                        "e.id"
+                    }
+                    .to_string(),
+                );
+            }
+            spec = format!("{spec} ORDER BY {}", order.join(", "));
+        }
+        spec
+    };
+    let mut items = Vec::new();
+    for _ in 0..1 + g.next(3) {
+        let spec = spec(g);
+        let x = column(g);
+        let filter = if g.next(8) == 0 {
+            format!(" FILTER (WHERE {} > 1)", if grouped { "i" } else { "e.j" })
+        } else {
+            String::new()
+        };
+        let frame = match g.next(9) {
+            0 => " ROWS UNBOUNDED PRECEDING",
+            1 => " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+            2 => " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+            3 => " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+            4 => " RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+            _ => "",
+        };
+        items.push(match g.next(8) {
+            0 => format!(
+                "{}() OVER ({spec})",
+                *g.pick(&["row_number", "rank", "dense_rank"])
+            ),
+            1 => {
+                let f = *g.pick(&["lag", "lead"]);
+                let more = *g.pick(&[
+                    "",
+                    ", 1",
+                    ", 2",
+                    ", 0",
+                    ", 1, NULL",
+                    ", 2, 0",
+                    ", 1, 0.0",
+                    ", 1, 'a'",
+                ]);
+                format!("{f}({x}{more}) OVER ({spec})")
+            }
+            2 => format!("count(*){filter} OVER ({spec}{frame})"),
+            _ => {
+                let f = *g.pick(&["sum", "avg", "min", "max", "count"]);
+                let w = format!("{f}({x}){filter} OVER ({spec}{frame})");
+                if g.next(6) == 0 {
+                    format!("round({w}, 2)")
+                } else {
+                    w
+                }
+            }
+        });
+    }
+    let items = items
+        .iter()
+        .enumerate()
+        .map(|(n, x)| format!("{x} AS w{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (id, from) = if grouped {
+        ("i", " FROM e GROUP BY i")
+    } else if joined {
+        ("e.id, f.id", " FROM e JOIN f ON f.id <= 3 AND e.id <= 12")
+    } else {
+        ("e.id", " FROM e")
+    };
+    let all = format!("SELECT {id}, {items}{from}");
+    match g.next(6) {
+        0 => format!("SELECT * FROM ({all}) q WHERE w0 IS NOT NULL ORDER BY 1, 2, 3"),
+        1 if !grouped && !joined => {
+            format!("SELECT * FROM ({all}) q WHERE id % 1 = 0 AND id > 3 ORDER BY 1")
+        }
+        2 => format!("SELECT * FROM ({all}) q WHERE w0 <= 2 ORDER BY 1, 2"),
+        3 => format!("{all} ORDER BY w0, {id} LIMIT 7"),
+        _ => format!("{all} ORDER BY {id}"),
+    }
+}
+
+/// Window functions on edge values: every statement answers as SQLite does, and many reach the copy, also
+/// ones whose window has ties to look for.
+#[test]
+fn window_functions_answer_as_sqlite_does() {
+    let statements = env_num("HUMEMDB_DIFF_STATEMENTS", 300);
+    for seed in seeds() {
+        let dir = scratch(&format!("window{seed}"));
+        let db = Database::open(dir.join("w.db")).unwrap();
+        db.execute_batch(FUZZ_SCHEMA).unwrap();
+        let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        // small values first, so that sums do not overflow, then the edges
+        db.execute_batch(
+            "INSERT INTO e (i, j, r, s, t) VALUES (1, 2, 0.5, -0.0, '05'), (NULL, NULL, NULL, NULL, NULL), \
+             (1, 3, 0.1, 2.5, ''), (5, 0, 0.2, 1.0, 'a'), (5, 1, 0.3, 5.0, 'A'), (1, 2, 1e16, 1.0, 'a'), \
+             (NULL, 2, -1e16, 0.1, 'b'); \
+             INSERT INTO f (i, j, r, s, t, b) VALUES ('05', 0.5, 1, 5, 2.5, 1), ('', NULL, -7, 0, -0.0, 2), \
+             ('a', 5.0, 5, 3, 1.0, 0);",
+        )
+        .unwrap();
+        let (mut routed, mut ties, mut run) = (0, 0, 0);
+        for round in 0..2 {
+            for _ in 0..statements / 2 {
+                let sql = window_shape(&mut g);
+                run += 1;
+                match check(&db, &sql, &[]) {
+                    Outcome::Routed => {
+                        routed += 1;
+                        ties += usize::from(
+                            sql.contains("row_number")
+                                || sql.contains("lag(")
+                                || sql.contains("lead("),
+                        );
+                    }
+                    Outcome::Kept | Outcome::Refused => {}
+                    Outcome::Mismatch(m) => panic!("{m}"),
+                }
+            }
+            if round == 0 {
+                fuzz_data(&db, &mut g, 30);
+            }
+        }
+        eprintln!(
+            "WINDOW seed {seed}: statements {run}, routed {routed}, of them with row_number, lag, or lead {ties}"
+        );
+        assert!(
+            routed * 8 >= run && ties > 0,
+            "the copy ran {routed} of {run}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
 
 /// Each class that only types allow, on edge values (NULL, infinities, -0.0, integers past 2^53 and at the
 /// limits, text that looks like numbers, empty text, BLOBs, the same names in several tables with other
@@ -2813,6 +3009,7 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
             f.statement
         );
     });
+    println!("GRAMMAR seed={seed} routed_with_filter={}", g.filtered);
     st.cases += g.cases;
     st.routed += g.routed;
     st.kept += g.kept;
@@ -2820,8 +3017,58 @@ fn grammar_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mu
     st.distinct = g.distinct;
 }
 
+/// The window functions' part of one batch of the soak.
+fn window_batch(seed: u64, statements: u64, findings: &std::path::Path, st: &mut Soak) {
+    use std::io::Write;
+    let dir = scratch(&format!("soakw{seed}"));
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(FUZZ_SCHEMA).unwrap();
+    let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let routed = st.routed;
+    for n in 0..statements {
+        // a few rows of small values, then edges beside them
+        if n % 100 == 0 {
+            db.execute_batch(
+                "DELETE FROM e; DELETE FROM f; \
+                 INSERT INTO e (i, j, r, s, t) VALUES (1, 2, 0.5, -0.0, '05'), (1, 3, 0.1, 2.5, ''), \
+                 (5, 0, 0.2, 1.0, 'a'), (NULL, 2, 1e16, 0.1, 'b'); \
+                 INSERT INTO f (i, j) VALUES ('05', 0.5), ('a', 5.0), (NULL, NULL);",
+            )
+            .unwrap();
+            if n % 200 == 100 {
+                fuzz_data(&db, &mut g, 25);
+            }
+        }
+        let sql = window_shape(&mut g);
+        st.cases += 1;
+        match check(&db, &sql, &[]) {
+            Outcome::Routed => st.routed += 1,
+            Outcome::Kept => st.kept += 1,
+            Outcome::Refused => {}
+            Outcome::Mismatch(why) => {
+                st.mismatches += 1;
+                st.distinct.insert(shape(&sql));
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(findings)
+                    .unwrap();
+                writeln!(file, "=== seed {seed} statement {n}, window ===\n{why}").unwrap();
+                println!("MISMATCH seed={seed} statement={n} window {why}");
+                break;
+            }
+        }
+    }
+    println!(
+        "WINDOWS seed={seed} statements={statements} routed={}",
+        st.routed - routed
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Seeds `HUMEMDB_SOAK_FIRST_SEED`, +1, ... for `HUMEMDB_SOAK_SECONDS` (default 60), each a batch of
-/// `HUMEMDB_SOAK_STATEMENTS` (default 2000): four fifths by grammar, one fifth from `statement`. Prints
+/// `HUMEMDB_SOAK_STATEMENTS` (default 2000): four fifths by grammar, one fifth from `statement`, and half
+/// as many again with window functions. Prints
 /// `BATCH seed=N` for every batch and one `FINAL` line. Each part of a batch stops at its first mismatch
 /// (shrunk into `HUMEMDB_SOAK_FINDINGS`) and the run goes on with the next seed. Run with `--ignored`.
 #[test]
@@ -2841,6 +3088,7 @@ fn soak() {
         println!("BATCH seed={seed}");
         grammar_batch(seed, statements - statements / 5, &findings, &mut st);
         soak_batch(seed, statements / 5, &findings, &mut st);
+        window_batch(seed, statements / 2, &findings, &mut st);
         seed += 1;
     }
     println!(
@@ -5197,5 +5445,51 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
         )
         .unwrap();
     assert_eq!(got.engine, Engine::Sqlite, "{}", got.reason);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Many rows, so that the copy splits a window over its threads and adds through its trees of states; and keys
+/// that are -0.0 in one row and 0.0 in another, which are one value to SQLite.
+#[test]
+fn window_functions_over_many_rows_and_signed_zeros_answer_as_sqlite_does() {
+    let dir = scratch("window_many");
+    let db = Database::open(dir.join("m.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (id INTEGER PRIMARY KEY, g INTEGER, n INTEGER, v REAL);
+         WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 60000)
+         INSERT INTO m SELECT i, (i * 7) % 13, i % 1000 - 500, ((i * 37) % 1000) / 8.0 FROM s;
+         CREATE TABLE z (id INTEGER PRIMARY KEY, x REAL, y REAL);
+         INSERT INTO z (x, y) VALUES (-1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (2.0, 1.0), (-2.0, 0.0);",
+    )
+    .unwrap();
+    let mut t = Tally::default();
+    for sql in [
+        "SELECT id, sum(v) OVER (PARTITION BY g ORDER BY id ROWS UNBOUNDED PRECEDING), avg(n) OVER (PARTITION BY g ORDER BY n), sum(n) OVER (ORDER BY g) FROM m ORDER BY id",
+        "SELECT id, sum(v) OVER (), avg(v) OVER (PARTITION BY g), max(v) OVER (ORDER BY v DESC), count(*) OVER (ORDER BY g, n) FROM m ORDER BY id",
+        "SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC, id), rank() OVER (ORDER BY n), lag(v) OVER (ORDER BY id) FROM m ORDER BY id",
+    ] {
+        diff(&db, sql, &[], &mut t);
+    }
+    assert_eq!(t.routed, 3, "kept {}", t.kept);
+    for key in ["x * y", "-x * 0.0", "-y"] {
+        // no tie decides this one, so the copy answers it
+        let before = t.routed;
+        let sql = format!(
+            "SELECT id, count(*) OVER (PARTITION BY {key}), rank() OVER (ORDER BY {key}), sum(x) OVER (ORDER BY {key}) FROM z ORDER BY id"
+        );
+        diff(&db, &sql, &[], &mut t);
+        assert_eq!(t.routed, before + 1, "stayed on SQLite: {sql}");
+        for sql in [
+            format!("SELECT id, row_number() OVER (ORDER BY {key}) FROM z ORDER BY id"),
+            format!(
+                "SELECT id, lag(id) OVER (PARTITION BY {key} ORDER BY id), row_number() OVER (PARTITION BY {key} ORDER BY id) FROM z ORDER BY id"
+            ),
+            format!(
+                "SELECT id, row_number() OVER (ORDER BY {key}, id), count(*) OVER (ORDER BY {key} ROWS UNBOUNDED PRECEDING) FROM z ORDER BY id"
+            ),
+        ] {
+            diff(&db, &sql, &[], &mut t);
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

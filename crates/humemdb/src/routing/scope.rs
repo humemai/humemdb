@@ -32,6 +32,8 @@ pub struct Seen {
     pub named: bool,
     /// A `CASE` or `coalesce`, which DuckDB may know the value of.
     pub choice: bool,
+    /// A window function.
+    pub window: bool,
 }
 
 impl Seen {
@@ -44,6 +46,7 @@ impl Seen {
         self.arithmetic |= other.arithmetic;
         self.named |= other.named;
         self.choice |= other.choice;
+        self.window |= other.window;
     }
 }
 

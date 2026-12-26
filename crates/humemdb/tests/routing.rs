@@ -3329,3 +3329,198 @@ fn rows_say_which_engine_answered() {
     assert_eq!(db.cypher(tags, &[]).unwrap().engine(), "sqlite");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn filter_may_use_the_copy_only_where_its_rows_are_sqlites() {
+    let dir = scratch("filter");
+    let db = Database::open(dir.join("f.db")).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    fill(&db, &mut Lcg(9), 60);
+    let sql = "SELECT agent, count(*) FILTER (WHERE hits > 2), sum(hits) FILTER (WHERE kind = 'plan'), \
+               avg(importance) FILTER (WHERE kind IS NULL) FROM memories GROUP BY agent ORDER BY agent";
+    let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(got.engine, Engine::DuckDb, "{}", got.reason);
+    same(sql, &db.query(sql, &[]).unwrap(), &got.rows);
+    for (sql, why) in [
+        // SQLite reads a text by the number it starts with, DuckDB casts it to BOOLEAN
+        (
+            "SELECT count(*) FILTER (WHERE kind) FROM memories",
+            "used as a condition",
+        ),
+        (
+            "SELECT count(*) FILTER (WHERE hits > (SELECT min(score) FROM notes)) FROM memories",
+            "a subquery inside `FILTER`",
+        ),
+        (
+            "SELECT sum(CASE WHEN hits > 1 THEN importance ELSE 0 END) FILTER (WHERE id > 3) FROM memories",
+            "with `FILTER`",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const WINDOW_SCHEMA: &str = "
+    CREATE TABLE w (id INTEGER PRIMARY KEY, g TEXT, k INTEGER, v REAL, n INTEGER, t TEXT, r REAL, s REAL);
+    INSERT INTO w (g, k, v, n, t, r, s) VALUES ('a', 1, 0.1, 1, 'x', -1.0, 0.0), ('a', 2, 100.5, 2, 'y', 0.0, 1.0),
+        ('a', NULL, 1.0, NULL, NULL, 1.0, 2.0), ('b', 1, -100.25, 3, 'X', 2.0, 3.0), ('b', 3, 0.2, 4, 'z', NULL, 1.0),
+        (NULL, 1, 0.3, 5, 'w', 3.0, 1.0);
+    CREATE TABLE tied (g INTEGER, o INTEGER, name TEXT);
+    INSERT INTO tied VALUES (1, 1, 'p'), (1, 1, 'q'), (1, 2, 'r'), (2, 1, 's');
+";
+
+#[test]
+fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
+    let dir = scratch("window");
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(WINDOW_SCHEMA).unwrap();
+    for sql in [
+        "SELECT id, row_number() OVER (PARTITION BY g ORDER BY k DESC, id) FROM w ORDER BY id",
+        // NULL is below every value in both directions
+        "SELECT id, rank() OVER (ORDER BY k), dense_rank() OVER (ORDER BY k DESC) FROM w ORDER BY id",
+        "SELECT id, lag(v) OVER (PARTITION BY g ORDER BY id), lead(n, 2, 0) OVER (PARTITION BY g ORDER BY id) FROM w ORDER BY id",
+        "SELECT id, sum(v) OVER (PARTITION BY g ORDER BY k), avg(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM w ORDER BY id",
+        "SELECT id, sum(n) OVER (), min(t) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM w ORDER BY id",
+        "SELECT id, count(*) FILTER (WHERE n > 1) OVER (PARTITION BY g), round(max(v) OVER (PARTITION BY g), 2) FROM w ORDER BY id",
+        "SELECT g, sum(sum(v)) OVER (ORDER BY g), sum(count(*)) OVER (), rank() OVER (ORDER BY count(*) DESC) FROM w GROUP BY g ORDER BY g",
+        "SELECT g, id FROM (SELECT g, id, row_number() OVER (PARTITION BY g ORDER BY k DESC, id) AS rn FROM w) q WHERE rn = 1 ORDER BY g",
+        // ties in another partition than the ones that are read
+        "SELECT name, row_number() OVER (PARTITION BY g ORDER BY o) FROM tied WHERE g = 2",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+        // the router can size SQLite's plan of it, so it may also choose the copy by itself
+        let reason = db.query_routed(sql, &[]).unwrap().reason;
+        assert!(!reason.contains("cannot size"), "{sql}: {reason}");
+    }
+    // which of two tied rows comes first is the engine's choice, also where a `WHERE` drops both of them
+    for sql in [
+        "SELECT name, row_number() OVER (PARTITION BY g ORDER BY o) FROM tied ORDER BY name",
+        "SELECT name, p FROM (SELECT name, lag(name) OVER (PARTITION BY g ORDER BY o) AS p FROM tied) q WHERE name = 'r'",
+        "SELECT name, count(*) OVER (ORDER BY o ROWS UNBOUNDED PRECEDING) FROM tied ORDER BY name",
+    ] {
+        stays_on_sqlite(&db, sql, &[], "gave up: rows tie");
+    }
+    for (sql, why) in [
+        (
+            "SELECT sum(v) OVER (ORDER BY id ROWS 2 PRECEDING) FROM w",
+            "does not start at UNBOUNDED PRECEDING",
+        ),
+        (
+            "SELECT count(*) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM w",
+            "does not start at UNBOUNDED PRECEDING",
+        ),
+        (
+            "SELECT sum(v) OVER (ORDER BY k GROUPS UNBOUNDED PRECEDING) FROM w",
+            "GROUPS",
+        ),
+        (
+            "SELECT sum(v) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM w",
+            "EXCLUDE",
+        ),
+        ("SELECT row_number() OVER () FROM w", "without ORDER BY"),
+        (
+            "SELECT lag(v) OVER (PARTITION BY g) FROM w",
+            "without ORDER BY",
+        ),
+        (
+            "SELECT count(*) OVER (ROWS UNBOUNDED PRECEDING) FROM w",
+            "without ORDER BY",
+        ),
+        (
+            "SELECT lag(v, 1, 0) OVER (ORDER BY id) FROM w",
+            "another type",
+        ),
+        (
+            "SELECT lag(n, 1, k) OVER (ORDER BY id) FROM w",
+            "not written",
+        ),
+        (
+            "SELECT lag(n, k) OVER (ORDER BY id) FROM w",
+            "not a written integer",
+        ),
+        (
+            "SELECT ntile(2) OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT first_value(v) OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT last_value(v) OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT percent_rank() OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT group_concat(t) OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT total(v) OVER (ORDER BY id) FROM w",
+            "not on the list",
+        ),
+        (
+            "SELECT sum(t) OVER () FROM w",
+            "not known to be an INTEGER or a REAL",
+        ),
+        (
+            "SELECT sum(coalesce(v, 0)) OVER () FROM w",
+            "different types",
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY t COLLATE NOCASE) FROM w",
+            "COLLATE",
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY 1) FROM w",
+            "a constant inside OVER",
+        ),
+        ("SELECT rank() OVER (ORDER BY -1) FROM w", "signed number"),
+        (
+            "SELECT rank() OVER x FROM w WINDOW x AS (ORDER BY id)",
+            "WINDOW",
+        ),
+        (
+            "SELECT g, rank() OVER (ORDER BY sum(n)) FROM w GROUP BY g",
+            "a sum of integers inside OVER",
+        ),
+        (
+            "SELECT id, row_number() OVER (ORDER BY id) FROM w LIMIT 3",
+            "`LIMIT` without ORDER BY",
+        ),
+        (
+            "SELECT * FROM (SELECT id, row_number() OVER (ORDER BY id) FROM w) q LIMIT 3",
+            "`LIMIT` without ORDER BY",
+        ),
+        (
+            "SELECT count(*), row_number() OVER (ORDER BY id) FROM w",
+            "neither grouped nor inside an aggregate",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    // -0.0 and 0.0, which the copy could hold apart where SQLite has one value
+    for sql in [
+        "SELECT id, count(*) OVER (PARTITION BY r * s), rank() OVER (ORDER BY r * s) FROM w ORDER BY id",
+        "SELECT r * s, count(*) FROM w GROUP BY r * s ORDER BY 1",
+    ] {
+        let want = db.query(sql, &[]).unwrap();
+        let got = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want, &got.rows);
+    }
+    // SQLite raises when a running sum of integers overflows
+    db.execute_batch("UPDATE w SET n = 9223372036854775807 WHERE id < 3")
+        .unwrap();
+    let sql = "SELECT sum(n) OVER (ORDER BY id) FROM w";
+    assert!(db.query(sql, &[]).is_err());
+    assert!(db.query_on(sql, &[], Engine::DuckDb).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

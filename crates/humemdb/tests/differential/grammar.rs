@@ -380,6 +380,8 @@ pub enum Expr {
     Sub(Box<Query>),
     /// A function of one argument, `None` for `count(*)`.
     Call(&'static str, Option<Box<Expr>>, bool),
+    /// An aggregate with `FILTER (WHERE ...)`.
+    Filtered(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone)]
@@ -621,6 +623,12 @@ impl Expr {
             Expr::Sub(q) => {
                 out.push('(');
                 q.render(out, p);
+                out.push(')');
+            }
+            Expr::Filtered(call, condition) => {
+                call.render(out, p);
+                out.push_str(" FILTER (WHERE ");
+                condition.render(out, p);
                 out.push(')');
             }
             Expr::Call(f, arg, distinct) => {
@@ -1257,7 +1265,7 @@ impl Gen<'_> {
             Ty::Text => *self.g.pick(&["min", "max"]),
         };
         if f == "count" && self.g.chance(60) {
-            return Expr::Call("count", None, false);
+            return self.filtered(Expr::Call("count", None, false), scopes, depth);
         }
         let arg_type = if f == "avg" && self.g.chance(70) {
             Ty::Int
@@ -1288,7 +1296,17 @@ impl Gen<'_> {
             }
             other => other,
         };
-        Expr::Call(f, Some(Box::new(arg)), self.g.chance(4))
+        let call = Expr::Call(f, Some(Box::new(arg)), self.g.chance(4));
+        self.filtered(call, scopes, depth)
+    }
+
+    /// `FILTER (WHERE ...)` behind some of the aggregates.
+    fn filtered(&mut self, call: Expr, scopes: &[Scope], depth: usize) -> Expr {
+        if !self.g.chance(12) {
+            return call;
+        }
+        let condition = self.condition(scopes, depth, false);
+        Expr::Filtered(Box::new(call), Box::new(condition))
     }
 
     /// A column of a source of this `SELECT` that holds integers near the limit, if there is one.
@@ -1721,6 +1739,14 @@ fn simpler_expr(e: &Expr) -> Vec<Expr> {
                     .map(|q| Expr::Sub(Box::new(q))),
             );
         }
+        Expr::Filtered(call, condition) => {
+            out.push((**call).clone());
+            out.extend(
+                simpler_expr(condition)
+                    .into_iter()
+                    .map(|c| Expr::Filtered(call.clone(), Box::new(c))),
+            );
+        }
         Expr::Call(f, arg, distinct) => {
             if let Some(a) = arg {
                 out.push((**a).clone());
@@ -1889,6 +1915,8 @@ pub struct Stats {
     pub copy_errors: usize,
     pub refused: usize,
     pub mismatches: usize,
+    /// Routed statements that hold a `FILTER`.
+    pub filtered: usize,
     pub distinct: BTreeSet<String>,
 }
 
@@ -1924,7 +1952,10 @@ pub fn batch(
             let q = statement(&mut g, &schema);
             st.cases += 1;
             match check(&db, &q) {
-                Outcome::Routed => st.routed += 1,
+                Outcome::Routed => {
+                    st.routed += 1;
+                    st.filtered += usize::from(q.text().0.contains("FILTER ("));
+                }
                 Outcome::Kept(error) => {
                     st.kept += 1;
                     st.copy_errors += usize::from(error);

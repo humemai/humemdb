@@ -40,6 +40,11 @@ Which reads may use the copy is decided from the parsed statement, with the type
 | `substr` | a TEXT column, a written start of 1 or more and length |
 | `strftime` | `'%Y'`, `'%m'`, or `'%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
 | `CAST` | to INTEGER or REAL from a number, to TEXT from an INTEGER or a TEXT, and to INTEGER from `strftime` |
+| `FILTER (WHERE ...)` behind `count`, `sum`, `avg`, `min`, `max` | the condition is one that `WHERE` may use, without a subquery |
+| `row_number`, `rank`, `dense_rank`, `lag`, `lead` with `OVER` | there is an `ORDER BY` in `OVER`; `lag` and `lead` take a written integer offset and a written default of the value's type |
+| `count`, `sum`, `avg`, `min`, `max` with `OVER` | no frame, or a `ROWS` or `RANGE` frame from `UNBOUNDED PRECEDING` to `CURRENT ROW` or `UNBOUNDED FOLLOWING`, without `EXCLUDE` |
+
+Where the order of tied rows decides the answer (`row_number`, `lag`, `lead`, and a running `ROWS` frame), a read in which two rows of a partition tie in the `ORDER BY` of `OVER` runs on SQLite; add a key, such as `ORDER BY created, id`, to let it use the copy. These run on SQLite too: a constant, a parameter, a subquery, or a sum of integers inside `OVER`, a named window (`WINDOW`), a `LIMIT` without `ORDER BY` in a statement with a window function, and every other window function, such as `first_value` or `ntile`.
 
 A text that holds a NUL character sends a `LIKE` or `substr` read of it to SQLite, and after `PRAGMA case_sensitive_like` every `LIKE` read of that handle runs on SQLite.
 

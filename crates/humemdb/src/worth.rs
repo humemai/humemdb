@@ -448,9 +448,16 @@ pub(crate) fn estimate(
     let mut rows = plan.query(params_from_iter(params.iter()))?;
     // the steps by parent: the steps of one parent are one nested loop
     let mut groups: BTreeMap<i64, Vec<Step>> = BTreeMap::new();
+    // the subqueries that the plan makes rows of, each under its parent, which is also that of the step that reads it
+    let mut made: HashSet<(i64, String)> = HashSet::new();
     while let Some(r) = rows.next()? {
         let (parent, detail): (i64, String) = (r.get(1)?, r.get(3)?);
-        if let Some(step) = parse(&detail) {
+        let subquery = ["CO-ROUTINE ", "MATERIALIZE "]
+            .iter()
+            .find_map(|head| detail.strip_prefix(head));
+        if let Some(name) = subquery {
+            made.insert((parent, name.trim().to_lowercase()));
+        } else if let Some(step) = parse(&detail) {
             groups.entry(parent).or_default().push(step);
         }
     }
@@ -463,6 +470,12 @@ pub(crate) fn estimate(
     if groups.is_empty() {
         return Ok(Ok(None));
     }
+    // the rows of a subquery are counted where it reads them; how many it hands on is not in the plan, so a join with it
+    // counts as if that was one, which keeps the read on SQLite when in doubt
+    groups.retain(|parent, steps| {
+        steps.retain(|s| !made.contains(&(*parent, s.name.clone())));
+        !steps.is_empty()
+    });
     // a limit over a sort reads all of its input and is tried in vain; the sort may be of a short range, which the plan
     // does not tell, and a shape that is always wide soon pays 1/32 of DuckDB's time
     est.may_end_early = words.iter().any(|w| w == "limit" || w == "exists")
@@ -481,6 +494,10 @@ pub(crate) fn estimate(
         let mut loops = 1.0_f64;
         for s in steps {
             let Some(table) = resolve(&s.name, tables, &words) else {
+                // a subquery that is read a second time, at another place of the plan
+                if made.iter().any(|(_, name)| *name == s.name) {
+                    continue;
+                }
                 return Ok(Ok(None));
             };
             let n = match table_rows.get(&table) {
@@ -598,6 +615,71 @@ mod tests {
         let (_, facts) = db.facts().unwrap();
         let sized = db.snapshot(|c| estimate(c, sql, &[], &facts)).unwrap();
         assert!(sized.unwrap().is_some(), "not sized: {sql}");
+    }
+
+    /// A subquery that SQLite makes rows of is counted once, where it reads its tables, whatever its name is (#857).
+    #[test]
+    fn a_read_of_a_subquery_is_sized_by_what_the_subquery_reads() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE w (id INTEGER PRIMARY KEY, g INTEGER, n INTEGER); CREATE TABLE a (id INTEGER PRIMARY KEY, name TEXT); \
+             WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000) INSERT INTO w SELECT i, i % 9, i FROM c; \
+             INSERT INTO a SELECT id, 'a' FROM w WHERE id < 10",
+        )
+        .unwrap();
+        let ranked =
+            "SELECT g, id, row_number() OVER (PARTITION BY g ORDER BY id DESC) AS rn FROM w";
+        let all = format!("{ranked} WHERE n > 0");
+        // the rows it touches, and whether it may end early
+        for (sql, touched, early) in [
+            (
+                format!("SELECT g, id FROM ({all}) q WHERE rn = 1"),
+                1000.0,
+                false,
+            ),
+            (
+                format!("SELECT g, id FROM ({all}) AS q WHERE rn = 1"),
+                1000.0,
+                false,
+            ),
+            (
+                format!("WITH q AS ({all}) SELECT g, id FROM q WHERE rn = 1"),
+                1000.0,
+                false,
+            ),
+            (all.clone(), 1000.0, false),
+            // the subquery has the name of its table, or of the alias in it
+            (
+                format!("SELECT g, id FROM ({all}) w WHERE rn = 1"),
+                1000.0,
+                false,
+            ),
+            (
+                format!("SELECT g, id FROM ({ranked} AS m) AS m WHERE rn = 1"),
+                1000.0,
+                false,
+            ),
+            // one lookup in `a`, however many rows `q` has
+            (
+                format!("SELECT a.name, q.id FROM ({all}) q JOIN a ON a.id = q.g WHERE rn = 1"),
+                1001.0,
+                false,
+            ),
+            // a range, whose size the plan does not know, may be short in a subquery too
+            (
+                format!("SELECT g, id FROM ({ranked} WHERE id > 900) q WHERE rn = 1"),
+                1000.0 * cost::RANGE_SHARE,
+                true,
+            ),
+        ] {
+            let (_, facts) = db.facts().unwrap();
+            let est = db
+                .snapshot(|c| estimate(c, &sql, &[], &facts))
+                .unwrap()
+                .unwrap();
+            let est = est.unwrap_or_else(|| panic!("not sized: {sql}"));
+            assert_eq!((est.touched, est.may_end_early), (touched, early), "{sql}");
+        }
     }
 
     /// A reader keeps its `EXPLAIN` prepared, and such a statement never notices that the writer changed the schema.

@@ -173,12 +173,22 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 
 A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again when a later clause needs them as nodes: to match from them, set them, or delete them (added after 0.6.0):
 
-```cypher
-MATCH (:Person {id: $id})-[:KNOWS*1..2]-(f:Person)
-WITH collect(DISTINCT f) AS friends
-UNWIND friends AS friend
-MATCH (friend)<-[:HAS_CREATOR]-(m:Message)
-RETURN friend.id, m.id
+```python
+result = conn.cypher(
+    """
+    MATCH (:person {name: $name})-[:knows*1..2]->(f:person)
+    WITH collect(DISTINCT f) AS friends
+    UNWIND friends AS friend
+    MATCH (friend)<-[:knows]-(other:person)
+    RETURN friend.name AS friend, other.name AS known_by ORDER BY friend
+    """,
+    name="Ada",
+)
+print(result.data())
+```
+
+```text
+[{'friend': 'Alan', 'known_by': 'Grace'}, {'friend': 'Grace', 'known_by': 'Ada'}]
 ```
 
 It runs as `WITH DISTINCT f AS friend`: no list is built, and the `MATCH` after it starts from those nodes and can use the indexes of the relationships. Without `DISTINCT` a node that was collected twice stays two rows. A null is left out, as `collect()` leaves it out, and an empty list gives no row. Relationships work the same way, and so do grouping keys beside the `collect()` (`WITH tag, collect(f) AS friends`). As after any other `MATCH`, the rows come in no fixed order without an `ORDER BY` after it.
@@ -193,11 +203,20 @@ This holds when all of these do. Otherwise, and in a statement that only reads t
 
 The check for a later read is by name: a label, a string, or a map key with the name of the list counts too, so give the list a name of its own. A node that is only a value can be matched again by its key:
 
-```cypher
-MATCH (p:Person) WITH collect(p) AS people
-UNWIND people AS x
-MATCH (again:Person {id: x.id})-[:KNOWS]->(f)
-RETURN size(people) AS n, x.id, f.id
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person) WITH collect(p) AS people
+    UNWIND people AS x
+    MATCH (again:person {id: x.id})-[:knows]->(f:person)
+    RETURN size(people) AS n, x.name AS name, f.name AS friend ORDER BY name
+    """
+)
+print(result.data())
+```
+
+```text
+[{'n': 3, 'name': 'Ada', 'friend': 'Grace'}, {'n': 3, 'name': 'Grace', 'friend': 'Alan'}]
 ```
 
 ## Path length and shortestPath

@@ -36,6 +36,7 @@ IntegrityError constraint
 | `constraint` | a constraint of a table or of the graph failed |
 | `corrupt` | the file is damaged |
 | `data` | a value or an input file cannot be taken |
+| `forbidden` | the database was opened with `restricted`, which does not take this statement |
 | `internal` | HumemDB or SQLite failed |
 | `interrupted` | a check of the caller stopped the statement |
 | `invalid` | the statement parses and cannot run, such as a table that does not exist |
@@ -43,7 +44,7 @@ IntegrityError constraint
 | `misuse` | the connection cannot take this call where it was made |
 | `open` | the file cannot be opened or set up |
 | `parameter` | a parameter is missing, or their number is wrong |
-| `read_only` | something that writes met a database that can only be read |
+| `read_only` | something that writes was given to a read, or met a database that can only be read |
 | `refused` | not supported: the advice says what to write instead |
 | `rolled_back` | the transaction was rolled back |
 | `syntax` | the statement does not parse |

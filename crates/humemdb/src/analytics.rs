@@ -297,7 +297,7 @@ struct Keep {
     started: std::sync::atomic::AtomicU64,
     /// The position of the log that the copy was last seen to hold.
     at: std::sync::atomic::AtomicI64,
-    /// What a catch-up of this database takes beside its changes.
+    /// What a catch-up of this database takes beside its rows and changes.
     base: crate::worth::CatchUpBase,
     /// Until when no background catch-up starts, and no routed read waits for the write lock, after a catch-up that
     /// could not write.
@@ -1297,7 +1297,7 @@ impl Database {
         (self.snapshot(schema_mark).ok() == Some(failure.schema)).then_some(failure)
     }
 
-    /// What a catch-up of this database takes beside its changes, ns.
+    /// What a catch-up of this database takes beside its rows and changes, ns.
     pub(crate) fn catch_up_base(&self) -> f64 {
         self.shared.analytics.11.base.ns()
     }
@@ -3001,7 +3001,7 @@ fn step(
             state.10.add(at, 1);
             state.10.add(at + 1, took);
             state.10.add(at + 2, (high - from) as u64);
-            state.11.base.add(took as f64, high - from);
+            state.11.base.add(took as f64, side.rows, high - from);
         }
         // The counts are taken again only when the log has moved since they last agreed. A program
         // that replaces rows without `recursive_triggers` removes a row that no trigger logs, but
@@ -3691,6 +3691,10 @@ mod tests {
 
     #[test]
     fn a_read_after_each_write_does_not_wait_for_a_slow_disk() {
+        // shadow mode tries the copy for every read, whatever it costs
+        if crate::routing::shadow_mode() {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("humemdb-slow-disk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3715,7 +3719,7 @@ mod tests {
         assert!(own > 0);
         // the last two catch-ups took 100 ms for the disk alone: other shapes do not wait
         for _ in 0..2 {
-            db.shared.analytics.11.base.add(1e8, 1);
+            db.shared.analytics.11.base.add(1e8, 0, 1);
         }
         for f in ["min", "max"] {
             let read = ask(&format!("SELECT y, {f}(x) FROM t GROUP BY y"));

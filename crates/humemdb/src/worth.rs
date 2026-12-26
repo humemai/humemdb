@@ -341,27 +341,33 @@ pub(crate) fn due(saving: f64, missed: f64, price: f64, debt: f64) -> bool {
     saving + missed > price * (1.0 + debt)
 }
 
-/// What a catch-up of this database takes beside its changes, measured: the waits for the disk, which differ by 50 times
-/// from one disk to another. It is the lower of the last two small catch-ups, so that a single slow one changes nothing,
-/// and never under the price of the calibration.
+/// What a catch-up of this database takes beside its rows and changes, measured: the waits for the disk, which differ
+/// by 50 times from one disk to another. It is the lower of the last two, so that a single slow one changes nothing, and
+/// never under the price of the calibration.
 #[derive(Default)]
 pub(crate) struct CatchUpBase([std::sync::atomic::AtomicU64; 2]);
 
 impl CatchUpBase {
-    /// More changes than this say nothing of the disk: their own time differs too much, by how wide the rows are.
-    const FEW: i64 = 256;
-    /// No more than this, ns: what took longer waited for another program's write, not for the disk.
+    /// More changes than this say only what the disk takes at most: their own time differs too much, by how wide the
+    /// rows are.
+    const FEW: i64 = 1000;
+    /// No more than this, ns: one long wait for another program's write is no slow disk.
     const MOST: f64 = 100e6;
 
-    /// A catch-up of `changes` changes took `ns`. The rows it read are not taken off: that is known only roughly, and a
-    /// price that is too high by them only moves the catch-up to the background.
-    pub fn add(&self, ns: f64, changes: i64) {
+    /// A catch-up of `changes` changes on a copy of `rows` rows took `ns`. A wait for another program's write is in it,
+    /// as a read that catches up waits for that too.
+    pub fn add(&self, ns: f64, rows: i64, changes: i64) {
         use std::sync::atomic::Ordering::Relaxed;
-        if changes > Self::FEW {
+        let own = if changes <= Self::FEW {
+            ns - cost::CATCHUP_NS_PER_ROW * rows.max(0) as f64
+                - cost::CATCHUP_NS_PER_CHANGE * changes as f64
+        } else if ns < self.ns() {
+            ns
+        } else {
             return;
-        }
-        let own = (ns - cost::CATCHUP_NS_PER_CHANGE * changes as f64).clamp(0.0, Self::MOST);
-        self.0[0].store(self.0[1].swap(own as u64, Relaxed), Relaxed);
+        };
+        let own = own.clamp(0.0, Self::MOST) as u64;
+        self.0[0].store(self.0[1].swap(own, Relaxed), Relaxed);
     }
 
     pub fn ns(&self) -> f64 {
@@ -1084,9 +1090,9 @@ mod tests {
         let base = CatchUpBase::default();
         assert_eq!(base.ns(), cost::CATCHUP_BASE_NS);
         // one slow catch-up changes nothing, a second one does: 15 ms beside 10 changes
-        base.add(15.05e6, 10);
+        base.add(15.05e6, 0, 10);
         assert_eq!(base.ns(), cost::CATCHUP_BASE_NS);
-        base.add(16.05e6, 10);
+        base.add(18.35e6, 1_000_000, 10);
         assert_eq!(base.ns(), 15e6);
         // a read that saves 2 ms waited for a change at the calibrated price, and does not at the measured one
         let small = Estimate {
@@ -1099,16 +1105,19 @@ mod tests {
         assert!(!v.duckdb && !v.catch_up && v.saving > 0.0);
         // the reads that miss it start one in the background together
         assert!(decide(&small, 1, 14e6, base.ns()).catch_up);
-        // many changes at once say nothing of the disk, whether they were quick or slow for their number
-        base.add(190e6, 40_000);
-        base.add(1.5e9, 100_000);
+        // many changes at once say nothing of the disk, whether they were quick or slow for their number, until all of
+        // them took less than the disk alone was thought to
+        base.add(190e6, 0, 40_000);
+        base.add(1.5e9, 0, 100_000);
         assert_eq!(base.ns(), 15e6);
+        base.add(9e6, 0, 2_000);
+        assert_eq!(base.ns(), 9e6);
         // a fast one brings the price down at once
-        base.add(0.4e6, 1);
-        assert_eq!(base.ns(), 0.395e6);
-        // two that waited 3 s for another program's write do not count as such a disk
-        base.add(3e9, 1);
-        base.add(3e9, 1);
+        base.add(0.405e6, 0, 1);
+        assert_eq!(base.ns(), 0.4e6);
+        // two that waited 3 s for another program's write count as 100 ms
+        base.add(3e9, 0, 1);
+        base.add(3e9, 0, 1);
         assert_eq!(base.ns(), 100e6);
     }
 

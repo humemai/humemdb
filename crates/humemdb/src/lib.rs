@@ -3769,65 +3769,77 @@ impl Connection {
         // other error, is the call's error.
         let failure: std::cell::RefCell<Option<Error>> = std::cell::RefCell::new(None);
         let mut held = None;
-        let found = vector_sql::rewrite(sql, |table, column, cosine, named| {
-            use humemdb_cypher::mapping::{SearchKind, Similarity};
-            // read once for all the searches of a statement
-            let mapping = match held.take().map_or_else(|| self.current_mapping(sh), Ok) {
-                Ok(m) => held.insert(m).clone(),
-                Err(Error::Misuse(_)) => return None,
-                Err(e) => {
-                    *failure.borrow_mut() = Some(e);
+        let found = vector_sql::rewrite(
+            sql,
+            |table, column, cosine, named| {
+                use humemdb_cypher::mapping::{SearchKind, Similarity};
+                // read once for all the searches of a statement
+                let mapping = match held.take().map_or_else(|| self.current_mapping(sh), Ok) {
+                    Ok(m) => held.insert(m).clone(),
+                    Err(Error::Misuse(_)) => return None,
+                    Err(e) => {
+                        *failure.borrow_mut() = Some(e);
+                        return None;
+                    }
+                };
+                // a temp table or view of the name shadows the main one, which the rewritten text
+                // would filter by the main index's keys: such a statement is the exact scan
+                match self.shadowed_by_temp(table) {
+                    Ok(false) => {}
+                    Ok(true) => return None,
+                    Err(e) => {
+                        *failure.borrow_mut() = Some(e);
+                        return None;
+                    }
+                }
+                let want = if cosine {
+                    Similarity::Cosine
+                } else {
+                    Similarity::Euclidean
+                };
+                let found = mapping.search.iter().find(|s| {
+                    s.kind == SearchKind::Vector(want)
+                        && s.table.eq_ignore_ascii_case(table)
+                        && s.columns
+                            .first()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(column))
+                })?;
+                // an index that does not fit its table answers from the old one: refused (#817)
+                if let Some(fix) = mapping.broken_index(&found.name) {
+                    *failure.borrow_mut() = Some(Error::Misuse(fix.to_owned()));
                     return None;
                 }
-            };
-            // a temp table or view of the name shadows the main one, which the rewritten text
-            // would filter by the main index's keys: such a statement is the exact scan
-            match self.shadowed_by_temp(table) {
-                Ok(false) => {}
-                Ok(true) => return None,
-                Err(e) => {
-                    *failure.borrow_mut() = Some(e);
-                    return None;
+                let node = mapping
+                    .nodes
+                    .iter()
+                    .find(|n| n.table.eq_ignore_ascii_case(table) && n.key.len() == 1)?;
+                for (t, n) in named
+                    .iter()
+                    .flat_map(|n| n.tables.iter().map(move |t| (t, n)))
+                {
+                    let has = self
+                        .shadowed_by_temp(t)
+                        .and_then(|temp| Ok(temp || self.has_column(t, &n.name)?));
+                    match has {
+                        Ok(false) => {}
+                        Ok(true) => return None,
+                        Err(e) => {
+                            *failure.borrow_mut() = Some(e);
+                            return None;
+                        }
+                    }
                 }
-            }
-            let want = if cosine {
-                Similarity::Cosine
-            } else {
-                Similarity::Euclidean
-            };
-            let found = mapping.search.iter().find(|s| {
-                s.kind == SearchKind::Vector(want)
-                    && s.table.eq_ignore_ascii_case(table)
-                    && s.columns
-                        .first()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(column))
-            })?;
-            // an index that does not fit its table answers from the old one: refused (#817)
-            if let Some(fix) = mapping.broken_index(&found.name) {
-                *failure.borrow_mut() = Some(Error::Misuse(fix.to_owned()));
-                return None;
-            }
-            let node = mapping
-                .nodes
-                .iter()
-                .find(|n| n.table.eq_ignore_ascii_case(table) && n.key.len() == 1)?;
-            match named.map(|n| self.has_column(table, n)) {
-                None | Some(Ok(false)) => {}
-                Some(Ok(true)) => return None,
-                Some(Err(e)) => {
-                    *failure.borrow_mut() = Some(e);
-                    return None;
-                }
-            }
-            Some(vector_sql::Index {
-                search_table: found.search_table.clone(),
-                key_table: found.key_table.clone(),
-                key_column: node.key[0].clone(),
-                dimensions: mapping
-                    .vector_dimensions(&found.table, &found.columns[0])
-                    .flatten(),
-            })
-        });
+                Some(vector_sql::Index {
+                    search_table: found.search_table.clone(),
+                    key_table: found.key_table.clone(),
+                    key_column: node.key[0].clone(),
+                    dimensions: mapping
+                        .vector_dimensions(&found.table, &found.columns[0])
+                        .flatten(),
+                })
+            },
+            |select| self.conn.prepare_cached(select).is_ok(),
+        );
         match failure.take() {
             Some(e) => Err(e),
             None => Ok(found),

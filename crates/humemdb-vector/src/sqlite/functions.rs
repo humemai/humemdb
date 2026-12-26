@@ -176,7 +176,20 @@ impl Aggregate<Vec<u8>, S> for Ids {
     }
 
     fn step(&self, ctx: &mut Context<'_>, ids: &mut Vec<u8>) -> Result<()> {
-        ids.extend(ctx.get::<i64>(0)?.to_le_bytes());
+        // what an integer key can be equal to, as SQLite compares them
+        let whole = |x: f64| (x.fract() == 0.0 && x.abs() < 9e15).then_some(x as i64);
+        let id = match ctx.get_raw(0) {
+            ValueRef::Integer(id) => Some(id),
+            ValueRef::Real(x) => whole(x),
+            ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|t| {
+                let t = t.trim_ascii();
+                t.parse().ok().or_else(|| whole(t.parse().ok()?))
+            }),
+            ValueRef::Null | ValueRef::Blob(_) => None,
+        };
+        if let Some(id) = id {
+            ids.extend(id.to_le_bytes());
+        }
         Ok(())
     }
 

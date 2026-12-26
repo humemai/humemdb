@@ -413,8 +413,13 @@ fn a_name_that_means_something_else_is_not_the_index() {
         "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 1",
         "WITH humemdb_key_e AS (SELECT 1 AS x) SELECT x, id FROM humemdb_key_e, (SELECT id FROM memory \
          ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
-        "SELECT v.id FROM memory v JOIN memory r ON r.id = v.id WHERE r.id BETWEEN 10 AND 90 \
-         ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 9",
+        // or a column of the other table, whatever that is
+        "SELECT *, vector_distance(v.embedding, ?, 'cosine') AS m FROM memory v JOIN (SELECT id AS m FROM memory) r ON r.m = v.id \
+         ORDER BY m LIMIT 9",
+        "WITH r AS (SELECT id AS m FROM memory) SELECT *, vector_distance(v.embedding, ?, 'cosine') AS m FROM memory v \
+         JOIN r ON r.m = v.id ORDER BY m LIMIT 9",
+        "SELECT v.id, r.*, vector_distance(v.embedding, ?, 'cosine') AS topic FROM memory v JOIN memory r ON r.id = 7 - v.id \
+         ORDER BY owner LIMIT 9",
     ] {
         assert_eq!(rows(&indexed, sql, &q), rows(&exact, sql, &q), "{sql}");
         assert!(!asks_the_index(&indexed, sql, &q), "{sql}");

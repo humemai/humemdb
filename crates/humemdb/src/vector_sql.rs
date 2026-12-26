@@ -341,8 +341,8 @@ fn numbered(sql: &str, numbers: &[(usize, usize)], (from, to): (usize, usize)) -
 
 /// A recognised `SELECT`: the parts that the rewrite uses, as byte ranges of the text.
 struct Shape {
-    table: String,
-    alias: Option<String>,
+    /// The table that may have the index: more than one where a join has a column without the name of its table.
+    owners: Vec<From>,
     column: String,
     /// Cosine, not Euclidean.
     cosine: bool,
@@ -353,8 +353,175 @@ struct Shape {
     filtered: bool,
     /// The condition of a `WHERE` that selects among the rows of the index.
     filter: Option<(usize, usize)>,
+    /// What stands after `FROM`, where it is a join that may leave rows of the index out.
+    join: Option<(usize, usize)>,
+    /// Where the condition is `key IN (SELECT ...)` and nothing else: the key and the `SELECT`.
+    list: Option<(String, (usize, usize))>,
+    /// Whether the join and the condition mean the same as a statement of their own, if they are one.
+    own: bool,
     /// The name that `ORDER BY` uses for the distance, where a `*` in the list may hold a column of that name.
-    named: Option<String>,
+    named: Option<Named>,
+}
+
+/// A name, and the tables of which none may have a column of it.
+pub(crate) struct Named {
+    pub name: String,
+    pub tables: Vec<String>,
+}
+
+/// One table of a `FROM`.
+#[derive(Clone)]
+struct From {
+    /// `None`: a subquery, a table function, or a table of a named database
+    table: Option<String>,
+    alias: Option<String>,
+    /// Joined by a `LEFT JOIN`, so that its columns may be null.
+    left: bool,
+    /// The tokens of the table with its alias, and those after `ON`.
+    at: (usize, usize),
+    on: (usize, usize),
+    /// How the rows of this table that are in the join are told without it.
+    apart: Option<Apart>,
+}
+
+/// Rows of the table with the index as the values of another column, `value`, that its `key` is equal to: to read the wide rows of a table
+/// of vectors only to see that they are there takes most of the time of a search among many.
+#[derive(Clone)]
+struct Apart {
+    key: String,
+    value: (usize, usize),
+    /// The parts of the text after `FROM` without the table.
+    from: Vec<(usize, usize)>,
+}
+
+/// `=` between a column of the table `name` and one of another table, as the first and the range of the second.
+fn equal(sql: &str, on: &[Tok], name: &str) -> Option<(String, (usize, usize))> {
+    let [a @ .., eq, _, _, _] = on else {
+        return None;
+    };
+    let b = &on[on.len() - 3..];
+    if a.len() != 3 || eq.kind != K::Punct(b'=') {
+        return None;
+    }
+    [(a, b), (b, a)].into_iter().find_map(|(key, value)| {
+        let (table, key) = column_of(sql, key)?;
+        column_of(sql, value)?;
+        (table?.eq_ignore_ascii_case(name)).then(|| (key, (value[0].s, value[2].e)))
+    })
+}
+
+/// How the rows of the table `i` of `all`, the tables of `f`, are told without it: where it is joined by its key alone.
+fn apart(sql: &str, f: &[Tok], all: &[From], i: usize) -> Option<Apart> {
+    let of = &all[i];
+    // the join that has the condition: its own, or that of the table after the first
+    let with = if i == 0 { all.get(1)? } else { of };
+    let (key, value) = equal(sql, f.get(with.on.0..with.on.1)?, of.name()?)?;
+    let part = |from: usize, to: usize| (from < to).then(|| (f[from].s, f[to - 1].e));
+    let from = if i == 0 {
+        [part(with.at.0, with.at.1), part(with.on.1, f.len())]
+    } else {
+        // up to the end of the table before, with its own condition
+        let before = &all[i - 1];
+        [
+            part(0, before.at.1.max(before.on.1)),
+            part(with.on.1, f.len()),
+        ]
+    };
+    (!with.left).then(|| Apart {
+        key,
+        value,
+        from: from.into_iter().flatten().collect(),
+    })
+}
+
+impl From {
+    fn name(&self) -> Option<&str> {
+        self.alias.as_deref().or(self.table.as_deref())
+    }
+}
+
+/// The tables of `f`, all that stands between `FROM` and what follows it, or `None` where it is not a list of tables with inner and left
+/// joins.
+fn tables(sql: &str, f: &[Tok], base: i32) -> Option<Vec<From>> {
+    let word = |i: usize, w: &str| f.get(i).is_some_and(|t| is_word(sql, t, w));
+    let is = |i: usize, c: u8| f.get(i).is_some_and(|t| t.kind == K::Punct(c));
+    let joins = |i: usize| {
+        ["join", "inner", "cross", "left", "right", "full", "natural"]
+            .iter()
+            .any(|w| word(i, w))
+    };
+    let close =
+        |i: usize| (i + 1..f.len()).find(|&j| f[j].depth == base && f[j].kind == K::Punct(b')'));
+    let mut all: Vec<From> = Vec::new();
+    let (mut i, mut left) = (0, false);
+    loop {
+        let start = i;
+        let mut table = None;
+        if is(i, b'(') {
+            i = close(i)? + 1;
+        } else {
+            table = Some(ident(sql, f.get(i)?)?);
+            i += 1;
+            if is(i, b'.') {
+                table = None;
+                ident(sql, f.get(i + 1)?)?;
+                i += 2;
+            }
+            if is(i, b'(') {
+                table = None;
+                i = close(i)? + 1;
+            }
+        }
+        let on = |i: usize| word(i, "on") || word(i, "using");
+        let mut alias = None;
+        if word(i, "as") {
+            alias = Some(ident(sql, f.get(i + 1)?)?);
+            i += 2;
+        } else if f.get(i).is_some_and(|t| t.kind != K::Punct(b',')) && !joins(i) && !on(i) {
+            // `INDEXED BY` and `NOT INDEXED`
+            if word(i, "indexed") || word(i, "not") {
+                return None;
+            }
+            alias = Some(ident(sql, &f[i])?);
+            i += 1;
+        }
+        let at = (start, i);
+        let mut condition = (i, i);
+        if on(i) {
+            let end = (i + 1..f.len())
+                .find(|&j| f[j].depth == base && (is(j, b',') || joins(j)))
+                .unwrap_or(f.len());
+            condition = (i + 1, end);
+            i = end;
+        }
+        all.push(From {
+            table,
+            alias,
+            left,
+            at,
+            on: condition,
+            apart: None,
+        });
+        if i == f.len() {
+            for i in 0..all.len() {
+                all[i].apart = apart(sql, f, &all, i);
+            }
+            return Some(all);
+        }
+        left = word(i, "left");
+        if is(i, b',') {
+            i += 1;
+            continue;
+        }
+        if left && word(i + 1, "outer") {
+            i += 1;
+        }
+        i += usize::from(left || word(i, "inner") || word(i, "cross"));
+        if !word(i, "join") {
+            return None;
+        }
+        i += 1;
+    }
 }
 
 /// The names that a `WITH` gives to its queries (and the windows, which are written alike): a table of that name is not
@@ -436,20 +603,38 @@ fn recognise(sql: &str, mut toks: Vec<Tok>) -> Vec<Shape> {
                 .find(|&j| toks[j].depth == toks[i].depth && toks[j].kind == K::Punct(b')'))?;
             Some(&toks[i + 1..end])
         });
-    std::iter::once(&toks[start..])
+    // the statement itself, after the queries of its `WITH`
+    let main = (start..toks.len())
+        .find(|&i| toks[i].depth == 0 && word(i, "select"))
+        .map(|i| &toks[i..]);
+    main.into_iter()
         .chain(inner)
         .filter_map(|select| nearest_rows(sql, select))
-        .filter(|s| !names.iter().any(|n| n.eq_ignore_ascii_case(&s.table)))
+        .map(|mut s| {
+            let of_with = |t: &str| names.iter().any(|n| n.eq_ignore_ascii_case(t));
+            // a name in `"` that is no column is a text to SQLite, and a name of a `WITH` is another table without it
+            let parts = [s.join, s.filter];
+            s.own = !toks.iter().any(|t| {
+                parts.iter().flatten().any(|p| p.0 <= t.s && t.e <= p.1)
+                    && (t.kind == K::Quoted && sql.as_bytes()[t.s] == b'"'
+                        || ident(sql, t).is_some_and(|n| of_with(&n)))
+            });
+            // a query of a `WITH` may have any column
+            if s.named.iter().flat_map(|n| &n.tables).any(|t| of_with(t)) {
+                s.owners.clear();
+            }
+            s.owners
+                .retain(|o| !o.table.as_deref().is_some_and(of_with));
+            s
+        })
         .collect()
 }
 
-/// `column` or `owner.column`, as the column.
-fn column_of(sql: &str, toks: &[Tok], owner: &str) -> Option<String> {
+/// `column` or `table.column`, as the two.
+fn column_of(sql: &str, toks: &[Tok]) -> Option<(Option<String>, String)> {
     match toks {
-        [c] => ident(sql, c),
-        [q, dot, c] if dot.kind == K::Punct(b'.') => ident(sql, q)?
-            .eq_ignore_ascii_case(owner)
-            .then(|| ident(sql, c))?,
+        [c] => Some((None, ident(sql, c)?)),
+        [q, dot, c] if dot.kind == K::Punct(b'.') => Some((Some(ident(sql, q)?), ident(sql, c)?)),
         _ => None,
     }
 }
@@ -467,9 +652,8 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
     if !is_word(sql, toks.first()?, "select") {
         return None;
     }
-    // one plain SELECT over one table: nothing that changes which rows are ranked or how many
+    // one plain SELECT: nothing that changes which rows are ranked or how many
     for w in [
-        "join",
         "group",
         "having",
         "union",
@@ -482,7 +666,6 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         "values",
         "returning",
         "natural",
-        "cross",
         "indexed",
     ] {
         if !top(w).is_empty() {
@@ -533,31 +716,20 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
     if !(from < order && order < limit) {
         return None;
     }
-    // FROM table [[AS] alias] [WHERE ...] ORDER
+    // FROM table [[AS] alias] [JOIN ...] [WHERE ...] ORDER
     let t = |i: usize| toks.get(i);
-    let table = ident(sql, t(from + 1)?)?;
-    let (alias, after) = match toks.get(from + 2) {
-        Some(x) if is_word(sql, x, "as") => (Some(ident(sql, t(from + 3)?)?), from + 4),
-        Some(x)
-            if matches!(x.kind, K::Word | K::Quoted)
-                && !is_word(sql, x, "order")
-                && !is_word(sql, x, "where") =>
-        {
-            (Some(ident(sql, x)?), from + 3)
-        }
-        _ => (None, from + 2),
-    };
-    let owner = alias.as_deref().unwrap_or(&table);
-    let condition = match wher[..] {
-        [] if after == order => None,
-        [w] if after == w && w < order => Some(&toks[w + 1..order]),
+    let (after, condition) = match wher[..] {
+        [] => (order, None),
+        [w] if from < w && w < order => (w, Some(&toks[w + 1..order])),
         _ => return None,
     };
+    let source = &toks[from + 1..after];
+    let tables = tables(sql, source, base)?;
     // ORDER BY vector_distance(col, query, 'metric') [ASC] LIMIT k, or by the name of that column of the list
     if !is_word(sql, t(order + 1)?, "by") {
         return None;
     }
-    let mut named = None;
+    let mut named: Option<Named> = None;
     let (call, mut next) = if is_word(sql, t(order + 2)?, "vector_distance") {
         let close = (order + 4..toks.len())
             .find(|&i| toks[i].depth == base && toks[i].kind == K::Punct(b')'))?;
@@ -568,7 +740,20 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         for item in toks[1..from].split(|t| t.depth == base && t.kind == K::Punct(b',')) {
             let last = item.last()?;
             if last.kind == K::Punct(b'*') {
-                named = Some(name.clone());
+                let of = match item {
+                    [q, _, _] => Some(ident(sql, q)?),
+                    _ => None,
+                };
+                let named = named.get_or_insert_with(|| Named {
+                    name: name.clone(),
+                    tables: Vec::new(),
+                });
+                for t in &tables {
+                    let given = |q: &String| t.name().is_none_or(|n| n.eq_ignore_ascii_case(q));
+                    if of.as_ref().is_none_or(given) {
+                        named.tables.push(t.table.clone()?);
+                    }
+                }
             } else if name_of(sql, last).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
                 // SQLite takes the first of two columns of that name
                 if found.is_some() {
@@ -601,23 +786,70 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
     let [c1, c2] = commas[..] else {
         return None;
     };
-    let column = column_of(sql, &call[2..c1], owner)?;
+    let (of, column) = column_of(sql, &call[2..c1])?;
+    let mut owners = tables.clone();
+    owners.retain(|o| {
+        let named = |q: &String| o.name().is_some_and(|n| n.eq_ignore_ascii_case(q));
+        of.as_ref().is_none_or(named)
+    });
+    if of.is_some() && owners.len() != 1 {
+        return None;
+    }
+    // A row that a left join fills with nulls has no distance and comes first. SQLite says of a column of two tables that it is ambiguous.
+    owners.retain(|o| o.table.is_some() && !o.left);
+    // Every row of the index that is in a row of the join is given to the search, so the nearest of them are in its first rows, also where
+    // one is there more than once. A first table with left joins only is there in full.
+    let joined = tables.len() > 1;
+    let whole = condition.is_none()
+        && tables[1..].iter().all(|t| t.left)
+        && owners.iter().all(|o| o.name() == tables[0].name());
+    if joined && !whole && !moves(sql, source, &toks[1..from], base) {
+        return None;
+    }
+    let join = (joined && !whole).then(|| (toks[from + 1].s, toks[after - 1].e));
     // a filter gives the index the rows to search among, but for the one that every row of the index passes
     let mut filter = None;
+    let mut list = None;
     if let Some(c) = condition {
         let not_null = |n: usize, words: &[&str]| {
             c.len() == n + words.len()
                 && words.iter().zip(&c[n..]).all(|(w, t)| is_word(sql, t, w))
-                && column_of(sql, &c[..n], owner).is_some_and(|c| c.eq_ignore_ascii_case(&column))
+                && column_of(sql, &c[..n]).is_some_and(|(q, c)| {
+                    let named = |q: String| {
+                        owners
+                            .iter()
+                            .all(|o| o.name().is_some_and(|n| n.eq_ignore_ascii_case(&q)))
+                    };
+                    c.eq_ignore_ascii_case(&column) && q.is_none_or(named)
+                })
         };
-        if ![1, 3]
-            .iter()
-            .any(|&n| not_null(n, &["is", "not", "null"]) || not_null(n, &["notnull"]))
+        if joined
+            || ![1, 3]
+                .iter()
+                .any(|&n| not_null(n, &["is", "not", "null"]) || not_null(n, &["notnull"]))
         {
             if !moves(sql, c, &toks[1..from], base) {
                 return None;
             }
             filter = Some((c.first()?.s, c.last()?.e));
+            let at = c.iter().position(|t| is_word(sql, t, "in"));
+            if let Some(i) = at
+                && let Some((of, key)) = column_of(sql, &c[..i])
+                && let [open, inner @ .., close] = &c[i + 1..]
+                && open.kind == K::Punct(b'(')
+                && close.kind == K::Punct(b')')
+                && close.depth == base
+                && inner.iter().all(|t| t.depth > base)
+                && is_word(sql, inner.first()?, "select")
+                && !joined
+                && of.is_none_or(|q| {
+                    owners
+                        .iter()
+                        .any(|o| o.name().is_some_and(|n| n.eq_ignore_ascii_case(&q)))
+                })
+            {
+                list = Some((key, (inner[0].s, inner.last()?.e)));
+            }
         }
     }
     // the metric is a literal
@@ -659,8 +891,7 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         }
     }
     Some(Shape {
-        table,
-        alias,
+        owners,
         column,
         cosine,
         query,
@@ -668,27 +899,50 @@ fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
         at: toks[order - 1].e,
         filtered: condition.is_some(),
         filter,
+        join,
+        list,
+        own: false,
         named,
     })
 }
 
 /// Whether the condition `c` means the same in a `SELECT` of its own over the table: it uses no name that the list of this one, `list`,
-/// gives to an expression, which SQLite would read there, and none that the rewrite gives. One with a distance in it computes that for each row, as the exact scan does.
+/// gives to an expression, which SQLite would read there, and none that the rewrite gives. The condition of a join is read twice, and is to
+/// say the same both times. One with a distance in it computes that for each row, as the exact scan does.
 fn moves(sql: &str, c: &[Tok], list: &[Tok], base: i32) -> bool {
+    let dot = |t: Option<&Tok>| t.is_some_and(|t| t.kind == K::Punct(b'.'));
     let given: Vec<String> = list
         .split(|t| t.depth == base && t.kind == K::Punct(b','))
-        .filter(|item| match item {
-            [_, dot, _] => dot.kind != K::Punct(b'.'),
-            _ => item.len() > 1,
+        .filter_map(|item| {
+            // `column`, `table.column`, or an expression with a name
+            if column_of(sql, item).is_some() {
+                return None;
+            }
+            let (last, of) = item.split_last()?;
+            let of = match of {
+                [of @ .., t] if is_word(sql, t, "as") => of,
+                _ => of,
+            };
+            let name = name_of(sql, last)?;
+            // a column under its own name: SQLite reads that of the table first
+            let same = column_of(sql, of).is_some_and(|(_, c)| c.eq_ignore_ascii_case(&name));
+            (!same).then_some(name)
         })
-        .filter_map(|item| name_of(sql, item.last()?))
         .collect();
+    let ours = [
+        "vector_distance",
+        "humemdb_ids",
+        "humemdb_key",
+        "random",
+        "randomblob",
+    ];
     !c.is_empty()
-        && !c.iter().any(|t| {
+        && !c.iter().enumerate().any(|(i, t)| {
+            // `table.column` is no name of the list
+            let of_table = dot(c.get(i + 1)) || i.checked_sub(1).is_some_and(|i| dot(c.get(i)));
             name_of(sql, t).is_some_and(|n| {
-                let ours = ["vector_distance", "humemdb_ids", "humemdb_key"];
                 ours.iter().any(|o| n.eq_ignore_ascii_case(o))
-                    || given.iter().any(|g| g.eq_ignore_ascii_case(&n))
+                    || !of_table && given.iter().any(|g| g.eq_ignore_ascii_case(&n))
             })
         })
 }
@@ -704,10 +958,12 @@ pub(crate) struct Index {
 
 /// The statement rewritten so that each `SELECT` of the shape asks the vector index of its column for the `k` nearest
 /// rows, or `None` when there is none, or no index of that metric covers the column. `find` looks an index up: it is
-/// given the table, the column, whether the metric is cosine (else l2), and a name that must be no column of the table.
+/// given the table, the column, whether the metric is cosine (else l2), and a name that must be no column of some tables.
+/// `runs` says whether SQLite can run a `SELECT` by itself.
 pub(crate) fn rewrite(
     sql: &str,
-    mut find: impl FnMut(&str, &str, bool, Option<&str>) -> Option<Index>,
+    mut find: impl FnMut(&str, &str, bool, Option<&Named>) -> Option<Index>,
+    runs: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let toks = tokens(sql)?;
     let numbers = numbers(sql, &toks)?;
@@ -715,14 +971,38 @@ pub(crate) fn rewrite(
     let mut added: Vec<((usize, usize), String)> = recognise(sql, toks)
         .iter()
         .filter_map(|s| {
-            let index = find(&s.table, &s.column, s.cosine, s.named.as_deref())?;
+            let (owner, index) = s.owners.iter().find_map(|o| {
+                let index = find(o.table.as_deref()?, &s.column, s.cosine, s.named.as_ref())?;
+                Some((o, index))
+            })?;
             let query = numbered(sql, &numbers, s.query);
             let limit = numbered(sql, &numbers, s.limit);
-            let filter = s.filter.map(|f| numbered(sql, &numbers, f));
+            let [filter, join] = [s.filter, s.join].map(|f| f.map(|f| numbered(sql, &numbers, f)));
             let part = s.filter.unwrap_or((s.at, s.at));
+            // A `SELECT` that runs without the table names no column of it: SQLite looks for a name inside first, and one that two tables
+            // of a join have is an error. A key of the row is needed, since the rows of the join are told by a key table otherwise
+            let key = |k: &str| index.key_table.is_none() && k.eq_ignore_ascii_case(&index.key_column);
+            let text = |at: (usize, usize)| numbered(sql, &numbers, at);
+            let alone = match (&s.list, &owner.apart) {
+                (Some((k, select)), _) if key(k) => Some(format!(
+                    "SELECT humemdb_vector_ids(x) AS \"humemdb_ids\" FROM (SELECT NULL AS x WHERE 0 UNION ALL SELECT * FROM ({}))",
+                    text(*select)
+                )),
+                (None, Some(a)) if s.join.is_some() && key(&a.key) => {
+                    let from: Vec<String> = a.from.iter().map(|at| text(*at)).collect();
+                    let filter = filter.as_ref().map_or_else(String::new, |f| format!(" WHERE ({f})"));
+                    Some(format!(
+                        "SELECT humemdb_vector_ids({}) AS \"humemdb_ids\" FROM {}{filter}",
+                        text(a.value),
+                        from.join(" ")
+                    ))
+                }
+                _ => None,
+            };
+            let alone = alone.filter(|sql| s.own && runs(sql));
             Some((
                 part,
-                condition(&query, &limit, s, &index, filter.as_deref()),
+                condition(&query, &limit, s, owner, &index, filter, join, alone),
             ))
         })
         .collect();
@@ -747,30 +1027,47 @@ pub(crate) fn rewrite(
     Some(out)
 }
 
-/// The condition that leaves a `SELECT` of the shape the rows that the index finds, among those that pass `filter`.
-fn condition(query: &str, k: &str, shape: &Shape, index: &Index, filter: Option<&str>) -> String {
+/// The condition that leaves a `SELECT` of the shape the rows of `owner` that the index finds, among those that are in `join` and pass
+/// `filter`, which `alone` selects without the table where it is there.
+#[allow(clippy::too_many_arguments)] // the parts of one text
+fn condition(
+    query: &str,
+    k: &str,
+    shape: &Shape,
+    owner: &From,
+    index: &Index,
+    filter: Option<String>,
+    join: Option<String>,
+    alone: Option<String>,
+) -> String {
     let dims = index
         .dimensions
         .map_or_else(|| "NULL".to_owned(), |d| d.to_string());
-    let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
+    let table = quote_ident(owner.table.as_deref().unwrap_or_default());
+    let owner = quote_ident(owner.name().unwrap_or_default());
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
     // a negative LIMIT is every row
     let wanted = format!(
         "CASE WHEN CAST({k} AS INTEGER) < 0 THEN {} ELSE CAST({k} AS INTEGER) END",
         i64::MAX
     );
-    // The filter is a `SELECT` of its own over the table, before the search and not inside its arguments: its names find no column but
+    // The filter is a `SELECT` of its own over the table or the join, before the search and not inside its arguments: its names find no column but
     // the table's and those of the statement around, and its parameters come before those of the search, as in the text.
-    let (first, ids) = filter.map_or_else(Default::default, |filter| {
-        let table = quote_ident(&shape.table);
+    let among = match (&filter, &join) {
+        (None, None) => None,
+        (Some(filter), None) => Some(format!("{table} AS {owner} WHERE ({filter})")),
+        (None, Some(join)) => Some(join.clone()),
+        (Some(filter), Some(join)) => Some(format!("{join} WHERE ({filter})")),
+    };
+    let (first, ids) = among.map_or_else(Default::default, |among| {
         let passing = match &index.key_table {
-            None => format!(
-                "SELECT humemdb_vector_ids({key}) AS \"humemdb_ids\" FROM {table} AS {owner} WHERE ({filter})"
-            ),
+            None => alone.unwrap_or_else(|| {
+                format!("SELECT humemdb_vector_ids({key}) AS \"humemdb_ids\" FROM {among}")
+            }),
             Some(kt) => {
                 let kt = quote_ident(kt);
                 format!(
-                    "SELECT humemdb_vector_ids({kt}.\"rid\") AS \"humemdb_ids\" FROM (SELECT {key} AS \"humemdb_key\" FROM {table} AS {owner} WHERE ({filter})) AS \"p\" JOIN {kt} ON {kt}.\"key\" = \"p\".\"humemdb_key\""
+                    "SELECT humemdb_vector_ids({kt}.\"rid\") AS \"humemdb_ids\" FROM (SELECT {key} AS \"humemdb_key\" FROM {among}) AS \"p\" JOIN {kt} ON {kt}.\"key\" = \"p\".\"humemdb_key\""
                 )
             }
         };
@@ -793,6 +1090,8 @@ fn condition(query: &str, k: &str, shape: &Shape, index: &Index, filter: Option<
         }
     };
     match (filter, shape.filtered) {
+        // a row of the index is in the join more than once, and not every time with a row of the other tables that passes
+        (Some(filter), _) if join.is_some() => format!("({filter}) AND {key} IN ({inner})"),
         (Some(_), _) => format!("{key} IN ({inner})"),
         (None, true) => format!(" AND {key} IN ({inner})"),
         (None, false) => format!(" WHERE {key} IN ({inner})"),
@@ -1712,7 +2011,15 @@ mod tests {
 
     use super::*;
 
-    fn index(_: &str, _: &str, _: bool, _: Option<&str>) -> Option<Index> {
+    /// As if no part of a statement ran by itself.
+    fn rewrite(
+        sql: &str,
+        find: impl FnMut(&str, &str, bool, Option<&Named>) -> Option<Index>,
+    ) -> Option<String> {
+        super::rewrite(sql, find, |_| false)
+    }
+
+    fn index(_: &str, _: &str, _: bool, _: Option<&Named>) -> Option<Index> {
         Some(Index {
             search_table: "i".into(),
             key_table: None,
@@ -1760,8 +2067,16 @@ mod tests {
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') DESC LIMIT 10",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine'), id LIMIT 10",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine')",
-            "SELECT id FROM memory a JOIN other b ON a.id = b.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
-            "SELECT id FROM memory, other ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a NATURAL JOIN other b ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM other b LEFT JOIN memory a ON a.id = b.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a RIGHT JOIN other b ON a.id = b.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a FULL OUTER JOIN other b ON a.id = b.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a JOIN other b ON a.id = b.id ORDER BY vector_distance(c.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a JOIN memory b ON a.id = b.id ORDER BY vector_distance(memory.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM (SELECT * FROM memory) a JOIN other b ON a.id = b.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id, lower(b.x) AS y FROM memory a JOIN other b ON a.id = b.id AND y = 'z' ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a JOIN other b ON a.id = b.id WHERE random() % 2 ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
+            "SELECT a.id FROM memory a JOIN other b ON a.id = b.id GROUP BY a.id ORDER BY vector_distance(a.embedding, ?, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, embedding, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'dot') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, $q, 'cosine') LIMIT 3",
@@ -1810,6 +2125,122 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.matches("humemdb_vector_search(").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_join_gives_the_index_the_rows_that_are_in_it() {
+        let near = |select: &str| {
+            let sql =
+                format!("{select} ORDER BY vector_distance(m.embedding, ?, 'cosine') LIMIT ?");
+            rewrite(&sql, index).unwrap_or_else(|| panic!("{sql}"))
+        };
+        let out = near(
+            "SELECT m.id AS id, ? FROM other o JOIN memory AS m ON o.id = m.id AND o.a > ? WHERE o.b = ? OR o.c",
+        );
+        assert!(
+            out.starts_with("SELECT m.id AS id, ? FROM other o JOIN memory AS m ON o.id = m.id AND o.a > ? WHERE (o.b = ?3 OR o.c) AND \"m\".\"id\" IN ("),
+            "{out}"
+        );
+        assert!(
+            out.contains("(SELECT humemdb_vector_ids(\"m\".\"id\") AS \"humemdb_ids\" FROM other o JOIN memory AS m ON o.id = m.id AND o.a > ?2 WHERE (o.b = ?3 OR o.c))"),
+            "{out}"
+        );
+        assert!(
+            out.contains("humemdb_query_vector(?4, 8)") && out.ends_with("?4, 'cosine') LIMIT ?5"),
+            "{out}"
+        );
+        for from in [
+            "memory m, other",
+            "other o CROSS JOIN memory m",
+            "memory m INNER JOIN other USING (id)",
+            "main.other AS o JOIN (SELECT 1 AS b) JOIN memory m ON m.id = o.id LEFT OUTER JOIN more ON more.id = o.id",
+            "memory m JOIN json_each(?) AS j ON j.value = m.id",
+        ] {
+            let out = near(&format!("SELECT * FROM {from}"));
+            assert_eq!(out.matches("humemdb_vector_ids(").count(), 1, "{out}");
+            assert_eq!(
+                out.matches(from).count(),
+                if from.contains('?') { 1 } else { 2 },
+                "{out}"
+            );
+        }
+        // each row of the first table is there, whatever the others hold: nothing is selected
+        let out = near(
+            "SELECT * FROM memory m LEFT JOIN other o ON o.id = m.id LEFT JOIN more USING (id)",
+        );
+        assert!(!out.contains("humemdb_vector_ids("), "{out}");
+        assert!(out.contains("USING (id) WHERE \"m\".\"id\" IN ("), "{out}");
+        // the column of a table without its name
+        let out = rewrite("SELECT o.x FROM memory JOIN other o ON o.id = memory.id ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3", index).unwrap();
+        assert!(out.contains("\"memory\".\"id\" IN ("), "{out}");
+    }
+
+    #[test]
+    fn the_table_of_vectors_is_not_read_where_another_holds_its_keys() {
+        for (from, passing) in [
+            (
+                "FROM memory m JOIN other o ON o.memory_id = m.id WHERE o.a = ?",
+                "(o.memory_id) AS \"humemdb_ids\" FROM other o WHERE (o.a = ?1))",
+            ),
+            (
+                "FROM other AS o JOIN memory m ON m.id = o.id",
+                "(o.id) AS \"humemdb_ids\" FROM other AS o)",
+            ),
+            (
+                "FROM other o JOIN more ON more.x = o.x JOIN memory m ON m.id = o.id LEFT JOIN last USING (id) WHERE o.a",
+                "(o.id) AS \"humemdb_ids\" FROM other o JOIN more ON more.x = o.x LEFT JOIN last USING (id) WHERE (o.a))",
+            ),
+            (
+                "FROM memory m INNER JOIN other o ON m.id = o.id, more WHERE o.a",
+                "(o.id) AS \"humemdb_ids\" FROM other o , more WHERE (o.a))",
+            ),
+            (
+                "FROM memory m WHERE m.id IN (SELECT o.id FROM other o WHERE (o.a) LIMIT 5)",
+                "(x) AS \"humemdb_ids\" FROM (SELECT NULL AS x WHERE 0 UNION ALL SELECT * FROM (SELECT o.id FROM other o WHERE (o.a) LIMIT 5)))",
+            ),
+        ] {
+            let sql = format!(
+                "SELECT m.id {from} ORDER BY vector_distance(m.embedding, ?, 'cosine') LIMIT 3"
+            );
+            let out = super::rewrite(&sql, index, |_| true).unwrap();
+            assert!(
+                out.contains(&format!("(SELECT humemdb_vector_ids{passing} AS \"f\"")),
+                "{out}"
+            );
+            // what does not run by itself has a column of the table
+            let out = rewrite(&sql, index).unwrap();
+            assert!(
+                out.contains("(SELECT humemdb_vector_ids(\"m\".\"id\")"),
+                "{out}"
+            );
+        }
+        for from in [
+            // another column, more than the key, a table that may be missing, and names that mean something else alone
+            "FROM memory m JOIN other o ON o.id = m.part",
+            "FROM memory m JOIN other o ON o.id = m.id AND o.a",
+            "FROM memory m JOIN other o ON o.id + 1 = m.id",
+            "FROM memory m LEFT JOIN other o ON o.id = m.id WHERE o.a",
+            "FROM memory m JOIN other o ON o.id = m.id WHERE o.\"a\" = 1",
+            "FROM memory m, other o WHERE o.id = m.id",
+            "FROM memory m WHERE m.id NOT IN (SELECT id FROM other)",
+            "FROM memory m WHERE m.id IN (SELECT id FROM other) OR m.id IN (SELECT id FROM more)",
+            "FROM memory m WHERE m.id IN (1, 2)",
+        ] {
+            let sql = format!(
+                "SELECT m.id {from} ORDER BY vector_distance(m.embedding, ?, 'cosine') LIMIT 3"
+            );
+            let out = super::rewrite(&sql, index, |_| true).unwrap();
+            assert!(
+                out.contains("(SELECT humemdb_vector_ids(\"m\".\"id\")"),
+                "{out}"
+            );
+        }
+        let with = "WITH o AS (SELECT 1 AS id) SELECT m.id FROM memory m JOIN o ON o.id = m.id ORDER BY vector_distance(m.embedding, ?, 'cosine') LIMIT 3";
+        let out = super::rewrite(with, index, |_| true).unwrap();
+        assert!(
+            out.contains("(SELECT humemdb_vector_ids(\"m\".\"id\")"),
+            "{out}"
+        );
     }
 
     #[test]

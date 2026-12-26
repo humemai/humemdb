@@ -3623,7 +3623,8 @@ impl Connection {
         ended
     }
 
-    /// Call `f` with each vector index of `names` by its name in `humemdb-vector`.
+    /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. An index that is
+    /// not converted is not there, and another index can have the name that it would get.
     fn each_vector_index(
         &self,
         names: &[String],
@@ -3631,7 +3632,13 @@ impl Connection {
     ) -> Result<()> {
         for name in names {
             let index = humemdb_cypher::vector_index_name(name);
-            if humemdb_vector::has_index(&self.conn, &index)? {
+            let old: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM main.humemdb_objects WHERE name = ?1 \
+                 AND kind = 'VECTOR' AND object GLOB ?2 || '*')",
+                [name, humemdb_cypher::OLD_VECTOR_PREFIX],
+                |r| r.get(0),
+            )?;
+            if !old && humemdb_vector::has_index(&self.conn, &index)? {
                 f(&index)?;
             }
         }

@@ -195,6 +195,13 @@ fn an_integer_key_that_is_not_the_row_id_is_converted_and_a_name_taken_by_then_i
         .unwrap_err()
         .to_string();
     assert!(e.contains("is not converted"), "{e}");
+    // nor does a change of its table touch the index that has the name
+    db.execute("DROP PROPERTY GRAPH g", &[]).unwrap();
+    db.execute_batch(
+        "ALTER TABLE twin RENAME COLUMN embedding TO v; ALTER TABLE twin RENAME TO twin2",
+    )
+    .unwrap();
+    assert_eq!(nearest(&db, "a-b", 2, "[1.0, 0.0]"), ids(&[20, 10]));
     db.cypher("DROP INDEX a_2db", &[]).unwrap();
     db.execute("DELETE FROM loose WHERE id = 20", &[]).unwrap();
     assert_eq!(nearest(&db, "a-b", 2, "[1.0, 0.0]"), ids(&[10]));
@@ -216,6 +223,14 @@ fn a_table_of_vec1_that_a_person_made_is_left_alone() {
         .unwrap_err()
         .to_string();
     assert!(e.contains("no such module: vec1"), "{e}");
+    // a table that only looks like one of its own is a node
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE words USING fts5(body, content='vec1_docs'); \
+         CREATE TABLE words_meta(id INTEGER PRIMARY KEY); INSERT INTO words_meta VALUES (1)",
+    )
+    .unwrap();
+    let mine = db.cypher("MATCH (n:words_meta) RETURN n.id", &[]).unwrap();
+    assert_eq!(mine.to_values(), [ids(&[1])]);
     // nor are its own tables nodes, which Cypher could write
     assert_eq!(
         rows(&db, "SELECT count(*) > 0 FROM mine_config"),

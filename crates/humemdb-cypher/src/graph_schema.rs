@@ -296,7 +296,7 @@ pub enum Route {
 }
 
 pub fn route(sql: &str) -> Option<Route> {
-    let toks = lex(sql).ok()?;
+    let toks = lex_names(sql)?;
     let w = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
     // a table name, with the schema `main`; any other schema is not a declared table's
     let name = |i: usize| {
@@ -363,7 +363,7 @@ impl TableChange {
 /// The [`TableChange`] that `sql` is, if it is one of these statements on a table of the main
 /// schema (`main.t` is the table `t`; any other schema is not).
 pub fn table_change(sql: &str) -> Option<TableChange> {
-    let toks = lex(sql).ok()?;
+    let toks = lex_names(sql)?;
     let w = |i: usize, want: &str| matches!(toks.get(i), Some(T::Word(x)) if x.eq_ignore_ascii_case(want));
     // the name at `i` and the position after it
     let name = |i: usize| -> Option<(String, usize)> {
@@ -425,6 +425,18 @@ pub fn table_change(sql: &str) -> Option<TableChange> {
         }
     }
     None
+}
+
+/// The words of a statement on a table, where SQLite takes a name in single quotes too.
+fn lex_names(sql: &str) -> Option<Vec<T>> {
+    let toks = lex(sql).ok()?.into_iter();
+    Some(
+        toks.map(|t| match t {
+            T::Text(x) => T::Quoted(x),
+            t => t,
+        })
+        .collect(),
+    )
 }
 
 /// Whether a [`TableChange`] names the schema of its table, which can only be `main`.

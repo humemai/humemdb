@@ -221,7 +221,8 @@ fn the_index_follows_a_column_and_a_table_that_are_renamed() {
         let dir = Dir::new(&format!("rename-{key}"));
         let db = filled(&dir, key);
         db.execute_batch(
-            "ALTER TABLE doc RENAME COLUMN embedding TO v; ALTER TABLE doc RENAME TO paper",
+            // SQLite takes a name in single quotes too
+            "ALTER TABLE 'doc' RENAME COLUMN 'embedding' TO v; ALTER TABLE doc RENAME TO 'paper'",
         )
         .unwrap();
         db.execute(

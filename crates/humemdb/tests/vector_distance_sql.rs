@@ -265,6 +265,113 @@ fn the_search_equals_the_cypher_procedure() {
     }
 }
 
+/// Whether SQLite's plan of the statement asks the index.
+fn asks_the_index(db: &Database, sql: &str, params: &[Value]) -> bool {
+    rows(db, &format!("EXPLAIN QUERY PLAN {sql}"), params)
+        .iter()
+        .any(|r| format!("{r:?}").contains("humemdb_vector_search"))
+}
+
+/// The forms in which a nearest-rows search is written with other tables around it: each asks the index and gives the
+/// rows of the table without one.
+#[test]
+fn a_search_in_a_cte_or_a_subquery_asks_the_index() {
+    let near = "SELECT v.id AS id, vector_distance(v.embedding, ?, 'cosine') AS distance FROM memory v ORDER BY distance LIMIT 10";
+    let statements = [
+        near.to_owned(),
+        format!("SELECT id FROM ({near}) WHERE id > 20 ORDER BY id"),
+        format!(
+            "WITH top AS (SELECT id, 1.0 - distance AS s FROM ({near})) SELECT r.id, r.title FROM top \
+             JOIN record r ON r.id = top.id ORDER BY top.s DESC, top.id"
+        ),
+        format!(
+            "WITH top AS (SELECT id, 1.0 - distance AS s FROM ({near})) SELECT r.id FROM top JOIN record r ON r.id = top.id \
+             UNION ALL SELECT id FROM (SELECT id FROM record WHERE id NOT IN (SELECT id FROM top) ORDER BY id LIMIT 5)"
+        ),
+        format!("WITH RECURSIVE a(x) AS (SELECT 1), top AS MATERIALIZED ({near}) SELECT * FROM a, top"),
+        "SELECT title FROM record WHERE id IN (SELECT id FROM memory WHERE embedding IS NOT NULL \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 7) ORDER BY id"
+            .to_owned(),
+        "SELECT *, vector_distance(embedding, ?, 'cosine') AS distance FROM memory m WHERE m.embedding NOTNULL ORDER BY distance ASC LIMIT 3;".to_owned(),
+        "SELECT *, embedding <=> ? \"how far\" FROM memory ORDER BY \"how far\" LIMIT 3".to_owned(),
+        "SELECT id FROM memory \"my m\" ORDER BY vector_distance(\"my m\".embedding, ?, 'cosine') LIMIT 3".to_owned(),
+    ];
+    for key in ["INTEGER", "TEXT"] {
+        let (exact, indexed) = (table(key), with_index(key, "cosine"));
+        for db in [&exact, &indexed] {
+            db.execute_batch(
+                "CREATE TABLE record(id PRIMARY KEY, title TEXT); INSERT INTO record SELECT id, 'r' || id FROM memory",
+            )
+            .unwrap();
+        }
+        let q = [blob(&vector(1000))];
+        for sql in &statements {
+            let want = rows(&exact, sql, &q);
+            assert!(!want.is_empty(), "{sql}");
+            assert_eq!(rows(&indexed, sql, &q), want, "{sql}");
+            assert!(asks_the_index(&indexed, sql, &q), "{sql}");
+            assert!(!asks_the_index(&exact, sql, &q), "{sql}");
+            // in a transaction, and in one that only reads
+            indexed
+                .transaction(|tx| {
+                    assert_eq!(tx.query(sql, &q)?.to_values(), want, "{sql}");
+                    tx.execute(
+                        "UPDATE record SET title = title || '!' WHERE id IS NULL",
+                        &[],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+}
+
+/// Two searches in one statement, as in a search over two indexes whose ranks are put together.
+#[test]
+fn two_searches_of_one_statement_ask_both_indexes() {
+    let (exact, indexed) = (table("INTEGER"), with_index("INTEGER", "cosine"));
+    for db in [&exact, &indexed] {
+        db.execute_batch("CREATE TABLE other(id INTEGER PRIMARY KEY, e BLOB); INSERT INTO other SELECT id + 1000, embedding FROM memory WHERE id % 2")
+            .unwrap();
+    }
+    indexed
+        .execute(
+            "CREATE VECTOR INDEX other_e ON other(e) WITH (metric = 'l2')",
+            &[],
+        )
+        .unwrap();
+    let sql = "WITH a AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT ?2), \
+               b AS (SELECT id FROM other ORDER BY vector_distance(e, ?1, 'l2') LIMIT ?2) \
+               SELECT id FROM a UNION ALL SELECT id FROM b";
+    let p = [blob(&vector(1000)), Value::from(6)];
+    let got = rows(&indexed, sql, &p);
+    assert_eq!((got.len(), &got), (12, &rows(&exact, sql, &p)));
+    let plan = format!(
+        "{:?}",
+        rows(&indexed, &format!("EXPLAIN QUERY PLAN {sql}"), &p)
+    );
+    assert_eq!(plan.matches("humemdb_vector_search").count(), 2, "{plan}");
+}
+
+/// A name that SQLite reads as something else than the distance, or a table that is not the indexed one: the statement
+/// runs as written.
+#[test]
+fn a_name_that_means_something_else_is_not_the_index() {
+    let (exact, indexed) = (table("INTEGER"), with_index("INTEGER", "cosine"));
+    let q = [blob(&vector(1000))];
+    for sql in [
+        // the `*` holds a column `owner`, which SQLite sorts by
+        "SELECT *, vector_distance(embedding, ?, 'cosine') AS owner FROM memory ORDER BY owner LIMIT 9",
+        "WITH memory AS (SELECT id + 5 AS id, embedding FROM main.memory) SELECT * FROM (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "SELECT v.id FROM memory v JOIN memory r ON r.id = v.id WHERE r.id BETWEEN 10 AND 90 \
+         ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 9",
+    ] {
+        assert_eq!(rows(&indexed, sql, &q), rows(&exact, sql, &q), "{sql}");
+        assert!(!asks_the_index(&indexed, sql, &q), "{sql}");
+    }
+}
+
 #[test]
 fn a_filter_in_where_ranks_only_the_rows_that_pass_it() {
     let exact = table("INTEGER");

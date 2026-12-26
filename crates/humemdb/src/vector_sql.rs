@@ -5,7 +5,7 @@
 //! The function is exact and there on every connection, so any statement can rank rows with
 //! it. A `SELECT ... FROM t ORDER BY vector_distance(col, q, 'metric') [ASC] LIMIT k` over a
 //! column that has a vector index of that metric is rewritten to ask the index for its `k`
-//! nearest rows first and rank those with the same function.
+//! nearest rows first and rank those with the same function, at the top of a statement or in a CTE or a subquery.
 //! Recognising the shape is a scan of tokens, not a SQL parser (#22, #49): whatever it does not
 //! recognise stays as written and is an exact scan.
 //! The function itself is in `humemdb-vector`, with `vector_from_json` and `vector_to_json`.
@@ -138,13 +138,8 @@ fn param_end(b: &[u8], i: usize, cast: bool) -> Option<usize> {
     (n > 0).then_some(e)
 }
 
-/// The tokens of `sql`; `None` for a comment (`--`, `/* */`), which the shape check does not read.
+/// The tokens of `sql`, without its comments; `None` for a text that ends inside one of them.
 fn tokens(sql: &str) -> Option<Vec<Tok>> {
-    tokens_in(sql, false)
-}
-
-/// The tokens of `sql`; a comment is `None` unless `skip_comments`, which leaves it out.
-fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
     #[cfg(test)]
     TOKENIZED.with(|n| n.set(n.get() + sql.len()));
     let b = sql.as_bytes();
@@ -159,16 +154,10 @@ fn tokens_in(sql: &str, skip_comments: bool) -> Option<Vec<Tok>> {
                 continue;
             }
             b'-' if b.get(i + 1) == Some(&b'-') => {
-                if !skip_comments {
-                    return None;
-                }
                 i += sql[i..].find('\n').unwrap_or(sql.len() - i);
                 continue;
             }
             b'/' if b.get(i + 1) == Some(&b'*') => {
-                if !skip_comments {
-                    return None;
-                }
                 i += sql[i + 2..].find("*/").map_or(sql.len() - i, |n| n + 4);
                 continue;
             }
@@ -336,9 +325,8 @@ fn numbered(sql: &str, toks: &[Tok]) -> Option<String> {
     Some(out)
 }
 
-/// A recognised statement: the parts that the rewrite uses, as byte ranges of the numbered text.
+/// A recognised `SELECT`: the parts that the rewrite uses, as byte ranges of the numbered text.
 struct Shape {
-    sql: String,
     table: String,
     alias: Option<String>,
     column: String,
@@ -346,24 +334,112 @@ struct Shape {
     cosine: bool,
     query: (usize, usize),
     limit: (usize, usize),
-    /// Where `ORDER BY` starts.
-    order_at: usize,
-    /// The end of `FROM table [alias]`.
-    from_end: usize,
+    /// The end of `FROM table [alias] [WHERE column IS NOT NULL]`, and whether it has the `WHERE`.
+    at: usize,
+    filtered: bool,
+    /// The name that `ORDER BY` uses for the distance, where a `*` in the list may hold a column of that name.
+    named: Option<String>,
 }
 
-fn recognise(original: &str) -> Option<Shape> {
-    let toks = tokens(original)?;
-    let sql = numbered(original, &toks)?;
-    let toks = tokens(&sql)?;
+/// The names that a `WITH` gives to its queries (and the windows, which are written alike): a table of that name is not
+/// the one with the index.
+fn with_names(sql: &str, toks: &[Tok]) -> Vec<String> {
+    let mut names = Vec::new();
+    for i in 1..toks.len() {
+        if !is_word(sql, &toks[i], "as") {
+            continue;
+        }
+        let mut j = i + 1;
+        while toks
+            .get(j)
+            .is_some_and(|t| is_word(sql, t, "not") || is_word(sql, t, "materialized"))
+        {
+            j += 1;
+        }
+        if toks.get(j).is_none_or(|t| t.kind != K::Punct(b'(')) {
+            continue;
+        }
+        // `name AS (` or `name(column, ...) AS (`
+        let mut at = i - 1;
+        if toks[at].kind == K::Punct(b')') {
+            let Some(open) = (0..at)
+                .rev()
+                .find(|&o| toks[o].depth == toks[at].depth && toks[o].kind == K::Punct(b'('))
+            else {
+                continue;
+            };
+            let Some(before) = open.checked_sub(1) else {
+                continue;
+            };
+            at = before;
+        }
+        names.extend(ident(sql, &toks[at]));
+    }
+    names
+}
+
+/// Every `SELECT` of the shape in the numbered text: the statement itself (after `EXPLAIN QUERY PLAN` too), and those in
+/// parentheses, which are CTEs and subqueries.
+fn recognise(sql: &str) -> Vec<Shape> {
+    let Some(mut toks) = tokens(sql) else {
+        return Vec::new();
+    };
+    if toks.last().is_some_and(|t| t.kind == K::Punct(b';')) {
+        toks.pop();
+    }
+    let word = |i: usize, w: &str| toks.get(i).is_some_and(|t| is_word(sql, t, w));
+    let start = if word(0, "explain") && word(1, "query") && word(2, "plan") {
+        3
+    } else {
+        0
+    };
+    // a statement that writes reads its rows as SQLite does
+    let writes = |i: usize| {
+        ["insert", "update", "delete"].iter().any(|w| word(i, w))
+            || word(i, "replace") && word(i + 1, "into")
+    };
+    if !(word(start, "select") || word(start, "with"))
+        || (0..toks.len()).any(|i| toks[i].depth == 0 && writes(i))
+    {
+        return Vec::new();
+    }
+    let names = with_names(sql, &toks);
+    let inner = (start..toks.len())
+        .filter(|&i| toks[i].kind == K::Punct(b'(') && word(i + 1, "select"))
+        .filter_map(|i| {
+            let end = (i + 1..toks.len())
+                .find(|&j| toks[j].depth == toks[i].depth && toks[j].kind == K::Punct(b')'))?;
+            Some(&toks[i + 1..end])
+        });
+    std::iter::once(&toks[start..])
+        .chain(inner)
+        .filter_map(|select| nearest_rows(sql, select))
+        .filter(|s| !names.iter().any(|n| n.eq_ignore_ascii_case(&s.table)))
+        .collect()
+}
+
+/// `column` or `owner.column`, as the column.
+fn column_of(sql: &str, toks: &[Tok], owner: &str) -> Option<String> {
+    match toks {
+        [c] => ident(sql, c),
+        [q, dot, c] if dot.kind == K::Punct(b'.') => ident(sql, q)?
+            .eq_ignore_ascii_case(owner)
+            .then(|| ident(sql, c))?,
+        _ => None,
+    }
+}
+
+/// The tokens of one `SELECT`, all of them, where it has the shape.
+fn nearest_rows(sql: &str, toks: &[Tok]) -> Option<Shape> {
+    let base = toks.first()?.depth;
     let top = |w: &str| {
         toks.iter()
             .enumerate()
-            .filter(|(_, t)| t.depth == 0 && is_word(&sql, t, w))
+            .filter(|(_, t)| t.depth == base && is_word(sql, t, w))
             .map(|(i, _)| i)
             .collect::<Vec<_>>()
     };
-    if !is_word(&sql, toks.first()?, "select") {
+    if !is_word(sql, toks.first()?, "select") {
         return None;
     }
     // one plain SELECT over one table: nothing that changes which rows are ranked or how many
@@ -402,7 +478,7 @@ fn recognise(original: &str) -> Option<Shape> {
     // it the candidates only: `count(*)` would count them
     if from[0] > select[0] {
         for i in select[0]..from[0] {
-            let word = |w: &str| is_word(&sql, &toks[i], w);
+            let word = |w: &str| is_word(sql, &toks[i], w);
             let call = toks.get(i + 1).is_some_and(|n| n.kind == K::Punct(b'('));
             if word("over")
                 || (call
@@ -427,56 +503,92 @@ fn recognise(original: &str) -> Option<Shape> {
             }
         }
     }
-    // a WHERE is answered by the exact scan of the rows that pass it
-    if !wher.is_empty() {
-        return None;
-    }
     let (from, order, limit) = (from[0], order[0], limit[0]);
     if !(from < order && order < limit) {
         return None;
     }
-    // FROM table [[AS] alias] ORDER
+    // FROM table [[AS] alias] [WHERE ...] ORDER
     let t = |i: usize| toks.get(i);
-    let table = ident(&sql, t(from + 1)?)?;
+    let table = ident(sql, t(from + 1)?)?;
     let (alias, after) = match toks.get(from + 2) {
-        Some(x) if is_word(&sql, x, "as") => (ident(&sql, t(from + 3)?), from + 4),
-        Some(x) if x.kind == K::Word && !is_word(&sql, x, "order") => (ident(&sql, x), from + 3),
+        Some(x) if is_word(sql, x, "as") => (Some(ident(sql, t(from + 3)?)?), from + 4),
+        Some(x)
+            if matches!(x.kind, K::Word | K::Quoted)
+                && !is_word(sql, x, "order")
+                && !is_word(sql, x, "where") =>
+        {
+            (Some(ident(sql, x)?), from + 3)
+        }
         _ => (None, from + 2),
     };
-    if after != order || toks[after - 1].depth != 0 {
-        return None;
-    }
-    // ORDER BY vector_distance ( col , query , 'metric' ) [ASC] LIMIT k [;]
-    if !is_word(&sql, t(order + 1)?, "by") || !is_word(&sql, t(order + 2)?, "vector_distance") {
-        return None;
-    }
-    if t(order + 3)?.kind != K::Punct(b'(') {
-        return None;
-    }
-    let close =
-        (order + 4..toks.len()).find(|&i| toks[i].depth == 0 && toks[i].kind == K::Punct(b')'))?;
-    let commas: Vec<usize> = (order + 4..close)
-        .filter(|&i| toks[i].depth == 1 && toks[i].kind == K::Punct(b','))
-        .collect();
-    if commas.len() != 2 {
-        return None;
-    }
-    let (c1, c2) = (commas[0], commas[1]);
-    // the column, `col` or `alias.col`
-    let column = match &toks[order + 4..c1] {
-        [c] => ident(&sql, c)?,
-        [q, dot, c] if dot.kind == K::Punct(b'.') => {
-            let q = ident(&sql, q)?;
-            let ok = q.eq_ignore_ascii_case(alias.as_deref().unwrap_or(&table));
-            if !ok {
-                return None;
-            }
-            ident(&sql, c)?
-        }
+    let owner = alias.as_deref().unwrap_or(&table);
+    let condition = match wher[..] {
+        [] if after == order => None,
+        [w] if after == w && w < order => Some(&toks[w + 1..order]),
         _ => return None,
     };
+    // ORDER BY vector_distance(col, query, 'metric') [ASC] LIMIT k, or by the name of that column of the list
+    if !is_word(sql, t(order + 1)?, "by") {
+        return None;
+    }
+    let mut named = None;
+    let (call, mut next) = if is_word(sql, t(order + 2)?, "vector_distance") {
+        let close = (order + 4..toks.len())
+            .find(|&i| toks[i].depth == base && toks[i].kind == K::Punct(b')'))?;
+        (&toks[order + 2..=close], close + 1)
+    } else {
+        let name = ident(sql, t(order + 2)?)?;
+        let mut found = None;
+        for item in toks[1..from].split(|t| t.depth == base && t.kind == K::Punct(b',')) {
+            let last = item.last()?;
+            if last.kind == K::Punct(b'*') {
+                named = Some(name.clone());
+            } else if ident(sql, last).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
+                // SQLite takes the first of two columns of that name
+                if found.is_some() {
+                    return None;
+                }
+                let mut end = item.len() - 1;
+                if end > 0 && is_word(sql, &item[end - 1], "as") {
+                    end -= 1;
+                }
+                found = Some(&item[..end]);
+            }
+        }
+        (found?, order + 3)
+    };
+    // `vector_distance ( col , query , 'metric' )` and nothing after it
+    if !is_word(sql, call.first()?, "vector_distance")
+        || call.get(1)?.kind != K::Punct(b'(')
+        || (2..call.len()).find(|&i| call[i].depth == base && call[i].kind == K::Punct(b')'))
+            != Some(call.len() - 1)
+    {
+        return None;
+    }
+    let close = call.len() - 1;
+    let commas: Vec<usize> = (2..close)
+        .filter(|&i| call[i].depth == base + 1 && call[i].kind == K::Punct(b','))
+        .collect();
+    let [c1, c2] = commas[..] else {
+        return None;
+    };
+    let column = column_of(sql, &call[2..c1], owner)?;
+    // a filter is answered by the exact scan of the rows that pass it, but for the one that every row of the index passes
+    if let Some(c) = condition {
+        let not_null = |n: usize, words: &[&str]| {
+            c.len() == n + words.len()
+                && words.iter().zip(&c[n..]).all(|(w, t)| is_word(sql, t, w))
+                && column_of(sql, &c[..n], owner).is_some_and(|c| c.eq_ignore_ascii_case(&column))
+        };
+        if ![1, 3]
+            .iter()
+            .any(|&n| not_null(n, &["is", "not", "null"]) || not_null(n, &["notnull"]))
+        {
+            return None;
+        }
+    }
     // the metric is a literal
-    let [m] = &toks[c2 + 1..close] else {
+    let [m] = &call[c2 + 1..close] else {
         return None;
     };
     if m.kind != K::Str {
@@ -491,28 +603,24 @@ fn recognise(original: &str) -> Option<Shape> {
     if c1 + 1 >= c2 {
         return None;
     }
-    let query = (toks[c1 + 1].s, toks[c2 - 1].e);
-    let mut next = close + 1;
-    if is_word(&sql, toks.get(next)?, "asc") {
+    let query = (call[c1 + 1].s, call[c2 - 1].e);
+    if is_word(sql, toks.get(next)?, "asc") {
         next += 1;
     }
-    if !is_word(&sql, toks.get(next)?, "limit") || next != limit {
+    if !is_word(sql, toks.get(next)?, "limit") || next != limit {
         return None;
     }
     let k = toks.get(limit + 1)?;
     if !matches!(k.kind, K::Num | K::Param) {
         return None;
     }
-    let end = limit + 2;
-    match toks.get(end) {
-        None => {}
-        Some(x) if x.kind == K::Punct(b';') && end + 1 == toks.len() => {}
-        _ => return None,
+    if limit + 2 != toks.len() {
+        return None;
     }
     // the query vector is an expression that does not read the table: a name in it is a function
     for i in c1 + 1..c2 {
-        if matches!(toks[i].kind, K::Word | K::Quoted)
-            && toks.get(i + 1).is_none_or(|n| n.kind != K::Punct(b'('))
+        if matches!(call[i].kind, K::Word | K::Quoted)
+            && call.get(i + 1).is_none_or(|n| n.kind != K::Punct(b'('))
         {
             return None;
         }
@@ -524,9 +632,9 @@ fn recognise(original: &str) -> Option<Shape> {
         cosine,
         query,
         limit: (k.s, k.e),
-        order_at: toks[order].s,
-        from_end: toks[order - 1].e,
-        sql,
+        at: toks[order - 1].e,
+        filtered: condition.is_some(),
+        named,
     })
 }
 
@@ -539,16 +647,37 @@ pub(crate) struct Index {
     pub dimensions: Option<i64>,
 }
 
-/// The statement rewritten to ask the vector index of its column for the `k` nearest rows, or
-/// `None` when `sql` is not the shape or no index of that metric covers the column. `find` looks
-/// the index up: it is given the table, the column, and whether the metric is cosine (else l2).
+/// The statement rewritten so that each `SELECT` of the shape asks the vector index of its column for the `k` nearest
+/// rows, or `None` when there is none, or no index of that metric covers the column. `find` looks an index up: it is
+/// given the table, the column, whether the metric is cosine (else l2), and a name that must be no column of the table.
 pub(crate) fn rewrite(
     sql: &str,
-    find: impl FnOnce(&str, &str, bool) -> Option<Index>,
+    mut find: impl FnMut(&str, &str, bool, Option<&str>) -> Option<Index>,
 ) -> Option<String> {
-    let shape = recognise(sql)?;
-    let index = find(&shape.table, &shape.column, shape.cosine)?;
-    let text = &shape.sql;
+    let text = numbered(sql, &tokens(sql)?)?;
+    let mut added: Vec<(usize, String)> = recognise(&text)
+        .iter()
+        .filter_map(|s| {
+            let index = find(&s.table, &s.column, s.cosine, s.named.as_deref())?;
+            Some((s.at, condition(&text, s, &index)))
+        })
+        .collect();
+    if added.is_empty() {
+        return None;
+    }
+    added.sort_by_key(|a| a.0);
+    let (mut out, mut from) = (String::with_capacity(2 * text.len()), 0);
+    for (at, condition) in added {
+        out.push_str(&text[from..at]);
+        out.push_str(&condition);
+        from = at;
+    }
+    out.push_str(&text[from..]);
+    Some(out)
+}
+
+/// The condition that leaves a `SELECT` of the shape the rows that the index finds.
+fn condition(text: &str, shape: &Shape, index: &Index) -> String {
     let query = &text[shape.query.0..shape.query.1];
     let k = &text[shape.limit.0..shape.limit.1];
     let dims = index
@@ -574,11 +703,8 @@ pub(crate) fn rewrite(
             )
         }
     };
-    Some(format!(
-        "{} WHERE {key} IN ({inner}) {}",
-        &text[..shape.from_end],
-        &text[shape.order_at..]
-    ))
+    let word = if shape.filtered { "AND" } else { "WHERE" };
+    format!(" {word} {key} IN ({inner})")
 }
 
 // ---------------------------------------------------------------- pgvector operators
@@ -691,7 +817,7 @@ pub(crate) fn cast_hint(sql: &str) -> Option<String> {
     if !sql.contains("::") {
         return None;
     }
-    let toks = tokens_in(sql, true)?;
+    let toks = tokens(sql)?;
     let name = (0..toks.len()).find_map(|j| {
         let name = cast_name(sql, &toks, j)?;
         (!name.eq_ignore_ascii_case("vector")).then_some(name)
@@ -771,7 +897,7 @@ pub(crate) fn duckdb_join_hint(sql: &str) -> Result<(), String> {
         return Ok(());
     }
     // unbalanced or unterminated text: SQLite gives its own error
-    let Some(toks) = tokens_in(sql, true) else {
+    let Some(toks) = tokens(sql) else {
         return Ok(());
     };
     let named = |t: &Tok| match t.kind {
@@ -1096,7 +1222,7 @@ pub(crate) fn pgvector_operators(sql: &str) -> Result<std::borrow::Cow<'_, str>,
         return Ok(Cow::Borrowed(sql));
     }
     // one tokenizer pass; unbalanced or unterminated text: SQLite gives its own error
-    let Some(toks) = tokens_in(sql, true) else {
+    let Some(toks) = tokens(sql) else {
         return Ok(Cow::Borrowed(sql));
     };
     let mut found = Vec::new();
@@ -1221,7 +1347,7 @@ const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON tabl
 /// is malformed.
 pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String>> {
     // comments are skipped: `CREATE INDEX ... USING hnsw (...) /* note */` is the same statement
-    let toks = tokens_in(sql, true)?;
+    let toks = tokens(sql)?;
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
     if w(0, "create") && w(1, "index") {
         return parse_pgvector_index(sql, &toks);
@@ -1494,7 +1620,7 @@ mod tests {
 
     use super::*;
 
-    fn index(_: &str, _: &str, _: bool) -> Option<Index> {
+    fn index(_: &str, _: &str, _: bool, _: Option<&str>) -> Option<Index> {
         Some(Index {
             search_table: "i".into(),
             key_table: None,
@@ -1516,6 +1642,17 @@ mod tests {
             assert!(out.contains("humemdb_query_vector("), "{out}");
         }
         let no = [
+            "WITH memory(id, embedding) AS (SELECT 1, ?) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "WITH memory AS NOT MATERIALIZED (SELECT 1) SELECT * FROM (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "WITH near AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3) DELETE FROM memory WHERE id IN (SELECT id FROM near)",
+            "DELETE FROM memory WHERE id IN (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3)",
+            "SELECT (SELECT id FROM memory ORDER BY vector_distance(embedding, o.v, 'cosine') LIMIT 1) FROM other o",
+            "SELECT id, 1 - vector_distance(embedding, ?, 'cosine') AS s FROM memory ORDER BY s LIMIT 3",
+            "SELECT id, vector_distance(embedding, ?, 'cosine') + 1 AS s FROM memory ORDER BY s LIMIT 3",
+            "SELECT id AS d, vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 3",
+            "SELECT id, vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d DESC LIMIT 3",
+            "SELECT id FROM memory WHERE embedding IS NOT NULL AND owner = 'ada' ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
+            "SELECT id FROM memory WHERE owner IS NOT NULL ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
             // a filter is the exact scan of the rows that pass it
             "SELECT id FROM memory WHERE owner = ? ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10 OFFSET 2",
@@ -1526,7 +1663,6 @@ mod tests {
             "SELECT id FROM memory, other ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, embedding, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'dot') LIMIT 3",
-            "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3 -- note",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, $q, 'cosine') LIMIT 3",
             "SELECT id FROM a UNION SELECT id FROM b ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
         ];
@@ -1534,7 +1670,21 @@ mod tests {
             assert!(rewrite(sql, index).is_none(), "recognised: {sql}");
         }
         // no index of that metric: not rewritten
-        assert!(rewrite(yes[0], |_, _, _| None).is_none());
+        assert!(rewrite(yes[0], |_, _, _, _| None).is_none());
+    }
+
+    #[test]
+    fn a_comment_does_not_hide_the_shape() {
+        let out = rewrite(
+            "-- near\nSELECT id FROM memory -- all of it\n ORDER BY vector_distance(embedding, ? /* q */, 'cosine') LIMIT 3 -- few",
+            index,
+        )
+        .unwrap();
+        assert!(
+            out.contains("FROM memory WHERE \"memory\".\"id\" IN (SELECT rowid"),
+            "{out}"
+        );
+        assert!(out.contains(")) -- all of it\n ORDER BY"), "{out}");
     }
 
     #[test]

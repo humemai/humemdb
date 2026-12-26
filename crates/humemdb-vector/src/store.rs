@@ -1,0 +1,347 @@
+//! The graph in memory: for each slot the row's id, its code, and its links, in chunks of 1,024 slots, and [`Changes`] to lay over it.
+//!
+//! A [`Store`] holds committed rows only. A writer never changes it in place while it works: its graph steps write [`Changes`], which
+//! [`Store::apply`] moves into the store when they are committed. A [`View`] is the store with changes over it.
+
+use std::collections::{BTreeSet, HashMap, HashSet, TryReserveError, VecDeque};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+
+use crate::graph::Coder;
+
+/// The slot of the start point. It is part of the graph, holds no row, and is never a result.
+pub(crate) const START: u32 = 0;
+
+const CHUNK: usize = 1024;
+
+struct Chunk {
+    used: Vec<bool>,
+    ids: Vec<i64>,
+    codes: Vec<u8>,
+    /// `max_degree + 1` words per slot: the length, then the neighbors
+    links: Vec<u32>,
+}
+
+/// A vector of `n` default values, or an error where the memory is not to be had (never an abort).
+fn filled<T: Clone + Default>(n: usize) -> Result<Vec<T>, TryReserveError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n)?;
+    v.resize(n, T::default());
+    Ok(v)
+}
+
+/// One slot's row. `code` is shared between a change and the store it is applied to.
+#[derive(Clone)]
+pub(crate) struct Node {
+    pub(crate) id: i64,
+    pub(crate) code: Arc<[u8]>,
+}
+
+/// Which committed state a store holds. `incarnation` is 0 for a store that holds none, or that must be loaded again.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Stamp {
+    pub(crate) incarnation: i64,
+    /// counts the writes; a number is used again after a rollback, with another `token`
+    pub(crate) seq: i64,
+    pub(crate) token: i64,
+}
+
+/// The row ids that the latest writes changed.
+#[derive(Default)]
+pub(crate) struct History {
+    /// complete for every write after this one
+    since: i64,
+    writes: VecDeque<(i64, i64)>,
+}
+
+impl History {
+    pub(crate) fn from(seq: i64) -> Self {
+        Self {
+            since: seq,
+            writes: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, seq: i64, id: i64, kept: usize) {
+        self.writes.push_back((seq, id));
+        while self.writes.len() > kept {
+            if let Some((seq, _)) = self.writes.pop_front() {
+                self.since = seq;
+            }
+        }
+    }
+
+    /// The rows written after `seq`, or `None` where that is no longer known.
+    pub(crate) fn after(&self, seq: i64) -> Option<HashSet<i64>> {
+        (seq >= self.since).then(|| {
+            self.writes
+                .iter()
+                .filter(|w| w.0 > seq)
+                .map(|w| w.1)
+                .collect()
+        })
+    }
+}
+
+pub(crate) struct Store {
+    pub(crate) stamp: Stamp,
+    pub(crate) history: History,
+    /// `None` until the graph has started
+    pub(crate) coder: Option<Arc<Coder>>,
+    code_bytes: usize,
+    max_degree: usize,
+    chunks: Vec<Chunk>,
+    ids: HashMap<i64, u32>,
+    /// slots below `end` that hold nothing
+    free: BTreeSet<u32>,
+    /// the first slot that was never used
+    end: u32,
+}
+
+impl Store {
+    pub(crate) fn new(code_bytes: usize, max_degree: usize) -> Self {
+        Self {
+            stamp: Stamp::default(),
+            history: History::default(),
+            coder: None,
+            code_bytes,
+            max_degree,
+            chunks: Vec::new(),
+            ids: HashMap::new(),
+            free: BTreeSet::new(),
+            end: START + 1,
+        }
+    }
+
+    /// The rows in the graph.
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    fn at(&self, slot: u32) -> Option<(&Chunk, usize)> {
+        let c = self.chunks.get(slot as usize / CHUNK)?;
+        let i = slot as usize % CHUNK;
+        c.used[i].then_some((c, i))
+    }
+
+    fn grow(&mut self, slot: u32) -> Result<(), TryReserveError> {
+        while slot as usize / CHUNK >= self.chunks.len() {
+            let chunk = Chunk {
+                used: filled(CHUNK)?,
+                ids: filled(CHUNK)?,
+                codes: filled(CHUNK * self.code_bytes)?,
+                links: filled(CHUNK * (self.max_degree + 1))?,
+            };
+            self.chunks.try_reserve(1)?;
+            self.chunks.push(chunk);
+        }
+        Ok(())
+    }
+
+    /// Moves committed changes in. On an error the store holds a part of them and is to be thrown away.
+    pub(crate) fn apply(&mut self, changes: Changes) -> Result<(), TryReserveError> {
+        let w = self.max_degree + 1;
+        for (slot, node) in &changes.nodes {
+            // an id may move from one slot to another within the changes: only its own entry is taken out
+            if let Some((c, i)) = self.at(*slot) {
+                let old = c.ids[i];
+                if self.ids.get(&old) == Some(slot) {
+                    self.ids.remove(&old);
+                }
+            }
+            match node {
+                Some(node) => {
+                    self.grow(*slot)?;
+                    let (c, i) = (*slot as usize / CHUNK, *slot as usize % CHUNK);
+                    let n = self.code_bytes;
+                    let chunk = &mut self.chunks[c];
+                    chunk.used[i] = true;
+                    chunk.ids[i] = node.id;
+                    chunk.codes[i * n..][..n].copy_from_slice(&node.code);
+                    chunk.links[i * w] = 0;
+                }
+                None => {
+                    if let Some(chunk) = self.chunks.get_mut(*slot as usize / CHUNK) {
+                        chunk.used[*slot as usize % CHUNK] = false;
+                        chunk.links[*slot as usize % CHUNK * w] = 0;
+                    }
+                }
+            }
+        }
+        for (slot, node) in &changes.nodes {
+            if let Some(node) = node {
+                if *slot != START {
+                    self.ids.try_reserve(1)?;
+                    self.ids.insert(node.id, *slot);
+                }
+                for gap in self.end..*slot {
+                    self.free.insert(gap);
+                }
+                self.end = self.end.max(*slot + 1);
+                self.free.remove(slot);
+            } else if *slot != START && *slot < self.end {
+                self.free.insert(*slot);
+            }
+        }
+        for (slot, links) in changes.links.into_inner() {
+            if self.at(slot).is_none() {
+                continue;
+            }
+            let row =
+                &mut self.chunks[slot as usize / CHUNK].links[slot as usize % CHUNK * w..][..w];
+            let n = links.len().min(self.max_degree);
+            row[0] = n as u32;
+            row[1..=n].copy_from_slice(&links[..n]);
+        }
+        Ok(())
+    }
+}
+
+/// Slots that differ from a store: rows that came, rows that went (`None`), and link lists. Also what one graph step wrote, so that it
+/// can be saved.
+#[derive(Default)]
+pub(crate) struct Changes {
+    nodes: HashMap<u32, Option<Node>>,
+    /// the graph algorithms write lists through a shared reference
+    links: Mutex<HashMap<u32, Vec<u32>>>,
+    /// where a changed id is now
+    ids: HashMap<i64, Option<u32>>,
+    /// slots that the changes emptied and have not filled again
+    freed: BTreeSet<u32>,
+    end: u32,
+    /// the rows of the store plus or minus the changes
+    grown: isize,
+    /// slots written since [`Changes::take_touched`]; true where the row changed, not only its links
+    touched: Mutex<HashMap<u32, bool>>,
+}
+
+impl Changes {
+    pub(crate) fn put(&mut self, slot: u32, node: Node) {
+        self.freed.remove(&slot);
+        self.end = self.end.max(slot + 1);
+        if slot != START {
+            self.ids.insert(node.id, Some(slot));
+            self.grown += 1;
+        }
+        self.nodes.insert(slot, Some(node));
+        self.touched.get_mut().insert(slot, true);
+    }
+
+    /// Empties a slot that held the row `id`.
+    pub(crate) fn remove(&mut self, slot: u32, id: i64) {
+        if self.ids.get(&id).copied().unwrap_or(Some(slot)) == Some(slot) {
+            self.ids.insert(id, None);
+        }
+        self.grown -= 1;
+        self.nodes.insert(slot, None);
+        self.links.get_mut().remove(&slot);
+        self.freed.insert(slot);
+        self.touched.get_mut().insert(slot, true);
+    }
+
+    pub(crate) fn set_links(&self, slot: u32, links: Vec<u32>) {
+        self.links.lock().insert(slot, links);
+        self.touched.lock().entry(slot).or_insert(false);
+    }
+
+    /// Lays a slot as it is saved over `store`: its row, or none.
+    pub(crate) fn load(&mut self, store: &Store, slot: u32, node: Option<Node>, links: Vec<u32>) {
+        // the start point holds no row: its id is no row's
+        if slot != START
+            && let Some(old) = (View {
+                store,
+                changes: self,
+            })
+            .id(slot)
+        {
+            self.remove(slot, old);
+        }
+        if let Some(node) = node {
+            self.put(slot, node);
+            self.set_links(slot, links);
+        }
+    }
+
+    /// The slots written since the last call, in order, and whether the row of each changed.
+    pub(crate) fn take_touched(&self) -> Vec<(u32, bool)> {
+        let mut t: Vec<(u32, bool)> = std::mem::take(&mut *self.touched.lock())
+            .into_iter()
+            .collect();
+        t.sort_unstable();
+        t
+    }
+}
+
+/// A store with changes over it: what one connection sees.
+#[derive(Clone, Copy)]
+pub(crate) struct View<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) changes: &'a Changes,
+}
+
+impl<'a> View<'a> {
+    /// The first slot that was never used.
+    pub(crate) fn end(self) -> u32 {
+        self.store.end.max(self.changes.end)
+    }
+
+    pub(crate) fn len(self) -> usize {
+        self.store.len().saturating_add_signed(self.changes.grown)
+    }
+
+    pub(crate) fn code(self, slot: u32) -> Option<&'a [u8]> {
+        match self.changes.nodes.get(&slot) {
+            Some(node) => node.as_ref().map(|n| &*n.code),
+            None => {
+                let (c, i) = self.store.at(slot)?;
+                let n = self.store.code_bytes;
+                Some(&c.codes[i * n..][..n])
+            }
+        }
+    }
+
+    pub(crate) fn id(self, slot: u32) -> Option<i64> {
+        match self.changes.nodes.get(&slot) {
+            Some(node) => node.as_ref().map(|n| n.id),
+            None => self.store.at(slot).map(|(c, i)| c.ids[i]),
+        }
+    }
+
+    pub(crate) fn slot_of(self, id: i64) -> Option<u32> {
+        match self.changes.ids.get(&id) {
+            Some(slot) => *slot,
+            None => self.store.ids.get(&id).copied(),
+        }
+    }
+
+    /// The links of a slot into `out`. A link may point at a slot that is empty by now or holds another row.
+    pub(crate) fn links(self, slot: u32, out: &mut Vec<u32>) {
+        out.clear();
+        if let Some(l) = self.changes.links.lock().get(&slot) {
+            out.extend_from_slice(l);
+        } else if !self.changes.nodes.contains_key(&slot)
+            && let Some((c, i)) = self.store.at(slot)
+        {
+            let w = self.store.max_degree + 1;
+            let row = &c.links[i * w..][..w];
+            out.extend_from_slice(&row[1..=(row[0] as usize).min(self.store.max_degree)]);
+        }
+    }
+
+    /// A slot that holds nothing: the lowest one that was emptied, else a new one.
+    pub(crate) fn free_slot(self) -> u32 {
+        let emptied = self.changes.freed.first().copied();
+        let kept = self
+            .store
+            .free
+            .iter()
+            .copied()
+            .find(|s| !self.changes.nodes.contains_key(s));
+        match (emptied, kept) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => self.end(),
+        }
+    }
+}

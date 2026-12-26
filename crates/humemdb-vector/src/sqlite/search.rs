@@ -1,0 +1,419 @@
+//! `humemdb_vector_search(name, query, k [, allowed])`: the rows nearest to `query`, nearest first, as `rowid` and `distance`.
+//!
+//! The graph, or a comparison of every row, gives the rows to look at; their distances come from the vectors in the user's table as
+//! the connection sees them, so a row that is gone, or not there yet, is never an answer.
+
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::{BinaryHeap, HashSet};
+use std::ffi::{CStr, c_int};
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use rusqlite::types::ValueRef;
+use rusqlite::vtab::{
+    Context, Filters, IndexConstraintOp, IndexInfo, Module, VTab, VTabConfig, VTabConnection,
+    VTabCursor,
+};
+use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
+
+use super::index::{self, Meta, Open};
+use super::{Metric, Session, fail};
+use crate::graph::{self, prepare};
+use crate::store::{Changes, View};
+
+const FUNCTION: &str = "humemdb_vector_search";
+
+pub(super) fn register(conn: &Connection, session: Arc<Session>) -> Result<()> {
+    const MODULE: Module<SearchTable> = Module::eponymous_only_module();
+    conn.create_module(FUNCTION, &MODULE, Some(Aux(session)))
+}
+
+struct Aux(Arc<Session>);
+
+// a panic in a search leaves nothing half done: the mutex of the session is released, and its cache is taken out before use
+impl std::panic::RefUnwindSafe for Aux {}
+
+/// The first column that is an argument: column 0 is `distance`.
+const FIRST: c_int = 1;
+const ARGUMENTS: c_int = 4;
+
+#[repr(C)]
+struct SearchTable {
+    base: ffi::sqlite3_vtab,
+    db: *mut ffi::sqlite3,
+    session: Arc<Session>,
+}
+
+// SAFETY: SQLite uses a table from one thread at a time, with its connection
+unsafe impl Send for SearchTable {}
+
+// SAFETY: `base` is the first field, and the methods do what the module's contract asks
+unsafe impl VTab for SearchTable {
+    type Aux = Aux;
+    type Cursor<'vtab> = Cursor<'vtab>;
+
+    fn connect(
+        db: &mut VTabConnection,
+        aux: Option<&Aux>,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[&str],
+    ) -> Result<(Cow<'static, CStr>, Self)> {
+        let session = aux.ok_or_else(|| fail("no session"))?.0.clone();
+        // the answers depend on what is in memory: not for triggers and views of a schema that is not trusted
+        db.config(VTabConfig::DirectOnly)?;
+        // SAFETY: the handle is kept for the life of the table, which is the connection's
+        let db = unsafe { db.handle() };
+        let columns =
+            c"CREATE TABLE x(distance REAL, name HIDDEN, query HIDDEN, k HIDDEN, allowed HIDDEN)";
+        Ok((
+            Cow::Borrowed(columns),
+            Self {
+                base: ffi::sqlite3_vtab::default(),
+                db,
+                session,
+            },
+        ))
+    }
+
+    fn best_index(&self, info: &mut IndexInfo) -> Result<bool> {
+        let mut found: [Option<usize>; ARGUMENTS as usize] = [None; ARGUMENTS as usize];
+        for (i, c) in info.constraints().enumerate() {
+            let at = c.column() - FIRST;
+            if (0..ARGUMENTS).contains(&at)
+                && c.operator() == IndexConstraintOp::SQLITE_INDEX_CONSTRAINT_EQ
+            {
+                if !c.is_usable() {
+                    return Ok(false);
+                }
+                found[at as usize] = Some(i);
+            }
+        }
+        let mut mask = 0;
+        let mut next = 0;
+        for (at, i) in found.iter().enumerate() {
+            if let Some(i) = i {
+                next += 1;
+                mask |= 1 << at;
+                let mut usage = info.constraint_usage(*i);
+                usage.set_argv_index(next);
+                usage.set_omit(true);
+            }
+        }
+        if mask & 0b111 != 0b111 {
+            return Err(Error::ModuleError(format!(
+                "{FUNCTION} takes a name, a query, k, and optionally the allowed ids"
+            )));
+        }
+        info.set_idx_num(mask);
+        info.set_estimated_cost(1000.0);
+        Ok(true)
+    }
+
+    fn open(&self) -> Result<Cursor<'_>> {
+        Ok(Cursor {
+            base: ffi::sqlite3_vtab_cursor::default(),
+            table: self,
+            found: Vec::new(),
+            at: 0,
+            of: PhantomData,
+        })
+    }
+}
+
+#[repr(C)]
+struct Cursor<'vtab> {
+    base: ffi::sqlite3_vtab_cursor,
+    table: *const SearchTable,
+    found: Vec<(f64, i64)>,
+    at: usize,
+    of: PhantomData<&'vtab SearchTable>,
+}
+
+// SAFETY: `base` is the first field, and the methods do what the module's contract asks
+unsafe impl VTabCursor for Cursor<'_> {
+    fn filter(&mut self, mask: c_int, _: Option<&CStr>, args: &Filters<'_>) -> Result<()> {
+        self.found.clear();
+        self.at = 0;
+        let name: String = args.get(0)?;
+        let query: Option<Vec<u8>> = args.get(1)?;
+        let k: i64 = args.get(2)?;
+        let allowed: Option<String> = if mask & 0b1000 != 0 {
+            args.get(3)?
+        } else {
+            None
+        };
+        let k = usize::try_from(k).map_err(|_| fail("k is not negative"))?;
+        let allowed: Option<HashSet<i64>> = allowed
+            .map(|a| {
+                serde_json::from_str(&a)
+                    .map_err(|e| fail(format!("the allowed ids are a JSON array of integers: {e}")))
+            })
+            .transpose()?;
+        let Some(query) = query else { return Ok(()) };
+        // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the connection that runs this statement
+        let (table, conn) = unsafe { (&*self.table, Connection::from_handle((*self.table).db)?) };
+        self.found = search(&conn, &table.session, &name, &query, k, allowed.as_ref())?;
+        Ok(())
+    }
+
+    fn next(&mut self) -> Result<()> {
+        self.at += 1;
+        Ok(())
+    }
+
+    fn eof(&self) -> bool {
+        self.at >= self.found.len()
+    }
+
+    fn column(&self, ctx: &mut Context, column: c_int) -> Result<()> {
+        match (column, self.found.get(self.at)) {
+            (0, Some((distance, _))) => ctx.set_result(distance),
+            _ => ctx.set_result(Option::<i64>::None),
+        }
+    }
+
+    fn rowid(&self) -> Result<i64> {
+        self.found
+            .get(self.at)
+            .map(|f| f.1)
+            .ok_or_else(|| fail("no row"))
+    }
+}
+
+/// The distance of HumemDB's `vector_distance`.
+fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
+    let pairs = a.iter().zip(b).map(|(x, y)| (f64::from(*x), f64::from(*y)));
+    match metric {
+        Metric::Cosine => {
+            let (dot, aa, bb) = pairs.fold((0.0, 0.0, 0.0), |(d, a, b), (x, y)| {
+                (d + x * y, a + x * x, b + y * y)
+            });
+            if aa == 0.0 || bb == 0.0 {
+                1.0
+            } else {
+                1.0 - dot / f64::sqrt(aa * bb)
+            }
+        }
+        Metric::L2 => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt(),
+    }
+}
+
+/// The `k` nearest of the rows offered to it.
+struct Nearest<'a> {
+    query: &'a [f32],
+    meta: &'a Meta,
+    k: usize,
+    /// the farthest on top, as the distance's bits (no distance is negative enough for the order of the bits to differ)
+    held: BinaryHeap<(Far, i64)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Far(f64);
+
+impl Eq for Far {}
+
+impl Ord for Far {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Far {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Nearest<'_> {
+    fn offer(&mut self, id: i64, v: ValueRef<'_>) -> Result<()> {
+        let Some(v) = self.meta.floats(v)? else {
+            return Ok(());
+        };
+        self.held
+            .push((Far(distance(self.query, &v, self.meta.metric)), id));
+        if self.held.len() > self.k {
+            self.held.pop();
+        }
+        Ok(())
+    }
+
+    /// The rows of these ids that are there.
+    fn read(&mut self, conn: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<()> {
+        let mut q = conn.prepare_cached(&self.meta.row_sql())?;
+        for id in ids {
+            q.query_row([id], |r| self.offer(id, r.get_ref(0)?))
+                .optional()?;
+        }
+        Ok(())
+    }
+
+    fn found(self) -> Vec<(f64, i64)> {
+        self.held
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(d, id)| (d.0, id))
+            .collect()
+    }
+}
+
+thread_local! {
+    static COMPARED_ALL: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The searches on this thread that compared every row. For tests: a graph that is never walked gives right answers too.
+pub fn compared_all() -> u64 {
+    COMPARED_ALL.get()
+}
+
+/// Compares every row, or every allowed one.
+fn exact(
+    conn: &Connection,
+    mut nearest: Nearest<'_>,
+    allowed: Option<&HashSet<i64>>,
+) -> Result<Vec<(f64, i64)>> {
+    COMPARED_ALL.set(COMPARED_ALL.get() + 1);
+    match allowed {
+        Some(ids) => nearest.read(conn, ids.iter().copied())?,
+        None => {
+            let mut q = conn.prepare_cached(&nearest.meta.rows_sql())?;
+            let mut rows = q.query([])?;
+            while let Some(r) = rows.next()? {
+                nearest.offer(r.get(0)?, r.get_ref(1)?)?;
+            }
+        }
+    }
+    Ok(nearest.found())
+}
+
+/// The rows that the graph finds, and those written since the connection's view; `None` where every row is to be compared.
+fn candidates(
+    conn: &Connection,
+    session: &Session,
+    meta: &Meta,
+    query: &[f32],
+    k: usize,
+    allowed: Option<&HashSet<i64>>,
+) -> Result<Option<HashSet<i64>>> {
+    let mut held = session.used.lock();
+    let u = index::used(conn, meta, &mut held)?;
+    let (stamp, started) = index::state(conn, &meta.p)?;
+    if !started {
+        return Ok(None);
+    }
+    let shared = u.shared.clone();
+    // held from here through the walk: the copy does not move under it
+    let mut base = shared.store.read_arc();
+    let mut written = HashSet::new();
+    let mut taken = u.open.take().filter(|o| o.is(stamp, &base));
+    let mut own;
+    let mut fresh;
+    let changes: &mut Changes = match &mut taken {
+        Some(open) => {
+            if let Some(store) = &open.own {
+                base = store.read_arc();
+            }
+            &mut open.changes
+        }
+        None if base.stamp.incarnation == stamp.incarnation && base.stamp.seq > stamp.seq => {
+            // the copy is ahead of what this connection sees: the rows written since are compared in the connection's own view
+            let Some(ids) = base.history.after(stamp.seq) else {
+                return Ok(None);
+            };
+            written = ids;
+            own = Changes::default();
+            &mut own
+        }
+        None => {
+            let Some(open) = Open::over(conn, meta, &base, stamp)? else {
+                return Ok(None);
+            };
+            fresh = open.changes;
+            &mut fresh
+        }
+    };
+    let Some(coder) = base.coder.clone() else {
+        return Ok(None);
+    };
+    if (View {
+        store: &base,
+        changes,
+    })
+    .len()
+        <= session.tuning.exact_up_to
+    {
+        u.open = taken;
+        return Ok(None);
+    }
+    let v = prepare(query.to_vec(), meta.cosine());
+    let list = session.tuning.effort.max(k);
+    match graph::search(base, changes, &coder, &v, list, allowed) {
+        Ok(ids) => {
+            written.extend(ids);
+            u.open = taken;
+            Ok(Some(written))
+        }
+        // the copy is thrown away, and this search compares every row
+        Err(_) => {
+            shared.forget();
+            Ok(None)
+        }
+    }
+}
+
+fn search(
+    conn: &Connection,
+    session: &Session,
+    name: &str,
+    query: &[u8],
+    k: usize,
+    allowed: Option<&HashSet<i64>>,
+) -> Result<Vec<(f64, i64)>> {
+    let meta = Meta::read(conn, name)?;
+    // a statement that stays on a row keeps one view of the database for all that is read below
+    let mut pin = conn.prepare_cached(&format!("SELECT v FROM main.{}_meta", meta.p))?;
+    let mut pinned = pin.query([])?;
+    pinned.next()?;
+    // without its triggers the index does not follow the table: the table was dropped, or made anew
+    let followed: bool = conn
+        .prepare_cached("SELECT count(*) = 3 FROM main.sqlite_schema WHERE type = 'trigger' AND name IN (?1, ?2, ?3)")?
+        .query_row([format!("{}_insert", meta.p), format!("{}_update", meta.p), format!("{}_delete", meta.p)], |r| {
+            r.get(0)
+        })?;
+    if !followed {
+        return Err(fail(format!(
+            "the triggers of index '{name}' are gone with its table: create the index again"
+        )));
+    }
+    let query = meta
+        .floats(ValueRef::Blob(query))?
+        .ok_or_else(|| fail("no query"))?;
+    if k == 0 {
+        return Ok(Vec::new());
+    }
+    let nearest = || Nearest {
+        query: &query,
+        meta: &meta,
+        k,
+        held: BinaryHeap::new(),
+    };
+    if allowed.is_some_and(|a| a.len() <= session.tuning.exact_up_to) {
+        return exact(conn, nearest(), allowed);
+    }
+    let Some(mut ids) = candidates(conn, session, &meta, &query, k, allowed)? else {
+        return exact(conn, nearest(), allowed);
+    };
+    if let Some(a) = allowed {
+        ids.retain(|id| a.contains(id));
+    }
+    let mut near = nearest();
+    near.read(conn, ids)?;
+    let found = near.found();
+    // a walk can end short, among many copies of one vector for one: then every row is compared
+    if found.len() < k {
+        return exact(conn, nearest(), allowed);
+    }
+    Ok(found)
+}

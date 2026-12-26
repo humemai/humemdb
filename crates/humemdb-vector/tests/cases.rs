@@ -1,0 +1,495 @@
+//! The writes and vectors that are easy to get wrong.
+
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+
+use common::{DIM, Dir, Rng, blob, check, create, insert, open, search};
+use humemdb_vector::{Metric, compared_all, drop_index};
+use rusqlite::{Connection, params};
+
+fn filled(dir: &Dir, n: i64) -> (Connection, Rng) {
+    let mut r = Rng(11);
+    let c = open(&dir.db());
+    create(&c, Metric::Cosine);
+    for id in 1..=n {
+        insert(&c, id, &r.vector());
+    }
+    (c, r)
+}
+
+/// The whole answer for a query is right, and it came from the graph.
+fn walked(c: &Connection, q: &[f32], k: usize) {
+    let before = compared_all();
+    let (found, of) = check(c, q, k, "walk");
+    assert!(found * 10 >= of * 9, "{found} of {of}");
+    assert_eq!(compared_all(), before, "every row was compared");
+}
+
+fn code_rows(c: &Connection) -> i64 {
+    c.query_row("SELECT count(*) FROM humemdb_vector_i_code", [], |r| {
+        r.get(0)
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_graph_starts_at_32_distinct_vectors() {
+    let dir = Dir::new("starts");
+    let (c, mut r) = filled(&dir, 31);
+    assert_eq!(code_rows(&c), 0);
+    // copies and NULL do not count
+    let copy = common::rows(&c)[&1].clone();
+    for id in 100..200 {
+        insert(&c, id, &copy);
+    }
+    c.execute("INSERT INTO t(id, v) VALUES(500, NULL)", [])
+        .unwrap();
+    assert_eq!(code_rows(&c), 0);
+    let before = compared_all();
+    check(&c, &r.vector(), 10, "before the start");
+    assert_eq!(compared_all(), before + 1);
+    insert(&c, 32, &r.vector());
+    // every row with a vector, and the start point
+    assert_eq!(code_rows(&c), 32 + 100 + 1);
+    walked(&c, &r.vector(), 10);
+}
+
+#[test]
+fn a_start_that_is_rolled_back_starts_again() {
+    let dir = Dir::new("start-rollback");
+    let (c, mut r) = filled(&dir, 31);
+    c.execute_batch("BEGIN").unwrap();
+    insert(&c, 32, &r.vector());
+    walked(&c, &r.vector(), 5);
+    c.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(code_rows(&c), 0);
+    check(&c, &r.vector(), 5, "rolled back");
+    insert(&c, 33, &r.vector());
+    walked(&c, &r.vector(), 5);
+}
+
+#[test]
+fn an_index_over_rows_that_are_there_already() {
+    let dir = Dir::new("existing");
+    let mut r = Rng(5);
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)",
+    )
+    .unwrap();
+    for id in 1..=100 {
+        insert(&c, id, &r.vector());
+    }
+    humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
+    walked(&c, &r.vector(), 10);
+    drop_index(&c, "i").unwrap();
+    assert!(search(&c, &r.vector(), 1).is_err());
+    insert(&c, 101, &r.vector());
+    // a row of another length refuses the index as a whole
+    c.execute("INSERT INTO t(id, v) VALUES(102, x'00000000')", [])
+        .unwrap();
+    assert!(humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::Cosine).is_err());
+    let left: i64 = c
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'humemdb_vector%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn insert_or_replace_with_and_without_recursive_triggers() {
+    for recursive in [false, true] {
+        let dir = Dir::new(&format!("replace-{recursive}"));
+        let (c, mut r) = filled(&dir, 100);
+        c.pragma_update(None, "recursive_triggers", recursive)
+            .unwrap();
+        // on the key
+        for id in 1..=20 {
+            let v = r.vector();
+            c.execute(
+                "INSERT OR REPLACE INTO t(id, v) VALUES(?1, ?2)",
+                params![id, blob(&v)],
+            )
+            .unwrap();
+            assert_eq!(search(&c, &v, 1).unwrap()[0].0, id);
+        }
+        // on another unique column: without recursive triggers no trigger tells of the row that goes
+        let v = r.vector();
+        c.execute("UPDATE t SET label = 'a' WHERE id = 30", [])
+            .unwrap();
+        let old = common::rows(&c)[&30].clone();
+        c.execute(
+            "INSERT OR REPLACE INTO t(id, label, v) VALUES(200, 'a', ?1)",
+            [blob(&v)],
+        )
+        .unwrap();
+        assert!(
+            search(&c, &old, 100).unwrap().iter().all(|g| g.0 != 30),
+            "a replaced row"
+        );
+        check(&c, &old, 10, "replaced");
+        check(&c, &v, 10, "new");
+        // the key of the row that went can be used again
+        insert(&c, 30, &old);
+        assert_eq!(search(&c, &old, 1).unwrap()[0].0, 30);
+    }
+}
+
+#[test]
+fn delete_without_where_and_again() {
+    let dir = Dir::new("delete-all");
+    let (c, mut r) = filled(&dir, 100);
+    c.execute("DELETE FROM t", []).unwrap();
+    assert!(search(&c, &r.vector(), 10).unwrap().is_empty());
+    assert_eq!(code_rows(&c), 1, "the start point only");
+    for id in 1..=50 {
+        insert(&c, id, &r.vector());
+    }
+    walked(&c, &r.vector(), 10);
+}
+
+#[test]
+fn an_update_of_the_vector_and_of_the_key() {
+    let dir = Dir::new("update");
+    let (c, mut r) = filled(&dir, 100);
+    let v = r.vector();
+    c.execute("UPDATE t SET v = ?1 WHERE id = 5", [blob(&v)])
+        .unwrap();
+    assert_eq!(search(&c, &v, 1).unwrap()[0].0, 5);
+    c.execute("UPDATE t SET id = 1005 WHERE id = 5", [])
+        .unwrap();
+    assert_eq!(search(&c, &v, 1).unwrap()[0].0, 1005);
+    c.execute("UPDATE t SET rowid = 2005 WHERE rowid = 1005", [])
+        .unwrap();
+    assert_eq!(search(&c, &v, 1).unwrap()[0].0, 2005);
+    assert_eq!(code_rows(&c), 101);
+    walked(&c, &v, 10);
+}
+
+#[test]
+fn keys_zero_and_below() {
+    let dir = Dir::new("key-zero");
+    let (c, mut r) = filled(&dir, 60);
+    let (a, b) = (r.vector(), r.vector());
+    insert(&c, 0, &a);
+    insert(&c, -5, &b);
+    let other = open(&dir.db());
+    for _ in 0..30 {
+        insert(&c, 1000 + i64::from(r.below(1 << 20) as u32), &r.vector());
+        // a second connection takes each write in from the tables, the start point's links among them
+        assert_eq!(search(&other, &a, 1).unwrap()[0].0, 0);
+        assert_eq!(search(&other, &b, 1).unwrap()[0].0, -5);
+    }
+    walked(&other, &a, 10);
+}
+
+#[test]
+fn null_and_wrong_vectors() {
+    let dir = Dir::new("null");
+    let (c, mut r) = filled(&dir, 50);
+    c.execute("UPDATE t SET v = NULL WHERE id = 1", []).unwrap();
+    c.execute("INSERT INTO t(id, v) VALUES(60, NULL)", [])
+        .unwrap();
+    assert!(
+        search(&c, &r.vector(), 100)
+            .unwrap()
+            .iter()
+            .all(|g| g.0 != 1 && g.0 != 60)
+    );
+    for bad in [
+        "x'00000000'",
+        "'text'",
+        "1",
+        "zeroblob(36)",
+        "x'0000c07f00000000000000000000000000000000000000000000000000000000'",
+    ] {
+        let e = c
+            .execute(&format!("INSERT INTO t(id, v) VALUES(70, {bad})"), [])
+            .unwrap_err();
+        assert!(e.to_string().contains("vector"), "{bad}: {e}");
+    }
+    // a statement that fails on its third row leaves neither the table nor the index changed
+    let q = r.vector();
+    let before = search(&c, &q, 60).unwrap();
+    let sql = "INSERT INTO t(id, v) VALUES(70, ?1), (71, ?2), (72, x'00')";
+    assert!(
+        c.execute(sql, params![blob(&q), blob(&r.vector())])
+            .is_err()
+    );
+    assert_eq!(search(&c, &q, 60).unwrap(), before);
+    assert_eq!(code_rows(&c), 50);
+    check(&c, &r.vector(), 10, "after the errors");
+    assert!(
+        c.query_row(
+            "SELECT count(*) FROM humemdb_vector_search('i', x'00', 1)",
+            [],
+            |_| Ok(())
+        )
+        .is_err()
+    );
+    let none: i64 = c
+        .query_row(
+            "SELECT count(*) FROM humemdb_vector_search('i', NULL, 1)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(none, 0);
+}
+
+#[test]
+fn a_zero_vector_with_cosine() {
+    let dir = Dir::new("zero");
+    let (c, mut r) = filled(&dir, 100);
+    insert(&c, 200, &[0.0; DIM]);
+    walked(&c, &r.vector(), 10);
+    check(&c, &[0.0; DIM], 10, "a zero query");
+    assert_eq!(
+        search(&c, &r.vector(), 101)
+            .unwrap()
+            .iter()
+            .find(|g| g.0 == 200)
+            .unwrap()
+            .1,
+        1.0
+    );
+    c.execute("DELETE FROM t WHERE id = 200", []).unwrap();
+    check(&c, &r.vector(), 10, "after");
+}
+
+#[test]
+fn l2_distances() {
+    let dir = Dir::new("l2");
+    let mut r = Rng(9);
+    let c = open(&dir.db());
+    create(&c, Metric::L2);
+    for id in 1..=200 {
+        insert(&c, id, &r.vector());
+    }
+    let v = common::rows(&c)[&7].clone();
+    let got = search(&c, &v, 5).unwrap();
+    assert_eq!(got[0], (7, 0.0));
+    let q = r.vector();
+    let mut all: Vec<(f64, i64)> = common::rows(&c)
+        .iter()
+        .map(|(id, v)| {
+            (
+                v.iter()
+                    .zip(&q)
+                    .map(|(a, b)| f64::from(a - b).powi(2))
+                    .sum::<f64>()
+                    .sqrt(),
+                *id,
+            )
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let got = search(&c, &q, 5).unwrap();
+    let same = got
+        .iter()
+        .filter(|g| all[..5].iter().any(|a| a.1 == g.0))
+        .count();
+    assert!(same >= 4, "{got:?} {:?}", &all[..5]);
+}
+
+#[test]
+fn allowed_ids() {
+    let dir = Dir::new("allowed");
+    let (c, mut r) = filled(&dir, 300);
+    let q = r.vector();
+    let ask = |ids: &str, k: i64| -> Vec<i64> {
+        let mut s = c
+            .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, ?2, ?3)")
+            .unwrap();
+        s.query_map(params![blob(&q), k, ids], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let some: Vec<i64> = (1..=300).step_by(3).collect();
+    let got = ask(&format!("{some:?}"), 10);
+    let mut best: Vec<(f64, i64)> = some
+        .iter()
+        .map(|id| (common::cosine(&q, &common::rows(&c)[id]), *id))
+        .collect();
+    best.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(got.len(), 10);
+    assert!(got.iter().all(|id| some.contains(id)));
+    assert!(
+        got.iter()
+            .filter(|id| best[..10].iter().any(|b| b.1 == **id))
+            .count()
+            >= 9
+    );
+    assert_eq!(ask("[4, 5, 9999]", 10).len(), 2);
+    assert!(ask("[]", 10).is_empty());
+}
+
+#[test]
+fn many_copies_of_one_vector_first() {
+    let dir = Dir::new("copies-first");
+    let mut r = Rng(21);
+    let c = open(&dir.db());
+    create(&c, Metric::Cosine);
+    let one = r.vector();
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=256 {
+        insert(&c, id, &one);
+    }
+    for id in 257..=1256 {
+        insert(&c, id, &r.vector());
+    }
+    c.execute_batch("COMMIT").unwrap();
+    let (mut found, mut of) = (0, 0);
+    let before = compared_all();
+    for _ in 0..50 {
+        let (f, o) = check(&c, &r.vector(), 10, "after 256 copies");
+        found += f;
+        of += o;
+    }
+    assert!(found * 100 >= of * 95, "{found} of {of}");
+    assert!(compared_all() - before < 10);
+}
+
+#[test]
+fn half_of_the_rows_identical_and_half_of_those_deleted() {
+    let dir = Dir::new("half");
+    let mut r = Rng(22);
+    let c = open(&dir.db());
+    create(&c, Metric::Cosine);
+    let one = r.vector();
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=2000 {
+        if id % 2 == 0 {
+            insert(&c, id, &one);
+        } else {
+            insert(&c, id, &r.vector());
+        }
+    }
+    c.execute_batch("COMMIT").unwrap();
+    c.execute("DELETE FROM t WHERE id % 4 = 0", []).unwrap();
+    let before = compared_all();
+    let got = search(&c, &one, 100).unwrap();
+    eprintln!("HALF {}", compared_all() - before);
+    assert_eq!(got.len(), 100);
+    assert!(
+        got.iter().all(|g| g.0 % 4 == 2 && g.1.abs() < 1e-9),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn reopen_after_close() {
+    let dir = Dir::new("reopen");
+    let (c, mut r) = filled(&dir, 200);
+    let q = r.vector();
+    let first = search(&c, &q, 10).unwrap();
+    c.close().unwrap();
+    assert!(
+        !dir.db().with_extension("sqlite-wal").exists(),
+        "the last close cleans up"
+    );
+    let c = open(&dir.db());
+    assert_eq!(search(&c, &q, 10).unwrap(), first);
+    walked(&c, &q, 10);
+    insert(&c, 500, &q);
+    assert_eq!(search(&c, &q, 1).unwrap()[0].0, 500);
+}
+
+#[test]
+fn a_connection_without_the_functions_cannot_write() {
+    let dir = Dir::new("other");
+    let (c, mut r) = filled(&dir, 40);
+    let other = Connection::open(dir.db()).unwrap();
+    let e = other
+        .execute("INSERT INTO t(id, v) VALUES(99, ?1)", [blob(&r.vector())])
+        .unwrap_err();
+    assert!(e.to_string().contains("humemdb_vector_row"), "{e}");
+    assert!(
+        c.query_row("SELECT humemdb_vector_row('i', 1)", [], |_| Ok(()))
+            .is_err()
+    );
+    c.execute_batch("DROP TABLE t; CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)").unwrap();
+    assert!(
+        search(&c, &r.vector(), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("triggers")
+    );
+}
+
+#[test]
+fn tables_without_an_integer_key_are_refused() {
+    let dir = Dir::new("keys");
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE a(v BLOB); CREATE TABLE b(id TEXT PRIMARY KEY, v BLOB);
+         CREATE TABLE d(id INTEGER PRIMARY KEY, v BLOB) WITHOUT ROWID; CREATE TABLE e(x INTEGER, y INTEGER, v BLOB, PRIMARY KEY(x, y));",
+    )
+    .unwrap();
+    for t in ["a", "b", "d", "e", "none"] {
+        assert!(
+            humemdb_vector::create_index(&c, "i", t, "v", DIM, Metric::L2).is_err(),
+            "{t}"
+        );
+    }
+}
+
+/// The child of the next test: writes until it is killed, inside a transaction.
+#[test]
+fn killed_writer_child() {
+    let Some(path) = std::env::var_os("HUMEMDB_VECTOR_KILL") else {
+        return;
+    };
+    let c = open(path.as_ref());
+    // small, so that pages of the open transaction are in the log of the file when the process dies
+    c.pragma_update(None, "cache_size", 10).unwrap();
+    let mut r = Rng(31);
+    c.execute_batch("BEGIN").unwrap();
+    c.execute("DELETE FROM t WHERE id <= 100", []).unwrap();
+    // until it is killed
+    for id in 1000..1_000_000 {
+        insert(&c, id, &r.vector());
+        if id == 1300 {
+            println!("written");
+        }
+    }
+}
+
+#[test]
+fn reopen_after_a_killed_writer() {
+    let dir = Dir::new("killed");
+    let (c, mut r) = filled(&dir, 200);
+    let q = r.vector();
+    let first = search(&c, &q, 10).unwrap();
+    c.close().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killed_writer_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("HUMEMDB_VECTOR_KILL", dir.db())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = BufReader::new(child.stdout.take().unwrap());
+    assert!(
+        out.lines().any(|l| l.unwrap().contains("written")),
+        "the child did not write"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let c = open(&dir.db());
+    assert_eq!(search(&c, &q, 10).unwrap(), first);
+    assert_eq!(code_rows(&c), 201);
+    walked(&c, &q, 10);
+    insert(&c, 500, &q);
+    assert_eq!(search(&c, &q, 1).unwrap()[0].0, 500);
+}

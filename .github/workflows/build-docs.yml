@@ -89,6 +89,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           RUSTC_WRAPPER: ${{ github.event_name == 'pull_request' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_RW_MODE: READ_ONLY
         run: |
           git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb.git
           git config --global --add url."file://$GITHUB_WORKSPACE".insteadOf https://github.com/humemai/humemdb

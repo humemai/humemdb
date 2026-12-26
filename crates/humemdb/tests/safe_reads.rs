@@ -221,6 +221,43 @@ fn a_restricted_database_still_works() {
         ] {
             db.query(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
+        // and the same harmless reads through the read that never writes
+        for sql in [
+            "PRAGMA table_info(person)",
+            "PRAGMA table_list",
+            "SELECT name FROM pragma_table_info('person')",
+            "SELECT name FROM pragma_table_list",
+            "PRAGMA user_version",
+            "SELECT changes()",
+            "SELECT total_changes()",
+            "SELECT last_insert_rowid()",
+        ] {
+            db.read(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        db.execute("INSERT INTO note(id, body) VALUES (2, 'b')", &[])
+            .unwrap();
+        // nothing that changes a setting or the file passes as one of them
+        for sql in [
+            "PRAGMA user_version = 9",
+            "PRAGMA foreign_keys = OFF",
+            "PRAGMA journal_mode = DELETE",
+            "PRAGMA wal_checkpoint",
+            "ATTACH 'changes.db' AS changes",
+            "WITH changes AS (SELECT 1) DELETE FROM note",
+        ] {
+            db.read(sql, &[]).expect_err(sql);
+        }
+        assert_eq!(
+            db.query("PRAGMA user_version", &[]).unwrap(),
+            db.read("PRAGMA user_version", &[]).unwrap()
+        );
+        for sql in ["SELECT changes()", "SELECT last_insert_rowid()"] {
+            assert_eq!(
+                db.read(sql, &[]).unwrap(),
+                db.query(sql, &[]).unwrap(),
+                "{sql}"
+            );
+        }
         db.transaction(|tx| tx.execute("DELETE FROM note", &[]))
             .unwrap();
         assert_eq!(people(&db).len(), 2);

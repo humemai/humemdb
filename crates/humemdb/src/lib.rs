@@ -923,12 +923,24 @@ impl Database {
 
     /// [`Database::read`] on SQLite.
     pub(crate) fn read_sqlite(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let sql = &*pgvector(sql)?;
+        let start = after_comments(sql);
+        // changes() and last_insert_rowid() are the writer's: a reader has none of its own
+        let lower = sql.to_ascii_lowercase();
+        if sql_kind(start) == Kind::Read
+            && (lower.contains("changes") || lower.contains("last_insert_rowid"))
+        {
+            return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
+        }
+        if first_word(sql).as_deref() == Some("PRAGMA") {
+            return self.on_read_connection(|c| c.read_harmless(sql, params));
+        }
         self.on_read_connection(|conn| {
             Transaction {
                 conn,
                 shared: &self.shared,
             }
-            .read(&pgvector(sql)?, params)
+            .read(sql, params)
         })
     }
 
@@ -1159,7 +1171,7 @@ impl Database {
     /// Run `f` in one read-only transaction: every SQL and Cypher read in it sees the database as
     /// it was when the block began, also while this or another process commits. It runs on a
     /// read-only connection of its own and never holds the write lock, so writers go on. A write
-    /// in it fails with [`Error::Misuse`], and every read in it runs on SQLite, not on the DuckDB
+    /// in it fails with [`Error::ReadOnly`], and every read in it runs on SQLite, not on the DuckDB
     /// copy. While it is open, SQLite cannot restart the WAL file, so a long one lets that file
     /// grow. It needs a database in a file.
     pub fn read_transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -3105,6 +3117,8 @@ struct Seen {
     log_limit: AtomicBool,
     /// HumemDB's own statement runs, which [`Options::restricted`] does not hold back.
     own: AtomicBool,
+    /// A read that never writes prepares a PRAGMA: one that changes something is refused.
+    reading: AtomicBool,
     /// SQLite is preparing the caller's SQL inside a transaction block ([`CallerSql`]).
     caller_in_block: AtomicBool,
 }
@@ -3197,6 +3211,16 @@ fn authorize(
         && let Some(why) = forbidden(seen, &ctx)
     {
         error::refuse(Error::Forbidden(why));
+        return Authorization::Deny;
+    }
+    if let A::Pragma {
+        pragma_name,
+        pragma_value,
+    } = ctx.action
+        && seen.reading.load(Ordering::Relaxed)
+        && !reads_pragma(pragma_name, pragma_value)
+    {
+        error::refuse(read_only_refusal());
         return Authorization::Deny;
     }
     let local = |seen: &Seen| {
@@ -3315,6 +3339,15 @@ const PRAGMAS_TO_READ: [&str; 12] = [
     "page_size",
     "schema_version",
 ];
+
+/// Whether a PRAGMA only reads: one that describes the schema or checks the file, or a setting
+/// asked without a value.
+fn reads_pragma(name: &str, value: Option<&str>) -> bool {
+    let listed = |list: &[&str]| list.iter().any(|p| name.eq_ignore_ascii_case(p));
+    // the first ten of them describe or check; the rest of the list writes
+    listed(&PRAGMAS_WITH_ARGUMENT[..10])
+        || value.is_none() && (listed(&PRAGMAS_TO_READ) || listed(&["user_version"]))
+}
 
 /// Why a [restricted](Options::restricted) database refuses what SQLite is about to do, `None`
 /// when it takes it.
@@ -4624,6 +4657,20 @@ impl Connection {
         self.watched
             .replace(mapping.map(catalog::watched).unwrap_or_default());
         self.held_seen.set((-1, -1, -1, 0));
+    }
+
+    /// What [`Database::read`] takes and a read-only transaction does not: a PRAGMA that only
+    /// reads, and a query of the connection's own state.
+    fn read_harmless(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        self.seen.reading.store(true, Ordering::Relaxed);
+        let out = self.prepare_as(sql, Kind::Other).and_then(|mut st| {
+            if !st.readonly() {
+                return Err(read_only_refusal());
+            }
+            rows(&mut st, params)
+        });
+        self.seen.reading.store(false, Ordering::Relaxed);
+        out
     }
 
     /// A read, when the statement is read only and does not read the connection's own state;

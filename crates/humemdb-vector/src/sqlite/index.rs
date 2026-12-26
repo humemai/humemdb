@@ -22,7 +22,7 @@ use rusqlite::{
     Connection, Error, OpenFlags, OptionalExtension, Result, TransactionState, ffi, params,
 };
 
-use super::write::LISTEN;
+use super::write::listen;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
 use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
 use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, View};
@@ -711,7 +711,7 @@ pub(super) fn write_row(conn: &Connection, session: &Session, name: &str) -> Res
                     session.tuning,
                 )?;
                 if u.open.is_some() {
-                    conn.execute(LISTEN, [])?;
+                    listen(conn)?;
                 }
             }
         } else if id.is_none() {
@@ -722,7 +722,7 @@ pub(super) fn write_row(conn: &Connection, session: &Session, name: &str) -> Res
     }
     let Some(id) = id else { return Ok(()) };
     let u = used(conn, &meta, &mut held)?;
-    conn.execute(LISTEN, [])?;
+    listen(conn)?;
     put(conn, &meta, u, id, vector.as_deref())?;
     sweep(conn, &meta, u)
 }

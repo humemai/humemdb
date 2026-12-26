@@ -65,8 +65,12 @@ impl Connection {
     fn convert(&self, sh: &Shared) -> Result<()> {
         // another process may have done it before this one had the write lock
         let old = self.old_vectors()?;
+        // the indexes whose key table is not as recorded, which are not made again
+        let mut taken = Vec::new();
         for (name, table, _, vec1) in &old {
-            self.detach_old(name, table, *vec1)?;
+            if self.detach_old(name, table, *vec1)? {
+                taken.push(name);
+            }
             if *vec1 {
                 self.remove_old(table)?;
             }
@@ -86,6 +90,7 @@ impl Connection {
             self.conn.execute_batch("SAVEPOINT humemdb_convert")?;
             let made = match mappings
                 .iter()
+                .filter(|_| !taken.contains(&name))
                 .filter_map(|m| vector_index_again(m, name))
                 .find(|(key, _)| same_key(key, trigger.as_deref()))
             {
@@ -107,7 +112,11 @@ impl Connection {
     /// longer the index's. The key table is the index's own only as the record has it. So are the
     /// triggers where another table has the index's name, but for the name of the table that they
     /// are on, which SQLite rewrites; they write to the `vec1` table where there is one.
-    fn detach_old(&self, name: &str, table: &str, vec1: bool) -> Result<()> {
+    ///
+    /// Whether a table has the name of the key table and is not as recorded: it leaves the record,
+    /// so that `DROP INDEX` does not take it. A trigger that is not as recorded stays in the record,
+    /// so that `DROP INDEX` removes it.
+    fn detach_old(&self, name: &str, table: &str, vec1: bool) -> Result<bool> {
         let objects: Vec<(String, String)> = self
             .conn
             .prepare(
@@ -129,13 +138,21 @@ impl Connection {
             self.conn
                 .execute_batch(&format!("DROP {kind} main.{}", quote_ident(&object)))?;
         }
+        let taken = self.conn.execute(
+            "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR' \
+             AND type = 'table' AND object <> ?2 AND EXISTS (SELECT 1 FROM main.sqlite_schema AS s \
+             WHERE s.name = humemdb_objects.object COLLATE NOCASE)",
+            [name, table],
+        )?;
         if !vec1 {
             self.conn.execute(
-                "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR'",
+                "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR' \
+                 AND NOT (type = 'trigger' AND EXISTS (SELECT 1 FROM main.sqlite_schema AS s \
+                 WHERE s.type = 'trigger' AND s.name = humemdb_objects.object))",
                 [name],
             )?;
         }
-        Ok(())
+        Ok(taken > 0)
     }
 
     /// Remove the `vec1` table of an old index. SQLite cannot drop a virtual table whose module it
@@ -159,8 +176,8 @@ impl Connection {
         Ok(())
     }
 
-    /// Whether the index is made: not where the table holds what is no vector, or a person's table has
-    /// the name of one of its own.
+    /// Whether the index is made: not where the table holds what is no vector, a person's table has
+    /// the name of one of its own, or another index has its name.
     fn make_again(&self, name: &str, steps: &[Step]) -> rusqlite::Result<bool> {
         self.conn.execute(
             "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR'",
@@ -169,7 +186,13 @@ impl Connection {
         for step in steps {
             let done = match step {
                 Step::Execute { sql, .. } => self.conn.execute_batch(sql),
-                Step::CreateVectorIndex(new) => make_vector_index(&self.conn, new),
+                // `make_vector_index` takes an index of this name for the one that is asked for
+                Step::CreateVectorIndex(new) => {
+                    if humemdb_vector::has_index(&self.conn, &new.index)? {
+                        return Ok(false);
+                    }
+                    make_vector_index(&self.conn, new)
+                }
                 other => unreachable!("not a step of an index: {other:?}"),
             };
             match done {

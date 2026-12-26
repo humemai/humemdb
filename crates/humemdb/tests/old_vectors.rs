@@ -420,3 +420,88 @@ fn another_virtual_table_under_the_name_of_an_old_index_is_left_alone() {
     .unwrap();
     assert_eq!(nearest(&db, "doc vectors", 1, "[1.0, 1.0]"), ids(&[9]));
 }
+
+/// The file, changed before HumemDB opens it.
+fn change(old: &Old, sql: &str) {
+    let raw = rusqlite::Connection::open_with_flags_and_vfs(
+        old.file(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        c"unix",
+    )
+    .unwrap();
+    humemdb_vector::register(&raw, 1_000).unwrap();
+    raw.execute_batch(sql).unwrap();
+}
+
+fn refused(db: &Database, index: &str) {
+    let e = db
+        .cypher(
+            &format!("CALL db.index.vector.queryNodes('{index}', 1, [1.0, 1.0]) YIELD node RETURN node.id"),
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not converted"), "{e}");
+}
+
+#[test]
+fn an_index_that_has_the_name_of_an_old_one_is_not_taken_for_it() {
+    let old = Old::new("taken");
+    change(
+        &old,
+        "CREATE TABLE other(id INTEGER PRIMARY KEY, v BLOB); \
+         CREATE TABLE humemdb_vector_note_v_meta(k TEXT PRIMARY KEY, v); \
+         INSERT INTO humemdb_vector_note_v_meta VALUES('incarnation', 1)",
+    );
+    let db = Database::open(old.file()).unwrap();
+    refused(&db, "note_v");
+    db.cypher("DROP INDEX note_v", &[]).unwrap();
+    assert_eq!(
+        rows(&db, "SELECT count(*) FROM humemdb_vector_note_v_meta"),
+        [ids(&[1])]
+    );
+}
+
+#[test]
+fn a_table_of_a_person_under_the_name_of_a_key_table_is_left_alone() {
+    let old = Old::new("keys");
+    change(
+        &old,
+        "DROP TABLE humemdb_key_note_v; \
+         CREATE TABLE humemdb_key_note_v(rid INTEGER PRIMARY KEY, key, extra)",
+    );
+    let db = Database::open(old.file()).unwrap();
+    refused(&db, "note_v");
+    db.cypher("DROP INDEX note_v", &[]).unwrap();
+    assert_eq!(
+        rows(&db, "SELECT count(*) FROM humemdb_key_note_v"),
+        [ids(&[0])]
+    );
+}
+
+/// The table of an old index was replaced, and SQLite rewrote a column in its triggers since.
+#[test]
+fn a_trigger_that_is_not_as_recorded_stays_until_the_index_is_dropped() {
+    let old = Old::new("rewritten");
+    change(
+        &old,
+        "PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = 'humemdb_vec_doc vectors'; \
+         PRAGMA writable_schema = RESET; \
+         CREATE TABLE \"humemdb_vec_doc vectors\"(vector); \
+         UPDATE humemdb_objects SET sql = replace(sql, 'new.\"embedding\"', 'new.\"before\"') \
+         WHERE name = 'doc vectors'",
+    );
+    let db = Database::open(old.file()).unwrap();
+    let triggers = "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' \
+                    AND name GLOB 'humemdb_vec_doc vectors_*'";
+    assert_eq!(rows(&db, triggers), [ids(&[2])]);
+    db.cypher("DROP INDEX `doc vectors`", &[]).unwrap();
+    assert_eq!(rows(&db, triggers), [ids(&[0])]);
+    assert_eq!(
+        rows(
+            &db,
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'humemdb_vec_doc vectors'"
+        ),
+        [ids(&[1])]
+    );
+}

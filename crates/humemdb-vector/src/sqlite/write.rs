@@ -17,13 +17,36 @@ use rusqlite::vtab::{
     Context, CreateVTab, Filters, IndexInfo, Inserts, Module, TransactionVTab, UpdateVTab, Updates,
     VTab, VTabConnection, VTabCursor, VTabKind,
 };
-use rusqlite::{Connection, Error, Result, ffi};
+use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use super::{ROW, Session, fail, index};
 
-/// Has the connection hear of the end of its transaction. An ordinary table of this name has no such column, and is not written to.
-pub(super) const LISTEN: &str =
-    "INSERT INTO main.humemdb_vector_transaction(humemdb_listens) VALUES(NULL)";
+/// Has the connection hear of the end of its transaction.
+pub(super) fn listen(conn: &Connection) -> Result<()> {
+    refuse_shadows(conn)?;
+    conn.execute(
+        "INSERT INTO main.humemdb_vector_transaction(humemdb_listens) VALUES(NULL)",
+        [],
+    )
+    .map(drop)
+}
+
+/// SQLite reads a table or view that has the name of a module of this crate in place of the module.
+pub(super) fn refuse_shadows(conn: &Connection) -> Result<()> {
+    let taken: Option<String> = conn
+        .prepare_cached(
+            "SELECT name FROM (SELECT type, name FROM main.sqlite_schema UNION ALL SELECT type, name FROM temp.sqlite_schema) \
+             WHERE type IN ('table', 'view') AND name COLLATE NOCASE IN ('humemdb_vector_transaction', 'humemdb_vector_search')",
+        )?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    match taken {
+        Some(name) => Err(fail(format!(
+            "'{name}' is the name of a part of the vector index: rename that table or view"
+        ))),
+        None => Ok(()),
+    }
+}
 
 pub(super) fn register(conn: &Connection, session: Arc<Session>) -> Result<()> {
     const MODULE: Module<Transaction> = Module::update_module_with_tx();

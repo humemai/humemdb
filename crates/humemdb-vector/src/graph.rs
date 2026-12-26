@@ -22,18 +22,17 @@ use diskann::graph::{self, DiskANNIndex, InplaceDeleteMethod, SearchOutputBuffer
 use diskann::neighbor::Neighbor;
 use diskann::provider::{self, DataProvider, DefaultContext, ElementStatus, NoopGuard};
 use diskann::{ANNError, ANNResult};
-use diskann_quantization::num::Positive;
-use diskann_quantization::scalar::train::ScalarQuantizationParameters;
-use diskann_quantization::scalar::{
-    CompensatedCosineNormalized, CompensatedSquaredL2, CompensatedVector, CompensatedVectorRef,
-    MutCompensatedVectorRef, ScalarQuantizer,
+use diskann_quantization::CompressInto;
+use diskann_quantization::algorithms::Transform;
+use diskann_quantization::algorithms::transforms::NullTransform;
+use diskann_quantization::distances;
+use diskann_quantization::minmax::{
+    Data, DataMutRef, DataRef, MinMaxCosineNormalized, MinMaxL2Squared, MinMaxQuantizer,
 };
-use diskann_quantization::{AsFunctor, CompressInto, distances};
+use diskann_quantization::num::Positive;
 use diskann_utils::Reborrow;
-use diskann_utils::sampling::medoid::ComputeMedoid;
-use diskann_utils::views::rowmajor;
-use diskann_vector::DistanceFunction;
 use diskann_vector::distance::Metric;
+use diskann_vector::{DistanceFunction, PureDistanceFunction};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
@@ -45,8 +44,10 @@ pub(crate) const MAX_DEGREE: usize = 32;
 /// Length of the search list while a row is inserted.
 const BUILD_LIST: usize = 64;
 const ALPHA: f32 = 1.2;
-/// The range of the 8-bit codes, in standard deviations of the training rows.
-const CODE_RANGE: f64 = 3.0;
+/// The share of a vector's own range that its codes span: all of it.
+const GRID_SCALE: f32 = 1.0;
+/// The rows around the middle of the sample whose mean is the start point.
+const AROUND: usize = 8;
 const BITS: usize = 8;
 /// Replacements of the in-place delete (the value of `diskann-inmem`).
 const REPLACEMENTS: usize = 3;
@@ -76,70 +77,40 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
 
 /// The bytes of one code.
 pub(crate) fn code_bytes(dim: usize) -> usize {
-    CompensatedVector::<BITS>::canonical_bytes(dim)
+    Data::<BITS>::canonical_bytes(dim)
 }
 
-/// 8-bit scalar codes and the distance between them.
+/// 8-bit codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
+/// well as the first. For l2 the codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
+/// products, which keep little of the difference between rows that are far from zero and close to each other.
 pub(crate) struct Coder {
-    quantizer: ScalarQuantizer,
+    quantizer: MinMaxQuantizer,
+    dim: usize,
     cosine: bool,
-    l2: CompensatedSquaredL2,
-    cos: CompensatedCosineNormalized,
+    /// empty for cosine
+    center: Vec<f32>,
 }
 
 impl Coder {
-    fn new(quantizer: ScalarQuantizer, cosine: bool) -> Self {
-        let l2: CompensatedSquaredL2 = quantizer.as_functor();
-        let cos: CompensatedCosineNormalized = quantizer.as_functor();
-        Self {
+    pub(crate) fn new(dim: usize, cosine: bool, center: Vec<f32>) -> ANNResult<Self> {
+        if !center.is_empty() && center.len() != dim {
+            return Err(err("a center of other dimensions"));
+        }
+        let width = NonZeroUsize::new(dim).ok_or_else(|| err("no dimensions"))?;
+        let quantizer = MinMaxQuantizer::new(
+            Transform::Null(NullTransform::new(width)),
+            Positive::new(GRID_SCALE).map_err(err)?,
+        );
+        Ok(Self {
             quantizer,
+            dim,
             cosine,
-            l2,
-            cos,
-        }
+            center,
+        })
     }
 
-    /// Trains the codes on `sample`, rows of `dim` numbers that [`prepare`] made, and gives the start point of the graph: the sampled
-    /// row closest to the mean of the sample, moved by one code step in every eighth number so that it is no real row.
-    pub(crate) fn train(sample: &[f32], dim: usize, cosine: bool) -> ANNResult<(Self, Node)> {
-        let view = rowmajor::Ref::try_from_data(sample, sample.len() / dim, dim).map_err(err)?;
-        let range = Positive::<f64>::new(CODE_RANGE).map_err(err)?;
-        let coder = Self::new(ScalarQuantizationParameters::new(range).train(view), cosine);
-        let mut start = <f32 as ComputeMedoid>::compute_medoid(view);
-        // `scale` spans the whole range of the codes
-        let step = coder.quantizer.scale() / f32::from(u8::MAX);
-        for (i, x) in start.iter_mut().enumerate().step_by(8) {
-            *x += if i % 16 == 0 { step } else { -step };
-        }
-        let code = coder.encode(&start)?;
-        Ok((coder, Node { id: 0, code }))
-    }
-
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let q = &self.quantizer;
-        let mut b = q.scale().to_le_bytes().to_vec();
-        b.push(u8::from(q.mean_norm().is_some()));
-        b.extend(q.mean_norm().unwrap_or(0.0).to_le_bytes());
-        b.extend(q.shift().iter().flat_map(|x| x.to_le_bytes()));
-        b
-    }
-
-    pub(crate) fn from_bytes(b: &[u8], dim: usize, cosine: bool) -> ANNResult<Self> {
-        if b.len() != 9 + 4 * dim {
-            return Err(ANNError::message(
-                "the stored quantizer is of another dimension",
-            ));
-        }
-        let f = |at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
-        let shift = (0..dim).map(|i| f(9 + 4 * i)).collect();
-        Ok(Self::new(
-            ScalarQuantizer::new(f(0), shift, (b[4] == 1).then(|| f(5))),
-            cosine,
-        ))
-    }
-
-    fn dim(&self) -> usize {
-        self.quantizer.dim()
+    pub(crate) fn center(&self) -> &[f32] {
+        &self.center
     }
 
     #[cfg(test)]
@@ -148,32 +119,63 @@ impl Coder {
     }
 
     pub(crate) fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
-        if v.len() != self.dim() {
+        if v.len() != self.dim {
             return Err(ANNError::message("wrong dimension"));
         }
-        let mut out = vec![0u8; code_bytes(self.dim())];
-        let code = MutCompensatedVectorRef::<BITS>::from_canonical_back_mut(&mut out, self.dim())
-            .map_err(err)?;
-        self.quantizer.compress_into(v, code).map_err(err)?;
+        let mut out = vec![0u8; code_bytes(self.dim)];
+        let code = DataMutRef::<BITS>::from_canonical_front_mut(&mut out, self.dim).map_err(err)?;
+        if self.center.is_empty() {
+            self.quantizer.compress_into(v, code).map_err(err)?;
+        } else {
+            let v: Vec<f32> = v.iter().zip(&self.center).map(|(x, c)| x - c).collect();
+            self.quantizer
+                .compress_into(v.as_slice(), code)
+                .map_err(err)?;
+        }
         Ok(out.into())
     }
 
-    fn between(
-        &self,
-        x: CompensatedVectorRef<'_, BITS>,
-        y: CompensatedVectorRef<'_, BITS>,
-    ) -> Option<f32> {
+    fn distance(&self, x: &[u8], y: &[u8]) -> Option<f32> {
+        let x = DataRef::<BITS>::from_canonical_front(x, self.dim).ok()?;
+        let y = DataRef::<BITS>::from_canonical_front(y, self.dim).ok()?;
         let d: distances::Result<f32> = if self.cosine {
-            self.cos.evaluate_similarity(x, y)
+            MinMaxCosineNormalized::evaluate(x, y)
         } else {
-            self.l2.evaluate_similarity(x, y)
+            MinMaxL2Squared::evaluate(x, y)
         };
         d.ok()
     }
+}
 
-    fn code<'a>(&self, c: &'a [u8]) -> Option<CompensatedVectorRef<'a, BITS>> {
-        CompensatedVectorRef::<BITS>::from_canonical_back(c, self.dim()).ok()
+/// The start point of a graph, from `sample`, rows of `dim` numbers that [`prepare`] made: the mean of the rows [`AROUND`] the
+/// middle of the sample, where the middle is that of each dimension by itself. It is no row, so that a row that is deleted leaves
+/// no copy behind, and one row far from the rest does not move it.
+pub(crate) fn middle(sample: &[f32], dim: usize) -> ANNResult<Vec<f32>> {
+    let rows = sample.len() / dim;
+    if rows == 0 {
+        return Err(err("no sample"));
     }
+    let mut column = vec![0.0f32; rows];
+    let each: Vec<f32> = (0..dim)
+        .map(|d| {
+            for (x, row) in column.iter_mut().zip(sample.chunks_exact(dim)) {
+                *x = row[d];
+            }
+            *column.select_nth_unstable_by(rows / 2, f32::total_cmp).1
+        })
+        .collect();
+    let off = |row: &[f32]| -> f64 {
+        row.iter()
+            .zip(&each)
+            .map(|(x, m)| (f64::from(*x) - f64::from(*m)).powi(2))
+            .sum()
+    };
+    let mut near: Vec<(f64, &[f32])> = sample.chunks_exact(dim).map(|r| (off(r), r)).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.truncate(AROUND);
+    Ok((0..dim)
+        .map(|d| (near.iter().map(|r| f64::from(r.1[d])).sum::<f64>() / near.len() as f64) as f32)
+        .collect())
 }
 
 /// The store, held for reading while a graph call runs.
@@ -332,8 +334,9 @@ impl<'a> Search<'a> {
     }
 
     fn distance(&self, slot: u32) -> Option<f32> {
-        let code = self.p.coder.code(self.p.view().code(slot)?)?;
-        self.p.coder.between(self.p.coder.code(&self.query)?, code)
+        self.p
+            .coder
+            .distance(&self.query, self.p.view().code(slot)?)
     }
 }
 
@@ -442,10 +445,7 @@ struct Between<'a>(&'a Coder);
 impl DistanceFunction<Element<'_>, Element<'_>, f32> for Between<'_> {
     fn evaluate_similarity(&self, x: Element<'_>, y: Element<'_>) -> f32 {
         let c = self.0;
-        match (c.code(x.0), c.code(y.0)) {
-            (Some(x), Some(y)) => c.between(x, y).unwrap_or(f32::MAX),
-            _ => f32::MAX,
-        }
+        c.distance(x.0, y.0).unwrap_or(f32::MAX)
     }
 }
 

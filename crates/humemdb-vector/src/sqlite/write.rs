@@ -55,7 +55,7 @@ unsafe impl VTab for WriteTable {
         // SAFETY: the handle is kept for the life of the table, which is the connection's
         let db = unsafe { db.handle() };
         Ok((
-            Cow::Borrowed(c"CREATE TABLE x(name, id, whole)"),
+            Cow::Borrowed(c"CREATE TABLE x(name, id, whole, incarnation)"),
             Self {
                 base: ffi::sqlite3_vtab::default(),
                 db,
@@ -91,6 +91,7 @@ impl UpdateVTab for WriteTable {
         let name: String = args.get(2)?;
         let id: Option<i64> = args.get(3)?;
         let whole: Option<i64> = args.get(4)?;
+        let of: Option<i64> = args.get(5)?;
         if id.is_none() && whole.is_none() {
             return Err(fail("a row of an index has an id"));
         }
@@ -98,7 +99,13 @@ impl UpdateVTab for WriteTable {
         let conn = unsafe { Connection::from_handle(self.db) }?;
         // a panic must not cross into SQLite
         catch_unwind(AssertUnwindSafe(|| {
-            index::write_row(&conn, &self.session, &name, id.filter(|_| whole.is_none()))
+            index::write_row(
+                &conn,
+                &self.session,
+                &name,
+                id.filter(|_| whole.is_none()),
+                of,
+            )
         }))
         .map_err(|_| fail("the write of the index panicked"))??;
         Ok(0)

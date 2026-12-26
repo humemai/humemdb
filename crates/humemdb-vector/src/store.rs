@@ -248,6 +248,24 @@ impl Changes {
         self.touched.get_mut().insert(slot, true);
     }
 
+    /// The ids of the rows whose node these changes make another than the one `store` holds: those it has, and those the changes
+    /// bring.
+    pub(crate) fn changed(&self, store: &Store) -> (HashSet<i64>, HashSet<i64>) {
+        let (mut had, mut has) = (HashSet::new(), HashSet::new());
+        let n = store.code_bytes;
+        for (&slot, node) in self.nodes.iter().filter(|(slot, _)| **slot != START) {
+            let old = store
+                .at(slot)
+                .map(|(c, i)| (c.ids[i], &c.codes[i * n..][..n]));
+            let new = node.as_ref().map(|node| (node.id, &*node.code));
+            if old != new {
+                had.extend(old.map(|x| x.0));
+                has.extend(new.map(|x| x.0));
+            }
+        }
+        (had, has)
+    }
+
     pub(crate) fn set_links(&self, slot: u32, links: Vec<u32>) {
         self.links.lock().insert(slot, links);
         self.touched.lock().entry(slot).or_insert(false);

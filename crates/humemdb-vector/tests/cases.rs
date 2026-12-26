@@ -186,7 +186,12 @@ fn right_walks(dir: &Dir, c: &Connection, mut query: impl FnMut() -> Vec<f32>) -
             let right = search(&exact, &q, 10).unwrap();
             let before = compared_all();
             let got = search(c, &q, 10).unwrap();
-            assert_eq!(compared_all(), before, "every row was compared");
+            assert_eq!(
+                compared_all(),
+                before,
+                "every row was compared {}",
+                dir.db().display()
+            );
             got.iter().filter(|g| right.contains(g)).count() >= 9
         })
         .count()
@@ -260,34 +265,45 @@ fn drop_index_drops_only_an_index() {
     assert_eq!(left, 3);
 }
 
-/// An error that rolls the whole transaction back from inside a write of the index is returned, not waited on.
+/// An error that rolls the whole transaction back from inside a write of the index is returned, not waited on, and the index is
+/// right afterwards, on the same connection and on a new one.
 #[test]
 fn a_full_database_fails_the_write_and_no_more() {
-    let dir = Dir::new("full");
-    let (c, mut r) = filled(&dir, 300);
-    let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
-    c.query_row(
-        &format!("PRAGMA max_page_count = {}", pages + 3),
-        [],
-        |_| Ok(()),
-    )
-    .unwrap();
-    let mut id = 1000;
-    let error = loop {
-        id += 1;
-        if let Err(e) = c.execute(
-            "INSERT INTO t(id, v) VALUES(?1, ?2)",
-            params![id, blob(&r.vector())],
-        ) {
-            break e;
-        }
-        assert!(id < 100_000, "the database never filled");
-    };
-    assert!(error.to_string().contains("full"), "{error}");
-    c.query_row("PRAGMA max_page_count = 1000000", [], |_| Ok(()))
+    for in_transaction in [false, true] {
+        let dir = Dir::new(&format!("full-{in_transaction}"));
+        let (c, mut r) = filled(&dir, 300);
+        let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        c.query_row(
+            &format!("PRAGMA max_page_count = {}", pages + 3),
+            [],
+            |_| Ok(()),
+        )
         .unwrap();
-    insert(&c, id, &r.vector());
-    walked(&c, &r.vector(), 10);
+        if in_transaction {
+            c.execute_batch("BEGIN").unwrap();
+        }
+        let mut id = 1000;
+        let error = loop {
+            id += 1;
+            if let Err(e) = c.execute(
+                "INSERT INTO t(id, v) VALUES(?1, ?2)",
+                params![id, blob(&r.vector())],
+            ) {
+                break e;
+            }
+            assert!(id < 100_000, "the database never filled");
+        };
+        assert!(error.to_string().contains("full"), "{error}");
+        if in_transaction && !c.is_autocommit() {
+            c.execute_batch("ROLLBACK").unwrap();
+        }
+        c.query_row("PRAGMA max_page_count = 1000000", [], |_| Ok(()))
+            .unwrap();
+        insert(&c, id, &r.vector());
+        walked(&c, &r.vector(), 10);
+        c.close().unwrap();
+        walked(&open(&dir.db()), &r.vector(), 10);
+    }
 }
 
 /// A name that looks like the start of the index's own tables.
@@ -935,4 +951,461 @@ fn reopen_after_a_killed_writer() {
     walked(&c, &q, 10);
     insert(&c, 500, &q);
     assert_eq!(search(&c, &q, 1).unwrap()[0].0, 500);
+}
+
+/// Numbers coded with a range of their own do not go stale: rows of another size or place than the first are found as well.
+#[test]
+fn rows_unlike_the_first_ones_are_found_as_well() {
+    // (name, metric, one row far out among the first, scale of the later rows, their offset, one dimension larger than the others)
+    for (name, metric, outlier, scale, offset, wide) in [
+        ("same", Metric::L2, 0.0, 1.0, 0.0, 1.0),
+        ("larger", Metric::L2, 0.0, 100.0, 0.0, 1.0),
+        ("smaller", Metric::L2, 0.0, 0.01, 0.0, 1.0),
+        ("offset", Metric::L2, 0.0, 1.0, 100.0, 1.0),
+        ("outlier", Metric::L2, 1e6, 1.0, 0.0, 1.0),
+        ("turned", Metric::Cosine, 0.0, 1.0, 2.0, 1.0),
+        ("wide-l2", Metric::L2, 0.0, 1.0, 0.0, 100.0),
+        ("wide-cosine", Metric::Cosine, 0.0, 1.0, 0.0, 100.0),
+    ] {
+        let dir = Dir::new(&format!("unlike-{name}"));
+        let mut r = Rng(3);
+        let c = open(&dir.db());
+        create(&c, metric);
+        let mut at = |scale: f32, offset: f32| -> Vec<f32> {
+            let mut v: Vec<f32> = r.vector().iter().map(|x| offset + x * scale).collect();
+            v[0] *= wide;
+            v
+        };
+        c.execute_batch("BEGIN").unwrap();
+        let mut id = 0;
+        if outlier != 0.0 {
+            id += 1;
+            insert(&c, id, &[outlier; DIM]);
+        }
+        for _ in 0..256 {
+            id += 1;
+            insert(&c, id, &at(1.0, 0.0));
+        }
+        for _ in 0..2000 {
+            id += 1;
+            insert(&c, id, &at(scale, offset));
+        }
+        c.execute_batch("COMMIT").unwrap();
+        let found = if metric == Metric::L2 {
+            right_walks(&dir, &c, || at(scale, offset))
+        } else {
+            (0..30)
+                .filter(|_| {
+                    let before = compared_all();
+                    let (found, of) = check(&c, &at(scale, offset), 10, name);
+                    assert_eq!(compared_all(), before, "{name}: every row was compared");
+                    found + 1 >= of
+                })
+                .count()
+        };
+        assert!(found >= 27, "{name}: {found} of 30");
+    }
+}
+
+/// The ways SQLite writes an integer: in a record, 8 bytes; as a key of a row, in groups of 7 bits.
+fn as_sqlite_writes(id: i64) -> [Vec<u8>; 2] {
+    let mut varint = vec![(id & 0x7f) as u8];
+    let mut rest = id >> 7;
+    while rest > 0 {
+        varint.insert(0, (rest & 0x7f) as u8 | 0x80);
+        rest >>= 7;
+    }
+    [id.to_be_bytes().to_vec(), varint]
+}
+
+/// With `secure_delete`, which HumemDB sets, nothing of a deleted row is left in the file: not its vector, its code, or its id.
+#[test]
+fn a_deleted_row_leaves_nothing_in_the_file() {
+    // fewer rows than the graph starts at, and more
+    for rows in [10i64, 400] {
+        let dir = Dir::new(&format!("erased-{rows}"));
+        let mut r = Rng(29);
+        let c = open(&dir.db());
+        c.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))
+            .unwrap();
+        create(&c, Metric::L2);
+        // ids whose bytes are not found by chance
+        let id = |n: i64| 0x005a_c3e1_9b7d_4000 + n;
+        for n in 0..rows {
+            insert(&c, id(n), &r.vector());
+        }
+        let vectors = common::rows(&c);
+        let mut traces: Vec<(String, Vec<u8>)> = Vec::new();
+        // some deleted, one set to NULL, one given another vector
+        let gone: Vec<i64> = (0..rows).step_by(3).map(id).collect();
+        for &g in gone.iter().chain([&id(1), &id(2)]) {
+            traces.push((format!("vector of {g}"), blob(&vectors[&g])));
+            let code: Option<Vec<u8>> = c
+                .query_row(
+                    "SELECT code FROM humemdb_vector_i_code WHERE id = ?1",
+                    [g],
+                    |r| r.get(0),
+                )
+                .ok();
+            traces.extend(code.map(|code| (format!("code of {g}"), code)));
+        }
+        let mut ids = Vec::new();
+        for &g in &gone {
+            ids.extend(as_sqlite_writes(g).map(|b| (format!("id {g}"), b)));
+            c.execute("DELETE FROM t WHERE id = ?1", [g]).unwrap();
+        }
+        c.execute("UPDATE t SET v = NULL WHERE id = ?1", [id(1)])
+            .unwrap();
+        c.execute(
+            "UPDATE t SET v = ?1 WHERE id = ?2",
+            params![blob(&r.vector()), id(2)],
+        )
+        .unwrap();
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let file = std::fs::read(dir.db()).unwrap();
+        let left = |file: &[u8], traces: &[(String, Vec<u8>)]| -> Vec<String> {
+            traces
+                .iter()
+                .filter(|(_, b)| file.windows(b.len()).any(|w| w == b))
+                .map(|t| t.0.clone())
+                .collect()
+        };
+        assert_eq!(left(&file, &traces), Vec::<String>::new(), "{rows} rows");
+        // SQLite keeps the keys of deleted rows of a table, the caller's own too, to steer by in its b-tree until the pages are
+        // written anew: ids are looked for after a VACUUM, which shows that no row holds one
+        c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let file = std::fs::read(dir.db()).unwrap();
+        assert_eq!(left(&file, &ids), Vec::<String>::new(), "{rows} rows");
+        // the point where a walk starts is no row's code
+        let copies: i64 = c
+            .query_row(
+                "SELECT count(*) FROM humemdb_vector_i_code WHERE slot > 0 AND code = \
+                 (SELECT code FROM humemdb_vector_i_code WHERE slot = 0)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(copies, 0);
+    }
+}
+
+#[test]
+fn an_index_of_a_newer_format_is_refused() {
+    let dir = Dir::new("newer");
+    let (c, mut r) = filled(&dir, 300);
+    c.execute(
+        "UPDATE humemdb_vector_i_meta SET v = 2 WHERE k = 'format'",
+        [],
+    )
+    .unwrap();
+    for e in [
+        search(&c, &r.vector(), 1).unwrap_err(),
+        c.execute("INSERT INTO t(id, v) VALUES(999, ?1)", [blob(&r.vector())])
+            .unwrap_err(),
+    ] {
+        assert!(e.to_string().contains("newer"), "{e}");
+    }
+    drop_index(&c, "i").unwrap();
+}
+
+/// A filtered search after many changes finds the nearest of the allowed rows.
+#[test]
+fn a_filtered_search_after_many_changes() {
+    let dir = Dir::new("filtered-churn");
+    let (c, mut r) = filled(&dir, 1000);
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=1000 {
+        match id % 3 {
+            0 => {
+                c.execute("DELETE FROM t WHERE id = ?1", [id]).unwrap();
+                insert(&c, 1000 + id, &r.vector());
+            }
+            1 => {
+                c.execute(
+                    "UPDATE t SET v = ?1 WHERE id = ?2",
+                    params![blob(&r.vector()), id],
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    c.execute_batch("COMMIT").unwrap();
+    let rows = common::rows(&c);
+    let (mut found, mut of) = (0, 0);
+    for round in 0..40 {
+        let q = r.vector();
+        let allowed: Vec<i64> = rows
+            .keys()
+            .copied()
+            .filter(|_| r.below(4) < 1 + round % 3)
+            .collect();
+        let mut right: Vec<(f64, i64)> = allowed
+            .iter()
+            .map(|id| (common::cosine(&q, &rows[id]), *id))
+            .collect();
+        right.sort_by(|a, b| a.0.total_cmp(&b.0));
+        right.truncate(10);
+        let got: Vec<i64> = c
+            .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, 10, ?2)")
+            .unwrap()
+            .query_map(params![blob(&q), format!("{allowed:?}")], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        found += right.iter().filter(|x| got.contains(&x.1)).count();
+        of += right.len();
+    }
+    assert!(found * 100 >= of * 95, "{found} of {of}");
+}
+
+/// An interrupt at any point of a write or a search is an error and no more.
+#[test]
+fn an_interrupted_write_or_search_leaves_the_index_right() {
+    let dir = Dir::new("interrupted");
+    let (mut c, mut r) = filled(&dir, 300);
+    let (mut failed, mut id) = (0, 1000);
+    for every in [1, 3, 10, 30, 100, 300, 1000, 3000] {
+        for in_transaction in [false, true] {
+            if in_transaction {
+                c.execute_batch("BEGIN").unwrap();
+            }
+            id += 1;
+            c.progress_handler(every, Some(|| true)).unwrap();
+            let results = [
+                c.execute(
+                    "INSERT INTO t(id, v) VALUES(?1, ?2)",
+                    params![id, blob(&r.vector())],
+                )
+                .map(drop),
+                c.execute("DELETE FROM t WHERE id = ?1", [id - 900])
+                    .map(drop),
+                search(&c, &r.vector(), 10).map(drop),
+            ];
+            c.progress_handler(0, None::<fn() -> bool>).unwrap();
+            for e in results.into_iter().filter_map(Result::err) {
+                assert!(e.to_string().contains("interrupt"), "{e}");
+                failed += 1;
+            }
+            if !c.is_autocommit() {
+                c.execute_batch("COMMIT").unwrap();
+            }
+            walked(&c, &r.vector(), 10);
+        }
+    }
+    assert!(failed > 0);
+}
+
+/// Rows that go and come again and again do not grow the graph.
+#[test]
+fn cycles_of_deletes_and_inserts_do_not_grow_the_index() {
+    let dir = Dir::new("cycles");
+    let (c, mut r) = filled(&dir, 600);
+    let size = |c: &Connection| -> (i64, i64) {
+        c.query_row(
+            "SELECT (SELECT max(slot) FROM humemdb_vector_i_code), page_count FROM pragma_page_count",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    let mut early = (0, 0);
+    let mut next = 601;
+    // the log of writes grows until it holds 10,000 of them
+    for cycle in 1..=24 {
+        c.execute_batch(
+            "BEGIN; DELETE FROM t WHERE id IN (SELECT id FROM t ORDER BY id LIMIT 300)",
+        )
+        .unwrap();
+        for _ in 0..300 {
+            insert(&c, next, &r.vector());
+            next += 1;
+        }
+        c.execute_batch("COMMIT").unwrap();
+        if cycle == 20 {
+            early = size(&c);
+        }
+    }
+    let late = size(&c);
+    assert!(
+        late.0 * 5 <= early.0 * 6 && late.1 * 5 <= early.1 * 6,
+        "{early:?} then {late:?}"
+    );
+    walked(&c, &r.vector(), 10);
+}
+
+/// The largest and smallest numbers that `f32` holds.
+#[test]
+fn huge_and_tiny_numbers() {
+    for metric in [Metric::Cosine, Metric::L2] {
+        let dir = Dir::new(&format!("extreme-{metric:?}"));
+        let (mut r, c) = (Rng(41), open(&dir.db()));
+        create(&c, metric);
+        for id in 1..=300 {
+            insert(&c, id, &r.vector());
+        }
+        for (id, x) in (1000..).zip([1e-45f32, 1e-30, 1e17, 3e38, -3e38]) {
+            let mut v = r.vector();
+            v[0] = x;
+            v[1] = if x.abs() > 1.0 { -x } else { x };
+            if metric == Metric::L2 && x.abs() > 1e18 {
+                let put = c.execute("INSERT INTO t(id, v) VALUES(?1, ?2)", params![id, blob(&v)]);
+                assert!(put.unwrap_err().to_string().contains("too long"), "{x}");
+                assert!(search(&c, &v, 5).is_err(), "{x}");
+                continue;
+            }
+            insert(&c, id, &v);
+            // (for cosine, the two largest point the same way: several rows are at distance 0)
+            let got = search(&c, &v, 5).unwrap();
+            assert!(got.iter().any(|g| g.0 == id), "{metric:?} {x}: {got:?}");
+            assert!(got[0].1.is_finite(), "{metric:?} {x}: {got:?}");
+        }
+        let exact = open_with(&dir.db(), usize::MAX, 0);
+        let right = (0..30)
+            .filter(|_| {
+                let q = r.vector();
+                let want = search(&exact, &q, 10).unwrap();
+                let got = search(&c, &q, 10).unwrap();
+                got.iter().filter(|g| want.contains(g)).count() >= 9
+            })
+            .count();
+        assert!(right >= 27, "{metric:?}: {right}");
+        let mut v = r.vector();
+        v[0] = f32::INFINITY;
+        assert!(
+            c.execute("INSERT INTO t(id, v) VALUES(2000, ?1)", [blob(&v)])
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn the_index_stays_through_vacuum_and_other_changes_of_the_schema() {
+    let dir = Dir::new("schema");
+    let (c, mut r) = filled(&dir, 300);
+    walked(&c, &r.vector(), 10);
+    let other = open(&dir.db());
+    for (who, sql) in [
+        (&c, "VACUUM"),
+        (&c, "ALTER TABLE t ADD COLUMN more TEXT"),
+        (&other, "CREATE TABLE x(a); CREATE INDEX x_a ON x(a)"),
+        (&other, "VACUUM"),
+    ] {
+        who.execute_batch(sql).unwrap();
+        walked(&c, &r.vector(), 10);
+        walked(&other, &r.vector(), 10);
+    }
+    let v = r.vector();
+    insert(&c, 500, &v);
+    assert_eq!(search(&other, &v, 1).unwrap()[0].0, 500);
+}
+
+#[test]
+fn a_k_of_zero_or_less() {
+    let dir = Dir::new("k");
+    let (c, mut r) = filled(&dir, 300);
+    let q = r.vector();
+    assert!(search(&c, &q, 0).unwrap().is_empty());
+    let e = c
+        .prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, -1)")
+        .unwrap()
+        .query_row([blob(&q)], |r| r.get::<_, i64>(0))
+        .unwrap_err();
+    assert!(e.to_string().contains("negative"), "{e}");
+}
+
+/// A join of the search with its table runs the search once, as the outer loop.
+#[test]
+fn a_join_runs_the_search_once() {
+    let dir = Dir::new("join");
+    let (c, mut r) = filled(&dir, 300);
+    for analyzed in [false, true] {
+        if analyzed {
+            c.execute_batch("ANALYZE").unwrap();
+        }
+        for from in [
+            "humemdb_vector_search('i', ?1, 5) AS s JOIN t ON t.id = s.rowid",
+            "t JOIN humemdb_vector_search('i', ?1, 5) AS s ON t.id = s.rowid",
+        ] {
+            let plan: Vec<String> = c
+                .prepare(&format!("EXPLAIN QUERY PLAN SELECT t.id FROM {from}"))
+                .unwrap()
+                .query_map([blob(&r.vector())], |r| r.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan[0].contains("VIRTUAL TABLE"),
+                "{analyzed} {from}: {plan:?}"
+            );
+        }
+    }
+}
+
+/// What another process wrote is seen, also when it wrote more than the log keeps.
+#[test]
+fn writing_child() {
+    let Some(path) = std::env::var_os("HUMEMDB_VECTOR_WRITE") else {
+        return;
+    };
+    let c = open(path.as_ref());
+    let mut r = Rng(53);
+    c.execute_batch("BEGIN; DELETE FROM t WHERE id <= 50")
+        .unwrap();
+    for id in 1000..1100 {
+        insert(&c, id, &r.vector());
+    }
+    let more: usize = std::env::var("HUMEMDB_VECTOR_MORE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    for i in 0..more {
+        c.execute(
+            "UPDATE t SET v = ?1 WHERE id = ?2",
+            params![blob(&r.vector()), 100 + (i % 200) as i64],
+        )
+        .unwrap();
+    }
+    c.execute_batch("COMMIT").unwrap();
+}
+
+#[test]
+fn the_writes_of_another_process_are_seen() {
+    for more in [0, 10_100] {
+        let dir = Dir::new(&format!("processes-{more}"));
+        let (c, mut r) = filled(&dir, 300);
+        walked(&c, &r.vector(), 10);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "writing_child", "--test-threads=1"])
+            .env("HUMEMDB_VECTOR_WRITE", dir.db())
+            .env("HUMEMDB_VECTOR_MORE", more.to_string())
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        for (id, v) in common::rows(&c)
+            .into_iter()
+            .filter(|x| x.0 >= 1000)
+            .take(20)
+        {
+            assert_eq!(search(&c, &v, 1).unwrap()[0].0, id);
+        }
+        for _ in 0..10 {
+            walked(&c, &r.vector(), 10);
+        }
+    }
+}
+
+/// A table of an attached database that has an index of its own is not written into the index of `main` by mistake.
+#[test]
+fn a_write_through_attach_fails() {
+    let (dir, other) = (Dir::new("attach"), Dir::new("attach-other"));
+    let (c, _) = filled(&dir, 40);
+    let (o, mut r) = filled(&other, 40);
+    o.close().unwrap();
+    c.execute("ATTACH ?1 AS o", [other.db().to_str().unwrap()])
+        .unwrap();
+    let written = c.execute("INSERT INTO o.t(id, v) VALUES(99, ?1)", [blob(&r.vector())]);
+    assert!(written.is_err(), "{written:?}");
 }

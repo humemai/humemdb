@@ -178,18 +178,20 @@ pub fn create_index(
     };
     let p = index::prefix(name);
     let (t, c, k) = (quoted(table), quoted(&column), quoted(&key));
-    let call = |row: &str| format!("INSERT INTO {ROW}(name, id) VALUES('{name}', {row}.{k});");
+    // which index the triggers are of: those of an attached database must not write into an index of `main`
+    let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
+    let into = format!("INSERT INTO {ROW}(name, id, incarnation)");
+    let call = |row: &str| format!("{into} VALUES('{name}', {row}.{k}, {incarnation});");
     // the row under the old key, where the key is another one now
-    let moved = format!(
-        "INSERT INTO {ROW}(name, id) SELECT '{name}', OLD.{k} WHERE OLD.{k} IS NOT NEW.{k};"
-    );
+    let moved =
+        format!("{into} SELECT '{name}', OLD.{k}, {incarnation} WHERE OLD.{k} IS NOT NEW.{k};");
     whole(conn, || {
         conn.execute_batch(&format!(
             "CREATE TABLE main.{p}_meta(k TEXT PRIMARY KEY, v);
              CREATE TABLE main.{p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
              CREATE TABLE main.{p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
-             CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
-             CREATE TABLE main.{p}_first(n INTEGER PRIMARY KEY, v BLOB NOT NULL);
+             CREATE TABLE main.{p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER);
+             CREATE TABLE main.{p}_first(id INTEGER PRIMARY KEY, v BLOB NOT NULL);
              CREATE INDEX main.{p}_column ON {t}({c}) WHERE 0;
              CREATE TRIGGER main.{p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER main.{p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
@@ -203,10 +205,8 @@ pub fn create_index(
         put.execute(("key", &key))?;
         put.execute(("dimensions", dimensions as i64))?;
         put.execute(("metric", metric.name()))?;
-        conn.execute(
-            &format!("INSERT INTO main.{p}_meta(k, v) VALUES('incarnation', random() | 1)"),
-            [],
-        )?;
+        put.execute(("format", index::FORMAT))?;
+        put.execute(("incarnation", incarnation))?;
         conn.execute(
             &format!(
                 "INSERT INTO main.{p}_meta(k, v) SELECT 'trigger:' || name, sql FROM main.sqlite_schema \
@@ -328,6 +328,59 @@ mod tests {
         let cosine = shared.store.read().coder.as_ref().map(|c| c.cosine());
         assert_eq!(cosine, Some(false));
         drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A child of a fork gets a shared copy of its own, with a reader connection of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_of_a_fork_gets_its_own_copy() {
+        // a lock that another test's thread holds at the fork is never let go in the child: fork in a process that runs no other
+        if std::env::var_os("HUMEMDB_VECTOR_FORK").is_none() {
+            let alone = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--test-threads=1"])
+                .arg("sqlite::tests::a_child_of_a_fork_gets_its_own_copy")
+                .env("HUMEMDB_VECTOR_FORK", "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&alone.stdout);
+            assert!(
+                alone.status.success() && said.contains("1 passed"),
+                "{said}"
+            );
+            return;
+        }
+        let (path, conn, session) = indexed("fork", "WAL");
+        insert(&conn, 301);
+        let parents = session.used.lock()["humemdb_vector_i"].shared.clone();
+        // SAFETY: the child opens its own connection and leaves with `_exit`
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            let own = Connection::open(&path).unwrap();
+            let session = Arc::new(Session {
+                tuning: Tuning::default(),
+                used: Mutex::default(),
+            });
+            add(&own, session.clone()).unwrap();
+            insert(&own, 302);
+            let same = Arc::ptr_eq(&session.used.lock()["humemdb_vector_i"].shared, &parents);
+            // SAFETY: ends the child without running what the parent's process would run at its end
+            unsafe { libc::_exit(i32::from(same)) };
+        }
+        assert!(child > 0);
+        let mut status = -1;
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        // SAFETY: `status` is written by the call
+        while unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) } == 0 {
+            if std::time::Instant::now() > end {
+                // SAFETY: the child of this test
+                unsafe { libc::kill(child, libc::SIGKILL) };
+                panic!("the child did not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(status, 0, "the child used its parent's copy");
+        drop((parents, conn));
         std::fs::remove_file(path).unwrap();
     }
 

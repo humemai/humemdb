@@ -10,6 +10,8 @@ pub struct Source {
     /// The alias, the table's name, or the name generated for a subquery without one.
     pub name: String,
     pub cols: Vec<Col>,
+    /// A table or view of the schema, under its own name or an alias: what `main.name.column` can mean.
+    pub table: bool,
 }
 
 /// What one part of the statement holds, for the rules on integer sums (#738, #768) and products (#823).
@@ -34,6 +36,8 @@ pub struct Seen {
     pub choice: bool,
     /// A window function.
     pub window: bool,
+    /// A compound `SELECT`.
+    pub compound: bool,
 }
 
 impl Seen {
@@ -47,6 +51,7 @@ impl Seen {
         self.named |= other.named;
         self.choice |= other.choice;
         self.window |= other.window;
+        self.compound |= other.compound;
     }
 }
 

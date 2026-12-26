@@ -105,6 +105,20 @@ pub fn comparison(l: Operand, r: Operand) -> R<()> {
     Ok(())
 }
 
+/// A column of a compound `SELECT`, from what two of its parts have there. SQLite keeps the type of each value and
+/// DuckDB casts the column to one type, so both parts have the same type, or one of them only NULL.
+pub fn same_column(a: Ex, b: Ex) -> R<Ex> {
+    if [a.t, b.t].iter().any(|t| matches!(t, T::Unknown | T::Blob)) {
+        return Err("an unknown value or a BLOB in a column of a compound SELECT".into());
+    }
+    match (a.t, b.t) {
+        _ if a == b => Ok(a),
+        (T::Null, _) => Ok(b),
+        (_, T::Null) => Ok(a),
+        _ => Err("a column of a compound SELECT with another type in one part than in another, which SQLite keeps row by row".into()),
+    }
+}
+
 /// `IN (a, b, ...)`, a list without columns.
 pub fn in_list(l: Operand, items: &[Operand]) -> R<()> {
     let k = kind(l.ex);

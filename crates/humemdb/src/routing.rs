@@ -2604,7 +2604,6 @@ mod tests {
             "SELECT rowid FROM t",
             "SELECT true",
             "SELECT 9223372036854775808",
-            "SELECT a FROM t UNION SELECT b FROM u",
             "SELECT \"max\"(1, 2)",
             "SELECT a FROM t WHERE a = '5.5'",
             "SELECT a FROM t WHERE x BETWEEN 1 AND 2e-3",
@@ -2616,7 +2615,6 @@ mod tests {
             "SELECT a FROM t WHERE a IS NOT (SELECT NULL)",
             "SELECT (a = 'x') + 1 FROM t",
             "SELECT -(a = 'x') FROM t",
-            "WITH c AS (SELECT 1) SELECT * FROM c",
             "DELETE FROM t",
             "",
         ] {

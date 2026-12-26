@@ -311,6 +311,8 @@ fn parse(detail: &str) -> Option<Step> {
         Some(name) => (name, true),
         None => (name, false),
     };
+    // a table behind its schema, where a `WITH` has its name too
+    let name = name.strip_prefix("main.").unwrap_or(name);
     let name = name
         .split(" AS ")
         .next()
@@ -465,6 +467,7 @@ pub(crate) fn estimate(
     drop(plan);
 
     let words = words(sql);
+    let made_names: HashSet<String> = made.iter().map(|(_, name)| name.clone()).collect();
     let mut est = Estimate::default();
     let mut read: HashSet<String> = HashSet::new();
     if groups.is_empty() {
@@ -494,8 +497,9 @@ pub(crate) fn estimate(
         let mut loops = 1.0_f64;
         for s in steps {
             let Some(table) = resolve(&s.name, tables, &words) else {
-                // a subquery that is read a second time, at another place of the plan
-                if made.iter().any(|(_, name)| *name == s.name) {
+                // a subquery that is read a second time, at another place of the plan, or under an alias (`FROM
+                // recent AS r` of a table of `WITH`); and the one row of a `SELECT` without a table
+                if resolve(&s.name, &made_names, &words).is_some() || s.name == "constant row" {
                     continue;
                 }
                 return Ok(Ok(None));
@@ -679,6 +683,65 @@ mod tests {
                 .unwrap();
             let est = est.unwrap_or_else(|| panic!("not sized: {sql}"));
             assert_eq!((est.touched, est.may_end_early), (touched, early), "{sql}");
+        }
+    }
+
+    /// Tables of `WITH` and compound selects are sized too, so that the automatic choice can send them to the copy
+    /// (#857): under another name, read twice, and with the name of a table of the schema.
+    #[test]
+    fn a_read_with_with_or_a_compound_is_sized() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE w (id INTEGER PRIMARY KEY, g INTEGER, n INTEGER); CREATE INDEX w_g ON w (g); \
+             CREATE TABLE a (id INTEGER PRIMARY KEY, g INTEGER); \
+             WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 1000) INSERT INTO w SELECT i, i % 9, i FROM c; \
+             INSERT INTO a SELECT id, g FROM w WHERE id < 101",
+        )
+        .unwrap();
+        let grouped = "SELECT g, count(*) AS c FROM w GROUP BY g";
+        for (sql, rows) in [
+            (
+                format!("WITH q AS ({grouped}) SELECT * FROM q AS x"),
+                1000.0,
+            ),
+            (
+                format!("WITH q AS ({grouped}) SELECT * FROM q x JOIN q AS y ON y.g = x.g"),
+                1000.0,
+            ),
+            (
+                format!(
+                    "WITH q AS MATERIALIZED ({grouped}) SELECT (SELECT max(c) FROM q), x.g FROM q AS x"
+                ),
+                1000.0,
+            ),
+            (
+                "WITH a AS (SELECT g FROM main.a GROUP BY g) SELECT * FROM a AS x, a".to_string(),
+                100.0,
+            ),
+            (
+                "WITH q AS (SELECT 1 AS one) SELECT one, n FROM q, w".to_string(),
+                1000.0,
+            ),
+            (
+                "SELECT g FROM w UNION SELECT g FROM a ORDER BY 1".to_string(),
+                1100.0,
+            ),
+            (
+                "SELECT g FROM w UNION ALL SELECT g FROM a UNION ALL SELECT 1".to_string(),
+                1100.0,
+            ),
+            (
+                "SELECT g FROM w INTERSECT SELECT g FROM a EXCEPT SELECT n FROM w".to_string(),
+                1100.0,
+            ),
+        ] {
+            let (_, facts) = db.facts().unwrap();
+            let est = db
+                .snapshot(|c| estimate(c, &sql, &[], &facts))
+                .unwrap()
+                .unwrap();
+            let est = est.unwrap_or_else(|| panic!("not sized: {sql}"));
+            assert_eq!(est.duck_rows, rows, "{sql}");
         }
     }
 

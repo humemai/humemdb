@@ -6,11 +6,15 @@
 //! share a node or relationship, the earlier rows become a `MATERIALIZED` table, computed once,
 //! and each way to match the pattern keeps only the keys that table holds. The filter is an `IN`,
 //! which drops rows the join would drop and repeats none, so the join stays as it was.
+//!
+//! A path without an upper bound is such a relation wherever it stands: its recursive table starts
+//! from every node of a table. Where it starts at a node the two share, its seed keeps only the
+//! keys the earlier rows hold, however many those rows are.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{Affinity, Collation, Mapping, RelationshipOrigin};
-use crate::plan::{Plan, SExpr, SqlFn, SqlOp};
+use crate::plan::{Plan, SExpr, SqlFn, SqlOp, WalkPlan};
 use crate::prune::{each_expr, each_plan, expr_each, parts, read_by, refs, top_names};
 
 /// The name of a table of earlier rows, before its number.
@@ -77,6 +81,7 @@ fn restrict_join(
         right,
         outer,
         on,
+        in_order,
     } = p
     else {
         return;
@@ -91,11 +96,23 @@ fn restrict_join(
         Plan::Union { inputs, .. } => inputs.iter_mut().collect(),
         // SQLite merges one SELECT of one table into the join, and one of several tables too
         // where the join is inner
-        one @ Plan::Project { .. } if *outer && tables(one).len() > 1 => vec![one],
+        one @ Plan::Project { .. }
+            if !walks(one).is_empty() || (*outer && tables(one).len() > 1) =>
+        {
+            vec![one]
+        }
         _ => return,
     };
+    let keys = shared_keys(on, alias, shared);
+    // every way to match a pattern walks the same steps
+    if branches.iter().any(|b| !walks(b).is_empty()) {
+        if restrict_walks(left, &mut branches, &keys, m, rows) {
+            *in_order = !*outer;
+        }
+        return;
+    }
     // earlier rows that may be most of a table: searching from each costs more than one pass
-    if !few(left, m) {
+    if !few(left, m, rows) {
         return;
     }
     // a pattern that looks a value up starts from it, which may be far less than the earlier rows
@@ -105,25 +122,9 @@ fn restrict_join(
     if own.into_iter().any(|t| looks_up(t, alias)) {
         return;
     }
-    let mut equal = Vec::new();
-    conjuncts(on, &mut equal);
-    let keys: Vec<(SExpr, &str)> = equal
-        .into_iter()
-        .filter_map(|e| match e {
-            SExpr::Binary(SqlOp::Eq, earlier, later) => match later.as_ref() {
-                SExpr::Column { alias: a, name }
-                    if a == alias && shared.contains(&(a.clone(), name.clone())) =>
-                {
-                    Some(((**earlier).clone(), name.as_str()))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
     // rows in the order of an ORDER BY or of a search stay where they are: in a table of their
     // own, SQLite may read a UNION ALL among them branch by branch, and lose the order
-    if ordered(left) {
+    if ordered(left, rows) {
         return;
     }
     let (named_once, width) = size(left, rows);
@@ -152,21 +153,150 @@ fn restrict_join(
     }
 }
 
+/// What the join `on` compares of the earlier rows with the columns of the pattern `alias` that
+/// hold a variable the two share.
+fn shared_keys<'a>(on: &'a SExpr, alias: &str, shared: &Shared) -> Vec<(SExpr, &'a str)> {
+    let mut equal = Vec::new();
+    conjuncts(on, &mut equal);
+    equal
+        .into_iter()
+        .filter_map(|e| match e {
+            SExpr::Binary(SqlOp::Eq, earlier, later) => match later.as_ref() {
+                SExpr::Column { alias: a, name }
+                    if a == alias && shared.contains(&(a.clone(), name.clone())) =>
+                {
+                    Some(((**earlier).clone(), name.as_str()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Seeds each walk of `branches` that starts at a node of the earlier rows with the keys those
+/// rows hold, and makes the rows a table. Returns whether the rows are in an order that the join
+/// now has to keep.
+fn restrict_walks(
+    left: &mut Plan,
+    branches: &mut [&mut Plan],
+    keys: &[(SExpr, &str)],
+    m: &Mapping,
+    rows: &mut Vec<(String, Plan)>,
+) -> bool {
+    // in a table of their own, ordered rows keep their order when the join reads them first; where
+    // the order comes from deeper inside them, they stay as they are
+    let ordered = ordered(left, rows);
+    if ordered && !in_order(left, rows) {
+        return false;
+    }
+    let name = format!("{ROWS}{}", rows.len() + 1);
+    // the branch, the walk, the column of its seed, and the keys to keep there
+    let mut found = Vec::new();
+    for (i, branch) in branches.iter().enumerate() {
+        let mut terms = Vec::new();
+        if let Plan::Project { input, .. } = &**branch
+            && let Plan::Filter { predicate, .. } = input.as_ref()
+        {
+            conjuncts(predicate, &mut terms);
+        }
+        for walk in walks(branch) {
+            let seeded = keys.iter().find_map(|(earlier, column)| {
+                let SExpr::InRows(own, held) = filter(branch, column, earlier, &name, m)? else {
+                    return None;
+                };
+                let start = terms.iter().find_map(|t| seed_column(t, &own, walk))?;
+                Some((start.to_owned(), held))
+            });
+            if let Some((start, held)) = seeded {
+                found.push((i, walk.to_owned(), start, held));
+            }
+        }
+    }
+    let (named_once, width) = size(left, rows);
+    if found.is_empty()
+        || (found.len() + 1).saturating_mul(named_once) > MAX_NAMED
+        || width > MAX_COLUMNS
+    {
+        return false;
+    }
+    for (i, walk, start, held) in found {
+        let Some(walk) = walk_mut(branches[i], &walk) else {
+            continue;
+        };
+        let Plan::Project { items, .. } = &walk.seed else {
+            continue;
+        };
+        if let Some((key, _)) = items.iter().find(|(_, n)| *n == start) {
+            let term = SExpr::InRows(Box::new(key.clone()), held);
+            restrict(&mut walk.seed, term);
+        }
+    }
+    let scan = Plan::Scan {
+        table: name.clone(),
+        alias: name.clone(),
+    };
+    let earlier_rows = std::mem::replace(left, scan);
+    rows.push((name, earlier_rows));
+    ordered
+}
+
+/// The walks that one branch of a pattern joins, by their alias.
+fn walks(branch: &Plan) -> Vec<&str> {
+    match branch {
+        Plan::Project { input, .. } | Plan::Filter { input, .. } => walks(input),
+        Plan::Join { left, right, .. } => {
+            let mut out = walks(left);
+            if let Plan::Walk { alias, .. } = right.as_ref() {
+                out.push(alias);
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn walk_mut<'p>(p: &'p mut Plan, name: &str) -> Option<&'p mut WalkPlan> {
+    match p {
+        Plan::Walk { walk, alias } => (alias == name).then(|| walk.as_mut()),
+        p => parts(p).1.into_iter().find_map(|c| walk_mut(c, name)),
+    }
+}
+
+/// The column of the walk `walk` that the term joins to `key`, when it is one of its start.
+fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> {
+    let SExpr::Binary(SqlOp::Eq, a, b) = term else {
+        return None;
+    };
+    match b.as_ref() {
+        SExpr::Unindexed(column) if a.as_ref() == key => match column.as_ref() {
+            SExpr::Column { alias, name } if alias == walk && name.starts_with('s') => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The largest literal `LIMIT` that makes the rows before it few.
 const MAX_FEW: i64 = 100;
 
 /// Whether the rows of `p` are few however large the graph is: each part of them holds a node
 /// found by a whole unique key, or is what a `LIMIT` of at most [`MAX_FEW`] leaves, and everything
 /// else is reached from those. A range, an `IN` list, or any other equality may keep most of a
-/// table, and then the pattern is read whole.
-fn few(p: &Plan, m: &Mapping) -> bool {
-    let mut graph = Joined::default();
+/// table, and then the pattern is read whole. `rows` are the tables of rows made so far.
+pub(crate) fn few(p: &Plan, m: &Mapping, rows: &[(String, Plan)]) -> bool {
+    let mut graph = Joined {
+        rows,
+        ..Joined::default()
+    };
     graph.read(p, m) && graph.all_found(m)
 }
 
 /// The tables that the earlier rows read and the terms that join them.
 #[derive(Default)]
 struct Joined<'p> {
+    /// The tables of rows made so far.
+    rows: &'p [(String, Plan)],
     /// Each alias that reads rows, with its table where it is one of the database.
     sources: BTreeMap<&'p str, Option<&'p str>>,
     /// The columns of each relation that another one is made of.
@@ -183,7 +313,11 @@ impl<'p> Joined<'p> {
             Plan::Unit => true,
             Plan::Scan { table, alias } => {
                 if table.starts_with(ROWS) {
-                    self.few.insert(ROWS);
+                    // a table made for a walk may hold any number of rows
+                    let all = self.rows;
+                    if all.iter().any(|(n, r)| n == table && few(r, m, all)) {
+                        self.few.insert(ROWS);
+                    }
                     self.sources.insert(ROWS, None);
                 } else {
                     self.sources.insert(alias, Some(table));
@@ -205,11 +339,15 @@ impl<'p> Joined<'p> {
                 right,
                 outer,
                 on,
+                ..
             } => {
                 // a lookup in an OPTIONAL MATCH drops none of the rows before it: they are few
                 // by themselves, or not at all
                 let before = if *outer {
-                    let mut own = Joined::default();
+                    let mut own = Joined {
+                        rows: self.rows,
+                        ..Joined::default()
+                    };
                     if !(own.read(left, m) && own.all_found(m)) {
                         return false;
                     }
@@ -354,8 +492,35 @@ fn whole_key(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
         })
 }
 
-fn ordered(p: &mut Plan) -> bool {
-    matches!(p, Plan::Sort { .. } | Plan::Search { .. }) || parts(p).1.into_iter().any(ordered)
+/// Whether an `ORDER BY` or a search set an order somewhere in `p`.
+fn ordered(p: &mut Plan, rows: &[(String, Plan)]) -> bool {
+    match p {
+        Plan::Sort { .. } | Plan::Search { .. } => true,
+        Plan::Scan { table, .. } => rows
+            .iter()
+            .any(|(n, r)| n == table && ordered(&mut r.clone(), rows)),
+        p => parts(p).1.into_iter().any(|c| ordered(c, rows)),
+    }
+}
+
+/// Whether the order of the rows of `p` is that of an `ORDER BY` with nothing but projections,
+/// limits, filters, and joins that keep it above it.
+fn in_order(p: &Plan, rows: &[(String, Plan)]) -> bool {
+    match p {
+        Plan::Sort { .. } => true,
+        Plan::Derived { input, .. }
+        | Plan::Project { input, .. }
+        | Plan::Limit { input, .. }
+        | Plan::Filter { input, .. } => in_order(input, rows),
+        Plan::Join {
+            left,
+            outer,
+            in_order: kept,
+            ..
+        } => (*kept || *outer) && in_order(left, rows),
+        Plan::Scan { table, .. } => rows.iter().any(|(n, r)| n == table && in_order(r, rows)),
+        _ => false,
+    }
 }
 
 fn has_constant(e: &SExpr) -> bool {
@@ -413,6 +578,7 @@ fn tables(branch: &Plan) -> Vec<(&str, &str)> {
             t
         }
         Plan::Project { input, .. } | Plan::Filter { input, .. } => tables(input),
+        Plan::Join { left, right, .. } if matches!(**right, Plan::Walk { .. }) => tables(left),
         _ => Vec::new(),
     }
 }

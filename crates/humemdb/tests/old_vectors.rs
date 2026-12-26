@@ -505,3 +505,50 @@ fn a_trigger_that_is_not_as_recorded_stays_until_the_index_is_dropped() {
         [ids(&[1])]
     );
 }
+
+/// A person's trigger may have the name that one of an old index had.
+#[test]
+fn a_trigger_of_a_person_under_the_name_of_an_old_one_is_left_alone() {
+    let old = Old::new("person");
+    let raw = rusqlite::Connection::open(old.file()).unwrap();
+    let name: String = raw
+        .query_row(
+            "SELECT object FROM humemdb_objects WHERE name = 'doc vectors' AND type = 'trigger' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(raw);
+    change(
+        &old,
+        &format!(
+            "PRAGMA writable_schema = ON; DELETE FROM sqlite_schema WHERE name = 'humemdb_vec_doc vectors'; \
+             PRAGMA writable_schema = RESET; \
+             CREATE TABLE \"humemdb_vec_doc vectors\"(vector); DROP TRIGGER \"{name}\"; \
+             CREATE TABLE other(id INTEGER PRIMARY KEY); \
+             CREATE TRIGGER \"{name}\" AFTER INSERT ON other BEGIN SELECT 1; END"
+        ),
+    );
+    let db = Database::open(old.file()).unwrap();
+    let _ = db.cypher("DROP INDEX `doc vectors`", &[]);
+    let kept =
+        format!("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = '{name}'");
+    assert_eq!(rows(&db, &kept), [ids(&[1])]);
+}
+
+/// A trigger may have the name of a table, so it does not keep an index from being made again.
+#[test]
+fn a_trigger_under_the_name_of_a_key_table_does_not_stop_the_conversion() {
+    let old = Old::new("named");
+    change(
+        &old,
+        "CREATE TABLE other(id INTEGER PRIMARY KEY); \
+         CREATE TRIGGER humemdb_key_note_v AFTER INSERT ON other BEGIN SELECT 1; END",
+    );
+    let db = Database::open(old.file()).unwrap();
+    db.cypher(
+        "CALL db.index.vector.queryNodes('note_v', 1, [1.0, 1.0]) YIELD node RETURN node.id",
+        &[],
+    )
+    .unwrap();
+}

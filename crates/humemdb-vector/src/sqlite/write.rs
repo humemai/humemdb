@@ -32,11 +32,14 @@ pub(super) fn listen(conn: &Connection) -> Result<()> {
 }
 
 /// SQLite reads a table or view that has the name of a module of this crate in place of the module.
+/// The transaction's is written to in `main` only, so a temporary table does not stand in for it.
 pub(super) fn refuse_shadows(conn: &Connection) -> Result<()> {
     let taken: Option<String> = conn
         .prepare_cached(
-            "SELECT name FROM (SELECT type, name FROM main.sqlite_schema UNION ALL SELECT type, name FROM temp.sqlite_schema) \
-             WHERE type IN ('table', 'view') AND name COLLATE NOCASE IN ('humemdb_vector_transaction', 'humemdb_vector_search')",
+            "SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view') \
+             AND name COLLATE NOCASE IN ('humemdb_vector_transaction', 'humemdb_vector_search') \
+             UNION ALL SELECT name FROM temp.sqlite_schema WHERE type IN ('table', 'view') \
+             AND name = 'humemdb_vector_search' COLLATE NOCASE",
         )?
         .query_row([], |r| r.get(0))
         .optional()?;

@@ -114,8 +114,8 @@ impl Connection {
     /// are on, which SQLite rewrites; they write to the `vec1` table where there is one.
     ///
     /// Whether a table has the name of the key table and is not as recorded: it leaves the record,
-    /// so that `DROP INDEX` does not take it. A trigger that is not as recorded stays in the record,
-    /// so that `DROP INDEX` removes it.
+    /// so that `DROP INDEX` does not take it. A trigger that is not as recorded, and still writes to
+    /// the table of the index, stays in the record, so that `DROP INDEX` removes it.
     fn detach_old(&self, name: &str, table: &str, vec1: bool) -> Result<bool> {
         let objects: Vec<(String, String)> = self
             .conn
@@ -141,15 +141,16 @@ impl Connection {
         let taken = self.conn.execute(
             "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR' \
              AND type = 'table' AND object <> ?2 AND EXISTS (SELECT 1 FROM main.sqlite_schema AS s \
-             WHERE s.name = humemdb_objects.object COLLATE NOCASE)",
+             WHERE s.type <> 'trigger' AND s.name = humemdb_objects.object COLLATE NOCASE)",
             [name, table],
         )?;
         if !vec1 {
             self.conn.execute(
                 "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR' \
                  AND NOT (type = 'trigger' AND EXISTS (SELECT 1 FROM main.sqlite_schema AS s \
-                 WHERE s.type = 'trigger' AND s.name = humemdb_objects.object))",
-                [name],
+                 WHERE s.type = 'trigger' AND s.name = humemdb_objects.object \
+                 AND instr(substr(s.sql, instr(s.sql, ' BEGIN ')), ?2)))",
+                [name, table],
             )?;
         }
         Ok(taken > 0)
@@ -188,10 +189,11 @@ impl Connection {
                 Step::Execute { sql, .. } => self.conn.execute_batch(sql),
                 // `make_vector_index` takes an index of this name for the one that is asked for
                 Step::CreateVectorIndex(new) => {
-                    if humemdb_vector::has_index(&self.conn, &new.index)? {
-                        return Ok(false);
+                    match humemdb_vector::has_index(&self.conn, &new.index) {
+                        Ok(true) => return Ok(false),
+                        Ok(false) => make_vector_index(&self.conn, new),
+                        Err(e) => Err(e),
                     }
-                    make_vector_index(&self.conn, new)
                 }
                 other => unreachable!("not a step of an index: {other:?}"),
             };

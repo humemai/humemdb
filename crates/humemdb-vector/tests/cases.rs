@@ -952,6 +952,13 @@ fn a_table_named_like_a_part_of_the_index_takes_no_write() {
         })
         .unwrap();
     assert_eq!(rows, 0);
+    // a temporary table of that name is not in the way
+    c.execute_batch(
+        "DROP TABLE humemdb_vector_transaction; CREATE TEMP TABLE humemdb_vector_transaction(humemdb_listens)",
+    )
+    .unwrap();
+    c.execute("INSERT INTO t(id, v) VALUES(302, ?1)", [blob(&v)])
+        .unwrap();
     // a view under the name of the search is refused when an index is made
     c.execute_batch(
         "DROP TABLE humemdb_vector_transaction; CREATE VIEW Humemdb_Vector_Search AS SELECT 1",

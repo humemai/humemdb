@@ -3731,7 +3731,9 @@ impl Connection {
         if let Some(left) = limits::left()
             && left < BUSY_TIMEOUT
         {
-            self.conn.busy_timeout(left)?;
+            // a little more than is left: SQLite counts its sleeps, and a wait that gave up
+            // must be one whose time is up
+            self.conn.busy_timeout(left + Duration::from_millis(5))?;
             self.short_wait.set(true);
         }
         Ok(())

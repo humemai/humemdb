@@ -162,29 +162,37 @@ fn the_time_limit_ends_the_wait_for_a_connection() {
     let dir = folder("wait");
     let mut options = Options::default();
     options.readers = 1;
+    options.duckdb = false;
     let db = filled(Database::open_with(dir.join("a.db"), options).unwrap());
-    let timed_out = |call: &(dyn Fn() -> humemdb::Result<()> + Sync)| {
+    let timed_out = |what: &str, call: &(dyn Fn() -> humemdb::Result<()> + Sync)| {
         let started = Instant::now();
         let out = time(100).run(call);
-        assert!(matches!(out, Err(Error::Timeout(_))), "{out:?}");
+        assert!(matches!(out, Err(Error::Timeout(_))), "{what}: {out:?}");
         assert!(started.elapsed() < Duration::from_secs(4));
     };
     // the writer, held by a block of another thread
     let block = db.begin().unwrap();
     std::thread::scope(|s| {
-        s.spawn(|| timed_out(&|| db.execute("DELETE FROM person", &[]).map(drop)));
+        s.spawn(|| {
+            timed_out("writer", &|| {
+                db.execute("DELETE FROM person", &[]).map(drop)
+            })
+        });
     });
     drop(block);
-    // the one reader, held by a read-only block
-    let block = db.begin_read().unwrap();
+    // the one reader, held by a long read of another thread
     std::thread::scope(|s| {
-        s.spawn(|| timed_out(&|| db.query("SELECT 1 FROM person", &[]).map(drop)));
+        let long = s.spawn(|| time(1500).run(|| db.read(FOREVER, &[])));
+        std::thread::sleep(Duration::from_millis(300));
+        timed_out("reader", &|| db.read("SELECT 1 FROM person", &[]).map(drop));
+        assert!(matches!(long.join().unwrap(), Err(Error::Timeout(_))));
     });
-    drop(block);
     // and another process's write lock, for which SQLite waits
     let other = Database::open(dir.join("a.db")).unwrap();
     let block = other.begin().unwrap();
-    timed_out(&|| db.execute("DELETE FROM person", &[]).map(drop));
+    timed_out("other process", &|| {
+        db.execute("DELETE FROM person", &[]).map(drop)
+    });
     drop(block);
     assert_eq!(people(&db), 3);
     let _ = std::fs::remove_dir_all(dir);
@@ -209,7 +217,7 @@ fn the_limits_hold_on_the_duckdb_copy() {
         .run(|| db.query_on(grouped, &[], Engine::DuckDb))
         .unwrap();
     assert_eq!((cut.rows.len(), cut.rows.truncated), (3, true));
-    let slow = "SELECT count(*) FROM t a, t b, t c WHERE a.g + b.g + c.g = 100";
+    let slow = "SELECT count(*) FROM t a, t b, t c WHERE (a.id + b.id + c.id) % 1000003 = 7";
     let started = Instant::now();
     let stopped = time(300)
         .run(|| db.query_on(slow, &[], Engine::DuckDb))

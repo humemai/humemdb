@@ -615,7 +615,7 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
 
-Refused with a message that says how to write it: `coalesce()` or `CASE` with a node or a relationship in a branch (read the property in each branch; `IS NULL` and `count()` of it work), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+Refused with a message that says how to write it: `coalesce()` or `CASE` with a node or a relationship in a branch (read the property in each branch; `IS NULL` and `count()` of it work, and `count(DISTINCT ...)` when every branch is the same variable or null), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
 
 ## What is refused
 

@@ -686,6 +686,20 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
     }
 }
 
+/// Whether the branches of a `CASE` or `coalesce()` are one variable, or null.
+fn picks_one(e: &Expr) -> bool {
+    let branches: Vec<&Expr> = match e {
+        Expr::Case(_, bs, o) => bs.iter().map(|(_, v)| v).chain(o.as_deref()).collect(),
+        Expr::Call(Func::Coalesce, args) => args.iter().collect(),
+        _ => return false,
+    };
+    let mut picked = branches.into_iter().filter(|b| **b != Expr::Null);
+    match picked.next() {
+        Some(first @ Expr::Var(_)) => picked.all(|b| b == first),
+        _ => false,
+    }
+}
+
 /// Whether `e` is a whole vector, which is a blob and not the JSON text of its type.
 fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
     match e {
@@ -4770,11 +4784,14 @@ impl Resolver<'_> {
             }
             self.arity(name, args, 1, span)?;
             let outer = std::mem::replace(&mut self.in_aggregate, true);
-            // (with DISTINCT the keys of two tables would be compared)
-            self.presence = a == Agg::Count && !distinct;
+            self.presence = a == Agg::Count;
             let arg = self.expr(&args[0], false);
             self.in_aggregate = outer;
             let arg = arg?;
+            // the keys of two variables can be those of two tables, and equal
+            if distinct && !picks_one(&arg) {
+                self.choice(&arg, args[0].span)?;
+            }
             let t = type_of(self.m, &self.vars, &arg);
             if matches!(a, Agg::Sum | Agg::Avg) && not_number(&t) {
                 return Err(self.type_error(

@@ -56,6 +56,14 @@ fn a_node_that_coalesce_or_case_picks_is_refused_wherever_it_stands() {
         ("coalesce(n, p) IS NULL", Value::from(false)),
         ("coalesce(n, null) IS NULL", Value::from(true)),
         ("count(coalesce(n, p))", Value::from(1)),
+        (
+            "count(DISTINCT CASE WHEN p.id > 1 THEN p END)",
+            Value::from(1),
+        ),
+        (
+            "count(DISTINCT CASE WHEN p.id < 1 THEN p ELSE null END)",
+            Value::from(0),
+        ),
         ("coalesce(n.name, p.name)", Value::from("a")),
         (
             "CASE WHEN n IS NULL THEN p.name ELSE n.name END",

@@ -1,4 +1,6 @@
-# Unreleased: 0.8.0
+# Changes in 0.8.0
+
+0.8.0 has a new vector index. It is a graph that every write keeps current, so a search reads a small part of the rows instead of all of them.
 
 - A vector index is now HumemDB's own: a graph in ordinary SQLite tables, built with Microsoft's [DiskANN](https://github.com/microsoft/DiskANN) crates, which every write keeps current in its own transaction. The statements are the same in SQL and Cypher. A search walks the graph and reads a small part of the rows, so it is approximate: it can miss a row. It was exact before, and read every row. It still compares every row, and is exact, until the column first holds 256 different vectors, for a filter that selects 10,000 rows or fewer, and in a database in memory ([exact or approximate](docs/cypher.md#exact-or-approximate), [#1079](https://github.com/humemai/humemdb/issues/1079)).
 - **Breaking**: a vector index made by 0.7 or older does not work in 0.8.0. Drop it with 0.7.0 before you upgrade, then create it again.

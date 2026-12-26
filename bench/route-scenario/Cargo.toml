@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-route-scenario"
-version = "0.7.0"
+version = "0.8.0"
 description = "End-to-end agent-memory scenario for the automatic choice between SQLite and the DuckDB copy (issue #651); measurement harness, not published"
 edition = "2024"
 license = "Apache-2.0"

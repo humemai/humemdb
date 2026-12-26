@@ -3,7 +3,7 @@
 ## Status
 
 - HumemDB is an early release. The Python and Rust APIs are unstable and will change.
-- The Python package is on PyPI as `humemdb` `0.7.0` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
+- The Python package is on PyPI as `humemdb` `0.8.0` ([install](install.md)). There is no crate on crates.io: [build the Rust crates from source](install.md#rust).
 - SQLite runs every write and is the source of truth. From 0.6 the Python package has DuckDB inside (the `analytics` feature): a read runs on a DuckDB copy only when HumemDB expects SQLite's answer from it and a saving that is larger than the wait for the copy to catch up, and every other read runs on SQLite. A Rust build has DuckDB only with the feature, off by default. [What that was measured to gain and cost](#duckdb-in-the-python-package).
 - The DuckDB of the copy installs and loads no extension and reaches no network and no file but the copy and its temporary files, so a function that needs an extension is an error there, and such a read runs on SQLite ([#839](https://github.com/humemai/humemdb/issues/839)). DuckDB's JSON functions are compiled in, so they are there; the router still sends no read with a JSON function or a `->` or `->>` to the copy.
 - The DuckDB of the copy runs with at most 4 threads (fewer on a machine with fewer cores) and 4 `async_threads`, and HumemDB sets no memory limit, so DuckDB's own holds (80% of the memory it sees) ([#839](https://github.com/humemai/humemdb/issues/839)).

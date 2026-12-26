@@ -954,7 +954,7 @@ impl Database {
                 reason: "SQLite was asked for".into(),
             });
         }
-        self.route(sql, params, false)
+        self.route(sql, params, false, false)
     }
 
     /// What [`Database::query`] does, with the engine that ran the statement and why: the rows from
@@ -962,10 +962,21 @@ impl Database {
     /// needs no rebuild, and the predicted time saved by this read is larger than the predicted wait to catch up
     /// (`worth.rs`, W2); otherwise from SQLite.
     pub fn query_routed(&self, sql: &str, params: &[Value]) -> Result<Routed> {
-        self.route(sql, params, true)
+        self.route(sql, params, true, false)
     }
 
-    fn route(&self, sql: &str, params: &[Value], automatic: bool) -> Result<Routed> {
+    /// `read` is [`Database::read`]: whatever runs on SQLite cannot write.
+    pub(crate) fn route(
+        &self,
+        sql: &str,
+        params: &[Value],
+        automatic: bool,
+        read: bool,
+    ) -> Result<Routed> {
+        let lite = |sql: &str| match read {
+            true => self.read_sqlite(sql, params),
+            false => self.query_sqlite(sql, params),
+        };
         // before the text is a key of what is remembered (#1031)
         let sql = crate::without_mark(sql);
         // a text that is remembered as staying on SQLite goes there at once, before anything is read
@@ -973,7 +984,7 @@ impl Database {
         // text it rewrites is never recorded under its given form)
         if automatic && !shadow_mode() && self.shared.judged.stays(sql) {
             let started = std::time::Instant::now();
-            let rows = self.query_sqlite(sql, params)?;
+            let rows = lite(sql)?;
             self.observe_sqlite(sql, Some(Note::Seen), started.elapsed().as_nanos() as f64);
             return Ok(Routed {
                 rows,
@@ -987,9 +998,7 @@ impl Database {
         // worth, and the answer is checked against SQLite's
         let shadow = automatic && shadow_mode();
         note(None);
-        let first = self.quick_or_copy(sql, params, automatic && !shadow, || {
-            self.query_sqlite(sql, params)
-        })?;
+        let first = self.quick_or_copy(sql, params, automatic && !shadow, || lite(sql))?;
         match first {
             First::Quick(rows) => Ok(Routed {
                 rows,
@@ -997,7 +1006,7 @@ impl Database {
                 reason: Cow::Borrowed(QUICK),
             }),
             First::Copy(Ok((rows, reason))) => {
-                let want = shadow.then(|| self.query_sqlite(sql, params));
+                let want = shadow.then(|| lite(sql));
                 // the check said yes on the way, and the copy answered all the same
                 if take_note() == Some(Note::Stopped) {
                     return Err(crate::interrupted());
@@ -1023,7 +1032,7 @@ impl Database {
                     return Err(crate::interrupted());
                 }
                 let started = std::time::Instant::now();
-                let rows = self.query_sqlite(sql, params)?;
+                let rows = lite(sql)?;
                 self.observe_sqlite(sql, noted, started.elapsed().as_nanos() as f64);
                 Ok(Routed {
                     rows,

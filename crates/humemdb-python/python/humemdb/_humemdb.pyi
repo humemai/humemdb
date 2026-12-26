@@ -81,6 +81,7 @@ def connect(
     durability: Literal["strict", "relaxed"] | None = None,
     open_graph: bool | None = None,
     duckdb: bool | None = None,
+    restricted: bool | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:".
 
@@ -108,6 +109,18 @@ class Connection:
     def in_transaction(self) -> bool: ...
     def cursor(self) -> Cursor: ...
     def execute(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor: ...
+    def read(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor:
+        """One SQL query that can never write: anything else raises ProgrammingError (code
+        "read_only") and does not run. Added after 0.7.0."""
+    def read_cypher(
+        self,
+        query: str,
+        parameters: Mapping[str, Param] | None = None,
+        *,
+        vectors: Literal["list", "numpy"] = "list",
+        **kwparameters: Param,
+    ) -> Result:
+        """`cypher()` for a statement that can never write. Added after 0.7.0."""
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
     def executescript(self, sql_script: str) -> Cursor:

@@ -171,6 +171,55 @@ Every query reads one committed state of the database, which includes every writ
 
 A text of several SQL statements, `executescript` in Python and `execute_batch` in Rust, is one transaction when it runs outside a block, so that a failure leaves none of the statements before it, where SQLite alone would have committed each as it ran. A statement of the text that controls transactions (`BEGIN`, `COMMIT`, `SAVEPOINT`) or that SQLite refuses inside one (`VACUUM`, `PRAGMA`, `ATTACH`) ends that transaction: the statements before it commit, and the rest runs as SQLite runs it. Inside a block the text runs in the block. The rule is the same for a text that has a graph statement (`CREATE NODE TABLE`, `CREATE PROPERTY GRAPH`): `PRAGMA foreign_keys = OFF; CREATE NODE TABLE ...; INSERT ...` turns foreign keys off before the rest runs. The text is cut into its statements in one pass, so a text with many `;` inside a string takes time in proportion to its length.
 
+## A read that cannot write
+
+`conn.query` and `conn.cypher` in Rust, and `execute` and `cypher` in Python, run whatever they are given. `conn.read(sql, params)` and `conn.read_cypher(query, params)` (Rust: `Database::read`, `Database::read_cypher`) run a read and nothing else: a statement that would write raises `ProgrammingError` with the code `read_only` and does not run. They were added after 0.7.0. Several reads that must see one state go in a [read-only transaction](#read-only-transactions), which takes no write lock either.
+
+```python
+import humemdb
+
+conn = humemdb.connect("memory.db")
+conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+conn.execute("INSERT INTO person VALUES (1, 'Ada')")
+print(conn.read("SELECT name FROM person").fetchall())
+try:
+    conn.read_cypher("MATCH (p:person) DETACH DELETE p")
+except humemdb.ProgrammingError as error:
+    print(error.code)
+conn.close()
+```
+
+```text
+[('Ada',)]
+read_only
+```
+
+## Statements that reach other files
+
+When people or agents that you do not trust write the SQL, open the file with `restricted=True` (Rust: `Options::restricted`), added after 0.7.0. Every connection of it then refuses, with the code `forbidden`:
+
+- `ATTACH`, `DETACH`, `VACUUM`, and `VACUUM INTO`;
+- loading extensions;
+- temporary tables, views, and triggers, which other callers of the same handle would see;
+- every `PRAGMA` but these: `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`, `foreign_key_check`, `integrity_check`, `quick_check`, `user_version`, `defer_foreign_keys`, and `wal_checkpoint`; and, without a value, `application_id`, `cache_size`, `checksum_verification`, `data_version`, `encoding`, `foreign_keys`, `freelist_count`, `journal_mode`, `module_list`, `page_count`, `page_size`, and `schema_version`.
+
+SQLite's authorizer decides this as it reads the statement, so no way of writing the text gets past it. It limits what a statement reaches, not what it may change in this file: for that, use `read` and `read_cypher`. It does not limit `import_file`, which reads the path that your program gives it. The default is off.
+
+```python
+import humemdb
+
+conn = humemdb.connect("shared.db", restricted=True)
+try:
+    conn.execute("ATTACH 'other.db' AS other")
+except humemdb.ProgrammingError as error:
+    print(error.code)
+conn.close()
+```
+
+```text
+forbidden
+```
+
 ## Durability
 
 A file is relaxed by default: `synchronous=NORMAL` with the write-ahead log, which is what Rails, PocketBase, and Litestream set and what SQLite recommends for WAL. A commit returns when its log record is with the operating system and the log is synced at a checkpoint (normally every 4,000 pages of log, about 16 MiB, and later while a long read holds the log back; 1,000 pages in 0.6.0 and before), so a crash of the process loses nothing, and a power cut or an operating system crash may lose the commits since the last sync of the log, never corrupts the file, and leaves the commits that remain in order. A commit took 0.011 ms against 0.2 to 0.3 ms on a runner disk ([#17](https://github.com/humemai/humemdb/issues/17)). `durability="strict"` (`Options::with_durability(Durability::Strict)` in Rust) is `synchronous=FULL`, and `fullfsync=ON` on macOS: a commit returns after its log is on the device, so a power cut loses no commit that was acknowledged, as far as the device honours the sync. In both, readers see the same rows. The class is a setting of the handle, not of the file, and a database in memory has none.

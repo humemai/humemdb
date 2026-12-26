@@ -262,7 +262,7 @@ pub(crate) fn vector_blob(v: &Value, dimensions: Option<i64>) -> Option<Vec<u8>>
         if !n.is_finite() {
             return None;
         }
-        out.extend_from_slice(&n.to_ne_bytes());
+        out.extend_from_slice(&n.to_le_bytes());
     }
     Some(out)
 }
@@ -654,7 +654,7 @@ pub(crate) fn unpacked_vectors(v: &Value, vectors: &[String]) -> Option<Value> {
                         b.as_chunks::<4>()
                             .0
                             .iter()
-                            .map(|c| Value::Real(f64::from(f32::from_ne_bytes(*c))))
+                            .map(|c| Value::Real(f64::from(f32::from_le_bytes(*c))))
                             .collect(),
                     );
                 }
@@ -901,7 +901,7 @@ mod tests {
     fn only_a_whole_finite_vector_of_numbers_is_a_blob() {
         let l = |x: &[Value]| Value::List(x.to_vec());
         let (r, n) = (Value::Real, Value::Integer);
-        let bytes = |f: &[f32]| f.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<u8>>();
+        let bytes = |f: &[f32]| f.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         assert_eq!(
             vector_blob(&l(&[r(0.5), n(2)]), Some(2)),
             Some(bytes(&[0.5, 2.0]))

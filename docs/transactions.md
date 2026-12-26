@@ -159,7 +159,7 @@ Open one `Database` per file in a process and share it by cloning. A second `Dat
 !!! danger "Never two SQLite libraries in one process"
     Do not open the same file in the same process with a second SQLite library, such as Python's `sqlite3`. In a [test](https://github.com/humemai/humemdb/blob/main/docs/research/analytics-path.md#1-two-copies-of-sqlite-in-one-process-lose-commits) that lost acknowledged commits.
 
-A HumemDB file is a normal SQLite file, so other programs can read it. A connection waits up to 5 seconds for a lock that another connection holds, then fails. A SQLite tool without `vec1` can be expected to read the ordinary tables but not a vector table (inferred, not tested).
+A HumemDB file is a normal SQLite file, so other programs can read it. A connection waits up to 5 seconds for a lock that another connection holds, then fails. Another program can read a table that has a vector index and change its other columns, but it cannot insert or delete a row of it, or change a key or a vector: the statement fails with `no such function: humemdb_vector_row`.
 
 A program that only reads the file needs nothing else: the [page checksums](#page-checksums) below sit in bytes that every SQLite reads past. A program that writes the file breaks them, unless it keeps them too, and HumemDB then refuses the file as damaged. Write it from HumemDB, or [repair the checksums](#a-program-that-wrote-without-them) after the other program has written.
 

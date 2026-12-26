@@ -156,7 +156,7 @@ fn a_full_disk_leaves_the_search_indexes_equal_to_their_table() {
             (i % 5) as f64 / 5.0
         );
         match db.query(
-            "INSERT INTO doc VALUES (?, ?, vec1_from_json(?))",
+            "INSERT INTO doc VALUES (?, ?, vector_from_json(?))",
             &[Value::Integer(i), Value::Text(body), Value::Text(embedding)],
         ) {
             Ok(_) => acknowledged += 1,

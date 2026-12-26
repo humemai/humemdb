@@ -2,12 +2,13 @@
 //! statement shape that is answered from a vector index, and the SQL statement that makes the
 //! index.
 //!
-//! The function is exact and registered on every connection, so any statement can rank rows with
+//! The function is exact and there on every connection, so any statement can rank rows with
 //! it. A `SELECT ... FROM t ORDER BY vector_distance(col, q, 'metric') [ASC] LIMIT k` over a
 //! column that has a vector index of that metric is rewritten to ask the index for its `k`
-//! nearest rows first and rank those with the same function, so the answer is the exact one.
+//! nearest rows first and rank those with the same function.
 //! Recognising the shape is a scan of tokens, not a SQL parser (#22, #49): whatever it does not
-//! recognise stays as written and is an exact scan, which gives the same rows.
+//! recognise stays as written and is an exact scan.
+//! The function itself is in `humemdb-vector`, with `vector_from_json` and `vector_to_json`.
 
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
@@ -18,175 +19,13 @@ fn refuse<T>(message: String) -> FnResult<T> {
     Err(rusqlite::Error::UserFunctionError(message.into()))
 }
 
-/// The two metrics, in the names of the SQL function.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Metric {
-    Cosine,
-    L2,
-    /// The negative inner product, pgvector's `<#>`. Exact only: no index ranks by it.
-    Ip,
-}
-
-fn metric_of(name: &str) -> Option<Metric> {
-    match name.to_ascii_lowercase().as_str() {
-        "cosine" => Some(Metric::Cosine),
-        "l2" => Some(Metric::L2),
-        "ip" => Some(Metric::Ip),
-        _ => None,
-    }
-}
-
-/// The floats of a JSON array of finite numbers, `[0.1, 0.9]`.
-fn json_floats(text: &str) -> Option<Vec<f32>> {
-    let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?;
-    if inner.trim().is_empty() {
-        return Some(Vec::new());
-    }
-    inner
-        .split(',')
-        .map(|t| {
-            t.trim()
-                .parse::<f64>()
-                .ok()
-                .map(|x| x as f32)
-                // finite as a 32-bit float: `1e100` is finite as a double and not as a float
-                .filter(|x| x.is_finite())
-        })
-        .collect()
-}
-
-/// A vector argument: a blob of 32-bit floats, or a JSON array as text. `who` names the function
-/// in the errors.
-fn floats(who: &str, v: ValueRef<'_>) -> FnResult<Vec<f32>> {
-    match v {
-        ValueRef::Blob(b) => {
-            if b.len() % 4 != 0 {
-                return refuse(format!(
-                    "{who}: a vector blob is a multiple of 4 bytes (32-bit floats), and this one \
-                     has {} bytes: write the vector with vec1_from_json('[...]') or bind a \
-                     float32 blob",
-                    b.len()
-                ));
-            }
-            let v: Vec<f32> = b
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_ne_bytes(*c))
-                .collect();
-            if v.iter().any(|x| !x.is_finite()) {
-                return refuse(format!(
-                    "{who}: a vector holds a NaN or an infinite value, which has no distance: \
-                     write finite numbers, as in vec1_from_json('[...]')"
-                ));
-            }
-            Ok(v)
-        }
-        ValueRef::Text(t) => std::str::from_utf8(t)
-            .ok()
-            .and_then(json_floats)
-            .map_or_else(
-                || {
-                    refuse(format!(
-                        "{who}: text is read only as a JSON array of finite 32-bit numbers such as \
-                         '[0.1, 0.9]'; this text is not one: pass a JSON array, a float32 blob, or \
-                         vec1_from_json('[...]')"
-                    ))
-                },
-                Ok,
-            ),
-        other => refuse(format!(
-            "{who}: expected a vector (a float32 blob or a JSON array as text), got {}: bind the \
-             query vector as a blob or as '[...]' text",
-            match other {
-                ValueRef::Integer(_) => "an integer",
-                ValueRef::Real(_) => "a real number",
-                _ => "a value of another type",
-            }
-        )),
-    }
-}
-
-/// The distance between two vectors of the same length. `cosine` is `1 - cos` as `vec1`'s
-/// `vec1_cos_distance` gives it (1 when either vector is all zeros); `l2` is the Euclidean
-/// distance, the square root of what `vec1_l2_distance` returns; `ip` is the negative inner
-/// product, as pgvector's `<#>` returns it.
-fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
-    match metric {
-        Metric::Cosine => {
-            let (mut dot, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
-            for (x, y) in a.iter().zip(b) {
-                let (x, y) = (f64::from(*x), f64::from(*y));
-                dot += x * y;
-                aa += x * x;
-                bb += y * y;
-            }
-            if aa == 0.0 || bb == 0.0 {
-                1.0
-            } else {
-                1.0 - dot / (aa * bb).sqrt()
-            }
-        }
-        Metric::Ip => -a
-            .iter()
-            .zip(b)
-            .map(|(x, y)| f64::from(*x) * f64::from(*y))
-            .sum::<f64>(),
-        Metric::L2 => a
-            .iter()
-            .zip(b)
-            .map(|(x, y)| {
-                let d = f64::from(*x) - f64::from(*y);
-                d * d
-            })
-            .sum::<f64>()
-            .sqrt(),
-    }
-}
-
-fn vector_distance(ctx: &Context<'_>) -> FnResult<S> {
-    let metric = match ctx.get_raw(2) {
-        ValueRef::Text(t) => {
-            let name = String::from_utf8_lossy(t);
-            match metric_of(&name) {
-                Some(m) => m,
-                None => {
-                    return refuse(format!(
-                        "vector_distance: unknown metric '{name}': use 'cosine', 'l2' or 'ip'"
-                    ));
-                }
-            }
-        }
-        _ => {
-            return refuse(
-                "vector_distance: the metric is the third argument, a text: 'cosine', 'l2' or 'ip'"
-                    .into(),
-            );
-        }
-    };
-    if matches!(ctx.get_raw(0), ValueRef::Null) || matches!(ctx.get_raw(1), ValueRef::Null) {
-        return Ok(S::Null);
-    }
-    let a = floats("vector_distance", ctx.get_raw(0))?;
-    let b = floats("vector_distance", ctx.get_raw(1))?;
-    if a.len() != b.len() {
-        return refuse(format!(
-            "vector_distance: the vectors differ in length ({} and {} floats): the query vector \
-             must have the dimensions of the column",
-            a.len(),
-            b.len()
-        ));
-    }
-    Ok(S::Real(distance(&a, &b, metric)))
-}
-
 #[cfg(test)]
 thread_local! {
     /// How many times the query vector was read on this thread: once per search of an index.
     static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `humemdb_query_vector(q, dimensions)`: the blob that a `vec1` table is asked about, from a blob
+/// `humemdb_query_vector(q, dimensions)`: the blob that a vector index is asked about, from a blob
 /// or a JSON array, checked against the dimensions of the index (null: any).
 fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
     #[cfg(test)]
@@ -207,7 +46,7 @@ fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
                 .into(),
         );
     }
-    let v = floats("vector_distance", ctx.get_raw(0))?;
+    let v = humemdb_vector::floats("vector_distance", ctx.get_raw(0))?;
     if let ValueRef::Integer(d) = ctx.get_raw(1)
         && i64::try_from(v.len()) != Ok(d)
     {
@@ -217,24 +56,16 @@ fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
             v.len()
         ));
     }
-    Ok(S::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect()))
+    Ok(S::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect()))
 }
 
-/// Register `vector_distance` and the helper that the index path calls.
+/// Register the helper that the index path calls.
 pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
-    conn.create_scalar_function("vector_distance", 3, flags, |ctx| vector_distance(ctx))?;
     conn.create_scalar_function("humemdb_query_vector", 2, flags, |ctx| query_vector(ctx))
 }
-
-/// The most rows `vec1` is asked for (its K maximum), and the candidates asked for beyond the LIMIT.
-const MAX_K: i64 = 33_554_432;
-const SLACK: i64 = 64;
-/// How near the LIMIT-th candidate (relative to `1 + |d|`) a distance is when 32-bit arithmetic may
-/// have ranked the two the other way round: a dot product of a few thousand floats is off by less.
-const EPS: &str = "1e-4";
 
 // ---------------------------------------------------------------- tokens
 
@@ -511,10 +342,10 @@ struct Shape {
     table: String,
     alias: Option<String>,
     column: String,
-    metric: Metric,
+    /// Cosine, not Euclidean.
+    cosine: bool,
     query: (usize, usize),
     limit: (usize, usize),
-    limit_is_literal: bool,
     /// Where `ORDER BY` starts.
     order_at: usize,
     /// The end of `FROM table [alias]`.
@@ -652,7 +483,11 @@ fn recognise(original: &str) -> Option<Shape> {
         return None;
     }
     // the negative inner product is an exact scan: no index ranks by it
-    let metric = metric_of(sql[m.s + 1..m.e - 1].trim()).filter(|m| *m != Metric::Ip)?;
+    let cosine = match sql[m.s + 1..m.e - 1].trim().to_ascii_lowercase().as_str() {
+        "cosine" => true,
+        "l2" => false,
+        _ => return None,
+    };
     if c1 + 1 >= c2 {
         return None;
     }
@@ -686,17 +521,16 @@ fn recognise(original: &str) -> Option<Shape> {
         table,
         alias,
         column,
-        metric,
+        cosine,
         query,
         limit: (k.s, k.e),
-        limit_is_literal: k.kind == K::Num,
         order_at: toks[order].s,
         from_end: toks[order - 1].e,
         sql,
     })
 }
 
-/// What the rewrite needs to know of the index: the vector table, its key table if there is one,
+/// What the rewrite needs to know of the index: its name in `humemdb-vector`, its key table if there is one,
 /// the key column of the node table, and the declared dimensions.
 pub(crate) struct Index {
     pub search_table: String,
@@ -713,51 +547,23 @@ pub(crate) fn rewrite(
     find: impl FnOnce(&str, &str, bool) -> Option<Index>,
 ) -> Option<String> {
     let shape = recognise(sql)?;
-    let index = find(&shape.table, &shape.column, shape.metric == Metric::Cosine)?;
+    let index = find(&shape.table, &shape.column, shape.cosine)?;
     let text = &shape.sql;
     let query = &text[shape.query.0..shape.query.1];
     let k = &text[shape.limit.0..shape.limit.1];
-    let vtab = quote_ident(&index.search_table);
     let dims = index
         .dimensions
         .map_or_else(|| "NULL".to_owned(), |d| d.to_string());
-    let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
-    // how many rows the outer LIMIT wants: a negative bound is every row
-    let wanted = if shape.limit_is_literal {
-        format!("max(1, CAST({k} AS INTEGER))")
-    } else {
-        format!(
-            "CASE WHEN CAST({k} AS INTEGER) < 0 THEN {every} ELSE max(1, CAST({k} AS INTEGER)) END"
-        )
-    };
-    // The index ranks in 32-bit floats and the outer ORDER BY in doubles, so two rows the index
-    // ties or swaps can be told apart only by the outer ranking: ask for more candidates than the
-    // LIMIT, and never more than `vec1` accepts. The outer LIMIT is not changed (#581).
-    //
-    // More candidates do not help when the rows tied at the boundary are more than the slack:
-    // `vec1` keeps the first of a tie it meets, so the row the doubles rank first can be left out.
-    // So the candidates are checked: when they are all the K asked for and every one is within
-    // `EPS` of the LIMIT-th, the boundary is not separated and the index is asked for every row.
-    // The candidates are read once (a materialised CTE), so a separated search costs the one
-    // `vec1` call it always did.
-    let want = format!("min({MAX_K}, 2 * {wanted} + {SLACK})");
-    let ask = format!("{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || {want} || '}}')");
     let owner = quote_ident(shape.alias.as_deref().unwrap_or(&shape.table));
     let key = format!("{owner}.{}", quote_ident(&index.key_column));
-    let nth =
-        format!("(SELECT \"d\" FROM \"humemdb_cand\" ORDER BY \"d\" LIMIT 1 OFFSET {wanted} - 1)");
-    let tied = format!(
-        "(SELECT count(*) = {want} AND max(\"d\") <= {nth} + {EPS} * (1.0 + abs({nth})) FROM \"humemdb_cand\")"
+    // a negative LIMIT is every row
+    let wanted = format!(
+        "CASE WHEN CAST({k} AS INTEGER) < 0 THEN {} ELSE CAST({k} AS INTEGER) END",
+        i64::MAX
     );
-    let all = format!(
-        "{vtab}(humemdb_query_vector({query}, {dims}), '{{K:' || min({MAX_K}, {every}) || '}}')"
-    );
-    // the gate is read before the second search is opened: `CROSS JOIN` keeps its order, so the
-    // search is not started (a flat index scans every vector even for K:1) when nothing is tied
     let rowids = format!(
-        "WITH \"humemdb_cand\"(\"r\", \"d\") AS MATERIALIZED (SELECT \"rowid\", \"distance\" FROM {ask}), \
-         \"humemdb_gate\"(\"t\") AS MATERIALIZED (SELECT {tied}) \
-         SELECT \"r\" FROM \"humemdb_cand\" UNION ALL SELECT \"rowid\" FROM \"humemdb_gate\" CROSS JOIN {all} WHERE \"humemdb_gate\".\"t\""
+        "SELECT rowid AS \"r\" FROM humemdb_vector_search('{}', humemdb_query_vector({query}, {dims}), {wanted})",
+        index.search_table
     );
     let inner = match &index.key_table {
         None => rowids,
@@ -1594,13 +1400,15 @@ fn parse_create_rest(
         let value = toks.get(i + 2).ok_or_else(|| bad("expected a value"))?;
         let text = &sql[value.s..value.e];
         match (key.as_str(), value.kind) {
-            ("metric", K::Str) => match metric_of(text[1..text.len() - 1].trim()) {
-                Some(Metric::Cosine) => out.cosine = true,
-                Some(Metric::L2) => out.cosine = false,
-                Some(Metric::Ip) | None => {
-                    return Err(bad(&format!("unknown metric {text}: use 'cosine' or 'l2'")));
+            ("metric", K::Str) => {
+                match text[1..text.len() - 1].trim().to_ascii_lowercase().as_str() {
+                    "cosine" => out.cosine = true,
+                    "l2" => out.cosine = false,
+                    _ => {
+                        return Err(bad(&format!("unknown metric {text}: use 'cosine' or 'l2'")));
+                    }
                 }
-            },
+            }
             ("dimensions", K::Num) => match text.parse::<i64>() {
                 Ok(d) if (1..=4096).contains(&d) => out.dimensions = Some(d),
                 _ => return Err(bad("dimensions is an integer from 1 to 4096")),
@@ -1688,7 +1496,7 @@ mod tests {
 
     fn index(_: &str, _: &str, _: bool) -> Option<Index> {
         Some(Index {
-            search_table: "humemdb_vec_i".into(),
+            search_table: "i".into(),
             key_table: None,
             key_column: "id".into(),
             dimensions: Some(8),
@@ -1700,11 +1508,11 @@ mod tests {
         let yes = [
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10",
             "select id, vector_distance(embedding, :v, 'l2') as d from memory m order by vector_distance(m.embedding, :v, 'l2') asc limit :k;",
-            "SELECT * FROM \"memory\" AS m ORDER BY vector_distance(m.embedding, vec1_from_json(?), 'cosine') LIMIT ?",
+            "SELECT * FROM \"memory\" AS m ORDER BY vector_distance(m.embedding, vector_from_json(?), 'cosine') LIMIT ?",
         ];
         for sql in yes {
             let out = rewrite(sql, index).unwrap_or_else(|| panic!("not recognised: {sql}"));
-            assert!(out.contains("humemdb_vec_i"), "{out}");
+            assert!(out.contains("humemdb_vector_search('i'"), "{out}");
             assert!(out.contains("humemdb_query_vector("), "{out}");
         }
         let no = [
@@ -1787,7 +1595,7 @@ mod tests {
             index,
         )
         .unwrap();
-        assert!(out.contains("humemdb_vec_i"), "{out}");
+        assert!(out.contains("humemdb_vector_search('i'"), "{out}");
     }
 
     #[test]
@@ -2067,7 +1875,7 @@ mod tests {
             .unwrap();
         for id in 1..=200i64 {
             db.execute(
-                "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
+                "INSERT INTO note VALUES (?1, vector_from_json(?2))",
                 &[
                     Value::from(id),
                     Value::from(format!("[1, {}]", id as f64 / 10.0)),
@@ -2090,37 +1898,5 @@ mod tests {
             0,
             "no index ranks by the inner product"
         );
-    }
-
-    #[test]
-    fn the_second_search_runs_only_when_the_boundary_is_tied() {
-        use crate::Value;
-        let sql = "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1";
-        let make = |tie: bool| {
-            let db = crate::Database::open_in_memory().unwrap();
-            db.execute_batch("CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB)")
-                .unwrap();
-            for id in 1..=200i64 {
-                // a tie fills the candidates (66) when every row is the same; else they spread
-                let json = if tie {
-                    "[1, 0.0001]".to_owned()
-                } else {
-                    format!("[1, {}]", id as f64 / 10.0)
-                };
-                db.execute(
-                    "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
-                    &[Value::from(id), Value::from(json)],
-                )
-                .unwrap();
-            }
-            db.execute(
-                "CREATE VECTOR INDEX note_v ON note(v) WITH (dimensions = 2)",
-                &[],
-            )
-            .unwrap();
-            db
-        };
-        assert_eq!(searches(&make(false), sql), 1, "separated: one search");
-        assert_eq!(searches(&make(true), sql), 2, "tied: the second search");
     }
 }

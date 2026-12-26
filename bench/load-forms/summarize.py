@@ -27,7 +27,7 @@ from collections import defaultdict
 
 BASE = {"rows": "rows2", "during": "during2", "keep": "keep2"}
 CONTROL = {v: k for k, v in BASE.items()}
-Q1_B = ["json", "rows-vec1json"]
+Q1_B = ["json", "rows-vecjson"]
 Q2_B = ["after", "during+cmd", "drop"]
 
 
@@ -175,9 +175,9 @@ def decisions(g):
             f"- Q1 {m}: json_each vs rows at 1,000 / 10,000 / 100,000 = {j.get(1000)} / {j.get(10_000)} / {j.get(100_000)}; recommended form: **{rec}**"
         )
         if m == "vec":
-            v = wins["rows-vec1json"]
+            v = wins["rows-vecjson"]
             out.append(
-                f"  - vectors as JSON text per row (`vec1_from_json`) vs blob rows: {v.get(1000)} / {v.get(10_000)} / {v.get(100_000)}"
+                f"  - vectors as JSON text per row (`vector_from_json`) vs blob rows: {v.get(1000)} / {v.get(10_000)} / {v.get(100_000)}"
             )
     for m in sorted({k[1] for k in g if k[0] == "q2"}):
         empty = {n: g[k] for k in g if k[0] == "q2" and k[1] == m and k[3] == 0 for n in [k[2]]}

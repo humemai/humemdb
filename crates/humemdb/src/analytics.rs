@@ -76,7 +76,7 @@ use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
 use crate::exact_sum::{Duck, duck_beside};
-use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
+use crate::{Connection, Database, Error, Result, Rows, Value, lock};
 
 /// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
 /// (#783). Three refreshes that nothing used have backed the next start off to eight prices of missed savings, and
@@ -2260,6 +2260,7 @@ impl Database {
             false,
             sh.writer.checksums,
             sh.writer.durability,
+            sh.writer.compare_up_to,
         )?;
         let limit = crate::log_limit(&conn, sh.analytics.keeps_log());
         conn.execute_batch(&format!("PRAGMA journal_size_limit = {limit}"))?;
@@ -2517,33 +2518,19 @@ fn capture_triggers(c: &Connection) -> Result<Vec<String>> {
 /// with `humemdb_` (the record, the search tables, and this module's own).
 fn tables(c: &Connection) -> Result<Vec<Table>> {
     let mut names = Vec::new();
-    let mut vec1 = Vec::new();
     {
         let mut st = c.conn.prepare(
-            "SELECT s.name, t.type, t.wr, coalesce(s.sql, '') FROM main.sqlite_schema s \
+            "SELECT s.name FROM main.sqlite_schema s \
              JOIN pragma_table_list t ON t.schema = 'main' AND t.name = s.name \
              WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND s.name NOT LIKE 'humemdb\\_%' ESCAPE '\\' AND t.type = 'table' AND NOT t.wr \
              ORDER BY s.name",
         )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            let (name, kind, without_rowid, sql): (String, String, bool, String) =
-                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
-            match kind.as_str() {
-                "table" if !without_rowid => names.push(name),
-                "virtual" if catalog::is_vec1(&sql) => vec1.push(name),
-                _ => {}
-            }
+            names.push(r.get::<_, String>(0)?);
         }
     }
-    names.retain(|n| {
-        !n.starts_with("humemdb_")
-            && !vec1.iter().any(|v| {
-                n.strip_prefix(v.as_str())
-                    .and_then(|rest| rest.strip_prefix('_'))
-                    .is_some_and(|suffix| catalog::VEC1_SHADOW.contains(&suffix))
-            })
-    });
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         // every column SQLite can select: the generated ones too, not the hidden ones of a virtual table
@@ -2597,7 +2584,7 @@ fn tables(c: &Connection) -> Result<Vec<Table>> {
 }
 
 /// What a build copies: the rows of the tables of [`tables`], and the bytes of their values. Indexes, free
-/// pages, and the tables that the copy leaves out (`WITHOUT ROWID`, the shadow tables of search and of vec1,
+/// pages, and the tables that the copy leaves out (`WITHOUT ROWID`, the shadow tables of search,
 /// HumemDB's own) are not in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Size {
@@ -5020,8 +5007,8 @@ mod tests {
             "beside",
             &format!(
                 "{plain}; CREATE INDEX i ON t(s); CREATE TABLE w (k TEXT PRIMARY KEY, v BLOB) WITHOUT ROWID; \
-                 INSERT INTO w VALUES ('a', zeroblob(100000)); CREATE VIRTUAL TABLE vecs USING vec1(vector); \
-                 {TEN_THOUSAND} INSERT INTO vecs(rowid, vector) SELECT n, zeroblob(512) FROM c; \
+                 INSERT INTO w VALUES ('a', zeroblob(100000)); CREATE VIRTUAL TABLE words USING fts5(s); \
+                 {TEN_THOUSAND} INSERT INTO words(rowid, s) SELECT n, printf('%0*d', 100, n) FROM c; \
                  CREATE TABLE gone (b BLOB); {TEN_THOUSAND} INSERT INTO gone SELECT zeroblob(500) FROM c; DROP TABLE gone"
             ),
         );

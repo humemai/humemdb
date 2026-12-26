@@ -10,7 +10,7 @@ const FULLTEXT: &str = "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:z) ON EACH
 const SEARCH: &str = "CALL db.index.fulltext.queryNodes('zf', $q) YIELD node RETURN node.id AS i";
 const VECTOR: &str = "CREATE VECTOR INDEX zv ON z(e) WITH (metric = 'l2')";
 const NEAREST: &str =
-    "SELECT id FROM z ORDER BY vector_distance(e, vec1_from_json(?), 'l2') LIMIT 1";
+    "SELECT id FROM z ORDER BY vector_distance(e, vector_from_json(?), 'l2') LIMIT 1";
 
 fn ids(db: &Database, q: &str) -> Result<Vec<i64>, String> {
     let rows = db
@@ -43,7 +43,7 @@ fn nearest(db: &Database, to: &str) -> Result<Vec<i64>, String> {
 fn make(db: &Database) {
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
-         INSERT INTO z VALUES (1, 'kiwi', vec1_from_json('[1,0]')), (2, 'fig', vec1_from_json('[0,1]'));",
+         INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]')), (2, 'fig', vector_from_json('[0,1]'));",
     )
     .unwrap();
     db.cypher(FULLTEXT, &[]).unwrap();
@@ -85,7 +85,7 @@ fn drop_table_drops_its_indexes_and_the_new_table_has_none() {
     );
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
-         INSERT INTO z VALUES (1, 'plum', vec1_from_json('[0,1]')), (2, 'new', vec1_from_json('[1,0]')), (3, 'far', vec1_from_json('[5,5]'));",
+         INSERT INTO z VALUES (1, 'plum', vector_from_json('[0,1]')), (2, 'new', vector_from_json('[1,0]')), (3, 'far', vector_from_json('[5,5]'));",
     )
     .unwrap();
     // the old index is not there to answer
@@ -135,14 +135,14 @@ fn rename_table_keeps_the_indexes_working_under_the_new_name() {
     db.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
     assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
     db.execute(
-        "INSERT INTO y VALUES (3, 'plum', vec1_from_json('[5,5]'))",
+        "INSERT INTO y VALUES (3, 'plum', vector_from_json('[5,5]'))",
         &[],
     )
     .unwrap();
     assert_eq!(ids(&db, "plum").unwrap(), [3]);
     let rows = db
         .query(
-            "SELECT id FROM y ORDER BY vector_distance(e, vec1_from_json('[5,5]'), 'l2') LIMIT 1",
+            "SELECT id FROM y ORDER BY vector_distance(e, vector_from_json('[5,5]'), 'l2') LIMIT 1",
             &[],
         )
         .unwrap();
@@ -161,7 +161,7 @@ fn the_twelve_steps_of_sqlite_through_humemdb_leave_no_index_that_answers() {
          INSERT INTO z_new SELECT id, b, e, 1 FROM z;
          DROP TABLE z;
          ALTER TABLE z_new RENAME TO z;
-         INSERT INTO z(id, b, e) VALUES (3, 'plum', vec1_from_json('[5,5]'));",
+         INSERT INTO z(id, b, e) VALUES (3, 'plum', vector_from_json('[5,5]'));",
     )
     .unwrap();
     // the rebuilt table has no index: a search says so, and the statements make it again
@@ -332,7 +332,7 @@ fn a_vector_index_of_a_table_rebuilt_outside_is_refused_in_sql_and_in_cypher() {
 #[test]
 fn a_search_after_a_rename_outside_never_panics() {
     let (db, path, dir) = file("panic");
-    // (the other program has no vec1, so its rename can only be of a table with a text index)
+    // (the other program has only SQLite)
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
          INSERT INTO z VALUES (1, 'kiwi', NULL), (2, 'fig', NULL);",
@@ -348,6 +348,108 @@ fn a_search_after_a_rename_outside_never_panics() {
         db.query("SELECT count(*) FROM y", &[]).unwrap().to_values(),
         [[Value::Integer(2)]]
     );
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A rename of the table or column of a full-text index `a-b` leaves a vector index of another table alone,
+/// whose name is how `humemdb-vector` would write the first.
+#[test]
+fn a_rename_leaves_the_vector_index_of_another_table_alone() {
+    let (db, _, dir) = file("same-name");
+    db.execute_batch(
+        "CREATE TABLE w(id INTEGER PRIMARY KEY, e TEXT); CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.cypher(
+        "CREATE FULLTEXT INDEX `a-b` IF NOT EXISTS FOR (n:w) ON EACH [n.e]",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX a_2db ON z(e) WITH (metric = 'l2')",
+        &[],
+    )
+    .unwrap();
+    db.execute("ALTER TABLE w RENAME COLUMN e TO body", &[])
+        .unwrap();
+    db.execute("ALTER TABLE w RENAME TO w2", &[]).unwrap();
+    db.execute("INSERT INTO z VALUES (2, vector_from_json('[0, 1]'))", &[])
+        .unwrap();
+    assert_eq!(nearest(&db, "[0, 1]"), Ok(vec![2]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An index that lost its `_meta` table is refused, and `DROP INDEX` removes what is left of it, so
+/// that it can be made again.
+#[test]
+fn an_index_without_its_meta_table_can_be_dropped_and_made_again() {
+    let (db, path, dir) = file("no-meta");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE humemdb_vector_zv_meta")
+        .unwrap();
+    let e = nearest(&db, "[1, 0]").unwrap_err();
+    assert!(e.contains("DROP INDEX"), "{e}");
+    // a table that a person made under the name of another one stays, with the columns of the index's too
+    db.execute_batch(
+        "DROP TABLE humemdb_vector_zv_first; CREATE TABLE humemdb_vector_zv_first(id, v); \
+         INSERT INTO humemdb_vector_zv_first VALUES (7, 'mine')",
+    )
+    .unwrap();
+    db.cypher("DROP INDEX zv", &[]).unwrap();
+    let e = db.execute(VECTOR, &[]).unwrap_err().to_string();
+    assert!(e.contains("humemdb_vector_zv_first already exists"), "{e}");
+    assert_eq!(
+        db.query("SELECT v FROM humemdb_vector_zv_first", &[])
+            .unwrap()
+            .to_values(),
+        [[Value::Text("mine".into())]]
+    );
+    db.execute("DROP TABLE humemdb_vector_zv_first", &[])
+        .unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A record that names no column is a broken index, not a panic.
+#[test]
+fn a_record_without_a_column_refuses_the_index() {
+    let (db, path, dir) = file("no-column");
+    db.execute_batch(
+        "CREATE TABLE z(id INTEGER PRIMARY KEY, e BLOB); \
+         INSERT INTO z VALUES (1, vector_from_json('[1, 0]'))",
+    )
+    .unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE humemdb_objects SET columns = '[]' WHERE name = 'zv'; CREATE TABLE bump(a)",
+        )
+        .unwrap();
+    let e = db
+        .cypher(
+            "CALL db.index.vector.queryNodes('zv', 1, [1.0, 0.0]) YIELD node RETURN node.id",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("does not name one column"), "{e}");
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]), "the exact scan");
+    db.cypher("DROP INDEX zv", &[]).unwrap();
+    db.execute(VECTOR, &[]).unwrap();
+    assert_eq!(nearest(&db, "[1, 0]"), Ok(vec![1]));
     drop(db);
     let _ = std::fs::remove_dir_all(dir);
 }

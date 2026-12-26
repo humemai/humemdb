@@ -1,14 +1,14 @@
 //! What the schema commands create (#112, #119): the record of HumemDB's own objects, `DROP` of
 //! exactly those, full-text and vector indexes that `CREATE FULLTEXT INDEX` and `CREATE VECTOR
 //! INDEX` build over the mapped table and keep in sync with triggers, and what those triggers
-//! cost on inserts. Needs vec1: `tools/vec1.sh` builds it, as CI does.
+//! cost on inserts.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::time::Instant;
 
 use humemdb_conformance::cypher::{Compiler, adapt, read_record};
-use humemdb_conformance::{Response, Suite, load_vec1};
+use humemdb_conformance::{Response, Suite};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -85,7 +85,7 @@ fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
         );
     }
     db.execute_batch(
-        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'a database of trains', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'));
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'a database of trains', 'fact', 1, vector_from_json('[0, 0, 0, 1]'));
          UPDATE memory SET text = 'nothing here' WHERE id = 1;
          DELETE FROM memory WHERE id = 2;",
     )
@@ -123,7 +123,7 @@ fn a_created_full_text_index_follows_inserts_updates_and_deletes() {
 fn a_created_full_text_index_stems_by_default_and_records_its_tokenizer() {
     let (db, m) = fixture();
     db.execute_batch(
-        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (50, 'she was running home', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'));",
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (50, 'she was running home', 'fact', 1, vector_from_json('[0, 0, 0, 1]'));",
     )
     .unwrap();
     ok(run(&db, &m, CREATE_FT, json!({})));
@@ -158,7 +158,7 @@ fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
     let exact = |db: &Connection, e: &str, k: i64| -> Vec<i64> {
         let mut st = db
             .prepare(
-                "SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vec1_cos_distance(embedding, vec1_from_json(?1)), id LIMIT ?2",
+                "SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vector_distance(embedding, ?1, 'cosine'), id LIMIT ?2",
             )
             .unwrap();
         st.query_map(rusqlite::params![e, k], |r| r.get(0))
@@ -173,8 +173,8 @@ fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
         exact(&db, e, 5)
     );
     db.execute_batch(
-        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'new', 'fact', 1, vec1_from_json('[1.0, 0.5, 0.0, 0.26]'));
-         UPDATE memory SET embedding = vec1_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = 1;
+        "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'new', 'fact', 1, vector_from_json('[1.0, 0.5, 0.0, 0.26]'));
+         UPDATE memory SET embedding = vector_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = 1;
          DELETE FROM memory WHERE id = 2;",
     )
     .unwrap();
@@ -184,16 +184,16 @@ fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
     assert!(!got.contains(&2));
     // a vector of another length, and a value that is not a blob, are refused
     for bad in [
-        "vec1_from_json('[1.0, 0.5, 0.0]')",
+        "vector_from_json('[1.0, 0.5, 0.0]')",
         "'[1.0, 0.5, 0.0, 0.0]'",
     ] {
         let sql = format!(
             "INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (41, 'bad', 'fact', 1, {bad})"
         );
         let err = db.execute_batch(&sql).unwrap_err().to_string();
-        assert!(err.contains("vec1_from_json"), "{err}");
+        assert!(err.contains("vector_from_json"), "{err}");
     }
-    // euclidean: the vec1 table is built with the l2 distance
+    // euclidean
     ok(run(
         &db,
         &m,
@@ -206,10 +206,9 @@ fn a_created_vector_index_follows_writes_and_refuses_other_dimensions() {
         .find(|r| r.name == "created_l2" && r.object_type == "table")
         .unwrap();
     assert_eq!(l2.similarity.as_deref(), Some("euclidean"));
-    assert!(l2.sql.contains("vec1(vector)"), "{}", l2.sql);
     let q2 = "CALL db.index.vector.queryNodes('created_l2', 3, $e) YIELD node, score RETURN node.id AS id ORDER BY score DESC, id";
     let mut st = db
-        .prepare("SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vec1_l2_distance(embedding, vec1_from_json(?1)), id LIMIT 3")
+        .prepare("SELECT id FROM memory WHERE length(embedding) = 16 ORDER BY vector_distance(embedding, ?1, 'l2'), id LIMIT 3")
         .unwrap();
     let want: Vec<i64> = st
         .query_map([e], |r| r.get(0))
@@ -253,12 +252,12 @@ fn drop_removes_exactly_what_was_recorded() {
         "DROP INDEX created_embedding IF EXISTS",
         json!({}),
     ));
-    assert!(objects(&db, "humemdb\\_vec%").is_empty());
+    assert!(objects(&db, "humemdb\\_vector\\_created%").is_empty());
     ok(run(&db, &m, "DROP INDEX memory_kind", json!({})));
     assert!(objects(&db, "memory\\_kind").is_empty());
     assert!(read_record(&db).unwrap().is_empty());
     // writes work without the triggers, and a search of a dropped index fails as in Neo4j
-    db.execute_batch("INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'x', 'fact', 1, vec1_from_json('[0, 0, 0, 1]'))")
+    db.execute_batch("INSERT INTO memory(id, text, kind, topic_id, embedding) VALUES (40, 'x', 'fact', 1, vector_from_json('[0, 0, 0, 1]'))")
         .unwrap();
     let r = run(
         &db,
@@ -337,7 +336,7 @@ fn the_users_own_indexes_are_never_dropped_or_recorded() {
 }
 
 #[test]
-fn a_vector_index_without_vec1_names_the_fix() {
+fn a_vector_index_without_its_functions_names_the_fix() {
     let db = Connection::open_in_memory().unwrap();
     // a connection of HumemDB has the functions that the compiled SQL calls (functions.rs)
     humemdb_conformance::register_functions(&db).unwrap();
@@ -354,12 +353,12 @@ fn a_vector_index_without_vec1_names_the_fix() {
         json!({}),
     );
     assert!(
-        matches!(&r, Response::Refused { feature, fix } if feature == "schema.index.vector_fulltext" && fix.contains("load_extension")),
+        matches!(&r, Response::Refused { feature, fix } if feature == "schema.index.vector_fulltext" && fix.contains("humemdb_vector::register")),
         "{r:?}"
     );
     assert!(read_record(&db).unwrap().is_empty());
     // on an empty table both kinds are created, and the first rows are found
-    load_vec1(&db).unwrap();
+    humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO).unwrap();
     ok(run(
         &db,
         &m,
@@ -374,7 +373,7 @@ fn a_vector_index_without_vec1_names_the_fix() {
     ));
     db.execute_batch(
         "INSERT INTO topic VALUES (1, 't');
-         INSERT INTO memory VALUES (1, 'first row', 'fact', 1, vec1_from_json('[1, 0]')), (2, 'second row', 'fact', 1, vec1_from_json('[0, 1]'));",
+         INSERT INTO memory VALUES (1, 'first row', 'fact', 1, vector_from_json('[1, 0]')), (2, 'second row', 'fact', 1, vector_from_json('[0, 1]'));",
     )
     .unwrap();
     let r = run(
@@ -395,22 +394,27 @@ fn a_vector_index_without_vec1_names_the_fix() {
 
 /// Inserts per second into a table of 4 columns with no index, a full-text index on one text
 /// column, a vector index of 32 dimensions, and both: what the triggers cost. Indicative only:
-/// one run, in memory, on the machine that runs the test.
+/// one run, on a file without syncs (a database in memory has no graph), on the machine that runs
+/// the test.
 #[test]
 fn what_the_triggers_cost_on_inserts() {
-    const N: i64 = 20_000;
+    const N: i64 = 5_000;
     let mut table = format!(
-        "\n### Trigger cost on inserts (#119)\n\n{N} inserts in one transaction into an in-memory table (`id INTEGER PRIMARY KEY, text, kind, embedding`), text of 12 words, vectors of 32 dimensions as JSON text; one run, indicative.\n\n| indexes | inserts per second | time per insert (µs) | against none |\n|---|---:|---:|---:|\n"
+        "\n### Trigger cost on inserts (#119)\n\n{N} inserts in one transaction into a table of a file, without syncs (`id INTEGER PRIMARY KEY, text, kind, embedding`), text of 12 words, vectors of 32 dimensions as JSON text; one run, indicative.\n\n| indexes | inserts per second | time per insert (µs) | against none |\n|---|---:|---:|---:|\n"
     );
     let mut base = 0.0;
+    let dir = std::env::temp_dir().join(format!("humemdb-trigger-cost-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
     for (label, fulltext, vector) in [
         ("none", false, false),
         ("full-text", true, false),
         ("vector", false, true),
         ("full-text and vector", true, true),
     ] {
-        let db = Connection::open_in_memory().unwrap();
-        load_vec1(&db).unwrap();
+        let db = Connection::open(dir.join(format!("{label}.db"))).unwrap();
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF")
+            .unwrap();
+        humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO).unwrap();
         db.execute_batch(
             "CREATE TABLE doc(id INTEGER PRIMARY KEY, text TEXT, kind TEXT, embedding BLOB)",
         )
@@ -456,7 +460,7 @@ fn what_the_triggers_cost_on_inserts() {
         db.execute_batch("BEGIN").unwrap();
         {
             let mut st = db
-                .prepare("INSERT INTO doc(id, text, kind, embedding) VALUES (?1, ?2, 'fact', vec1_from_json(?3))")
+                .prepare("INSERT INTO doc(id, text, kind, embedding) VALUES (?1, ?2, 'fact', vector_from_json(?3))")
                 .unwrap();
             for (i, (text, e)) in rows.iter().enumerate() {
                 st.execute(rusqlite::params![i as i64 + 1, text, e])
@@ -479,7 +483,7 @@ fn what_the_triggers_cost_on_inserts() {
         let n: i64 = db
             .query_row(
                 if vector {
-                    "SELECT count(*) FROM humemdb_vec_v"
+                    "SELECT count(*) FROM humemdb_vector_search('v', (SELECT embedding FROM doc LIMIT 1), 1000000)"
                 } else {
                     "SELECT count(*) FROM doc"
                 },
@@ -489,6 +493,7 @@ fn what_the_triggers_cost_on_inserts() {
             .unwrap();
         assert_eq!(n, N, "{label}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
     println!("{table}");
     if let Some(p) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
@@ -503,7 +508,7 @@ fn fact_fixture(key_type: &str) -> (Connection, Value) {
     let (db, mut m) = fixture();
     db.execute_batch(&format!(
         "CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER NOT NULL, dst INTEGER NOT NULL, kind TEXT, embedding BLOB);
-         INSERT INTO fact VALUES ({k1}, 1, 1, 'a', vec1_from_json('[1.0, 0.5, 0.0, 0.25]')), ({k2}, 2, 2, 'b', vec1_from_json('[0.75, 0.5, 0.25, 0.125]')), ({k3}, 3, 1, 'a', vec1_from_json('[0.5, 1.0, 0.25, 0.5]'));",
+         INSERT INTO fact VALUES ({k1}, 1, 1, 'a', vector_from_json('[1.0, 0.5, 0.0, 0.25]')), ({k2}, 2, 2, 'b', vector_from_json('[0.75, 0.5, 0.25, 0.125]')), ({k3}, 3, 1, 'a', vector_from_json('[0.5, 1.0, 0.25, 0.5]'));",
         k1 = fact_key(key_type, 1),
         k2 = fact_key(key_type, 2),
         k3 = fact_key(key_type, 3)
@@ -545,7 +550,7 @@ fn a_created_relationship_vector_index_follows_writes() {
         let exact = |db: &Connection, e: &str, k: i64| -> Vec<(String, f64)> {
             let mut st = db
                 .prepare(
-                    "SELECT id, 1.0 - vec1_cos_distance(embedding, vec1_from_json(?1)) / 2.0 AS s FROM fact WHERE length(embedding) = 16 ORDER BY s DESC, id LIMIT ?2",
+                    "SELECT id, 1.0 - vector_distance(embedding, ?1, 'cosine') / 2.0 AS s FROM fact WHERE length(embedding) = 16 ORDER BY s DESC, id LIMIT ?2",
                 )
                 .unwrap();
             st.query_map(rusqlite::params![e, k], |r| {
@@ -586,8 +591,8 @@ fn a_created_relationship_vector_index_follows_writes() {
         };
         same(&got(&db), &exact(&db, e, 20));
         db.execute_batch(&format!(
-            "INSERT INTO fact VALUES ({n}, 1, 1, 'a', vec1_from_json('[1.0, 0.5, 0.0, 0.27]'));
-             UPDATE fact SET embedding = vec1_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = {a};
+            "INSERT INTO fact VALUES ({n}, 1, 1, 'a', vector_from_json('[1.0, 0.5, 0.0, 0.27]'));
+             UPDATE fact SET embedding = vector_from_json('[-1.0, -0.5, 0.0, -0.25]') WHERE id = {a};
              DELETE FROM fact WHERE id = {b};",
             n = fact_key(key_type, 40),
             a = fact_key(key_type, 1),
@@ -605,7 +610,7 @@ fn a_created_relationship_vector_index_follows_writes() {
             .collect();
         assert_eq!(by_search.len(), 3, "{by_search:?}");
         ok(run(&db, &m, "DROP INDEX created_facts", json!({})));
-        assert!(objects(&db, "humemdb\\_vec\\_%").is_empty());
+        assert!(objects(&db, "humemdb\\_vector\\_created%").is_empty());
         assert!(objects(&db, "humemdb\\_key\\_%").is_empty());
     }
 }

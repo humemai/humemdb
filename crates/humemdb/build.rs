@@ -1,44 +1,34 @@
-//! Compile SQLite's `vec1` (vec1/vec1.c, from the SQLite source release in vec1/PIN) into the
-//! same build as the SQLite that `libsqlite3-sys` bundles, so that every connection has it
-//! without loading an extension (#24). The file's SHA-256 and the bundled SQLite version are
-//! checked first: a build never compiles a `vec1` from another release than its SQLite.
+//! Compile SQLite's page checksum VFS (cksumvfs/cksumvfs.c, from the SQLite source release in
+//! cksumvfs/PIN) into the same build as the SQLite that `libsqlite3-sys` bundles (#343). The file's
+//! SHA-256 and the bundled SQLite version are checked first: a build never compiles a file from
+//! another release than its SQLite.
 
 use std::env;
 use std::fs;
 use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-changed=vec1/vec1.c");
     println!("cargo:rerun-if-changed=cksumvfs/cksumvfs.c");
     println!("cargo:rerun-if-changed=cksumvfs/humem_cksum_fast.h");
     println!("cargo:rerun-if-changed=cksumvfs/humem_cksum_late.h");
-    println!("cargo:rerun-if-changed=vec1/PIN");
+    println!("cargo:rerun-if-changed=cksumvfs/PIN");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rustc-check-cfg=cfg(humemdb_vec1_avx2)");
 
-    let pin = fs::read_to_string("vec1/PIN").expect("read vec1/PIN");
+    let pin = fs::read_to_string("cksumvfs/PIN").expect("read cksumvfs/PIN");
     let field = |key: &str| -> String {
         pin.lines()
             .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
-            .unwrap_or_else(|| panic!("vec1/PIN has no {key}"))
+            .unwrap_or_else(|| panic!("cksumvfs/PIN has no {key}"))
             .trim()
             .to_owned()
     };
-    let source = fs::read("vec1/vec1.c").expect("read vec1/vec1.c");
-    let got = hex(&sha256(&source));
-    let want = field("vec1_sha256");
-    assert_eq!(
-        got, want,
-        "vec1/vec1.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
-         bash crates/humemdb/vec1/update.sh"
-    );
     let cksum_source = fs::read("cksumvfs/cksumvfs.c").expect("read cksumvfs/cksumvfs.c");
     let got = hex(&sha256(&cksum_source));
     let want = field("cksumvfs_sha256");
     assert_eq!(
         got, want,
-        "cksumvfs/cksumvfs.c has SHA-256 {got} where vec1/PIN says {want}: fetch it again with \
-         bash crates/humemdb/vec1/update.sh"
+        "cksumvfs/cksumvfs.c has SHA-256 {got} where cksumvfs/PIN says {want}: fetch it again with \
+         bash crates/humemdb/cksumvfs/update.sh"
     );
 
     if env::var("CARGO_CFG_TARGET_FAMILY").as_deref() == Ok("wasm")
@@ -53,7 +43,7 @@ fn main() {
     // 3550000 (the release's file name) is SQLite 3.55.0, SQLITE_VERSION_NUMBER 3055000
     let release: u64 = field("version")
         .parse()
-        .expect("vec1/PIN version is a number");
+        .expect("cksumvfs/PIN version is a number");
     let wanted =
         (release / 1_000_000) * 1_000_000 + (release / 10_000 % 100) * 1_000 + release / 100 % 100;
     let header = fs::read_to_string(Path::new(&include).join("sqlite3.h")).expect("sqlite3.h");
@@ -64,48 +54,11 @@ fn main() {
         .expect("SQLITE_VERSION_NUMBER in sqlite3.h");
     assert_eq!(
         bundled, wanted,
-        "libsqlite3-sys bundles SQLite {bundled}, vec1/PIN names the release of {wanted}: \
-         move vec1/vec1.c and vec1/PIN to the bundled release in the same change"
+        "libsqlite3-sys bundles SQLite {bundled}, cksumvfs/PIN names the release of {wanted}: \
+         move cksumvfs/cksumvfs.c and cksumvfs/PIN to the bundled release in the same change"
     );
 
-    let mut vec1 = cc::Build::new();
-    vec1.file("vec1/vec1.c")
-        .include(&include)
-        // built in, against sqlite3.h, with no extension API table
-        .define("VEC1_STATIC", None)
-        .define("NDEBUG", None)
-        // the generic entry point gets a name of its own in the library
-        .define("sqlite3_extension_init", Some("humemdb_vec1_init"))
-        .warnings(false);
-    // On x86-64 a build for the baseline CPU has no AVX2 and measures the distances in scalar
-    // code (#578: the kernel was 54% of a 100k x 384 top-10 with the pages cached). vec1 ships
-    // for that case, as a second object built with AVX2 and FMA; `register_vec1` in lib.rs picks
-    // it when the CPU has both and calls the baseline entry point otherwise. The pick is made in
-    // Rust, since the one in vec1.c (`__builtin_cpu_supports`) needs `___cpu_model`, which the
-    // x86-64 macOS link does not have. Both read and write the same file format.
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-        let mut avx2 = cc::Build::new();
-        avx2.file("vec1/vec1.c")
-            .include(&include)
-            .define("VEC1_STATIC", None)
-            .define("NDEBUG", None)
-            .define("VEC1SIMD", Some("949193913")) // AVX2 in vec1.c
-            .warnings(false);
-        let flags: &[&str] = if avx2.get_compiler().is_like_msvc() {
-            &["/arch:AVX2"]
-        } else {
-            &["-mavx2", "-mfma"]
-        };
-        for flag in flags {
-            avx2.flag(flag);
-        }
-        vec1.compile("humemdb_vec1");
-        avx2.compile("humemdb_vec1_avx2");
-        println!("cargo:rustc-cfg=humemdb_vec1_avx2");
-    } else {
-        vec1.compile("humemdb_vec1");
-    }
-    // the page checksum VFS (#343), built in as well: `sqlite3_register_cksumvfs` makes it the
+    // the page checksum VFS: `sqlite3_register_cksumvfs` makes it the
     // default VFS of the process, wrapping the one that was
     // The file stays as SQLite wrote it (its SHA-256 is checked above). The build compiles a copy
     // with two changes. The checksum function of SQLite is renamed `cksmComputeUpstream` and a

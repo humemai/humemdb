@@ -1,5 +1,5 @@
 //! The database of #21 with the connection model of #19 (model A): a file or memory, the
-//! bundled SQLite with FTS5 and vec1, one writer and a pool of readers behind one handle, SQL
+//! bundled SQLite with FTS5 and a vector index, one writer and a pool of readers behind one handle, SQL
 //! and Cypher in one transaction block, and the program cache of #131.
 
 use std::path::PathBuf;
@@ -114,17 +114,19 @@ fn a_file_opens_in_wal_mode_with_foreign_keys_on_the_bundled_sqlite() {
 }
 
 #[test]
-fn fts5_and_vec1_need_no_extension_load_on_the_writer_and_the_readers() {
+fn fts5_and_vectors_need_no_extension_load_on_the_writer_and_the_readers() {
     let f = TempFile::new("search");
     let db = Database::open(&f.0).unwrap();
     db.execute_batch(
         "CREATE VIRTUAL TABLE notes USING fts5(body);
          INSERT INTO notes(rowid, body) VALUES (1, 'the cat sat'), (2, 'a dog ran');
-         CREATE VIRTUAL TABLE vecs USING vec1(vector);
-         INSERT INTO vecs(rowid, vector) VALUES (1, vec1_from_json('[1, 0, 0]')),
-           (2, vec1_from_json('[0, 1, 0]')), (3, vec1_from_json('[0.9, 0.1, 0]'));",
+         CREATE TABLE vecs(id INTEGER PRIMARY KEY, vector BLOB);
+         INSERT INTO vecs VALUES (1, vector_from_json('[1, 0, 0]')),
+           (2, vector_from_json('[0, 1, 0]')), (3, vector_from_json('[0.9, 0.1, 0]'));",
     )
     .unwrap();
+    db.execute("CREATE VECTOR INDEX vecs_v ON vecs(vector)", &[])
+        .unwrap();
     let hit = db
         .query("SELECT rowid FROM notes WHERE notes MATCH 'dog'", &[])
         .unwrap();
@@ -132,7 +134,7 @@ fn fts5_and_vec1_need_no_extension_load_on_the_writer_and_the_readers() {
     let near = |rows: humemdb::Rows| -> Vec<Value> {
         rows.to_values().iter().map(|r| r[0].clone()).collect()
     };
-    let sql = "SELECT rowid FROM vecs(vec1_from_json(?1), '{K: 2}') ORDER BY distance";
+    let sql = "SELECT id FROM vecs ORDER BY vector_distance(vector, ?1, 'cosine') LIMIT 2";
     let want = vec![Value::from(1), Value::from(3)];
     // on a reader
     assert_eq!(near(db.query(sql, &["[1, 0, 0]".into()]).unwrap()), want);

@@ -2,11 +2,13 @@
 members = [
     "crates/humemdb",
     "crates/humemdb-cypher",
+    "crates/humemdb-vector",
     "crates/humemdb-conformance",
     "crates/humemdb-python",
     "bench/overhead",
     "bench/crash",
     "bench/fuzz",
+    "bench/vector-index",
 ]
 resolver = "3"
 
@@ -48,3 +50,19 @@ debug = false
 # a new hash and clippy compiles the C++ again. A fixed value makes the two builds the same.
 [profile.dev.build-override]
 debug = false
+
+# The graph code of humemdb-vector at -O2 in a dev build: at -O0 its tests, which insert many thousand rows, take minutes.
+[profile.dev.package.humemdb-vector]
+opt-level = 2
+
+[profile.dev.package.diskann]
+opt-level = 2
+
+[profile.dev.package.diskann-quantization]
+opt-level = 2
+
+[profile.dev.package.diskann-vector]
+opt-level = 2
+
+[profile.dev.package.diskann-utils]
+opt-level = 2

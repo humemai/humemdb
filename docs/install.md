@@ -6,7 +6,7 @@ To build it from source instead, you need:
 
 - Git
 - Rust, installed with [rustup](https://rustup.rs). HumemDB needs Rust 1.94 or later, and inside the repository rustup picks the release pinned in `rust-toolchain.toml`.
-- A C compiler, since SQLite and `vec1` are compiled from source
+- A C compiler, since SQLite is compiled from source
 - For Python: a C++ compiler too, since from 0.6 the package has DuckDB inside and compiles it. On Alpine and other musl systems, a package that you build from source also needs `libstdc++` where it runs; the ready musllinux wheel does not. The first build takes minutes longer: between 14 and 28 minutes on CI runners with an empty cache ([#839](https://github.com/humemai/humemdb/issues/839))
 - For Python: [uv](https://docs.astral.sh/uv/). The binding needs CPython 3.11 or later.
 

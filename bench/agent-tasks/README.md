@@ -81,7 +81,7 @@ A second Claude session read all 100 tasks once for ambiguity on 2026-12-02, wit
 
 | in the prompt | before | now |
 |---|---|---|
-| how an SQL table stores a vector | not said (`VECTOR(4)`) | `BLOB (vector)`: 32-bit floats, written with `vec1_from_json('[...]')` |
+| how an SQL table stores a vector | not said (`VECTOR(4)`) | `BLOB (vector)`: 32-bit floats, written with `vector_from_json('[...]')` |
 | SQL parameters | `:name`, with an object, which the package refuses | `?`, with a list |
 | which database answers | "an embedded database" | HumemDB, through its Python package |
 
@@ -170,7 +170,7 @@ Comparison: columns by position (names are ignored), rows in order only where th
 | datetime checks | the index that HumemDB asks for before it compares a datetime column ([Dates and datetimes](../../docs/dates.md)), created in advance for every such property |
 | search indexes | HumemDB's `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` |
 
-In CI the reference statements stand in for the replies. Every reference SQL statement must give the expected result. The 14 vector searches order by HumemDB's own `vec1_cos_distance(column, vec1_from_json('[...]'))`, which `validate.py` also defines for SQLite. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
+In CI the reference statements stand in for the replies. Every reference SQL statement must give the expected result. The 14 vector searches order by HumemDB's own `vector_distance(column, vector_from_json('[...]'), 'cosine')`, which `validate.py` also defines for SQLite. While no reference Cypher write gives the expected state, which is so until writes are built, every one must be refused with `NotSupportedError`. These checks test the runner. They are not a score.
 
 ### What HumemDB cannot set up today
 

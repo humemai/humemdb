@@ -26,8 +26,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
-      - name: vec1, the SQLite extension that the vector search cases load (#85)
-        run: bash crates/humemdb-conformance/tools/vec1.sh
       # a stand-alone crate (bench/, docs/research/experiments/) has its own lock file, which a change of the
       # library's dependencies or version leaves behind (#848); this only resolves, with no download of sources.
       # Left out: the typed-routing harness, whose patched crate is made by its prepare.sh and is not committed

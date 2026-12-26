@@ -48,11 +48,16 @@ def vector_columns(spec):
 
 def sqlite_db(spec, fixture):
     db = sqlite3.connect(":memory:")
-    # the two functions of HumemDB's bundled vec1 that the reference SQL calls (docs/cypher.md), for SQLite
+    # the two functions of HumemDB that the reference SQL calls (docs/cypher.md), for SQLite
     db.create_function(
-        "vec1_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True
+        "vector_from_json", 1, lambda text: None if text is None else json.dumps(json.loads(text)), deterministic=True
     )
-    db.create_function("vec1_cos_distance", 2, lambda a, b: 1 - cosine(a, b), deterministic=True)
+
+    def distance(a, b, metric):
+        assert metric == "cosine", metric
+        return 1 - cosine(a, b)
+
+    db.create_function("vector_distance", 3, distance, deterministic=True)
     for n in spec["nodes"].values():
         cols = ", ".join(
             f'"{c}" {SQL_AFFINITY[t]}' + (" PRIMARY KEY" if c == "id" else "") for c, t in n["columns"].items()

@@ -5,9 +5,9 @@
 # Left out of every hook, because the bytes are the data and a fixer would change them:
 #   - docs/research: dated experiments, kits and results that notes cite by line and hash. Only the
 #     scripts that maintained code imports or CI runs are in ruff's scope (the exclude of the ruff hooks).
-#   - crates/humemdb/vec1 and cksumvfs: vendored C that build.rs checks by SHA-256.
+#   - crates/humemdb/cksumvfs: vendored C that build.rs checks by SHA-256.
 #   - recorded fixtures and golden files (.sql, .tsv, .jsonl, .csv, .cypher), prose (.md), lock files.
-exclude: '^crates/humemdb/(vec1|cksumvfs)/|\.(md|sql|tsv|jsonl|csv|cypher|lock|svg)$'
+exclude: '^crates/humemdb/cksumvfs/|\.(md|sql|tsv|jsonl|csv|cypher|lock|svg)$'
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0

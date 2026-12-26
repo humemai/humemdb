@@ -358,7 +358,6 @@
  "needs": [
   "a date property",
   "a datetime property",
-  "a relationship type on several tables",
-  "vec1"
+  "a relationship type on several tables"
  ]
 }

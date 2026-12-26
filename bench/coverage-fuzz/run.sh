@@ -10,6 +10,9 @@ minutes=${1:?minutes}
 out=$(cd "$(dirname "${2:?out dir}")" && pwd)/$(basename "$2")
 here=$(cd "$(dirname "$0")" && pwd)
 tc=${FUZZ_TOOLCHAIN:?FUZZ_TOOLCHAIN, a nightly toolchain}
+# nightly turns on the next trait solver, which does not compile diskann 0.64.0 (rust-lang/rust#160895). This is the
+# solver of the stable compiler; it can go when a release of diskann compiles without it
+export RUSTFLAGS="${RUSTFLAGS:-} -Znext-solver=coherence"
 mkdir -p "$out/crashes" "$out/corpus"
 ( cd "$here" && cargo +"$tc" run -q --release --bin seed-corpus -- "$out/corpus" ) || exit 2
 flags=(-timeout=10 -rss_limit_mb=3072 -max_len=4096)

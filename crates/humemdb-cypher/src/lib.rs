@@ -31,7 +31,7 @@ pub mod write;
 use std::fmt;
 
 pub use render::Dialect;
-pub use schema::VEC_PREFIX;
+pub use schema::vector_index_name;
 
 /// The crate name, so that the workspace has something to build and test.
 pub const NAME: &str = "humemdb-cypher";
@@ -94,11 +94,10 @@ pub struct Options {
     /// the column contract of [`Column`] as it was; a runner that reads the entity columns turns
     /// it on (#268).
     pub node_columns: bool,
-    /// A filtered vector search ranks the rows that its filter selects when they are this many or
-    /// fewer, and every vector of the index otherwise ([`Step::Choose`]). The default is 100,000:
-    /// on the flat index, with an index on the filter's column, ranking the selected rows was the
-    /// faster plan at every share measured, up to 99,000 rows of 768 dimensions, and nothing above
-    /// that is measured (#160).
+    /// A filtered vector search compares the rows that its filter selects when they are this many or
+    /// fewer, and searches the index for them otherwise ([`Step::Choose`]). A runner gives the
+    /// limit of its index, as `humemdb_vector::COMPARE_UP_TO`; without one every search compares
+    /// the rows, which is exact.
     pub search_scan_up_to: i64,
     /// Make the form of a read for the analytical copy ([`Program::scan`], [`Program::copy`]) when
     /// it could be heavy (#49). Off by default, so that a build without a copy pays nothing for it.
@@ -110,7 +109,7 @@ impl Default for Options {
         Options {
             limits: syntax::Limits::default(),
             node_columns: false,
-            search_scan_up_to: 100_000,
+            search_scan_up_to: i64::MAX,
             copy_form: false,
         }
     }
@@ -131,12 +130,10 @@ pub enum Step {
     /// read with [`Program::columns`].
     Query { sql: String, binds: Vec<plan::Bind> },
     /// A read whose vector search has a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE
-    /// ...)`), with two plans that return the same rows in the same order on a flat `vec1` index
-    /// (on an IVF index the second is approximate and may return others). Run `probe`, which
+    /// ...)`), with two plans, the first exact and the second approximate. Run `probe`, which
     /// returns one integer, the number of rows the filter selects counted up to `scan_up_to + 1`.
     /// When it is `scan_up_to` or less, run `scan`, which ranks only the rows selected; otherwise
-    /// run `index`, which ranks every vector of the `vec1` table and keeps the first rows that
-    /// pass the filter. The rows of the one that ran are the result, read with
+    /// run `index`, which gives the index the rows to search among. The rows of the one that ran are the result, read with
     /// [`Program::columns`].
     Choose(Box<Choice>),
     /// Run `sql`, which returns no rows, with one value per placeholder. A schema command is
@@ -146,12 +143,17 @@ pub enum Step {
     /// index over values that repeat fails with SQLite's `UNIQUE constraint failed`, which is
     /// where Neo4j raises `Neo.ClientError.Schema.ConstraintCreationFailed`.
     Execute { sql: String, binds: Vec<plan::Bind> },
+    /// Make a vector index with `humemdb_vector::create_index`, or `create_index_over_keys`,
+    /// unless the database has the table `humemdb_vector_<index>_meta` already.
+    CreateVectorIndex(Box<NewVectorIndex>),
+    /// Remove a vector index with `humemdb_vector::drop_index`.
+    DropVectorIndex { index: String },
     /// Run `sql`, with one value per placeholder, before the steps after it. When it returns a
     /// row, the runner stops, rolls back, and raises the error of that row, its first column the
     /// Neo4j code and its second the message; a code that starts with [`REFUSAL_PREFIX`] is a
     /// refusal instead, the rest of the code its support matrix id and the message its fix. A
     /// read with a search procedure starts with them: they name the fix when the FTS5 table, the
-    /// `vec1` table, or the `vec1` extension is missing on the caller's connection, since
+    /// vector index, or the search function of `humemdb-vector` is missing on the caller's connection, since
     /// `compile` cannot see it. So do schema commands: a uniqueness constraint where a range index
     /// has the same keys, a full-text or vector index without its extension, and a `DROP` of
     /// what the record does not hold.
@@ -190,6 +192,21 @@ pub enum Step {
     /// The same for the temporary table [`write::CARRIED`], which holds the rows that one part
     /// of a statement passes to the next, with [`write::hold_carried`].
     Carry { columns: String },
+}
+
+/// The vector index of a [`Step::CreateVectorIndex`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewVectorIndex {
+    /// Its name in `humemdb-vector` ([`vector_index_name`]).
+    pub index: String,
+    pub table: String,
+    /// The key table and the column of `table` that its `key` holds, for a table whose key is not
+    /// its `INTEGER PRIMARY KEY`.
+    pub keys: Option<(String, String)>,
+    pub column: String,
+    /// `None`: the first vector gives them.
+    pub dimensions: Option<i64>,
+    pub similarity: mapping::Similarity,
 }
 
 /// The two plans of a [`Step::Choose`] and what picks between them.

@@ -36,7 +36,7 @@ fn main() {
             let val = |i: usize| -> Value {
                 let v = vec_of(i, d);
                 if blob {
-                    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+                    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
                 } else {
                     let items: Vec<String> = v.iter().map(|f| format!("{f}")).collect();
                     Value::Text(format!("[{}]", items.join(", ")))
@@ -99,9 +99,9 @@ fn main() {
                     .join(", ")
             );
             let sql = if blob {
-                "SELECT id FROM doc ORDER BY vec1_cos_distance(embedding, vec1_from_json(?1)) LIMIT 10"
+                "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 10"
             } else {
-                "SELECT id FROM doc ORDER BY vec1_cos_distance(vec1_from_json(embedding), vec1_from_json(?1)) LIMIT 10"
+                "SELECT id FROM doc ORDER BY vector_distance(vector_from_json(embedding), ?1, 'cosine') LIMIT 10"
             };
             let mut best = f64::MAX;
             for _ in 0..5 {

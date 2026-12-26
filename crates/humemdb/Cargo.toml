@@ -10,8 +10,9 @@ publish.workspace = true
 
 [dependencies]
 humemdb-cypher = { path = "../humemdb-cypher" }
+humemdb-vector = { path = "../humemdb-vector" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it: its
-# bundled SQLite is the one HumemDB always runs, and build.rs compiles vec1 against its header.
+# bundled SQLite is the one HumemDB always runs, and build.rs compiles cksumvfs against its header.
 # The hooks feature gives the authorizer that sends a read that needs the writer's connection
 # to the writer (#176).
 rusqlite = { version = "=0.44.0", features = ["bundled", "collation", "column_decltype", "column_metadata", "functions", "hooks"] }
@@ -37,8 +38,8 @@ sqlite3-parser = "=0.17.0"
 # sqlite-wasm-rs instead). A direct dependency, so that build.rs gets the bundled header
 # directory (DEP_SQLITE3_INCLUDE).
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-# Pinned exactly: its bundled amalgamation is the SQLite that runs, and vec1/vec1.c comes from
-# the same SQLite release (vec1/update.sh). It moves only with rusqlite above.
+# Pinned exactly: its bundled amalgamation is the SQLite that runs, and cksumvfs/cksumvfs.c comes from
+# the same SQLite release (cksumvfs/update.sh). It moves only with rusqlite above.
 libsqlite3-sys = "=0.41.0"
 
 [target.'cfg(windows)'.dependencies]
@@ -54,7 +55,7 @@ analytics = ["dep:duckdb"]
 failpoints = []
 
 [build-dependencies]
-# Compiles vec1/vec1.c, as libsqlite3-sys compiles the amalgamation.
+# Compiles cksumvfs/cksumvfs.c, as libsqlite3-sys compiles the amalgamation.
 cc = "1.12.0"
 
 # A smoke of the analytical copy against DuckDB alone (#22), run in CI; needs the feature.

@@ -377,7 +377,7 @@ pub const FUNCTIONS: &[Function] = &[
             Arg::Null => Ok(Out::Null),
             _ => Err(Raised {
                 code: ARGUMENT_ERROR,
-                message: "a vector column holds a float32 blob: write it as a list in Cypher, or bind a blob or call vec1_from_json('[...]') in SQL".into(),
+                message: "a vector column holds a float32 blob: write it as a list in Cypher, or bind a blob or call vector_from_json('[...]') in SQL".into(),
             }),
         }
         },
@@ -782,7 +782,7 @@ pub fn text_to_float(text: &str) -> Result<Option<f64>, Raised> {
 /// of zero.
 /// `vector.similarity.cosine()` and `.euclidean()`: the score that a Neo4j vector index gives
 /// (`(1 + cos) / 2`, and `1 / (1 + d^2)`), from two lists of numbers given as JSON text. The
-/// elements are read as 32-bit floats, as vec1 stores them and as Neo4j's vectors are, and the
+/// elements are read as 32-bit floats, as a vector index reads them and as Neo4j's vectors are, and the
 /// result is a 32-bit float widened to a double. Null in either argument gives null; a list that
 /// is empty, holds a value that is not a number, or (for cosine) has no length is not a valid
 /// vector; two vectors of different dimensions are an error, as in Neo4j.
@@ -837,9 +837,9 @@ fn elements(a: Arg<'_>, not_zero: bool) -> Option<Vec<f64>> {
     }
 }
 
-/// The 32-bit floats of a blob, in machine byte order, as `vec1` stores them.
+/// The 32-bit floats of a blob, in machine byte order.
 fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c))
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c))
 }
 
 /// A blob of packed 32-bit floats as the JSON list of its elements.
@@ -873,8 +873,8 @@ fn bytes_blob(a: Arg<'_>) -> Result<Out, Raised> {
     })
 }
 
-/// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats,
-/// in the format of `vec1`. A value that is not a list of that length of finite numbers is
+/// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats.
+/// A value that is not a list of that length of finite numbers is
 /// refused with the fix.
 fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
     let refuse = |why: String| Raised {
@@ -913,7 +913,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
         )));
     }
     Ok(Out::Blob(
-        x.iter().flat_map(|n| (*n as f32).to_ne_bytes()).collect(),
+        x.iter().flat_map(|n| (*n as f32).to_le_bytes()).collect(),
     ))
 }
 

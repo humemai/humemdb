@@ -1,6 +1,6 @@
 //! A vector index on a relationship type (humemdb#481): `CREATE VECTOR INDEX ... FOR
 //! ()-[r:FACT]-() ON r.embedding` on an edge table whose key is an integer (the key is the
-//! `rowid` of the `vec1` table) and on one whose key is text (a key table). After every write,
+//! `rowid` of the vector index) and on one whose key is text (a key table). After every write,
 //! through Cypher and through SQL, the index must rank what the table holds, with the score
 //! that a node index gives.
 
@@ -18,7 +18,7 @@ fn database(key_type: &str) -> Database {
         "CREATE TABLE entity(id INTEGER PRIMARY KEY, name TEXT);
          INSERT INTO entity VALUES (1, 'a'), (2, 'b');
          CREATE TABLE fact(id {key_type} PRIMARY KEY, src INTEGER, dst INTEGER, owner TEXT, embedding BLOB);
-         INSERT INTO fact VALUES ({}, 1, 2, 'x', vec1_from_json('[1, 0, 0]'));",
+         INSERT INTO fact VALUES ({}, 1, 2, 'x', vector_from_json('[1, 0, 0]'));",
         id(key_type, 1)
     ))
     .unwrap();
@@ -57,7 +57,7 @@ fn table(db: &Database) -> Vec<(String, Vec<f64>)> {
                     b.as_chunks::<4>()
                         .0
                         .iter()
-                        .map(|c| f64::from(f32::from_ne_bytes(*c)))
+                        .map(|c| f64::from(f32::from_le_bytes(*c)))
                         .collect(),
                 )),
                 _ => None,
@@ -123,7 +123,7 @@ fn writes(key_type: &str) {
     // SQL
     db.execute(
         &format!(
-            "INSERT INTO fact VALUES ({}, 1, 2, 'x', vec1_from_json('[0, 1, 0]'))",
+            "INSERT INTO fact VALUES ({}, 1, 2, 'x', vector_from_json('[0, 1, 0]'))",
             k(2)
         ),
         &[],
@@ -132,7 +132,7 @@ fn writes(key_type: &str) {
     in_step(&db, "SQL insert");
     db.execute(
         &format!(
-            "UPDATE fact SET embedding = vec1_from_json('[0, 0, 1]') WHERE id = {}",
+            "UPDATE fact SET embedding = vector_from_json('[0, 0, 1]') WHERE id = {}",
             k(2)
         ),
         &[],
@@ -141,7 +141,7 @@ fn writes(key_type: &str) {
     in_step(&db, "SQL update");
     db.execute(
         &format!(
-            "INSERT OR REPLACE INTO fact VALUES ({}, 2, 1, 'y', vec1_from_json('[0.5, 0.5, 0]'))",
+            "INSERT OR REPLACE INTO fact VALUES ({}, 2, 1, 'y', vector_from_json('[0.5, 0.5, 0]'))",
             k(2)
         ),
         &[],
@@ -193,7 +193,7 @@ fn every_write_keeps_a_relationship_index_right_for_a_text_key() {
 fn the_search_clause_ranks_the_relationships_that_pass_its_filter() {
     let db = database("INTEGER");
     db.execute_batch(
-        "INSERT INTO fact VALUES (2, 1, 2, 'y', vec1_from_json('[0.9, 0.1, 0]')), (3, 2, 1, 'x', vec1_from_json('[0.8, 0.2, 0]'))",
+        "INSERT INTO fact VALUES (2, 1, 2, 'y', vector_from_json('[0.9, 0.1, 0]')), (3, 2, 1, 'x', vector_from_json('[0.8, 0.2, 0]'))",
     )
     .unwrap();
     let rows = db
@@ -229,13 +229,13 @@ fn a_relationship_yields_its_type_and_properties() {
 }
 
 #[test]
-fn drop_index_removes_the_vec1_table_and_the_triggers() {
+fn drop_index_removes_the_index_and_the_triggers() {
     for key_type in ["INTEGER", "TEXT"] {
         let db = database(key_type);
         db.cypher("DROP INDEX fe", &[]).unwrap();
         let left = db
             .query(
-                "SELECT name FROM sqlite_schema WHERE name LIKE 'humemdb_vec_%' OR name LIKE 'humemdb_key_%'",
+                "SELECT name FROM sqlite_schema WHERE name LIKE 'humemdb_vector_%' OR name LIKE 'humemdb_key_%'",
                 &[],
             )
             .unwrap()
@@ -265,7 +265,7 @@ fn the_cases_the_mapping_cannot_serve_are_refused_with_the_fix() {
         "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, embedding BLOB);
          CREATE TABLE city(id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE links(a INTEGER, b INTEGER, embedding BLOB, PRIMARY KEY (a, b));
-         INSERT INTO person VALUES (1, 'a', vec1_from_json('[1, 0]'));",
+         INSERT INTO person VALUES (1, 'a', vector_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(
@@ -353,7 +353,7 @@ fn an_edge_table_that_two_types_share_is_refused() {
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
-         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
+         INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(
@@ -376,11 +376,11 @@ fn orphans(key_type: &str) {
     let db = database(key_type);
     // the three orphans lie nearer to the query than the valid edges
     db.execute_batch(&format!(
-        "INSERT INTO fact VALUES ({}, NULL, 2, 'x', vec1_from_json('[0.9, 0.1, 0]')),
-                                 ({}, 1, NULL, 'x', vec1_from_json('[0.95, 0.05, 0]')),
-                                 ({}, 1, 99, 'x', vec1_from_json('[0.99, 0.01, 0]')),
-                                 ({}, 2, 1, 'x', vec1_from_json('[0, 1, 0]')),
-                                 ({}, 2, 2, 'y', vec1_from_json('[0, 0, 1]'));",
+        "INSERT INTO fact VALUES ({}, NULL, 2, 'x', vector_from_json('[0.9, 0.1, 0]')),
+                                 ({}, 1, NULL, 'x', vector_from_json('[0.95, 0.05, 0]')),
+                                 ({}, 1, 99, 'x', vector_from_json('[0.99, 0.01, 0]')),
+                                 ({}, 2, 1, 'x', vector_from_json('[0, 1, 0]')),
+                                 ({}, 2, 2, 'y', vector_from_json('[0, 0, 1]'));",
         id(key_type, 2),
         id(key_type, 3),
         id(key_type, 4),
@@ -445,7 +445,7 @@ fn a_table_that_is_also_a_node_table_is_refused_for_a_relationship_index() {
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
-         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
+         INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(
@@ -473,7 +473,7 @@ fn the_overlap_refusal_names_the_existing_node_index() {
         "CREATE TABLE entity(id INTEGER PRIMARY KEY);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
          INSERT INTO entity VALUES (1);
-         INSERT INTO fact VALUES (1, 1, 1, vec1_from_json('[1, 0]'));",
+         INSERT INTO fact VALUES (1, 1, 1, vector_from_json('[1, 0]'));",
     )
     .unwrap();
     db.execute(
@@ -513,7 +513,7 @@ fn a_node_table_named_like_an_internal_name_still_answers() {
          INSERT INTO fast_hits VALUES (1), (2);
          INSERT INTO fast_ok VALUES (1), (2);
          CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER, embedding BLOB);
-         INSERT INTO fact VALUES (1, 1, 2, vec1_from_json('[1, 0, 0]')), (2, 2, 1, vec1_from_json('[0, 1, 0]'));",
+         INSERT INTO fact VALUES (1, 1, 2, vector_from_json('[1, 0, 0]')), (2, 2, 1, vector_from_json('[0, 1, 0]'));",
     )
     .unwrap();
     db.execute(

@@ -1,6 +1,6 @@
 # Kit: the speed test on a bench host (#945)
 
-One run of every operation of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vec1`, the SQL on the SQLite inside HumemDB) in the same process. The result is one table sorted by ratio, with every action above 3 times plain SQLite marked. With two commits the same run also compares before and after.
+One run of every operation of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vector_distance`, the SQL on the SQLite inside HumemDB) in the same process. The result is one table sorted by ratio, with every action above 3 times plain SQLite marked. With two commits the same run also compares before and after.
 
 ## Make the kit
 

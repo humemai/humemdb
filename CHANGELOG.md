@@ -1,5 +1,17 @@
-# Unreleased
+# Unreleased: 0.8.0
 
+- A vector index is now HumemDB's own: a graph in ordinary SQLite tables, built with Microsoft's [DiskANN](https://github.com/microsoft/DiskANN) crates, which every write keeps current in its own transaction. The statements are the same in SQL and Cypher. A search walks the graph and reads a small part of the rows, so it is approximate: it can miss a row. It was exact before, and read every row. It still compares every row, and is exact, until the column first holds 256 different vectors, for a filter that selects 10,000 rows or fewer, and in a database in memory ([exact or approximate](docs/cypher.md#exact-or-approximate), [#1079](https://github.com/humemai/humemdb/issues/1079)).
+- **Breaking**: a vector index made by 0.7 or older does not work in 0.8.0. Drop it with 0.7.0 before you upgrade, then create it again.
+- **Breaking**: SQLite's `vec1` extension is no longer in HumemDB. The four `vec1_*` SQL functions are gone:
+
+  | Before | Now |
+  |---|---|
+  | `vec1_from_json(text)` | `vector_from_json(text)` |
+  | `vec1_to_json(blob)` | `vector_to_json(blob)` |
+  | `vec1_cos_distance(a, b)` | `vector_distance(a, b, 'cosine')` |
+  | `vec1_l2_distance(a, b)`, the squared distance | `vector_distance(a, b, 'l2')`, the distance itself |
+
+- `CREATE VECTOR INDEX` over a column that holds a value which is neither a vector nor null, such as a number, is refused with the fix. It left such a row out before.
 - Cypher: a path without an upper bound that other patterns join, as in `MATCH (who:Person)<-[:WROTE]-(p:Post)<-[:REPLY_OF*0..]-(m) RETURN who.id, count(m)`, is listed once and then searched by the nodes it starts and ends at, where the schema allows each node at most one relationship to go on by: a foreign key column such as `comment.parent`, or a relationship table with a `UNIQUE` column. It was read again from start to end for each row beside it, so the cost grew with the square of the data. Other paths, and any path beside one of them, a path in a `MATCH` after another clause, and a statement that may need only the first paths (a `LIMIT` with no aggregation before it, an `EXISTS { }`) keep the earlier form ([#1093](https://github.com/humemai/humemdb/issues/1093)).
 
 # Changes in 0.7.0

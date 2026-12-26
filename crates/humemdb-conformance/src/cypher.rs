@@ -165,7 +165,6 @@ pub fn adapt(m: &Value) -> Adapted {
             search_table: text("search_table"),
             key_table: s["key_table"].as_str().map(str::to_owned),
             columns: strings(&s["columns"]),
-            node_column: s["node_column"].as_str().map(str::to_owned),
             tokenizer: s["tokenizer"].as_str().map(str::to_owned),
         });
     }
@@ -649,6 +648,40 @@ fn stopped_by(code: String, message: String) -> Response {
     }
 }
 
+/// Make a vector index as [`Step::CreateVectorIndex`] asks.
+pub fn make_vector_index(
+    db: &Connection,
+    new: &humemdb_cypher::NewVectorIndex,
+) -> rusqlite::Result<()> {
+    if humemdb_vector::has_index(db, &new.index)? {
+        return Ok(());
+    }
+    let metric = match new.similarity {
+        Similarity::Cosine => humemdb_vector::Metric::Cosine,
+        Similarity::Euclidean => humemdb_vector::Metric::L2,
+    };
+    let dimensions = new.dimensions.and_then(|d| usize::try_from(d).ok());
+    match &new.keys {
+        None => humemdb_vector::create_index(
+            db,
+            &new.index,
+            &new.table,
+            &new.column,
+            dimensions,
+            metric,
+        ),
+        Some((table, column)) => humemdb_vector::create_index_over_keys(
+            db,
+            &new.index,
+            &new.table,
+            humemdb_vector::Keys { table, column },
+            &new.column,
+            dimensions,
+            metric,
+        ),
+    }
+}
+
 /// Run the steps of a schema command inside one savepoint, as a runner does: a check that
 /// returns a row stops it with the Neo4j code and message of that row (or the refusal), and a
 /// unique index over values that repeat is where Neo4j raises `ConstraintCreationFailed`.
@@ -670,6 +703,8 @@ fn execute(db: &Connection, steps: &[Step]) -> Response {
                     }
                 }
                 Step::Execute { sql, binds } if binds.is_empty() => db.execute_batch(sql)?,
+                Step::CreateVectorIndex(new) => make_vector_index(db, new)?,
+                Step::DropVectorIndex { index } => humemdb_vector::drop_index(db, index)?,
                 other => {
                     return Err(rusqlite::Error::InvalidParameterName(format!(
                         "a schema program with another step: {other:?}"
@@ -851,7 +886,7 @@ impl Compiler {
         };
         let params = &filled;
         // a search starts with checks, run inside the savepoint a runner opens (which also makes
-        // a vec1 search see the rows its own transaction wrote)
+        // a vector search see the rows its own transaction wrote)
         let _ = db.execute_batch("SAVEPOINT humemdb_program");
         let release = || {
             let _ = db.execute_batch("RELEASE humemdb_program");

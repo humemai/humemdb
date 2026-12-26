@@ -19,7 +19,7 @@
 //! [`OwnedTransaction`] value, for a binding that cannot pass a closure (Python's
 //! `with conn.transaction():`).
 //!
-//! HumemDB always runs its own bundled SQLite (3.55.0), with FTS5 and `vec1` built in, so
+//! HumemDB always runs its own bundled SQLite (3.55.0), with FTS5 built in, so
 //! keyword and vector search never load an extension. Cypher compiles with `humemdb-cypher`
 //! against the mapping read from the database (inferred from its tables, or declared at open,
 //! plus the record of what HumemDB's schema commands created), and compiled programs are cached
@@ -179,6 +179,7 @@ fn is_interrupt(e: &Error) -> bool {
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// of the catch-up that a read makes before it runs, only the wait for its turn to write is stopped.
+/// The build of the graph of a vector index does not call it.
 #[derive(Clone)]
 pub struct Progress {
     pub every: i32,
@@ -228,13 +229,11 @@ pub struct Options {
     pub readers: usize,
     /// A check made while statements run, which can stop them ([`Progress`]).
     pub progress: Option<Progress>,
-    /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`)
-    /// ranks only the rows the filter selects when they are this many or fewer, and every vector
-    /// of the index otherwise; 0 always ranks the index, and a very large number always the
-    /// selected rows. The default is 100,000. On a flat index, which is what HumemDB builds, both
-    /// give the same rows in the same order. On an IVF index that you trained yourself, ranking the
-    /// selected rows is exact and ranking the index is approximate, so set this lower to have the
-    /// index used for fewer selected rows (#160).
+    /// A vector search with a filter inside it (`SEARCH n IN (VECTOR INDEX ... WHERE ...)`) compares
+    /// every row that the filter selects, which is exact, when they are this many or fewer, and
+    /// walks the graph of the index otherwise, which is approximate. 0 always walks the graph, and
+    /// a very large number never does. A search without a filter walks the graph whenever there is
+    /// one. The default is 10,000.
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
@@ -303,7 +302,7 @@ impl Default for Options {
             mapping: None,
             readers: 4,
             progress: None,
-            search_scan_up_to: humemdb_cypher::Options::default().search_scan_up_to,
+            search_scan_up_to: humemdb_vector::COMPARE_UP_TO as i64,
             checksums: true,
             durability: Durability::Relaxed,
             open_graph: false,
@@ -313,12 +312,17 @@ impl Default for Options {
 }
 
 impl Options {
-    /// These options, with a vector search that has a filter inside it ranking the rows that the
-    /// filter selects when they are `rows` or fewer, and the index otherwise.
+    /// These options, with a filtered vector search that compares every row where the filter selects
+    /// `rows` or fewer, and walks the graph of the index for more.
     #[must_use]
     pub fn with_search_scan_up_to(mut self, rows: i64) -> Options {
         self.search_scan_up_to = rows;
         self
+    }
+
+    /// `search_scan_up_to` as the vector index takes it.
+    fn compare_up_to(&self) -> usize {
+        usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX)
     }
 
     /// These options, with page checksums on or off for a file that HumemDB creates.
@@ -503,6 +507,8 @@ pub struct ForkLocks {
     /// Comes after the list above: the order is at [`exact_sum`]'s lock.
     #[cfg(feature = "analytics")]
     _duckdb: exact_sum::ForkEntry,
+    /// Last: a thread that holds it takes none of the others.
+    _vectors: humemdb_vector::ForkLock,
 }
 
 /// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and
@@ -515,6 +521,7 @@ pub fn lock_for_fork() -> ForkLocks {
         _copy_threads: copy_life::lock_list(),
         #[cfg(feature = "analytics")]
         _duckdb: exact_sum::fork_entry(),
+        _vectors: humemdb_vector::lock_for_fork(),
     }
 }
 
@@ -758,7 +765,14 @@ impl Database {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let keep = open_sqlite(&target, false, false, false, Durability::default())?;
+        let keep = open_sqlite(
+            &target,
+            false,
+            false,
+            false,
+            Durability::default(),
+            options.compare_up_to(),
+        )?;
         let open_graph = options.open_graph;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer_lease()?);
@@ -784,6 +798,7 @@ impl Database {
         };
         // in memory there is no WAL, so a reader would wait on the writer's lock: none
         let readers = if path.is_some() { options.readers } else { 0 };
+        let compare_up_to = options.compare_up_to();
         Database {
             shared: Arc::new(Shared {
                 target,
@@ -805,6 +820,7 @@ impl Database {
                     options.progress.clone(),
                     options.checksums,
                     options.durability,
+                    compare_up_to,
                 ),
                 readers: Pool::new(
                     readers,
@@ -812,6 +828,7 @@ impl Database {
                     options.progress.clone(),
                     options.checksums,
                     options.durability,
+                    compare_up_to,
                 ),
                 snapshots: Pool {
                     // as many blocks at once as wanted, and no more kept idle than readers
@@ -822,6 +839,7 @@ impl Database {
                         options.progress,
                         options.checksums,
                         options.durability,
+                        compare_up_to,
                     )
                 },
                 holder: Mutex::new(None),
@@ -1833,6 +1851,8 @@ struct Pool {
     /// A new file gets page checksums.
     checksums: bool,
     durability: Durability,
+    /// [`Options::search_scan_up_to`].
+    compare_up_to: usize,
 }
 
 /// How long [`Pool::get_next`] waits, and what else ends its wait.
@@ -1865,6 +1885,7 @@ impl Pool {
         progress: Option<Progress>,
         checksums: bool,
         durability: Durability,
+        compare_up_to: usize,
     ) -> Pool {
         Pool {
             idle: Mutex::new(Idle {
@@ -1881,6 +1902,7 @@ impl Pool {
             progress,
             checksums,
             durability,
+            compare_up_to,
         }
     }
 
@@ -1966,6 +1988,7 @@ impl Pool {
                     self.progress.as_ref(),
                     self.checksums,
                     self.durability,
+                    self.compare_up_to,
                 ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
@@ -2208,62 +2231,44 @@ fn set_reserve_bytes(conn: &rusqlite::Connection, n: i32) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-fn register_vec1(conn: &rusqlite::Connection) -> Result<()> {
-    use std::ffi::{CStr, c_char, c_int, c_void};
-    unsafe extern "C" {
-        // ext/vec1/vec1.c, built by build.rs with VEC1_STATIC
-        fn humemdb_vec1_init(
-            db: *mut rusqlite::ffi::sqlite3,
-            err: *mut *mut c_char,
-            api: *const c_void,
-        ) -> c_int;
-    }
-    #[cfg(humemdb_vec1_avx2)]
-    unsafe extern "C" {
-        // the same extension built with AVX2 and FMA, which `vec1.c` names so for VEC1SIMD
-        fn sqlite3Vec1InitAVX2(
-            db: *mut rusqlite::ffi::sqlite3,
-            err: *mut *mut c_char,
-            api: *const c_void,
-        ) -> c_int;
-    }
-    let mut err: *mut c_char = std::ptr::null_mut();
-    // SAFETY: the handle is open and owned by `conn` on this thread; with VEC1_STATIC the API
-    // table is not read, and an error message is SQLite memory, freed here.
-    // x86-64: the object built with AVX2 and FMA when this CPU has both (build.rs, #578)
-    #[cfg(humemdb_vec1_avx2)]
-    let init: unsafe extern "C" fn(
-        *mut rusqlite::ffi::sqlite3,
-        *mut *mut c_char,
-        *const c_void,
-    ) -> c_int = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-        sqlite3Vec1InitAVX2
-    } else {
-        humemdb_vec1_init
-    };
-    #[cfg(not(humemdb_vec1_avx2))]
-    let init = humemdb_vec1_init;
-    let rc = unsafe { init(conn.handle(), &mut err, std::ptr::null()) };
-    if rc != rusqlite::ffi::SQLITE_OK {
-        let message = if err.is_null() {
-            format!("error code {rc}")
-        } else {
-            // SAFETY: SQLite wrote a NUL-terminated string
-            let m = unsafe { CStr::from_ptr(err) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { rusqlite::ffi::sqlite3_free(err.cast()) };
-            m
-        };
-        return Err(Error::Open(format!("vec1 did not register: {message}")));
-    }
-    Ok(())
+/// Whether a filtered vector search compares the `selected` rows: the rule of the index itself.
+fn compares_all(selected: i64, c: &humemdb_cypher::Choice) -> bool {
+    let count = |n: i64| usize::try_from(n.max(0)).unwrap_or(usize::MAX);
+    humemdb_vector::compares_all(count(selected), count(c.scan_up_to))
 }
 
-#[cfg(all(target_family = "wasm", target_os = "unknown"))]
-fn register_vec1(_conn: &rusqlite::Connection) -> Result<()> {
-    Err(Error::Open("vec1 is not built for this target".into()))
+/// [`Step::CreateVectorIndex`].
+fn make_vector_index(
+    conn: &rusqlite::Connection,
+    new: &humemdb_cypher::NewVectorIndex,
+) -> rusqlite::Result<()> {
+    if humemdb_vector::has_index(conn, &new.index)? {
+        return Ok(());
+    }
+    let metric = match new.similarity {
+        humemdb_cypher::mapping::Similarity::Cosine => humemdb_vector::Metric::Cosine,
+        humemdb_cypher::mapping::Similarity::Euclidean => humemdb_vector::Metric::L2,
+    };
+    let dimensions = new.dimensions.and_then(|d| usize::try_from(d).ok());
+    match &new.keys {
+        None => humemdb_vector::create_index(
+            conn,
+            &new.index,
+            &new.table,
+            &new.column,
+            dimensions,
+            metric,
+        ),
+        Some((table, column)) => humemdb_vector::create_index_over_keys(
+            conn,
+            &new.index,
+            &new.table,
+            humemdb_vector::Keys { table, column },
+            &new.column,
+            dimensions,
+            metric,
+        ),
+    }
 }
 
 /// The refusal of a name that SQLite would read as a URI (#179): HumemDB takes paths.
@@ -2347,8 +2352,9 @@ fn open_sqlite(
     create: bool,
     checksums: bool,
     durability: Durability,
+    compare_up_to: usize,
 ) -> Result<rusqlite::Connection> {
-    let opened = open_sqlite_at(target, file, create, checksums, durability);
+    let opened = open_sqlite_at(target, file, create, checksums, durability, compare_up_to);
     match opened {
         Err(Error::Sqlite(e)) if file => Err(unwritable_folder(target, e)),
         other => other,
@@ -2361,6 +2367,7 @@ fn open_sqlite_at(
     create: bool,
     checksums: bool,
     durability: Durability,
+    compare_up_to: usize,
 ) -> Result<rusqlite::Connection> {
     use rusqlite::OpenFlags;
     if file {
@@ -2389,7 +2396,7 @@ fn open_sqlite_at(
         // grows only with what is read (#161).
         conn.execute_batch("PRAGMA cache_size = -131072")?;
     }
-    register_vec1(&conn)?;
+    humemdb_vector::register(&conn, compare_up_to)?;
     register_functions(&conn)?;
     vector_sql::register(&conn)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -2510,7 +2517,7 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
             flags | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        register_vec1(&conn)?;
+        humemdb_vector::register(&conn, humemdb_vector::COMPARE_UP_TO)?;
         register_functions(&conn)?;
         conn.execute_batch("PRAGMA checksum_verification = OFF")?;
         Ok(conn)
@@ -2957,11 +2964,6 @@ struct Connection {
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
     last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
-    /// What the file looked like when [`Connection::fit_vector_cache`] last measured the vector
-    /// indexes (page count, `data_version`, this connection's `total_changes`), so that a search
-    /// measures them again only after something changed, including inserts that reuse free pages
-    /// (#578).
-    fitted: Cell<(i64, i64, i64, i64)>,
     /// The names that the mapping last read for this connection could find rows of in the open
     /// graph under (see [`catalog::watched`]); empty for a file with no open graph.
     watched: RefCell<Vec<(bool, String)>>,
@@ -2971,11 +2973,6 @@ struct Connection {
     /// connection's `total_changes` it was measured at, and the hash.
     held_seen: Cell<(i64, i64, i64, u64)>,
 }
-
-/// The most that a connection's page cache grows to for a vector search (1 GiB): a flat scan reads
-/// every vector of the index, and a cache smaller than the index reads and checks each page
-/// again on every search (#578). A larger index scans through this much cache, as it did before.
-const VECTOR_CACHE_MAX_KIB: i64 = 1024 * 1024;
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
 /// `sqlite3` (the statements of a program, and a caller's SQL, stay prepared; rusqlite's own is
@@ -3192,7 +3189,7 @@ fn refused_pragma(name: &str, value: &str, file: bool) -> Option<String> {
 }
 
 impl Connection {
-    /// A connection with `vec1` registered, foreign keys on, a busy timeout of
+    /// A connection with the vector functions, foreign keys on, a busy timeout of
     /// [`BUSY_TIMEOUT`], and the authorizer of [`authorize`]; a reader refuses writes
     /// (`query_only`). The writer passes its pool's [`Seen`].
     #[allow(clippy::too_many_arguments)]
@@ -3205,10 +3202,19 @@ impl Connection {
         progress: Option<&Progress>,
         checksums: bool,
         durability: Durability,
+        compare_up_to: usize,
     ) -> Result<Connection> {
         if !file {
             return Connection::open(
-                target, false, true, readonly, seen, progress, checksums, durability,
+                target,
+                false,
+                true,
+                readonly,
+                seen,
+                progress,
+                checksums,
+                durability,
+                compare_up_to,
             );
         }
         let path = Path::new(target);
@@ -3227,6 +3233,7 @@ impl Connection {
             progress,
             checksums,
             durability,
+            compare_up_to,
         )?;
         match want {
             Some(w) if file_identity(path) != Some(w) => Err(fileid::replaced(path)),
@@ -3250,8 +3257,9 @@ impl Connection {
         progress: Option<&Progress>,
         checksums: bool,
         durability: Durability,
+        compare_up_to: usize,
     ) -> Result<Connection> {
-        let mut conn = open_sqlite(target, file, create, checksums, durability)?;
+        let mut conn = open_sqlite(target, file, create, checksums, durability, compare_up_to)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
@@ -3325,80 +3333,10 @@ impl Connection {
             #[cfg(feature = "analytics")]
             route_off: Cell::new(false),
             last_query: Cell::new(None),
-            fitted: Cell::new((-1, -1, -1, -1)),
             watched: RefCell::new(Vec::new()),
             watched_gen: Cell::new(0),
             held_seen: Cell::new((-1, -1, -1, 0)),
         })
-    }
-
-    /// Before a statement that searches a vector index: raise this connection's page cache to hold
-    /// the vectors of the indexes, up to [`VECTOR_CACHE_MAX_KIB`], and never lower it (#578). A
-    /// flat search reads the whole index, so with a cache smaller than the index every search
-    /// reads its pages again and checks each page's checksum again. SQLite allocates the cache
-    /// as pages are read, so the setting costs nothing until a search needs it. The measure (the
-    /// header of each `vec1` list, not its pages) is repeated only when the page count, the
-    /// `data_version`, or this connection's own count of changes differs from the last measure,
-    /// and what was seen is recorded only after the measure succeeded, and only outside a
-    /// transaction (#588). An error, a cancellation
-    /// by [`Progress`] included, is returned and the statement does not run.
-    fn fit_vector_cache(&self, sql: &str) -> Result<()> {
-        if !sql.contains(humemdb_cypher::VEC_PREFIX) {
-            return Ok(());
-        }
-        let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        // the schema version is what a rollback of a dropped or created table puts back, so a
-        // measure taken inside a transaction that was rolled back is not trusted afterwards
-        let schema: i64 = self
-            .conn
-            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-        let seen = (pages, version, self.conn.total_changes() as i64, schema);
-        if seen == self.fitted.get() {
-            return Ok(());
-        }
-        let tables: Vec<String> = self
-            .conn
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type = 'table' \
-                 AND name GLOB 'humemdb_vec_*_idx' AND sql LIKE 'CREATE TABLE%'",
-            )?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut bytes = 0i64;
-        for t in tables {
-            let q = format!(
-                "SELECT coalesce(sum(length(val)), 0) FROM main.\"{}\"",
-                t.replace('"', "\"\"")
-            );
-            match self.conn.query_row(&q, [], |r| r.get::<_, i64>(0)) {
-                Ok(n) => bytes += n,
-                // another connection committed a drop of that index after the names were read:
-                // it has no vectors to hold, and a search of another index must not fail on it
-                Err(rusqlite::Error::SqliteFailure(_, Some(m)))
-                    if m.starts_with("no such table") => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        // the pages hold the lists with a little over them
-        let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);
-        let size: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-        let page: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        // a negative size is KiB, a positive one is pages
-        let have = if size < 0 { -size } else { size * page / 1024 };
-        if want > have {
-            self.conn
-                .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
-        }
-        // what a transaction measured may be rolled back, and SQLite can then reuse the schema
-        // version, so that the record would match a state it never described: only the committed
-        // state is recorded, and a search inside a transaction measures again when it differs
-        if self.conn.is_autocommit() {
-            self.fitted.set(seen);
-        }
-        Ok(())
     }
 
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
@@ -3510,22 +3448,33 @@ impl Connection {
         }
     }
 
-    /// `DROP TABLE` or `ALTER TABLE ... RENAME TO` of a table that has a search index (#817) and
-    /// that no `CREATE NODE TABLE` declared: the change, and the names of its indexes. An index
-    /// belongs to its table, so the statement takes the index with it, or lets it follow.
+    /// `DROP TABLE` or `ALTER TABLE ... RENAME` of a table that has a search index (#817): the
+    /// change, and the names of its indexes. An index belongs to its table, so the statement takes
+    /// the index with it, or lets it follow. A column of a table that `CREATE NODE TABLE` declared
+    /// is not renamed here: that statement refuses a column that an index covers.
     fn indexed_table_change(
         &self,
         sql: &str,
     ) -> Option<(humemdb_cypher::graph_schema::TableChange, Vec<String>)> {
         use humemdb_cypher::graph_schema::TableChange;
         let change = humemdb_cypher::graph_schema::table_change(sql)?;
-        let (TableChange::Drop { table, .. } | TableChange::Rename { table, .. }) = &change;
+        let table = change.table();
+        if matches!(change, TableChange::RenameColumn { .. })
+            && catalog::read_declared(&self.conn)
+                .is_ok_and(|d| d.iter().any(|d| d.table.eq_ignore_ascii_case(table)))
+        {
+            return None;
+        }
+        // a temp table of the name takes the statement, and the indexes are of `main`'s table
+        if !humemdb_cypher::graph_schema::names_main(sql) && self.shadowed_by_temp(table).ok()? {
+            return None;
+        }
         let names = catalog::search_index_names(&self.conn, table).ok()?;
         (!names.is_empty()).then_some((change, names))
     }
 
     /// Carry out [`Connection::indexed_table_change`] as one unit (#817): `DROP TABLE` drops the
-    /// indexes first, `RENAME TO` makes the record follow the new name. In a caller's transaction
+    /// indexes first, `RENAME` makes the record follow the new name. In a caller's transaction
     /// the unit is a savepoint, so a failed step leaves nothing of it.
     fn change_indexed_table(
         &self,
@@ -3565,6 +3514,9 @@ impl Connection {
                     self.execute(sql, &[])?;
                     // SQLite moved the triggers of the indexes to the new name; the record names
                     // the table, and the label that the table had as its name
+                    self.each_vector_index(names, |index| {
+                        humemdb_vector::table_renamed(&self.conn, index, to)
+                    })?;
                     self.internally(|| {
                         self.conn
                             .execute(
@@ -3572,6 +3524,23 @@ impl Connection {
                                  entity = CASE WHEN lower(entity) = lower(?1) THEN ?2 ELSE entity END \
                                  WHERE lower(tbl) = lower(?1) AND kind IN ('FULLTEXT', 'VECTOR')",
                                 [table, to],
+                            )
+                            .map(|_| ())
+                            .map_err(|e| self.sql_error(e))
+                    })?;
+                }
+                TableChange::RenameColumn { table, from, to } => {
+                    self.execute(sql, &[])?;
+                    self.each_vector_index(names, |index| {
+                        humemdb_vector::column_renamed(&self.conn, index, from, to)
+                    })?;
+                    self.internally(|| {
+                        self.conn
+                            .execute(
+                                "UPDATE humemdb_objects SET columns = json_array(?3) \
+                                 WHERE lower(tbl) = lower(?1) AND kind = 'VECTOR' \
+                                 AND lower(columns ->> 0) = lower(?2)",
+                                [table, from, to],
                             )
                             .map(|_| ())
                             .map_err(|e| self.sql_error(e))
@@ -3590,6 +3559,28 @@ impl Connection {
         let ended = bracket(end);
         out?;
         ended
+    }
+
+    /// Call `f` with each vector index of `names` by its name in `humemdb-vector`. A full-text index
+    /// is none, and another index can have the name that it would get.
+    fn each_vector_index(
+        &self,
+        names: &[String],
+        f: impl Fn(&str) -> rusqlite::Result<()>,
+    ) -> Result<()> {
+        for name in names {
+            let index = humemdb_cypher::vector_index_name(name);
+            let recorded: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM main.humemdb_objects WHERE name = ?1 \
+                 AND kind = 'VECTOR')",
+                [name],
+                |r| r.get(0),
+            )?;
+            if recorded && humemdb_vector::has_index(&self.conn, &index)? {
+                f(&index)?;
+            }
+        }
+        Ok(())
     }
 
     /// The mapping now in force: the held one when nothing is open in a transaction.
@@ -3808,8 +3799,8 @@ impl Connection {
             let found = mapping.search.iter().find(|s| {
                 s.kind == SearchKind::Vector(want)
                     && s.table.eq_ignore_ascii_case(table)
-                    && s.node_column
-                        .as_deref()
+                    && s.columns
+                        .first()
                         .is_some_and(|c| c.eq_ignore_ascii_case(column))
             })?;
             // an index that does not fit its table answers from the old one: refused (#817)
@@ -3826,7 +3817,7 @@ impl Connection {
                 key_table: found.key_table.clone(),
                 key_column: node.key[0].clone(),
                 dimensions: mapping
-                    .vector_dimensions(&found.table, found.node_column.as_deref()?)
+                    .vector_dimensions(&found.table, &found.columns[0])
                     .flatten(),
             })
         });
@@ -4195,8 +4186,6 @@ impl Connection {
 
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
-        // every SQL statement over a vector index, on the writer or a reader, fits the cache
-        self.fit_vector_cache(sql)?;
         self.seen.touched.store(false, Ordering::Relaxed);
         let mut st = self
             .statements
@@ -4459,7 +4448,7 @@ impl Connection {
     /// compiled program depends on ([`catalog::mapping`]): SQL on this or another connection may
     /// write such a row with no schema change. A file with nothing to watch pays for a borrow. Else
     /// `data_version` (another connection's commits) and `total_changes` (this one's) tell when to
-    /// look again, as [`Connection::fit_vector_cache`] does; the lookups are one seek each in the
+    /// look again; the lookups are one seek each in the
     /// index on `kind`. What was seen is recorded only outside a transaction, which may be rolled
     /// back.
     fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
@@ -4888,13 +4877,13 @@ impl Connection {
                     let given = self.collect_params(&program, params)?;
                     let values = bind_values(&given, &c.probe_binds);
                     let selected = self.selected(c, values)?;
-                    let (plan, sql, b) = if selected <= c.scan_up_to {
+                    let (plan, sql, b) = if compares_all(selected, c) {
                         ("scan", &c.scan, &c.scan_binds)
                     } else {
                         ("index", &c.index, &c.index_binds)
                     };
                     out.kind = "choose".into();
-                    let counted = if selected > c.scan_up_to {
+                    let counted = if !compares_all(selected, c) {
                         format!("more than {}", c.scan_up_to)
                     } else {
                         selected.to_string()
@@ -5240,6 +5229,14 @@ impl Connection {
                         return Err(stopped(code, message));
                     }
                 }
+                Step::CreateVectorIndex(new) => {
+                    make_vector_index(&self.conn, new)?;
+                }
+                Step::DropVectorIndex { index } => {
+                    // an index that lost its tables is still in the record, which this statement
+                    // clears; what is left of them goes with it
+                    humemdb_vector::drop_remains(&self.conn, index)?;
+                }
                 Step::Execute { sql, binds: b } => {
                     // one statement is kept prepared between calls (`INSERT` into and `DELETE`
                     // from the held table were parsed again on every call); a text of several
@@ -5269,7 +5266,7 @@ impl Connection {
                         // a filtered vector search: count the rows the filter selects, and run
                         // the plan for that many
                         Step::Choose(c) => {
-                            if self.selected(c, binds(&c.probe_binds))? <= c.scan_up_to {
+                            if compares_all(self.selected(c, binds(&c.probe_binds))?, c) {
                                 (&c.scan, &c.scan_binds)
                             } else {
                                 (&c.index, &c.index_binds)
@@ -5277,7 +5274,6 @@ impl Connection {
                         }
                         _ => unreachable!("matched as a query or a choice"),
                     };
-                    self.fit_vector_cache(sql)?;
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the

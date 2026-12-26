@@ -339,9 +339,9 @@ fn memory(reset: bool) -> (i64, i64) {
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
-    // the functions the compiled SQL calls, and vec1, as HumemDB registers them on its connections
+    // the functions the compiled SQL calls, and those of the vector index, as HumemDB registers them on its connections
     humemdb_conformance::register_functions(&db)?;
-    humemdb_conformance::load_vec1(&db)?;
+    humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO)?;
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
     Ok(db)
 }
@@ -350,8 +350,8 @@ fn build(dir: &Path, w: &Workload) -> rusqlite::Result<PathBuf> {
     let path = dir.join(format!("humemdb-overhead-{}.sqlite", w.name));
     let _ = std::fs::remove_file(&path);
     let db = Connection::open(&path)?;
-    // a fixture may write its vectors with vec1_from_json
-    humemdb_conformance::load_vec1(&db)?;
+    // a fixture may write its vectors with vector_from_json
+    humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO)?;
     // loaded in any order, then checked as a whole
     db.execute_batch("PRAGMA foreign_keys = OFF;")?;
     db.execute_batch(&w.schema)?;

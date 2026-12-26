@@ -98,7 +98,7 @@ fn recipe(tx: &humemdb::Transaction<'_>) -> humemdb::Result<()> {
     tx.cypher("DROP INDEX note_ft", &[])?;
     tx.execute_batch(
         "CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
-         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
+         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note;
          DROP TABLE note;
          ALTER TABLE note_new RENAME TO note;",
     )?;

@@ -285,12 +285,31 @@ fn a_table_without_a_trigger_beside_one_with_a_trigger_keeps_the_batched_insert(
     assert_eq!(out.to_values().len(), 3);
 }
 
-/// How many changes a `CREATE` of `rows` keyed rows made on the table `t` (`total_changes()`
-/// before and after, on the writer): a batched insert keeps the keys of a run with one update,
-/// and the row-by-row insert with one update for each row.
-fn changes_of_create(db: &Database, rows: i64) -> i64 {
-    let given = Value::List(
-        (0..rows)
+#[test]
+fn a_vector_indexed_table_without_a_trigger_of_the_caller_keeps_the_batched_insert() {
+    // the values of `changes()` that the insert trigger of each row sees: the count of the
+    // statement before a batch, and in a row-by-row insert the count of the row before
+    let seen = |user_trigger: bool| {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, embedding BLOB)")
+            .unwrap();
+        db.cypher(
+            "CREATE VECTOR INDEX te IF NOT EXISTS FOR (n:t) ON n.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}",
+            &[],
+        )
+        .unwrap();
+        // a trigger of HumemDB, by its name
+        db.execute_batch(
+            "CREATE TABLE seen(n INTEGER);
+             CREATE TRIGGER humemdb_seen AFTER INSERT ON t BEGIN INSERT INTO seen SELECT changes(); END",
+        )
+        .unwrap();
+        if user_trigger {
+            db.execute_batch("CREATE TRIGGER mine AFTER INSERT ON t BEGIN SELECT 1; END")
+                .unwrap();
+        }
+        let given = (0..20i64)
             .map(|i| {
                 Value::Map(
                     [
@@ -303,51 +322,18 @@ fn changes_of_create(db: &Database, rows: i64) -> i64 {
                     .into(),
                 )
             })
-            .collect(),
-    );
-    db.transaction(|tx| {
-        let total = |tx: &humemdb::Transaction<'_>| -> Value {
-            tx.query("SELECT total_changes()", &[]).unwrap().to_values()[0][0].clone()
-        };
-        let Value::Integer(before) = total(tx) else {
-            panic!("total_changes is an integer")
-        };
-        tx.cypher(
-            "UNWIND $a AS x CREATE (:t {id: x.id, embedding: x.embedding})",
-            &[("a", given)],
-        )?;
-        let Value::Integer(after) = total(tx) else {
-            panic!("total_changes is an integer")
-        };
-        Ok(after - before)
-    })
-    .unwrap()
-}
-
-#[test]
-fn a_vector_indexed_table_without_a_trigger_of_the_caller_keeps_the_batched_insert() {
-    let make = |user_trigger: bool| {
-        let db = Database::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, embedding BLOB)")
-            .unwrap();
+            .collect();
         db.cypher(
-            "CREATE VECTOR INDEX te IF NOT EXISTS FOR (n:t) ON n.embedding OPTIONS \
-             {indexConfig: {`vector.dimensions`: 3, `vector.similarity_function`: 'cosine'}}",
-            &[],
+            "UNWIND $a AS x CREATE (:t {id: x.id, embedding: x.embedding})",
+            &[("a", Value::List(given))],
         )
         .unwrap();
-        if user_trigger {
-            db.execute_batch("CREATE TRIGGER mine AFTER INSERT ON t BEGIN SELECT 1; END")
-                .unwrap();
-        }
-        db
+        db.query("SELECT count(*), count(DISTINCT n) FROM seen", &[])
+            .unwrap()
+            .to_values()
     };
-    let rows = 20;
-    // the same table, with a trigger of the caller's, goes row by row: one keep update for each
-    // row, so at least 19 more changes than the one update of the batch
-    let batched = changes_of_create(&make(false), rows);
-    let row_by_row = changes_of_create(&make(true), rows);
-    assert!(row_by_row - batched >= rows - 1, "{batched} {row_by_row}");
+    assert_eq!(seen(false), vec![vec![Value::from(20), Value::from(1)]]);
+    assert_ne!(seen(true), vec![vec![Value::from(20), Value::from(1)]]);
 }
 
 #[test]

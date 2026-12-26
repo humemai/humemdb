@@ -32,7 +32,7 @@ const PERSONS: usize = 100_000;
 const DIM: usize = 1536;
 /// One `json_each` statement carries at most this many bytes of JSON (SQLite's string limit is 1e9 bytes).
 const JSON_CHUNK_BYTES: usize = 256 << 20;
-/// Rows per `query_many` call of the `rows-vec1json` arm (what the Python `executemany` does, #757).
+/// Rows per `query_many` call of the `rows-vecjson` arm (what the Python `executemany` does, #757).
 const ROW_CHUNK: usize = 10_000;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -254,7 +254,7 @@ fn json_sql(m: Model, q2: bool) -> String {
             c(2)
         ),
         Model::Vec => format!(
-            "INSERT INTO vec(id, embedding) SELECT {}, vec1_from_json(j.value -> '$[1]') FROM json_each(?1) AS j",
+            "INSERT INTO vec(id, embedding) SELECT {}, vector_from_json(j.value -> '$[1]') FROM json_each(?1) AS j",
             c(0)
         ),
         Model::Fts if q2 => format!(
@@ -282,8 +282,8 @@ fn json_sql(m: Model, q2: bool) -> String {
     }
 }
 
-/// The vector of the `rows-vec1json` arm: JSON text made by the caller, turned into a blob by `vec1_from_json`.
-const VEC_JSON_ROW_SQL: &str = "INSERT INTO vec(id, embedding) VALUES (?, vec1_from_json(?))";
+/// The vector of the `rows-vecjson` arm: JSON text made by the caller, turned into a blob by `vector_from_json`.
+const VEC_JSON_ROW_SQL: &str = "INSERT INTO vec(id, embedding) VALUES (?, vector_from_json(?))";
 
 fn push_scalar(out: &mut Vec<u8>, v: &Value, m: Model, col: usize) -> R<()> {
     match v {
@@ -356,7 +356,6 @@ fn json_chunk_rows(m: Model, n: usize) -> usize {
 /// What an index is for each Q2 model. `table` and `doc`: plain SQLite indexes; `fts`: `CREATE FULLTEXT INDEX`;
 /// `vec`: `CREATE VECTOR INDEX`.
 const FTS_TABLE: &str = "humemdb_fts_note_body";
-const VEC_TABLE: &str = "humemdb_vec_vi";
 
 fn index_ddl(m: Model) -> Vec<(&'static str, &'static str)> {
     // (language, statement): "sql" through execute, "cypher" through cypher
@@ -425,9 +424,6 @@ fn bulk_command(m: Model) -> Option<String> {
         Model::Fts => Some(format!(
             "INSERT INTO {FTS_TABLE}({FTS_TABLE}) VALUES ('optimize')"
         )),
-        Model::Vec => Some(format!(
-            "INSERT INTO {VEC_TABLE}(cmd, arg) VALUES ('rebuild', '{{index:\"flat\", distance:\"cos\"}}')"
-        )),
         _ => None,
     }
 }
@@ -441,8 +437,8 @@ enum Step {
     Rows,
     /// Q1: one `INSERT ... SELECT` over `json_each`.
     Json,
-    /// Q1, vectors only: one row per call, the vector as JSON text and `vec1_from_json` (how the docs write it).
-    RowsVec1Json,
+    /// Q1, vectors only: one row per call, the vector as JSON text and `vector_from_json` (how the docs write it).
+    RowsVecJson,
 }
 
 struct Arm {
@@ -473,7 +469,7 @@ fn arm_of(name: &str) -> R<Arm> {
     Ok(match name {
         "rows" | "rows2" => base(Step::Rows),
         "json" => base(Step::Json),
-        "rows-vec1json" => base(Step::RowsVec1Json),
+        "rows-vecjson" => base(Step::RowsVecJson),
         "during" | "during2" => Arm {
             index: IndexWhen::Before,
             ..base(Step::Rows)
@@ -514,7 +510,7 @@ fn load(tx: &Transaction<'_>, m: Model, q2: bool, step: Step, rows: &[Vec<Value>
                 tx.execute(&sql, &[Value::Text(json_array(m, part)?)])?;
             }
         }
-        Step::RowsVec1Json => {
+        Step::RowsVecJson => {
             chunks = rows.len().div_ceil(ROW_CHUNK).max(1);
             for part in rows.chunks(ROW_CHUNK) {
                 let batch: Vec<Vec<Value>> = part
@@ -701,8 +697,12 @@ fn index_check(db: &Database, m: Model, q2: bool) -> R<String> {
                 );
             }
             format!(
-                "indexed={} top={}",
-                one_int(db, &format!("SELECT count(*) FROM {VEC_TABLE}"))?,
+                "indexed={:?} top={}",
+                db.query(
+                    "SELECT count(*) FROM humemdb_vector_search('vi', ?1, 1000000000)",
+                    &[Value::Blob(vector(1_000_000_001))]
+                )?
+                .to_values()[0][0],
                 top.join(";")
             )
         }
@@ -862,7 +862,7 @@ fn plan(profile: &str) -> R<Vec<Cell>> {
         for n in sizes {
             let mut arms = vec!["rows", "json", "rows2"];
             if m == Model::Vec {
-                arms.push("rows-vec1json");
+                arms.push("rows-vecjson");
             }
             cells.push(Cell {
                 model: m,

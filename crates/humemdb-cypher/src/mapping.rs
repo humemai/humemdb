@@ -98,8 +98,7 @@ pub enum ValueType {
     /// A point stored as JSON text, `{"srid": 4326, "coordinates": [x, y]}`. Declared, never
     /// inferred. Point values are later: a statement that reads one is refused.
     Point,
-    /// A list of numbers that a vector index covers: a BLOB of packed 32-bit floats, in the
-    /// format of `vec1`. Never declared or inferred: reading a mapping that records a vector
+    /// A list of numbers that a vector index covers: a BLOB of packed 32-bit floats. Never declared or inferred: reading a mapping that records a vector
     /// index sets it on the indexed property. A text column that holds a JSON array is read as
     /// before.
     Vector,
@@ -452,25 +451,23 @@ pub enum SearchKind {
     /// better match, as in Neo4j; the values differ from Lucene's (docs in the conformance
     /// crate's README, "Search procedures").
     FullText,
-    /// A `vec1` table, searched by its own index (none, flat, or IVF), with the score computed
-    /// from the stored vector as Neo4j computes it for this similarity.
+    /// An index of `humemdb-vector`, with the score computed from the stored vector as Neo4j
+    /// computes it for this similarity.
     Vector(Similarity),
 }
 
-/// The similarity of a vector index, as Neo4j's `vector.similarity_function` names it. The
-/// `vec1` table must be built with the matching distance (`cos` or `l2`), since its index
-/// chooses the candidates.
+/// The similarity of a vector index, as Neo4j's `vector.similarity_function` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Similarity {
-    /// Score `(1 + cos) / 2`, from `vec1_cos_distance`.
+    /// Score `(1 + cos) / 2`.
     Cosine,
-    /// Score `1 / (1 + d²)`, from `vec1_l2_distance`, which returns the squared distance.
+    /// Score `1 / (1 + d²)`.
     Euclidean,
 }
 
-/// A search index over one node table or edge table: the FTS5 or `vec1` table that holds it, whose `rowid`
-/// is the table's single integer key column, or, for another key, the `rid` of a key
-/// table.
+/// A search index over one node table or edge table: the FTS5 table or the index of `humemdb-vector` that
+/// holds it, whose row ids are the table's single integer key column, or, for another key, the `rid`
+/// of a key table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchIndex {
     /// The index name in the statements (`db.index.vector.queryNodes('name', ...)`).
@@ -478,7 +475,7 @@ pub struct SearchIndex {
     pub kind: SearchKind,
     /// The node table or edge table whose rows the index ranks; its key is one column.
     pub table: String,
-    /// The FTS5 or `vec1` virtual table.
+    /// The FTS5 table, or the name of the index in `humemdb-vector`.
     pub search_table: String,
     /// The key table of an index over a table whose key is not an integer: `rid INTEGER PRIMARY
     /// KEY AUTOINCREMENT` and the node key, unique. `search_table` then holds `rid` as its
@@ -486,14 +483,9 @@ pub struct SearchIndex {
     /// `rowid` of `search_table` itself.
     pub key_table: Option<String>,
     /// The columns of `search_table`: for FTS5 the indexed text columns (the `LIKE` fallback
-    /// for queries shorter than three characters on a `trigram` table reads them), for `vec1`
-    /// the one vector column.
+    /// for queries shorter than three characters on a `trigram` table reads them), for a vector
+    /// index the one column of `table` that holds the vector.
     pub columns: Vec<String>,
-    /// For a vector index, the column of `table` that holds the vector (the blob that `vec1`
-    /// is given a copy of). A filtered search scores the rows from it, so it never reads the
-    /// vector back from `search_table` by rowid, which walks the chunk index (#525). `None` for
-    /// full-text.
-    pub node_column: Option<String>,
     /// For a full-text index, the FTS5 tokenizer it was created with (`porter unicode61`,
     /// `trigram`, or what an older index has), read from the record. `None` for a vector index
     /// and for an index the mapping declares, whose table the record does not describe.
@@ -759,6 +751,14 @@ impl Mapping {
         self.tables.insert(table.to_owned(), facts);
     }
 
+    /// Whether `column` is the `INTEGER PRIMARY KEY` of `table`, the only key that `VACUUM` keeps
+    /// as a row's id. `None` for a table that was not described.
+    pub fn is_row_id(&self, table: &str, column: &str) -> Option<bool> {
+        self.tables
+            .get(table)
+            .map(|t| t.rowid.as_deref() == Some(column))
+    }
+
     /// Whether the database says that `column` of `table` cannot hold text (see
     /// [`TableFacts::numbers_only`]). A table that was not described says no.
     pub fn numbers_only(&self, table: &str, column: &str) -> bool {
@@ -796,14 +796,14 @@ impl Mapping {
         let mut out = Inference::default();
         let mut node_tables = Vec::new();
         for t in &catalog.tables {
-            // the record and the search tables (with their FTS5 and vec1 shadow tables) that the
-            // schema commands create are HumemDB's own, not the user's data
+            // the record and the search tables (with the shadow tables of FTS5) that the schema
+            // commands create are HumemDB's own, not the user's data
             if t.name == RECORD_TABLE
                 || t.name == crate::plan::REACH
                 || t.name.starts_with(ANALYTICS_PREFIX)
                 || t.name.starts_with(crate::open_graph::PREFIX)
                 || t.name.starts_with(crate::schema::FTS_PREFIX)
-                || t.name.starts_with(crate::schema::VEC_PREFIX)
+                || t.name.starts_with(crate::schema::VECTOR_PREFIX)
                 || t.name.starts_with(crate::schema::KEY_PREFIX)
             {
                 continue;
@@ -1031,24 +1031,18 @@ impl Mapping {
                 ("VECTOR", _) => SearchKind::Vector(Similarity::Cosine),
                 _ => continue,
             };
-            let columns = match kind {
-                SearchKind::FullText => parse_json_strings(&r.columns).unwrap_or_default(),
-                SearchKind::Vector(_) => vec![crate::schema::VECTOR_COLUMN.to_owned()],
-            };
-            let node_column = match kind {
-                SearchKind::FullText => None,
-                SearchKind::Vector(_) => {
-                    parse_json_strings(&r.columns).and_then(|c| c.into_iter().next())
-                }
+            let columns = parse_json_strings(&r.columns).unwrap_or_default();
+            let search_table = match kind {
+                SearchKind::FullText => r.object.clone(),
+                SearchKind::Vector(_) => crate::vector_index_name(&r.name),
             };
             self.search.push(SearchIndex {
                 name: r.name.clone(),
                 kind,
                 table: r.table.clone(),
-                search_table: r.object.clone(),
+                search_table,
                 key_table,
                 columns,
-                node_column,
                 tokenizer: r.tokenizer.clone(),
             });
         }
@@ -1107,32 +1101,6 @@ impl Mapping {
         })
     }
 
-    /// The refusal text for a vector index over a column of a table whose maintenance triggers
-    /// read the vector as JSON (made before vectors became blobs, #482), or that does not fit
-    /// its table (#817): `None` for any other.
-    /// The old triggers would drop a row from the index on a blob write, so a caller refuses.
-    pub fn legacy_vector_index(&self, table: &str, column: &str) -> Option<String> {
-        // an index that does not fit its table (#817) is refused by the same callers: a write
-        // would not reach it either
-        if let Some(fix) = self.broken_vector_index(table, column) {
-            return Some(fix.to_owned());
-        }
-        self.record.iter().find_map(|r| {
-            let old = r.kind == "VECTOR"
-                && r.object_type == "trigger"
-                && r.table == table
-                && r.sql.contains("CASE WHEN json_valid(");
-            let first = parse_json_strings(&r.columns).and_then(|c| c.into_iter().next());
-            (old && first.as_deref() == Some(column)).then(|| {
-                let (t, c) = (crate::render::quote(table), crate::render::quote(column));
-                format!(
-                    "the vector index {name} was made before vectors were stored as blobs, and its triggers read JSON, so a write would drop the row from the index: drop it with DROP INDEX {name}, convert the column with UPDATE {t} SET {c} = vec1_from_json({c}) WHERE typeof({c}) = 'text', and create the index again",
-                    name = format!("`{}`", r.name.replace('`', "``"))
-                )
-            })
-        })
-    }
-
     /// Check each search index of the record against what `sqlite_schema` holds (#817): its search
     /// table must be there, and each of its triggers must be there and be on the table of the
     /// index. A table dropped and made again, or rebuilt by SQLite's twelve steps, has none of
@@ -1160,6 +1128,16 @@ impl Mapping {
                 continue;
             }
             let mut problem = None;
+            if r.kind == "VECTOR" && parse_json_strings(&r.columns).is_none_or(|c| c.len() != 1) {
+                let fix = format!(
+                    "the vector index {} is broken: its record in humemdb_objects does not name one \
+                     column: run DROP INDEX `{}`, then CREATE VECTOR INDEX on the column again",
+                    r.name,
+                    r.name.replace('`', "``")
+                );
+                broken.insert(r.name.clone(), fix);
+                continue;
+            }
             if find("table", &r.object).is_none() {
                 problem = Some(format!("its search table {} is gone", r.object));
             }
@@ -1194,6 +1172,23 @@ impl Mapping {
     /// The text that refuses a use of a search index that does not fit its table (#817): the
     /// index, what is wrong, and the statements that make it again.
     fn search_fix(&self, r: &Recorded, problem: &str) -> String {
+        format!(
+            "the {} index {} of the table {} does not fit it: {problem}, which happens when the \
+             table was dropped and made again, or rebuilt, outside HumemDB, so a search would \
+             answer from the rows of the old table. Make the index again: {}",
+            if r.kind == "VECTOR" {
+                "vector"
+            } else {
+                "full-text"
+            },
+            r.name,
+            r.table,
+            self.search_statements(r)
+        )
+    }
+
+    /// The statements that drop a search index and make it again.
+    fn search_statements(&self, r: &Recorded) -> String {
         let quoted = format!("`{}`", r.name.replace('`', "``"));
         let columns = parse_json_strings(&r.columns).unwrap_or_default();
         let make = if r.kind == "VECTOR" {
@@ -1206,9 +1201,21 @@ impl Mapping {
             let dimensions = r
                 .dimensions
                 .map_or(String::new(), |d| format!(", dimensions = {d}"));
+            // quoted where SQL needs it
+            let name = |n: &str| {
+                let plain = !n.starts_with(|c: char| c.is_ascii_digit())
+                    && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                if plain {
+                    n.to_owned()
+                } else {
+                    crate::render::quote(n)
+                }
+            };
             format!(
-                "CREATE VECTOR INDEX {} ON {}({column}) WITH (metric = '{metric}'{dimensions})",
-                r.name, r.table
+                "CREATE VECTOR INDEX {} ON {}({}) WITH (metric = '{metric}'{dimensions})",
+                name(&r.name),
+                name(&r.table),
+                name(column)
             )
         } else {
             let label = self
@@ -1223,19 +1230,7 @@ impl Mapping {
                 each.join(", ")
             )
         };
-        format!(
-            "the {} index {} of the table {} does not fit it: {problem}, which happens when the \
-             table was dropped and made again, or rebuilt, outside HumemDB, so a search would \
-             answer from the rows of the old table. Make the index again: run DROP INDEX {quoted}, \
-             then {make}",
-            if r.kind == "VECTOR" {
-                "vector"
-            } else {
-                "full-text"
-            },
-            r.name,
-            r.table
-        )
+        format!("run DROP INDEX {quoted}, then {make}")
     }
 
     /// The refusal for a search index that does not fit its table, if `name` is one (#817).
@@ -1249,7 +1244,8 @@ impl Mapping {
             .iter()
             .find(|s| {
                 s.table == table
-                    && s.node_column.as_deref() == Some(column)
+                    && matches!(s.kind, SearchKind::Vector(_))
+                    && s.columns.first().is_some_and(|c| c == column)
                     && self.broken.contains_key(&s.name)
             })
             .and_then(|s| self.broken_index(&s.name))

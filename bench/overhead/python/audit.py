@@ -9,7 +9,7 @@ against the hand-written SQL, full-text search, vector search, and one writer be
 The baseline of every operation is the closest plain equivalent through the standard library
 `sqlite3` on the same kind of file: WAL, synchronous=NORMAL (FULL for the strict arm), one
 connection, the same schema and the same rows. Vectors are compared with sqlite-vec; the rows marked plain="bundled" compare
-with SQL on the SQLite inside HumemDB, the one that has vec1. Each line needs a check that both sides gave the same answer.
+with SQL on the SQLite inside HumemDB, the one that has `vector_distance`. Each line needs a check that both sides gave the same answer.
 
 Each result is one JSON line: op, size, per-arm median and p95 in seconds (a per-call op is
 timed call by call; a bulk op is timed once per repetition on fresh data, setup outside the
@@ -224,16 +224,6 @@ def matches(k, a):
         a.conn.execute("select count(*) from %s_docsize" % t).fetchone(),
         *a.conn.execute("select rowid from %s where %s match 'w7'" % (t, t)).fetchall(),
     ]
-
-
-def indexed(rows_sql, hdb_index, plain_index):
-    """A check of bulk(): the rows written, and what each side's vec1 index holds for them."""
-
-    def check(k, a):
-        held = a.conn.execute("select * from %s" % (hdb_index if k == "hdb" else plain_index)).fetchall()
-        return [*held, *a.conn.execute(rows_sql).fetchall()]
-
-    return check
 
 
 def rows_of(sql):
@@ -1311,9 +1301,9 @@ def op_vec(rec, sc):
         def scan(a, i):
             v = qs[i % 200].tobytes()
             if a.kind == "hdb":
-                sql = "select id from v order by vec1_cos_distance(embedding, ?) limit 10"
+                sql = "select id from v where embedding is not null order by vector_distance(embedding, ?, 'cosine') limit 10"
             else:
-                sql = "select id from v order by vec_distance_cosine(embedding, ?) limit 10"
+                sql = "select id from v where embedding is not null order by vec_distance_cosine(embedding, ?) limit 10"
             return a.conn.execute(sql, (v,)).fetchall()
 
         h, b = per_call(arms, scan, 40 if n >= 100_000 else 200, warm=3)
@@ -1324,7 +1314,7 @@ def op_vec(rec, sc):
                 n,
                 h,
                 b,
-                "SELECT ... ORDER BY distance function LIMIT 10 over the base table (vec1_cos_distance vs vec_distance_cosine)",
+                "SELECT ... ORDER BY distance function LIMIT 10 over the base table (vector_distance vs vec_distance_cosine)",
             )
         )
         nxt = {"hdb": n, "sqlite3": n}
@@ -1343,8 +1333,14 @@ def op_vec(rec, sc):
         same(
             "rows in the vector index",
             *(
-                a.conn.execute("select count(*) from %s" % t).fetchone()
-                for a, t in zip(both(arms), ("humemdb_vec_ve_base", "vi"))
+                a.conn.execute(sql, args).fetchone()
+                for a, (sql, args) in zip(
+                    both(arms),
+                    (
+                        ("select count(*) from humemdb_vector_search('ve', ?, ?)", (qs[0].tobytes(), 1_000_000)),
+                        ("select count(*) from vi", ()),
+                    ),
+                )
             ),
         )
         rec.add(
@@ -1730,7 +1726,7 @@ def op_graph(rec, sc):
 
 
 def op_vector(rec, sc):
-    """The plain side is hand-written SQL on the SQLite inside HumemDB, the one place that has vec1."""
+    """The plain side is hand-written SQL on the SQLite inside HumemDB, the one place that has `vector_distance`, on a table without a vector index."""
     import numpy as np
 
     n, dim, batch = sc["vec_n"], sc["dim"], min(sc["batch"], 2000)
@@ -1750,13 +1746,6 @@ def op_vector(rec, sc):
         "CREATE VECTOR INDEX vf IF NOT EXISTS FOR (n:v) ON n.embedding OPTIONS {indexConfig: "
         "{`vector.dimensions`: %d, `vector.similarity_function`: 'cosine'}}" % dim
     )
-    base.conn.execute("create virtual table vi using vec1(vector)")
-    base.conn.execute("""insert into vi(cmd, vector) values ('rebuild', '{"index": "flat", "distance": "cos"}')""")
-    base.conn.execute("insert into vi(rowid, vector) select id, embedding from v")
-    base.conn.execute(
-        "create trigger v_ai after insert on v begin insert into vi(rowid, vector) values (new.id, new.embedding); end"
-    )
-    base.conn.execute("create trigger v_ad after delete on v begin delete from vi where rowid = old.id; end")
 
     def filtered(a, i):
         v, g = qs[i % 200], i % 10
@@ -1767,21 +1756,21 @@ def op_vector(rec, sc):
                 v=v,
                 g=g,
             ).data()
-        sql = "select id from v where grp=? order by vec1_cos_distance(embedding, ?) limit 10"
+        sql = "select id from v where grp=? order by vector_distance(embedding, ?, 'cosine') limit 10"
         return a.conn.execute(sql, (g, v.tobytes())).fetchall()
 
-    note = "nearest 10 of the rows of one group (a tenth), vs SQL with vec1 on the bundled SQLite"
+    note = "nearest 10 of the rows of one group (a tenth), vs ORDER BY vector_distance on the bundled SQLite"
     op = "vector_search_top10_filtered"
     timed_calls(rec, op, n, arms, filtered, 200, note, ordered=True, key=ids, warm=5, plain="bundled")
     more = [(10_000_000 + i, i % 10, blobs[i % n]) for i in range(batch)]
-    note = "many vectors in one transaction with the index kept, vs vec1 and a trigger on the bundled SQLite"
+    note = "many vectors in one transaction with the index kept, vs the same table without an index"
     timed_bulk(
         rec,
         "vector_insert_bulk_indexed",
         batch,
         arms,
         lambda a: a.conn.executemany("insert into v values (?,?,?)", more),
-        indexed("select id, grp, embedding from v order by id", "humemdb_vec_vf_base", "vi_base"),
+        rows_of("select id, grp, embedding from v order by id"),
         note,
         reset=lambda a: a.conn.execute("delete from v where id >= 10000000"),
         reps=3,
@@ -2138,7 +2127,7 @@ def op_import(rec, sc):
         note="into a table with a full-text index, vs executemany with the FTS5 table and triggers",
     )
 
-    # vectors into an indexed column: vec1 is only in the SQLite inside HumemDB, so the plain side runs there
+    # vectors into an indexed column, against the same table without an index
     def vec_table(a):
         a.conn.execute("create table v(id integer primary key, embedding blob)")
 
@@ -2155,11 +2144,6 @@ def op_import(rec, sc):
             vec_indexed(a)
         else:
             vec_table(a)
-            a.conn.execute("create virtual table vi using vec1(vector)")
-            a.conn.execute("""insert into vi(cmd, vector) values ('rebuild', '{"index": "flat", "distance": "cos"}')""")
-            a.conn.execute(
-                "create trigger v_ai after insert on v begin insert into vi(rowid, vector) values (new.id, new.embedding); end"
-            )
         return a
 
     def run(k, a):
@@ -2172,9 +2156,9 @@ def op_import(rec, sc):
                     ((d["id"], array.array("f", d["embedding"]).tobytes()) for d in map(js.loads, lines(vectors))),
                 )
 
-    check = indexed("select id, embedding from v order by id", "humemdb_vec_v_embedding_base", "vi_base")
+    check = rows_of("select id, embedding from v order by id")
     h, b = bulk(make, run, 3, check=check)
-    note = "into a table with a vector index, vs json + executemany with vec1 and a trigger on the bundled SQLite"
+    note = "into a table with a vector index, vs json + executemany into the same table without an index"
     rec.add(result("import_vector_indexed", vn, h, b, note, plain="bundled"))
 
 

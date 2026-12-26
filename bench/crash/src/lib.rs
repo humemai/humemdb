@@ -4,7 +4,7 @@
 //! A worker process ([`worker`]) opens a [`Database`] on a file and runs a seeded workload of
 //! write transactions through [`Database::transaction`]. Each one appends its number to a
 //! ledger, inserts, updates, or deletes a row of `doc`, whose text has a full-text index (FTS5)
-//! and whose vector has a vector index (`vec1`), both created by HumemDB's `CREATE FULLTEXT
+//! and whose vector has a vector index, both created by HumemDB's `CREATE FULLTEXT
 //! INDEX` and `CREATE VECTOR INDEX` and kept in sync by their triggers, and moves an amount
 //! between two accounts. The worker appends the number to a side log only after `transaction`
 //! returned `Ok`, and writes a marker line to its standard output before each phase.
@@ -42,9 +42,11 @@ pub const ACCOUNTS: i64 = 8;
 pub const START_BALANCE: i64 = 1000;
 /// The worker runs `PRAGMA wal_checkpoint(TRUNCATE)` after every this many commits.
 pub const CHECKPOINT_EVERY: i64 = 16;
-/// The FTS5 and `vec1` tables that HumemDB's schema commands create for the two indexes.
+/// The FTS5 table and the first table of the vector index that HumemDB's schema commands create.
 pub const FTS: &str = "humemdb_fts_doc_text";
-pub const VEC: &str = "humemdb_vec_doc_vec";
+const VEC: &str = "humemdb_vector_doc_vec_meta";
+/// The rows nearest to a vector, by the vector index.
+const NEAREST: &str = "SELECT rowid, distance FROM humemdb_vector_search('doc_vec', vector_from_json(?1), ?2) ORDER BY distance, rowid";
 
 const SCHEMA: &str = "
 CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT NOT NULL, embedding BLOB NOT NULL);
@@ -54,10 +56,10 @@ CREATE TABLE acct(id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);
 const CREATE_FULLTEXT: &str =
     "CREATE FULLTEXT INDEX doc_text IF NOT EXISTS FOR (d:doc) ON EACH [d.body]";
 /// The vector column as JSON text, whether it holds a blob or JSON text.
-const CANON: &str = "vec1_to_json(embedding)";
+const CANON: &str = "vector_to_json(embedding)";
 
 /// A vector written as JSON text, as the list that Cypher takes.
-fn as_list(text: &str) -> Value {
+pub fn as_list(text: &str) -> Value {
     Value::List(
         text.trim_matches(|c| c == '[' || c == ']')
             .split(',')
@@ -391,11 +393,11 @@ pub fn worker(a: &WorkerArgs) -> Result<(), String> {
                     )?;
                     (match s.change {
                         Change::Insert => tx.execute(
-                            "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, vec1_from_json(?3))",
+                            "INSERT INTO doc(id, body, embedding) VALUES (?1, ?2, vector_from_json(?3))",
                             &[s.doc.into(), body.into(), embedding.into()],
                         )?,
                         Change::Update => tx.execute(
-                            "UPDATE doc SET body = ?2, embedding = vec1_from_json(?3) WHERE id = ?1",
+                            "UPDATE doc SET body = ?2, embedding = vector_from_json(?3) WHERE id = ?1",
                             &[s.doc.into(), body.into(), embedding.into()],
                         )?,
                         Change::Delete => {
@@ -661,7 +663,7 @@ fn check_with(
     let mut want: Vec<Vec<Value>> = Vec::new();
     for (id, d) in &model.docs {
         let canon = q(
-            "SELECT vec1_to_json(vec1_from_json(?1))",
+            "SELECT vector_to_json(vector_from_json(?1))",
             &[d.embedding.as_str().into()],
         )?;
         want.push(vec![
@@ -728,13 +730,10 @@ fn check_with(
         }
     }
 
-    // vec1: each row is its own nearest neighbour at distance 0, and a search for all rows
+    // the vector index: each row is its own nearest neighbour at distance 0, and a search for all rows
     // finds exactly the rows present
-    let knn = format!(
-        "SELECT rowid, distance FROM {VEC}(vec1_from_json(?1), ?2) ORDER BY distance, rowid"
-    );
     for (id, d) in &model.docs {
-        let found = q(&knn, &[d.embedding.as_str().into(), "{K: 1}".into()])?;
+        let found = q(NEAREST, &[d.embedding.as_str().into(), 1i64.into()])?;
         let hit = matches!(found.to_values().first().map(Vec::as_slice),
             Some([Value::Integer(r), Value::Real(dist)]) if r == id && *dist == 0.0);
         if found.len() != 1 || !hit {
@@ -746,8 +745,8 @@ fn check_with(
     }
     if !model.docs.is_empty() {
         let zero = format!("[{}]", ["0"; DIM].join(", "));
-        let k = format!("{{K: {}}}", model.docs.len() + 16);
-        let found = q(&knn, &[zero.into(), k.into()])?;
+        let k = model.docs.len() as i64 + 16;
+        let found = q(NEAREST, &[zero.into(), k.into()])?;
         let mut ids = BTreeSet::new();
         for row in &found.to_values() {
             ids.insert(int(&row[0])?);
@@ -821,11 +820,8 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
             ));
         }
     }
-    let knn = format!(
-        "SELECT rowid, distance FROM {VEC}(vec1_from_json(?1), ?2) ORDER BY distance, rowid"
-    );
     for (id, emb) in &rows {
-        let found = q(&knn, &[emb.as_str().into(), "{K: 1}".into()])?;
+        let found = q(NEAREST, &[emb.as_str().into(), 1i64.into()])?;
         // rows that hold the same vector tie at distance 0: any of them is the answer
         let hit = matches!(found.to_values().first().map(Vec::as_slice),
             Some([Value::Integer(r), Value::Real(dist)])
@@ -838,8 +834,8 @@ pub fn indexes_match_table(db: &Database, gone: &[String]) -> Result<(), String>
         }
     }
     let zero = format!("[{}]", ["0"; DIM].join(", "));
-    let k = format!("{{K: {}}}", rows.len() + 16);
-    let found = q(&knn, &[zero.into(), k.into()])?;
+    let k = rows.len() as i64 + 16;
+    let found = q(NEAREST, &[zero.into(), k.into()])?;
     let got: BTreeSet<i64> = found
         .to_values()
         .iter()

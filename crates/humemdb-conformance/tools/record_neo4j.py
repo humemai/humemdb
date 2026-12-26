@@ -168,7 +168,7 @@ def value_type(v):
 
 
 SQL_TYPE = {"boolean": "INTEGER", "integer": "INTEGER", "float": "REAL", "string": "TEXT"}
-# The list properties that a fixture of the agent corpus stores as vec1 blobs (#484), as (table, property):
+# The list properties that a fixture of the agent corpus stores as blobs of 32-bit floats (#484), as (table, property):
 # Neo4j has no type that tells a vector from another list of floats.
 VECTORS = {"agent": {("memory", "embedding")}}
 
@@ -299,7 +299,7 @@ def columns_of(items):
 
 def tables_from_graph(nodes, rels, vectors=frozenset()):
     """Schema, rows and mapping that hold exactly this graph, plus element id -> reference. `vectors`
-    names the node properties, as (table, property), that are stored as vec1 blobs."""
+    names the node properties, as (table, property), that are stored as blobs of 32-bit floats."""
     ddl, data, ids = [], [], {}
     mapping = {"nodes": [], "relationships": [], "needs": []}
     by_labels = {}
@@ -328,7 +328,7 @@ def tables_from_graph(nodes, rels, vectors=frozenset()):
             values = [str(key)]
             for p in props:
                 value = sql_literal(n["p"].get(p["name"]))
-                values.append(f"vec1_from_json({value})" if p["name"] in packed and value != "NULL" else value)
+                values.append(f"vector_from_json({value})" if p["name"] in packed and value != "NULL" else value)
             data.append(f"INSERT INTO {q(name)} ({', '.join(q(c) for c in names)}) VALUES ({', '.join(values)});")
         mapping["nodes"].append({"table": name, "labels": list(labels), "key": ["_key"], "properties": props})
     by_type = {}
@@ -391,9 +391,7 @@ def needs_of(mapping):
         for p in item["properties"]:
             if p["type"] == "mixed":
                 needs.add("a property with several types")
-            elif p["type"] == "vector":
-                needs.add("vec1")
-            elif p["type"] not in SQL_TYPE:
+            elif p["type"] not in SQL_TYPE and p["type"] != "vector":
                 needs.add(f"a {p['type']} property")
     return sorted(needs)
 

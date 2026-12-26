@@ -1,6 +1,6 @@
 # Timing of the two plans of a filtered vector search (humemdb#160)
 
-The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on the flat `vec1` index, and whether `Options::search_scan_up_to` (1,000 rows when the study was written) sits where they cross. The recall half is a job already (`filtered-vector-recall.yml`, #419).
+The last open part of #160: the time of the two plans of `SEARCH ... WHERE` on the vector index, and whether `Options::search_scan_up_to` (1,000 rows when the study was written) sits where they cross. The recall half is a job already (`filtered-vector-recall.yml`, #419).
 
 | file | what it is |
 |---|---|

@@ -5,7 +5,7 @@
 use humemdb::{Database, Value};
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 fn db() -> Database {
@@ -77,7 +77,18 @@ fn each_method_word_with_each_operator_class_makes_the_index_of_that_metric() {
             )
             .unwrap();
             // the same record and the same answers as HumemDB's own statement
-            assert_eq!(record(&pg), record(&own), "{method} {class}");
+            // but for the random number that the triggers of each index carry
+            let same = |db: &Database| {
+                let own = db.query(
+                    "SELECT CAST(v AS TEXT) FROM humemdb_vector_memory_v_meta WHERE k = 'incarnation'",
+                    &[],
+                );
+                match &own.unwrap().to_values()[0][0] {
+                    Value::Text(n) => record(db).replace(n.as_str(), "n"),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(same(&pg), same(&own), "{method} {class}");
             assert_eq!(search(&pg, op), search(&own, op), "{method} {class}");
             assert!(
                 !record(&pg).to_lowercase().contains("hnsw"),
@@ -116,7 +127,7 @@ fn the_catalog_and_explain_name_the_real_method_never_hnsw() {
     )
     .unwrap();
     let rec = record(&db);
-    assert!(rec.contains("vec1"), "{rec}");
+    assert!(rec.contains("humemdb_vector_"), "{rec}");
     let sql = "SELECT id FROM memory ORDER BY embedding <=> ?1 LIMIT 5";
     let plan = format!(
         "{:?}",
@@ -206,7 +217,7 @@ fn comments_around_the_declaration_are_skipped() {
         &[],
     )
     .unwrap();
-    assert!(record(&db).contains("vec1"), "{}", record(&db));
+    assert!(record(&db).contains("humemdb_vector_"), "{}", record(&db));
     // an ordinary index with a comment is still SQLite's
     db.execute("CREATE INDEX memory_id ON memory(id) /* plain */", &[])
         .unwrap();

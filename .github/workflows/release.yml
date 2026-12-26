@@ -117,7 +117,7 @@ jobs:
           t = tarfile.open(sys.argv[1])
           names = t.getnames()
           root = names[0].split("/")[0]
-          need = ["Cargo.lock", "Cargo.toml", "pyproject.toml", "LICENSE", "PKG-INFO", "crates/humemdb/vec1/vec1.c",
+          need = ["Cargo.lock", "Cargo.toml", "pyproject.toml", "LICENSE", "PKG-INFO", "crates/humemdb/cksumvfs/cksumvfs.c",
                   "crates/humemdb/build.rs", "python/humemdb/__init__.py"]
           # the licence texts of the Rust crates (#855), of the standard library (#860), and of DuckDB and the code inside it (#839): in the
           # archive and named in PKG-INFO

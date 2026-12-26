@@ -7,7 +7,7 @@ use humemdb::{Database, Value};
 const DIMS: usize = 8;
 
 fn blob(v: &[f32]) -> Value {
-    Value::Blob(v.iter().flat_map(|f| f.to_ne_bytes()).collect())
+    Value::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect())
 }
 
 /// A deterministic vector for row `i` (a small LCG, so no two rows tie).
@@ -252,7 +252,7 @@ fn spacing_casts_and_parameters_are_read() {
         "SELECT id FROM memory ORDER BY embedding <=> (?1)::vector LIMIT 4",
         "SELECT id FROM memory ORDER BY embedding::vector <=> ?1::VECTOR LIMIT 4",
         "SELECT id FROM memory ORDER BY embedding <=> :q::vector LIMIT 4",
-        "SELECT id FROM memory ORDER BY embedding <=> vec1_from_json(?1) LIMIT 4",
+        "SELECT id FROM memory ORDER BY embedding <=> vector_from_json(?1) LIMIT 4",
         "SELECT id FROM memory ORDER BY memory.embedding <=> ?1 ASC LIMIT 4",
         "SELECT id FROM memory AS m ORDER BY m.embedding <=> ?1 LIMIT 4",
         "SELECT id FROM memory ORDER BY \"embedding\" <=> ?1 /* the query */ LIMIT 4 -- note",

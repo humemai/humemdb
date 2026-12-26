@@ -25,7 +25,7 @@ use sqlite3_parser::{
 
 use crate::{
     Connection, Database, Error, OwnedTransaction, Result, Rows, Shared, Transaction, Value,
-    WriteHost, pgvector, register_functions, register_vec1, value_type, vector_sql,
+    WriteHost, pgvector, register_functions, value_type, vector_sql,
 };
 
 impl Database {
@@ -148,7 +148,7 @@ impl Connection {
     /// statistics of `ANALYZE`, so that SQLite plans on it as it does here.
     fn schema_copy(&self) -> Result<rusqlite::Connection> {
         let copy = rusqlite::Connection::open_in_memory()?;
-        register_vec1(&copy)?;
+        humemdb_vector::register(&copy, humemdb_vector::COMPARE_UP_TO)?;
         register_functions(&copy)?;
         vector_sql::register(&copy)?;
         // `main` first: an index names its table alone, which is the temporary one when there is one

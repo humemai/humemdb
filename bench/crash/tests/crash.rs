@@ -5,8 +5,8 @@
 
 use humemdb::{Database, Durability, Value};
 use humemdb_crash::{
-    ACKS, CLASSES, Config, FILE, FTS, Model, VEC, WorkerArgs, check, last_ack, open_acks, run,
-    setup, worker,
+    ACKS, CLASSES, Config, FILE, FTS, Model, WorkerArgs, check, last_ack, open_acks, run, setup,
+    worker,
 };
 use std::io::Write;
 
@@ -121,28 +121,15 @@ fn each_check_fails_on_the_damage_it_is_for() {
     passes();
     let db = Database::open(&path).unwrap();
     let row = db
-        .query(
-            "SELECT id, body, vec1_to_json(embedding) FROM doc ORDER BY id LIMIT 1",
-            &[],
-        )
+        .query("SELECT id, body FROM doc ORDER BY id LIMIT 1", &[])
         .unwrap()
         .to_values()
         .remove(0);
-    let (id, body, embedding) = (row[0].clone(), row[1].clone(), row[2].clone());
+    let (id, body) = (row[0].clone(), row[1].clone());
     let run = |sql: &str, params: &[Value]| {
         db.execute(sql, params).unwrap();
     };
 
-    // a vector missing from the index
-    run(
-        &format!("DELETE FROM {VEC} WHERE rowid = ?1"),
-        std::slice::from_ref(&id),
-    );
-    fails(40, &["vector search for the vector of row"]);
-    run(
-        &format!("INSERT INTO {VEC}(rowid, vector) VALUES (?1, vec1_from_json(?2))"),
-        &[id.clone(), embedding],
-    );
     // a text missing from the full-text index (PRAGMA integrity_check may see it first)
     run(
         &format!("INSERT INTO {FTS}({FTS}, rowid, body) VALUES ('delete', ?1, ?2)"),

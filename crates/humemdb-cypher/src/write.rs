@@ -2279,8 +2279,8 @@ impl<'a> Writer<'a> {
             }
             let held = held_value(var, i);
             if p.value_type == ValueType::Vector {
-                if let Some(fix) = self.m.legacy_vector_index(table, &p.column) {
-                    return Err(self.refuse(span, fix));
+                if let Some(fix) = self.m.broken_vector_index(table, &p.column) {
+                    return Err(self.refuse(span, fix.to_owned()));
                 }
                 self.packs.insert(
                     held.clone(),
@@ -3317,7 +3317,7 @@ impl<'a> Writer<'a> {
             };
             let mut assigned = assigned;
             if p.value_type == ValueType::Vector && !opened {
-                if let Some(fix) = self.m.legacy_vector_index(&table, &p.column) {
+                if let Some(fix) = self.m.broken_vector_index(&table, &p.column) {
                     // a map may leave the key out: refuse only when a row takes the vector. An
                     // explicit `SET n.p = ...` assigns it on every row, even from a map's entry.
                     if every {
@@ -3336,7 +3336,7 @@ impl<'a> Writer<'a> {
                                 "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {assigns}"
                             ),
                             code: format!("{REFUSAL_PREFIX}{}", self.feature),
-                            message: fix,
+                            message: fix.to_owned(),
                         });
                     } else if matches!(value, NewValue::Entry(..)) {
                         let assigns = if matches!(op.change, Change::Property { .. }) {
@@ -3346,11 +3346,11 @@ impl<'a> Writer<'a> {
                         };
                         item.values.push(check_step(refusal(
                             self.feature,
-                            &fix,
+                            fix,
                             &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {assigns}"),
                         )));
                     } else {
-                        return Err(self.refuse(op.span, fix));
+                        return Err(self.refuse(op.span, fix.to_owned()));
                     }
                 }
                 self.packs.insert(

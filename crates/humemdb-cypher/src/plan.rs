@@ -241,7 +241,7 @@ pub struct ReachEdge {
 }
 
 /// The key table of a search index over a node table whose key is not an integer: its `rid` is
-/// the `rowid` of the FTS5 or `vec1` table, and its `key` the node key.
+/// the `rowid` of the FTS5 table or the row id of the vector index, and its `key` the node key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyTable {
     pub table: String,
@@ -278,7 +278,7 @@ fn ranked(text: &str, mapping: &Mapping, index: &SearchIndex) -> Result<Ranked, 
     Err(syntax::refuse_with(text, "search.index.stale", Span::default(), why).into())
 }
 
-/// One search over an FTS5 or `vec1` table.
+/// One search over an FTS5 table or a vector index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SearchPlan {
     /// `MATCH` ranked by `bm25()`, the score `-bm25()`; on a `trigram` table a query shorter than
@@ -290,10 +290,13 @@ pub enum SearchPlan {
         limit: Option<SExpr>,
         keys: Option<KeyTable>,
     },
-    /// The `k` nearest rows by the `vec1` table's own index, the score computed from `column`
-    /// as Neo4j computes it for `similarity`. `query` is JSON text.
+    /// The `k` nearest rows by the vector index `index`, the score computed from `column` of the
+    /// row as Neo4j computes it for `similarity`. `query` is JSON text.
     Vector {
-        table: String,
+        index: String,
+        /// The table that the index ranks, its key column, and the column that holds the vector.
+        node: String,
+        key: String,
         column: String,
         similarity: Similarity,
         query: SExpr,
@@ -308,33 +311,27 @@ pub enum SearchPlan {
 /// The rows that a filtered vector search ranks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
-    /// The node table, the alias that `filter` reads it by, its key column, and the column of the
-    /// node table that holds the vector (the search scores the rows from it).
-    pub node: String,
+    /// The alias that `filter` reads the table by.
     pub alias: String,
-    pub key: String,
-    pub column: String,
-    /// The declared dimensions of the index: which values of `column` the `vec1` table holds.
+    /// The declared dimensions of the index: which values of the column the index holds.
     pub dimensions: Option<i64>,
     pub filter: SExpr,
     pub method: SearchMethod,
     /// The filter is only the endpoint check of an edge table (no filter of the caller). The
-    /// plain `k` nearest rows of the `vec1` table answer when all of them pass it; the plan
+    /// plain `k` nearest rows of the index answer when all of them pass it; the plan
     /// above runs only when one does not.
     pub endpoints_only: bool,
 }
 
-/// How a filtered vector search finds the `k` nearest of the rows its filter selects. Both are
-/// exact over a flat `vec1` index and return the same rows in the same order; they differ in
-/// what they read.
+/// How a filtered vector search finds the `k` nearest of the rows its filter selects. The
+/// first is exact; the second is as good as the graph of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchMethod {
     /// Select the rows with the filter, which an ordinary index can answer, and rank only those:
     /// the work grows with the rows selected.
     #[default]
     Scan,
-    /// Rank every vector with the `vec1` table, and keep the first `k` that pass the filter: the
-    /// work is that of one search of the table, whatever the filter selects.
+    /// Give the index the rows that the filter selects, and search among them.
     Index,
 }
 
@@ -677,27 +674,29 @@ pub(crate) fn search_checks(s: &SearchIndex) -> Vec<String> {
                 ),
             ),
         ],
-        SearchKind::Vector(sim) => vec![
+        SearchKind::Vector(_) => vec![
             check(
-                &module("vec1"),
+                &module("humemdb_vector_search"),
                 &format!(
-                    "the vector index `{}` needs SQLite's vec1 extension, which is not loaded on this connection: build ext/vec1/vec1.c of your SQLite release as a loadable extension and load it on this connection before the query (rusqlite: Connection::load_extension with its load_extension feature; SQL: SELECT load_extension('./vec1'))",
+                    "the vector index `{}` needs the search function of humemdb-vector, which is not on this connection: call humemdb_vector::register on it before the query",
                     s.name
                 ),
             ),
             check(
-                &table("vec1"),
                 &format!(
-                    "the vector index `{}` reads the vec1 table `{}`, which this database does not have: create it with CREATE VIRTUAL TABLE {} USING vec1({}), insert each vector with the node key as its rowid, and build it with INSERT INTO {}(cmd, arg) VALUES('rebuild', '{{index:\"flat\", distance:\"{}\"}}')",
+                    "EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = {} COLLATE NOCASE)",
+                    sql_text(&format!(
+                        "{}{}_meta",
+                        crate::schema::VECTOR_PREFIX,
+                        s.search_table
+                    ))
+                ),
+                &format!(
+                    "the vector index `{}` is not in this database: create it, as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine')",
                     s.name,
-                    s.search_table,
-                    s.search_table,
-                    s.columns.join(", "),
-                    s.search_table,
-                    match sim {
-                        Similarity::Cosine => "cos",
-                        Similarity::Euclidean => "l2",
-                    }
+                    s.name,
+                    s.table,
+                    s.columns.join(", ")
                 ),
             ),
         ],
@@ -1116,8 +1115,8 @@ pub struct Probe {
 
 /// The probe of the filtered vector search of a read, if it has one.
 pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Option<Probe>, Error> {
-    // the parts of a UNION always rank the selected rows: the exact answer, which the index plan
-    // gives too on a flat index, and may not on a trained IVF index, where it is approximate
+    // the parts of a UNION always compare the selected rows, which is exact: a program has one
+    // choice, and the parts would need one each
     if bound.union_all().is_some() {
         return Ok(None);
     }
@@ -1132,7 +1131,7 @@ pub fn search_probe(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Opti
     let filter = s.prefilter.as_ref().expect("a filtered search");
     let selection = p.selection(s, label, Some(filter))?;
     Ok(Some(Probe {
-        node: selection.node,
+        node: mapping.search[s.index].table.clone(),
         alias: selection.alias,
         filter: selection.filter,
         binds: p.binds,
@@ -2178,7 +2177,6 @@ impl Planner<'_> {
         ranked: Ranked,
         filter: Option<&Expr>,
     ) -> Result<Selection, Error> {
-        let (table, key) = self.ranked_key(ranked);
         let alias = self.name("f");
         let lay = self.ranked_layout(s.node, &alias, ranked);
         self.cols.insert(s.node, lay);
@@ -2193,29 +2191,13 @@ impl Planner<'_> {
         // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
         // form of one, which an index of the filtered column can serve (#882)
         let filter = for_where(&and(tests), false, &[]);
-        let Some(column) = self.m.search[s.index].node_column.clone() else {
-            return Err(self.refuse(
-                "search.vector.node_column",
-                "the mapping of a vector index names the column of its table that holds the vector (`node_column`)",
-            ));
-        };
         let index = &self.m.search[s.index];
-        // a pre-blob index holds JSON text in the node column, which the score cannot read
-        if let Some(fix) = self.m.legacy_vector_index(&index.table, &column) {
-            return Err(syntax::refuse_with(
-                self.text,
-                "search.vector.legacy_index",
-                Span::default(),
-                fix,
-            )
-            .into());
-        }
-        let dimensions = self.m.vector_dimensions(&index.table, &column).flatten();
+        let dimensions = self
+            .m
+            .vector_dimensions(&index.table, &index.columns[0])
+            .flatten();
         Ok(Selection {
-            node: table,
             alias,
-            key,
-            column,
             dimensions,
             filter,
             method: self.search_method,
@@ -2237,7 +2219,9 @@ impl Planner<'_> {
                 keys: self.key_table(idx, label),
             },
             SearchKind::Vector(similarity) => SearchPlan::Vector {
-                table: idx.search_table.clone(),
+                index: idx.search_table.clone(),
+                node: idx.table.clone(),
+                key: self.ranked_key(label).1,
                 column: idx.columns[0].clone(),
                 similarity,
                 query: self.vector_query(&s.query)?,

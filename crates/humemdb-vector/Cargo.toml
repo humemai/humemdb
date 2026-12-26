@@ -1,0 +1,30 @@
+[package]
+name = "humemdb-vector"
+version = "0.7.0"
+description = "The vector index of HumemDB: a DiskANN graph in ordinary SQLite tables"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# DiskANN3 of Microsoft (MIT): the graph algorithms and the 8-bit codes. The four crates are released together and pinned
+# exactly; they move together, after the random tests of this crate pass on the new release.
+diskann = "=0.64.0"
+diskann-quantization = { version = "=0.64.0", default-features = false }
+diskann-utils = { version = "=0.64.0", default-features = false }
+diskann-vector = "=0.64.0"
+# owned read guards of the memory copy, so that the library's provider can hold one
+parking_lot = { version = "0.12.5", features = ["arc_lock", "send_guard"] }
+# The same pin as crates/humemdb, moved with it. `vtab` is the read-only search function.
+rusqlite = { version = "=0.44.0", features = ["bundled", "functions", "vtab"] }
+# the allowed ids of a search, a JSON array
+serde_json = "1.0.157"
+
+[dev-dependencies]
+# to restore a backup over an open file, and to open a blob for writing
+rusqlite = { version = "=0.44.0", features = ["backup", "blob", "hooks"] }
+# for a test that forks
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

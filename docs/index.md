@@ -21,7 +21,7 @@ The release is `0.7.0`, on PyPI: the API will change. `0.7.0` runs more of the C
 | [Cypher reads](cypher.md) over your own tables, through a [mapping](mapping.md) | works |
 | Cypher `CREATE` of [nodes](cypher.md#creating-nodes) and [relationships](cypher.md#creating-relationships), [`MERGE` of a node](cypher.md#merge-of-a-node) and [of a relationship](cypher.md#merge-of-a-relationship), [`SET`, `REMOVE`](cypher.md#set-and-remove), [`DELETE`, and `DETACH DELETE`](cypher.md#delete-and-detach-delete); other Cypher writes are refused | works |
 | Cypher commands that create and drop indexes and uniqueness constraints | works |
-| Keyword search (FTS5) and vector search (`vec1`), through procedures named as in Neo4j, and Neo4j's `SEARCH ... WHERE ... LIMIT k` for [a vector search with a filter inside it](cypher.md#a-filter-inside-a-vector-search) | works |
+| Keyword search (FTS5) and vector search, through procedures named as in Neo4j, and Neo4j's `SEARCH ... WHERE ... LIMIT k` for [a vector search with a filter inside it](cypher.md#a-filter-inside-a-vector-search) | works |
 | [Transactions](transactions.md) that SQL and Cypher share | works |
 | Loading [CSV, JSON Lines, and JSON files](data-models.md#load-a-csv-or-json-file) with `import_file` | works from 0.5 |
 | Loading [Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet) with `import_arrow`, and [date maths in Cypher](dates.md#the-time-now-and-durations) | works from 0.7 |
@@ -29,7 +29,7 @@ The release is `0.7.0`, on PyPI: the API will change. `0.7.0` runs more of the C
 
 ## One file
 
-HumemDB ships its own SQLite, with FTS5 and `vec1` built in, so search never loads an extension. A HumemDB file is a normal SQLite file: you can open an existing SQLite database with HumemDB and query its tables, and other programs can still read the file. Read [the cautions](transactions.md#other-sqlite-programs) before you share a file with another program.
+HumemDB ships its own SQLite, with FTS5 and a vector index built in, so search never loads an extension. A HumemDB file is a normal SQLite file: you can open an existing SQLite database with HumemDB and query its tables, and other programs can still read the file. Read [the cautions](transactions.md#other-sqlite-programs) before you share a file with another program.
 
 ## Where to go next
 

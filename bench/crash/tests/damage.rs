@@ -61,6 +61,9 @@ fn present(path: &Path) -> Result<i64, String> {
     }
 }
 
+/// What `integrity_check` says of a page that failed its checksum.
+const UNREAD: &str = "unable to get the page. error code=8202";
+
 /// The file after the damage: a consistent prefix of the workload (the commits present, with
 /// their rows, balances, and indexes) or a refusal; anything else is the error of `check`.
 enum Outcome {
@@ -87,6 +90,9 @@ fn outcome(path: &Path) -> Outcome {
         Err(e) if e.contains("malformed") || e.contains("corrupt") => Outcome::Refused(e),
         // a page that failed its checksum: the database says the file is damaged, and why
         Err(e) if e.contains("damaged file") => Outcome::Refused(e),
+        // nothing but integrity_check reads the page (the empty index on a vector column), and it
+        // names the page
+        Err(e) if e.contains(UNREAD) => Outcome::Refused(e),
         Err(e) => Outcome::Wrong { present: n, why: e },
     }
 }
@@ -283,7 +289,9 @@ fn a_flipped_byte_in_a_page_is_refused_by_name() {
         match outcome(&path) {
             // every page is checksummed, so every flip is a refusal that says what to do: a flip in
             // the unused part of a page is refused too, since the page is damaged
-            Outcome::Refused(e) if e.contains("Restore a backup") => named += 1,
+            Outcome::Refused(e) if e.contains("Restore a backup") || e.contains(UNREAD) => {
+                named += 1
+            }
             Outcome::Refused(e) => {
                 println!("refused without the fix, flip at {at}: {e}");
                 other += 1

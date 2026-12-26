@@ -366,7 +366,7 @@ enum Want {
     Real,
     Text,
     Bool,
-    /// A `BLOB` column: bytes, or a JSON array of numbers, which `vec1_from_json` makes a
+    /// A `BLOB` column: bytes, or a JSON array of numbers, which `vector_from_json` makes a
     /// vector of. Any other text is stored as its UTF-8 bytes (#952).
     Blob,
     /// A `BLOB` column with a vector index: a vector only.
@@ -416,7 +416,7 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
     }
 }
 
-/// A JSON array of numbers, which is a vector in a `BLOB` column, as `vec1_from_json` takes it:
+/// A JSON array of numbers, which is a vector in a `BLOB` column, as `vector_from_json` takes it:
 /// not empty (`[]` is text), and with no white space (it skips only some).
 fn numbers(s: &str) -> Option<String> {
     let array = s.trim_start().starts_with('[')
@@ -1565,7 +1565,7 @@ fn document(columns: &[(String, ColumnType)], row: Vec<Value>) -> Result<String>
                 b.as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|c| finite(name, shortest(f32::from_ne_bytes(*c))))
+                    .map(|c| finite(name, shortest(f32::from_le_bytes(*c))))
                     .collect::<Result<_>>()?,
             ),
             Value::Blob(_) => {
@@ -1866,7 +1866,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             // the text that reaches a BLOB column is the JSON of a vector; bytes go as they are
             let given = if matches!(w, Want::Blob | Want::Vector) {
                 format!(
-                    "CASE typeof(?{p}) WHEN 'text' THEN vec1_from_json(?{p}) ELSE ?{p} END",
+                    "CASE typeof(?{p}) WHEN 'text' THEN vector_from_json(?{p}) ELSE ?{p} END",
                     p = i + 1
                 )
             } else {

@@ -26,7 +26,7 @@ The operations of `audit.py` cover every data model; [`kit/`](kit/README.md) run
 | time series | append, a time window, an average per hour | append | `timeseries` |
 | files | | `import_file` into a table, documents, nodes, relationships, key-value, time series, a full-text indexed table, a vector indexed table | `import` |
 
-The plain side is the standard library `sqlite3` (vectors: sqlite-vec). The stdlib module has no `vec1`, so the filtered search, the bulk vector insert, and the vector import compare with hand-written SQL, `vec1`, and triggers run on the SQLite inside HumemDB.
+The plain side is the standard library `sqlite3` (vectors: sqlite-vec). The filtered search, the bulk vector insert, and the vector import compare with hand-written SQL on the SQLite inside HumemDB, over a table without a vector index. The runs below compared them with an index of SQLite's `vec1`, which HumemDB had until 0.7.
 
 ## Setup of the committed run
 

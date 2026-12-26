@@ -100,7 +100,7 @@ fn run_main(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The writer that is not HumemDB: no checksum layer, no `vec1`, no HumemDB functions.
+/// The writer that is not HumemDB: no checksum layer, no HumemDB functions.
 fn outside_main(args: &[String]) -> Result<ExitCode, String> {
     let dir = PathBuf::from(flag(args, "--dir").ok_or("--dir is required")?);
     let sql = flag(args, "--sql").ok_or("--sql is required")?;

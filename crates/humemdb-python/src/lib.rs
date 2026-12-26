@@ -1182,7 +1182,14 @@ fn float32_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
              `np.ascontiguousarray(array)`",
         ));
     }
-    Ok(Some(view.call_method0("tobytes")?.extract()?))
+    let mut bytes: Vec<u8> = view.call_method0("tobytes")?.extract()?;
+    // a vector blob is little-endian on every machine
+    if cfg!(target_endian = "big") {
+        for number in bytes.as_chunks_mut::<4>().0 {
+            number.reverse();
+        }
+    }
+    Ok(Some(bytes))
 }
 
 /// Keeps the cyclic garbage collector off while a result is turned into Python objects, and puts

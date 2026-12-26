@@ -14,7 +14,7 @@ type Res<T> = Result<T, Box<dyn Error>>;
 const QUERIES: usize = 500;
 /// Single-row transactions timed at each size.
 const TIMED: usize = 1_000;
-const EFFORTS: [usize; 5] = [20, 50, 100, 200, 400];
+const EFFORTS: [usize; 5] = [30, 50, 100, 200, 400];
 
 /// `n` vectors of a `.bin` file, from row `from` on, as blobs.
 fn read(path: &Path, from: usize, n: usize) -> Res<(usize, Vec<Vec<u8>>)> {

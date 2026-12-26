@@ -53,7 +53,7 @@ fn a_read_that_ends_after_a_few_rows_stays_on_sqlite() {
     for sql in [
         "SELECT * FROM t ORDER BY ts DESC LIMIT 10",
         "SELECT * FROM t ORDER BY id DESC LIMIT 10",
-        "SELECT * FROM t LIMIT 10",
+        "SELECT id, x FROM t LIMIT 10",
         "SELECT max(ts) FROM t",
         "SELECT * FROM t WHERE ts >= 299991",
         "SELECT y, count(*), avg(x) FROM t WHERE ts >= 299950 GROUP BY y ORDER BY y",

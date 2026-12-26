@@ -581,6 +581,22 @@ fn l2_distances() {
     assert!(same >= 4, "{got:?} {:?}", &all[..5]);
 }
 
+/// A join has a row many times: its id is kept once, and not only at the end.
+#[test]
+fn an_allowed_id_that_comes_often_is_kept_once() {
+    let dir = Dir::new("often");
+    let c = open(&dir.db());
+    let ids: Vec<u8> = c
+        .query_row(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299999)
+             SELECT humemdb_vector_ids(i * 7 % 1000) FROM n",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ids, common::ids(&(0..1000).collect::<Vec<i64>>()));
+}
+
 #[test]
 fn allowed_ids() {
     let dir = Dir::new("allowed");

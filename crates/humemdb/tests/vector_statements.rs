@@ -296,6 +296,76 @@ fn a_where_in_sql_searches_among_the_rows_that_pass() {
     }
 }
 
+/// Where the rows of a join are told without the table of the vectors, they are the rows of the join.
+#[test]
+fn a_join_without_the_table_of_the_vectors_has_the_same_rows() {
+    let dir = Dir::new("apart");
+    let db = Database::open(dir.file()).unwrap();
+    const BIG: i64 = 1 << 53;
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE TABLE other(id INTEGER, doc_id, part INTEGER);
+         CREATE TABLE more(id INTEGER);
+         CREATE TABLE allowed(id INTEGER, part INTEGER)",
+    )
+    .unwrap();
+    for i in 0..40 {
+        let id = if i == 39 { BIG } else { i };
+        db.query(
+            "INSERT INTO doc VALUES (?, ?)",
+            &[id.into(), blob(&vector(i))],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine')",
+        &[],
+    )
+    .unwrap();
+    // `USING (id)` takes the column of the first table that has it
+    db.execute_batch(
+        "INSERT INTO other SELECT id + 1000, id, 1 FROM doc WHERE id < 20;
+         INSERT INTO more SELECT id FROM doc WHERE id < 10;
+         INSERT INTO allowed SELECT id, id % 2 FROM doc",
+    )
+    .unwrap();
+    let near = "ORDER BY vector_distance(d.embedding, ?, 'cosine')";
+    let same = |rest: &str, n: usize| {
+        let ids = |sql: String| -> Vec<Value> {
+            let rows = db.query(&sql, &[blob(&vector(39))]).unwrap();
+            rows.to_values().into_iter().map(|r| r[0].clone()).collect()
+        };
+        let found = ids(format!("SELECT d.id AS n FROM {rest} {near} LIMIT 5"));
+        assert_eq!(
+            found,
+            ids(format!("SELECT d.id AS n FROM {rest} {near} + 0 LIMIT 5")),
+            "{rest}"
+        );
+        assert_eq!(found.len(), n, "{rest}");
+    };
+    same(
+        "doc d JOIN other o ON d.id = o.doc_id JOIN more USING (id)",
+        5,
+    );
+    // a key as a number with a point, and as a text of one
+    for key in ["9007199254740992.0", "'9007199254740992.0'"] {
+        db.execute_batch(&format!(
+            "DELETE FROM other; INSERT INTO other VALUES (1, {key}, 1)"
+        ))
+        .unwrap();
+        same("doc d JOIN other o ON d.id = o.doc_id", 1);
+        same("doc d WHERE d.id IN (SELECT doc_id FROM other)", 1);
+    }
+    // a name of the inner table that is gone is one of the table around
+    db.execute_batch("ALTER TABLE doc ADD COLUMN part INTEGER; UPDATE doc SET part = id < 3")
+        .unwrap();
+    let inner = "doc d WHERE d.id IN (SELECT id FROM allowed WHERE part = 1)";
+    same(inner, 5);
+    db.execute_batch("ALTER TABLE allowed DROP COLUMN part")
+        .unwrap();
+    same(inner, 3);
+}
+
 #[test]
 fn a_filter_is_kept_while_the_graph_is_walked() {
     let dir = Dir::new("filter");

@@ -3838,12 +3838,33 @@ impl Connection {
                         .flatten(),
                 })
             },
-            |select| self.conn.prepare_cached(select).is_ok(),
+            // not from the cache, which does not see that a table has changed since
+            |select| self.conn.prepare(select).is_ok(),
+            || {
+                self.views().unwrap_or_else(|e| {
+                    *failure.borrow_mut() = Some(e);
+                    Vec::new()
+                })
+            },
         );
         match failure.take() {
             Some(e) => Err(e),
             None => Ok(found),
         }
+    }
+
+    /// The names and texts of the views.
+    fn views(&self) -> Result<Vec<(String, String)>> {
+        let read = || -> rusqlite::Result<Vec<_>> {
+            self.conn
+                .prepare_cached(
+                    "SELECT name, sql FROM main.sqlite_master WHERE type = 'view' \
+                     UNION ALL SELECT name, sql FROM temp.sqlite_master WHERE type = 'view'",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        };
+        read().map_err(|e| self.sql_error(e))
     }
 
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {

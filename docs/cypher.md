@@ -1272,7 +1272,7 @@ LIMIT 10;
 
 - The answer is that of the join: its first rows by distance. A vector that is in the join with three rows of the other table is three rows of the answer.
 - Make an index on the filtered column of the other table: `CREATE INDEX records_year ON records(year)`. These two forms are the fastest where `id` is the `INTEGER PRIMARY KEY` of the table of vectors: the keys are read from `records` alone.
-- It can be any number of tables with `JOIN`, `CROSS JOIN`, commas, and `LEFT JOIN`, with the table of vectors anywhere but on the right of a `LEFT JOIN`. `NATURAL`, `RIGHT`, and `FULL` joins are exact scans.
+- It can be any number of tables with `JOIN`, `CROSS JOIN`, commas, and `LEFT JOIN`, with the table of vectors anywhere but on the right of a `LEFT JOIN`. `NATURAL`, `RIGHT`, and `FULL` joins are exact scans, and so is a join that reads a random number or a `LIMIT`, in a subquery, a `WITH`, or a view: its rows are read twice, and could be other ones the second time.
 
 What is refused, with the fix in the error:
 

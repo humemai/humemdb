@@ -15,7 +15,7 @@
 | `run_humemdb.py` | runs model-written statements through the installed HumemDB package |
 | `ask_model.py` | asks a model for the statements, one first try per task, and counts the cost; the first run is [pre-registered](preregistration-2026-12-03.md) |
 | `make_heldout.py`, `heldout/` | the held-out set, written by a model that saw neither the code nor the first 100 tasks; use it with `AGENT_TASKS_SET=heldout` ([how it was made](heldout/README.md), [pre-registration](heldout/preregistration.md)) |
-| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the pre-registrations of the runs on `4fbd1c1` ([0.2.0.dev0](preregistration-gate-0.2.0.dev0.md)) and `34595a3` ([0.2.0](preregistration-gate-0.2.0.md)), and `458090f` ([0.3.0](preregistration-gate-0.3.0.md), results in `gate/2026-12-14-458090f/`, tables by `gate_report.py`) |
+| `gate.sh`, `estimate.py` | the tasks gate in one command (`gate.sh WHEEL COMMIT OUTDIR`: Sonnet 5.5 at high effort, cached documentation, the prose rule, three runs on both sets, the checkers) and the cost estimate it takes its limits from; the pre-registrations of the runs on `4fbd1c1` ([0.2.0.dev0](preregistration-gate-0.2.0.dev0.md)) and `34595a3` ([0.2.0](preregistration-gate-0.2.0.md)), `458090f` ([0.3.0](preregistration-gate-0.3.0.md), results in `gate/2026-12-14-458090f/`, tables by `gate_report.py`), and `7909ff8f` ([0.7.0](preregistration-gate-0.7.0.md)) |
 | `sql-forms-480/` | the measurement of #480: which SQL form for a vector index (pgvector `<=>`, `vector_distance` in `ORDER BY`, vec1's table-valued) agents write correctly, with its pre-registration, kit, scorer, and results |
 | `run_neo4j.py` | checks the reference Cypher on Neo4j, and runs model-written Cypher there; it wipes that database |
 | `score.py`, `common.py` | the verdicts and the comparison rules |
@@ -103,13 +103,13 @@ Until 2026-12-03 a reply had to be the JSON object and nothing else, with at mos
 
 ### The documentation in the prompt
 
-The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `b499ec95f747b0f13c7c40f3db3249a51d4017c3`):
+The sources of every page of the documentation site (the `nav` of `mkdocs.yml`), whole and unchanged, in the order of the site, at the commit in [`docs_pin.json`](docs_pin.json) (today `7909ff8ff1d0c7d8a6640b30848af9a391169a05`):
 
-`docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
+`docs/index.md`, `docs/install.md`, `docs/quickstart-python.md`, `docs/quickstart-rust.md`, `docs/data-models.md`, `docs/mapping.md`, `docs/cypher.md`, `docs/dates.md`, `docs/transactions.md`, and `docs/limits.md`.
 
 Nothing that a page links to goes in: no research note, support matrix, or source file. `validate.py` fails if the list differs from the site's pages at that commit. A new pin changes every prompt and the set digest.
 
-The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index: no page describes searching from SQL, the reference SQL needs no index, and HumemDB creates none on these schemas today (below). For vectors, the pinned pages name no SQL function yet, since the pin predates [#240](https://github.com/humemai/humemdb/pull/240). It moves when the set is frozen, and `docs/cypher.md` then names `vec1_cos_distance` and `vec1_from_json`.
+The schema text names each search index as the Cypher search procedures take it. It gives no SQL table name for an index, since the reference SQL needs none. The prompt's conventions name `vec1_cos_distance` and `vec1_from_json`, and the pinned pages describe searching from SQL too (`docs/data-models.md`, `docs/cypher.md`).
 
 A command that should give this isolation, run from an empty directory. **It has not been run.** Before the first gate run, check that the context holds nothing but these two prompts.
 

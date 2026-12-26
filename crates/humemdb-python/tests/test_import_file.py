@@ -102,7 +102,7 @@ def test_a_json_array_of_numbers_goes_into_a_vector_column(conn, tmp_path):
     f.write_text('[{"id": 1, "embedding": [1, 0, 0]}, {"id": 2, "embedding": [0, 1, 0]}]')
     assert conn.import_file(f, table="m").rows == 2
     nearest = conn.execute(
-        "SELECT id FROM m ORDER BY vec1_cos_distance(embedding, vec1_from_json('[0, 1, 0]')) LIMIT 1"
+        "SELECT id FROM m ORDER BY vector_distance(embedding, vector_from_json('[0, 1, 0]'), 'cosine') LIMIT 1"
     ).fetchone()
     assert nearest == (2,)
 

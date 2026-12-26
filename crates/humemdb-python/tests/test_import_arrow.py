@@ -432,7 +432,7 @@ def test_what_a_key_of_a_map_still_does_not_take(conn):
     # the steps (a RETURN keeps the statement off the direct path) refuse a wrong length or value
     back = create.replace("CREATE (", "CREATE (n") + " RETURN n.id"
     for bad in (vector(1, 2, 3), vector(float("nan"), 1), b"abc"):
-        with pytest.raises(humemdb.DatabaseError):  # vec1 itself refuses a length that differs from its rows
+        with pytest.raises(humemdb.DatabaseError):  # the index refuses a length that differs from its rows
             conn.cypher(back, rows=[{"id": 2, "e": bad}])
     assert count(conn, "note") == 1
 

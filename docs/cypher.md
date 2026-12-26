@@ -949,7 +949,8 @@ How search differs from Neo4j:
 
 A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 200 rows or fewer, and in a database in memory.
 
-- The graph is made when the column holds 256 vectors that are clearly different, and each write after that changes it, in the same transaction. A search sees the rows of its own transaction.
+- The graph is made when the column holds 256 vectors that are clearly different, and each transaction after that brings it up to date as it commits. The rows of one transaction go into the graph together, on up to eight threads, so 1,000 rows in one transaction take much less time than 1,000 transactions. A search sees the rows of its own transaction: it compares the rows that are not in the graph yet one by one.
+- The commit does that work, so Ctrl-C, a check that stops statements, or a full disk can make the `COMMIT` fail, and then nothing of the transaction is kept.
 - The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.
 - Data that changes over time needs no new index. After a change of the embedding model, drop the index, write the new vectors, and create it again: vectors of two models cannot be compared.
 - With `cosine`, a vector of only zeros has no direction and is at distance 1 from every other. The graph puts it last, so a search can leave it out.

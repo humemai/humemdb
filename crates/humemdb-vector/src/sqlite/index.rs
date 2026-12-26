@@ -1,11 +1,14 @@
-//! The saved index and the memory copy: loading it, what one connection sees of it, and the write of one row.
+//! The saved index and the memory copy: loading it, what one connection sees of it, and the write of its rows.
 //!
 //! Tables, with `P` for `humemdb_vector_<name>`: `P_meta(k, v)`, where a trigger leaves the id of a written row for the
 //! function that it calls; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph;
-//! `P_log(seq, token, slots, gone)`, one entry for each write of a row once the graph has started. The last entry names the state of the
+//! `P_log(seq, token, slots, gone)`, one entry for the rows that were put into the graph together, once it has started: `seq`
+//! counts the written rows. The last entry names the state of the
 //! index: a rollback or a savepoint takes entries away, and a number that is used again comes with another random `token`. An entry
 //! without `slots` says that the graph was written as a whole. And `P_first(id, v)`, the vectors counted before the graph starts, by row id.
-//! Nothing but `P_code` and `P_first` names a row, so that a row that is deleted leaves nothing behind.
+//! `P_wait(id, writes)` has the rows that the open transaction wrote, how many times it wrote each, and that are not in the graph yet: they are put there as it commits, or
+//! before that where a search had to compare many of them.
+//! Nothing but `P_code` and `P_first` names a row once a transaction has ended, so that a row that is deleted leaves nothing behind.
 //!
 //! The memory copy takes committed writes only: it is brought up to date through a connection of its own, which sees nothing else.
 //! What a writer's open transaction has written is read from the tables and laid over it.
@@ -37,9 +40,9 @@ const THREADS: usize = 8;
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// The format of an index's tables, kept in its meta table. 1 is that of the first release.
-pub(super) const FORMAT: i64 = 1;
-/// The slots that each write looks at for a row that the table no longer has, see [`sweep`].
+/// The format of an index's tables, kept in its meta table. 1 was that of the first release.
+pub(super) const FORMAT: i64 = 2;
+/// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
 
 /// The start of the names of an index's tables and triggers. SQLite's names do not tell letter cases apart.
@@ -64,22 +67,24 @@ impl Meta {
     pub(super) fn read(conn: &Connection, name: &str) -> Result<Meta> {
         check_name(name)?;
         let p = prefix(name);
+        let missing = |e: Error| {
+            // anything else, a locked file for one, is SQLite's own error
+            if e.to_string().contains("no such table") {
+                fail(format!("no index '{name}' ({e})"))
+            } else {
+                e
+            }
+        };
         let mut q = conn
             .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'format')"))
-            .map_err(|e| {
-                // anything else, a locked file for one, is SQLite's own error
-                if e.to_string().contains("no such table") {
-                    fail(format!("no index '{name}' ({e})"))
-                } else {
-                    e
-                }
-            })?;
+            .map_err(missing)?;
         let mut rows = q.query([])?;
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
         let mut format = 0i64;
         let (mut keys, mut keyed) = (None, None);
-        while let Some(r) = rows.next()? {
+        // a statement that was prepared before the table went finds that out here
+        while let Some(r) = rows.next().map_err(missing)? {
             match r.get::<_, String>(0)?.as_str() {
                 "format" => format = r.get(1)?,
                 "table" => table = Some(r.get::<_, String>(1)?),
@@ -94,6 +99,11 @@ impl Meta {
         if format > FORMAT {
             return Err(fail(format!(
                 "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {FORMAT}: update it"
+            )));
+        }
+        if (1..FORMAT).contains(&format) {
+            return Err(fail(format!(
+                "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
         }
         let metric = match metric.as_deref() {
@@ -367,39 +377,33 @@ const WRITTEN: u32 = SLOTS;
 /// written as a whole: everything is to be loaded.
 fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Option<Since>> {
     let p = &meta.p;
-    if seq > 0 {
-        let token: Option<i64> = conn
-            .prepare_cached(&format!("SELECT token FROM main.{p}_log WHERE seq = ?1"))?
-            .query_row([seq], |r| r.get(0))
-            .optional()?;
-        if token != Some(store.stamp.token) {
-            return Ok(None);
-        }
+    // Entries go from the oldest on, and with a rollback from the newest on: while this one is there, so are all after it. A store from
+    // before the first entry has no graph.
+    let token: Option<i64> = conn
+        .prepare_cached(&format!("SELECT token FROM main.{p}_log WHERE seq = ?1"))?
+        .query_row([seq], |r| r.get(0))
+        .optional()?;
+    if token != Some(store.stamp.token) {
+        return Ok(None);
     }
     let mut slots = BTreeSet::new();
     let mut written = BTreeSet::new();
     let mut gone = 0;
-    let mut next = seq + 1;
     let mut q = conn.prepare_cached(&format!(
-        "SELECT seq, slots, gone FROM main.{p}_log WHERE seq > ?1 ORDER BY seq"
+        "SELECT slots, gone FROM main.{p}_log WHERE seq > ?1 ORDER BY seq"
     ))?;
     let mut rows = q.query([seq])?;
     while let Some(r) = rows.next()? {
-        let at: i64 = r.get(0)?;
-        let Some(b) = r.get_ref(1)?.as_blob_or_null()? else {
+        let Some(b) = r.get_ref(0)?.as_blob_or_null()? else {
             return Ok(None);
         };
-        if at != next {
-            return Ok(None);
-        }
-        next += 1;
         for word in words(b) {
             slots.insert(word & !WRITTEN);
             if word & WRITTEN != 0 {
                 written.insert(word & !WRITTEN);
             }
         }
-        gone += usize::from(r.get::<_, Option<bool>>(2)?.unwrap_or(false));
+        gone += r.get::<_, i64>(1)? as usize;
     }
     let mut changes = Changes::default();
     let mut q = conn.prepare_cached(&format!(
@@ -664,8 +668,8 @@ pub(super) fn used<'a>(
     Ok(u)
 }
 
-/// The row that the trigger left in the meta table is put into the index as it is now: its node is made, replaced, or taken out. With
-/// NULL for a row the table is looked at as a whole, to start the graph. Called inside the write that changed the row.
+/// Notes the row that the trigger left in the meta table as one that waits for [`flush`], and refuses a vector that the index cannot
+/// hold. With NULL for a row the table is looked at as a whole, to start the graph. Called inside the write that changed the row.
 pub(super) fn write_row(conn: &Connection, session: &Session, name: &str) -> Result<()> {
     if conn.transaction_state(Some("main"))? != TransactionState::Write {
         return Err(fail(format!(
@@ -688,47 +692,84 @@ pub(super) fn write_row(conn: &Connection, session: &Session, name: &str) -> Res
     if meta.dimensions == 0 {
         meta.measure(conn, id)?;
     }
-    let vector = match id {
-        Some(id) => meta.row(conn, id)?.map(|v| prepare(v, meta.cosine())),
-        None => None,
-    };
-    let mut held = session.used.lock();
-    let (stamp, started) = state(conn, &meta.p)?;
-    if !started {
-        // in memory no graph is started, and every search compares all rows
-        if on_file(conn) {
-            let u = used(conn, &meta, &mut held)?;
-            // the vector that was counted for this row goes with the row, and a vector of its own comes anew
-            if id.is_some() {
-                uncount(conn, &meta, id)?;
-            }
-            if id.is_none() || vector.is_some() {
-                u.open = start(
-                    conn,
-                    &meta,
-                    stamp,
-                    id.zip(vector.as_deref()),
-                    session.tuning,
-                )?;
-                if u.open.is_some() {
-                    listen(conn)?;
-                }
-            }
-        } else if id.is_none() {
-            // for the vectors that the table holds: each is looked at, and a wrong one refused
-            start(conn, &meta, stamp, None, session.tuning)?;
+    let Some(id) = id else {
+        let (stamp, _) = state(conn, &meta.p)?;
+        // in memory no graph is started, but each vector that the table holds is looked at, and a wrong one refused
+        let open = start(conn, &meta, stamp, None, session.tuning)?;
+        if open.is_some() {
+            used(conn, &meta, &mut session.used.lock())?.open = open;
+            listen(conn)?;
         }
         return Ok(());
+    };
+    meta.row(conn, id)?;
+    // In memory every search compares all rows. A copy of a file there has the graph of the file, which nothing would keep in step.
+    if !on_file(conn) {
+        return match state(conn, &meta.p)? {
+            (_, true) => Err(fail("the database must be a file")),
+            _ => Ok(()),
+        };
     }
-    let Some(id) = id else { return Ok(()) };
-    let u = used(conn, &meta, &mut held)?;
-    listen(conn)?;
-    put(conn, &meta, u, id, vector.as_deref())?;
-    sweep(conn, &meta, u)
+    conn.prepare_cached(&format!(
+        "INSERT INTO main.{}_wait(id, writes) VALUES(?1, 1) ON CONFLICT(id) DO UPDATE SET writes = writes + 1",
+        meta.p
+    ))?
+    .execute([id])?;
+    if session.wait(conn, name)? {
+        flush(conn, session, name)?;
+    }
+    Ok(())
 }
 
-/// Takes out of `first` the row `id`, and each row that REPLACE took out of the table without a trigger.
-fn uncount(conn: &Connection, meta: &Meta, id: Option<i64>) -> Result<()> {
+/// The rows that wait for the end of the transaction that wrote them.
+pub(super) fn waiting(conn: &Connection, meta: &Meta) -> Result<Vec<i64>> {
+    conn.prepare_cached(&format!("SELECT id FROM main.{}_wait ORDER BY id", meta.p))?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// Puts the rows that wait into the graph as the table has them now, all together: the node of each is made, replaced, or taken out.
+/// Before the graph has started they are counted, and they may start it.
+pub(super) fn flush(conn: &Connection, session: &Session, name: &str) -> Result<()> {
+    // An index that was dropped, or that no longer follows its table, which its searches and writes refuse: what waits stays there.
+    let meta = match Meta::read(conn, name) {
+        Ok(meta) => meta,
+        Err(Error::UserFunctionError(_)) => return Ok(()),
+        // an interrupt, or a file that cannot be read
+        Err(e) => return Err(e),
+    };
+    let ids = waiting(conn, &meta)?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let writes: i64 = conn
+        .prepare_cached(&format!("SELECT sum(writes) FROM main.{}_wait", meta.p))?
+        .query_row([], |r| r.get(0))?;
+    conn.prepare_cached(&format!("DELETE FROM main.{}_wait", meta.p))?
+        .execute([])?;
+    let mut held = session.used.lock();
+    let u = used(conn, &meta, &mut held)?;
+    let (stamp, started) = state(conn, &meta.p)?;
+    if started {
+        return put(conn, &meta, u, stamp, &ids, writes as u64, session.tuning);
+    }
+    // the vectors that were counted for these rows go with them, and vectors of their own come anew
+    uncount(conn, &meta, &ids)?;
+    for id in ids {
+        if let Some(v) = meta.row(conn, id)? {
+            let v = prepare(v, meta.cosine());
+            u.open = start(conn, &meta, stamp, Some((id, &v)), session.tuning)?;
+            // over all rows of the table, these too
+            if u.open.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes out of `first` the rows `ids`, and each row that REPLACE took out of the table without a trigger.
+fn uncount(conn: &Connection, meta: &Meta, ids: &[i64]) -> Result<()> {
     let counted: Vec<i64> = conn
         .prepare_cached(&format!("SELECT id FROM main.{}_first", meta.p))?
         .query_map([], |r| r.get(0))?
@@ -736,7 +777,7 @@ fn uncount(conn: &Connection, meta: &Meta, id: Option<i64>) -> Result<()> {
     let mut remove =
         conn.prepare_cached(&format!("DELETE FROM main.{}_first WHERE id = ?1", meta.p))?;
     for other in counted {
-        if Some(other) == id || !meta.there(conn, other)? {
+        if ids.binary_search(&other).is_ok() || !meta.there(conn, other)? {
             remove.execute([other])?;
         }
     }
@@ -744,53 +785,45 @@ fn uncount(conn: &Connection, meta: &Meta, id: Option<i64>) -> Result<()> {
 }
 
 /// A row can leave the table without a trigger: REPLACE on a unique column removes the row that is in the way, and runs no delete
-/// trigger unless the connection that writes has `recursive_triggers`. So each write looks at the next [`SWEEP`] slots of the graph
-/// and takes out what the table no longer has: the rows that are gone stay at most about a seventh of those that are there.
-fn sweep(conn: &Connection, meta: &Meta, u: &mut Used) -> Result<()> {
+/// trigger unless the connection that writes has `recursive_triggers`. So for each write the next [`SWEEP`] slots of the graph
+/// are looked at: the rows that are gone stay at most about a seventh of those that are there. Gives those that are gone.
+fn sweep(conn: &Connection, meta: &Meta, view: View<'_>, writes: u64) -> Result<Vec<i64>> {
     let p = &meta.p;
-    let from: u32 = conn
+    let mut next: u32 = conn
         .prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = 'swept'"))?
         .query_row([], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
-    let mut ids = Vec::new();
-    let mut next = from;
-    if let Some(open) = &u.open {
-        let store = open.own.clone().unwrap_or_else(|| u.shared.store.clone());
-        let store = store.read();
-        let view = View {
-            store: &store,
-            changes: &open.changes,
-        };
-        // all but the start point
-        let slots = view.end() - START - 1;
-        for _ in 0..SWEEP.min(slots) {
-            next %= slots;
-            ids.extend(view.id(START + 1 + next));
-            next += 1;
+    let mut gone = Vec::new();
+    // all but the start point
+    let slots = view.end() - START - 1;
+    let looks = writes.saturating_mul(SWEEP.into()).min(slots.into());
+    for _ in 0..looks {
+        next %= slots;
+        if let Some(id) = view.id(START + 1 + next)
+            && !meta.there(conn, id)?
+        {
+            gone.push(id);
         }
-    }
-    for id in ids {
-        if !meta.there(conn, id)? {
-            put(conn, meta, u, id, None)?;
-        }
+        next += 1;
     }
     conn.prepare_cached(&format!(
         "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('swept', ?1)"
     ))?
     .execute([next])?;
-    Ok(())
+    Ok(gone)
 }
 
-/// Puts `vector` into the graph as the row `id`, or takes the row out, and saves what that changed.
+/// Brings the graph, which is at `stamp`, up to what the table holds for the rows `ids`, and saves what that changed.
 fn put(
     conn: &Connection,
     meta: &Meta,
     u: &mut Used,
-    id: i64,
-    vector: Option<&[f32]>,
+    stamp: Stamp,
+    ids: &[i64],
+    writes: u64,
+    tuning: Tuning,
 ) -> Result<()> {
-    let (stamp, _) = state(conn, &meta.p)?;
     let shared = u.shared.clone();
     let held = {
         let base = shared.store.read();
@@ -817,14 +850,41 @@ fn put(
         Some(c) => c,
         None => coder(conn, meta)?.ok_or_else(|| fail("the graph has not started"))?,
     };
-    let done = match vector {
-        Some(v) => graph::insert(&store, &mut open.changes, &coder, id, v),
-        None => graph::remove(&store, &mut open.changes, &coder, id),
-    };
-    if let Err(e) = done {
-        shared.forget();
-        return Err(fail(e));
+    let mut new = Vec::with_capacity(ids.len());
+    let mut gone = Vec::new();
+    for &id in ids {
+        match meta.row(conn, id)? {
+            Some(v) => {
+                let code = coder.encode(&prepare(v, meta.cosine())).map_err(fail)?;
+                new.push((id, code));
+            }
+            None => gone.push(id),
+        }
     }
+    {
+        // the copy is let go before the graph is written: a write that fails takes it for itself
+        let view = View {
+            store: &store.read(),
+            changes: &open.changes,
+        };
+        gone.extend(sweep(conn, meta, view, writes)?);
+    }
+    // a row that was written and is gone is found by both
+    gone.sort_unstable();
+    gone.dedup();
+    let done = graph::write(
+        &store,
+        &mut open.changes,
+        &coder,
+        &gone,
+        new,
+        threads(tuning),
+        &mut || conn.is_interrupted(),
+    );
+    let gone = done.map_err(|e| {
+        shared.forget();
+        of_graph(conn, e)
+    })?;
     let touched = open.changes.take_touched();
     if touched.is_empty() {
         u.open = Some(open);
@@ -839,28 +899,47 @@ fn put(
         },
         &touched,
     )?;
-    let slots: Vec<u32> = touched
-        .iter()
-        .map(|&(slot, row)| if row { slot | WRITTEN } else { slot })
-        .collect();
-    let token: i64 = conn
-        .prepare_cached(&format!(
-            "INSERT INTO main.{}_log(seq, token, slots, gone) VALUES(?1, random(), ?2, ?3) RETURNING token",
-            meta.p
-        ))?
-        .query_row(
-            params![stamp.seq + 1, bytes(&slots), vector.is_none()],
-            |r| r.get(0),
-        )?;
+    let seq = stamp.seq + ids.len() as i64;
+    // a write of more rows than are kept is one that a copy behind it loads as a whole
+    let slots: Option<Vec<u8>> = (ids.len() as i64 <= KEPT).then(|| {
+        let slots = touched.iter();
+        let slots = slots.map(|&(slot, row)| if row { slot | WRITTEN } else { slot });
+        bytes(&slots.collect::<Vec<_>>())
+    });
+    let token = log(conn, &meta.p, seq, slots, gone)?;
     conn.prepare_cached(&format!("DELETE FROM main.{}_log WHERE seq <= ?1", meta.p))?
-        .execute([stamp.seq + 1 - KEPT])?;
+        .execute([seq - KEPT])?;
     open.stamp = Stamp {
-        seq: stamp.seq + 1,
+        seq,
         token,
         ..stamp
     };
     u.open = Some(open);
     Ok(())
+}
+
+/// Writes the entry of the log that takes the index to `seq`, and gives its token.
+fn log(conn: &Connection, p: &str, seq: i64, slots: Option<Vec<u8>>, gone: usize) -> Result<i64> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO main.{p}_log(seq, token, slots, gone) VALUES(?1, random(), ?2, ?3) RETURNING token"
+    ))?
+    .query_row(params![seq, slots, gone as i64], |r| r.get(0))
+}
+
+fn threads(tuning: Tuning) -> usize {
+    match tuning.build_threads {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get().min(THREADS)),
+        n => n,
+    }
+}
+
+/// An error of the graph; an interrupt as SQLite says it of its own statements.
+fn of_graph(conn: &Connection, e: impl std::fmt::Display) -> Error {
+    if conn.is_interrupted() {
+        Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_INTERRUPT), None)
+    } else {
+        fail(e)
+    }
 }
 
 /// Writes the rows of the touched slots as the view has them.
@@ -1062,18 +1141,10 @@ fn start(
         .write()
         .apply(std::mem::take(&mut changes))
         .map_err(memory)?;
-    let threads = match tuning.build_threads {
-        0 => std::thread::available_parallelism().map_or(1, |n| n.get().min(THREADS)),
-        n => n,
-    };
-    graph::build(&store, &coder, threads, &mut || conn.is_interrupted()).map_err(|e| {
-        if conn.is_interrupted() {
-            // as SQLite says it of its own statements
-            Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_INTERRUPT), None)
-        } else {
-            fail(e)
-        }
-    })?;
+    graph::build(&store, &coder, threads(tuning), &mut || {
+        conn.is_interrupted()
+    })
+    .map_err(|e| of_graph(conn, e))?;
 
     {
         let store = store.read();
@@ -1096,11 +1167,7 @@ fn start(
         &format!("INSERT INTO main.{p}_meta(k, v) VALUES('scale', ?1)"),
         [scale],
     )?;
-    let token: i64 = conn.query_row(
-        &format!("INSERT INTO main.{p}_log(seq, token) VALUES(?1, random()) RETURNING token"),
-        [stamp.seq + 1],
-        |r| r.get(0),
-    )?;
+    let token = log(conn, p, stamp.seq + 1, None, 0)?;
     let stamp = Stamp {
         seq: stamp.seq + 1,
         token,

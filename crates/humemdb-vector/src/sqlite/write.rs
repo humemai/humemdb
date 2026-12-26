@@ -3,7 +3,8 @@
 //! database, so the id of a row in an attached one, a copy of this file too, is never found in `main`, and the write is refused.
 //!
 //! And `humemdb_vector_transaction`, a table without rows: SQLite tells it of the commit and the rollback of a transaction that wrote
-//! to it, and what the connection held for that transaction goes. It is a table apart, since a rollback can come from within a
+//! to it. As the commit begins, the rows that wait are put into the graph (SQLite's full-text search writes its terms at the same
+//! moment), and at the end what the connection held for that transaction goes. It is a table apart, since a rollback can come from within a
 //! statement of the function, and rusqlite lends a table to one call at a time.
 
 use std::borrow::Cow;
@@ -64,8 +65,8 @@ pub(super) fn register(conn: &Connection, session: Arc<Session>) -> Result<()> {
         let name: String = ctx.get(0)?;
         // SAFETY: the connection that runs this statement, used only inside this call
         let conn = unsafe { ctx.get_connection() }?;
-        let done = index::write_row(&conn, &session, &name).map(|()| Null);
-        done.map_err(|e| match e {
+        let done = session.with(&conn, |conn| index::write_row(conn, &session, &name));
+        done.map(|()| Null).map_err(|e| match e {
             // rusqlite gives a function's error its code or its message: a full disk stays one
             Error::SqliteFailure(e, Some(_)) if e.extended_code.get() != ffi::SQLITE_ERROR => {
                 Error::SqliteFailure(e, None)
@@ -83,6 +84,7 @@ impl std::panic::RefUnwindSafe for Aux {}
 #[repr(C)]
 struct Transaction {
     base: ffi::sqlite3_vtab,
+    db: *mut ffi::sqlite3,
     session: Arc<Session>,
 }
 
@@ -95,18 +97,24 @@ unsafe impl VTab for Transaction {
     type Cursor<'vtab> = Nothing<'vtab>;
 
     fn connect(
-        _: &mut VTabConnection,
+        db: &mut VTabConnection,
         aux: Option<&Aux>,
         _: &str,
         _: &str,
         _: &str,
         _: &[&str],
     ) -> Result<(Cow<'static, CStr>, Self)> {
+        let session = aux.ok_or_else(|| fail("no session"))?.0.clone();
+        // SAFETY: the handle is kept for the life of the table, which is the connection's
+        let db = unsafe { db.handle() };
+        // SAFETY: the module was registered with the session of this connection
+        unsafe { session.keep(db) }?;
         Ok((
             Cow::Borrowed(c"CREATE TABLE x(humemdb_listens)"),
             Self {
                 base: ffi::sqlite3_vtab::default(),
-                session: aux.ok_or_else(|| fail("no session"))?.0.clone(),
+                db,
+                session,
             },
         ))
     }
@@ -121,6 +129,12 @@ unsafe impl VTab for Transaction {
             base: ffi::sqlite3_vtab_cursor::default(),
             of: PhantomData,
         })
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        self.session.let_go();
     }
 }
 
@@ -143,6 +157,26 @@ impl UpdateVTab for Transaction {
 }
 
 impl TransactionVTab for Transaction {
+    /// The commit begins: the last moment to write. An error here rolls the transaction back.
+    fn sync(&mut self) -> Result<()> {
+        let names: Vec<String> = self.session.waiting.lock().keys().cloned().collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: the connection of this table, which is committing; its statements end before this call does
+        let conn = unsafe { Connection::from_handle(self.db) }?;
+        let last = conn.last_insert_rowid();
+        let done = self.session.with(&conn, |conn| {
+            names
+                .iter()
+                .try_for_each(|name| index::flush(conn, &self.session, name))
+        });
+        // the row that the user inserted, not the last one of the tables of an index
+        // SAFETY: the same connection
+        unsafe { ffi::sqlite3_set_last_insert_rowid(self.db, last) };
+        done
+    }
+
     fn commit(&mut self) -> Result<()> {
         self.session.end_of_transaction();
         Ok(())

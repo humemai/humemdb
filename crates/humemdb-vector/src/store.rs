@@ -4,6 +4,7 @@
 //! [`Store::apply`] moves into the store when they are committed. A [`View`] is the store with changes over it.
 
 use std::collections::{BTreeSet, HashMap, HashSet, TryReserveError, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -187,7 +188,7 @@ impl Store {
                 self.free.insert(*slot);
             }
         }
-        for (slot, links) in changes.links.into_inner() {
+        for (slot, links) in changes.links.into_iter().flat_map(Mutex::into_inner) {
             self.set_links(slot, &links);
         }
         Ok(())
@@ -206,13 +207,41 @@ impl Store {
     }
 }
 
+/// Spreads the numbers of slots, which nobody outside chooses, over a hash table.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Spread(u64);
+
+impl Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u32(u32::from(*b));
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        // the golden ratio in 64 bits; the table takes its place from the low bits, where the product is weakest
+        let x = (self.0 ^ u64::from(n)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = x ^ (x >> 32);
+    }
+}
+
+type BySlot<T> = HashMap<u32, T, BuildHasherDefault<Spread>>;
+pub(crate) type Slots = HashSet<u32, BuildHasherDefault<Spread>>;
+
+/// The parts of the links that are locked apart.
+const PARTS: usize = 32;
+
 /// Slots that differ from a store: rows that came, rows that went (`None`), and link lists. Also what one graph step wrote, so that it
 /// can be saved.
 #[derive(Default)]
 pub(crate) struct Changes {
-    nodes: HashMap<u32, Option<Node>>,
-    /// the graph algorithms write lists through a shared reference
-    links: Mutex<HashMap<u32, Vec<u32>>>,
+    nodes: BySlot<Option<Node>>,
+    /// The graph algorithms write lists through a shared reference, on several threads: a lock for each part of the slots.
+    links: [Mutex<BySlot<Vec<u32>>>; PARTS],
     /// where a changed id is now
     ids: HashMap<i64, Option<u32>>,
     /// slots that the changes emptied and have not filled again
@@ -223,7 +252,7 @@ pub(crate) struct Changes {
     /// the rows of the store plus or minus the changes
     grown: isize,
     /// slots written since [`Changes::take_touched`]; true where the row changed, not only its links
-    touched: Mutex<HashMap<u32, bool>>,
+    touched: Mutex<BySlot<bool>>,
 }
 
 impl Changes {
@@ -245,7 +274,7 @@ impl Changes {
         }
         self.grown -= 1;
         self.nodes.insert(slot, None);
-        self.links.get_mut().remove(&slot);
+        self.links[slot as usize % PARTS].get_mut().remove(&slot);
         self.freed.insert(slot);
         self.touched.get_mut().insert(slot, true);
     }
@@ -271,7 +300,7 @@ impl Changes {
     }
 
     pub(crate) fn set_links(&self, slot: u32, links: Vec<u32>) {
-        self.links.lock().insert(slot, links);
+        self.links[slot as usize % PARTS].lock().insert(slot, links);
         self.touched.lock().entry(slot).or_insert(false);
     }
 
@@ -348,9 +377,39 @@ impl<'a> View<'a> {
     /// The links of a slot into `out`. A link may point at a slot that is empty by now or holds another row.
     pub(crate) fn links(self, slot: u32, out: &mut Vec<u32>) {
         out.clear();
-        if let Some(l) = self.changes.links.lock().get(&slot) {
+        let changed = self.changes.links[slot as usize % PARTS].lock();
+        if let Some(l) = changed.get(&slot) {
             out.extend_from_slice(l);
-        } else if !self.changes.nodes.contains_key(&slot)
+            return;
+        }
+        drop(changed);
+        self.stored_links(slot, out);
+    }
+
+    /// Changes the links of a slot in one step for all threads, where `f` says that it changed them.
+    pub(crate) fn edit_links(self, slot: u32, f: impl FnOnce(&mut Vec<u32>) -> bool) {
+        let mut changed = self.changes.links[slot as usize % PARTS].lock();
+        let wrote = match changed.get_mut(&slot) {
+            Some(list) => f(list),
+            None => {
+                let mut list = Vec::new();
+                self.stored_links(slot, &mut list);
+                let wrote = f(&mut list);
+                if wrote {
+                    changed.insert(slot, list);
+                }
+                wrote
+            }
+        };
+        drop(changed);
+        if wrote {
+            self.changes.touched.lock().entry(slot).or_insert(false);
+        }
+    }
+
+    /// The links as the store has them, where the slot holds the store's row.
+    fn stored_links(self, slot: u32, out: &mut Vec<u32>) {
+        if !self.changes.nodes.contains_key(&slot)
             && let Some((c, i)) = self.store.at(slot)
         {
             let w = self.store.max_degree + 1;

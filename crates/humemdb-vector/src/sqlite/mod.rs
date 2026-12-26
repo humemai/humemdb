@@ -9,19 +9,22 @@ pub use functions::floats;
 pub use index::{ForkLock, lock_for_fork};
 pub use search::compared_all;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use parking_lot::Mutex;
-use rusqlite::{Connection, Error, OptionalExtension, Result};
+use parking_lot::{Mutex, ReentrantMutex};
+use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
 use index::{Open, Shared};
 
 /// The function that the triggers call, once for each row of theirs that changed.
 const ROW: &str = "humemdb_vector_row";
 
+/// The prepared statements that a connection keeps: those of a few indexes.
+const STATEMENTS: usize = 64;
+
 /// The tables of an index: the end of the name, and the columns.
-const TABLES: [(&str, &str); 5] = [
+const TABLES: [(&str, &str); 6] = [
     ("meta", "(k TEXT PRIMARY KEY, v)"),
     (
         "code",
@@ -33,6 +36,7 @@ const TABLES: [(&str, &str); 5] = [
         "(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, gone INTEGER)",
     ),
     ("first", "(id INTEGER PRIMARY KEY, v BLOB NOT NULL)"),
+    ("wait", "(id INTEGER PRIMARY KEY, writes INTEGER NOT NULL)"),
 ];
 
 /// The distance of an index.
@@ -83,7 +87,14 @@ impl Default for Tuning {
 struct Session {
     tuning: Tuning,
     used: Mutex<HashMap<String, Used>>,
+    /// The names of the indexes with rows that wait for the end of this connection's transaction, and whether a search has compared
+    /// many of them: then the next write puts them into the graph. Never locked while SQL runs.
+    waiting: Mutex<BTreeMap<String, bool>>,
+    kept: Mutex<Option<Kept>>,
 }
+
+/// A handle on the connection that keeps its prepared statements from one call to the next.
+type Kept = Arc<ReentrantMutex<Connection>>;
 
 struct Used {
     shared: Arc<Shared>,
@@ -92,10 +103,69 @@ struct Used {
 }
 
 impl Session {
+    fn new(tuning: Tuning) -> Self {
+        Self {
+            tuning,
+            used: Mutex::default(),
+            waiting: Mutex::default(),
+            kept: Mutex::default(),
+        }
+    }
+
+    /// Keeps a handle on `db` for as long as the caller, a table of this connection, lives: the end of the table must call
+    /// [`Session::let_go`], since SQLite closes no connection that has statements.
+    ///
+    /// # Safety
+    ///
+    /// `db` is the connection that this session is of.
+    unsafe fn keep(&self, db: *mut ffi::sqlite3) -> Result<()> {
+        let mut kept = self.kept.lock();
+        if kept.is_none() {
+            // SAFETY: the caller's word
+            let conn = unsafe { Connection::from_handle(db) }?;
+            conn.set_prepared_statement_cache_capacity(STATEMENTS);
+            *kept = Some(Arc::new(ReentrantMutex::new(conn)));
+        }
+        Ok(())
+    }
+
+    fn let_go(&self) {
+        let kept = self.kept.lock().take();
+        drop(kept);
+    }
+
+    /// Calls `f` with the kept handle, or with `other` where there is none.
+    fn with<T>(&self, other: &Connection, f: impl FnOnce(&Connection) -> T) -> T {
+        let kept = self.kept.lock().clone();
+        match kept {
+            Some(kept) => f(&kept.lock()),
+            None => f(other),
+        }
+    }
+
+    /// Notes that rows of the index `name` wait for the end of the transaction, which `conn` is told of. True where they should wait no
+    /// longer.
+    fn wait(&self, conn: &Connection, name: &str) -> Result<bool> {
+        // first: a statement that fails here is no part of any transaction, and nothing would take the name away
+        let listens = !self.waiting.lock().is_empty();
+        if !listens {
+            write::listen(conn)?;
+        }
+        let mut waiting = self.waiting.lock();
+        match waiting.get_mut(name) {
+            Some(hurry) => Ok(std::mem::take(hurry)),
+            None => {
+                waiting.insert(name.to_owned(), false);
+                Ok(false)
+            }
+        }
+    }
+
     /// What the connection held for a transaction that wrote is of no use once it has ended, and may be a whole graph. It must not
     /// wait: an interrupt, a full disk, or an I/O error rolls the transaction back within a statement of the write that holds the
     /// lock. What is held then is checked against the database before its next use, as always.
     fn end_of_transaction(&self) {
+        self.waiting.lock().clear();
         if let Some(mut used) = self.used.try_lock() {
             for u in used.values_mut() {
                 u.open = None;
@@ -122,11 +192,7 @@ pub fn register(conn: &Connection, compare_up_to: usize) -> Result<()> {
 
 /// [`register`] with other numbers, for tests and measurements.
 pub fn register_tuned(conn: &Connection, tuning: Tuning) -> Result<()> {
-    let session = Arc::new(Session {
-        tuning,
-        used: Mutex::default(),
-    });
-    add(conn, session)
+    add(conn, Arc::new(Session::new(tuning)))
 }
 
 fn add(conn: &Connection, session: Arc<Session>) -> Result<()> {
@@ -446,10 +512,7 @@ mod tests {
         let conn = Connection::open(&path).unwrap();
         conn.query_row(&format!("PRAGMA journal_mode = {journal}"), [], |_| Ok(()))
             .unwrap();
-        let session = Arc::new(Session {
-            tuning: Tuning::default(),
-            used: Mutex::default(),
-        });
+        let session = Arc::new(Session::new(Tuning::default()));
         add(&conn, session.clone()).unwrap();
         conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
             .unwrap();
@@ -480,9 +543,13 @@ mod tests {
         for (id, end) in [(301, "COMMIT"), (302, "ROLLBACK")] {
             conn.execute_batch("BEGIN").unwrap();
             insert(&conn, id);
+            assert_eq!(held(), 0, "the row waits");
+            *session.waiting.lock().get_mut("i").unwrap() = true;
+            insert(&conn, id + 10);
             assert_eq!(held(), 1);
             conn.execute_batch(end).unwrap();
             assert_eq!(held(), 0, "after {end}");
+            assert!(session.waiting.lock().is_empty());
         }
         drop(conn);
         std::fs::remove_file(path).unwrap();
@@ -494,15 +561,16 @@ mod tests {
         let (path, conn, session) = indexed("anew", "WAL");
         drop((conn, session));
         let conn = Connection::open(&path).unwrap();
-        let session = Arc::new(Session {
-            tuning: Tuning::default(),
-            used: Mutex::default(),
-        });
+        let session = Arc::new(Session::new(Tuning::default()));
         add(&conn, session.clone()).unwrap();
         conn.execute_batch("BEGIN").unwrap();
         drop_index(&conn, "i").unwrap();
         create_index(&conn, "i", "t", "v", 2, Metric::Cosine).unwrap();
         conn.execute_batch("ROLLBACK").unwrap();
+        let mut held = session.used.lock();
+        let meta = index::Meta::read(&conn, "i").unwrap();
+        index::used(&conn, &meta, &mut held).unwrap();
+        drop(held);
         let shared = session.used.lock()["humemdb_vector_i"].shared.clone();
         let cosine = shared.store.read().coder.as_ref().map(|c| c.cosine());
         assert_eq!(cosine, Some(false));
@@ -552,10 +620,7 @@ mod tests {
             // a panic must not get to the harness, which would end the child as one that passed
             let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let own = Connection::open(&path).unwrap();
-                let session = Arc::new(Session {
-                    tuning: Tuning::default(),
-                    used: Mutex::default(),
-                });
+                let session = Arc::new(Session::new(Tuning::default()));
                 add(&own, session.clone()).unwrap();
                 insert(&own, 302);
                 Arc::ptr_eq(&session.used.lock()["humemdb_vector_i"].shared, &parents)

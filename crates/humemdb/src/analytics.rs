@@ -76,7 +76,7 @@ use humemdb_cypher::mapping::ANALYTICS_PREFIX;
 use rusqlite::types::ValueRef;
 
 use crate::exact_sum::{Duck, duck_beside};
-use crate::{Connection, Database, Error, Result, Rows, Value, catalog, lock};
+use crate::{Connection, Database, Error, Result, Rows, Value, lock};
 
 /// The background starts of the copy that no read repaid, in a row, after which the next one drops the capture instead
 /// (#783). Three refreshes that nothing used have backed the next start off to eight prices of missed savings, and

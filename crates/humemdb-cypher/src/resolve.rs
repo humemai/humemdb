@@ -1091,6 +1091,7 @@ pub fn resolve_with(
         open_labels: BTreeSet::new(),
         unknown: Vec::new(),
         in_aggregate: false,
+        presence: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
@@ -1389,6 +1390,8 @@ struct Resolver<'a> {
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
     in_aggregate: bool,
+    /// The next expression is asked only whether it is null (see [`Resolver::choice`]).
+    presence: bool,
     /// Variables that hold a list whose elements mix types (see `mixed`).
     mixed_vars: BTreeSet<VarId>,
     /// Variables whose value is a date on some rows and a datetime on others (or their
@@ -3442,20 +3445,6 @@ impl Resolver<'_> {
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
-            // a node that coalesce() or CASE picks is its key to SQL: a property read from it is
-            // null, and a result is the key
-            if matches!(&expr, Expr::Case(..) | Expr::Call(Func::Coalesce, _))
-                && matches!(
-                    type_of(self.m, &self.vars, &expr),
-                    Type::Node | Type::Relationship
-                )
-            {
-                return Err(self.refuse(
-                    "read.with",
-                    p.span,
-                    "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH",
-                ));
-            }
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
@@ -3759,6 +3748,42 @@ impl Resolver<'_> {
     }
 
     fn expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
+        let presence = std::mem::take(&mut self.presence);
+        let found = self.any_expr(e, agg)?;
+        if !presence {
+            self.choice(&found, e.span)?;
+        }
+        Ok(found)
+    }
+
+    /// A node that `coalesce()` or `CASE` picks is its key to SQL: a property read from it is null,
+    /// and a result, an element of a list, or an operand is the key. Only whether it is null
+    /// is right, so `IS NULL` and `count()` take it.
+    fn choice(&self, e: &Expr, span: Span) -> Result<(), Error> {
+        let entity = |x: &Expr| {
+            matches!(
+                type_of(self.m, &self.vars, x),
+                Type::Node | Type::Relationship
+            )
+        };
+        let picks = match e {
+            Expr::Case(_, branches, otherwise) => {
+                branches.iter().any(|(_, x)| entity(x)) || otherwise.as_deref().is_some_and(entity)
+            }
+            Expr::Call(Func::Coalesce, args) => args.iter().any(entity),
+            _ => false,
+        };
+        if picks {
+            return Err(self.refuse(
+                "read.with",
+                span,
+                "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH",
+            ));
+        }
+        Ok(())
+    }
+
+    fn any_expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
         use ast::ExprKind as K;
         Ok(match &e.kind {
             K::Null => Expr::Null,
@@ -3956,7 +3981,10 @@ impl Resolver<'_> {
                 };
                 let x = match path {
                     Some(v) => Box::new(Expr::Var(v)),
-                    None => self.boxed(operand, agg)?,
+                    None => {
+                        self.presence = true;
+                        self.boxed(operand, agg)?
+                    }
                 };
                 Expr::IsNull(*negated, x)
             }
@@ -4742,6 +4770,8 @@ impl Resolver<'_> {
             }
             self.arity(name, args, 1, span)?;
             let outer = std::mem::replace(&mut self.in_aggregate, true);
+            // (with DISTINCT the keys of two tables would be compared)
+            self.presence = a == Agg::Count && !distinct;
             let arg = self.expr(&args[0], false);
             self.in_aggregate = outer;
             let arg = arg?;
@@ -4970,11 +5000,26 @@ impl Resolver<'_> {
                     t,
                     Type::List(_) | Type::Map | Type::Node | Type::Relationship
                 ))
-                || (f == Func::Size && matches!(t, Type::Integer | Type::Float | Type::Boolean))
+                || (f == Func::Size
+                    && matches!(
+                        t,
+                        Type::Integer
+                            | Type::Float
+                            | Type::Boolean
+                            | Type::Map
+                            | Type::Node
+                            | Type::Relationship
+                    ))
                 || (matches!(f, Func::Head | Func::Last)
                     && matches!(
                         t,
-                        Type::String | Type::Integer | Type::Float | Type::Boolean
+                        Type::String
+                            | Type::Integer
+                            | Type::Float
+                            | Type::Boolean
+                            | Type::Map
+                            | Type::Node
+                            | Type::Relationship
                     ))
                 || (f == Func::Abs && matches!(t, Type::List(_)))
             {
@@ -4985,7 +5030,10 @@ impl Resolver<'_> {
                 ));
             }
             if matches!(f, Func::ToInteger | Func::ToFloat)
-                && matches!(t, Type::List(_) | Type::Map)
+                && matches!(
+                    t,
+                    Type::List(_) | Type::Map | Type::Node | Type::Relationship
+                )
             {
                 return Err(self.semantic(
                     "TypeError",

@@ -610,12 +610,12 @@ A value of unknown type keeps its type in every operator, so these read as Neo4j
 | `-x`, `x - y`, `x * y`, `x / y`, `x % y`, `x ^ y` where a value from a map or a list is no number | `TypeError`, as in Neo4j; with the types known it is a `SyntaxError` |
 | `sum()`, `avg()` over a text | `TypeError` |
 | `toInteger(text)`, `toFloat(text)` | what Neo4j reads: `' 42 '`, `'+5'`, `'1e3'`, `'0x1A'`, `'1.'`, `'.5'` are numbers (`toInteger('42.9')` is 42), `'12abc'`, `''`, `'NaN'` for an integer are null; a text outside the integers is a `TypeError` |
-| `toInteger(list)`, `toFloat(map)` | `TypeError` |
-| `toString(list)`, `size(5)`, `head('x')`, `abs(list)` | `SyntaxError` |
+| `toInteger(list)`, `toFloat(map)`, `toInteger(node)` | `TypeError` |
+| `toString(list)`, `size(5)`, `size(node)`, `size(map)`, `head('x')`, `abs(list)` | `SyntaxError` |
 | `UNWIND $x AS y` where `x` is no list | one row holding `x` |
 | `size('a\u0000b')` and a text literal with a NUL | 3, the NUL is a character |
 
-Refused with a message that says how to write it: `coalesce()` or `CASE` that gives a node or a relationship in a `WITH` or `RETURN` (read the property in each branch), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
+Refused with a message that says how to write it: `coalesce()` or `CASE` with a node or a relationship in a branch (read the property in each branch; `IS NULL` and `count()` of it work), `min()` and `max()` over nodes, a part of a date other than `.year`, `.month`, and `.day` (these three were added after 0.6.0), `toFloat()` of a text that reads as `NaN` or an infinity (`'NaN'`, `'Infinity'`, `'1e400'`: SQLite cannot hold them), and a text that Neo4j reads as a number by a rule that is not copied here: underscores (`'1_000'`), digits of another script, and an `0o` octal prefix (strip them in the host).
 
 ## What is refused
 

@@ -33,7 +33,7 @@ fn names(db: &Database, query: &str) -> Vec<Value> {
 
 fn misuse(e: Error) -> String {
     match e {
-        Error::Misuse(m) => m,
+        Error::Misuse(m) => m.to_string(),
         other => panic!("not a misuse: {other}"),
     }
 }

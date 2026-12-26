@@ -137,9 +137,12 @@ impl Connection {
             |r| r.get(0),
         );
         match attached {
-            Ok(Some(names)) => Error::Misuse(format!(
-                "advise does not look at the tables of an attached database ({names}): {e}"
-            )),
+            Ok(Some(names)) => Error::Misuse(
+                format!(
+                    "advise does not look at the tables of an attached database ({names}): {e}"
+                )
+                .into(),
+            ),
             _ => e,
         }
     }
@@ -251,7 +254,7 @@ fn tokens(sql: &str) -> Result<Vec<Token<'_>>> {
     loop {
         let (start, token, end) = scanner
             .scan(sql.as_bytes())
-            .map_err(|e| Error::Misuse(format!("advise cannot read the statement: {e}")))?;
+            .map_err(|e| Error::Misuse(format!("advise cannot read the statement: {e}").into()))?;
         let Some((_, kind)) = token else {
             return Ok(out);
         };

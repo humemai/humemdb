@@ -1,0 +1,96 @@
+//! Every error has a code from one list, which the docs name, and the advice apart (#999).
+
+use humemdb::{Database, ERROR_CODES, Error, Value};
+
+fn fails(db: &Database, sql: &str) -> Error {
+    db.query(sql, &[]).unwrap_err()
+}
+
+#[test]
+fn every_kind_of_error_has_a_listed_code() {
+    let kinds = [
+        Error::Sqlite(rusqlite::Error::InvalidQuery),
+        Error::Cypher(humemdb_cypher::Error::Mapping(
+            humemdb_cypher::mapping::MappingError::NoLabel("t".into()),
+        )),
+        Error::Refused {
+            feature: "x".into(),
+            fix: String::new(),
+        },
+        Error::Statement {
+            code: "Neo.ClientError.Statement.ArithmeticError".into(),
+            message: "x".into(),
+        },
+        Error::ParameterMissing("x".into()),
+        Error::SqliteTooOld {
+            version: "3".into(),
+        },
+        Error::Open("x".into()),
+        Error::Program("x".into()),
+        Error::Misuse("x".into()),
+        Error::Busy("x".into()),
+        Error::Corrupt("x".into()),
+        Error::Rollback("x".into()),
+        Error::ResultTooLarge("x".into()),
+        Error::Data("x".into()),
+    ];
+    for e in kinds {
+        assert!(ERROR_CODES.contains(&e.code()), "{e:?}: {}", e.code());
+        assert_eq!(e.fix(), None, "{e:?}");
+    }
+}
+
+#[test]
+fn the_docs_list_the_codes() {
+    let page = include_str!("../../../docs/errors.md");
+    let listed: Vec<&str> = page
+        .split("## Codes")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `")?.split('`').next())
+        .collect();
+    assert_eq!(listed, ERROR_CODES);
+}
+
+#[test]
+fn errors_of_real_calls() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT)", &[])
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (1, 'a')", &[]).unwrap();
+    assert_eq!(fails(&db, "SELEC 1").code(), "syntax");
+    assert_eq!(fails(&db, "SELECT * FROM missing").code(), "invalid");
+    assert_eq!(
+        fails(&db, "INSERT INTO t VALUES (1, 'b')").code(),
+        "constraint"
+    );
+    assert_eq!(
+        db.query("SELECT ?", &[Value::Integer(1), Value::Integer(2)])
+            .unwrap_err()
+            .code(),
+        "parameter"
+    );
+    let cypher = |q: &str| db.cypher(q, &[]).unwrap_err();
+    assert_eq!(cypher("MATCH (").code(), "syntax");
+    assert_eq!(cypher("MATCH (n:t) RETURN $missing").code(), "parameter");
+    let refused = cypher("MATCH (n:t) SET n:other");
+    assert_eq!(refused.code(), "refused");
+    assert!(refused.to_string().ends_with(refused.fix().unwrap()));
+}
+
+#[test]
+fn the_advice_is_apart_and_still_in_the_message() {
+    let db = Database::open_in_memory().unwrap();
+    for (sql, advice) in [
+        ("PRAGMA query_only = ON", "leave it off"),
+        ("SELECT '1'::int", "CAST("),
+        ("SELECT 1\0", "remove it"),
+    ] {
+        let e = fails(&db, sql);
+        assert_eq!(e.code(), "misuse", "{e}");
+        let fix = e.fix().unwrap_or_else(|| panic!("no advice: {e}"));
+        assert!(fix.contains(advice), "{fix}");
+        assert!(e.to_string().contains(fix), "{e}");
+    }
+}

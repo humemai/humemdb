@@ -1,3 +1,7 @@
+# Unreleased
+
+- Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
+
 # Changes in 0.7.0
 
 0.7.0 is about the work that agents do. Cypher has date maths ("the last 7 days"), `UNION`, list comprehensions, paths without an upper bound, and statements that go on after a write. `import_arrow` loads data from pyarrow, Polars, pandas, DuckDB, and Parquet files that one of these has read. More heavy reads may run on the DuckDB copy, always with SQLite's answer, and small reads and writes cost less.

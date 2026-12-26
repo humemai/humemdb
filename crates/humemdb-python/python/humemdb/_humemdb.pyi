@@ -38,7 +38,16 @@ paramstyle: Final[str]
 sqlite_version: Final[str]
 
 class Warning(Exception): ...
-class Error(Exception): ...
+class Error(Exception):
+    """The base of every error."""
+
+    code: str
+    """A short stable code, such as "busy", "constraint", "refused", or "syntax"."""
+    fix: str | None
+    """What to do about it, where HumemDB says: the form to write instead, or the next step."""
+    neo4j_code: str | None
+    """Neo4j's code, for an error that Cypher raises as Neo4j does."""
+
 class InterfaceError(Error): ...
 class DatabaseError(Error): ...
 class DataError(DatabaseError): ...

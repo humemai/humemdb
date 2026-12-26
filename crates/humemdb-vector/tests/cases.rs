@@ -145,6 +145,27 @@ fn insert_or_replace_with_and_without_recursive_triggers() {
     }
 }
 
+/// Rows so far out that all of them have one code: only their vectors tell which is the nearest, so all of them are read.
+#[test]
+fn the_nearest_of_many_rows_of_one_code_is_found() {
+    let dir = Dir::new("one-code");
+    let c = open(&dir.db());
+    create(&c, Metric::L2);
+    let mut r = Rng(12);
+    for id in 1..=300 {
+        insert(&c, id, &r.vector());
+    }
+    let far = |i: i64| -> Vec<f32> { vec![1e17 + i as f32 * 1e12; DIM] };
+    for i in 0..100 {
+        insert(&c, 1000 + i, &far(i));
+    }
+    let before = compared_all();
+    for i in 0..100 {
+        assert_eq!(search(&c, &far(i), 1).unwrap()[0].0, 1000 + i);
+    }
+    assert_eq!(compared_all(), before);
+}
+
 /// A connection whose view is older than the copy in memory, of a row that was another in that view and then changed back.
 #[test]
 fn a_row_changed_and_changed_back_is_found_in_the_view_between() {

@@ -1401,7 +1401,13 @@ impl Transaction<'_> {
     fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         let start = after_comments(sql);
         let kind = sql_kind(start);
+        let asked = if vector_sql::mentions(sql) && (kind == Kind::Read || explains_a_read(start)) {
+            self.conn.vector_search(self.shared, sql)?
+        } else {
+            None
+        };
         if explains_a_read(start) {
+            let sql = asked.as_deref().unwrap_or(sql);
             if let Some(rows) = self.conn.read_checked(sql, Kind::Other, params)? {
                 return Ok(rows);
             }
@@ -1409,11 +1415,6 @@ impl Transaction<'_> {
             // no statement begins so: SQLite's own error, from a text that cannot be a PRAGMA
             self.conn.prepare_as(sql, Kind::Other)?;
         } else if kind == Kind::Read {
-            let asked = if vector_sql::mentions(sql) {
-                self.conn.vector_search(self.shared, sql)?
-            } else {
-                None
-            };
             let sql = asked.as_deref().unwrap_or(sql);
             if let Some(rows) = self.conn.read_checked(sql, kind, params)? {
                 return Ok(rows);
@@ -3051,11 +3052,16 @@ const STATEMENT_WORDS: [&str; 23] = [
 
 /// Whether a text is `EXPLAIN QUERY PLAN` of a `SELECT`, `WITH`, or `VALUES`.
 fn explains_a_read(sql: &str) -> bool {
-    let mut words = sql.split_ascii_whitespace();
-    ["explain", "query", "plan"]
-        .iter()
-        .all(|w| words.next().is_some_and(|got| got.eq_ignore_ascii_case(w)))
-        && words.next().is_some_and(|w| sql_kind(w) == Kind::Read)
+    let mut rest = sql;
+    for word in ["explain", "query", "plan"] {
+        rest = after_comments(rest);
+        let len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if !rest[..len].eq_ignore_ascii_case(word) {
+            return false;
+        }
+        rest = &rest[len..];
+    }
+    sql_kind(after_comments(rest)) == Kind::Read
 }
 
 /// Why a read-only transaction refused a statement.
@@ -3771,10 +3777,12 @@ impl Connection {
         // statement exact, which gives the same rows; an interrupt of the `Progress` check, or any
         // other error, is the call's error.
         let failure: std::cell::RefCell<Option<Error>> = std::cell::RefCell::new(None);
-        let found = vector_sql::rewrite(sql, |table, column, cosine| {
+        let mut held = None;
+        let found = vector_sql::rewrite(sql, |table, column, cosine, named| {
             use humemdb_cypher::mapping::{SearchKind, Similarity};
-            let mapping = match self.current_mapping(sh) {
-                Ok(m) => m,
+            // read once for all the searches of a statement
+            let mapping = match held.take().map_or_else(|| self.current_mapping(sh), Ok) {
+                Ok(m) => held.insert(m).clone(),
                 Err(Error::Misuse(_)) => return None,
                 Err(e) => {
                     *failure.borrow_mut() = Some(e);
@@ -3812,6 +3820,14 @@ impl Connection {
                 .nodes
                 .iter()
                 .find(|n| n.table.eq_ignore_ascii_case(table) && n.key.len() == 1)?;
+            match named.map(|n| self.has_column(table, n)) {
+                None | Some(Ok(false)) => {}
+                Some(Ok(true)) => return None,
+                Some(Err(e)) => {
+                    *failure.borrow_mut() = Some(e);
+                    return None;
+                }
+            }
             Some(vector_sql::Index {
                 search_table: found.search_table.clone(),
                 key_table: found.key_table.clone(),
@@ -3825,6 +3841,16 @@ impl Connection {
             Some(e) => Err(e),
             None => Ok(found),
         }
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1, 'main') WHERE lower(name) = lower(?2))",
+                [table, column],
+                |r| r.get(0),
+            )
+            .map_err(|e| self.sql_error(e))
     }
 
     /// Whether a temp table or view has the name, so that an unqualified `table` is not `main`'s.
@@ -3902,8 +3928,8 @@ impl Connection {
         if kind == Kind::Other && self.is_graph_schema(sql) {
             return self.schema_statement(sh, sql)?.rows();
         }
-        if kind == Kind::Read
-            && vector_sql::mentions(sql)
+        if vector_sql::mentions(sql)
+            && (sql_kind(after_comments(sql)) == Kind::Read || explains_a_read(after_comments(sql)))
             && let Some(asked) = self.vector_search(sh, sql)?
         {
             return self.query_as(&asked, kind, params);

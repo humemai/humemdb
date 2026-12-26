@@ -234,6 +234,8 @@ fn only_the_index_path_leaves_out_a_row_without_a_vector() {
         "{from_index:?}"
     );
     assert_eq!(from_index.len(), 3);
+    let commented = "-- the nearest\n/* three */ SELECT id FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3";
+    assert_eq!(rows(&db, commented, &q), from_index);
 }
 
 #[test]
@@ -262,6 +264,160 @@ fn the_search_equals_the_cypher_procedure() {
             (1.0 - real(&s[1]) / 2.0 - real(&c[1])).abs() < 1e-5,
             "{s:?} {c:?}"
         );
+    }
+}
+
+/// Whether SQLite's plan of the statement asks the index.
+fn asks_the_index(db: &Database, sql: &str, params: &[Value]) -> bool {
+    rows(db, &format!("-- how\nEXPLAIN QUERY PLAN {sql}"), params)
+        .iter()
+        .any(|r| format!("{r:?}").contains("humemdb_vector_search"))
+}
+
+/// The forms in which a nearest-rows search is written with other tables around it: each asks the index and gives the
+/// rows of the table without one.
+#[test]
+fn a_search_in_a_cte_or_a_subquery_asks_the_index() {
+    let near = "SELECT v.id AS id, vector_distance(v.embedding, ?, 'cosine') AS distance FROM memory v ORDER BY distance LIMIT 10";
+    let statements = [
+        near.to_owned(),
+        format!("SELECT id FROM ({near}) WHERE id > 20 ORDER BY id"),
+        format!(
+            "WITH top AS (SELECT id, 1.0 - distance AS s FROM ({near})) SELECT r.id, r.title FROM top \
+             JOIN record r ON r.id = top.id ORDER BY top.s DESC, top.id"
+        ),
+        format!(
+            "WITH top AS (SELECT id, 1.0 - distance AS s FROM ({near})) SELECT r.id FROM top JOIN record r ON r.id = top.id \
+             UNION ALL SELECT id FROM (SELECT id FROM record WHERE id NOT IN (SELECT id FROM top) ORDER BY id LIMIT 5)"
+        ),
+        format!("WITH RECURSIVE a(x) AS (SELECT 1), top AS MATERIALIZED ({near}) SELECT * FROM a, top"),
+        "WITH top AS (SELECT id || ? FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 3) SELECT count([id || ?]) FROM top".to_owned(),
+        format!("/* ten */ {near} -- of them"),
+        "SELECT title FROM record WHERE id IN (SELECT id FROM memory WHERE embedding IS NOT NULL \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 7) ORDER BY id"
+            .to_owned(),
+        "SELECT *, vector_distance(embedding, ?, 'cosine') AS distance FROM memory m WHERE m.embedding NOTNULL ORDER BY distance ASC LIMIT 3;".to_owned(),
+        "SELECT *, embedding <=> ? \"how far\" FROM memory ORDER BY \"how far\" LIMIT 3".to_owned(),
+        "SELECT id FROM memory \"my m\" ORDER BY vector_distance(\"my m\".embedding, ?, 'cosine') LIMIT 3".to_owned(),
+    ];
+    for key in ["INTEGER", "TEXT"] {
+        let (exact, indexed) = (table(key), with_index(key, "cosine"));
+        for db in [&exact, &indexed] {
+            db.execute_batch(
+                "CREATE TABLE record(id PRIMARY KEY, title TEXT); INSERT INTO record SELECT id, 'r' || id FROM memory",
+            )
+            .unwrap();
+        }
+        let q = [blob(&vector(1000))];
+        for sql in &statements {
+            let want = rows(&exact, sql, &q);
+            assert!(!want.is_empty(), "{sql}");
+            assert_eq!(rows(&indexed, sql, &q), want, "{sql}");
+            assert!(asks_the_index(&indexed, sql, &q), "{sql}");
+            assert!(!asks_the_index(&exact, sql, &q), "{sql}");
+            // in a transaction, and in one that only reads
+            indexed
+                .transaction(|tx| {
+                    assert_eq!(tx.query(sql, &q)?.to_values(), want, "{sql}");
+                    tx.execute(
+                        "UPDATE record SET title = title || '!' WHERE id IS NULL",
+                        &[],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+}
+
+/// A transaction that only reads explains and answers a search as any other call does.
+#[test]
+fn a_transaction_that_only_reads_asks_the_index() {
+    let path = std::env::temp_dir().join(format!("humemdb-read-asks-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE VECTOR INDEX e ON memory(embedding) WITH (metric = 'cosine', dimensions = 8)",
+    )
+    .unwrap();
+    for i in 1..=50 {
+        db.execute(
+            "INSERT INTO memory VALUES (?1, ?2)",
+            &[Value::from(i), blob(&vector(i as u64))],
+        )
+        .unwrap();
+    }
+    let sql = "WITH top AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 5) SELECT id FROM top";
+    let plan = format!("/* how */ EXPLAIN QUERY PLAN {sql}");
+    let q = [blob(&vector(1000))];
+    let (got, how) = db
+        .read_transaction(|tx| {
+            Ok((
+                tx.query(sql, &q)?.to_values(),
+                tx.query(&plan, &q)?.to_values(),
+            ))
+        })
+        .unwrap();
+    assert_eq!((got.len(), &got), (5, &rows(&db, sql, &q)));
+    assert!(
+        format!("{how:?}").contains("humemdb_vector_search"),
+        "{how:?}"
+    );
+    assert_eq!(how, rows(&db, &plan, &q));
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// Two searches in one statement, as in a search over two indexes whose ranks are put together.
+#[test]
+fn two_searches_of_one_statement_ask_both_indexes() {
+    let (exact, indexed) = (table("INTEGER"), with_index("INTEGER", "cosine"));
+    for db in [&exact, &indexed] {
+        db.execute_batch("CREATE TABLE other(id INTEGER PRIMARY KEY, e BLOB); INSERT INTO other SELECT id + 1000, embedding FROM memory WHERE id % 2")
+            .unwrap();
+    }
+    indexed
+        .execute(
+            "CREATE VECTOR INDEX other_e ON other(e) WITH (metric = 'l2')",
+            &[],
+        )
+        .unwrap();
+    let sql = "WITH a AS (SELECT id FROM memory ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT ?2), \
+               b AS (SELECT id FROM other ORDER BY vector_distance(e, ?1, 'l2') LIMIT ?2) \
+               SELECT id FROM a UNION ALL SELECT id FROM b";
+    let p = [blob(&vector(1000)), Value::from(6)];
+    let got = rows(&indexed, sql, &p);
+    assert_eq!((got.len(), &got), (12, &rows(&exact, sql, &p)));
+    let plan = format!(
+        "{:?}",
+        rows(&indexed, &format!("EXPLAIN QUERY PLAN {sql}"), &p)
+    );
+    assert_eq!(plan.matches("humemdb_vector_search").count(), 2, "{plan}");
+}
+
+/// A name that SQLite reads as something else than the distance, or a table that is not the indexed one: the statement
+/// runs as written.
+#[test]
+fn a_name_that_means_something_else_is_not_the_index() {
+    let (exact, indexed) = (table("INTEGER"), with_index("INTEGER", "cosine"));
+    let q = [blob(&vector(1000))];
+    for sql in [
+        // the `*` holds a column `owner`, which SQLite sorts by
+        "SELECT *, vector_distance(embedding, ?, 'cosine') AS owner FROM memory ORDER BY owner LIMIT 9",
+        "WITH memory AS (SELECT id + 5 AS id, embedding FROM main.memory) SELECT * FROM (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "WITH 'memory' AS (SELECT id + 5 AS id, embedding FROM main.memory) SELECT * FROM (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "SELECT id AS 'd', vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 2",
+        "SELECT \"count\"(*), vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 1",
+        "WITH humemdb_key_e AS (SELECT 1 AS x) SELECT x, id FROM humemdb_key_e, (SELECT id FROM memory \
+         ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 9)",
+        "SELECT v.id FROM memory v JOIN memory r ON r.id = v.id WHERE r.id BETWEEN 10 AND 90 \
+         ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 9",
+    ] {
+        assert_eq!(rows(&indexed, sql, &q), rows(&exact, sql, &q), "{sql}");
+        assert!(!asks_the_index(&indexed, sql, &q), "{sql}");
     }
 }
 

@@ -195,6 +195,9 @@ fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
     }
 }
 
+/// How many rows that change nothing end the reading of the candidates.
+const IDLE: usize = 20;
+
 /// The `k` nearest of the rows offered to it.
 struct Nearest<'a> {
     query: &'a [f32],
@@ -223,23 +226,21 @@ impl PartialOrd for Far {
 }
 
 impl Nearest<'_> {
-    fn offer(&mut self, id: i64, v: ValueRef<'_>) -> Result<()> {
+    /// Whether the row is one of the `k` nearest so far.
+    fn offer(&mut self, id: i64, v: ValueRef<'_>) -> Result<bool> {
         let Some(v) = self.meta.floats(v)? else {
-            return Ok(());
+            return Ok(false);
         };
         // most rows are too far, which is quick to see
         if self.held.len() >= self.k
             && let Some((worst, _)) = self.held.peek()
             && self.glance.beyond(self.query, &v, worst.0)
         {
-            return Ok(());
+            return Ok(false);
         }
         self.held
             .push((Far(distance(self.query, &v, self.meta.metric)), id));
-        if self.held.len() > self.k {
-            self.held.pop();
-        }
-        Ok(())
+        Ok(self.held.len() <= self.k || self.held.pop().is_some_and(|out| out.1 != id))
     }
 
     /// The rows of these ids that are there.
@@ -248,6 +249,31 @@ impl Nearest<'_> {
         for id in ids {
             q.query_row([id], |r| self.offer(id, r.get_ref(0)?))
                 .optional()?;
+        }
+        Ok(())
+    }
+
+    /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
+    /// which look farther still, are not worth reading: half of `k`, and at least [`IDLE`].
+    fn read_nearest(&mut self, conn: &Connection, found: Vec<(f32, i64)>) -> Result<()> {
+        let mut q = conn.prepare_cached(&self.meta.row_sql())?;
+        let (mut idle, mut last) = (0, f32::NEG_INFINITY);
+        for (looks, id) in found {
+            // rows of the same code are read all: nothing but the vector tells which is nearer. So are those whose codes are at no
+            // distance, which the rounding of `f32` can put a little below zero, in any order
+            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) && looks > last.max(0.0) {
+                break;
+            }
+            last = looks;
+            match q
+                .query_row([id], |r| self.offer(id, r.get_ref(0)?))
+                .optional()?
+            {
+                Some(true) => idle = 0,
+                Some(false) => idle += 1,
+                // the row is gone, and says nothing about the next
+                None => {}
+            }
         }
         Ok(())
     }
@@ -290,7 +316,14 @@ fn exact(
     Ok(nearest.found())
 }
 
-/// The rows that the graph finds, and those written since the connection's view; `None` where every row is to be compared.
+/// Rows to read: those written since the connection's view, all of them, and those that the graph finds, the nearest by their codes
+/// first.
+struct Candidates {
+    written: HashSet<i64>,
+    found: Vec<(f32, i64)>,
+}
+
+/// `None` where every row is to be compared.
 fn candidates(
     conn: &Connection,
     session: &Session,
@@ -298,7 +331,7 @@ fn candidates(
     query: &[f32],
     k: usize,
     allowed: Option<&HashSet<i64>>,
-) -> Result<Option<HashSet<i64>>> {
+) -> Result<Option<Candidates>> {
     let (stamp, started) = index::state(conn, &meta.p)?;
     if !started {
         return Ok(None);
@@ -367,13 +400,14 @@ fn candidates(
         return Ok(None);
     }
     let v = prepare(query.to_vec(), meta.cosine());
-    // one place more: the start point takes one and is no answer
-    let list = session.tuning.effort.max(k).min(len) + 1;
+    // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
+    // place more, since the start point takes one and is no answer
+    let list = session.tuning.effort.max(k.saturating_mul(3)).min(len) + 1;
     match graph::search(base, changes, &coder, &v, list, allowed) {
-        Ok(ids) => {
-            written.extend(ids);
+        Ok(mut found) => {
+            found.retain(|(_, id)| !written.contains(id));
             u.open = taken;
-            Ok(Some(written))
+            Ok(Some(Candidates { written, found }))
         }
         // the copy is thrown away, and this search compares every row
         Err(_) => {
@@ -423,14 +457,16 @@ fn search(
     if allowed.is_some_and(|a| compares_all(a.len(), session.tuning.exact_up_to)) {
         return exact(conn, nearest(), allowed);
     }
-    let Some(mut ids) = candidates(conn, session, &meta, &query, k, allowed)? else {
+    let Some(mut rows) = candidates(conn, session, &meta, &query, k, allowed)? else {
         return exact(conn, nearest(), allowed);
     };
     if let Some(a) = allowed {
-        ids.retain(|id| a.contains(id));
+        rows.written.retain(|id| a.contains(id));
+        rows.found.retain(|(_, id)| a.contains(id));
     }
     let mut near = nearest();
-    near.read(conn, ids)?;
+    near.read(conn, rows.written)?;
+    near.read_nearest(conn, rows.found)?;
     let found = near.found();
     // a walk can end short, among many copies of one vector for one: then every row is compared
     if found.len() < k {

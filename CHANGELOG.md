@@ -13,6 +13,7 @@
   | `vec1_cos_distance(a, b)` | `vector_distance(a, b, 'cosine')` |
   | `vec1_l2_distance(a, b)`, the squared distance | `vector_distance(a, b, 'l2')`, the distance itself |
 
+- SQL: a nearest-rows `SELECT` in a `WITH` or a subquery now uses the vector index, and so do `ORDER BY distance`, where `distance` is the name the list gives to `vector_distance(...)`, and `WHERE column IS NOT NULL`. These compared every row before, with no sign of it. `EXPLAIN QUERY PLAN` now shows whether the index is used.
 - `CREATE VECTOR INDEX` over a column that holds a value which is neither a vector nor null, such as a number, is refused with the fix. It left such a row out before.
 - Cypher: a path without an upper bound that other patterns join, as in `MATCH (who:Person)<-[:WROTE]-(p:Post)<-[:REPLY_OF*0..]-(m) RETURN who.id, count(m)`, is listed once and then searched by the nodes it starts and ends at, where the schema allows each node at most one relationship to go on by: a foreign key column such as `comment.parent`, or a relationship table with a `UNIQUE` column. It was read again from start to end for each row beside it, so the cost grew with the square of the data. Other paths, and any path beside one of them, a path in a `MATCH` after another clause, and a statement that may need only the first paths (a `LIMIT` with no aggregation before it, an `EXISTS { }`) keep the earlier form ([#1093](https://github.com/humemai/humemdb/issues/1093)).
 

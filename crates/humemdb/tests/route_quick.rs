@@ -218,6 +218,7 @@ fn a_small_read_between_writes_tells_what_duckdb_takes_at_most() {
     let (db, dir) = made_small("small-writes");
     let sql = "SELECT y, count(*) FROM t WHERE x < 0.0 GROUP BY y";
     // the copy has a change to catch up at each read, so no read tells what DuckDB alone takes
+    let mut longest = 0f64;
     for i in 0..60 {
         db.execute(
             "INSERT INTO t VALUES (?, 1, 1, 1.0)",
@@ -227,9 +228,17 @@ fn a_small_read_between_writes_tells_what_duckdb_takes_at_most() {
         let start = std::time::Instant::now();
         let got = db.query_routed(sql, &[]).unwrap();
         let took = start.elapsed().as_nanos() as f64;
-        if got.engine == Engine::DuckDb && took < 10e6 {
+        if got.engine != Engine::DuckDb {
+            continue;
+        }
+        longest = longest.max(took);
+        if took < 10e6 {
+            // this read told it, or an earlier one whose own part was below the 10 ms that the whole call was not
             let seen = db.route_observed(sql).1;
-            assert!(seen.is_some_and(|ns| ns <= took), "{seen:?}, took {took}");
+            assert!(
+                seen.is_some_and(|ns| ns <= longest),
+                "{seen:?}, longest {longest}"
+            );
             break;
         }
     }

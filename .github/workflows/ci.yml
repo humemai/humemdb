@@ -130,7 +130,7 @@ jobs:
         run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
       # sccache on the Actions cache, saved by the runs on main and read by pull requests, here and by
       # `sdist` (release.yml) and `docs commands` (build-docs.yml). Pull requests read only
-      # (SCCACHE_GHA_RW_MODE): their entries filled the 10 GB limit of the cache. All three take sccache
+      # (SCCACHE_GHA_RW_MODE): their entries took about half of its 10 GB. All three take sccache
       # from this action: each version of sccache reads only its own entries, so the three pin the same
       # `version`, and maturin-action's `sccache: true` would install another one (#944)
       - name: sccache

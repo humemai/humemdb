@@ -47,8 +47,9 @@ on:
 permissions:
   contents: read
 
-# Pull requests read the sccache entries and save none: theirs filled the 10 GB limit of the Actions
-# cache. maturin-action passes SCCACHE_* variables into the Linux containers too.
+# Pull requests read the sccache entries and save none: theirs took about half of the 10 GB of the Actions
+# cache. So one that changes DuckDB or the toolchain compiles DuckDB again on each push. maturin-action
+# passes SCCACHE_* variables into the Linux containers too.
 env:
   SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
 

@@ -3750,7 +3750,7 @@ impl Connection {
                     Some(d) => d as i64,
                     None => {
                         return Err(Error::Misuse(format!(
-                            "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
+                            "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none: add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
                             c.name, table, column, c.name, table, column
                         )));
                     }

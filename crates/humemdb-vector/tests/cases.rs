@@ -1327,7 +1327,8 @@ fn a_deleted_row_leaves_nothing_in_the_file() {
 fn an_index_of_another_format_is_refused() {
     let dir = Dir::new("newer");
     let (c, mut r) = filled(&dir, 300);
-    for (format, says) in [(3, "newer"), (1, "create it again")] {
+    // 3 is that of an index of float16 vectors, and this one has float32
+    for (format, says) in [(4, "newer"), (3, "damaged"), (1, "create it again")] {
         c.execute(
             "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
             [format],

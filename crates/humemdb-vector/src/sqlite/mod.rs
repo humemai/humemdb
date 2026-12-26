@@ -254,7 +254,7 @@ fn whole(conn: &Connection, f: impl FnOnce() -> Result<()>) -> Result<()> {
     done
 }
 
-/// Indexes `column` of `table`, whose values are `vectors`, as blobs, or NULL. Rows that the table holds already are taken in, on up to eight threads, within this
+/// Indexes `column` of `table`, whose values are `vectors`, as blobs, or NULL. The other indexes of the column have the same type. Rows that the table holds already are taken in, on up to eight threads, within this
 /// call and its transaction: a kill, a rollback, or `sqlite3_interrupt` leaves no index. A progress handler is not called while the
 /// graph is built. [`register`] comes first.
 pub fn create_index(
@@ -405,7 +405,7 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::FORMAT))?;
+        put.execute(("format", index::format_of(vectors.vector_type)))?;
         // which index this is, for the copies in memory: one that is made anew has another
         let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
         put.execute(("incarnation", incarnation))?;

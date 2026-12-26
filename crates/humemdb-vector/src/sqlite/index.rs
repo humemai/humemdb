@@ -41,8 +41,16 @@ const THREADS: usize = 8;
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// The format of an index's tables, kept in its meta table. 1 was that of the first release.
-pub(super) const FORMAT: i64 = 2;
+/// The format of an index's tables, kept in its meta table. 1 was that of the first release. An index of float16 vectors has a higher
+/// one, so that a version that does not know them refuses to write its own float32 vectors there.
+pub(super) fn format_of(vectors: VectorType) -> i64 {
+    match vectors {
+        VectorType::Float32 => OLDEST,
+        VectorType::Float16 => NEWEST,
+    }
+}
+const OLDEST: i64 = 2;
+const NEWEST: i64 = 3;
 /// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
 
@@ -101,12 +109,12 @@ impl Meta {
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
         }
-        if format > FORMAT {
+        if format > NEWEST {
             return Err(fail(format!(
-                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {FORMAT}: update it"
+                "index '{name}' was written in format {format} by a newer humemdb-vector; this one reads format {NEWEST}: update it"
             )));
         }
-        if (1..FORMAT).contains(&format) {
+        if (1..OLDEST).contains(&format) {
             return Err(fail(format!(
                 "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
@@ -124,7 +132,7 @@ impl Meta {
             metric.zip(vector_type),
         ) {
             (Some(table), Some(column), Some(key), Ok(dimensions), Some((metric, vector_type)))
-                if format == FORMAT =>
+                if format == format_of(vector_type) =>
             {
                 let meta = Meta {
                     p,
@@ -214,8 +222,12 @@ impl Meta {
 
     /// The numbers of a vector of either type, of the dimensions of the index.
     pub(super) fn numbers(&self, bytes: &[u8]) -> Result<Vec<f32>> {
+        // first: a blob of another length may be large
+        if form::dimensions(bytes) != Some(self.dimensions) {
+            return Err(self.refused());
+        }
         let v = form::decode(bytes)
-            .filter(|v| v.len() == self.dimensions && v.iter().all(|x| x.is_finite()))
+            .filter(|v| v.iter().all(|x| x.is_finite()))
             .ok_or_else(|| self.refused())?;
         // distances in the graph are sums of `f32` squares (cosine vectors are made of length 1 before that)
         if !self.cosine() && v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() > LONGEST_SQUARED

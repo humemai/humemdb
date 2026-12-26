@@ -295,6 +295,10 @@ fn the_wrong_type_is_refused_with_the_fix() {
         Value::from(0)
     );
 
+    // a version that knows no float16 refuses this format, and so writes no float32 vector here
+    let format = "SELECT v FROM humemdb_vector_doc_v_meta WHERE k = 'format'";
+    assert_eq!(q(&db, format, &[])[0][0], Value::from(3));
+
     // an index of the other type over the same column, also while it is empty
     for with in ["", " WITH (metric = 'l2', dimensions = 3)"] {
         let e = db

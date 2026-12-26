@@ -1043,8 +1043,8 @@ impl QueryLabelProvider<u32> for Allowed<'_> {
     }
 }
 
-/// The ids of up to `list` rows near `v` (made by [`prepare`]), the nearest by their codes first, found by the graph with a search list
-/// of that length. With `allowed`, only those rows.
+/// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length: the distance of the codes and
+/// the id, the nearest first. With `allowed`, only those rows.
 pub(crate) fn search(
     base: Base,
     changes: &mut Changes,
@@ -1052,7 +1052,7 @@ pub(crate) fn search(
     v: &[f32],
     list: usize,
     allowed: Option<&HashSet<i64>>,
-) -> ANNResult<Vec<i64>> {
+) -> ANNResult<Vec<(f32, i64)>> {
     let index = index(base, std::mem::take(changes), coder.clone(), None, None)?;
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
@@ -1083,9 +1083,13 @@ pub(crate) fn search(
         }
     }
     let n = out.current_len();
-    let ids = slots[..n].iter().filter_map(|&s| p.view().id(s)).collect();
+    let found = far[..n]
+        .iter()
+        .zip(&slots)
+        .filter_map(|(&d, &s)| Some((d, p.view().id(s)?)))
+        .collect();
     *changes = taken(index);
-    Ok(ids)
+    Ok(found)
 }
 
 #[cfg(test)]

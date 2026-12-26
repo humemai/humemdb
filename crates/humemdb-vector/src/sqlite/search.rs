@@ -253,22 +253,25 @@ impl Nearest<'_> {
         Ok(())
     }
 
-    /// The rows of these ids, which come in the order of their codes, until so many in a row are none of the nearest that the rest,
+    /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
     /// which look farther still, are not worth reading: half of `k`, and at least [`IDLE`].
-    fn read_nearest(
-        &mut self,
-        conn: &Connection,
-        ids: impl IntoIterator<Item = i64>,
-    ) -> Result<()> {
+    fn read_nearest(&mut self, conn: &Connection, found: Vec<(f32, i64)>) -> Result<()> {
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
-        let mut idle = 0;
-        for id in ids {
-            let near = q
-                .query_row([id], |r| self.offer(id, r.get_ref(0)?))
-                .optional()?;
-            idle = if near == Some(true) { 0 } else { idle + 1 };
-            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) {
+        let (mut idle, mut last) = (0, f32::NEG_INFINITY);
+        for (looks, id) in found {
+            // rows of the same code are read all: nothing but the vector tells which is nearer
+            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) && looks > last {
                 break;
+            }
+            last = looks;
+            match q
+                .query_row([id], |r| self.offer(id, r.get_ref(0)?))
+                .optional()?
+            {
+                Some(true) => idle = 0,
+                Some(false) => idle += 1,
+                // the row is gone, and says nothing about the next
+                None => {}
             }
         }
         Ok(())
@@ -316,7 +319,7 @@ fn exact(
 /// first.
 struct Candidates {
     written: HashSet<i64>,
-    found: Vec<i64>,
+    found: Vec<(f32, i64)>,
 }
 
 /// `None` where every row is to be compared.
@@ -401,7 +404,7 @@ fn candidates(
     let list = session.tuning.effort.max(k.saturating_mul(3)).min(len) + 1;
     match graph::search(base, changes, &coder, &v, list, allowed) {
         Ok(mut found) => {
-            found.retain(|id| !written.contains(id));
+            found.retain(|(_, id)| !written.contains(id));
             u.open = taken;
             Ok(Some(Candidates { written, found }))
         }
@@ -458,7 +461,7 @@ fn search(
     };
     if let Some(a) = allowed {
         rows.written.retain(|id| a.contains(id));
-        rows.found.retain(|id| a.contains(id));
+        rows.found.retain(|(_, id)| a.contains(id));
     }
     let mut near = nearest();
     near.read(conn, rows.written)?;

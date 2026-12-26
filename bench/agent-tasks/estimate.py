@@ -2,7 +2,7 @@
 run of the same model (its usage.jsonl), so that no figure is typed.
 
     uv run --no-project python estimate.py --prompts prompts.jsonl \
-        --usage heldout/results/2026-12-03/claude-sonnet-5-5/usage.jsonl --prompts-of-usage old-prompts.jsonl
+        --usage heldout/results/2026-12-03/claude-sonnet-5-5/usage.jsonl --usage-chars 7447280
 
 The characters of a prompt become tokens at the ratio of that earlier run (its prompts' characters
 over the input tokens it was charged for, cached or not); the output of a reply is that run's mean.

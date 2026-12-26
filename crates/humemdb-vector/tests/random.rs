@@ -89,7 +89,7 @@ fn run(seed: u64, tally: &mut Tally) {
     };
     // half of the runs start with many rows, and the graph is there for all of the run; the others with a few fewer than it starts at,
     // so that it starts in the middle, in a transaction that may be rolled back
-    for id in 1..=if seed % 2 == 0 { 200 } else { 28 } {
+    for id in 1..=if seed % 2 == 0 { 400 } else { 250 } {
         common::insert(&conns[0], id, &r.vector());
     }
     // the connection whose write transaction is open, and its savepoints
@@ -180,9 +180,10 @@ fn searches_agree_with_exact_answers_under_writes_rollbacks_and_savepoints() {
         "recall {recall} of {} rows over seeds 1 to {searches}",
         tally.of
     );
-    // the graph is walked: most of the thousands of searches do not compare every row
+    // the graph is walked: most of the thousands of searches do not compare every row. The odd seeds compare every row until their
+    // graph starts.
     let all = compared_all() - before;
-    assert!(all < 600, "{all} searches compared every row");
+    assert!(all < 1600, "{all} searches compared every row");
 }
 
 /// A reader keeps its view while another connection replaces every row under it, and the memory copy moves on.
@@ -226,7 +227,7 @@ fn a_view_older_than_the_log_compares_every_row() {
     let w = open(&dir.db());
     create(&w, Metric::Cosine);
     w.execute_batch("BEGIN").unwrap();
-    for id in 1..=200 {
+    for id in 1..=300 {
         common::insert(&w, id, &r.vector());
     }
     w.execute_batch("COMMIT").unwrap();

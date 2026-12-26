@@ -23,7 +23,7 @@ use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
 use crate::store::{Changes, History, Node, START, Stamp, Store, View};
 
 /// The graph starts at this many distinct vectors.
-const START_AT: usize = 32;
+const START_AT: usize = 256;
 /// The rows that the codes are trained on, and the start point is picked from.
 const SAMPLE: usize = 1_000;
 /// Writes whose changed rows are kept, on disk and in memory, for a connection that is behind.

@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{DIM, Dir, Rng, blob, check, create, insert, open, search};
+use common::{DIM, Dir, Rng, blob, check, create, insert, open, open_with, search};
 use humemdb_vector::{Metric, compared_all, drop_index};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
@@ -20,6 +20,9 @@ fn filled(dir: &Dir, n: i64) -> (Connection, Rng) {
     }
     (c, r)
 }
+
+/// The distinct vectors that the graph starts at.
+const START: i64 = 256;
 
 /// The whole answer for a query is right, and it came from the graph.
 fn walked(c: &Connection, q: &[f32], k: usize) {
@@ -39,36 +42,36 @@ fn code_rows(c: &Connection) -> i64 {
 #[test]
 fn the_graph_starts_at_32_distinct_vectors() {
     let dir = Dir::new("starts");
-    let (c, mut r) = filled(&dir, 31);
+    let (c, mut r) = filled(&dir, START - 1);
     assert_eq!(code_rows(&c), 0);
     // copies and NULL do not count
     let copy = common::rows(&c)[&1].clone();
-    for id in 100..200 {
+    for id in 1000..1100 {
         insert(&c, id, &copy);
     }
-    c.execute("INSERT INTO t(id, v) VALUES(500, NULL)", [])
+    c.execute("INSERT INTO t(id, v) VALUES(5000, NULL)", [])
         .unwrap();
     assert_eq!(code_rows(&c), 0);
     let before = compared_all();
     check(&c, &r.vector(), 10, "before the start");
     assert_eq!(compared_all(), before + 1);
-    insert(&c, 32, &r.vector());
+    insert(&c, START, &r.vector());
     // every row with a vector, and the start point
-    assert_eq!(code_rows(&c), 32 + 100 + 1);
+    assert_eq!(code_rows(&c), START + 100 + 1);
     walked(&c, &r.vector(), 10);
 }
 
 #[test]
 fn a_start_that_is_rolled_back_starts_again() {
     let dir = Dir::new("start-rollback");
-    let (c, mut r) = filled(&dir, 31);
+    let (c, mut r) = filled(&dir, START - 1);
     c.execute_batch("BEGIN").unwrap();
-    insert(&c, 32, &r.vector());
+    insert(&c, START, &r.vector());
     walked(&c, &r.vector(), 5);
     c.execute_batch("ROLLBACK").unwrap();
     assert_eq!(code_rows(&c), 0);
     check(&c, &r.vector(), 5, "rolled back");
-    insert(&c, 33, &r.vector());
+    insert(&c, START + 1, &r.vector());
     walked(&c, &r.vector(), 5);
 }
 
@@ -81,16 +84,16 @@ fn an_index_over_rows_that_are_there_already() {
         "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE, v BLOB, other INTEGER)",
     )
     .unwrap();
-    for id in 1..=100 {
+    for id in 1..=300 {
         insert(&c, id, &r.vector());
     }
     humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::Cosine).unwrap();
     walked(&c, &r.vector(), 10);
     drop_index(&c, "i").unwrap();
     assert!(search(&c, &r.vector(), 1).is_err());
-    insert(&c, 101, &r.vector());
+    insert(&c, 301, &r.vector());
     // a row of another length refuses the index as a whole
-    c.execute("INSERT INTO t(id, v) VALUES(102, x'00000000')", [])
+    c.execute("INSERT INTO t(id, v) VALUES(302, x'00000000')", [])
         .unwrap();
     assert!(humemdb_vector::create_index(&c, "i", "t", "v", DIM, Metric::Cosine).is_err());
     let left: i64 = c
@@ -107,7 +110,7 @@ fn an_index_over_rows_that_are_there_already() {
 fn insert_or_replace_with_and_without_recursive_triggers() {
     for recursive in [false, true] {
         let dir = Dir::new(&format!("replace-{recursive}"));
-        let (c, mut r) = filled(&dir, 100);
+        let (c, mut r) = filled(&dir, 300);
         c.pragma_update(None, "recursive_triggers", recursive)
             .unwrap();
         // on the key
@@ -126,7 +129,7 @@ fn insert_or_replace_with_and_without_recursive_triggers() {
             .unwrap();
         let old = common::rows(&c)[&30].clone();
         c.execute(
-            "INSERT OR REPLACE INTO t(id, label, v) VALUES(200, 'a', ?1)",
+            "INSERT OR REPLACE INTO t(id, label, v) VALUES(400, 'a', ?1)",
             [blob(&v)],
         )
         .unwrap();
@@ -145,7 +148,7 @@ fn insert_or_replace_with_and_without_recursive_triggers() {
 #[test]
 fn delete_without_where_and_again() {
     let dir = Dir::new("delete-all");
-    let (c, mut r) = filled(&dir, 100);
+    let (c, mut r) = filled(&dir, 300);
     c.execute("DELETE FROM t", []).unwrap();
     assert!(search(&c, &r.vector(), 10).unwrap().is_empty());
     assert_eq!(code_rows(&c), 1, "the start point only");
@@ -158,7 +161,7 @@ fn delete_without_where_and_again() {
 #[test]
 fn an_update_of_the_vector_and_of_the_key() {
     let dir = Dir::new("update");
-    let (c, mut r) = filled(&dir, 100);
+    let (c, mut r) = filled(&dir, 300);
     let v = r.vector();
     c.execute("UPDATE t SET v = ?1 WHERE id = 5", [blob(&v)])
         .unwrap();
@@ -169,14 +172,14 @@ fn an_update_of_the_vector_and_of_the_key() {
     c.execute("UPDATE t SET rowid = 2005 WHERE rowid = 1005", [])
         .unwrap();
     assert_eq!(search(&c, &v, 1).unwrap()[0].0, 2005);
-    assert_eq!(code_rows(&c), 101);
+    assert_eq!(code_rows(&c), 301);
     walked(&c, &v, 10);
 }
 
 #[test]
 fn keys_zero_and_below() {
     let dir = Dir::new("key-zero");
-    let (c, mut r) = filled(&dir, 60);
+    let (c, mut r) = filled(&dir, 300);
     let (a, b) = (r.vector(), r.vector());
     insert(&c, 0, &a);
     insert(&c, -5, &b);
@@ -193,15 +196,15 @@ fn keys_zero_and_below() {
 #[test]
 fn null_and_wrong_vectors() {
     let dir = Dir::new("null");
-    let (c, mut r) = filled(&dir, 50);
+    let (c, mut r) = filled(&dir, 300);
     c.execute("UPDATE t SET v = NULL WHERE id = 1", []).unwrap();
-    c.execute("INSERT INTO t(id, v) VALUES(60, NULL)", [])
+    c.execute("INSERT INTO t(id, v) VALUES(400, NULL)", [])
         .unwrap();
     assert!(
         search(&c, &r.vector(), 100)
             .unwrap()
             .iter()
-            .all(|g| g.0 != 1 && g.0 != 60)
+            .all(|g| g.0 != 1 && g.0 != 400)
     );
     for bad in [
         "x'00000000'",
@@ -211,20 +214,20 @@ fn null_and_wrong_vectors() {
         "x'0000c07f00000000000000000000000000000000000000000000000000000000'",
     ] {
         let e = c
-            .execute(&format!("INSERT INTO t(id, v) VALUES(70, {bad})"), [])
+            .execute(&format!("INSERT INTO t(id, v) VALUES(470, {bad})"), [])
             .unwrap_err();
         assert!(e.to_string().contains("vector"), "{bad}: {e}");
     }
     // a statement that fails on its third row leaves neither the table nor the index changed
     let q = r.vector();
     let before = search(&c, &q, 60).unwrap();
-    let sql = "INSERT INTO t(id, v) VALUES(70, ?1), (71, ?2), (72, x'00')";
+    let sql = "INSERT INTO t(id, v) VALUES(470, ?1), (471, ?2), (472, x'00')";
     assert!(
         c.execute(sql, params![blob(&q), blob(&r.vector())])
             .is_err()
     );
     assert_eq!(search(&c, &q, 60).unwrap(), before);
-    assert_eq!(code_rows(&c), 50);
+    assert_eq!(code_rows(&c), 300);
     check(&c, &r.vector(), 10, "after the errors");
     assert!(
         c.query_row(
@@ -247,20 +250,20 @@ fn null_and_wrong_vectors() {
 #[test]
 fn a_zero_vector_with_cosine() {
     let dir = Dir::new("zero");
-    let (c, mut r) = filled(&dir, 100);
-    insert(&c, 200, &[0.0; DIM]);
+    let (c, mut r) = filled(&dir, 300);
+    insert(&c, 1000, &[0.0; DIM]);
     walked(&c, &r.vector(), 10);
     check(&c, &[0.0; DIM], 10, "a zero query");
     assert_eq!(
-        search(&c, &r.vector(), 101)
+        search(&c, &r.vector(), 301)
             .unwrap()
             .iter()
-            .find(|g| g.0 == 200)
+            .find(|g| g.0 == 1000)
             .unwrap()
             .1,
         1.0
     );
-    c.execute("DELETE FROM t WHERE id = 200", []).unwrap();
+    c.execute("DELETE FROM t WHERE id = 1000", []).unwrap();
     check(&c, &r.vector(), 10, "after");
 }
 
@@ -270,7 +273,7 @@ fn l2_distances() {
     let mut r = Rng(9);
     let c = open(&dir.db());
     create(&c, Metric::L2);
-    for id in 1..=200 {
+    for id in 1..=300 {
         insert(&c, id, &r.vector());
     }
     let v = common::rows(&c)[&7].clone();
@@ -385,26 +388,74 @@ fn half_of_the_rows_identical_and_half_of_those_deleted() {
     );
 }
 
+/// Rows around 40 centres. A row is found by its own vector right after its insert, and still after many more.
+#[test]
+fn a_row_is_found_right_after_its_insert() {
+    const DIMS: usize = 64;
+    let dir = Dir::new("found");
+    let mut r = Rng(64);
+    let c = open_with(&dir.db(), 0, 50);
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    humemdb_vector::create_index(&c, "i", "t", "v", DIMS, Metric::Cosine).unwrap();
+    let mut uniform = move |scale: f32| -> Vec<f32> {
+        (0..DIMS)
+            .map(|_| ((r.next() >> 40) as f32 / 16_777_216.0 - 0.5) * scale)
+            .collect()
+    };
+    let add =
+        |a: &[f32], b: Vec<f32>| -> Vec<f32> { a.iter().zip(b).map(|(a, b)| a + b).collect() };
+    let centres: Vec<Vec<f32>> = (0..40).map(|_| uniform(1.0)).collect();
+    let rows: Vec<Vec<f32>> = (0..5000)
+        .map(|i| add(&centres[i % 40], uniform(0.5)))
+        .collect();
+    c.execute_batch("BEGIN").unwrap();
+    for (id, v) in (1..).zip(&rows) {
+        insert(&c, id, v);
+    }
+    c.execute_batch("COMMIT").unwrap();
+
+    let found = |id: i64, v: &[f32]| search(&c, v, 10).unwrap().iter().any(|g| g.0 == id);
+    let before = compared_all();
+    let mut added = Vec::new();
+    for i in 0..300 {
+        let old = &rows[i * 13 % rows.len()];
+        let v = match i % 3 {
+            0 => old.clone(),
+            1 => add(old, uniform(0.02)),
+            _ => add(&centres[i % 40], uniform(0.5)),
+        };
+        let id = 10_000 + i as i64;
+        insert(&c, id, &v);
+        assert!(found(id, &v), "row {id} is not found at once");
+        added.push((id, v));
+    }
+    for (id, v) in &added {
+        assert!(found(*id, v), "row {id} is not found after the others");
+    }
+    assert_eq!(compared_all(), before, "every row was compared");
+}
+
 #[test]
 fn a_backup_restored_over_the_open_file() {
     let dir = Dir::new("restored");
     let other_dir = Dir::new("restored-other");
-    let (mut c, mut r) = filled(&dir, 100);
+    let (mut c, mut r) = filled(&dir, 300);
     // another file that starts as a copy of this one and then goes its own way
     let mut other = open(&other_dir.db());
     copy(&c, &mut other);
     // the memory copy of the first file takes in 20 writes
-    for id in 101..=120 {
+    for id in 301..=320 {
         insert(&c, id, &r.vector());
     }
     walked(&c, &r.vector(), 10);
     // the other one gets one write more, so the numbers of its log run past those the copy holds
     let new: Vec<Vec<f32>> = (0..21).map(|_| r.vector()).collect();
-    for (id, v) in (201..).zip(&new) {
+    for (id, v) in (401..).zip(&new) {
         insert(&other, id, v);
     }
     copy(&other, &mut c);
-    for (id, v) in (201..).zip(&new) {
+    for (id, v) in (401..).zip(&new) {
         assert_eq!(search(&c, v, 1).unwrap()[0].0, id);
     }
 }
@@ -419,7 +470,7 @@ fn copy(from: &Connection, to: &mut Connection) {
 #[test]
 fn reopen_after_close() {
     let dir = Dir::new("reopen");
-    let (c, mut r) = filled(&dir, 200);
+    let (c, mut r) = filled(&dir, 300);
     let q = r.vector();
     let first = search(&c, &q, 10).unwrap();
     c.close().unwrap();
@@ -459,14 +510,14 @@ fn a_connection_without_the_functions_cannot_write() {
 #[test]
 fn a_very_large_k_asks_for_every_row() {
     let dir = Dir::new("large-k");
-    let (c, mut r) = filled(&dir, 100);
+    let (c, mut r) = filled(&dir, 300);
     let mut s = c
         .prepare("SELECT count(*) FROM humemdb_vector_search('i', ?1, 9223372036854775807)")
         .unwrap();
     assert_eq!(
         s.query_row([blob(&r.vector())], |r| r.get::<_, i64>(0))
             .unwrap(),
-        100
+        300
     );
 }
 
@@ -556,7 +607,7 @@ fn killed_writer_child() {
 #[test]
 fn reopen_after_a_killed_writer() {
     let dir = Dir::new("killed");
-    let (c, mut r) = filled(&dir, 200);
+    let (c, mut r) = filled(&dir, 300);
     let q = r.vector();
     let first = search(&c, &q, 10).unwrap();
     c.close().unwrap();
@@ -580,7 +631,7 @@ fn reopen_after_a_killed_writer() {
     child.wait().unwrap();
     let c = open(&dir.db());
     assert_eq!(search(&c, &q, 10).unwrap(), first);
-    assert_eq!(code_rows(&c), 201);
+    assert_eq!(code_rows(&c), 301);
     walked(&c, &q, 10);
     insert(&c, 500, &q);
     assert_eq!(search(&c, &q, 1).unwrap()[0].0, 500);

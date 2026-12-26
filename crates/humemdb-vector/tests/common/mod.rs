@@ -64,6 +64,8 @@ pub fn open_with(path: &Path, exact_up_to: usize, effort: usize) -> Connection {
     let c = Connection::open(path).unwrap();
     c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
         .unwrap();
+    // the tests kill processes, never the machine
+    c.pragma_update(None, "synchronous", "OFF").unwrap();
     register_tuned(
         &c,
         Tuning {

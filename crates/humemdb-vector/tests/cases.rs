@@ -40,7 +40,7 @@ fn code_rows(c: &Connection) -> i64 {
 }
 
 #[test]
-fn the_graph_starts_at_32_distinct_vectors() {
+fn the_graph_starts_at_256_vectors_that_are_apart() {
     let dir = Dir::new("starts");
     let (c, mut r) = filled(&dir, START - 1);
     assert_eq!(code_rows(&c), 0);
@@ -434,6 +434,79 @@ fn a_row_is_found_right_after_its_insert() {
         assert!(found(*id, v), "row {id} is not found after the others");
     }
     assert_eq!(compared_all(), before, "every row was compared");
+}
+
+/// Many rows of one vector, then most of the rows around them go: a walk still finds them all, not a few and farther rows.
+#[test]
+fn identical_rows_are_all_found_after_the_rows_around_them_are_deleted() {
+    const DIMS: usize = 64;
+    let dir = Dir::new("identical");
+    let mut r = Rng(3);
+    let c = open(&dir.db());
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    humemdb_vector::create_index(&c, "i", "t", "v", DIMS, Metric::Cosine).unwrap();
+    let mut vector = move || -> Vec<f32> { (0..DIMS / DIM).flat_map(|_| r.vector()).collect() };
+    let one = vector();
+    c.execute_batch("BEGIN").unwrap();
+    for id in 1..=500 {
+        insert(&c, id, &one);
+    }
+    let others: Vec<(i64, Vec<f32>)> = (501..=5500).map(|id| (id, vector())).collect();
+    for (id, v) in &others {
+        insert(&c, *id, v);
+    }
+    // all but the farthest tenth of the other rows
+    let mut near: Vec<(f64, i64)> = others
+        .iter()
+        .map(|(id, v)| (common::cosine(&one, v), *id))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, id) in &near[..4500] {
+        c.execute("DELETE FROM t WHERE id = ?1", [id]).unwrap();
+    }
+    c.execute_batch("COMMIT").unwrap();
+    let before = compared_all();
+    let got = search(&c, &one, 100).unwrap();
+    assert_eq!(compared_all(), before, "every row was compared");
+    let at_zero = got.iter().filter(|g| g.1.abs() < 1e-9).count();
+    assert_eq!(at_zero, 100);
+}
+
+/// Rows that are nearly the same do not count for the start: codes trained on them would be of no use for what comes later.
+#[test]
+fn rows_that_are_nearly_the_same_do_not_start_the_graph() {
+    for metric in [Metric::Cosine, Metric::L2] {
+        let dir = Dir::new(&format!("near-{metric:?}"));
+        let mut r = Rng(9);
+        let c = open(&dir.db());
+        create(&c, metric);
+        let base = r.vector();
+        for id in 1..=300 {
+            let v: Vec<f32> = base
+                .iter()
+                .zip(r.vector())
+                .map(|(a, b)| a + b * 2e-6)
+                .collect();
+            insert(&c, id, &v);
+        }
+        assert_eq!(code_rows(&c), 0, "{metric:?}");
+        for id in 1001..=2000 {
+            insert(&c, id, &r.vector());
+        }
+        assert_eq!(code_rows(&c), 1300 + 1, "{metric:?}");
+        // the exact answers of the same index, and the walked ones
+        let exact = open_with(&dir.db(), usize::MAX, 0);
+        let (mut found, mut of) = (0, 0);
+        for _ in 0..50 {
+            let q = r.vector();
+            let right = search(&exact, &q, 10).unwrap();
+            let got = search(&c, &q, 10).unwrap();
+            found += got.iter().filter(|g| right.contains(g)).count();
+            of += right.len();
+        }
+        assert!(found * 10 >= of * 9, "{metric:?}: {found} of {of}");
+    }
 }
 
 #[test]

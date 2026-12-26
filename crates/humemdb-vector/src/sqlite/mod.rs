@@ -171,6 +171,7 @@ pub fn create_index(
              CREATE TABLE {p}_code(slot INTEGER PRIMARY KEY, id INTEGER NOT NULL, code BLOB NOT NULL);
              CREATE TABLE {p}_link(slot INTEGER PRIMARY KEY, links BLOB NOT NULL);
              CREATE TABLE {p}_log(seq INTEGER PRIMARY KEY, token INTEGER NOT NULL, slots BLOB, id INTEGER);
+             CREATE TABLE {p}_first(n INTEGER PRIMARY KEY, v BLOB NOT NULL);
              CREATE TRIGGER {p}_insert AFTER INSERT ON {t} BEGIN {new} END;
              CREATE TRIGGER {p}_update AFTER UPDATE ON {t} WHEN OLD.{k} IS NOT NEW.{k} OR OLD.{c} IS NOT NEW.{c} BEGIN {moved} {new} END;
              CREATE TRIGGER {p}_delete AFTER DELETE ON {t} BEGIN {old} END;",
@@ -200,7 +201,7 @@ pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
         conn.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS {p}_insert; DROP TRIGGER IF EXISTS {p}_update; DROP TRIGGER IF EXISTS {p}_delete;
              DROP TABLE IF EXISTS {p}_meta; DROP TABLE IF EXISTS {p}_code; DROP TABLE IF EXISTS {p}_link;
-             DROP TABLE IF EXISTS {p}_log;"
+             DROP TABLE IF EXISTS {p}_log; DROP TABLE IF EXISTS {p}_first;"
         ))
     })
 }

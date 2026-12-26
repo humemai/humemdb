@@ -3,7 +3,7 @@
 //! Tables, with `P` for `humemdb_vector_<name>`: `P_meta(k, v)`; `P_code(slot, id, code)` and `P_link(slot, links)`, the graph;
 //! `P_log(seq, token, slots, id)`, one entry for each write of a row once the graph has started. The last entry names the state of the
 //! index: a rollback or a savepoint takes entries away, and a number that is used again comes with another random `token`. An entry
-//! without `slots` says that the graph was written as a whole.
+//! without `slots` says that the graph was written as a whole. And `P_first(n, v)`, the vectors counted before the graph starts.
 //!
 //! The memory copy takes committed writes only: it is brought up to date through a connection of its own, which sees nothing else.
 //! What a writer's open transaction has written is read from the tables and laid over it.
@@ -22,7 +22,7 @@ use super::{Metric, Session, Used, check_name, fail, quoted};
 use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
 use crate::store::{Changes, History, Node, START, Stamp, Store, View};
 
-/// The graph starts at this many distinct vectors.
+/// The graph starts at this many vectors that are clearly apart, see [`apart`]. The codes get their range from them.
 const START_AT: usize = 256;
 /// The rows that the codes are trained on, and the start point is picked from.
 const SAMPLE: usize = 1_000;
@@ -593,41 +593,57 @@ fn hash(v: &[f32]) -> u64 {
     h.finish()
 }
 
+/// Whether two vectors that [`prepare`] made are far enough from each other to count for the start of the graph: codes trained on
+/// rows that are nearly the same get a range far too narrow for what comes later. For cosine, a distance over 0.0001. For l2, where
+/// there is no scale but that of the numbers, a distance over a thousandth of the longer vector.
+fn apart(a: &[f32], b: &[f32], cosine: bool) -> bool {
+    let (mut d, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
+    for (a, b) in a.iter().zip(b) {
+        let (a, b) = (f64::from(*a), f64::from(*b));
+        d += (a - b) * (a - b);
+        x += a * a;
+        y += b * b;
+    }
+    if cosine {
+        // of unit vectors, twice the cosine distance
+        d > 2e-4
+    } else {
+        d > 1e-6 * x.max(y)
+    }
+}
+
 /// Before the graph has started: counts `vector`, a row that was just written, or looks at the table; starts the graph once the table
-/// holds [`START_AT`] distinct vectors. The count is of the hashes that `meta` keeps, checked against the table when it is full, so
-/// that a write looks at the table only then.
+/// holds [`START_AT`] vectors that are apart. The vectors counted so far are kept in `first`, so that a write compares with them and
+/// looks at the table only when they are enough.
 fn start(
     conn: &Connection,
     meta: &Meta,
     stamp: Stamp,
     vector: Option<&[f32]>,
 ) -> Result<Option<Open>> {
-    let p = &meta.p;
+    let (p, cosine) = (&meta.p, meta.cosine());
     if let Some(v) = vector {
-        let held: Option<Vec<u8>> = conn
-            .prepare_cached(&format!("SELECT v FROM main.{p}_meta WHERE k = 'distinct'"))?
-            .query_row([], |r| r.get(0))
-            .optional()?;
-        let mut held: Vec<u64> = held
-            .unwrap_or_default()
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| u64::from_le_bytes(*b))
-            .collect();
-        let h = hash(v);
-        if held.contains(&h) {
-            return Ok(None);
+        let mut q = conn.prepare_cached(&format!("SELECT v FROM main.{p}_first"))?;
+        let mut rows = q.query([])?;
+        let mut counted = 0;
+        let mut other = Vec::with_capacity(v.len());
+        while let Some(r) = rows.next()? {
+            other.clear();
+            let b = r.get_ref(0)?.as_blob()?;
+            other.extend(b.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
+            if !apart(&other, v, cosine) {
+                return Ok(None);
+            }
+            counted += 1;
         }
-        held.push(h);
-        if held.len() < START_AT {
-            keep(conn, p, &held)?;
+        if counted + 1 < START_AT {
+            keep(conn, p, v)?;
             return Ok(None);
         }
     }
-    // the first distinct vectors of the table, and the number of its rows with a vector
-    let mut distinct: Vec<u64> = Vec::new();
+    // the first vectors of the table that are apart, and the number of its rows with a vector
     let mut first: Vec<f32> = Vec::new();
+    let mut counted = 0;
     let mut rows_held = 0usize;
     {
         let mut q = conn.prepare(&meta.rows_sql())?;
@@ -637,22 +653,29 @@ fn start(
                 continue;
             };
             rows_held += 1;
-            let v = prepare(v, meta.cosine());
-            let h = hash(&v);
-            if distinct.len() < START_AT && !distinct.contains(&h) {
-                distinct.push(h);
-                first.extend(v);
+            if counted < START_AT {
+                let v = prepare(v, cosine);
+                if first
+                    .chunks_exact(meta.dimensions)
+                    .all(|c| apart(c, &v, cosine))
+                {
+                    first.extend(v);
+                    counted += 1;
+                }
             }
         }
     }
-    if distinct.len() < START_AT {
-        keep(conn, p, &distinct)?;
+    conn.execute(&format!("DELETE FROM main.{p}_first"), [])?;
+    if counted < START_AT {
+        for v in first.chunks_exact(meta.dimensions) {
+            keep(conn, p, v)?;
+        }
         return Ok(None);
     }
 
-    // the sample: the first distinct vectors, and rows spread over the table, none twice
+    // the sample: the first vectors that are apart, and rows spread over the table, none twice
+    let mut seen: HashSet<u64> = first.chunks_exact(meta.dimensions).map(hash).collect();
     let mut sample = first;
-    let mut seen: HashSet<u64> = distinct.into_iter().collect();
     let every = rows_held.div_ceil(SAMPLE).max(1);
     let mut q = conn.prepare(&meta.rows_sql())?;
     let mut rows = q.query([])?;
@@ -710,10 +733,6 @@ fn start(
         &format!("INSERT INTO main.{p}_meta(k, v) VALUES('quantizer', ?1)"),
         [coder.to_bytes()],
     )?;
-    conn.execute(
-        &format!("DELETE FROM main.{p}_meta WHERE k = 'distinct'"),
-        [],
-    )?;
     let token: i64 = conn.query_row(
         &format!("INSERT INTO main.{p}_log(seq, token) VALUES(?1, random()) RETURNING token"),
         [stamp.seq + 1],
@@ -738,11 +757,9 @@ fn start(
     }))
 }
 
-fn keep(conn: &Connection, p: &str, hashes: &[u64]) -> Result<()> {
-    let b: Vec<u8> = hashes.iter().flat_map(|h| h.to_le_bytes()).collect();
-    conn.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO main.{p}_meta(k, v) VALUES('distinct', ?1)"
-    ))?
-    .execute([b])?;
+fn keep(conn: &Connection, p: &str, v: &[f32]) -> Result<()> {
+    let b: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+    conn.prepare_cached(&format!("INSERT INTO main.{p}_first(v) VALUES(?1)"))?
+        .execute([b])?;
     Ok(())
 }

@@ -596,6 +596,9 @@ fn index(base: Base, changes: Changes, coder: Arc<Coder>) -> ANNResult<DiskANNIn
         metric.into(),
     );
     config.alpha(ALPHA);
+    // Fill a list up after a prune. Without it the rows of one vector point at little else than each other once rows around them are
+    // deleted, and a walk finds only a few of them.
+    config.saturate_after_prune(true);
     let provider = Provider {
         base,
         changes,

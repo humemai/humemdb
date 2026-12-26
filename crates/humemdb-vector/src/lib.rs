@@ -8,7 +8,7 @@
 //! - `SELECT rowid, distance FROM humemdb_vector_search(name, query, k)` searches, with a fourth argument, a JSON array of row ids,
 //!   to search only those. The distances come from the vectors in the table, so a row that is gone is never returned.
 //!
-//! The graph starts at 256 distinct vectors. Below that, and while the index holds at most 100,000 rows, every search compares all
+//! The graph starts at 256 vectors that are clearly apart from each other. Below that, and while the index holds at most 100,000 rows, every search compares all
 //! rows and is exact.
 
 // the graph and the memory copy: nothing of SQLite in them

@@ -348,7 +348,12 @@ fn a_join_without_the_table_of_the_vectors_has_the_same_rows() {
         5,
     );
     // a key as a number with a point, and as a text of one
-    for key in ["9007199254740992.0", "'9007199254740992.0'"] {
+    for key in [
+        "9007199254740992.0",
+        "'9007199254740992.0'",
+        "char(11) || '9007199254740992'",
+        "'9007199254740992' || char(11, 10)",
+    ] {
         db.execute_batch(&format!(
             "DELETE FROM other; INSERT INTO other VALUES (1, {key}, 1)"
         ))
@@ -356,6 +361,32 @@ fn a_join_without_the_table_of_the_vectors_has_the_same_rows() {
         same("doc d JOIN other o ON d.id = o.doc_id", 1);
         same("doc d WHERE d.id IN (SELECT doc_id FROM other)", 1);
     }
+    // a table and a view of another database: a column that the order may mean, and rows that may be others each time
+    db.execute_batch(
+        "ATTACH ':memory:' AS aux;
+         CREATE TABLE aux.far(id INTEGER, distance REAL);
+         INSERT INTO aux.far SELECT id, -id FROM main.doc WHERE id < 30;
+         CREATE VIEW aux.some AS SELECT id FROM far ORDER BY random() LIMIT 3",
+    )
+    .unwrap();
+    let last = db
+        .query(
+            "SELECT f.*, vector_distance(d.embedding, ?, 'cosine') AS distance FROM doc d JOIN far f ON d.id = f.id ORDER BY distance LIMIT 1",
+            &[blob(&vector(39))],
+        )
+        .unwrap();
+    assert_eq!(last.to_values()[0][0], Value::Integer(29));
+    for _ in 0..20 {
+        let sql = format!("SELECT d.id FROM doc d JOIN aux.some s ON s.id = d.id {near} LIMIT 3");
+        assert_eq!(
+            db.query(&sql, &[blob(&vector(39))])
+                .unwrap()
+                .to_values()
+                .len(),
+            3
+        );
+    }
+    db.execute_batch("DETACH aux").unwrap();
     // a name of the inner table that is gone is one of the table around
     db.execute_batch("ALTER TABLE doc ADD COLUMN part INTEGER; UPDATE doc SET part = id < 3")
         .unwrap();

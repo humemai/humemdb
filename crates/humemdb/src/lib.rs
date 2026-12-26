@@ -3853,14 +3853,22 @@ impl Connection {
         }
     }
 
-    /// The names and texts of the views.
+    /// The names and texts of the views of all databases of the connection.
     fn views(&self) -> Result<Vec<(String, String)>> {
         let read = || -> rusqlite::Result<Vec<_>> {
+            let mut of_all =
+                "SELECT name, sql FROM temp.sqlite_master WHERE type = 'view'".to_owned();
+            let mut databases = self
+                .conn
+                .prepare_cached("SELECT name FROM pragma_database_list WHERE name <> 'temp'")?;
+            for name in databases.query_map([], |r| r.get::<_, String>(0))? {
+                let name = vector_sql::quote_ident(&name?);
+                of_all += &format!(
+                    " UNION ALL SELECT name, sql FROM {name}.sqlite_master WHERE type = 'view'"
+                );
+            }
             self.conn
-                .prepare_cached(
-                    "SELECT name, sql FROM main.sqlite_master WHERE type = 'view' \
-                     UNION ALL SELECT name, sql FROM temp.sqlite_master WHERE type = 'view'",
-                )?
+                .prepare_cached(&of_all)?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
         };
@@ -3870,7 +3878,7 @@ impl Connection {
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1, 'main') WHERE lower(name) = lower(?2))",
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1) WHERE lower(name) = lower(?2))",
                 [table, column],
                 |r| r.get(0),
             )

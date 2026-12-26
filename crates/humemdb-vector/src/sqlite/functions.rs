@@ -186,12 +186,15 @@ impl Aggregate<Group, S> for Ids {
 
     fn step(&self, ctx: &mut Context<'_>, group: &mut Group) -> Result<()> {
         // what an integer key can be equal to, as SQLite compares them
-        let whole = |x: f64| (x.fract() == 0.0 && x.abs() < i64::MAX as f64).then_some(x as i64);
+        let whole = |x: f64| {
+            let fits = (i64::MIN as f64..i64::MAX as f64).contains(&x);
+            (fits && x.fract() == 0.0).then_some(x as i64)
+        };
         let id = match ctx.get_raw(0) {
             ValueRef::Integer(id) => Some(id),
             ValueRef::Real(x) => whole(x),
             ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|t| {
-                let t = t.trim_ascii();
+                let t = t.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
                 t.parse().ok().or_else(|| whole(t.parse().ok()?))
             }),
             ValueRef::Null | ValueRef::Blob(_) => None,

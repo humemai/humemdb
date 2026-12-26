@@ -653,7 +653,8 @@ fn recognise(
         });
     // the statement itself, after the queries of its `WITH`
     let main = (start..toks.len())
-        .find(|&i| toks[i].depth == 0 && word(i, "select"))
+        .find(|&i| toks[i].depth == 0 && (word(i, "select") || word(i, "values")))
+        .filter(|&i| word(i, "select"))
         .map(|i| &toks[i..]);
     let mut shapes: Vec<Shape> = main
         .into_iter()
@@ -674,10 +675,18 @@ fn recognise(
             let of_with = |t: &str| names.iter().any(|(n, _)| n.eq_ignore_ascii_case(t));
             // a name in `"` that is no column is a text to SQLite, and a name of a `WITH` is another table without it
             let parts = [s.join, s.filter];
-            s.own = !toks.iter().any(|t| {
+            // The number of a row has a name in every table: without the table that has a column of that name it is another's
+            let numbers_a_row = |i: usize, n: &str| {
+                s.list.is_none()
+                    && ["rowid", "oid", "_rowid_"]
+                        .iter()
+                        .any(|r| n.eq_ignore_ascii_case(r))
+                    && toks[i - 1].kind != K::Punct(b'.')
+            };
+            s.own = !toks.iter().enumerate().any(|(i, t)| {
                 parts.iter().flatten().any(|p| p.0 <= t.s && t.e <= p.1)
                     && (t.kind == K::Quoted && sql.as_bytes()[t.s] == b'"'
-                        || ident(sql, t).is_some_and(|n| of_with(&n)))
+                        || ident(sql, t).is_some_and(|n| of_with(&n) || numbers_a_row(i, &n)))
             });
             // a query of a `WITH` may have any column
             if s.named.iter().flat_map(|n| &n.tables).any(|t| of_with(t)) {
@@ -2134,6 +2143,7 @@ mod tests {
             "SELECT id FROM memory ORDER BY vector_distance(embedding, embedding, 'cosine') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'dot') LIMIT 3",
             "SELECT id FROM memory ORDER BY vector_distance(embedding, $q, 'cosine') LIMIT 3",
+            "WITH a AS (SELECT 1) VALUES (2, 0.5) INTERSECT SELECT id, vector_distance(embedding, ?, 'cosine') AS d FROM memory ORDER BY d LIMIT 1",
             "SELECT id FROM a UNION SELECT id FROM b ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 3",
         ];
         for sql in no {
@@ -2325,6 +2335,8 @@ mod tests {
         for from in [
             // the column of a `USING` is that of the first table that has it
             "FROM memory m JOIN other o ON m.id = o.memory_id JOIN more USING (id)",
+            // each table has a row number of that name
+            "FROM memory m JOIN other o ON o.id = m.id WHERE RowId = 20",
             // another column, more than the key, a table that may be missing, and names that mean something else alone
             "FROM memory m JOIN other o ON o.id = m.part",
             "FROM memory m JOIN other o ON o.id = m.id AND o.a",

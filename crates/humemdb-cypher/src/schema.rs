@@ -829,6 +829,11 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             "typeof({c}) NOT IN ('null', 'text') AND NOT (typeof({c}) = 'blob' AND {})",
             vector_type.sql(&c, size)
         );
+        // what can be converted is not to be set to NULL
+        let lost = format!(
+            "{wrong} AND NOT (typeof({c}) = 'blob' AND {})",
+            other.sql(&c, size)
+        );
         steps.push(check(format!(
             "SELECT {} AS code, CASE WHEN typeof({c}) = 'blob' AND {} THEN {} ELSE {} END AS message FROM {t} WHERE {wrong} LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
@@ -838,7 +843,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 columns[0], n.table, other.name(), vector_type.name()
             )),
             literal(&format!(
-                "the column {} of {} holds a value that is not a blob of {bytes} of {bits}-bit floats, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {wrong}, or write it again with the right length, as in UPDATE {t} SET {c} = {convert}('[...]') WHERE ...",
+                "the column {} of {} holds a value that is not a blob of {bytes} of {bits}-bit floats, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {lost}, or write it again with the right length, as in UPDATE {t} SET {c} = {convert}('[...]') WHERE ...",
                 columns[0], n.table
             ))
         )));

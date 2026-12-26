@@ -276,6 +276,26 @@ fn sql_and_cypher_write_and_search_one_column() {
     assert_eq!(cypher(&db, filtered, &[("v", near2)])[0][0], Value::from(3));
 }
 
+/// The `UPDATE` that a refused index names for a value that is no vector leaves the vectors that can be converted.
+#[test]
+fn the_repair_of_a_mixed_column_keeps_the_vectors_of_the_other_type() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB); INSERT INTO doc VALUES (1, x'0102'), (2, vector_from_json('[1, 0, 0]'))")
+        .unwrap();
+    let make = "CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', dimensions = 3, type = 'float16')";
+    let e = db.execute(make, &[]).unwrap_err().to_string();
+    let from = e.find("UPDATE").unwrap();
+    let to = e[from..].find(", or write it again").unwrap();
+    db.execute(&e[from..from + to], &[]).unwrap();
+    assert_eq!(
+        q(&db, "SELECT id FROM doc WHERE embedding IS NOT NULL", &[]),
+        [[Value::from(2)]]
+    );
+    // and then the index names the conversion
+    let e = db.execute(make, &[]).unwrap_err().to_string();
+    assert!(e.contains("holds float32 vectors"), "{e}");
+}
+
 #[test]
 fn the_wrong_type_is_refused_with_the_fix() {
     let v = floats(&[1.0, 0.0, 0.0]);

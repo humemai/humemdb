@@ -1,0 +1,377 @@
+//! A read that can never write, and `Options::restricted`, which forbids what reaches other files
+//! or changes what other callers see (#997).
+
+use humemdb::{Database, Error, Options, Value};
+
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("humemdb-safe-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn filled(db: Database) -> Database {
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); \
+         INSERT INTO person VALUES (1, 'Ada')",
+    )
+    .unwrap();
+    db
+}
+
+fn restricted() -> Options {
+    let mut options = Options::default();
+    options.restricted = true;
+    options
+}
+
+fn people(db: &Database) -> Vec<Vec<Value>> {
+    db.query("SELECT id, name FROM person ORDER BY id", &[])
+        .unwrap()
+        .to_values()
+}
+
+const WRITES: [&str; 14] = [
+    "INSERT INTO person VALUES (2, 'Alan')",
+    "UPDATE person SET name = 'x'",
+    "DELETE FROM person",
+    "WITH x AS (SELECT 2) INSERT INTO person(id) SELECT * FROM x",
+    "DROP TABLE person",
+    "CREATE TABLE other(a)",
+    "BEGIN",
+    "COMMIT",
+    "PRAGMA user_version = 7",
+    "PRAGMA query_only = OFF",
+    "ATTACH 'other.db' AS other",
+    "VACUUM",
+    "SELECT * FROM pragma_query_only(0)",
+    "SELECT * FROM pragma_optimize",
+];
+
+#[test]
+fn a_read_never_writes() {
+    let dir = folder("reads");
+    for db in [
+        filled(Database::open_in_memory().unwrap()),
+        filled(Database::open(dir.join("a.db")).unwrap()),
+    ] {
+        let before = people(&db);
+        let version = db.query("PRAGMA user_version", &[]).unwrap().to_values();
+        for sql in WRITES {
+            // some are reads that change nothing: what matters is what is left behind
+            let out = db.read(sql, &[]);
+            if !sql.starts_with("SELECT") {
+                assert!(out.is_err(), "{sql}");
+            }
+        }
+        assert_eq!(people(&db), before);
+        assert_eq!(
+            db.query("PRAGMA user_version", &[]).unwrap().to_values(),
+            version
+        );
+        assert_eq!(
+            db.read("DELETE FROM person", &[]).unwrap_err().code(),
+            "read_only"
+        );
+        for cypher in [
+            "CREATE (:person {id: 3, name: 'x'})",
+            "MATCH (p:person) SET p.name = 'x'",
+            "MATCH (p:person) DETACH DELETE p",
+            "MERGE (:person {id: 4})",
+        ] {
+            let e = db.read_cypher(cypher, &[]).unwrap_err();
+            assert_eq!(e.code(), "read_only", "{cypher}: {e}");
+        }
+        assert_eq!(people(&db), before);
+        assert_eq!(
+            db.read("SELECT name FROM person", &[]).unwrap().to_values(),
+            [[Value::Text("Ada".into())]]
+        );
+        assert_eq!(
+            db.read_cypher("MATCH (p:person) RETURN p.name", &[])
+                .unwrap()
+                .len(),
+            1
+        );
+        // the writer still writes after a read on it
+        db.execute("INSERT INTO person VALUES (9, 'after')", &[])
+            .unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_read_on_the_writer_runs_there_however_large() {
+    let dir = folder("large");
+    let mut options = Options::default();
+    options.readers = 0;
+    let db = Database::open_with(dir.join("a.db"), options).unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) \
+         INSERT INTO person SELECT i FROM n",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        let rows = db
+            .read_cypher("MATCH (p:person) RETURN count(*)", &[])
+            .unwrap();
+        assert_eq!(rows.to_values(), [[Value::Integer(200_000)]]);
+        let rows = db.read("SELECT count(*) FROM person", &[]).unwrap();
+        assert_eq!(rows.to_values(), [[Value::Integer(200_000)]]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // a name that only contains the word is read by a reader, also while a block holds the writer
+    let dir = folder("named");
+    let db = Database::open(dir.join("a.db")).unwrap();
+    db.execute("CREATE TABLE exchanges(a)", &[]).unwrap();
+    let block = db.begin().unwrap();
+    db.read("SELECT * FROM exchanges", &[]).unwrap();
+    drop(block);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_statement_leaves_no_temporary_objects_behind() {
+    let dir = folder("recheck");
+    let db = filled(Database::open_with(dir.join("a.db"), restricted()).unwrap());
+    db.transaction(|tx| {
+        let twice = vec![vec![Value::Integer(5)], vec![Value::Integer(5)]];
+        assert!(
+            tx.query_many("INSERT INTO person(id) VALUES (?)", &twice)
+                .is_err()
+        );
+        Ok(())
+    })
+    .unwrap();
+    // refused if the handle took the failed look at its temp objects for a yes
+    db.read_transaction(|tx| tx.query("SELECT 1", &[]).map(drop))
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_restricted_database_reaches_no_other_file() {
+    let dir = folder("restricted");
+    let other = dir.join("other.db");
+    let copy = dir.join("copy.db");
+    let db = filled(Database::open_with(dir.join("a.db"), restricted()).unwrap());
+    let refused = [
+        format!("ATTACH '{}' AS other", other.display()),
+        "ATTACH ':memory:' AS other".into(),
+        "ATTACH '' AS other".into(),
+        "DETACH other".into(),
+        format!("VACUUM INTO '{}'", copy.display()),
+        "VACUUM".into(),
+        "CREATE TEMP TABLE t(a)".into(),
+        "CREATE TABLE temp.t(a)".into(),
+        "CREATE VIEW temp.v AS SELECT 1".into(),
+        "CREATE TABLE temp.t AS SELECT 1 AS a".into(),
+        "CREATE TEMP VIEW v AS SELECT 1".into(),
+        "CREATE TEMP TRIGGER g AFTER INSERT ON person BEGIN SELECT 1; END".into(),
+        "CREATE VIRTUAL TABLE temp.f USING fts5(a)".into(),
+        "CREATE TEMP TABLE humemdb_held(a)".into(),
+        "PRAGMA foreign_keys = OFF".into(),
+        "PRAGMA journal_mode = DELETE".into(),
+        "PRAGMA synchronous = OFF".into(),
+        "PRAGMA writable_schema = ON".into(),
+        "PRAGMA temp_store_directory = '/tmp'".into(),
+        "PRAGMA database_list".into(),
+        "PRAGMA cache_size = 1".into(),
+        "SELECT * FROM pragma_database_list".into(),
+    ];
+    for sql in &refused {
+        let calls: [Error; 3] = [
+            db.execute(sql, &[]).expect_err(sql),
+            db.query(sql, &[]).expect_err(sql),
+            db.execute_batch(sql).expect_err(sql),
+        ];
+        for e in calls {
+            assert_eq!(e.code(), "forbidden", "{sql}: {e}");
+        }
+        assert!(db.read(sql, &[]).is_err(), "{sql}");
+        let inside = db.transaction(|tx| tx.execute(sql, &[])).unwrap_err();
+        // SQLite itself refuses VACUUM in a transaction, before the authorizer is asked
+        if !sql.starts_with("VACUUM") {
+            assert_eq!(inside.code(), "forbidden", "{sql}: {inside}");
+        }
+        assert!(
+            db.read_transaction(|tx| tx.query(sql, &[])).is_err(),
+            "{sql}"
+        );
+    }
+    // in the middle of a script, the script fails at it, and what ran before it stays
+    let script = "INSERT INTO person VALUES (5, 'e'); ATTACH 'x.db' AS x";
+    assert!(db.execute_batch(script).is_err());
+    let load = db
+        .query("SELECT load_extension('anything')", &[])
+        .unwrap_err();
+    assert_eq!(load.code(), "forbidden", "{load}");
+    assert!(!other.exists() && !copy.exists() && !dir.join("x.db").exists());
+    // Cypher has no form for any of these
+    for cypher in ["ATTACH DATABASE 'x.db' AS x", "PRAGMA user_version"] {
+        assert!(db.cypher(cypher, &[]).is_err(), "{cypher}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_restricted_database_still_works() {
+    let dir = folder("works");
+    for db in [
+        Database::open_in_memory_with(restricted()).unwrap(),
+        Database::open_with(dir.join("a.db"), restricted()).unwrap(),
+    ] {
+        let db = filled(db);
+        db.execute_batch(
+            "CREATE TABLE knows(a INTEGER REFERENCES person(id), b INTEGER REFERENCES person(id), \
+             PRIMARY KEY (a, b)); \
+             CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT, v BLOB); \
+             CREATE VIRTUAL TABLE words USING fts5(body); \
+             CREATE VIEW names AS SELECT name FROM person",
+        )
+        .unwrap();
+        db.cypher("CREATE (:person {id: 2, name: 'Alan'})", &[])
+            .unwrap();
+        db.cypher(
+            "MATCH (a:person {id: 1}), (b:person {id: 2}) MERGE (a)-[:knows]->(b)",
+            &[],
+        )
+        .unwrap();
+        db.cypher("MERGE (p:person {id: 3}) SET p.name = 'G'", &[])
+            .unwrap();
+        db.cypher("MATCH (p:person {id: 3}) DETACH DELETE p", &[])
+            .unwrap();
+        db.execute("INSERT INTO words VALUES ('likes tea')", &[])
+            .unwrap();
+        db.query("SELECT * FROM words WHERE words MATCH 'tea'", &[])
+            .unwrap();
+        db.execute(
+            "INSERT INTO note VALUES (1, 'a', vec1_from_json('[1, 0]'))",
+            &[],
+        )
+        .unwrap();
+        db.execute("CREATE VECTOR INDEX nv ON note(v)", &[])
+            .unwrap();
+        db.query(
+            "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 1",
+            &[],
+        )
+        .unwrap();
+        db.cypher("CREATE NODE TABLE city(id INT64 PRIMARY KEY)", &[])
+            .unwrap();
+        for sql in [
+            "PRAGMA table_info(person)",
+            "SELECT name FROM pragma_table_info('person')",
+            "PRAGMA foreign_keys",
+            "PRAGMA journal_mode",
+            "PRAGMA integrity_check",
+            "PRAGMA user_version = 3",
+            "PRAGMA user_version",
+        ] {
+            db.query(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        // the temporary tables that a Cypher write leaves behind take no other name
+        for write in [
+            "MATCH (p:person) WITH p SET p.name = p.name RETURN p.id",
+            "MATCH (p:person) OPTIONAL MATCH (p)-[r:knows]->(q) SET p.name = p.name RETURN q.id",
+        ] {
+            db.cypher(write, &[])
+                .unwrap_or_else(|e| panic!("{write}: {e}"));
+        }
+        let mut forbidden = 0;
+        for held in ["humemdb_held", "humemdb_gone", "humemdb_carried"] {
+            let sql = format!("ALTER TABLE temp.{held} RENAME TO person_too");
+            let refused = db.execute(&sql, &[]).expect_err(&sql);
+            forbidden += usize::from(refused.code() == "forbidden");
+        }
+        assert!(forbidden > 0, "no temporary table of a Cypher write to try");
+        // and the same harmless reads through the read that never writes
+        for sql in [
+            "PRAGMA table_info(person)",
+            "PRAGMA table_list",
+            "SELECT name FROM pragma_table_info('person')",
+            "SELECT name FROM pragma_table_list",
+            "PRAGMA user_version",
+            "PRAGMA journal_mode",
+            "PRAGMA foreign_keys",
+            "PRAGMA integrity_check",
+            "EXPLAIN QUERY PLAN SELECT * FROM person WHERE id = last_insert_rowid()",
+            "SELECT changes()",
+            "SELECT total_changes()",
+            "SELECT last_insert_rowid()",
+        ] {
+            db.read(sql, &[]).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        db.execute("INSERT INTO note(id, body) VALUES (2, 'b')", &[])
+            .unwrap();
+        // nothing that changes a setting or the file passes as one of them
+        for sql in [
+            "PRAGMA user_version = 9",
+            "PRAGMA foreign_keys = OFF",
+            "PRAGMA journal_mode = DELETE",
+            "PRAGMA wal_checkpoint",
+            "ATTACH 'changes.db' AS changes",
+            "WITH changes AS (SELECT 1) DELETE FROM note",
+        ] {
+            db.read(sql, &[]).expect_err(sql);
+        }
+        assert_eq!(
+            db.query("PRAGMA user_version", &[]).unwrap(),
+            db.read("PRAGMA user_version", &[]).unwrap()
+        );
+        for sql in ["SELECT changes()", "SELECT last_insert_rowid()"] {
+            assert_eq!(
+                db.read(sql, &[]).unwrap(),
+                db.query(sql, &[]).unwrap(),
+                "{sql}"
+            );
+        }
+        db.transaction(|tx| tx.execute("DELETE FROM note", &[]))
+            .unwrap();
+        assert_eq!(people(&db).len(), 2);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(feature = "analytics")]
+#[test]
+fn a_read_that_duckdb_runs_keeps_the_rules() {
+    use humemdb::Engine;
+    let dir = folder("duck");
+    let db = Database::open_with(dir.join("a.db"), restricted()).unwrap();
+    db.execute_batch(
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, g INTEGER); \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) \
+         INSERT INTO t SELECT i, i % 7 FROM n",
+    )
+    .unwrap();
+    let grouped = "SELECT g, count(*) FROM t GROUP BY g ORDER BY g";
+    let routed = db.query_on(grouped, &[], Engine::DuckDb).unwrap();
+    assert_eq!(routed.engine, Engine::DuckDb, "{}", routed.reason);
+    assert_eq!(
+        db.read(grouped, &[]).unwrap().to_values(),
+        routed.rows.to_values()
+    );
+    let secret = dir.join("secret.csv");
+    std::fs::write(&secret, "a\n1\n").unwrap();
+    for sql in [
+        format!("SELECT * FROM read_csv('{}')", secret.display()),
+        format!("SELECT * FROM '{}'", secret.display()),
+    ] {
+        assert!(db.read(&sql, &[]).is_err(), "{sql}");
+        assert!(db.query_on(&sql, &[], Engine::DuckDb).is_err(), "{sql}");
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_table_made_in_temp_by_name_is_read_where_it_is() {
+    let dir = folder("temp-by-name");
+    let db = filled(Database::open(dir.join("a.db")).unwrap());
+    db.execute("CREATE TABLE temp.only_here(a)", &[]).unwrap();
+    db.execute("INSERT INTO only_here VALUES (1)", &[]).unwrap();
+    assert_eq!(db.query("SELECT a FROM only_here", &[]).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

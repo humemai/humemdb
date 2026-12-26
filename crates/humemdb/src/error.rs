@@ -2,6 +2,27 @@
 
 use std::fmt;
 
+thread_local! {
+    /// Why the authorizer refused the last statement it refused on this thread: what SQLite's
+    /// own "not authorized" means. It runs on the thread that prepares or steps the statement.
+    static REFUSED: std::cell::RefCell<Option<Error>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The authorizer refuses a statement: `why` is the error of the call.
+pub(crate) fn refuse(why: Error) {
+    REFUSED.with(|r| *r.borrow_mut() = Some(why));
+}
+
+/// Whether `e` is SQLite saying that the authorizer refused.
+fn not_authorized(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, m)
+        if f.code == rusqlite::ErrorCode::AuthorizationForStatementDenied
+            || m.as_deref().is_some_and(|m| m.starts_with("not authorized to use function")))
+        || matches!(e, rusqlite::Error::SqlInputError { error, msg, .. }
+            if error.code == rusqlite::ErrorCode::AuthorizationForStatementDenied
+                || msg.starts_with("not authorized to use function"))
+}
+
 /// What an error of HumemDB's own says, and in it, where there is one, what to do about it
 /// ([`Error::fix`]). It reads as a `str`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +111,12 @@ pub enum Error {
     /// program that does not keep the checksums), and what was read is not to be trusted. The
     /// text names the fix.
     Corrupt(Message),
+    /// A read ([`crate::Database::read`], a read-only transaction) was given a statement that is
+    /// not one.
+    ReadOnly(Message),
+    /// The database was opened with [`crate::Options::restricted`], which does not take this
+    /// statement.
+    Forbidden(Message),
     /// For a transaction block to return when it wants its transaction rolled back; the text
     /// is the caller's reason. HumemDB returns it for a block whose transaction SQLite rolled
     /// back by itself: for each later statement in the block, and for its commit.
@@ -141,11 +168,12 @@ fn sqlite_fix(e: &rusqlite::Error) -> Option<&'static str> {
 }
 
 /// Every code that [`Error::code`] gives. A code stays; the text of an error may change.
-pub const ERROR_CODES: [&str; 16] = [
+pub const ERROR_CODES: [&str; 17] = [
     "busy",
     "constraint",
     "corrupt",
     "data",
+    "forbidden",
     "internal",
     "interrupted",
     "invalid",
@@ -236,6 +264,8 @@ impl Error {
             Error::SqliteTooOld { .. } | Error::Open(_) => "open",
             Error::Program(_) => "internal",
             Error::Misuse(_) => "misuse",
+            Error::ReadOnly(_) => "read_only",
+            Error::Forbidden(_) => "forbidden",
             Error::Busy(_) => "busy",
             Error::Corrupt(_) => "corrupt",
             Error::Rollback(_) => "rolled_back",
@@ -252,6 +282,8 @@ impl Error {
             Error::Refused { fix, .. } => Some(fix.as_str()).filter(|f| !f.is_empty()),
             Error::Open(m)
             | Error::Misuse(m)
+            | Error::ReadOnly(m)
+            | Error::Forbidden(m)
             | Error::Busy(m)
             | Error::Corrupt(m)
             | Error::Rollback(m)
@@ -313,6 +345,8 @@ impl fmt::Display for Error {
             Error::Open(e) => write!(f, "open: {e}"),
             Error::Program(e) => write!(f, "program: {e}"),
             Error::Misuse(e) => write!(f, "misuse: {e}"),
+            Error::ReadOnly(e) => write!(f, "read only: {e}"),
+            Error::Forbidden(e) => write!(f, "forbidden: {e}"),
             Error::Busy(e) => write!(f, "busy: {e}"),
             Error::Corrupt(e) => write!(f, "damaged file: {e}"),
             Error::Rollback(reason) => write!(f, "rolled back: {reason}"),
@@ -336,6 +370,11 @@ impl From<rusqlite::Error> for Error {
     /// An error that a function of `humemdb_cypher::functions` raised is Neo4j's error, or a
     /// refusal.
     fn from(e: rusqlite::Error) -> Self {
+        if not_authorized(&e)
+            && let Some(why) = REFUSED.with(|r| r.borrow_mut().take())
+        {
+            return why;
+        }
         if let rusqlite::Error::SqliteFailure(f, _) = &e
             && (f.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_DATA
                 // a virtual table that read a page that failed its checksum while it was being

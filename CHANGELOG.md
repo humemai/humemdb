@@ -1,6 +1,7 @@
 # Unreleased
 
 - Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
+- A read that can never write, `conn.read()` and `conn.read_cypher()` (Rust `Database::read` and `read_cypher`), and `connect(path, restricted=True)` (`Options::restricted`), which refuses `ATTACH`, `VACUUM`, extensions, temporary objects, and most PRAGMAs. A read-only transaction refuses a write with the code `read_only` (Rust `Error::ReadOnly`, no longer `Error::Misuse`) ([reads](docs/transactions.md#a-read-that-cannot-write), [#997](https://github.com/humemai/humemdb/issues/997)).
 
 # Changes in 0.7.0
 

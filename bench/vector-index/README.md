@@ -18,7 +18,7 @@ It writes its database into `DIRECTORY`, which needs about three times the size 
 
 ## The kit: beside HumemDB 0.7.0
 
-`kit/` measures the vector index of a commit (arm B) against that of HumemDB 0.7.0, vec1 flat (arm A, the published wheel), through the Python package: the same tables, the same statements, the same questions. Each answer is checked against an exact search. Arm G is B built to walk the graph at every size; only its searches are measured, and beside B they show from how many rows the graph is faster than comparing every row.
+`kit/` measures the vector index of a commit (arm B) against that of HumemDB 0.7.0, vec1 flat (arm A, the published wheel), through the Python package: the same tables, the same statements, the same questions. Each answer is checked against an exact search. A search without a filter walks the graph in B and compares every row in A. Arm G is B built to walk the graph for every filter too; only its searches are measured, and beside B they show from how many selected rows the graph is faster than comparing them.
 
 | cell | what it measures |
 | --- | --- |

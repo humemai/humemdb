@@ -18,8 +18,8 @@ import numpy as np
 K = 10
 QUERIES = 100
 FILTERS = {"all": None, "tenth": ("p10", 10, 3), "hundredth": ("p100", 100, 7)}
-# above this many rows the new index walks its graph and may miss a row; up to it every row is compared
-EXACT_UP_TO = 100_000
+# the new index compares every row that a filter selects up to this many; without a filter it walks its graph and may miss a row
+EXACT_UP_TO = 10_000
 # rows that the write cells add and change, past the rows of the table
 POOL = 20_000
 
@@ -253,8 +253,10 @@ def search_cell(a):
             if i >= 19 and time.perf_counter() - began > a.seconds:
                 break
         recall = float(np.mean(recalls))
-        # 0.7.0 compares every row at every size, the new index does so up to EXACT_UP_TO, and arm G never does
-        exact = a.arm == "A" or (a.arm == "B" and a.n <= EXACT_UP_TO)
+        # 0.7.0 compares every row at every size, the new index does so for a filter that selects few, and arm G never does.
+        # Half of the limit: the filters of the made vectors do not select the same share of every table to the row
+        chosen = FILTERS[name]
+        exact = a.arm == "A" or (a.arm == "B" and chosen is not None and a.n / chosen[1] <= EXACT_UP_TO / 2)
         floor = 0.999 if exact else 0.5 if name == "all" else 0.0
         if recall < floor:
             raise SystemExit(f"wrong answer: recall {recall} under {floor}, arm {a.arm}, {a.n} rows, filter {name}")
@@ -272,7 +274,7 @@ def recall_now(db, a, queries, count=20):
     bound, k = want["all"]
     got = [score(search(db, a, q.tobytes(), "all"), d[i], ids, bound[i], k, "all") for i, q in enumerate(queries[:count])]
     recall = float(np.mean(got))
-    floor = 0.999 if a.arm == "A" or len(ids) <= EXACT_UP_TO else 0.5
+    floor = 0.999 if a.arm == "A" else 0.5
     if recall < floor:
         raise SystemExit(f"wrong answer after writes: recall {recall} under {floor}, arm {a.arm}")
     return round(recall, 4)

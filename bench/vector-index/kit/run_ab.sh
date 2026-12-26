@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The measurements of the vector index (humemai/humemdb#1081) on a bench host: A = HumemDB 0.7.0 (vec1), B = the new index.
-# G = B built with COMPARE_UP_TO = 0, so that it walks the graph at every size: with B it shows from how many rows that is faster.
+# G = B built with COMPARE_UP_TO = 0, so that a filtered search walks the graph too: with B it shows from how many selected rows that is faster.
 # The Worker starts this in the kit folder as `OUT=<label> bash ./run_ab.sh`. Output goes to results/<label>/.
 #   build    untimed: fetch the published wheel of A and the commit of B, build the wheels of B and G, check the data files
-#   smoke    untimed: every cell at small sizes, with one table past 100,000 rows so that the graph is walked; fails on an
+#   smoke    untimed: every cell at small sizes, with one filter past the limit of B; fails on an
 #            error, a wrong answer, or a cell without rows. Never a result.
 #   m-rN     timed, N = 1..3: every cell at full size, each in its own process. r2 runs B before A.
 #   summary  untimed: summary.py over m-r1..r3 -> results/summary/summary.md

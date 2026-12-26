@@ -3385,6 +3385,7 @@ fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
         // NULL is below every value in both directions
         "SELECT id, rank() OVER (ORDER BY k), dense_rank() OVER (ORDER BY k DESC) FROM w ORDER BY id",
         "SELECT id, lag(v) OVER (PARTITION BY g ORDER BY id), lead(n, 2, 0) OVER (PARTITION BY g ORDER BY id) FROM w ORDER BY id",
+        "SELECT id, lead(v) OVER (PARTITION BY g ORDER BY id DESC), lag(n, 0) OVER (ORDER BY id) FROM w ORDER BY id",
         "SELECT id, sum(v) OVER (PARTITION BY g ORDER BY k), avg(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM w ORDER BY id",
         "SELECT id, sum(n) OVER (), min(t) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM w ORDER BY id",
         "SELECT id, count(*) FILTER (WHERE n > 1) OVER (PARTITION BY g), round(max(v) OVER (PARTITION BY g), 2) FROM w ORDER BY id",
@@ -3405,6 +3406,8 @@ fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
     for sql in [
         "SELECT name, row_number() OVER (PARTITION BY g ORDER BY o) FROM tied ORDER BY name",
         "SELECT name, p FROM (SELECT name, lag(name) OVER (PARTITION BY g ORDER BY o) AS p FROM tied) q WHERE name = 'r'",
+        "SELECT name, p FROM (SELECT name, lead(name) OVER (PARTITION BY g ORDER BY o DESC) AS p FROM tied) q WHERE name = 'r'",
+        "SELECT name, p FROM (SELECT name, lag(name, 2) OVER (PARTITION BY g ORDER BY o) AS p FROM tied) q WHERE name = 'r'",
         "SELECT name, count(*) OVER (ORDER BY o ROWS UNBOUNDED PRECEDING) FROM tied ORDER BY name",
     ] {
         stays_on_sqlite(&db, sql, &[], "gave up: rows tie");

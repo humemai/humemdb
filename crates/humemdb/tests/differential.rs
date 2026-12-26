@@ -728,6 +728,9 @@ const TYPED_CLASSES: [(&str, &[&str]); 19] = [
             "SELECT id FROM days WHERE CAST(strftime('%m', d) AS INTEGER) {o} 4 ORDER BY id",
             "SELECT id FROM days WHERE strftime('%Y', d) {o} '1996' AND id <> {k} ORDER BY id",
             "SELECT strftime('%Y', t), CAST(t AS INTEGER) FROM e ORDER BY id",
+            "SELECT strftime('%Y-%m', d) AS m, count(*), sum(v) FROM days GROUP BY m ORDER BY m",
+            "SELECT id, strftime('%Y-%m-%d', d) FROM days WHERE strftime('%Y-%m', d) {o} '1996-04' ORDER BY id",
+            "SELECT strftime('%Y-%m', t), strftime('%Y-%m-%d', t) FROM e ORDER BY id",
         ],
     ),
 ];
@@ -5449,7 +5452,7 @@ fn the_edge_values_of_the_widened_rules_answer_as_sqlite_does() {
             .unwrap();
     }
     for id in 1..=dates.len() {
-        for f in ["%Y", "%m", "%d"] {
+        for f in ["%Y", "%m", "%d", "%Y-%m", "%Y-%m-%d"] {
             diff(
                 &db,
                 &format!(

@@ -2345,12 +2345,19 @@ impl Walk<'_> {
         let [Expr::Literal(Literal::String(format)), x] = args else {
             return Err("`strftime` other than of one column with a written format".into());
         };
-        let (from, length) = match *format {
-            "'%Y'" => (1, 4),
-            "'%m'" => (6, 2),
-            "'%d'" => (9, 2),
-            _ => return Err("`strftime` with a format other than '%Y', '%m', or '%d'".into()),
-        };
+        let (from, length) =
+            match *format {
+                "'%Y'" => (1, 4),
+                "'%m'" => (6, 2),
+                "'%d'" => (9, 2),
+                // the parts that stand together in the text as the format writes them
+                "'%Y-%m'" => (1, 7),
+                "'%Y-%m-%d'" => (1, 10),
+                _ => return Err(
+                    "`strftime` with a format other than '%Y', '%m', '%d', '%Y-%m', or '%Y-%m-%d'"
+                        .into(),
+                ),
+            };
         let x = self.text_column(x, scope)?;
         Ok(Node {
             ex: Ex::new(T::Text),
@@ -2375,8 +2382,10 @@ impl Walk<'_> {
             self.seen.choice = true;
             self.seen.arithmetic = true;
         }
-        // the digits that `strftime` gives are a number as they are
-        let digits = matches!(unbracketed(expr), Expr::FunctionCall { name, .. } if name.0.eq_ignore_ascii_case("strftime"));
+        // the digits that `strftime` gives for one part are a number as they are; `1996-04` is not one
+        let digits = matches!(unbracketed(expr), Expr::FunctionCall { name, args: Some(args), .. }
+            if name.0.eq_ignore_ascii_case("strftime")
+                && matches!(args.first(), Some(Expr::Literal(Literal::String(f))) if matches!(*f, "'%Y'" | "'%m'" | "'%d'")));
         if to.size.is_some() {
             return Err("`CAST` to a type with a size".into());
         }

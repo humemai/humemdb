@@ -38,7 +38,7 @@ Which reads may use the copy is decided from the parsed statement, with the type
 | `CASE`, `coalesce`, `ifnull` | the branches have one type; in `sum` and `avg` a written `0` may stand beside REALs, and a `sum` whose rows were all `0` or NULL, with a `0` among them, runs on SQLite, where it is the INTEGER 0 |
 | `LIKE`, `NOT LIKE` | a TEXT column against a written pattern, without `ESCAPE` |
 | `substr` | a TEXT column, a written start of 1 or more and length |
-| `strftime` | `'%Y'`, `'%m'`, or `'%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
+| `strftime` | `'%Y'`, `'%m'`, `'%d'`, `'%Y-%m'`, or `'%Y-%m-%d'` of a TEXT column that holds `YYYY-MM-DD`, with or without `HH:MM[:SS]`; other text in a row sends the read to SQLite |
 | `CAST` | to INTEGER or REAL from a number, to TEXT from an INTEGER or a TEXT, and to INTEGER from `strftime` |
 | `FILTER (WHERE ...)` behind `count`, `sum`, `avg`, `min`, `max` | the condition is one that `WHERE` may use, without a subquery |
 | `row_number`, `rank`, `dense_rank`, `lag`, `lead` with `OVER` | there is an `ORDER BY` in `OVER`; `lag` and `lead` take a written integer offset and a written default of the value's type |

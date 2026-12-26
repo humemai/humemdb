@@ -3730,3 +3730,34 @@ fn compound_selects_answer_on_the_copy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `strftime` by month or day is the start of the text of a date (#857); its text is no number to `CAST`.
+#[test]
+fn strftime_by_month_answers_on_the_copy() {
+    let dir = scratch("month");
+    let db = Database::open(dir.join("m.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE d (at TEXT); INSERT INTO d VALUES ('1996-02-29'), ('1996-02-01 10:00'), (NULL);",
+    )
+    .unwrap();
+    copy_answers(
+        &db,
+        &[(
+            "SELECT strftime('%Y-%m', at) AS m, strftime('%Y-%m-%d', at), count(*) FROM d GROUP BY 1, 2 ORDER BY 1, 2",
+            &[],
+        )],
+    );
+    for (sql, why) in [
+        (
+            "SELECT strftime('%Y-%m-%d %H', at) FROM d",
+            "format other than",
+        ),
+        (
+            "SELECT CAST(strftime('%Y-%m', at) AS INTEGER) FROM d",
+            "`CAST`",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

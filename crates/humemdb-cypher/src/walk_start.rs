@@ -64,17 +64,23 @@ pub(crate) fn search_by_start(p: &mut Plan, to_end: bool, m: &Mapping) {
 }
 
 /// Whether the only aggregate of `items` is a `min()` or `max()`: SQLite may then read one row of
-/// an ordered input.
+/// an ordered input. It counts equal aggregates once.
 fn one_least_or_greatest(items: &[(SExpr, String)]) -> bool {
     let mut found = Vec::new();
     for (e, _) in items {
         crate::prune::expr_each(&mut e.clone(), &mut |x| {
-            if let SExpr::Agg { func, .. } = x {
-                found.push(*func);
+            if matches!(x, SExpr::Agg { .. }) && !found.contains(x) {
+                found.push(x.clone());
             }
         });
     }
-    matches!(found[..], [SqlAgg::Min | SqlAgg::Max])
+    matches!(
+        found[..],
+        [SExpr::Agg {
+            func: SqlAgg::Min | SqlAgg::Max,
+            ..
+        }]
+    )
 }
 
 /// Takes the `+` off the starts of the walks that the `SELECT` of `input` joins, where all the

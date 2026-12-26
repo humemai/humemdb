@@ -87,9 +87,10 @@ fn a_text_whose_verdict_depends_on_the_bound_values_is_not_remembered() {
     // a partial index: SQLite's plan can then depend on the value
     db.execute("CREATE INDEX t_part ON t (y) WHERE y > 500", &[])
         .unwrap();
+    let sql = "SELECT x FROM t WHERE y > ?";
     for i in 0..5 {
         let p = [Value::Integer(100 + 200 * i)];
-        let r = db.query_routed(LOOKUP, &p).unwrap();
+        let r = db.query_routed(sql, &p).unwrap();
         assert!(!r.reason.contains("remembered"), "{}", r.reason);
     }
     assert_eq!(
@@ -202,5 +203,107 @@ fn the_choice_times_its_own_decision_on_the_long_path() {
     assert!(estimate > 0, "the estimate took no time");
     // a statement that stays on SQLite before the estimate's end reaches no gate
     assert_eq!(gate, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_lookup_is_remembered_after_analyze_and_beside_a_partial_index() {
+    for (name, extra) in [
+        ("stat4", "ANALYZE"),
+        ("partial", "CREATE INDEX t_part ON t (x) WHERE y > 500"),
+        (
+            "both",
+            "CREATE INDEX t_part ON t (x) WHERE y > 500; ANALYZE",
+        ),
+    ] {
+        let (db, dir) = open(name, 50_000);
+        db.set_route_window(Duration::from_secs(3600));
+        db.execute_batch(extra).unwrap();
+        // by the key, and by an index in which each value has 50 rows
+        for (at, sql) in [LOOKUP, "SELECT x FROM t WHERE y = ?"].iter().enumerate() {
+            for i in 0..50 {
+                same_rows(&db, sql, &[Value::Integer(i + 1)]);
+            }
+            assert_eq!(db.route_long_paths(), at + 1, "{name}: {sql}");
+        }
+        // the value written in the text, where the texts share a judgement
+        for i in 0..50 {
+            same_rows(&db, &format!("SELECT y, x FROM t WHERE id = {i}"), &[]);
+        }
+        assert_eq!(db.route_long_paths(), 3, "{name}: a value in the text");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_column_that_is_mostly_empty_is_not_one_with_a_common_value() {
+    let (db, dir) = open("nulls", 50_000);
+    db.set_route_window(Duration::from_secs(3600));
+    db.execute(
+        "UPDATE t SET y = CASE WHEN id % 10 = 0 THEN id ELSE NULL END",
+        &[],
+    )
+    .unwrap();
+    db.execute("ANALYZE", &[]).unwrap();
+    let read = |sql: &str| {
+        let before = db.route_long_paths();
+        for i in 0..5 {
+            same_rows(&db, sql, &[Value::Integer(i * 10)]);
+        }
+        db.route_long_paths() - before
+    };
+    assert_eq!(read("SELECT x FROM t WHERE y = ?"), 1);
+    assert_eq!(read("SELECT x FROM t WHERE y = ? AND x IS NOT NULL"), 1);
+    // `IS` finds the empty ones too, so one value says nothing of the next
+    assert_eq!(read("SELECT x FROM t WHERE y IS ?"), 5);
+    assert_eq!(read("SELECT x FROM t WHERE y IS NOT DISTINCT FROM ?"), 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_second_analyze_brings_the_counts_of_the_values_up_to_date() {
+    let (db, dir) = open("again", 200_000);
+    db.set_route_window(Duration::from_secs(3600));
+    db.execute("UPDATE t SET y = id", &[]).unwrap();
+    db.execute("ANALYZE", &[]).unwrap();
+    // each text is judged for the first time
+    let remembered = |sql: &str| {
+        db.query_routed(sql, &[Value::Integer(4)]).unwrap();
+        let r = db.query_routed(sql, &[Value::Integer(4)]).unwrap();
+        assert_eq!(r.engine, Engine::Sqlite, "{}", r.reason);
+        r.reason.contains("remembered")
+    };
+    assert!(
+        remembered("SELECT count(*), sum(x) FROM t WHERE y = ?"),
+        "each value has one row"
+    );
+    db.execute("UPDATE t SET y = 0 WHERE id % 5 < 2", &[])
+        .unwrap();
+    db.execute("ANALYZE", &[]).unwrap();
+    // the counts are read again after a second
+    std::thread::sleep(Duration::from_millis(1100));
+    assert!(
+        !remembered("SELECT sum(x), count(*) FROM t WHERE y = ?"),
+        "one value has 80,000 rows now"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_duckdb_took_is_kept_after_analyze() {
+    let (db, dir) = open("kept", 200_000);
+    db.set_route_window(Duration::from_secs(3600));
+    db.set_route_observing(true);
+    // the first one makes its tables, which changes the schema, and so comes before the copy
+    db.execute("ANALYZE", &[]).unwrap();
+    let sql = "SELECT count(*), avg(x), max(y) FROM t";
+    let forced = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+    assert_eq!(forced.engine, Engine::DuckDb, "{}", forced.reason);
+    // the first read after the copy was opened counts its rows, and its time is not kept
+    for _ in 0..3 {
+        let r = db.query_routed(sql, &[]).unwrap();
+        assert_eq!(r.engine, Engine::DuckDb, "{}", r.reason);
+    }
+    assert!(db.route_observed(sql).1.is_some());
     let _ = std::fs::remove_dir_all(dir);
 }

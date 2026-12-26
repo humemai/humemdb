@@ -151,11 +151,9 @@ pub(crate) enum CopyState {
         pending: i64,
         high: i64,
     },
-    /// Missing or due for a rebuild, at this schema version, with the size of the file in pages
-    /// (the signal that a grown table is estimated again).
+    /// Missing or due for a rebuild, at this schema version.
     Rebuild {
         version: i64,
-        pages: i64,
         /// The triggers and the log are still there, though the copy they were for can no longer use them.
         logged: bool,
     },
@@ -2071,13 +2069,8 @@ impl Database {
             let read = read_copy(c)?;
             self.shared.analytics.set_keeps_log(read.present);
             let rebuild = || -> Result<CopyState> {
-                // the pages in use: a build copies no free page
-                let all: i64 = row_cached(c, "PRAGMA page_count", [], |r| r.get(0))?;
-                let free: i64 = row_cached(c, "PRAGMA freelist_count", [], |r| r.get(0))?;
-                let pages = all - free;
                 Ok(CopyState::Rebuild {
                     version: read.version,
-                    pages,
                     logged: read.present,
                 })
             };

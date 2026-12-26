@@ -21,6 +21,11 @@
 //! what the reads of each statement shape really took (`Observed`, smoothed) and `Estimate::with_observed` uses the larger
 //! SQLite time and the observed DuckDB time; the first run of a shape is judged on the prediction alone (#748).
 //!
+//! The plan of a statement can differ from value to value (#1072): with a partial index, or after `ANALYZE`, which counts the
+//! most common values of each index in `sqlite_stat4`. There a statement that stays on SQLite with its most common value too, as
+//! a lookup by a key does, is one like any other. Of the rest nothing is remembered (`Estimate::varies`): each read is judged
+//! for its own values, and what one value took says nothing of another.
+//!
 //! One slow read is not what a statement costs (#791). A busy machine or a cold page can make a lookup that takes
 //! microseconds take milliseconds once, and taken as it is, that one time would send the statement to DuckDB and
 //! start a build of the copy that nothing needs. So for a statement that the plan keeps on SQLite, a read slower than
@@ -42,6 +47,7 @@
 //! to buy first.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::params_from_iter;
@@ -152,6 +158,10 @@ pub(crate) struct Estimate {
     /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
     /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
     pub may_end_early: bool,
+    /// Another value in the statement could give another plan and another engine (#1072): it reads a table with a partial
+    /// index, or one whose values `sqlite_stat4` counts, and DuckDB would win with the most common value. The estimate then
+    /// holds only for the values it was made with: it is not remembered, and neither is what the read took.
+    pub varies: bool,
     /// The statement hands out every row and column of one table (`parse::whole_table`, #985): SQLite is faster at that,
     /// whatever the times above say, since they hold no price for the values that are handed out.
     pub whole_table: bool,
@@ -188,6 +198,55 @@ impl Estimate {
     pub fn duck_ns(&self) -> f64 {
         self.duck_observed_ns
             .unwrap_or(cost::DUCK_FIXED_NS + self.duck_rows * cost::DUCK_NS_PER_ROW)
+    }
+}
+
+/// For each index in `sqlite_stat4`, how many rows its most common value has: one number for the first column, the next
+/// for the first two, and so on. SQLite keeps the most common values among its samples, so this is the largest count. NULL
+/// does not count: no `=` finds it, and a column that is mostly empty would look like one with a very common value.
+#[derive(Debug, Default)]
+pub(crate) struct Skew {
+    rows: HashMap<String, Vec<f64>>,
+    tables: HashSet<String>,
+}
+
+/// How long the counts are kept: a second `ANALYZE` changes no schema version.
+const SKEW_KEPT: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Skew {
+    fn read(c: &Connection) -> Result<Skew> {
+        let mut skew = Skew::default();
+        let there: bool = c.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat4')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !there {
+            return Ok(skew);
+        }
+        // a sample is a row in SQLite's record format: the length of its header, then the type of each column (0 is NULL)
+        let mut st = c.conn.prepare(
+            "SELECT lower(tbl), idx, neq, substr(sample, 2, 1) = x'00' FROM main.sqlite_stat4 \
+             WHERE tbl IS NOT NULL AND idx IS NOT NULL AND neq IS NOT NULL AND sample IS NOT NULL",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (table, index, counts, null): (String, String, String, bool) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            skew.tables.insert(table);
+            if null {
+                continue;
+            }
+            let most = skew.rows.entry(index.to_lowercase()).or_default();
+            for (at, n) in counts.split_whitespace().enumerate() {
+                let n: f64 = n.parse().unwrap_or(0.0);
+                match most.get_mut(at) {
+                    Some(m) => *m = m.max(n),
+                    None => most.push(n),
+                }
+            }
+        }
+        Ok(skew)
     }
 }
 
@@ -454,6 +513,21 @@ pub(crate) fn estimate(
         }
     }
 
+    let has_values = !params.is_empty() || crate::routing::has_masked_value(sql);
+    let skew = if has_stat1 && has_values {
+        let mut slot = crate::lock(&facts.skew);
+        match slot.as_ref() {
+            Some((at, skew)) if at.elapsed() < SKEW_KEPT => skew.clone(),
+            _ => {
+                let skew = Arc::new(Skew::read(c)?);
+                *slot = Some((std::time::Instant::now(), skew.clone()));
+                skew
+            }
+        }
+    } else {
+        Default::default()
+    };
+
     // an `EXPLAIN` opens no transaction, so a kept one never sees that the schema changed: the version in its text gives
     // each schema its own statement (the query above has made this connection read the new schema)
     let mut plan = c
@@ -510,8 +584,16 @@ pub(crate) fn estimate(
         && steps.len() == 1
         && !steps[0].search)
         && crate::routing::whole_table(sql, facts);
+    // `x IS ?` finds NULL too, whose rows the counts leave out: it is judged for each value
+    let is_value = words.iter().enumerate().any(|(i, w)| {
+        let next = |n: usize| words.get(i + n).map(String::as_str);
+        w == "is"
+            && next(1) != Some("null")
+            && (next(1) != Some("not") || next(2) == Some("distinct"))
+    });
+    let (mut by_value, mut most_common_ns) = (false, 0.0);
     for steps in groups.values() {
-        let mut loops = 1.0_f64;
+        let (mut loops, mut most_loops) = (1.0_f64, 1.0_f64);
         for s in steps {
             let Some(table) = resolve(&s.name, tables, &words) else {
                 // a subquery that is read a second time, at another place of the plan, or under an alias (`FROM
@@ -562,6 +644,21 @@ pub(crate) fn estimate(
                 }
             };
             let per_loop = per_loop.min(n).max(0.0);
+            // the same step for the most common value. One row by its rowid is one row for each value. A partial index serves
+            // some values only, and a range can be any part of the table
+            let one_row = s.search && s.rowid && !s.range;
+            let in_part = s.index.as_ref().is_some_and(|i| facts.partial.contains(i));
+            let common = s.index.as_ref().and_then(|i| skew.rows.get(i));
+            let most_per_loop = if in_part || (s.search && s.range) {
+                n.max(per_loop)
+            } else if let (Some(v), true) = (common, s.search && s.eq > 0) {
+                v.get(s.eq - 1).copied().unwrap_or(1.0).max(per_loop)
+            } else {
+                per_loop
+            };
+            by_value |= has_values
+                && !one_row
+                && (facts.partial_tables.contains(&table) || skew.tables.contains(&table));
             let row_ns = if s.covering && !s.search {
                 cost::SQLITE_NS_PER_COVERED_ROW
             } else {
@@ -569,14 +666,31 @@ pub(crate) fn estimate(
             };
             est.touched += loops * per_loop;
             est.sqlite_ns += loops * per_loop * row_ns;
+            let most_row_ns = if most_per_loop > per_loop || in_part {
+                cost::SQLITE_NS_PER_ROW
+            } else {
+                row_ns
+            };
+            most_common_ns += most_loops * most_per_loop * most_row_ns;
             if !s.first_only {
                 loops *= per_loop.max(1.0);
+                most_loops *= most_per_loop.max(1.0);
             }
             if read.insert(table) {
                 est.duck_rows += n;
             }
         }
     }
+    // a statement that stays on SQLite with the most common value stays there with every value: when SQLite picks another
+    // plan for one, it is because it expects that plan to cost less
+    est.varies = by_value
+        && (is_value || {
+            let most_common = Estimate {
+                sqlite_ns: most_common_ns,
+                ..est.clone()
+            };
+            decide(&most_common, 0, 0.0).duckdb
+        });
     Ok(Ok(Some(est)))
 }
 
@@ -827,6 +941,7 @@ mod tests {
             touched: 1e6,
             duck_observed_ns: None,
             may_end_early: false,
+            varies: false,
             whole_table: false,
         }
     }
@@ -838,6 +953,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            varies: false,
             whole_table: false,
         }
     }
@@ -870,6 +986,7 @@ mod tests {
             touched: 10.0,
             duck_observed_ns: None,
             may_end_early: false,
+            varies: false,
             whole_table: false,
         };
         // predicted: no saving at all, so it never leaves SQLite, whatever is missed
@@ -978,6 +1095,7 @@ mod tests {
                         touched: 1e6,
                         duck_observed_ns: None,
                         may_end_early: false,
+                        varies: false,
                         whole_table: false,
                     };
                     n

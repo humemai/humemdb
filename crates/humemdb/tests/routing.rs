@@ -2043,7 +2043,7 @@ fn a_table_that_grew_without_a_copy_is_sized_again_and_starts_one_build() {
 }
 
 #[test]
-fn an_estimate_is_kept_per_binding_when_a_partial_index_can_change_the_plan() {
+fn each_value_is_judged_for_itself_when_a_partial_index_can_change_the_plan() {
     let dir = scratch("auto-binding");
     let db = Database::open(dir.join("b.db")).unwrap();
     db.execute_batch(

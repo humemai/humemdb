@@ -282,6 +282,7 @@ dependencies = [
  "fallible-iterator",
  "humemdb-cypher",
  "humemdb-vector",
+ "humemdb-vector-form",
  "libsqlite3-sys",
  "rusqlite",
  "serde",
@@ -295,6 +296,7 @@ name = "humemdb-cypher"
 version = "0.8.1"
 dependencies = [
  "decypher",
+ "humemdb-vector-form",
 ]
 
 [[package]]
@@ -314,8 +316,16 @@ dependencies = [
  "diskann-utils",
  "diskann-vector",
  "diskann-wide",
+ "humemdb-vector-form",
  "parking_lot",
  "rusqlite",
+]
+
+[[package]]
+name = "humemdb-vector-form"
+version = "0.8.1"
+dependencies = [
+ "half",
 ]
 
 [[package]]

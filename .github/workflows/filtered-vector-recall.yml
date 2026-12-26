@@ -15,6 +15,7 @@ on:
       - ".github/workflows/filtered-vector-recall.yml"
       - "crates/humemdb/src/**"
       - "crates/humemdb-vector/src/**"
+      - "crates/humemdb-vector-form/src/**"
       - "crates/humemdb/Cargo.toml"
       - "Cargo.lock"
   pull_request:
@@ -23,6 +24,7 @@ on:
       - ".github/workflows/filtered-vector-recall.yml"
       - "crates/humemdb/src/**"
       - "crates/humemdb-vector/src/**"
+      - "crates/humemdb-vector-form/src/**"
       - "crates/humemdb/Cargo.toml"
       - "Cargo.lock"
   workflow_dispatch:

@@ -23,11 +23,11 @@ for f in run_ab.sh measure.py summary.py; do git -C "$repo" show "HEAD:bench/vec
     printf 'K_BASE_SHA256=57b355849f913305452c8d93a6a271334eb9bd36fef622395bae9e4a8515b9c4\n'
     printf 'K_QUERIES_SHA256=b695b4e50b09a3eecdbb678f0548eabcc5b3bcd9e9a618a0153db218ee5ceffe\n'
     cases=""
-    for n in 10000 100000 250000; do for dim in 384 768; do for m in cosine l2; do cases+="$n:$dim:$m "; done; done; done
+    for n in 10000 30000 100000 250000; do for dim in 384 768; do for m in cosine l2; do cases+="$n:$dim:$m "; done; done; done
     printf 'K_CASES="%s"\n' "${cases% }"
     printf 'K_CASES_WRITE="10000:768:cosine 100000:384:cosine 100000:768:cosine 250000:768:cosine"\n'
     printf 'K_CASES_CHURN="100000:768:cosine 250000:768:cosine"\n'
-    printf 'K_CASE_CONVERT=100000:384:cosine\nK_SECONDS=10\n'
+    printf 'K_SECONDS=10\n'
 } >"$target/config.env"
 (cd "$target" && sha256sum run_ab.sh measure.py summary.py config.env >SHA256SUMS)
 echo "kit written to $target for B = $commit"

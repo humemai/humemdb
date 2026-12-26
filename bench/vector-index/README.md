@@ -18,7 +18,7 @@ It writes its database into `DIRECTORY`, which needs about three times the size 
 
 ## The kit: beside HumemDB 0.7.0
 
-`kit/` measures the vector index of a commit (arm B) against that of HumemDB 0.7.0, vec1 flat (arm A, the published wheel), through the Python package: the same tables, the same statements, the same questions. Each answer is checked against an exact search.
+`kit/` measures the vector index of a commit (arm B) against that of HumemDB 0.7.0, vec1 flat (arm A, the published wheel), through the Python package: the same tables, the same statements, the same questions. Each answer is checked against an exact search. Arm G is B built to walk the graph at every size; only its searches are measured, and beside B they show from how many rows the graph is faster than comparing every row.
 
 | cell | what it measures |
 | --- | --- |
@@ -26,7 +26,6 @@ It writes its database into `DIRECTORY`, which needs about three times the size 
 | `first_search`, `search` | the first search of a new connection, then searches with no filter and with filters that keep 10% and 1% of the rows: time, recall@10, memory |
 | `write_single`, `write_batch`, `write_end` | insert, update, and delete, one and 1,000 in a transaction, with the index and without one, on disk |
 | `churn` | searches alone, then while another process writes |
-| `convert`, `kill`, `after_kill` | the first open of a file of 0.7.0, and the same file when that open is killed |
 
 768 numbers is `wiki-cohere-768`; 384 is clustered vectors with a fixed seed. DuckDB is off.
 

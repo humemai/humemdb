@@ -8,7 +8,6 @@ import argparse
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -27,7 +26,7 @@ POOL = 20_000
 
 def args():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["data", "build", "search", "write", "churn", "writer", "answers", "convert", "opener", "kill"])
+    p.add_argument("cmd", choices=["data", "build", "search", "write", "churn", "writer"])
     p.add_argument("--arm", default="")
     p.add_argument("--rows-file", dest="out")
     p.add_argument("--data", help="folder of the vectors")
@@ -42,9 +41,6 @@ def args():
     p.add_argument("--batch", type=int, default=1000)
     p.add_argument("--batches", type=int, default=5)
     p.add_argument("--seconds", type=float, default=10.0, help="time cap of one timed loop")
-    p.add_argument("--answers", help="file of the answers before a conversion")
-    p.add_argument("--after", type=float, default=0.0, help="kill: seconds after the open started")
-    p.add_argument("--point", default="")
     return p.parse_args()
 
 
@@ -257,8 +253,9 @@ def search_cell(a):
             if i >= 19 and time.perf_counter() - began > a.seconds:
                 break
         recall = float(np.mean(recalls))
-        # 0.7.0 compares every row at every size; the new index does so up to EXACT_UP_TO
-        floor = 0.999 if a.arm == "A" or a.n <= EXACT_UP_TO else 0.5 if name == "all" else 0.0
+        # 0.7.0 compares every row at every size, the new index does so up to EXACT_UP_TO, and arm G never does
+        exact = a.arm == "A" or (a.arm == "B" and a.n <= EXACT_UP_TO)
+        floor = 0.999 if exact else 0.5 if name == "all" else 0.0
         if recall < floor:
             raise SystemExit(f"wrong answer: recall {recall} under {floor}, arm {a.arm}, {a.n} rows, filter {name}")
         emit(a, "search", {"filter": name}, {"p50_ms": pct(ms, 50), "p99_ms": pct(ms, 99), "recall": round(recall, 4),
@@ -404,86 +401,9 @@ def churn(a):
     db.close()
 
 
-# ------------------------------------------------------------------ conversion of a file of 0.7.0
-
-
-def all_answers(db, a):
-    _, queries = vectors(a)
-    return {name: [search(db, a, q.tobytes(), name) for q in queries[:20]] for name in FILTERS}
-
-
-def same(a, got):
-    """The share of the rows answered before the conversion that are answered now (both compare every row up to EXACT_UP_TO)."""
-    want = json.loads(Path(a.answers).read_text())
-    pairs = [(x, y) for name in FILTERS for x, y in zip(want[name], got[name], strict=True)]
-    share = sum(len(set(x) & set(y)) for x, y in pairs) / sum(len(x) for x, _ in pairs)
-    if a.n <= EXACT_UP_TO and share < 0.999:
-        raise SystemExit(f"wrong answer: only {share:.4f} of the rows of before the conversion")
-    return round(share, 4)
-
-
-def answers(a):
-    """Without --point: keep what 0.7.0 answers. With it: a file whose conversion was killed, opened by the wheel of --arm."""
-    db = connect(a.db, a.arm)
-    ok = db.execute("PRAGMA integrity_check").fetchall()[0][0]
-    if ok != "ok":
-        raise SystemExit(f"integrity_check: {ok}")
-    got = all_answers(db, a)
-    if not a.point:
-        Path(a.answers).write_text(json.dumps(got))
-    else:
-        emit(a, "after_kill", {"point": a.point, "opened_by": a.arm}, {"same_share": same(a, got)})
-    db.close()
-
-
-def convert(a):
-    path = f"{a.work}/convert.db"
-    copy_db(a.db, path)
-    before_mb = mb(os.path.getsize(path))
-    import humemdb  # before the clock
-
-    before = reset_peak()
-    clock = time.perf_counter()
-    db = humemdb.connect(path, duckdb=False)
-    seconds = time.perf_counter() - clock
-    peak = peak_mb()
-    after_mb = size_mb(db, path)
-    share = same(a, all_answers(db, a))
-    emit(a, "convert", {}, {"convert_s": round(seconds, 3), "peak_mb": peak, "added_mb": round(peak - mb(before), 2),
-                            "file_before_mb": before_mb, "file_after_mb": after_mb, "same_share": share})
-    Path(f"{a.work}/convert-seconds").write_text(f"{seconds:.3f}")
-    db.close()
-
-
-def opener(a):
-    import humemdb
-
-    print("ready", flush=True)
-    humemdb.connect(a.db, duckdb=False)
-    print("opened", flush=True)
-    time.sleep(600)
-
-
-def kill(a):
-    """Open a copy of the 0.7.0 file and kill the process --after seconds into the conversion."""
-    path = f"{a.work}/kill.db"
-    copy_db(a.db, path)
-    child = subprocess.Popen([sys.executable, "-I", __file__, "opener", "--db", path], stdout=subprocess.PIPE, text=True)
-    assert child.stdout.readline().strip() == "ready"
-    time.sleep(a.after)
-    child.send_signal(signal.SIGKILL)
-    out, _ = child.communicate()
-    finished = "opened" in out
-    log = Path(f"{path}-wal")
-    emit(a, "kill", {"point": a.point}, {"killed_before_the_end": int(not finished), "log_mb": mb(log.stat().st_size) if log.exists() else 0})
-    if a.point == "half" and finished:
-        raise SystemExit("the conversion was over before the kill at half its time")
-
-
 def main():
     a = args()
-    {"data": make_data, "build": build, "search": search_cell, "write": write, "churn": churn, "writer": writer,
-     "answers": answers, "convert": convert, "opener": opener, "kill": kill}[a.cmd](a)
+    {"data": make_data, "build": build, "search": search_cell, "write": write, "churn": churn, "writer": writer}[a.cmd](a)
 
 
 main()

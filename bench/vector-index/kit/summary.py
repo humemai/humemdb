@@ -24,19 +24,19 @@ def main():
                     continue
                 arms = cells.setdefault(row["cell"], {}).setdefault((key, name), {})
                 arms.setdefault(row["arm"], [None] * len(rounds))[r] = value
-    print(f"# Vector index: A = HumemDB 0.7.0, B = the new index ({len(rounds)} round(s), medians)\n")
-    print("Times in ms or s and sizes in MB (10^6 bytes), as the name of the number says. recall and same_share are shares of 1.")
+    print(f"# Vector index: A = HumemDB 0.7.0, B = the new index, G = B that walks the graph at every size ({len(rounds)} round(s), medians)\n")
+    print("Times in ms or s and sizes in MB (10^6 bytes), as the name of the number says. recall is a share of 1.")
     for cell, lines in cells.items():
-        print(f"\n## {cell}\n\n| case | number | A | B | B/A | A runs | B runs |\n|---|---|---|---|---|---|---|")
+        print(f"\n## {cell}\n\n| case | number | A | B | G | B/A | G/B | A runs | B runs | G runs |\n|---|---|---|---|---|---|---|---|---|---|")
         for (key, name), arms in lines.items():
             med, runs = {}, {}
-            for arm in ("A", "B"):
+            for arm in ("A", "B", "G"):
                 have = [v for v in arms.get(arm, []) if v is not None]
                 med[arm] = statistics.median(have) if have else None
                 runs[arm] = ", ".join("missing" if v is None else f"{v:g}" for v in arms.get(arm, []))
-            ratio = f"{med['B'] / med['A']:.3f}" if med["A"] and med["B"] is not None else ""
+            ratio = {(x, y): f"{med[x] / med[y]:.3f}" if med[y] and med[x] is not None else "" for x, y in (("B", "A"), ("G", "B"))}
             shown = {arm: "" if v is None else f"{v:g}" for arm, v in med.items()}
-            print(f"| {key} | {name} | {shown['A']} | {shown['B']} | {ratio} | {runs['A']} | {runs['B']} |")
+            print(f"| {key} | {name} | {shown['A']} | {shown['B']} | {shown['G']} | {ratio['B', 'A']} | {ratio['G', 'B']} | {runs['A']} | {runs['B']} | {runs['G']} |")
 
 
 main()

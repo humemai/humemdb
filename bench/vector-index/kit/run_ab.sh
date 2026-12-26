@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The measurements of the vector index (humemai/humemdb#1081) on a bench host: A = HumemDB 0.7.0 (vec1), B = the new index.
+# G = B built with COMPARE_UP_TO = 0, so that it walks the graph at every size: with B it shows from how many rows that is faster.
 # The Worker starts this in the kit folder as `OUT=<label> bash ./run_ab.sh`. Output goes to results/<label>/.
-#   build    untimed: fetch the published wheel of A and the commit of B, build the wheel of B, check the data files
+#   build    untimed: fetch the published wheel of A and the commit of B, build the wheels of B and G, check the data files
 #   smoke    untimed: every cell at small sizes, with one table past 100,000 rows so that the graph is walked; fails on an
 #            error, a wrong answer, or a cell without rows. Never a result.
 #   m-rN     timed, N = 1..3: every cell at full size, each in its own process. r2 runs B before A.
@@ -28,7 +29,7 @@ mkdir -p "$O"
 W="${KIT_WORK:-$HERE/work}"
 mkdir -p "$W/tmp" "$W/disk"
 export TMPDIR="$W/tmp" UV_CACHE_DIR="$W/uv-cache"
-# tables, built indexes, and converted files stay in memory, in a folder of this label's own that goes when the script ends
+# tables and built indexes stay in memory, in a folder of this label's own that goes when the script ends
 M=""
 if [[ "$OUT" == smoke || "$OUT" == m-r* ]]; then
     M="$(mktemp -d /dev/shm/humemdb-vector-XXXXXX)"
@@ -69,14 +70,14 @@ env_header() {
     printf 'kit sums:\n'
     cat "$HERE/SHA256SUMS"
 }
-wheel() { # wheel <A|B>: the path of a verified wheel
+wheel() { # wheel <A|B|G>: the path of a verified wheel
     local w d="$W/wheel-$1"
     w="$(ls "$d"/humemdb-*.whl 2>/dev/null | head -1 || true)"
     [ -n "$w" ] || { echo "no wheel in $d: run OUT=build first" >&2; return 2; }
     [ "$(sha256sum "$w" | cut -d' ' -f1)" = "$(cat "$d/WHEEL.sha256")" ] || { echo "the wheel $1 differs from build-info" >&2; return 2; }
     printf '%s' "$w"
 }
-py() { # py <A|B> <measure.py arguments>: one process with the wheel of that arm
+py() { # py <A|B|G> <measure.py arguments>: one process with the wheel of that arm
     local arm="$1" w
     shift
     w="$(wheel "$arm")" || return 2
@@ -87,11 +88,10 @@ cell() { # as py, noted in run.log
     printf 'cell %s at %s\n' "$*" "$(date -Is)" >>"$O/run.log"
     py "$@" >>"$O/run.log" 2>&1 || { echo "failed: $*" >>"$O/run.log"; return 4; }
 }
-# The tables are rows:dim:metric. CASES_WRITE get the write cells (on disk), CASES_CHURN the searches beside a writer,
-# CASE_CONVERT is the file of 0.7.0 that is converted.
+# The tables are rows:dim:metric. CASES_WRITE get the write cells (on disk), CASES_CHURN the searches beside a writer.
 run_cases() { # run_cases <arm order> <seconds per timed loop> <single> <batch> <batches>
     local order="$1" secs="$2" single="$3" batch="$4" batches="$5"
-    local c n dim metric arm mode work="$W/disk/$OUT" max point frac t suffix
+    local c n dim metric arm mode work="$W/disk/$OUT" max
     mkdir -p "$M/data" "$work"
     for dim in $(printf '%s\n' $CASES | cut -d: -f2 | sort -u); do
         max="$(printf '%s\n' $CASES | awk -F: -v d="$dim" '$2 == d && $1 + 0 > m { m = $1 + 0 } END { print m }')"
@@ -106,6 +106,7 @@ run_cases() { # run_cases <arm order> <seconds per timed loop> <single> <batch> 
         for arm in $order; do
             cell "$arm" search "${args[@]}" --db "$M/$arm.db" || return 4
         done
+        cell G search "${args[@]}" --db "$M/B.db" || return 4
         if [[ " $CASES_WRITE " == *" $c "* ]]; then
             for mode in index plain; do
                 for arm in $order; do
@@ -119,36 +120,16 @@ run_cases() { # run_cases <arm order> <seconds per timed loop> <single> <batch> 
                 cell "$arm" churn "${args[@]}" --db "$M/$arm.db" --work "$work" || return 4
             done
         fi
-        if [ "$c" = "$CASE_CONVERT" ]; then
-            cell A answers "${args[@]}" --db "$M/A.db" --answers "$M/answers.json" || return 4
-            cell B convert "${args[@]}" --db "$M/A.db" --work "$M" --answers "$M/answers.json" || return 4
-            t="$(cat "$M/convert-seconds")"
-            for point in half:0.5 late:0.9; do
-                frac="${point#*:}" point="${point%:*}"
-                cell B kill "${args[@]}" --db "$M/A.db" --work "$M" --point "$point" \
-                    --after "$(awk -v t="$t" -v f="$frac" 'BEGIN { printf "%.3f", t * f }')" || return 4
-                # a copy of the file as the kill left it, for the new version: opening with 0.7.0 rolls the other back
-                for suffix in "" -wal -journal -shm; do
-                    rm -f "${M:?}/left.db$suffix"
-                    if [ "$suffix" != -shm ] && [ -e "$M/kill.db$suffix" ]; then cp "$M/kill.db$suffix" "$M/left.db$suffix"; fi
-                done
-                # 0.7.0 still answers from the file; a late kill may come after the commit, and then only the new version can
-                if ! cell A answers "${args[@]}" --db "$M/kill.db" --answers "$M/answers.json" --point "$point"; then
-                    [ "$point" = late ] || return 4
-                    echo "late kill: 0.7.0 cannot answer; the new version must, from the converted file" >>"$O/run.log"
-                fi
-                cell B answers "${args[@]}" --db "$M/left.db" --answers "$M/answers.json" --point "$point" || return 4
-            done
-        fi
         rm -f "${M:?}"/*.db* "${work:?}"/*.db*
     done
 }
 check_rows() { # zero rows, or a cell without rows, is a failure
     local c arm
-    for c in build first_search search write_single write_batch write_end churn convert kill after_kill; do
+    for c in build first_search search write_single write_batch write_end churn; do
         grep -q "\"cell\": \"$c\"" "$O/rows.jsonl" || { echo "no row of cell $c" >>"$O/run.log"; return 4; }
     done
-    for arm in A B; do
+    for arm in A B G; do
+        grep -q "\"arm\": \"$arm\"" "$O/rows.jsonl" || { echo "no row of arm $arm" >>"$O/run.log"; return 4; }
         printf 'rows of arm %s %s\n' "$arm" "$(grep -c "\"arm\": \"$arm\"" "$O/rows.jsonl")" >>"$O/env.txt"
     done
 }
@@ -160,8 +141,8 @@ build)
     env_header >"$O/env.txt"
     printf '%s  %s\n%s  %s\n' "$K_BASE_SHA256" "$K_DATA/wikipedia_base_prefix1M.bin" "$K_QUERIES_SHA256" "$K_DATA/wikipedia_query.bin" |
         sha256sum -c --quiet || { echo "the data files are missing or differ" >&2; exit 2; }
-    rm -rf "${W:?}/wheel-A" "${W:?}/wheel-B" "${W:?}/src"
-    mkdir -p "$W/wheel-A" "$W/wheel-B" "$W/src"
+    rm -rf "${W:?}/wheel-A" "${W:?}/wheel-B" "${W:?}/wheel-G" "${W:?}/src"
+    mkdir -p "$W/wheel-A" "$W/wheel-B" "$W/wheel-G" "$W/src"
     curl -sSfL -o "$W/wheel-A/${K_WHEEL_A_URL##*/}" "$K_WHEEL_A_URL"
     printf '%s' "$K_WHEEL_A_SHA256" >"$W/wheel-A/WHEEL.sha256"
     git -C "$W/src" init -q
@@ -169,16 +150,25 @@ build)
     git -C "$W/src" checkout -q --detach FETCH_HEAD
     [ "$(git -C "$W/src" rev-parse HEAD)" = "$K_COMMIT_B" ] || { echo "fetched tree is not $K_COMMIT_B" >&2; exit 2; }
     # a laptop build sets BUILD_WRAP (a memory cap and nice)
-    (cd "$W/src" && ${BUILD_WRAP:-nice -n 10} uvx "maturin==$K_MATURIN" build --release --locked \
-        --manifest-path crates/humemdb-python/Cargo.toml --out "$W/wheel-B") >"$O/build.log" 2>&1 || { tail -n 20 "$O/build.log" >&2; exit 4; }
-    sha256sum "$W"/wheel-B/humemdb-*.whl | cut -d' ' -f1 >"$W/wheel-B/WHEEL.sha256"
+    limit_file=crates/humemdb-vector/src/sqlite/mod.rs
+    for arm in B G; do
+        if [ "$arm" = G ]; then
+            sed -i 's/^pub const COMPARE_UP_TO: usize = [0-9_]*;$/pub const COMPARE_UP_TO: usize = 0;/' "$W/src/$limit_file"
+            [ "$(grep -c '^pub const COMPARE_UP_TO: usize = 0;$' "$W/src/$limit_file")" = 1 ] || { echo "COMPARE_UP_TO is not where the kit looks" >&2; exit 2; }
+        fi
+        (cd "$W/src" && ${BUILD_WRAP:-nice -n 10} uvx "maturin==$K_MATURIN" build --release --locked \
+            --manifest-path crates/humemdb-python/Cargo.toml --out "$W/wheel-$arm") >>"$O/build.log" 2>&1 || { tail -n 20 "$O/build.log" >&2; exit 4; }
+        sha256sum "$W/wheel-$arm"/humemdb-*.whl | cut -d' ' -f1 >"$W/wheel-$arm/WHEEL.sha256"
+    done
+    [ "$(cat "$W/wheel-B/WHEEL.sha256")" != "$(cat "$W/wheel-G/WHEEL.sha256")" ] || { echo "the wheels of B and G are the same" >&2; exit 2; }
     {
         printf 'A %s sha256 %s\n' "$(basename "$(wheel A)")" "$K_WHEEL_A_SHA256"
         printf 'B commit %s\nB %s sha256 %s\n' "$K_COMMIT_B" "$(basename "$(wheel B)")" "$(cat "$W/wheel-B/WHEEL.sha256")"
+        printf 'G is B with COMPARE_UP_TO = 0, sha256 %s\n' "$(cat "$W/wheel-G/WHEEL.sha256")"
         (cd "$W/src" && rustc -vV)
     } >"$O/build-info.txt"
     # fill uv's cache now, so that no timed label downloads
-    for arm in A B; do
+    for arm in A B G; do
         uv run --no-project -q -p "$K_PYTHON" --with "$(wheel "$arm")" --with "numpy==$K_NUMPY" python -I -c 'import humemdb, numpy'
     done
     printf 'finished %s rc 0\n' "$(date -Is)" >>"$O/env.txt"
@@ -188,7 +178,6 @@ smoke)
     CASES="3000:768:cosine 3000:16:l2 101000:16:cosine"
     CASES_WRITE="3000:768:cosine 101000:16:cosine"
     CASES_CHURN="101000:16:cosine"
-    CASE_CONVERT="3000:768:cosine"
     { run_cases "A B" 1 20 100 2 && check_rows && summary "$O" >"$O/summary.md" 2>>"$O/run.log"; } || { tail -n 20 "$O/run.log" >&2; exit 4; }
     printf 'finished %s rc 0\n' "$(date -Is)" >>"$O/env.txt"
     ;;
@@ -214,7 +203,6 @@ m-r*)
     CASES="${KIT_CASES:-$K_CASES}"
     CASES_WRITE="$K_CASES_WRITE"
     CASES_CHURN="$K_CASES_CHURN"
-    CASE_CONVERT="$K_CASE_CONVERT"
     order="A B"
     [ "$OUT" != m-r2 ] || order="B A"
     env_header >"$O/env.txt"

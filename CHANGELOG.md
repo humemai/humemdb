@@ -5,12 +5,20 @@
 Read these before you upgrade:
 
 - A file made by 0.6.0 opens with no migration.
-- A deleted row is now overwritten in the database file. It costs some extra writing. The item on `PRAGMA secure_delete` says what it does not clear.
+- A deleted row is now overwritten in the database file. It costs some extra writing. Other places can still hold the row, such as a full-text index, the `-wal` file, and the `-duckdb` files: [how to remove its data completely](docs/transactions.md#deleted-rows).
+- If you imported text or numbers into a column declared `BYTEA`, `BINARY`, or `VARBINARY`, and that column is a key, convert it before you import again: `UPDATE t SET k = CAST(k AS BLOB) WHERE typeof(k) <> 'blob'`. The import now stores bytes there, so it would not find the old rows and would add them a second time.
+- With the default `durability="relaxed"`, a power cut can lose more of the newest commits: normally up to 4,000 pages of log, not 1,000. `PRAGMA wal_autocheckpoint = 1000` gives the old value back, and `durability="strict"` loses none.
 - A column declared `JSON` now reads in Cypher as the list or map that it holds, not as a string, and a float can no longer be written to it. For a column of numbers, declare it `REAL` or `INTEGER`.
 - `IN` over a stored value that is no list takes it as a list of that one value.
 - A Cypher statement that compares bytes, or a float32 array, inside a list or a map parameter is refused. It used to find nothing and say nothing.
+- In Cypher, `duration.inDays(a, b)` of two datetimes counts whole periods of 24 hours, not calendar days. For calendar days, write `duration.inDays(date(a), date(b))`. A stored date that is not in the standard form, such as `2026-01-31 09:30:00`, is now an error there.
+- `any`, `all`, `none`, and `single` over a list parameter that is null give null.
+- Some Cypher that gave a wrong answer is now refused: `coalesce()` and `CASE` with a node or a relationship in a branch, `size()` or `head()` of a node, and a pattern predicate beside an aggregation that reads a variable which is not a grouping key.
 - The Arrow export of a Cypher result gives a vector as a list of `float32`, not as JSON text.
 - With `open_graph=True`: one `MATCH` uses a relationship once also when one pattern names its type and another does not, and `id(r)` is the same from every pattern. An id that you stored from a pattern without a type has to be read again.
+- A Rust program that runs the SQL that the Cypher compiler gives on its own connection must register the collation `humemdb_any_depth`: the item on `shortestPath()`.
+
+## What changed
 
 - With the `analytics` feature, plain reads of one table, such as `SELECT * FROM t` in a nightly export, no longer start the DuckDB copy or count towards it, and no longer catch it up. One of every column runs on SQLite also when there is a copy, since SQLite is faster at it ([#985](https://github.com/humemai/humemdb/issues/985)).
 - A read-only transaction: `with conn.transaction(read_only=True):` in Python, `Database::read_transaction` and `Database::begin_read` in Rust. Every SQL and Cypher read in it sees the database as it was when the block began, also while another connection or process commits, and it takes no write lock. `BEGIN` still takes the write lock. A long one keeps the WAL file from shrinking ([read-only transactions](docs/transactions.md#read-only-transactions), [#1016](https://github.com/humemai/humemdb/issues/1016)).

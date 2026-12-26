@@ -32,7 +32,7 @@ IntegrityError constraint
 
 | Code | What happened |
 |---|---|
-| `busy` | the writer or the file stayed busy, or the schema changed under the statement: nothing was written, run it again |
+| `busy` | the writer or the file stayed busy, or the schema changed under the statement: the statement wrote nothing and can run again. In a script outside a transaction, the statements before it may be committed |
 | `constraint` | a constraint of a table or of the graph failed |
 | `corrupt` | the file is damaged |
 | `data` | a value or an input file cannot be taken |

@@ -169,6 +169,9 @@ fn by_neo4j_code(code: &str) -> &'static str {
         "data"
     } else if ends("SyntaxError") {
         "syntax"
+    } else if code == "DuckDB" || code == "InternalError" {
+        // a failure of an engine, not of the statement
+        "internal"
     } else {
         "invalid"
     }

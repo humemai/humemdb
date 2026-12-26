@@ -3660,7 +3660,7 @@ impl Connection {
         let Some(parsed) = vector_sql::parse_create_index(sql) else {
             return Ok(Some(sql.to_owned()));
         };
-        let mut c = parsed.map_err(|why| Error::Misuse(why.into()))?;
+        let mut c = parsed.map_err(write_instead)?;
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
         if self.shadowed_by_temp(&c.table)? {
@@ -3718,7 +3718,10 @@ impl Connection {
         // (an index that does not fit its table is no success: it is refused, #817)
         if c.if_not_exists && name_taken(&c.name)? {
             if let Some(fix) = mapping.broken_index(&c.name) {
-                return Err(Error::Misuse(fix.into()));
+                return Err(Error::Misuse(Message::fix_from(
+                    fix,
+                    "Make the index again",
+                )));
             }
             return Ok(None);
         }
@@ -3858,7 +3861,10 @@ impl Connection {
             })?;
             // an index that does not fit its table answers from the old one: refused (#817)
             if let Some(fix) = mapping.broken_index(&found.name) {
-                *failure.borrow_mut() = Some(Error::Misuse(fix.into()));
+                *failure.borrow_mut() = Some(Error::Misuse(Message::fix_from(
+                    fix,
+                    "Make the index again",
+                )));
                 return None;
             }
             let node = mapping

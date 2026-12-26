@@ -264,6 +264,7 @@ fn make(
     metric: Metric,
 ) -> Result<()> {
     check_name(name)?;
+    write::refuse_shadows(conn)?;
     if dimensions == Some(0) {
         return Err(fail("a vector has at least one dimension"));
     }
@@ -420,7 +421,16 @@ pub fn compared_bytes(conn: &Connection, limit: usize) -> Result<u64> {
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.
 pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
-    if !has_index(conn, name)? {
+    // with no record of the caller's own, the table must also say that it is an index's
+    let marked = || {
+        let meta = format!("{}_meta", index::prefix(name));
+        conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM main.{meta} WHERE k = 'incarnation')"),
+            [],
+            |r| r.get(0),
+        )
+    };
+    if !(has_index(conn, name)? && marked()?) {
         return Err(fail(format!("no index '{name}'")));
     }
     drop_remains(conn, name)

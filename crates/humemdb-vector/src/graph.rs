@@ -166,7 +166,8 @@ impl Coder {
 /// The start point of a graph, from `sample`, different rows of `dim` numbers that [`prepare`] made, and the middle distance of the
 /// sample from it. The point is the mean of the rows [`AROUND`] the middle of the sample, where the middle is that of each dimension by
 /// itself, so that one row far from the rest does not move it. Where that mean is a row of the sample, more rows are taken in until it
-/// is none: a row that is deleted leaves no copy behind.
+/// is none, and where the sample has no more, the mean is moved by a small part of the usual distance until it is none: a row that is
+/// deleted leaves no copy behind.
 pub(crate) fn middle(sample: &[f32], dim: usize, cosine: bool) -> ANNResult<(Vec<f32>, f64)> {
     let rows = sample.len() / dim;
     if rows == 0 {
@@ -207,11 +208,33 @@ pub(crate) fn middle(sample: &[f32], dim: usize, cosine: bool) -> ANNResult<(Vec
             break;
         }
     }
-    let mut far: Vec<f64> = near.iter().map(|(_, r)| off(r, &point)).collect();
-    let usual = far
-        .select_nth_unstable_by(rows / 2, f64::total_cmp)
-        .1
-        .sqrt();
+    let usual = |point: &[f32]| {
+        let mut far: Vec<f64> = near.iter().map(|(_, r)| off(r, point)).collect();
+        far.select_nth_unstable_by(rows / 2, f64::total_cmp)
+            .1
+            .sqrt()
+    };
+    let is_row = |point: &[f32]| sample.chunks_exact(dim).any(|r| r == point);
+    if is_row(&point) {
+        let mean = point.clone();
+        let mut step = match usual(&mean) {
+            d if d > 0.0 => d * 1e-3,
+            _ => 1e-3,
+        };
+        // one dimension after another, to both sides, further each time, which also gets past the rounding of large numbers. A
+        // cosine sample of one dimension may have no other point: the tries have an end
+        for i in 0..64 {
+            let mut moved = mean.clone();
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            moved[i / 2 % dim] += (side * step) as f32;
+            point = prepare(moved, cosine);
+            if !is_row(&point) {
+                break;
+            }
+            step *= 1.5;
+        }
+    }
+    let usual = usual(&point);
     Ok((point, usual))
 }
 
@@ -1061,6 +1084,19 @@ mod tests {
         let near = [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 7.0].map(|x| 100.0 + x);
         let far = (0..300).map(|i| if i % 2 == 0 { -1000.0 } else { 1200.0 } + i as f32);
         let sample: Vec<f32> = near.into_iter().chain(far).collect();
+        let (point, _) = middle(&sample, 1, false).unwrap();
+        assert!(!sample.contains(&point[0]), "{point:?}");
+    }
+
+    #[test]
+    fn the_start_point_is_no_row_even_where_every_mean_is_one() {
+        // the mean of each even number of the nearest rows is 1 or -1, of each odd number 0
+        let near = (1..=3).map(|i| i as f32);
+        let far = (4..=128).map(|i| (2 * i) as f32);
+        let sample: Vec<f32> = [0.0]
+            .into_iter()
+            .chain(near.chain(far).flat_map(|x| [x, -x]))
+            .collect();
         let (point, _) = middle(&sample, 1, false).unwrap();
         assert!(!sample.contains(&point[0]), "{point:?}");
     }

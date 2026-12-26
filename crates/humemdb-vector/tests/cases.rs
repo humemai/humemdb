@@ -937,6 +937,53 @@ fn a_table_named_like_a_part_of_the_index_takes_no_write() {
         .execute("INSERT INTO t(id, v) VALUES(302, ?1)", [blob(&v)])
         .unwrap_err();
     assert!(e.to_string().contains("humemdb_vector_transaction"), "{e}");
+    // nor does one that would take the row that says to listen
+    c.execute_batch(
+        "DROP TABLE humemdb_vector_transaction; CREATE TABLE humemdb_vector_transaction(humemdb_listens)",
+    )
+    .unwrap();
+    let e = c
+        .execute("INSERT INTO t(id, v) VALUES(302, ?1)", [blob(&v)])
+        .unwrap_err();
+    assert!(e.to_string().contains("humemdb_vector_transaction"), "{e}");
+    let rows: i64 = c
+        .query_row("SELECT count(*) FROM humemdb_vector_transaction", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    // a temporary table of that name is not in the way
+    c.execute_batch(
+        "DROP TABLE humemdb_vector_transaction; CREATE TEMP TABLE humemdb_vector_transaction(humemdb_listens)",
+    )
+    .unwrap();
+    c.execute("INSERT INTO t(id, v) VALUES(302, ?1)", [blob(&v)])
+        .unwrap();
+    // a view under the name of the search is refused when an index is made
+    c.execute_batch(
+        "DROP TABLE humemdb_vector_transaction; CREATE VIEW Humemdb_Vector_Search AS SELECT 1",
+    )
+    .unwrap();
+    let e = create_index(&c, "j", "t", "v", DIM, Metric::L2).unwrap_err();
+    assert!(e.to_string().contains("Humemdb_Vector_Search"), "{e}");
+}
+
+#[test]
+fn a_table_that_only_looks_like_a_meta_table_is_not_dropped() {
+    let dir = Dir::new("looks");
+    let c = open(&dir.db());
+    c.execute_batch(
+        "CREATE TABLE humemdb_vector_i_meta(k TEXT PRIMARY KEY, v);
+         INSERT INTO humemdb_vector_i_meta VALUES('mine', 1)",
+    )
+    .unwrap();
+    assert!(drop_index(&c, "i").is_err());
+    let rows: i64 = c
+        .query_row("SELECT count(*) FROM humemdb_vector_i_meta", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 1);
 }
 
 #[test]

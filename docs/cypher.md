@@ -169,6 +169,56 @@ An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and 
 | writing back a value read from an open node or relationship, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
 | a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
+## Nodes from `collect()` and `UNWIND`
+
+A list of nodes that a `WITH` collects and the next clause unwinds gives nodes again when a later clause needs them as nodes: to match from them, set them, or delete them (added after 0.6.0):
+
+```python
+result = conn.cypher(
+    """
+    MATCH (:person {name: $name})-[:knows*1..2]->(f:person)
+    WITH collect(DISTINCT f) AS friends
+    UNWIND friends AS friend
+    MATCH (friend)<-[:knows]-(other:person)
+    RETURN friend.name AS friend, other.name AS known_by ORDER BY friend
+    """,
+    name="Ada",
+)
+print(result.data())
+```
+
+```text
+[{'friend': 'Alan', 'known_by': 'Grace'}, {'friend': 'Grace', 'known_by': 'Ada'}]
+```
+
+It runs as `WITH DISTINCT f AS friend`: no list is built, and the `MATCH` after it starts from those nodes and can use the indexes of the relationships. Without `DISTINCT` a node that was collected twice stays two rows. A null is left out, as `collect()` leaves it out, and an empty list gives no row. Relationships work the same way, and so do grouping keys beside the `collect()` (`WITH tag, collect(f) AS friends`). As after any other `MATCH`, the rows come in no fixed order without an `ORDER BY` after it.
+
+This holds when all of these do. Otherwise, and in a statement that only reads their properties, the elements of the list are [values](#values-of-unknown-type-lists-and-nodes-in-lists): their properties can be read, but they cannot be matched, set, or deleted.
+
+| What it needs | If not |
+|---|---|
+| The `UNWIND` comes right after the `WITH`, and no write comes before them | unwind right after the `WITH` |
+| Nothing later reads the list, and no later `WITH *` or `RETURN *` passes it on | read what you need from the node, or `collect()` it again |
+| The `WITH` has no other aggregate (`count(*)` beside it), `ORDER BY`, `SKIP`, `LIMIT`, `WHERE`, or `*` | put them in a `WITH` before or after |
+
+The check for a later read is by name: a label, a string, or a map key with the name of the list counts too, so give the list a name of its own. A node that is only a value can be matched again by its key:
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person) WITH collect(p) AS people
+    UNWIND people AS x
+    MATCH (again:person {id: x.id})-[:knows]->(f:person)
+    RETURN size(people) AS n, x.name AS name, f.name AS friend ORDER BY name
+    """
+)
+print(result.data())
+```
+
+```text
+[{'n': 3, 'name': 'Ada', 'friend': 'Grace'}, {'n': 3, 'name': 'Grace', 'friend': 'Alan'}]
+```
+
 ## Path length and shortestPath
 
 Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A variable-length path gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with or without an upper bound, any relationship types, and either direction or both.
@@ -574,7 +624,7 @@ A value that the statement gives no type (a key of a map or of a parameter, an e
 | `x IN list` where `list` is null (a missing key, `split(null, ',')`, `labels(c)` of a null `c`) | null, so `NOT x IN list` keeps no row. An empty list gives false |
 | `UNWIND $l AS x` and `size($l)` where `l` is null | no row, and null |
 
-A node or relationship that a list, a `collect()`, or an `UNWIND` holds is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
+A node or relationship that a list, a `collect()`, or an `UNWIND` of a list holds (other than [right after its `collect()`](#nodes-from-collect-and-unwind)) is the same as the node that a pattern matched when its label (or type) and its key are the same, whatever its other properties are. That holds for `=`, `<>`, `IN`, `any`, `all`, `none`, and `single`, for `list[0]`, `head()`, and `last()`, and for `collect(DISTINCT n)`:
 
 ```python
 people = humemdb.connect(":memory:")

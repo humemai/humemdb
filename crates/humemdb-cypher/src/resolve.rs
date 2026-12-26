@@ -1079,6 +1079,28 @@ pub fn resolve_with(
     mapping: &Mapping,
     param_types: &BTreeMap<String, Type>,
 ) -> Result<Bound, Error> {
+    // what runs with the elements of a list as values keeps its answer, and the order of its list
+    let mut bound = resolve_clauses(text, query, mapping, param_types, 0);
+    for (i, c) in query.clauses.windows(2).enumerate() {
+        if bound.is_ok() {
+            break;
+        }
+        if matches!(c, [ast::Clause::With(_), ast::Clause::Unwind(_)]) {
+            bound = resolve_clauses(text, query, mapping, param_types, i + 1);
+        }
+    }
+    bound
+}
+
+/// `unwound`: among how many of the first clauses an `UNWIND` right after its `collect()` gives nodes and
+/// relationships (see [`Resolver::unwound_collect`]) instead of values.
+fn resolve_clauses(
+    text: &str,
+    query: &ast::Query,
+    mapping: &Mapping,
+    param_types: &BTreeMap<String, Type>,
+    unwound: usize,
+) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
         m: mapping,
@@ -1100,7 +1122,12 @@ pub fn resolve_with(
     let mut clauses = Vec::new();
     let n = query.clauses.len();
     let mut union_at = None;
+    // the `UNWIND` that the `WITH` before it has taken in
+    let mut taken = false;
     for (i, c) in query.clauses.iter().enumerate() {
+        if std::mem::take(&mut taken) {
+            continue;
+        }
         let clause = match c {
             ast::Clause::Union { all, span } => {
                 // the next part has variables of its own
@@ -1140,12 +1167,20 @@ pub fn resolve_with(
             ast::Clause::Merge(c) => r.merge_clause(c)?,
             ast::Clause::Set(c) => r.set_clause(c)?,
             ast::Clause::Delete(c) => r.delete_clause(c)?,
-            ast::Clause::With(p) => Clause::Project(r.projection(p, false)?),
+            ast::Clause::With(p) => {
+                // not after a write, where a `WITH` only passes rows on
+                let unwound = (i < unwound && !clauses.iter().any(writes_graph))
+                    .then(|| r.unwound_collect(p, &query.clauses[i + 1..]))
+                    .flatten();
+                let (projection, took) = r.projection(p, false, unwound)?;
+                taken = took;
+                Clause::Project(projection)
+            }
             ast::Clause::Return(p) => {
                 // the last clause of the statement, or of a part of a UNION
                 let last = i + 1 == n
                     || matches!(query.clauses.get(i + 1), Some(ast::Clause::Union { .. }));
-                Clause::Project(r.projection(p, last)?)
+                Clause::Project(r.projection(p, last, None)?.0)
             }
         };
         clauses.push(clause);
@@ -1209,6 +1244,32 @@ pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
 pub(crate) const DELETE: &str = "write.delete";
 pub(crate) const DETACH_DELETE: &str = "write.detach_delete";
 const DELETE_FIX: &str = "DELETE takes variables that a MATCH binds to nodes or relationships: match what to delete, as in MATCH (n:Label {key: $key}) DELETE n, or UNWIND the list and match each";
+
+fn writes_graph(c: &Clause) -> bool {
+    matches!(
+        c,
+        Clause::Create { .. }
+            | Clause::Merge { .. }
+            | Clause::MergeRelationship { .. }
+            | Clause::Set(_)
+            | Clause::Delete { .. }
+    )
+}
+
+/// Whether `text` may read the variable `name`: it holds the name other than as a parameter, or
+/// after the `.` of a property. A string, a comment, or a label that holds it counts too, which only leaves a
+/// list as it is. A name that needs backticks always counts.
+fn names(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    !name.chars().all(word)
+        || text.match_indices(name).any(|(at, _)| {
+            let before = &text[..at];
+            !before.ends_with(word)
+                && !before.ends_with('$')
+                && !text[at + name.len()..].starts_with(word)
+                && (!before.ends_with('.') || before.ends_with(".."))
+        })
+}
 
 /// The labels of a node source.
 fn labels_of(m: &Mapping, i: usize) -> BTreeSet<&str> {
@@ -3034,7 +3095,7 @@ impl Resolver<'_> {
                         return Err(self.refuse(
                             "read.with",
                             np.span,
-                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c)",
+                            "carry the node itself through WITH, not an expression that gives a node such as coalesce(b, c). An element of a list is not matched either, unless it comes from WITH collect(n) AS ns UNWIND ns AS n, with only grouping keys beside the collect(), no ORDER BY, LIMIT, or WHERE on that WITH, no write before it, and nothing later reading ns: otherwise match it again by its key, as in MATCH (m:Label {id: n.id})",
                         ));
                     }
                     return Err(self.semantic(
@@ -3404,7 +3465,91 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn projection(&mut self, p: &ast::Projection, last: bool) -> Result<Projection, Error> {
+    /// `WITH keys, collect([DISTINCT] n) AS l` and then `UNWIND l AS x`, where `n` is a node or
+    /// a relationship and nothing after reads `l`: the item of the `collect()`, and `x`. Its rows
+    /// are those of `WITH [DISTINCT] keys, n AS x WHERE x IS NOT NULL`, which keeps `x` a node or
+    /// relationship that a later clause can match, set, or delete, and builds no list.
+    fn unwound_collect<'q>(
+        &self,
+        p: &ast::Projection,
+        rest: &'q [ast::Clause],
+    ) -> Option<(usize, &'q ast::Name)> {
+        let Some(ast::Clause::Unwind(u)) = rest.first() else {
+            return None;
+        };
+        let ast::ExprKind::Variable(list) = &u.expression.kind else {
+            return None;
+        };
+        // (`ORDER BY`, `SKIP`, `LIMIT`, and `WHERE` would work on the lists, and `*` passes on
+        // more than the items written)
+        if p.star
+            || !p.order_by.is_empty()
+            || p.skip.is_some()
+            || p.limit.is_some()
+            || p.where_clause.is_some()
+        {
+            return None;
+        }
+        let named = |i: &ast::ProjectionItem| {
+            i.alias
+                .as_ref()
+                .map_or_else(|| i.text.clone(), |a| a.text.clone())
+        };
+        let x = &u.variable;
+        if p.items.iter().any(|i| named(i) == x.text) {
+            return None;
+        }
+        let mut same = (0..p.items.len()).filter(|&i| named(&p.items[i]) == *list);
+        let (Some(at), None) = (same.next(), same.next()) else {
+            return None;
+        };
+        let ast::ExprKind::Function {
+            name, arguments, ..
+        } = &p.items[at].expression.kind
+        else {
+            return None;
+        };
+        let [
+            ast::Expr {
+                kind: ast::ExprKind::Variable(of),
+                ..
+            },
+        ] = arguments.as_slice()
+        else {
+            return None;
+        };
+        let var = &self.vars[*self.scope.get(of)?];
+        let entity = matches!(
+            var.kind,
+            VarKind::Node { .. } | VarKind::Relationship { .. }
+        );
+        // `*` passes the list on, until a `WITH` without it
+        let star = rest.iter().find_map(|c| match c {
+            ast::Clause::With(p) | ast::Clause::Return(p) => Some(p.star),
+            _ => None,
+        });
+        // the next part of a `UNION` has variables of its own
+        let end = rest.iter().find_map(|c| match c {
+            ast::Clause::Union { span, .. } => Some(span.start),
+            _ => None,
+        });
+        let after = &self.text[x.span.end..end.unwrap_or(self.text.len())];
+        (name.text.eq_ignore_ascii_case("collect")
+            && entity
+            && star != Some(true)
+            && !names(after, list))
+        .then_some((at, x))
+    }
+
+    /// The projection of a `WITH` or `RETURN`, and whether it took in the `UNWIND` that
+    /// `unwound` names (see [`Resolver::unwound_collect`]): only where no other item
+    /// aggregates, since that would count the rows of each list once.
+    fn projection(
+        &mut self,
+        p: &ast::Projection,
+        last: bool,
+        unwound: Option<(usize, &ast::Name)>,
+    ) -> Result<(Projection, bool), Error> {
         let old = self.scope.clone();
         // the variables of the clauses before have lower ids than any that this one makes
         let first = self.vars.len();
@@ -3429,6 +3574,20 @@ impl Resolver<'_> {
                 .map_or_else(|| it.text.clone(), |a| a.text.clone());
             unknown.push(std::mem::take(&mut self.unknown));
             written.push((e, name));
+        }
+        let mut distinct = p.distinct;
+        let mut unwound_to = None;
+        if let Some((at, x)) = unwound
+            && written
+                .iter()
+                .enumerate()
+                .all(|(i, (e, _))| i == at || !has_aggregate(e))
+            && let Expr::Agg(Agg::Collect, each_once, Some(of)) = &written[at].0
+        {
+            // without it, `DISTINCT` on the lists changed nothing: each group is one row
+            distinct = *each_once;
+            written[at] = ((**of).clone(), x.text.clone());
+            unwound_to = Some(at);
         }
         // `*` comes first in `written` and reads no unknown property
         let star = written.len() - unknown.len();
@@ -3530,7 +3689,7 @@ impl Resolver<'_> {
                 .find(|it| it.expr == e || self.same_pattern(&it.expr, &e, &outer))
             {
                 e = Expr::Var(it.var);
-            } else if aggregating || p.distinct {
+            } else if aggregating || distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
                 if !scoped(&e, &items, &new)
                     || !reads
@@ -3603,13 +3762,14 @@ impl Resolver<'_> {
         }
         self.scope = scope;
         let filter = match &p.where_clause {
-            None => None,
+            // collect() leaves a null out (an `UNWIND` is taken in only without a `WHERE`)
+            None => unwound_to.map(|at| Expr::IsNull(true, Box::new(Expr::Var(items[at].var)))),
             Some(w) => {
                 // `WITH a WHERE r IS NULL` reads `r` from before the projection: without
                 // DISTINCT or an aggregation each row is still one row of the clause before,
                 // so a variable that the filter reads is carried as a hidden column
                 let mut extra = Vec::new();
-                if !aggregating && !p.distinct {
+                if !aggregating && !distinct {
                     for (name, &v) in &old {
                         if !self.scope.contains_key(name) && !self.vars[v].hidden {
                             let kind = self.carry(&Expr::Var(v));
@@ -3644,16 +3804,17 @@ impl Resolver<'_> {
                 Some(f)
             }
         };
-        Ok(Projection {
+        let projection = Projection {
             items,
-            distinct: p.distinct,
+            distinct,
             aggregating,
             order_by,
             skip,
             limit,
             filter,
             last,
-        })
+        };
+        Ok((projection, unwound_to.is_some()))
     }
 
     /// A list literal, or a variable that holds one, whose elements mix types where one of them
@@ -3916,7 +4077,16 @@ impl Resolver<'_> {
                     Expr::Field(Box::new(b), key.text.clone())
                 }
             },
-            K::Index(base, index) => Expr::Index(self.boxed(base, agg)?, self.boxed(index, agg)?),
+            K::Index(base, index) => match (self.expr(base, agg)?, self.expr(index, agg)?) {
+                // `n['name']` of a node or relationship is `n.name`: as a value's subscript it
+                // would read the key of the variable, and give null
+                (Expr::Var(v), Expr::Str(key))
+                    if !matches!(self.vars[v].kind, VarKind::Value(_)) =>
+                {
+                    self.property(v, &key)
+                }
+                (b, i) => Expr::Index(Box::new(b), Box::new(i)),
+            },
             K::Unary(op, x) => {
                 let x = self.boxed(x, agg)?;
                 if matches!(op, UnaryOp::Not) {
@@ -5530,6 +5700,23 @@ pub(crate) mod tests {
     fn a_foreign_key_relationship_fixes_the_label_of_its_end() {
         let b = bind("MATCH (p:Person)-[:city]->(c) RETURN c.name").unwrap();
         assert_eq!(b.columns(&sample())[0].1, Type::String);
+    }
+
+    #[test]
+    fn names_finds_every_read_of_a_variable() {
+        for text in [
+            "RETURN l",
+            "RETURN size(l)",
+            "RETURN {a:l}",
+            "RETURN [0..l]",
+            "RETURN `l`",
+        ] {
+            assert!(names(text, "l"), "{text}");
+        }
+        for text in ["RETURN x.l, $l, al, l2", ""] {
+            assert!(!names(text, "l"), "{text}");
+        }
+        assert!(names("", "my list"));
     }
 
     #[test]

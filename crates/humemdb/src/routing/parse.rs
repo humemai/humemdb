@@ -42,6 +42,35 @@ pub fn rewritten(sql: &str, params: &[Value], catalog: &Catalog) -> Result<Strin
 /// filter, grouping, sort, join, `DISTINCT`, or aggregate (a `LIMIT` reads less, so it counts too). Such a
 /// read has little to gain on DuckDB, so it starts and pays for no work on the copy.
 pub fn plain_full_read(sql: &str) -> bool {
+    plain(sql, |_, _| true)
+}
+
+/// Whether the statement is such a read and hands out every column of its table, as `SELECT *` does. DuckDB then has
+/// nothing to leave out, and takes 1.4 to 2.4 times as long as SQLite (`bench/route-scenario/results/2026-12-26-full-read`).
+pub fn whole_table(sql: &str, catalog: &Catalog) -> bool {
+    plain(sql, |table, columns| {
+        let mut named = std::collections::HashSet::new();
+        for c in columns {
+            let name = match c {
+                ResultColumn::Star | ResultColumn::TableStar(_) => return true,
+                ResultColumn::Expr(Expr::Id(n), _) => n.0,
+                ResultColumn::Expr(
+                    Expr::Name(n) | Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n),
+                    _,
+                ) => n.0,
+                _ => return false,
+            };
+            named.insert(walk::name_of(name));
+        }
+        catalog
+            .tables
+            .get(&walk::name_of(table))
+            .is_some_and(|all| all.iter().all(|c| named.contains(&c.name)))
+    })
+}
+
+/// Whether the statement is a plain read of one table, of which `more` says so too, given the table and the columns.
+fn plain(sql: &str, more: impl Fn(&str, &[ResultColumn<'_>]) -> bool) -> bool {
     let bump = Bump::new();
     let mut parser = Parser::new(&bump, sql.as_bytes());
     let Ok(Some(Cmd::Stmt(Stmt::Select(s)))) = parser.next() else {
@@ -59,11 +88,13 @@ pub fn plain_full_read(sql: &str) -> bool {
     else {
         return false;
     };
+    let Some(SelectTable::Table(table, ..)) = &from.select else {
+        return false;
+    };
     s.with.is_none()
         && s.body.compounds.is_none()
         && s.order_by.is_none()
         && from.joins.is_none()
-        && matches!(from.select, Some(SelectTable::Table(..)))
         && columns.iter().all(|c| {
             matches!(
                 c,
@@ -78,6 +109,7 @@ pub fn plain_full_read(sql: &str) -> bool {
                     )
             )
         })
+        && more(table.name.0, columns)
 }
 
 /// Whether some `LIMIT` is written `LIMIT a, b`. The parser gives that the tree of `LIMIT a OFFSET b`
@@ -132,6 +164,27 @@ mod tests {
             "SELECT 1",
         ] {
             assert!(!super::plain_full_read(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_whole_table_is_every_column_of_it() {
+        let mut catalog = super::Catalog::default();
+        for name in ["a", "b"] {
+            catalog.add("t".into(), name.into(), "INTEGER", true);
+        }
+        for (sql, whole) in [
+            ("SELECT * FROM t", true),
+            ("SELECT x.*, a FROM main.T AS x LIMIT 9", true),
+            ("SELECT b, \"A\" AS c FROM t", true),
+            ("SELECT t.b, main.t.a, a FROM t", true),
+            ("SELECT a FROM t", false),
+            ("SELECT a, a AS b FROM t", false),
+            ("SELECT a, b FROM unknown", false),
+            ("SELECT * FROM t WHERE a = 1", false),
+            ("SELECT * FROM t ORDER BY a", false),
+        ] {
+            assert_eq!(super::whole_table(sql, &catalog), whole, "{sql}");
         }
     }
 }

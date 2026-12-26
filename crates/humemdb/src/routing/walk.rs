@@ -207,7 +207,7 @@ fn renamed_to(name: &str, cols: &[Col]) -> bool {
 }
 
 /// The name without its quotes, lowercase.
-fn name_of(raw: &str) -> String {
+pub(super) fn name_of(raw: &str) -> String {
     let b = raw.as_bytes();
     let inner = match (b.first(), raw.len()) {
         (Some(b'"'), 2..) => raw[1..raw.len() - 1].replace("\"\"", "\""),

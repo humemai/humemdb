@@ -152,6 +152,9 @@ pub(crate) struct Estimate {
     /// search (a range, a `max` read from an index, the edges of one node), whose size the plan does not know, or it
     /// has a `LIMIT` or an `EXISTS`. A plan that starts from a whole table and has neither reads at least that table.
     pub may_end_early: bool,
+    /// The statement hands out every row and column of one table (`parse::whole_table`, #985): SQLite is faster at that,
+    /// whatever the times above say, since they hold no price for the values that are handed out.
+    pub whole_table: bool,
 }
 
 /// What the router saw of one statement shape: the whole time of its reads on each engine, smoothed, ns.
@@ -244,6 +247,15 @@ pub(crate) fn due(saving: f64, missed: f64, price: f64, debt: f64) -> bool {
 /// statement that DuckDB would not win with a fresh copy never goes there or starts a catch-up, whatever was missed.
 /// The caller adds a positive `saving` to `Missed` when this says SQLite, and resets it when a catch-up starts.
 pub(crate) fn decide(e: &Estimate, pending: i64, missed: f64) -> Verdict {
+    if e.whole_table {
+        return Verdict {
+            duckdb: false,
+            catch_up: false,
+            reason: "SQLite is enough: the statement hands out every column of one table, which SQLite does faster"
+                .into(),
+            saving: 0.0,
+        };
+    }
     let duck_ns = e.duck_ns();
     let saving = cost::SQLITE_FIXED_NS + e.sqlite_ns - duck_ns;
     let wait = cost::catchup_ns(e.duck_rows, pending);
@@ -493,6 +505,11 @@ pub(crate) fn estimate(
         let loops = |op: &String| matches!(op.as_str(), "Next" | "Prev" | "VNext" | "SorterNext");
         est.may_end_early = !ops.iter().any(|op| op == "Count") || ops.iter().any(loops);
     }
+    // the text is parsed again only where the plan is one scan
+    est.whole_table = matches!(groups.values().next(), Some(steps) if groups.len() == 1
+        && steps.len() == 1
+        && !steps[0].search)
+        && crate::routing::whole_table(sql, facts);
     for steps in groups.values() {
         let mut loops = 1.0_f64;
         for s in steps {
@@ -810,6 +827,7 @@ mod tests {
             touched: 1e6,
             duck_observed_ns: None,
             may_end_early: false,
+            whole_table: false,
         }
     }
 
@@ -820,6 +838,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            whole_table: false,
         }
     }
 
@@ -851,6 +870,7 @@ mod tests {
             touched: 10.0,
             duck_observed_ns: None,
             may_end_early: false,
+            whole_table: false,
         };
         // predicted: no saving at all, so it never leaves SQLite, whatever is missed
         assert!(guess.clone().duck_ns() > cost::SQLITE_FIXED_NS + guess.sqlite_ns);
@@ -958,6 +978,7 @@ mod tests {
                         touched: 1e6,
                         duck_observed_ns: None,
                         may_end_early: false,
+                        whole_table: false,
                     };
                     n
                 ];

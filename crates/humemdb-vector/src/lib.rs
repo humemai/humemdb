@@ -2,7 +2,7 @@
 //! read-only search function.
 //!
 //! - [`register`] adds what a connection needs: the function that the triggers call, and the search function.
-//! - [`create_index`] indexes a column of `f32` little-endian blobs in a table with an `INTEGER PRIMARY KEY`. Triggers put each new,
+//! - [`create_index`] indexes a column of vectors, blobs of float32 or float16 numbers, in a table with an `INTEGER PRIMARY KEY`. Triggers put each new,
 //!   changed, or deleted row into the graph inside the writer's own transaction, so commit, rollback, savepoints, and a kill are
 //!   SQLite's. A connection that has not called [`register`] cannot write to such a table. A database in memory gets no graph.
 //! - `SELECT rowid, distance FROM humemdb_vector_search(name, query, k)` searches, with a fourth argument that the aggregate
@@ -18,9 +18,12 @@ mod store;
 
 mod sqlite;
 
+pub use humemdb_vector_form::VectorType;
+
 pub use sqlite::{
-    COMPARE_UP_TO, ForkLock, Keys, Metric, column_renamed, create_index, create_index_over_keys,
-    drop_index, drop_remains, floats, has_index, lock_for_fork, register, table_renamed,
+    COMPARE_UP_TO, ForkLock, Keys, Metric, Vectors, column_renamed, create_index,
+    create_index_over_keys, drop_index, drop_remains, floats, has_index, lock_for_fork, register,
+    table_renamed, vector_type,
 };
 #[doc(hidden)]
 pub use sqlite::{Tuning, compared_all, register_tuned};

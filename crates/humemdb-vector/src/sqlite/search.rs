@@ -10,6 +10,7 @@ use std::ffi::{CStr, c_int};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use humemdb_vector_form as form;
 use rusqlite::types::ValueRef;
 use rusqlite::vtab::{
     Context, Filters, IndexConstraintOp, IndexInfo, Module, VTab, VTabConfig, VTabConnection,
@@ -477,16 +478,21 @@ fn search(
     if meta.dimensions == 0 {
         return Ok(Vec::new());
     }
-    if query.len() != 4 * meta.dimensions {
+    // of either type, whatever that of the index is
+    let given = form::dimensions(query).ok_or_else(|| {
+        fail(format!(
+            "{}, and the query of {} bytes is neither",
+            form::FORMS,
+            query.len()
+        ))
+    })?;
+    if given != meta.dimensions {
         return Err(fail(format!(
-            "the query vector has {} floats, and the column holds vectors of {}",
-            query.len() / 4,
+            "the query vector has {given} floats, and the column holds vectors of {}",
             meta.dimensions
         )));
     }
-    let query = meta
-        .floats(ValueRef::Blob(query))?
-        .ok_or_else(|| fail("no query"))?;
+    let query = meta.numbers(query)?;
     if k == 0 {
         return Ok(Vec::new());
     }

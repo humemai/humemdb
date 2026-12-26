@@ -1,0 +1,13 @@
+[package]
+name = "humemdb-vector-form"
+version = "0.8.1"
+description = "The stored form of a vector of HumemDB: a blob of float32 or float16 numbers"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# IEEE half floats, converted with the F16C instructions where the CPU has them; the version that DiskANN uses.
+half = "2.7.1"

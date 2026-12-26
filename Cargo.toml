@@ -3,6 +3,7 @@ members = [
     "crates/humemdb",
     "crates/humemdb-cypher",
     "crates/humemdb-vector",
+    "crates/humemdb-vector-form",
     "crates/humemdb-conformance",
     "crates/humemdb-python",
     "bench/overhead",
@@ -53,6 +54,12 @@ debug = false
 
 # The graph code of humemdb-vector at -O2 in a dev build: at -O0 its tests, which insert many thousand rows, take minutes.
 [profile.dev.package.humemdb-vector]
+opt-level = 2
+
+[profile.dev.package.humemdb-vector-form]
+opt-level = 2
+
+[profile.dev.package.half]
 opt-level = 2
 
 [profile.dev.package.diskann]

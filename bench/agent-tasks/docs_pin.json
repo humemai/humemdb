@@ -1,10 +1,11 @@
 {
- "commit": "458090f03edfca7b31802bd0c82764a163d56627",
+ "commit": "7909ff8ff1d0c7d8a6640b30848af9a391169a05",
  "pages": [
   "docs/index.md",
   "docs/install.md",
   "docs/quickstart-python.md",
   "docs/quickstart-rust.md",
+    "docs/data-models.md",
   "docs/mapping.md",
   "docs/cypher.md",
   "docs/dates.md",

@@ -15,7 +15,7 @@ import argparse
 import json
 from pathlib import Path
 
-from ask_model import DOCS_END, PRICES
+from ask_model import DOCS_END, prices
 
 
 def main():
@@ -30,10 +30,10 @@ def main():
     chars_per_token = args.usage_chars / tokens_in
     out_per_reply = sum(u["output_tokens"] for u in usage) / len(usage)
     rows = [json.loads(line) for line in Path(args.prompts).read_text().splitlines() if line.strip()]
-    price_in, price_out, price_write, price_read = PRICES[args.model]
     docs = len(rows[0]["prompt"][: rows[0]["prompt"].index(DOCS_END) + len(DOCS_END)]) / chars_per_token
     rest = sum(len(r["prompt"]) for r in rows) / chars_per_token - docs * len(rows)
     n = len(rows)
+    price_in, price_out, price_write, price_read = prices(args.model, docs + rest / n)
     cost = (docs * price_write + docs * (n - 1) * price_read + rest * price_in + out_per_reply * n * price_out) / 1e6
     print(
         json.dumps(

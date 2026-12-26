@@ -67,34 +67,34 @@ fn pick(r: &mut Rng, n: i64) -> Stmt {
     match r.below(24) {
         0 | 1 => sql(
             "insert",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb))",
             p(id),
         ),
         2 => sql(
             "insert or replace",
-            "INSERT OR REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
+            "INSERT OR REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb))",
             p(id),
         ),
         3 => sql(
             "replace into",
-            "REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
+            "REPLACE INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb))",
             p(id),
         ),
         4 => sql(
             "upsert",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb)) \
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb)) \
              ON CONFLICT(id) DO UPDATE SET body = excluded.body, embedding = excluded.embedding",
             p(id),
         ),
         5 => sql(
             "upsert of the body",
-            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb)) \
+            "INSERT INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb)) \
              ON CONFLICT(id) DO UPDATE SET body = excluded.body",
             p(id),
         ),
         6 => sql(
             "insert or ignore",
-            "INSERT OR IGNORE INTO doc(id, body, embedding) VALUES (:id, :body, vec1_from_json(:emb))",
+            "INSERT OR IGNORE INTO doc(id, body, embedding) VALUES (:id, :body, vector_from_json(:emb))",
             p(id),
         ),
         7 => sql(
@@ -104,12 +104,12 @@ fn pick(r: &mut Rng, n: i64) -> Stmt {
         ),
         8 => sql(
             "update of the vector",
-            "UPDATE doc SET embedding = vec1_from_json(:emb) WHERE id = :id",
+            "UPDATE doc SET embedding = vector_from_json(:emb) WHERE id = :id",
             p(id),
         ),
         9 => sql(
             "update of both",
-            "UPDATE doc SET body = :body, embedding = vec1_from_json(:emb) WHERE id = :id",
+            "UPDATE doc SET body = :body, embedding = vector_from_json(:emb) WHERE id = :id",
             p(id),
         ),
         10 => sql(
@@ -229,7 +229,7 @@ fn run_in(tx: &humemdb::Transaction<'_>, s: &Stmt) -> humemdb::Result<()> {
 /// Every table that the statements write, as rows.
 fn snapshot(db: &Database) -> Vec<Vec<Vec<Value>>> {
     [
-        "SELECT id, body, vec1_to_json(embedding) FROM doc ORDER BY id",
+        "SELECT id, body, vector_to_json(embedding) FROM doc ORDER BY id",
         "SELECT id, doc FROM note ORDER BY id",
     ]
     .iter()
@@ -284,7 +284,7 @@ fn no_way_to_write_a_row_leaves_an_index_apart_from_its_table() {
                 s.kind = "batch that fails half way";
                 db.execute_batch(
                     "INSERT OR REPLACE INTO doc(id, body, embedding) \
-                     VALUES (99, 'half batch', vec1_from_json('[0,0,0,0,0,0,0,1]')); \
+                     VALUES (99, 'half batch', vector_from_json('[0,0,0,0,0,0,0,1]')); \
                      INSERT INTO doc(id) VALUES (98)",
                 )
                 .map_err(|e| e.to_string())
@@ -368,13 +368,14 @@ fn recursive_triggers_off_is_the_documented_hazard() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO note VALUES (1, 'alpha beta', vec1_from_json('[0, 1]'))",
+            "INSERT INTO note VALUES (1, 'alpha beta', vector_from_json('[0, 1]'))",
             &[],
         )
         .unwrap();
         db
     };
-    let replace = "INSERT OR REPLACE INTO note VALUES (1, 'gamma delta', vec1_from_json('[1, 0]'))";
+    let replace =
+        "INSERT OR REPLACE INTO note VALUES (1, 'gamma delta', vector_from_json('[1, 0]'))";
     // as HumemDB opens a connection
     let db = make();
     db.execute(replace, &[]).unwrap();
@@ -407,17 +408,20 @@ fn recursive_triggers_off_is_the_documented_hazard() {
         &[],
     )
     .unwrap();
-    db.execute("INSERT INTO doc VALUES (1, vec1_from_json('[0, 1]'))", &[])
-        .unwrap();
     db.execute(
-        "INSERT OR REPLACE INTO doc VALUES (1, vec1_from_json('[1, 0]'))",
+        "INSERT INTO doc VALUES (1, vector_from_json('[0, 1]'))",
+        &[],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO doc VALUES (1, vector_from_json('[1, 0]'))",
         &[],
     )
     .unwrap();
     db.execute("PRAGMA recursive_triggers = OFF", &[]).unwrap();
     assert!(
         db.execute(
-            "INSERT OR REPLACE INTO doc VALUES (1, vec1_from_json('[0, 0]'))",
+            "INSERT OR REPLACE INTO doc VALUES (1, vector_from_json('[0, 0]'))",
             &[]
         )
         .is_err(),

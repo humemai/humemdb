@@ -65,7 +65,7 @@ Reply with ONE JSON object and nothing else:
     // for a write: "delta": {{ "insert": {{"<table>": [full rows]}}, "update": {{"<table>": [{{"match": {{col: value}}, "set": {{col: value}}}}]}}, "delete": {{"<table>": [{{col: value}}]}} }}  (leave out the kinds you do not use)
     // for a search: "terms": {{"table": "<table>", "column": "<text column>", "words": ["<lowercase word>"]}} when the task matches words (each word must match as a whole word and as a substring in the same rows),
     //               "vector": {{"table": "<table>", "q": [4 numbers], "k": <how many rows>, "where": "<SQLite condition on that table's own columns that selects the candidate rows, or 1>"}} when the task ranks by similarity
-    "sql": ["<SQLite statement>", ...],      // for a read the last statement returns the rows; a vector ranking uses vec1_cos_distance(vec1_from_json(embedding), vec1_from_json('<json list>')) ascending
+    "sql": ["<SQLite statement>", ...],      // for a read the last statement returns the rows; a vector ranking uses vector_distance(embedding, vector_from_json('<json list>'), 'cosine') ascending
     "cypher": ["<openCypher statement>", ...] // the labels and relationship types as the schema lists them; parameters not needed, write the values in the statement
   }}
  ]

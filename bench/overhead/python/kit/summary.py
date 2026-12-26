@@ -118,7 +118,7 @@ def main():
         % (len(runs), len(rows), sum(r[0] > MARK for r in rows))
     )
     print(
-        "(bundled): that plain side is SQL on the SQLite inside HumemDB, the one that has vec1, not the stdlib sqlite3.\n"
+        "(bundled): that plain side is SQL on the SQLite inside HumemDB, the one that has vector_distance, not the stdlib sqlite3.\n"
     )
     print("| %s |" % " | ".join(head))
     print("|%s" % ("---|" * len(head)))

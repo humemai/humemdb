@@ -29,7 +29,7 @@ The documentation of HumemDB comes first, then the schema of this database and t
 
 CONVENTIONS = """Conventions:
 - A datetime is in UTC. SQL tables store it as text in the form 2026-01-31T09:30:00+00:00. In the graph it is a datetime value.
-- A vector is 4 floating-point numbers. SQL tables store it as a BLOB of 4 32-bit floats: write it with vec1_from_json('[0.6, 0.0, 0.8, 0.0]'). Compare it with vec1_cos_distance(column, vec1_from_json('[...]')). In the graph it is a list of 4 floats.
+- A vector is 4 floating-point numbers. SQL tables store it as a BLOB of 4 32-bit floats: write it with vector_from_json('[0.6, 0.0, 0.8, 0.0]'). Compare it with vector_distance(column, vector_from_json('[...]'), 'cosine'). In the graph it is a list of 4 floats.
 """
 
 ANSWER_FORMAT = """Reply with one JSON object and nothing else:

@@ -30,7 +30,7 @@ const QUERIES: [(&str, &str); 9] = [
     ),
     (
         "sql",
-        "SELECT rowid, distance FROM humemdb_vec_doc_vec(vec1_from_json('[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]'), 10) ORDER BY distance, rowid",
+        "SELECT rowid, distance FROM humemdb_vector_search('doc_vec', vector_from_json('[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]'), 10) ORDER BY distance, rowid",
     ),
     (
         "cypher",

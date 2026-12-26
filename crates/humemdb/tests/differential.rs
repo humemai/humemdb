@@ -4821,6 +4821,8 @@ fn names_that_duckdb_would_resolve_otherwise_answer_as_sqlite_does() {
         "SELECT Label, label AS Other FROM (SELECT s AS LABEL FROM t) ORDER BY 1",
         // `main.` reaches no subquery: this `o.x` is the table's, further out
         "SELECT (SELECT main.o.x FROM (SELECT 5 AS x) AS o) AS y FROM o ORDER BY 1",
+        // DuckDB would call the second `id` `id_1`, and read that for the third column
+        "SELECT d.id_1 FROM (SELECT 1 AS id, 2 AS id, 3 AS id_1) AS d",
     ] {
         diff(&db, sql, &[], &mut t);
     }

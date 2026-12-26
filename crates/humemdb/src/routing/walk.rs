@@ -103,6 +103,12 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
     Ok(sql)
 }
 
+fn has_a_name_twice(cols: &[Col]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    cols.iter()
+        .any(|c| c.name != "\0" && !seen.insert(c.name.as_str()))
+}
+
 /// The name without its quotes, lowercase.
 fn name_of(raw: &str) -> String {
     let b = raw.as_bytes();
@@ -1054,6 +1060,12 @@ impl Walk<'_> {
                 // SQLite takes the first of two columns of one name in one source
                 if found.next().is_some() {
                     return Err(format!("`{name}` names two columns"));
+                }
+                // DuckDB calls the second `id` of a subquery `id_1`, which may be the name of a third column
+                if !source.table && has_a_name_twice(&source.cols) {
+                    return Err(format!(
+                        "`{name}` is a column of a subquery that gives one name to two columns, which DuckDB renames"
+                    ));
                 }
                 if !c.faithful {
                     return Err(format!(

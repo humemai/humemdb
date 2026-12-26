@@ -141,6 +141,12 @@ pub struct WalkPlan {
     /// Whether the statement reads the relationships of a path (`u`), to keep them apart from
     /// those of the rest of the `MATCH`: without it they are not carried out of the walk.
     pub used: bool,
+    /// The database allows a node at most one relationship to go on by, in one direction,
+    /// so that its paths there are a line and not a tree of choices (see [`crate::walk_ends::one_way`]).
+    pub one_way: bool,
+    /// SQLite may build an index of the walk by its two ends, and only by them (see
+    /// [`crate::walk_ends`]).
+    pub by_ends: bool,
 }
 
 /// Whether a read could be heavy enough to be worth asking a router for the copy (#49): a plan of
@@ -729,7 +735,8 @@ thread_local! {
 }
 
 /// For the test that compares the two forms of a read: the plans this thread builds while `whole`
-/// is set read every later pattern whole (see `crate::seed`).
+/// is set read every later pattern whole (see `crate::seed`), and search no walk by its ends (see
+/// `crate::walk_ends`).
 #[doc(hidden)]
 pub fn read_patterns_whole(whole: bool) {
     PATTERNS_WHOLE.with(|w| w.set(whole));
@@ -2020,11 +2027,15 @@ impl Planner<'_> {
         Ok(plan)
     }
 
-    /// Start each later pattern from the rows before it (see [`crate::seed`]). The plan for the
+    /// Start each later pattern from the rows before it (see [`crate::seed`]), and let each walk
+    /// be searched by its ends (see [`crate::walk_ends`]). The plan for the
     /// analytical copy stays as it is: it reads whole tables well.
     fn restrict_later(&mut self, plan: &mut Plan) {
         if !self.strict && !PATTERNS_WHOLE.with(|w| w.get()) {
             crate::seed::later_patterns(plan, &self.shared, self.m);
+            if self.walked && crate::walk_ends::all_one_way(plan) {
+                crate::walk_ends::search_by_ends(plan, true, self.m);
+            }
         }
     }
 
@@ -2806,6 +2817,9 @@ impl Planner<'_> {
             })
         });
 
+        let sources: Vec<usize> = edges.iter().map(|(c, ..)| c.source).collect();
+        let one_way = !undirected && crate::walk_ends::one_way(&sources, self.m);
+
         let sa = self.name("n");
         let n = &self.m.nodes[from.1];
         let (table, key) = (n.table.clone(), n.key.clone());
@@ -2919,6 +2933,8 @@ impl Planner<'_> {
                 lo,
                 end: to_label,
                 used: false,
+                one_way,
+                by_ends: false,
             }),
             alias: alias.clone(),
         };

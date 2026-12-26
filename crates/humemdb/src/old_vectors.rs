@@ -79,9 +79,9 @@ impl Connection {
             let made = match mappings
                 .iter()
                 .filter_map(|m| vector_index_again(m, name))
-                .find(|steps| same_key(steps, trigger.as_deref()))
+                .find(|(key, _)| same_key(key, trigger.as_deref()))
             {
-                Some(steps) => self.make_again(name, &steps),
+                Some((_, steps)) => self.make_again(name, &steps),
                 None => Ok(false),
             }?;
             if !made {
@@ -135,7 +135,8 @@ impl Connection {
         Ok(())
     }
 
-    /// Whether the index is made: not where the table holds what is no vector.
+    /// Whether the index is made: not where the table holds what is no vector, or another index has
+    /// its name.
     fn make_again(&self, name: &str, steps: &[Step]) -> rusqlite::Result<bool> {
         self.conn.execute(
             "DELETE FROM main.humemdb_objects WHERE name = ?1 AND kind = 'VECTOR'",
@@ -144,6 +145,12 @@ impl Connection {
         for step in steps {
             let done = match step {
                 Step::Execute { sql, .. } => self.conn.execute_batch(sql),
+                // the names `a-b` and `a_2db` were two tables of `vec1` and are one index now
+                Step::CreateVectorIndex(new)
+                    if humemdb_vector::has_index(&self.conn, &new.index)? =>
+                {
+                    return Ok(false);
+                }
                 Step::CreateVectorIndex(new) => make_vector_index(&self.conn, new),
                 other => unreachable!("not a step of an index: {other:?}"),
             };
@@ -162,17 +169,9 @@ impl Connection {
     }
 }
 
-/// Whether `steps` make the index by the key that the old one had. A file can be opened first
-/// without the declared mapping that its index was made with, and an index by another key would give
-/// other rows under that mapping.
-fn same_key(steps: &[Step], trigger: Option<&str>) -> bool {
-    let Some(trigger) = trigger else { return false };
-    let keyed = trigger.contains("(SELECT rid FROM ");
-    steps.iter().any(|s| match s {
-        Step::CreateVectorIndex(new) => match &new.keys {
-            None => !keyed,
-            Some((_, key)) => keyed && trigger.contains(&format!("old.{}", quote_ident(key))),
-        },
-        _ => false,
-    })
+/// Whether the old index had the key column `key`: each delete trigger of 0.6 and 0.7 takes a row out
+/// by the old value of its key. A file can be opened first without the declared mapping that its
+/// index was made with, and an index by another key would give other rows under that mapping.
+fn same_key(key: &str, trigger: Option<&str>) -> bool {
+    trigger.is_some_and(|t| t.contains(&format!("old.{}", quote_ident(key))))
 }

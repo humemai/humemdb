@@ -180,6 +180,7 @@ fn is_interrupt(e: &Error) -> bool {
 /// SQLite calls it for its own statements. A read on the DuckDB copy (feature `analytics`) runs on a thread of its
 /// own meanwhile, and the calling thread calls `check` every 5 ms, so a `true` stops that read with the same error;
 /// of the catch-up that a read makes before it runs, only the wait for its turn to write is stopped.
+/// The build of the graph of a vector index does not call it.
 #[derive(Clone)]
 pub struct Progress {
     pub every: i32,

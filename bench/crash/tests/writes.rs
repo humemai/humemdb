@@ -8,7 +8,7 @@
 //! `HUMEMDB_WRITE_SEED` change the size and the seed.
 
 use humemdb::{Database, Value};
-use humemdb_crash::{DIM, FILE, Rng, indexes_match_table, setup, token};
+use humemdb_crash::{DIM, FILE, Rng, as_list, indexes_match_table, setup, token};
 
 fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name)
@@ -48,7 +48,14 @@ fn cypher(kind: &'static str, text: &str, params: Vec<(&'static str, Value)>) ->
         kind,
         cypher: true,
         text: text.into(),
-        params,
+        // SQL takes the vector through `vector_from_json`, Cypher as a list
+        params: params
+            .into_iter()
+            .map(|(k, v)| match v {
+                Value::Text(t) if k == "emb" => (k, as_list(&t)),
+                v => (k, v),
+            })
+            .collect(),
     }
 }
 
@@ -336,6 +343,10 @@ fn no_way_to_write_a_row_leaves_an_index_apart_from_its_table() {
     println!("{ok} statements ran, {failed} failed");
     for (k, (a, b)) in &by_kind {
         println!("  {k}: {a} ran, {b} failed");
+        assert!(
+            *a > 0 || *b < 10 || k.starts_with("b"),
+            "no {k} ran: the test does not test it"
+        );
     }
     drop(db);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -344,8 +355,7 @@ fn no_way_to_write_a_row_leaves_an_index_apart_from_its_table() {
 /// The hazard that `docs/cypher.md` ("Recursive triggers", #243) documents: with
 /// `PRAGMA recursive_triggers = OFF` (the setting of a program that writes the file without
 /// HumemDB), `INSERT OR REPLACE` leaves the old text in a full-text index, which a search then
-/// returns, and fails on a table with a vector index. With the setting HumemDB makes, neither
-/// happens. The test keeps the page true.
+/// returns. A vector index is right either way. The test keeps the page true.
 #[test]
 fn recursive_triggers_off_is_the_documented_hazard() {
     let search = |db: &Database, word: &str| {
@@ -398,8 +408,9 @@ fn recursive_triggers_off_is_the_documented_hazard() {
         check.is_err(),
         "FTS5's integrity check sees the stale entry"
     );
-    // and a vector index fails the statement
-    let db = Database::open_in_memory().unwrap();
+    // a vector index takes the new row in the place of the old one
+    let path = std::env::temp_dir().join(format!("humemdb-replace-{}.db", std::process::id()));
+    let db = Database::open(&path).unwrap();
     db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB NOT NULL)")
         .unwrap();
     db.cypher(
@@ -419,12 +430,21 @@ fn recursive_triggers_off_is_the_documented_hazard() {
     )
     .unwrap();
     db.execute("PRAGMA recursive_triggers = OFF", &[]).unwrap();
-    assert!(
-        db.execute(
-            "INSERT OR REPLACE INTO doc VALUES (1, vector_from_json('[0, 0]'))",
-            &[]
+    db.execute(
+        "INSERT OR REPLACE INTO doc VALUES (1, vector_from_json('[0, 0]'))",
+        &[],
+    )
+    .unwrap();
+    let found = db
+        .query(
+            "SELECT rowid, distance FROM humemdb_vector_search('doc_vec', vector_from_json('[0, 0]'), 5)",
+            &[],
         )
-        .is_err(),
-        "documented: INSERT OR REPLACE on a table with a vector index fails"
-    );
+        .unwrap()
+        .to_values();
+    assert_eq!(found, vec![vec![Value::from(1), Value::from(0.0)]]);
+    drop(db);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
 }

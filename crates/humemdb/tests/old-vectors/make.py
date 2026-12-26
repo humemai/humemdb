@@ -24,12 +24,17 @@ CREATE TABLE note(id TEXT PRIMARY KEY, embedding BLOB);
 CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER REFERENCES doc(id), dst INTEGER REFERENCES doc(id),
                   embedding BLOB);
 CREATE TABLE aged(id INTEGER PRIMARY KEY, embedding);
+CREATE TABLE loose(id INT PRIMARY KEY, embedding BLOB);
+CREATE TABLE twin(id INTEGER PRIMARY KEY, embedding BLOB);
 INSERT INTO doc VALUES (1, 'one', vec1_from_json('[1, 0]')), (2, 'two', vec1_from_json('[0, 1]')),
                        (3, 'three', vec1_from_json('[0.9, 0.1]')), (4, 'none', NULL);
 INSERT INTO note VALUES ('a', vec1_from_json('[1, 1]')), ('b', vec1_from_json('[5, 5]'));
 INSERT INTO fact VALUES (1, 1, 2, vec1_from_json('[1, 0]')), (2, 2, 3, vec1_from_json('[0, 1]'));
 INSERT INTO aged VALUES (1, NULL);
-CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL doc, note LABEL note, aged LABEL aged)
+INSERT INTO loose VALUES (20, vec1_from_json('[1, 0]')), (10, vec1_from_json('[0, 1]'));
+INSERT INTO twin VALUES (1, vec1_from_json('[1, 0]'));
+CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL doc, note LABEL note, aged LABEL aged,
+                                      loose LABEL loose, twin LABEL twin)
   EDGE TABLES (fact SOURCE KEY (src) REFERENCES doc (id) DESTINATION KEY (dst) REFERENCES doc (id) LABEL FACT);
 """)
 for name, pattern, metric in [
@@ -37,6 +42,9 @@ for name, pattern, metric in [
     ("note_v", "(x:note)", "euclidean"),
     ("fact_v", "()-[x:FACT]-()", "cosine"),
     ("aged_v", "(x:aged)", "cosine"),
+    # a key that is not the row id, and two names that humemdb-vector knows as one
+    ("a-b", "(x:loose)", "cosine"),
+    ("a_2db", "(x:twin)", "cosine"),
 ]:
     db.cypher(
         f"CREATE VECTOR INDEX `{name}` IF NOT EXISTS FOR {pattern} ON x.embedding OPTIONS "
@@ -61,7 +69,8 @@ UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = obj
 UPDATE aged SET embedding = '[1, 0]';
 
 -- a table of vec1 that a person made, which HumemDB has no record of
-CREATE VIRTUAL TABLE mine USING vec1(vector);
+CREATE VIRTUAL TABLE mine
+USING vec1(vector);
 INSERT INTO mine(rowid, vector) VALUES (1, vec1_from_json('[1, 0]'));
 """)
 print(humemdb.__version__, list(db.execute("SELECT name, type, object FROM humemdb_objects")))

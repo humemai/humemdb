@@ -1089,7 +1089,7 @@ The setting changes what your own triggers do, on every table of the file:
 - A `DELETE` trigger of yours fires for a row that `INSERT OR REPLACE` or `REPLACE` removes. SQLite does not fire it by default.
 - A trigger that writes to its own table can fire itself, up to SQLite's limit of 1,000 levels.
 
-If you need the old behaviour, `PRAGMA recursive_triggers = OFF` works on the writer, and then `INSERT OR REPLACE` is not safe on a table with a search index.
+If you need the old behaviour, `PRAGMA recursive_triggers = OFF` works on the writer, and then `INSERT OR REPLACE` is not safe on a table with a full-text index.
 
 Another program that writes the file with the setting off, as the `sqlite3` shell does, gets the old results:
 

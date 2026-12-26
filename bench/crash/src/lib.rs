@@ -59,7 +59,7 @@ const CREATE_FULLTEXT: &str =
 const CANON: &str = "vector_to_json(embedding)";
 
 /// A vector written as JSON text, as the list that Cypher takes.
-fn as_list(text: &str) -> Value {
+pub fn as_list(text: &str) -> Value {
     Value::List(
         text.trim_matches(|c| c == '[' || c == ']')
             .split(',')

@@ -84,7 +84,11 @@ fn outcome(path: &Path) -> Outcome {
             if e.contains("readonly database")
                 || e.contains("malformed")
                 || e.contains("corrupt")
-                || e.contains("damaged file") =>
+                || e.contains("damaged file")
+                // integrity_check names a page that failed its checksum
+                || e.contains("unable to get the page")
+                // FTS5 cannot read its tables, which a cut took away
+                || e.contains("vtable constructor failed") =>
         {
             Outcome::Refused(e)
         }

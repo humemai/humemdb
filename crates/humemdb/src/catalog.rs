@@ -18,7 +18,7 @@ use crate::Result;
 /// True of a table `s` that SQLite's `vec1` made for a table of its own, which a person made with
 /// HumemDB 0.7 or older. SQLite does not know it as a shadow table, and nothing can read it.
 pub(crate) const OF_VEC1: &str = "EXISTS (SELECT 1 FROM main.sqlite_schema AS v \
-    WHERE v.sql LIKE 'CREATE VIRTUAL TABLE%USING vec1%' AND s.name IN (v.name || '_config', \
+    WHERE v.sql LIKE 'CREATE VIRTUAL TABLE%USING%vec1%' AND s.name IN (v.name || '_config', \
     v.name || '_base', v.name || '_idx', v.name || '_model', v.name || '_meta'))";
 
 /// The user's tables, in the order they were created: no internal, virtual, or shadow table.

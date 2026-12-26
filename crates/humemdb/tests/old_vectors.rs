@@ -86,13 +86,13 @@ fn converted(db: &Database) {
         .unwrap()
         .to_values();
     assert_eq!(edge, [ids(&[2])]);
-    // the empty table of the one index that cannot be made again
+    // the empty tables of the indexes that cannot be made again
     assert_eq!(
         rows(
             db,
-            "SELECT name FROM sqlite_schema WHERE name GLOB 'humemdb_vec_*'"
+            "SELECT name FROM sqlite_schema WHERE name GLOB 'humemdb_vec_*' ORDER BY name"
         ),
-        [[text("humemdb_vec_aged_v")]]
+        [[text("humemdb_vec_a_2db")], [text("humemdb_vec_aged_v")]]
     );
 }
 
@@ -179,6 +179,25 @@ fn an_index_over_json_text_is_refused_until_it_is_made_again() {
     .unwrap();
     db.execute(make, &[]).unwrap();
     assert_eq!(db.cypher(search, &[]).unwrap().to_values(), [ids(&[1])]);
+}
+
+#[test]
+fn an_integer_key_that_is_not_the_row_id_is_converted_and_a_name_taken_by_then_is_not() {
+    let old = Old::new("loose");
+    let db = Database::open(old.file()).unwrap();
+    assert_eq!(nearest(&db, "a-b", 2, "[1.0, 0.0]"), ids(&[20, 10]));
+    // `a_2db` is what the new index calls `a-b`: it must not answer from the other table
+    let e = db
+        .cypher(
+            "CALL db.index.vector.queryNodes('a_2db', 1, [1.0, 0.0]) YIELD node RETURN node.id",
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("is not converted"), "{e}");
+    db.cypher("DROP INDEX a_2db", &[]).unwrap();
+    db.execute("DELETE FROM loose WHERE id = 20", &[]).unwrap();
+    assert_eq!(nearest(&db, "a-b", 2, "[1.0, 0.0]"), ids(&[10]));
 }
 
 #[test]

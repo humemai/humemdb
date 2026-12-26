@@ -1116,7 +1116,7 @@ fn vector_steps(
 /// The steps that make a vector index of the record again, for an index of HumemDB 0.7 or older
 /// whose objects are gone: `None` when the mapping has no table of one key column for it. The rows
 /// of the record under its name must be deleted first.
-pub fn vector_index_again(mapping: &Mapping, name: &str) -> Option<Vec<Step>> {
+pub fn vector_index_again(mapping: &Mapping, name: &str) -> Option<(String, Vec<Step>)> {
     let old = mapping
         .record
         .iter()
@@ -1136,7 +1136,7 @@ pub fn vector_index_again(mapping: &Mapping, name: &str) -> Option<Vec<Step>> {
         _ => Similarity::Cosine,
     };
     let direct = mapping.is_row_id(&old.table, key)?;
-    Some(vector_steps(
+    let steps = vector_steps(
         mapping,
         name,
         &old.entity,
@@ -1146,7 +1146,8 @@ pub fn vector_index_again(mapping: &Mapping, name: &str) -> Option<Vec<Step>> {
         &columns,
         old.dimensions,
         similarity,
-    ))
+    );
+    Some((key.clone(), steps))
 }
 
 /// The check that what a search index needs (FTS5 or `humemdb-vector`) is on the caller's connection,

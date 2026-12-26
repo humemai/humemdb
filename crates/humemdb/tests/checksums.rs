@@ -200,9 +200,14 @@ fn a_flipped_byte_in_any_page_is_an_error_that_names_the_fix() {
                 .and_then(|r| match r.to_values()[0][0] {
                     Value::Text(ref t) if t == "ok" => Ok(()),
                     // integrity_check reports a page it cannot read as a line of its output
-                    Value::Text(ref t) if t.contains("failed to get page") => Err(Error::Corrupt(
-                        "Restore a backup (integrity_check named the page)".into(),
-                    )),
+                    Value::Text(ref t)
+                        if t.contains("failed to get page")
+                            || t.contains("unable to get the page") =>
+                    {
+                        Err(Error::Corrupt(
+                            "Restore a backup (integrity_check named the page)".into(),
+                        ))
+                    }
                     ref other => panic!("page {page} byte {at}: integrity_check says {other:?}"),
                 });
             match outcome {

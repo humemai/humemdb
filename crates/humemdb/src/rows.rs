@@ -132,7 +132,7 @@ pub struct Rows {
     /// A limit of [`crate::Limits`] cut rows from the end of the result.
     pub truncated: bool,
     /// The bytes of the rows, counted where [`crate::Limits::bytes`] limits them.
-    size: u32,
+    size: u64,
     /// The values, row after row, `width` of each.
     cells: Vec<Cell>,
     /// Every text, date, and datetime of the result, one after the other; `None` until the
@@ -370,11 +370,11 @@ impl Rows {
             Cell::Boxed(v) => value_size(v),
             _ => 8,
         });
-        let size = size.fold(self.size as usize, usize::saturating_add);
-        if size > bytes {
+        let size = size.fold(self.size, |all, one| all.saturating_add(one as u64));
+        if size > bytes as u64 {
             return false;
         }
-        self.size = u32::try_from(size).unwrap_or(u32::MAX);
+        self.size = size;
         true
     }
 

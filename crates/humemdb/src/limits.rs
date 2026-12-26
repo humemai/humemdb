@@ -1,6 +1,6 @@
 //! A time limit, a row limit, and a size limit for what runs on one thread ([`Limits`], #998).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,13 @@ pub struct Limits {
     pub bytes: Option<usize>,
 }
 
+/// How many instructions of a statement SQLite runs between two looks at the clock, on a connection whose caller
+/// has no check of its own.
+pub(crate) const LIMIT_EVERY: i32 = 1000;
+
+/// The most instructions between two calls, whatever the caller's check asks for ([`crate::Progress::every`]).
+pub(crate) const LIMIT_EVERY_MAX: i32 = 10_000;
+
 /// The limits in force on a thread.
 #[derive(Clone, Copy)]
 pub(crate) struct Active {
@@ -51,39 +58,63 @@ const NONE: Active = Active {
 
 thread_local! {
     static ACTIVE: Cell<Active> = const { Cell::new(NONE) };
+    /// The limits of each scope that is held, so that they can be dropped in any order.
+    static SCOPES: RefCell<Vec<(u64, Active)>> = const { RefCell::new(Vec::new()) };
+    static NEXT: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Holds the limits until it is dropped, which puts back those that were in force before.
+/// Holds the limits until it is dropped.
 #[must_use = "the limits hold only while this is kept"]
 pub struct LimitsScope {
-    before: Active,
+    id: u64,
     /// The limits are a thread's.
     _not_send: PhantomData<*const ()>,
 }
 
 impl Drop for LimitsScope {
     fn drop(&mut self) {
-        ACTIVE.set(self.before);
+        SCOPES.with_borrow_mut(|scopes| scopes.retain(|(id, _)| *id != self.id));
+        apply();
     }
 }
 
-impl Limits {
-    /// Hold these limits on this thread until the scope is dropped. Inside another scope, the
-    /// tighter of each limit holds.
-    pub fn enter(&self) -> LimitsScope {
-        let before = ACTIVE.get();
-        let deadline = self.time.and_then(|t| Instant::now().checked_add(t));
-        ACTIVE.set(Active {
-            deadline: match (before.deadline, deadline) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
+/// Put in force the tightest of what the held scopes ask for.
+fn apply() {
+    let mut now = SCOPES.with_borrow(|scopes| {
+        scopes.iter().fold(NONE, |a, (_, b)| Active {
+            deadline: match (a.deadline, b.deadline) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
             },
-            rows: before.rows.min(self.rows.unwrap_or(usize::MAX)),
-            bytes: before.bytes.min(self.bytes.unwrap_or(usize::MAX)),
+            rows: a.rows.min(b.rows),
+            bytes: a.bytes.min(b.bytes),
             fired: false,
-        });
+        })
+    });
+    let before = ACTIVE.get();
+    now.fired = before.fired && before.deadline == now.deadline;
+    ACTIVE.set(now);
+}
+
+impl Limits {
+    /// Hold these limits on this thread until the scope is dropped. With other scopes held, the
+    /// tightest of each limit holds.
+    pub fn enter(&self) -> LimitsScope {
+        let id = NEXT.replace(NEXT.get() + 1);
+        let own = Active {
+            deadline: self.time.and_then(|t| Instant::now().checked_add(t)),
+            rows: self.rows.unwrap_or(usize::MAX),
+            bytes: self.bytes.unwrap_or(usize::MAX),
+            fired: false,
+        };
+        SCOPES.with_borrow_mut(|scopes| scopes.push((id, own)));
+        apply();
+        // a new scope is a new call: what was stopped before it does not count for it
+        let mut now = ACTIVE.get();
+        now.fired = false;
+        ACTIVE.set(now);
         LimitsScope {
-            before,
+            id,
             _not_send: PhantomData,
         }
     }
@@ -95,11 +126,23 @@ impl Limits {
     }
 }
 
+/// Cut the rows that this thread builds as `of` does: for a thread that builds a result for
+/// another. Its time is watched by the thread that waits for it.
+#[cfg(feature = "analytics")]
+pub(crate) fn cut_as(of: Active) {
+    ACTIVE.set(Active {
+        deadline: None,
+        fired: false,
+        ..of
+    });
+}
+
 pub(crate) fn active() -> Active {
     ACTIVE.get()
 }
 
 /// Whether there is a time limit.
+#[cfg(feature = "analytics")]
 pub(crate) fn timed() -> bool {
     ACTIVE.get().deadline.is_some()
 }

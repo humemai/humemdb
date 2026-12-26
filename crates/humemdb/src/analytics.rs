@@ -1160,6 +1160,7 @@ impl Database {
         if let Err(e) = &synced
             && gate.is_some()
             && !busy(e)
+            && !crate::is_interrupt(e)
             && !log_grew(e)
             && position >= 0
             && !schema_moved(e)
@@ -1272,9 +1273,11 @@ impl Database {
         let mut stopped = false;
         let out = std::thread::scope(|s| {
             let conn = &mut *duck;
+            let limits = crate::limits::active();
             let run = s.spawn(move || {
                 // dropped when the statement has ended, whatever way: it wakes the caller
                 let _done = done;
+                crate::limits::cut_as(limits);
                 run_duck(conn, sql, params)
             });
             while !ended.wait(STOP_TICK) {

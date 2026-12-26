@@ -169,13 +169,15 @@ pub(crate) fn interrupted() -> Error {
 /// Asked by SQLite while a statement runs: whether the time of the call ([`Limits`]), or the time
 /// that the router gave the statement, is up.
 fn time_is_up() -> bool {
-    if limits::stop_now() {
-        return true;
-    }
-    #[cfg(feature = "analytics")]
-    if routing::time_is_up() {
-        return true;
-    }
+    limits::stop_now() || routed_time_is_up()
+}
+
+#[cfg(feature = "analytics")]
+use routing::time_is_up as routed_time_is_up;
+
+/// Without DuckDB there is no router to give a statement a time.
+#[cfg(not(feature = "analytics"))]
+fn routed_time_is_up() -> bool {
     false
 }
 
@@ -694,6 +696,12 @@ impl Database {
 
     pub fn open_with(path: impl AsRef<Path>, options: Options) -> Result<Database> {
         check_floor()?;
+        if options.duckdb_memory == Some(0) {
+            return Err(Error::Misuse(Message::with_fix(
+                "duckdb_memory is 0 bytes: ",
+                "leave it out for DuckDB's own limit, or give a number of bytes",
+            )));
+        }
         let path = path.as_ref().to_path_buf();
         let target = path
             .to_str()
@@ -1694,6 +1702,7 @@ impl Transaction<'_> {
     /// the transaction.
     fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
         self.conn.block_open()?;
+        limits::check()?;
         failpoints::hit("tx.statement")?;
         let out = run();
         self.conn.after_write(self.shared);
@@ -3091,7 +3100,7 @@ struct Connection {
     /// What the authorizer saw while SQLite prepared statements here.
     seen: Arc<Seen>,
     /// SQLite's wait for a lock was shortened to the call's time.
-    short_wait: Cell<bool>,
+    short_wait: Cell<Option<Duration>>,
     /// The writer, not a reader.
     writer: bool,
     /// A connection of the read-only transactions: its state may be older than the newest, so
@@ -3608,7 +3617,7 @@ impl Connection {
                 // the clocks are looked at more often than a caller with a long `every` asks for its check, and
                 // less often than one with a short: a rollback after the time was up is not stopped too
                 let asked = i64::from(p.every);
-                let every = p.every.min(routing::LIMIT_EVERY_MAX);
+                let every = p.every.min(limits::LIMIT_EVERY_MAX);
                 let (mut to_check, mut to_look) = (0i64, 0i64);
                 let look = move || {
                     to_check += i64::from(every);
@@ -3619,7 +3628,7 @@ impl Connection {
                             return true;
                         }
                     }
-                    if to_look < i64::from(routing::LIMIT_EVERY) {
+                    if to_look < i64::from(limits::LIMIT_EVERY) {
                         return false;
                     }
                     to_look = 0;
@@ -3627,7 +3636,7 @@ impl Connection {
                 };
                 conn.progress_handler(every, Some(look))?;
             }
-            _ => conn.progress_handler(routing::LIMIT_EVERY, Some(time_is_up))?,
+            _ => conn.progress_handler(limits::LIMIT_EVERY, Some(time_is_up))?,
         }
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),
@@ -3639,7 +3648,7 @@ impl Connection {
             writer,
             snapshot: Cell::new(false),
             progress: progress.cloned(),
-            short_wait: Cell::new(false),
+            short_wait: Cell::new(None),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
             log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
@@ -3728,20 +3737,24 @@ impl Connection {
 
     /// Let SQLite wait for another process's lock no longer than the call has ([`Limits::time`]).
     fn wait_no_longer(&self) -> Result<()> {
-        if let Some(left) = limits::left()
-            && left < BUSY_TIMEOUT
-        {
+        if let Some(left) = limits::left() {
             // a little more than is left: SQLite counts its sleeps, and a wait that gave up
             // must be one whose time is up
-            self.conn.busy_timeout(left + Duration::from_millis(5))?;
-            self.short_wait.set(true);
+            let wait = left + Duration::from_millis(5);
+            let before: i64 =
+                self.own(|| self.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)))?;
+            let before = Duration::from_millis(before.max(0) as u64);
+            if wait < before {
+                self.conn.busy_timeout(wait)?;
+                self.short_wait.set(Some(before));
+            }
         }
         Ok(())
     }
 
     fn wait_as_before(&self) -> Result<()> {
-        if self.short_wait.replace(false) {
-            self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        if let Some(before) = self.short_wait.take() {
+            self.conn.busy_timeout(before)?;
         }
         Ok(())
     }

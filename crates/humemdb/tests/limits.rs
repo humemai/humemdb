@@ -81,6 +81,31 @@ fn a_row_limit_cuts_a_read_and_says_so() {
 }
 
 #[test]
+fn scopes_may_be_dropped_in_any_order() {
+    let db = filled(Database::open_in_memory().unwrap());
+    let outer = time(0).enter();
+    let inner = rows(1).enter();
+    drop(outer);
+    assert_eq!(db.query("SELECT * FROM person", &[]).unwrap().len(), 1);
+    drop(inner);
+    assert_eq!(db.query("SELECT * FROM person", &[]).unwrap().len(), 3);
+}
+
+#[test]
+fn a_block_takes_no_statement_after_its_time() {
+    let db = filled(Database::open_in_memory().unwrap());
+    time(100).run(|| {
+        db.transaction(|tx| {
+            assert!(matches!(tx.query(FOREVER, &[]), Err(Error::Timeout(_))));
+            let cypher = tx.cypher("MATCH (p:person) RETURN p.name", &[]);
+            assert!(matches!(cypher, Err(Error::Timeout(_))), "{cypher:?}");
+            Ok(())
+        })
+        .ok();
+    });
+}
+
+#[test]
 fn a_size_limit_keeps_the_rows_that_fit() {
     let db = filled(Database::open_in_memory().unwrap());
     let sql = "SELECT id, name FROM person ORDER BY id";

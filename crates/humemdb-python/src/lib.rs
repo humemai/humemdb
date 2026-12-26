@@ -267,6 +267,11 @@ struct Opened {
     duckdb: bool,
 }
 
+/// The refusal of a call that a transaction block does not take.
+fn run_outside(why: &str) -> humemdb::Error {
+    humemdb::Error::Misuse(humemdb::Message::fix_from(why, "run it outside"))
+}
+
 /// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
 /// engine's stable `code` and, where there is advice, `fix`; a statement error of Cypher also
 /// carries Neo4j's code as `neo4j_code`.
@@ -276,7 +281,8 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     let code = e.code();
     let fix = e.fix().map(|fix| for_python(fix.to_owned()));
     let neo4j_code = match &e {
-        E::Statement { code, .. } => Some(code.clone()),
+        // not the codes HumemDB makes up for its own failures, which are not Neo4j's
+        E::Statement { code, .. } if code.starts_with("Neo.") => Some(code.clone()),
         E::ParameterMissing(_) => Some("Neo.ClientError.Statement.ParameterMissing".to_owned()),
         _ => None,
     };
@@ -1921,8 +1927,8 @@ impl Connection {
     fn checksums(&self, py: Python<'_>) -> PyResult<bool> {
         self.run(py, |t| match t {
             Target::Db(db) => db.checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "checksums() cannot run inside a transaction block: run it outside".into(),
+            Target::Tx(_) => Err(run_outside(
+                "checksums() cannot run inside a transaction block: run it outside",
             )),
         })
     }
@@ -1932,8 +1938,8 @@ impl Connection {
     fn enable_checksums(&self, py: Python<'_>) -> PyResult<()> {
         self.run(py, |t| match t {
             Target::Db(db) => db.enable_checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "enable_checksums() cannot run inside a transaction block: run it outside".into(),
+            Target::Tx(_) => Err(run_outside(
+                "enable_checksums() cannot run inside a transaction block: run it outside",
             )),
         })
     }

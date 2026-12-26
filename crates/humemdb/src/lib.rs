@@ -614,7 +614,18 @@ fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
 
 /// The refusal of a form of another database, whose advice says what to write.
 fn write_instead(why: String) -> Error {
-    Error::Misuse(Message::fix_from(why, "write "))
+    // the first of these that the text has is where its advice starts
+    let start = [
+        "drop the ",
+        "wrap each operand",
+        "compare the distances",
+        "write ",
+    ];
+    let start = start
+        .into_iter()
+        .find(|s| why.contains(s))
+        .unwrap_or("write ");
+    Error::Misuse(Message::fix_from(why, start))
 }
 
 /// The statement from its first word on, past blanks and comments.

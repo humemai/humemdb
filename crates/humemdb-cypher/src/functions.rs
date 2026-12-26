@@ -20,6 +20,8 @@
 
 use std::fmt;
 
+use humemdb_vector_form::{self as form, VectorType};
+
 /// An argument, as SQLite passes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Arg<'a> {
@@ -168,8 +170,11 @@ pub const ANY_DEPTH: &str = "humemdb_any_depth";
 pub const VECTOR_COSINE: &str = "humemdb_vector_cosine";
 /// `vector.similarity.euclidean()`.
 pub const VECTOR_EUCLIDEAN: &str = "humemdb_vector_euclidean";
-/// The blob that a list of numbers is stored as in a vector column, checked: `(list, dimensions)`.
+/// The float32 blob that a list of numbers is stored as in a vector column, checked: `(list, dimensions)`. A vector that is a blob
+/// already, of either type, gives the same.
 pub const VECTOR_BLOB: &str = "humemdb_vector_blob";
+/// [`VECTOR_BLOB`] for a column of float16 vectors.
+pub const VECTOR_BLOB16: &str = "humemdb_vector_blob16";
 /// The blob of a JSON list of bytes, which is how JSON text carries the bytes under a key of a
 /// parameter's map; null stays null.
 pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
@@ -178,6 +183,8 @@ pub const VECTOR_TEXT: &str = "humemdb_vector_text";
 /// A list as a vector column reads, for a comparison with one: a JSON list of numbers becomes the list of
 /// its 32-bit floats (integer 1 equals float 1.0), anything else passes on.
 pub const VECTOR_LIST: &str = "humemdb_vector_list";
+/// [`VECTOR_LIST`] beside a column of float16 vectors.
+pub const VECTOR_LIST16: &str = "humemdb_vector_list16";
 
 /// A value that a sum or an average reads from a column of numbers: it passes when it is a number
 /// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
@@ -357,7 +364,12 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         name: VECTOR_BLOB,
         arity: 2,
-        call: |a| vector_blob(a[0], a[1]),
+        call: |a| vector_blob(a[0], a[1], VectorType::Float32),
+    },
+    Function {
+        name: VECTOR_BLOB16,
+        arity: 2,
+        call: |a| vector_blob(a[0], a[1], VectorType::Float16),
     },
     Function {
         name: BYTES_BLOB,
@@ -369,11 +381,14 @@ pub const FUNCTIONS: &[Function] = &[
         arity: 1,
         call: |a| {
             match a[0] {
-            Arg::Blob(b) if b.len() % 4 != 0 => Err(Raised {
-                code: ARGUMENT_ERROR,
-                message: format!("a vector blob holds whole 32-bit floats, and this one is {} bytes: rewrite the value as a list of numbers", b.len()),
-            }),
-            Arg::Blob(b) => Ok(Out::Text(unpack(b))),
+            Arg::Blob([]) => Ok(Out::Text("[]".into())),
+            Arg::Blob(b) => match form::decode(b) {
+                Some(v) => Ok(Out::Text(list_text(&v))),
+                None => Err(Raised {
+                    code: ARGUMENT_ERROR,
+                    message: format!("{}, and this one of {} bytes is neither: rewrite the value as a list of numbers", form::FORMS, b.len()),
+                }),
+            },
             Arg::Null => Ok(Out::Null),
             _ => Err(Raised {
                 code: ARGUMENT_ERROR,
@@ -385,15 +400,12 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         name: VECTOR_LIST,
         arity: 1,
-        call: |a| {
-            Ok(match a[0] {
-                Arg::Text(t) => vector(t, false).map_or(Out::Text(t.to_owned()), |x| {
-                    Out::Text(list_text(x.iter().map(|n| *n as f32)))
-                }),
-                Arg::Null => Out::Null,
-                other => Out::from(other),
-            })
-        },
+        call: |a| Ok(vector_list(a[0], VectorType::Float32)),
+    },
+    Function {
+        name: VECTOR_LIST16,
+        arity: 1,
+        call: |a| Ok(vector_list(a[0], VectorType::Float16)),
     },
     Function {
         name: JSON_EQUAL,
@@ -824,32 +836,37 @@ fn similarity(kind: &str, a: Arg<'_>, b: Arg<'_>) -> Result<Out, Raised> {
     Ok(Out::Real(f64::from(score as f32)))
 }
 
-/// The elements of a vector column's value: a blob of packed 32-bit floats, or a JSON list.
+/// The elements of a vector column's value: a vector blob, or a JSON list.
 fn elements(a: Arg<'_>, not_zero: bool) -> Option<Vec<f64>> {
     match a {
         Arg::Blob(b) => {
-            let out: Vec<f64> = floats(b).map(f64::from).collect();
-            let ok = b.len() % 4 == 0 && out.iter().all(|n| n.is_finite());
-            (ok && !out.is_empty() && !(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
+            let out: Vec<f64> = form::decode(b)?.into_iter().map(f64::from).collect();
+            let ok = out.iter().all(|n| n.is_finite());
+            (ok && !(not_zero && out.iter().all(|n| *n == 0.0))).then_some(out)
         }
         Arg::Text(t) => vector(t, not_zero),
         _ => None,
     }
 }
 
-/// The 32-bit floats of a blob, in machine byte order.
-fn floats(b: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c))
+/// A list as a column of vectors of type `t` reads it; one that the column cannot hold equals none of them, and stays as it is.
+fn vector_list(a: Arg<'_>, t: VectorType) -> Out {
+    match a {
+        Arg::Text(text) => vector(text, false)
+            .and_then(|x| form::decode(&t.encode(&narrow(&x)).ok()?))
+            .map_or_else(|| Out::Text(text.to_owned()), |v| Out::Text(list_text(&v))),
+        Arg::Null => Out::Null,
+        other => Out::from(other),
+    }
 }
 
-/// A blob of packed 32-bit floats as the JSON list of its elements.
-fn unpack(b: &[u8]) -> String {
-    list_text(floats(b))
+fn narrow(x: &[f64]) -> Vec<f32> {
+    x.iter().map(|n| *n as f32).collect()
 }
 
 /// The JSON list of some 32-bit floats, each as Rust prints it (`1.0`).
-fn list_text(fs: impl Iterator<Item = f32>) -> String {
-    let items: Vec<String> = fs.map(|f| format!("{f:?}")).collect();
+fn list_text(fs: &[f32]) -> String {
+    let items: Vec<String> = fs.iter().map(|f| format!("{f:?}")).collect();
     format!("[{}]", items.join(","))
 }
 
@@ -873,10 +890,10 @@ fn bytes_blob(a: Arg<'_>) -> Result<Out, Raised> {
     })
 }
 
-/// The stored form of a list written to a vector column: a blob of `dimensions` 32-bit floats.
+/// The stored form of a list written to a vector column: a blob of `dimensions` numbers of type `t`.
 /// A value that is not a list of that length of finite numbers is
 /// refused with the fix.
-fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
+fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>, t: VectorType) -> Result<Out, Raised> {
     let refuse = |why: String| Raised {
         code: ARGUMENT_ERROR,
         message: format!("{why}: pass a list of the declared number of finite numbers"),
@@ -886,19 +903,27 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
         Arg::Integer(d) => Some(d),
         _ => None,
     };
+    let encoded = |x: &[f32]| {
+        t.encode(x).map(Out::Blob).map_err(|e| Raised {
+            code: ARGUMENT_ERROR,
+            message: e.to_string(),
+        })
+    };
     let text = match a {
         Arg::Null => return Ok(Out::Null),
         Arg::Blob(b) => {
-            let n = b.len() / 4;
-            let finite = floats(b).all(f32::is_finite);
-            if b.len() % 4 != 0 || d.is_some_and(|d| n as i64 != d) || !finite {
+            // as a parameter gives it: float32, as a rule, whatever the column holds
+            let right = form::decode(b).filter(|v| {
+                d.is_none_or(|d| v.len() as i64 == d) && v.iter().all(|x| x.is_finite())
+            });
+            let Some(v) = right else {
                 return Err(refuse(format!(
                     "a vector column takes {} bytes of finite 32-bit floats, and this value has {}",
                     d.map_or_else(|| "a multiple of 4".to_owned(), |d| (d * 4).to_string()),
                     b.len()
                 )));
-            }
-            return Ok(Out::Blob(b.to_vec()));
+            };
+            return encoded(&v);
         }
         Arg::Text(t) => t,
         _ => return Err(refuse("a vector column takes a list of numbers".into())),
@@ -912,9 +937,7 @@ fn vector_blob(a: Arg<'_>, dimensions: Arg<'_>) -> Result<Out, Raised> {
             x.len()
         )));
     }
-    Ok(Out::Blob(
-        x.iter().flat_map(|n| (*n as f32).to_le_bytes()).collect(),
-    ))
+    encoded(&narrow(&x))
 }
 
 /// The elements of a JSON list of numbers as 32-bit floats, widened. `None` for anything else:

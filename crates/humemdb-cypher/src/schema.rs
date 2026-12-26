@@ -21,13 +21,13 @@
 //! record, through [`Mapping::record`], to drop exactly those objects.
 
 use crate::mapping::{
-    Collation, Mapping, Property, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin,
+    Collation, Mapping, Packed, Property, RECORD_DDL, RECORD_TABLE, Recorded, RelationshipOrigin,
     SearchIndex, SearchKind, Similarity, ValueType, json_strings,
 };
 use crate::render::{Dialect, quote};
 use crate::syntax::ast::{Name, Schema, SchemaKind, SchemaTarget, SchemaValue};
 use crate::syntax::{self, Span};
-use crate::{Access, Error, NewVectorIndex, Program, REFUSAL_PREFIX, Step};
+use crate::{Access, Error, NewVectorIndex, Program, REFUSAL_PREFIX, Step, VectorType};
 
 /// The prefix of the FTS5 table of a full-text index: `humemdb_fts_<index name>`.
 pub(crate) const FTS_PREFIX: &str = "humemdb_fts_";
@@ -513,8 +513,12 @@ const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` 
      FTS5's trigram tokenizer, 'standard-no-stop-words' and 'standard' its porter unicode61 tokenizer) \
      and `fulltext.eventually_consistent`; send the command without the other options";
 
-const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096) and \
-     `vector.similarity_function` ('cosine' or 'euclidean'), and ignores the vector.hnsw and \
+const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a vector index \
+     holds: write 'float32', the default, or 'float16', which takes half the space";
+
+const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
+     `vector.similarity_function` ('cosine' or 'euclidean'), and `vector.type` ('float32' or \
+     'float16'), and ignores the vector.hnsw and \
      vector.quantization settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
@@ -631,6 +635,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     }
     let mut similarity = Similarity::Cosine;
     let mut dimensions = None;
+    let mut vector_type = VectorType::Float32;
     let mut tokenizer = "porter unicode61";
     for (k, v) in &s.options {
         let ok = match (fulltext, k.text.as_str(), v) {
@@ -655,6 +660,13 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 }
                 true
             }
+            (false, "vector.type", SchemaValue::String(t)) => match VectorType::named(t) {
+                Some(t) => {
+                    vector_type = t;
+                    true
+                }
+                None => return Err(refuse(query, SEARCH_ROW, k.span, VECTOR_TYPE_FIX)),
+            },
             (false, key, _) => {
                 key.starts_with("vector.hnsw.") || key.starts_with("vector.quantization.")
             }
@@ -709,7 +721,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 query,
                 SEARCH_ROW,
                 k.span,
-                "a vector index reads a list of numbers stored as a BLOB of 32-bit floats, or as \
+                "a vector index reads a list of numbers stored as a BLOB of 32-bit or 16-bit floats, or as \
                  JSON text; map the column as a BLOB",
             ));
         }
@@ -770,36 +782,63 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         {
             return Ok(steps);
         }
+        // one column holds vectors of one type, which each of its indexes reads
+        if let Some(other) = mapping
+            .packed(n.table, &columns[0])
+            .filter(|other| other.vector_type != vector_type)
+        {
+            let fix = format!(
+                "the column {} of {} has a vector index of {} vectors already, and a column holds vectors of one type: \
+                 make this index with `vector.type`: '{2}' too, or drop the other index first",
+                columns[0],
+                n.table,
+                other.vector_type.name()
+            );
+            return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+        }
         // a vector stored as JSON text is refused with its own fix
         let (t, c) = (quote(n.table), quote(&columns[0]));
+        let (convert, other, converted) = match vector_type {
+            VectorType::Float32 => (
+                "vector_from_json",
+                VectorType::Float16,
+                format!("vector_from_json(vector_to_json({c}))"),
+            ),
+            VectorType::Float16 => ("vector16", VectorType::Float32, format!("vector16({c})")),
+        };
+        let size = dimensions.and_then(|d| usize::try_from(d).ok());
         steps.push(check(format!(
             "SELECT {} AS code, {} AS message FROM {t} WHERE typeof({t}.{c}) = 'text' LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
             literal(&format!(
-                "the column {} of {} holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE {t} SET {c} = vector_from_json({c}) WHERE typeof({c}) = 'text'",
+                "the column {} of {} holds a vector as JSON text, which a vector index does not take: convert it first, as in UPDATE {t} SET {c} = {convert}({c}) WHERE typeof({c}) = 'text'",
                 columns[0], n.table
             ))
         )));
-        // so is a blob of the wrong length, or a value that is no blob
-        let (bytes, wrong) = dimensions.map_or(
-            (
-                "a multiple of 4 bytes".to_owned(),
-                format!("length({c}) % 4 <> 0 OR length({c}) = 0"),
-            ),
-            |d| {
-                (
-                    format!("{} bytes ({d} floats)", d * 4),
-                    format!("length({c}) <> {}", d * 4),
-                )
-            },
+        // so is a vector of the other type, a blob of the wrong length, or a value that is no blob
+        let bytes = match (size, vector_type) {
+            (Some(d), t) => format!("{} bytes ({d} floats)", t.bytes(d)),
+            (None, VectorType::Float32) => "a multiple of 4 bytes".to_owned(),
+            (None, VectorType::Float16) => "2 bytes a number and a last byte 5".to_owned(),
+        };
+        let bits = match vector_type {
+            VectorType::Float32 => 32,
+            VectorType::Float16 => 16,
+        };
+        let wrong = format!(
+            "typeof({c}) NOT IN ('null', 'text') AND NOT (typeof({c}) = 'blob' AND {})",
+            vector_type.sql(&c, size)
         );
-        let wrong =
-            format!("typeof({c}) NOT IN ('null', 'text') AND (typeof({c}) <> 'blob' OR {wrong})");
         steps.push(check(format!(
-            "SELECT {} AS code, {} AS message FROM {t} WHERE {wrong} LIMIT 1",
+            "SELECT {} AS code, CASE WHEN typeof({c}) = 'blob' AND {} THEN {} ELSE {} END AS message FROM {t} WHERE {wrong} LIMIT 1",
             literal(&format!("{REFUSAL_PREFIX}{SEARCH_ROW}")),
+            other.sql(&c, size),
             literal(&format!(
-                "the column {} of {} holds a value that is not a blob of {bytes} of 32-bit floats, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {wrong}, or write it again with the right length, as in UPDATE {t} SET {c} = vector_from_json('[...]') WHERE ...",
+                "the column {} of {} holds {} vectors, and the index is one of {} vectors: convert them first, as in UPDATE {t} SET {c} = {converted}",
+                columns[0], n.table, other.name(), vector_type.name()
+            )),
+            literal(&format!(
+                "the column {} of {} holds a value that is not a blob of {bytes} of {bits}-bit floats, which a vector index does not take: set the vector to NULL for those rows, as in UPDATE {t} SET {c} = NULL WHERE {wrong}, or write it again with the right length, as in UPDATE {t} SET {c} = {convert}('[...]') WHERE ...",
                 columns[0], n.table
             ))
         )));
@@ -811,7 +850,10 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             &n.key[0],
             direct,
             &columns,
-            dimensions,
+            Packed {
+                dimensions,
+                vector_type,
+            },
             similarity,
         ));
         return Ok(steps);
@@ -1012,9 +1054,10 @@ fn vector_steps(
     key: &str,
     direct: bool,
     columns: &[String],
-    dimensions: Option<i64>,
+    packed: Packed,
     similarity: Similarity,
 ) -> Vec<Step> {
+    let dimensions = packed.dimensions;
     let index = vector_index_name(name);
     let recorded = format!("{VECTOR_PREFIX}{index}_meta");
     let key_table = format!("{KEY_PREFIX}{name}");
@@ -1052,6 +1095,7 @@ fn vector_steps(
         column: columns[0].clone(),
         dimensions,
         similarity,
+        vector_type: packed.vector_type,
     })));
     let triggers = if direct {
         // those of `humemdb-vector`, on the table itself: the record names them, so that a table

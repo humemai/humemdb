@@ -602,8 +602,11 @@ pub fn read_record(db: &Connection) -> rusqlite::Result<Vec<Recorded>> {
     }
     let mut st = db.prepare(RECORD_READ)?;
     st.query_map([], |r| {
+        let name: String = r.get(0)?;
+        let index = humemdb_cypher::vector_index_name(&name);
         Ok(Recorded {
-            name: r.get(0)?,
+            vector_type: humemdb_vector::vector_type(db, &index)?,
+            name,
             kind: r.get(1)?,
             entity: r.get(2)?,
             table: r.get(3)?,
@@ -660,23 +663,21 @@ pub fn make_vector_index(
         Similarity::Cosine => humemdb_vector::Metric::Cosine,
         Similarity::Euclidean => humemdb_vector::Metric::L2,
     };
-    let dimensions = new.dimensions.and_then(|d| usize::try_from(d).ok());
+    let vectors = humemdb_vector::Vectors {
+        dimensions: new.dimensions.and_then(|d| usize::try_from(d).ok()),
+        vector_type: new.vector_type,
+    };
     match &new.keys {
-        None => humemdb_vector::create_index(
-            db,
-            &new.index,
-            &new.table,
-            &new.column,
-            dimensions,
-            metric,
-        ),
+        None => {
+            humemdb_vector::create_index(db, &new.index, &new.table, &new.column, vectors, metric)
+        }
         Some((table, column)) => humemdb_vector::create_index_over_keys(
             db,
             &new.index,
             &new.table,
             humemdb_vector::Keys { table, column },
             &new.column,
-            dimensions,
+            vectors,
             metric,
         ),
     }

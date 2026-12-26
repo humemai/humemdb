@@ -15,7 +15,7 @@ use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchK
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::temporal::Form;
-use crate::{Error, Semantic};
+use crate::{Error, Semantic, VectorType};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
@@ -167,7 +167,7 @@ pub struct Var {
     pub hidden: bool,
     /// A vector column projected unchanged (`WITH d.embedding AS e`): it reads as floats, as
     /// the property does.
-    pub vector: bool,
+    pub vector: Option<VectorType>,
     /// A key of a JSON column projected unchanged (`WITH n.flag AS f`), or such a value passed on:
     /// the planner carries its `json_type` beside it, so that true stays true.
     pub open_key: bool,
@@ -550,12 +550,7 @@ impl Bound {
                 .items
                 .iter()
                 .map(|i| {
-                    let vector = match &i.expr {
-                        Expr::Prop(v, name) => self.holds_vector(m, *v, name),
-                        Expr::Var(v) => self.vars[*v].vector,
-                        _ => false,
-                    };
-                    let ty = if vector {
+                    let ty = if self.vector_of(m, &i.expr).is_some() {
                         Type::Vector
                     } else if self.is_open_key(m, &i.expr) {
                         // read as JSON text, so that a stored true comes back as one
@@ -608,12 +603,9 @@ impl Bound {
         stored(&self.vars, e)
     }
 
-    /// Whether the property `name` of `v` is a vector column in every table the variable may
-    /// stand for (`Mapping::is_vector`).
-    pub fn holds_vector(&self, m: &Mapping, v: VarId, name: &str) -> bool {
-        every_column(&self.vars, m, v, name, |table, column| {
-            m.is_vector(table, column)
-        })
+    /// The type of the vectors that `e` reads, where it is a vector column or a variable that a `WITH` carried one in.
+    pub fn vector_of(&self, m: &Mapping, e: &Expr) -> Option<VectorType> {
+        vector(&self.vars, m, e)
     }
 }
 
@@ -697,14 +689,26 @@ fn picked(e: &Expr) -> Vec<&Expr> {
     from
 }
 
-/// Whether `e` is a whole vector, which is a blob and not the JSON text of its type.
-fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
+/// Whether `e` is a whole vector, which is a blob and not the JSON text of its type: a property that is a vector column in every
+/// table the variable may stand for (`Mapping::is_vector`), or a variable that holds one. It is of float16 where every table's is.
+fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorType> {
     match e {
-        Expr::Prop(v, name) => every_column(vars, m, *v, name, |table, column| {
-            m.is_vector(table, column)
-        }),
+        Expr::Prop(v, name) => {
+            let every = |test: &dyn Fn(&str, &str) -> bool| every_column(vars, m, *v, name, test);
+            let float16 = |table: &str, column: &str| {
+                m.packed(table, column)
+                    .is_some_and(|p| p.vector_type == VectorType::Float16)
+            };
+            every(&|table, column| m.is_vector(table, column)).then(|| {
+                if every(&float16) {
+                    VectorType::Float16
+                } else {
+                    VectorType::Float32
+                }
+            })
+        }
         Expr::Var(v) => vars[*v].vector,
-        _ => false,
+        _ => None,
     }
 }
 
@@ -741,7 +745,7 @@ fn open_key(vars: &[Var], m: &Mapping, e: &Expr) -> bool {
                 open || match type_of(m, vars, b) {
                     Type::Null | Type::Boolean | Type::Integer | Type::Float => true,
                     Type::String | Type::List(_) | Type::Map => true,
-                    Type::Json => !vector(vars, m, b),
+                    Type::Json => vector(vars, m, b).is_none(),
                     _ => false,
                 }
             });
@@ -2441,7 +2445,7 @@ impl Resolver<'_> {
             name: name.to_string(),
             kind,
             hidden,
-            vector: false,
+            vector: None,
             open_key: false,
             stored: false,
             path: false,
@@ -3627,7 +3631,7 @@ impl Resolver<'_> {
             }
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
-            self.vars[var].vector = self.carries_vector(&expr);
+            self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             self.vars[var].stored = stored(&self.vars, &expr);
             if self.mixed(&expr) {
@@ -3878,7 +3882,6 @@ impl Resolver<'_> {
         )
     }
 
-    /// Whether a projected expression is a vector column, or a variable that holds one.
     /// Whether the value of `e` is, or may hold, a node or a relationship.
     fn carries_entity(&self, e: &Expr) -> bool {
         let inside = |e: &Expr| self.carries_entity(e);
@@ -3901,16 +3904,6 @@ impl Resolver<'_> {
             Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
             Expr::Comprehension(_, _, _, item) => inside(item),
             Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
-            _ => false,
-        }
-    }
-
-    fn carries_vector(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Prop(v, name) => every_column(&self.vars, self.m, *v, name, |table, column| {
-                self.m.is_vector(table, column)
-            }),
-            Expr::Var(v) => self.vars[*v].vector,
             _ => false,
         }
     }

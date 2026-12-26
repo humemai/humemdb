@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::VectorType;
 use crate::functions;
 use crate::mapping::{Collation, Similarity};
 use crate::plan::{KeyTable, Plan, REACH, SExpr, SearchPlan, Selection, SqlAgg, SqlFn, SqlOp};
@@ -639,7 +640,7 @@ impl Renderer {
     }
 
     /// The query vector of a vector search as a blob: a list is parsed from its JSON, and a
-    /// blob of 32-bit floats (a float32 array from Python, #487) is the vector as it is, checked
+    /// blob (a float32 array from Python, #487) is read as the vector that it is, checked
     /// as a write checks it (whole, finite floats). Every search plan builds its query vector here.
     fn query_vector(&self, query: &SExpr) -> String {
         let q = self.expr(query);
@@ -1152,8 +1153,10 @@ impl Renderer {
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::VectorText => named(functions::VECTOR_TEXT),
-            SqlFn::VectorList => named(functions::VECTOR_LIST),
-            SqlFn::VectorBlob => named(functions::VECTOR_BLOB),
+            SqlFn::VectorList(VectorType::Float32) => named(functions::VECTOR_LIST),
+            SqlFn::VectorList(VectorType::Float16) => named(functions::VECTOR_LIST16),
+            SqlFn::VectorBlob(VectorType::Float32) => named(functions::VECTOR_BLOB),
+            SqlFn::VectorBlob(VectorType::Float16) => named(functions::VECTOR_BLOB16),
             SqlFn::BytesBlob => named(functions::BYTES_BLOB),
             SqlFn::SumNan => named(functions::SUM_NAN),
             SqlFn::CheckedAvg => named(functions::AVG),

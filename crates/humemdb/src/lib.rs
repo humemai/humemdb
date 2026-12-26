@@ -1502,6 +1502,11 @@ impl Transaction<'_> {
         self.conn.poll_progress()
     }
 
+    /// The type of the vectors of an index, for the import.
+    fn vector_type(&self, index: &str) -> Result<humemdb_vector::VectorType> {
+        self.conn.vector_type(index)
+    }
+
     /// Start a savepoint for one call that runs [`Transaction::query_many`] in several parts,
     /// so that [`Transaction::end_call`] can undo the call and leave the block's earlier
     /// writes. For the Python package's `executemany`, which inserts in chunks (#750).
@@ -1718,6 +1723,11 @@ impl OwnedTransaction {
     #[doc(hidden)]
     pub fn poll_progress(&self) -> Result<()> {
         self.held().poll_progress()
+    }
+
+    /// As [`Transaction::vector_type`].
+    fn vector_type(&self, index: &str) -> Result<humemdb_vector::VectorType> {
+        self.held().vector_type(index)
     }
 
     /// Start the savepoint of a call, as [`Transaction::begin_call`].
@@ -2241,23 +2251,21 @@ fn make_vector_index(
         humemdb_cypher::mapping::Similarity::Cosine => humemdb_vector::Metric::Cosine,
         humemdb_cypher::mapping::Similarity::Euclidean => humemdb_vector::Metric::L2,
     };
-    let dimensions = new.dimensions.and_then(|d| usize::try_from(d).ok());
+    let vectors = humemdb_vector::Vectors {
+        dimensions: new.dimensions.and_then(|d| usize::try_from(d).ok()),
+        vector_type: new.vector_type,
+    };
     match &new.keys {
-        None => humemdb_vector::create_index(
-            conn,
-            &new.index,
-            &new.table,
-            &new.column,
-            dimensions,
-            metric,
-        ),
+        None => {
+            humemdb_vector::create_index(conn, &new.index, &new.table, &new.column, vectors, metric)
+        }
         Some((table, column)) => humemdb_vector::create_index_over_keys(
             conn,
             &new.index,
             &new.table,
             humemdb_vector::Keys { table, column },
             &new.column,
-            dimensions,
+            vectors,
             metric,
         ),
     }
@@ -3726,23 +3734,21 @@ impl Connection {
                     vector_sql::quote_ident(&table),
                     vector_sql::quote_ident(&column),
                 );
-                let bytes: Option<i64> = self
+                let first: Option<Option<usize>> = self
                     .conn
                     .query_row(
-                        &format!(
-                            "SELECT length({col}) FROM {t} WHERE typeof({col}) = 'blob' LIMIT 1"
-                        ),
+                        &format!("SELECT {col} FROM {t} WHERE typeof({col}) = 'blob' LIMIT 1"),
                         [],
-                        |r| r.get(0),
+                        |r| Ok(humemdb_vector_form::dimensions(r.get_ref(0)?.as_blob()?)),
                     )
                     .map(Some)
                     .or_else(|e| match e {
                         rusqlite::Error::QueryReturnedNoRows => Ok(None),
                         e => Err(self.sql_error(e)),
                     })?;
-                match bytes {
-                    Some(b) if b > 0 && b % 4 == 0 => b / 4,
-                    _ => {
+                match first.flatten() {
+                    Some(d) => d as i64,
+                    None => {
                         return Err(Error::Misuse(format!(
                             "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none:                              add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
                             c.name, table, column, c.name, table, column
@@ -3834,8 +3840,8 @@ impl Connection {
                     key_table: found.key_table.clone(),
                     key_column: node.key[0].clone(),
                     dimensions: mapping
-                        .vector_dimensions(&found.table, &found.columns[0])
-                        .flatten(),
+                        .packed(&found.table, &found.columns[0])
+                        .and_then(|p| p.dimensions),
                 })
             },
             // not from the cache, which does not see that a table has changed since
@@ -4337,6 +4343,10 @@ impl Connection {
     fn declared_types(&self, sql: &str) -> Result<Vec<Option<String>>> {
         let st = self.prepare(sql)?;
         Ok(declared(&st))
+    }
+
+    fn vector_type(&self, index: &str) -> Result<humemdb_vector::VectorType> {
+        humemdb_vector::vector_type(&self.conn, index).map_err(|e| self.sql_error(e))
     }
 
     /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.

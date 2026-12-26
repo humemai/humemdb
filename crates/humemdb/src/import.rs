@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use humemdb_cypher::mapping::RECORD_TABLE;
 use humemdb_cypher::traversal::ident as cypher_name;
+use humemdb_vector_form::{self as form, VectorType};
 
 use crate::{Error, OwnedTransaction, Result, Transaction, Value};
 
@@ -183,6 +184,8 @@ pub(crate) trait Host {
     fn end_call(&self, keep: bool) -> Result<()>;
     /// Where the first pass, which runs no SQL, sees a Ctrl-C (the check of `Options::progress`).
     fn poll(&self) -> Result<()>;
+    /// The type of the vectors of an index, by its name in `humemdb-vector`.
+    fn vector_type(&self, index: &str) -> Result<VectorType>;
 }
 
 macro_rules! host {
@@ -208,6 +211,9 @@ macro_rules! host {
             }
             fn poll(&self) -> Result<()> {
                 <$t>::poll_progress(self)
+            }
+            fn vector_type(&self, index: &str) -> Result<VectorType> {
+                <$t>::vector_type(self, index)
             }
         }
     };
@@ -369,8 +375,8 @@ enum Want {
     /// A `BLOB` column: bytes, or a JSON array of numbers, which `vector_from_json` makes a
     /// vector of. Any other text is stored as its UTF-8 bytes (#952).
     Blob,
-    /// A `BLOB` column with a vector index: a vector only.
-    Vector,
+    /// A `BLOB` column with a vector index: a vector only, stored in the type of the index.
+    Vector(VectorType),
     /// No declared type, or one with no rule here: the value as it comes.
     Any,
 }
@@ -406,7 +412,7 @@ fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
         (Cell::Csv(s) | Cell::Text(s) | Cell::Json(s), Want::Text) => Ok(Value::Text(s)),
         (Cell::Text(s) | Cell::Json(s), Want::Any) => Ok(Value::Text(s)),
         (Cell::Int(i), Want::Int | Want::Any) => Ok(Value::Integer(i)),
-        (Cell::Blob(b), Want::Blob | Want::Vector | Want::Any) => Ok(Value::Blob(b)),
+        (Cell::Blob(b), Want::Blob | Want::Vector(_) | Want::Any) => Ok(Value::Blob(b)),
         (Cell::Text(s) | Cell::Csv(s) | Cell::Json(s), Want::Blob) => Ok(match numbers(&s) {
             Some(vector) => Value::Text(vector),
             None => Value::Blob(s.into_bytes()),
@@ -480,11 +486,11 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
             "false" | "0" => Value::Boolean(false),
             _ => return Err(format!("`{s}` is not true or false")),
         },
-        (Cell::Json(s), Want::Vector) => Value::Text(s.clone()),
-        (Cell::Text(s) | Cell::Csv(s), Want::Vector) if s.trim_start().starts_with('[') => {
+        (Cell::Json(s), Want::Vector(_)) => Value::Text(s.clone()),
+        (Cell::Text(s) | Cell::Csv(s), Want::Vector(_)) if s.trim_start().starts_with('[') => {
             Value::Text(numbers(s).unwrap_or_else(|| s.clone()))
         }
-        (_, Want::Vector) => {
+        (_, Want::Vector(_)) => {
             return Err(
                 "the column has a vector index: give a JSON array of numbers, or bytes".to_owned(),
             );
@@ -1352,26 +1358,27 @@ fn table_columns<H: Host>(h: &H, table: &str) -> Result<Vec<Col>> {
         .collect())
 }
 
-/// The columns of `table` that have a vector index, from the record of the schema commands.
-fn vector_columns<H: Host>(h: &H, table: &str) -> Result<Vec<String>> {
+/// The columns of `table` that have a vector index, from the record of the schema commands, each with the type of its vectors.
+fn vector_columns<H: Host>(h: &H, table: &str) -> Result<Vec<(String, VectorType)>> {
     if find_table(h, RECORD_TABLE)?.is_none() {
         return Ok(Vec::new());
     }
     let rows = h.query(
         &format!(
-            "SELECT columns FROM main.{RECORD_TABLE} WHERE kind = 'VECTOR' AND type = 'table' AND lower(tbl) = lower(?1)"
+            "SELECT columns, name FROM main.{RECORD_TABLE} WHERE kind = 'VECTOR' AND type = 'table' AND lower(tbl) = lower(?1)"
         ),
         &[Value::Text(table.to_owned())],
     )?;
-    Ok(rows
-        .to_values()
-        .iter()
-        .filter_map(|r| match &r[0] {
-            Value::Text(t) => serde_json::from_str::<Vec<String>>(t).ok(),
-            _ => None,
-        })
-        .flatten()
-        .collect())
+    let mut found = Vec::new();
+    for r in rows.to_values() {
+        let (Value::Text(columns), Value::Text(name)) = (&r[0], &r[1]) else {
+            continue;
+        };
+        let t = h.vector_type(&humemdb_cypher::vector_index_name(name))?;
+        let columns = serde_json::from_str::<Vec<String>>(columns).unwrap_or_default();
+        found.extend(columns.into_iter().map(|c| (c, t)));
+    }
+    Ok(found)
 }
 
 /// The table of that name: `None` when there is none. A table that differs only in case is an
@@ -1562,10 +1569,10 @@ fn document(columns: &[(String, ColumnType)], row: Vec<Value>) -> Result<String>
             Value::Real(f) if *ty == ColumnType::Float32 => finite(name, shortest(f as f32))?,
             Value::Real(f) => finite(name, f)?,
             Value::Blob(b) if *ty == ColumnType::Vector => J::Array(
-                b.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| finite(name, shortest(f32::from_le_bytes(*c))))
+                form::decode(&b)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|x| finite(name, shortest(x)))
                     .collect::<Result<_>>()?,
             ),
             Value::Blob(_) => {
@@ -1825,12 +1832,11 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                 .iter()
                 .find(|t| &t.name == d)
                 .expect("checked above");
-            match want_of(&c.decl) {
+            let indexed = indexed.iter().find(|(i, _)| i.eq_ignore_ascii_case(d));
+            match (want_of(&c.decl), indexed) {
                 // a column with no declared type too, as far as it has the index (#977)
-                Want::Blob | Want::Any if indexed.iter().any(|i| i.eq_ignore_ascii_case(d)) => {
-                    Want::Vector
-                }
-                w => w,
+                (Want::Blob | Want::Any, Some((_, t))) => Want::Vector(*t),
+                (w, _) => w,
             }
         })
         .collect();
@@ -1864,13 +1870,15 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         .enumerate()
         .map(|(i, w)| {
             // the text that reaches a BLOB column is the JSON of a vector; bytes go as they are
-            let given = if matches!(w, Want::Blob | Want::Vector) {
-                format!(
-                    "CASE typeof(?{p}) WHEN 'text' THEN vector_from_json(?{p}) ELSE ?{p} END",
-                    p = i + 1
-                )
-            } else {
-                format!("?{}", i + 1)
+            let p = i + 1;
+            let given = match w {
+                Want::Vector(VectorType::Float16) => format!("vector16(?{p})"),
+                Want::Blob | Want::Vector(VectorType::Float32) => {
+                    format!(
+                        "CASE typeof(?{p}) WHEN 'text' THEN vector_from_json(?{p}) ELSE ?{p} END"
+                    )
+                }
+                _ => format!("?{p}"),
             };
             match flag(i) {
                 Some(f) => {
@@ -2115,7 +2123,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                             }
                         }
                         // a date is no text that someone means as bytes
-                        if matches!(wants[i], Want::Blob | Want::Vector)
+                        if matches!(wants[i], Want::Blob | Want::Vector(_))
                             && matches!(
                                 ty,
                                 ColumnType::Date | ColumnType::DateTime | ColumnType::LocalDateTime
@@ -2434,6 +2442,9 @@ mod tests {
     }
 
     impl Host for Stopping<'_> {
+        fn vector_type(&self, _: &str) -> Result<VectorType> {
+            Ok(VectorType::Float32)
+        }
         fn query(&self, sql: &str, params: &[Value]) -> Result<crate::Rows> {
             Host::query(self.tx, sql, params)
         }

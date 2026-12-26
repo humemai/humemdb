@@ -30,6 +30,7 @@ pub mod write;
 
 use std::fmt;
 
+pub use humemdb_vector_form::VectorType;
 pub use render::Dialect;
 pub use schema::vector_index_name;
 
@@ -184,6 +185,7 @@ pub struct NewVectorIndex {
     /// `None`: the first vector gives them.
     pub dimensions: Option<i64>,
     pub similarity: mapping::Similarity,
+    pub vector_type: VectorType,
 }
 
 /// The start of the code of a [`Step::Check`] row that refuses rather than fails:
@@ -261,7 +263,7 @@ pub enum ParameterCheck {
     /// value is null or a map (with `list`, null or a list of maps and nulls) that holds none of
     /// these under the keys ([`CheckedValue::Maps`]). Bytes are the exception where the
     /// property says what they are: a key of `bytes` holds bytes or null, and a key of
-    /// `vectors` may hold bytes of whole 32-bit floats, which the runner passes on as the list
+    /// `vectors` may hold a vector's bytes (float32 or float16), which the runner passes on as the list
     /// of the floats. A key that is in both holds null alone. Anything else is a refusal: the code of
     /// [`ParameterCheck::violation`] starts with [`REFUSAL_PREFIX`].
     MapEntries {
@@ -288,7 +290,7 @@ pub enum Unkept {
     /// A key that is written both to a bytes property and to a vector: no value but null serves
     /// both.
     TwoKinds,
-    /// Bytes under a vector's key that are not whole 32-bit floats.
+    /// Bytes under a vector's key that are no vector, float32 or float16.
     NotFloats,
 }
 
@@ -331,7 +333,8 @@ impl ParameterCheck {
                         "a map of ${name} holds a value under a key that the statement writes both to a bytes property and to a vector ({keys}): use two keys, one for the bytes and one for the vector"
                     ),
                     CheckedValue::Maps(Some(Unkept::NotFloats)) => format!(
-                        "a map of ${name} holds bytes under a key that the statement writes to a vector ({keys}), and their number is not a multiple of 4: a vector takes whole 32-bit floats"
+                        "a map of ${name} holds bytes under a key that the statement writes to a vector ({keys}), and these are no vector: {}",
+                        humemdb_vector_form::FORMS
                     ),
                     CheckedValue::Maps(Some(Unkept::Bytes)) => format!(
                         "a map of ${name} holds bytes under a key that the statement writes ({keys}), and they would be written as a list: pass them as a parameter of their own"

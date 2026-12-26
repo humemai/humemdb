@@ -223,7 +223,7 @@ fn passed_on(
         let row = matches!(t, Type::Any | Type::Map | Type::Json)
             && matches!(item.expr, Expr::Var(_))
             && from_parameter(bound, &item.expr);
-        if var.vector || var.path || var.open_key || !(plain(t) || row) {
+        if var.vector.is_some() || var.path || var.open_key || !(plain(t) || row) {
             return Err(refuse(
                 text,
                 if matches!(t, Type::Any | Type::Json) {

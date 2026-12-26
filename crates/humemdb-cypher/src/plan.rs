@@ -12,9 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::Error;
 use crate::mapping::{
-    Collation, End, Mapping, RelationshipOrigin, SearchIndex, SearchKind, Similarity, ValueType,
+    Collation, End, Mapping, Packed, RelationshipOrigin, SearchIndex, SearchKind, Similarity,
+    ValueType,
 };
 use crate::resolve::{
     Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
@@ -22,6 +22,7 @@ use crate::resolve::{
 };
 use crate::syntax::{self, Span};
 use crate::temporal::Form;
+use crate::{Error, VectorType};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -500,9 +501,9 @@ pub enum SqlFn {
     /// A vector column as the JSON list it holds (`functions::VECTOR_TEXT`).
     VectorText,
     /// A list read beside a vector column, as the column reads (`functions::VECTOR_LIST`).
-    VectorList,
+    VectorList(VectorType),
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
-    VectorBlob,
+    VectorBlob(VectorType),
     /// Date maths (`functions::SHIFT`, `DURATION_PART`, and `DATE_PART`).
     Shift,
     DurationPart,
@@ -1076,6 +1077,14 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
     })
 }
 
+/// A value as the blob that a vector column stores.
+fn pack(value: SExpr, packed: Packed) -> SExpr {
+    SExpr::Call(
+        SqlFn::VectorBlob(packed.vector_type),
+        vec![value, packed.dimensions.map_or(SExpr::Null, SExpr::Int)],
+    )
+}
+
 /// A value that the reading part of a write keeps for the writing part.
 pub(crate) enum Keep<'a> {
     /// The key of a node variable that has one node table with a key of one column.
@@ -1090,10 +1099,9 @@ pub(crate) enum Keep<'a> {
     Entry(&'a Expr, Vec<&'a str>),
     /// The JSON type of what a map holds at a path of keys.
     EntryType(&'a Expr, Vec<&'a str>),
-    /// A value to write to a vector column, packed as a blob of that many dimensions (any
-    /// number for `None`) and checked. With a target, only on the rows where that node or
+    /// A value to write to a vector column, packed as the blob that it stores and checked. With a target, only on the rows where that node or
     /// relationship exists: no row of an absent target is packed (OPTIONAL MATCH).
-    Vector(Box<Keep<'a>>, Option<i64>, Option<VarId>),
+    Vector(Box<Keep<'a>>, Packed, Option<VarId>),
     /// The bytes that a key of a map gives, packed from the JSON list of them to a blob.
     Bytes(Box<Keep<'a>>),
 }
@@ -1106,9 +1114,8 @@ pub(crate) struct Compute<'a> {
     /// The variables the value reads, each with the held column of its key (a node or a
     /// relationship) or of its value.
     pub vars: Vec<(VarId, String)>,
-    /// A value for a vector column: packed as a blob of that many dimensions (any number for
-    /// `Some(None)`), and checked.
-    pub pack: Option<Option<i64>>,
+    /// A value for a vector column: packed as the blob that it stores, and checked.
+    pub pack: Option<Packed>,
 }
 
 /// The two queries of a write.
@@ -1164,21 +1171,18 @@ pub(crate) fn plan_write(
                 SqlFn::JsonType,
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
             ),
-            Keep::Vector(inner, dimensions, target) => {
+            Keep::Vector(inner, packed, target) => {
                 let value = match &**inner {
                     // a list parameter that is packed whole may be sent as the blob (#490)
                     Keep::Written(Expr::Param(n, _), true) => {
                         let at = p.binds.len();
                         let e = p.bind(n, true);
-                        p.binds[at].vector = Some(*dimensions);
+                        p.binds[at].vector = Some(packed.dimensions);
                         e
                     }
                     inner => kept(p, inner)?,
                 };
-                let packed = SExpr::Call(
-                    SqlFn::VectorBlob,
-                    vec![value, dimensions.map_or(SExpr::Null, SExpr::Int)],
-                );
+                let packed = pack(value, *packed);
                 match target {
                     Some(t) => null_if_absent(&p.layout(*t)?.id.clone(), packed),
                     None => packed,
@@ -1220,10 +1224,7 @@ pub(crate) fn plan_write(
             p.value(c.expr)?
         };
         let value = match c.pack {
-            Some(d) => SExpr::Call(
-                SqlFn::VectorBlob,
-                vec![value, d.map_or(SExpr::Null, SExpr::Int)],
-            ),
+            Some(packed) => pack(value, packed),
             None => value,
         };
         let mut plan = Plan::Project {
@@ -2874,12 +2875,7 @@ impl Planner<'_> {
 
     /// Whether an expression is a property that is a vector column.
     fn is_vector_prop(&self, e: &Expr) -> bool {
-        match e {
-            Expr::Prop(v, name) => self.b.holds_vector(self.m, *v, name),
-            // a vector that a `WITH` carried is still a vector: a projection does not change equality
-            Expr::Var(v) => self.b.vars[*v].vector,
-            _ => false,
-        }
+        self.b.vector_of(self.m, e).is_some()
     }
 
     /// The value of a table's column: as it is, or compared exactly when the column is
@@ -5155,9 +5151,9 @@ impl Planner<'_> {
             };
         // a stored vector reads as floats, so the list beside it is read the same way: 1 equals 1.0
         let (x, y) = match op {
-            B::Eq | B::Ne => match (self.is_vector_prop(a), self.is_vector_prop(b)) {
-                (true, false) => (x, SExpr::Call(SqlFn::VectorList, vec![y])),
-                (false, true) => (SExpr::Call(SqlFn::VectorList, vec![x]), y),
+            B::Eq | B::Ne => match (self.b.vector_of(self.m, a), self.b.vector_of(self.m, b)) {
+                (Some(t), None) => (x, SExpr::Call(SqlFn::VectorList(t), vec![y])),
+                (None, Some(t)) => (SExpr::Call(SqlFn::VectorList(t), vec![x]), y),
                 _ => (x, y),
             },
             _ => (x, y),
@@ -5553,7 +5549,13 @@ impl Planner<'_> {
                     }
                     other => self.list(other)?,
                 };
-                SExpr::Call(SqlFn::VectorBlob, vec![value, SExpr::Int(dimension)])
+                pack(
+                    value,
+                    Packed {
+                        dimensions: Some(dimension),
+                        vector_type: VectorType::Float32,
+                    },
+                )
             }
             Func::To(to) => SExpr::Call(
                 match (to, &args[0]) {

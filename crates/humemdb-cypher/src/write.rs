@@ -39,7 +39,9 @@ pub use relate::Relate;
 pub use removal::{Delete, GONE, Removal, delete};
 pub use upsert::{Creation, Update as DirectUpdate, Upsert};
 
-use crate::mapping::{Mapping, NodeSource, Property, RelationshipOrigin, TableFacts, ValueType};
+use crate::mapping::{
+    Mapping, NodeSource, Packed, Property, RelationshipOrigin, TableFacts, ValueType,
+};
 use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
@@ -49,7 +51,9 @@ use crate::resolve::{
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
-use crate::{Access, Dialect, Error, Parameter, ParameterCheck, Program, REFUSAL_PREFIX, Step};
+use crate::{
+    Access, Dialect, Error, Parameter, ParameterCheck, Program, REFUSAL_PREFIX, Step, VectorType,
+};
 
 /// The temporary table that holds the rows of the reading part while a write runs. The program
 /// has it made by [`hold`] and empties it at its end, so a connection keeps the table between
@@ -2100,9 +2104,9 @@ struct Writer<'a> {
     feature: &'static str,
     /// The nodes and relationships whose keys the writes need.
     keys: BTreeSet<VarId>,
-    /// The held columns of values written to a vector column, with the dimensions of its index.
+    /// The held columns of values written to a vector column, with the vectors of its index,
     /// and the target whose absence leaves the value unpacked (none for a created row).
-    packs: BTreeMap<String, (Option<i64>, Option<VarId>)>,
+    packs: BTreeMap<String, (Packed, Option<VarId>)>,
     /// The held columns of a key of a map inside `vector(.., n, FLOAT32)` in a `SET`, with `n`:
     /// packed to it first, as the constructor does in a `CREATE`.
     constructed: BTreeMap<String, i64>,
@@ -2284,7 +2288,7 @@ impl<'a> Writer<'a> {
                 }
                 self.packs.insert(
                     held.clone(),
-                    (self.m.vector_dimensions(table, &p.column).flatten(), None),
+                    (self.m.packed(table, &p.column).unwrap_or_default(), None),
                 );
             }
             let rules = match self.typer.entry(value) {
@@ -3356,7 +3360,7 @@ impl<'a> Writer<'a> {
                 self.packs.insert(
                     held.clone(),
                     (
-                        self.m.vector_dimensions(&table, &p.column).flatten(),
+                        self.m.packed(&table, &p.column).unwrap_or_default(),
                         (!every).then_some(target),
                     ),
                 );
@@ -4473,7 +4477,13 @@ fn compile_part(
                 // a MERGE binds its node while it runs: no reading column to test
                 let target = target.filter(|t| !merged.contains(t));
                 let k = match w.constructed.get(&name) {
-                    Some(n) => Keep::Vector(Box::new(k), Some(*n), target),
+                    Some(n) => {
+                        let packed = Packed {
+                            dimensions: Some(*n),
+                            vector_type: VectorType::Float32,
+                        };
+                        Keep::Vector(Box::new(k), packed, target)
+                    }
                     None => k,
                 };
                 (Keep::Vector(Box::new(k), *d, target), name)

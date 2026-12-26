@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use humemdb_cypher::{CheckedValue, Unkept, temporal};
+use humemdb_vector_form as form;
 use rusqlite::types::{Assign, ValueRef};
 
 /// A value: SQLite's five types, the booleans, lists, and maps that Cypher adds, and dates and
@@ -243,7 +244,7 @@ pub(crate) fn json_text(v: &Value) -> String {
 /// when declared, every one a finite 32-bit float), so that anything `humemdb_vector_blob`
 /// refuses is sent as text and refused with its own message (#490).
 pub(crate) fn vector_blob(v: &Value, dimensions: Option<i64>) -> Option<Vec<u8>> {
-    // a float32 buffer is already the blob: `humemdb_vector_blob` checks its length and values
+    // a vector buffer is already the blob: `humemdb_vector_blob` checks its length and values
     // and names the fix, so it is never sent as the JSON list of its bytes (`vector($v, n, FLOAT32)`, #488)
     if let Value::Blob(b) = v {
         return Some(b.clone());
@@ -621,7 +622,8 @@ pub(crate) fn checked_maps(
         },
         (true, true) => (*v != Value::Null).then_some(Unkept::TwoKinds),
         (false, true) if matches!(v, Value::Blob(_)) => {
-            matches!(v, Value::Blob(b) if b.len() % 4 != 0).then_some(Unkept::NotFloats)
+            matches!(v, Value::Blob(b) if !b.is_empty() && form::dimensions(b).is_none())
+                .then_some(Unkept::NotFloats)
         }
         _ => unkept(v),
     };
@@ -638,8 +640,8 @@ pub(crate) fn checked_maps(
     CheckedValue::Maps(found)
 }
 
-/// A parameter's maps with the bytes under the keys of `vectors` as the lists of the 32-bit
-/// floats they are, which is how JSON text carries a vector to the SQL that reads the key
+/// A parameter's maps with the bytes under the keys of `vectors` as the lists of the
+/// numbers they are, which is how JSON text carries a vector to the SQL that reads the key
 /// (#943). `None` when no map holds bytes there.
 pub(crate) fn unpacked_vectors(v: &Value, vectors: &[String]) -> Option<Value> {
     let holds = |map: &Value| matches!(map, Value::Map(m) if vectors.iter().any(|k| matches!(m.get(k), Some(Value::Blob(_)))));
@@ -651,10 +653,10 @@ pub(crate) fn unpacked_vectors(v: &Value, vectors: &[String]) -> Option<Value> {
                     && let Value::Blob(b) = v
                 {
                     *v = Value::List(
-                        b.as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|c| Value::Real(f64::from(f32::from_le_bytes(*c))))
+                        form::decode(b)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|x| Value::Real(x.into()))
                             .collect(),
                     );
                 }

@@ -10,6 +10,7 @@
 //! recognise stays as written and is an exact scan.
 //! The function itself is in `humemdb-vector`, with `vector_from_json` and `vector_to_json`.
 
+use humemdb_vector_form::VectorType;
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value as S, ValueRef};
 
@@ -56,7 +57,7 @@ fn query_vector(ctx: &Context<'_>) -> FnResult<S> {
             v.len()
         ));
     }
-    Ok(S::Blob(v.iter().flat_map(|f| f.to_le_bytes()).collect()))
+    Ok(S::Blob(humemdb_vector_form::float32(&v)))
 }
 
 /// Register the helper that the index path calls.
@@ -1406,8 +1407,8 @@ fn check_cast(name: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`::{name}` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop \
-             the cast, or write `::vector`"
+            "`::{name}` is not supported: drop the cast, or write `::vector`, since a float16 \
+             column is searched with the same query vectors; vector16(x) makes a float16 vector"
         ))
     }
 }
@@ -1775,7 +1776,7 @@ const MAX_NESTING: usize = 64;
 // ---------------------------------------------------------------- CREATE VECTOR INDEX
 
 /// A `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table (column) [WITH (metric = 'cosine',
-/// dimensions = 8)]`.
+/// dimensions = 8, type = 'float16')]`.
 pub(crate) struct CreateIndex {
     pub name: String,
     pub table: String,
@@ -1783,6 +1784,7 @@ pub(crate) struct CreateIndex {
     pub if_not_exists: bool,
     pub cosine: bool,
     pub dimensions: Option<i64>,
+    pub vector_type: VectorType,
     /// The name was not written: PostgreSQL's `<table>_<column>_idx`, or the next free one
     /// (`..._idx1`, `..._idx2`), is picked inside the schema write (#630).
     pub generated_name: bool,
@@ -1794,8 +1796,8 @@ pub(crate) fn is_create_index(sql: &str) -> bool {
 }
 
 const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) WITH \
-    (metric = 'cosine' or 'l2', dimensions = N), where metric and dimensions are optional \
-    (cosine; the dimensions of the first vector in the column)";
+    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16'), where each option \
+    may be left out (cosine; the dimensions of the first vector in the column; float32)";
 
 /// `None` when the statement is not `CREATE VECTOR INDEX name ON ...`; `Some(Err)` when it is but
 /// is malformed.
@@ -1826,13 +1828,14 @@ pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, String
 
 const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column \
     vector_cosine_ops) with no WITH clause (HumemDB picks its own parameters; vector_l2_ops for \
-    Euclidean), or CREATE VECTOR INDEX name ON table(column) WITH (metric = 'cosine' or 'l2')";
+    Euclidean, halfvec_cosine_ops and halfvec_l2_ops for float16 vectors), or \
+    CREATE VECTOR INDEX name ON table(column) WITH (metric = 'cosine' or 'l2')";
 
 /// pgvector's `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw|ivfflat (column
-/// vector_cosine_ops|vector_l2_ops)` (#617), read as `CREATE VECTOR INDEX name ON table(column)
-/// WITH (metric = ...)`. SQLite's `CREATE INDEX` has no `USING`, so only a statement that SQLite
+/// vector_cosine_ops|vector_l2_ops|halfvec_cosine_ops|halfvec_l2_ops)` (#617), read as
+/// `CREATE VECTOR INDEX name ON table(column) WITH (metric = ..., type = ...)`. SQLite's `CREATE INDEX` has no `USING`, so only a statement that SQLite
 /// cannot parse is read: the method word is an alias and chooses no algorithm, the operator class
-/// sets the metric, and a `WITH (...)` list is refused, never ignored. `None` for a `CREATE INDEX`
+/// sets the metric and the type, and a `WITH (...)` list is refused, never ignored. `None` for a `CREATE INDEX`
 /// without `USING` after the table name (SQLite's own statement).
 fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, String>> {
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
@@ -1879,18 +1882,21 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
             "expected an operator class: vector_cosine_ops or vector_l2_ops",
         ));
     };
-    let cosine = match class.to_ascii_lowercase().as_str() {
-        "vector_cosine_ops" => true,
-        "vector_l2_ops" => false,
-        "vector_ip_ops" => {
-            return Some(bad(
-                "no index ranks by the inner product, so vector_ip_ops is not read: ORDER BY a <#> b \
-                 runs as an exact scan without an index",
-            ));
+    let (cosine, vector_type) = match class.to_ascii_lowercase().as_str() {
+        "vector_cosine_ops" => (true, VectorType::Float32),
+        "vector_l2_ops" => (false, VectorType::Float32),
+        "halfvec_cosine_ops" => (true, VectorType::Float16),
+        "halfvec_l2_ops" => (false, VectorType::Float16),
+        "vector_ip_ops" | "halfvec_ip_ops" => {
+            return Some(bad(&format!(
+                "no index ranks by the inner product, so {class} is not read: ORDER BY a <#> b \
+                 runs as an exact scan without an index"
+            )));
         }
         _ => {
             return Some(bad(&format!(
-                "the operator class {class} is not read: use vector_cosine_ops or vector_l2_ops"
+                "the operator class {class} is not read: use vector_cosine_ops or vector_l2_ops, \
+                 or halfvec_cosine_ops or halfvec_l2_ops for float16"
             )));
         }
     };
@@ -1921,6 +1927,7 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, S
         if_not_exists,
         cosine,
         dimensions: None,
+        vector_type,
         generated_name,
     }))
 }
@@ -1957,6 +1964,7 @@ fn parse_create_rest(
         if_not_exists,
         cosine: true,
         dimensions: None,
+        vector_type: VectorType::Float32,
         generated_name: false,
     };
     if toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len()) {
@@ -1989,6 +1997,12 @@ fn parse_create_rest(
                     }
                 }
             }
+            ("type", K::Str) => {
+                out.vector_type =
+                    VectorType::named(text[1..text.len() - 1].trim()).ok_or_else(|| {
+                        bad(&format!("unknown type {text}: use 'float32' or 'float16'"))
+                    })?;
+            }
             ("dimensions", K::Num) => match text.parse::<i64>() {
                 Ok(d) if (1..=4096).contains(&d) => out.dimensions = Some(d),
                 _ => return Err(bad("dimensions is an integer from 1 to 4096")),
@@ -1996,7 +2010,7 @@ fn parse_create_rest(
             _ => {
                 return Err(bad(&format!(
                     "unknown option {key} (or a value of the wrong type): the options are \
-                     metric = '...' and dimensions = N"
+                     metric = '...', dimensions = N, and type = '...'"
                 )));
             }
         }
@@ -2023,12 +2037,13 @@ pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions
     let q = |s: &str| format!("`{}`", s.replace('`', "``"));
     format!(
         "CREATE VECTOR INDEX {} {}FOR (n:{}) ON n.{} OPTIONS {{indexConfig: {{`vector.dimensions`: \
-         {dimensions}, `vector.similarity_function`: '{}'}}}}",
+         {dimensions}, `vector.similarity_function`: '{}', `vector.type`: '{}'}}}}",
         q(&c.name),
         "IF NOT EXISTS ",
         q(label),
         q(property),
-        if c.cosine { "cosine" } else { "euclidean" }
+        if c.cosine { "cosine" } else { "euclidean" },
+        c.vector_type.name()
     )
 }
 

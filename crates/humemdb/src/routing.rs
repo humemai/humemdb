@@ -266,13 +266,6 @@ thread_local! {
     static LIMIT: std::cell::Cell<Limit> = const { std::cell::Cell::new(Limit::Off) };
 }
 
-/// How many instructions of a statement SQLite runs between two looks at the clock, on a connection whose caller
-/// has no check of its own.
-pub(crate) const LIMIT_EVERY: i32 = 1000;
-
-/// The most instructions between two calls, whatever the caller's check asks for ([`crate::Progress::every`]).
-pub(crate) const LIMIT_EVERY_MAX: i32 = 10_000;
-
 /// Asked by SQLite while a statement runs: whether the time it got first is up.
 pub(crate) fn time_is_up() -> bool {
     LIMIT.with(|l| match l.get() {
@@ -1828,6 +1821,7 @@ fn same_shape(rows: Rows, names: Vec<String>) -> std::result::Result<Rows, Strin
         }
         out.end_row().map_err(|e| e.to_string())?;
     }
+    out.truncated |= rows.truncated;
     Ok(out)
 }
 

@@ -192,7 +192,7 @@ macro_rules! host {
     ($t:ty) => {
         impl Host for $t {
             fn query(&self, sql: &str, params: &[Value]) -> Result<crate::Rows> {
-                <$t>::query(self, sql, params)
+                crate::limits::uncut(|| <$t>::query(self, sql, params))
             }
             fn execute(&self, sql: &str) -> Result<()> {
                 <$t>::execute(self, sql, &[]).map(|_| ())

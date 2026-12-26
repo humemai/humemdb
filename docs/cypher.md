@@ -827,7 +827,7 @@ print(words.data())
 
 ### Writing a vector: `vector(value, dimension, FLOAT32)`
 
-A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key was added after 0.6.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
+A vector property is a blob of 32-bit floats, and a write takes a list of numbers, or a float32 buffer from Python (a NumPy array), or `bytes` of `dimensions * 4` bytes, as a parameter of its own or under a key of the rows of `UNWIND $rows` (`SET n.embedding = row.embedding`; a buffer or `bytes` under a key was added after 0.6.0). Read a vector or bytes back from the property (`RETURN n.embedding`): inside a list or a map they can only be written ([below](#bytes-in-a-list-or-a-map-parameter)). An index with the Euclidean metric refuses a vector longer than 1e18. `vector()` is Neo4j's constructor (Cypher 25) for the same value, so a statement written for Neo4j 2025.10 runs here:
 
 ```python
 import struct
@@ -960,6 +960,7 @@ Until 0.7 a vector index was a table of SQLite's `vec1` extension, which HumemDB
 
 - A file that cannot be written is opened as it is. Its tables are read as before, and a search of its vector index is refused with the fix.
 - An index over vectors kept as JSON text ([0.2.0 and older](#upgrading-from-020-vectors-are-stored-as-float32-blobs)) is removed and not made again. A search of it is refused with the statements that make it.
+- The names of two vector indexes such as `a-b` and `a_2db` are one name for the new index. The first is made again, and a search of the other is refused until you drop it and make it under another name.
 - A `vec1` table that you made yourself with `CREATE VIRTUAL TABLE ... USING vec1` stays in the file, and nothing can read it: make a column of vectors and an index from your own data, or read it with HumemDB 0.7 first.
 
 ### A vector index on relationships

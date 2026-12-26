@@ -77,7 +77,18 @@ fn each_method_word_with_each_operator_class_makes_the_index_of_that_metric() {
             )
             .unwrap();
             // the same record and the same answers as HumemDB's own statement
-            assert_eq!(record(&pg), record(&own), "{method} {class}");
+            // but for the random number that the triggers of each index carry
+            let same = |db: &Database| {
+                let own = db.query(
+                    "SELECT CAST(v AS TEXT) FROM humemdb_vector_memory_v_meta WHERE k = 'incarnation'",
+                    &[],
+                );
+                match &own.unwrap().to_values()[0][0] {
+                    Value::Text(n) => record(db).replace(n.as_str(), "n"),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(same(&pg), same(&own), "{method} {class}");
             assert_eq!(search(&pg, op), search(&own, op), "{method} {class}");
             assert!(
                 !record(&pg).to_lowercase().contains("hnsw"),

@@ -18,6 +18,7 @@ The idea behind it: an embedded database for agent memory in one process, writte
 |---|---|
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. Its compile step does no I/O. It is a component of HumemDB, not the product. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
+| `crates/humemdb-vector` | A vector index for data that keeps changing: a DiskANN graph in tables of the SQLite file, written in the writer's own transaction ([#479](https://github.com/humemai/humemdb/issues/479)). HumemDB does not use it yet. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `crates/humemdb-python` | The Python binding (`humemdb` on PyPI), built with PyO3 and maturin; see [Python](#python). |
 | `bench/filtered-vector-timing` | Timing of the two plans of a filtered vector search ([#160](https://github.com/humemai/humemdb/issues/160)): the pre-registration, `summarize.py`, and the test `crates/humemdb/tests/filtered_vector_timing.rs`. CI runs the smallest scale and reads no time. |

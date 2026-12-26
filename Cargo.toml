@@ -8,6 +8,7 @@ members = [
     "bench/overhead",
     "bench/crash",
     "bench/fuzz",
+    "bench/vector-index",
 ]
 resolver = "3"
 

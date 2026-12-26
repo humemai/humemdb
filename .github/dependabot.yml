@@ -18,7 +18,7 @@ updates:
       default-days: 2
     groups:
       # rusqlite and libsqlite3-sys move together; the same PR must also move
-      # crates/humemdb-conformance/tools/vec1.sh to the new SQLite release, or the components
+      # crates/humemdb/cksumvfs (its update.sh) to the new SQLite release, or the components
       # check fails.
       sqlite:
         patterns:

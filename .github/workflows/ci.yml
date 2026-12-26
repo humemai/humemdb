@@ -26,8 +26,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
-      - name: vec1, the SQLite extension that the vector search cases load (#85)
-        run: bash crates/humemdb-conformance/tools/vec1.sh
       # a stand-alone crate (bench/, docs/research/experiments/) has its own lock file, which a change of the
       # library's dependencies or version leaves behind (#848); this only resolves, with no download of sources.
       # Left out: the typed-routing harness, whose patched crate is made by its prepare.sh and is not committed
@@ -56,6 +54,8 @@ jobs:
           # the direct insert of a CREATE against the steps of the program, on random statements (#575)
           cargo test -p humemdb --features failpoints --test direct_create --locked
           cargo test -p humemdb --features failpoints --test open_graph_direct --locked
+          # a kill during the conversion of the vector indexes of an old file (#1079)
+          cargo test -p humemdb --features failpoints --test old_vectors --locked
       # Litestream beside the library (#158): the official release binary, pinned to a version and
       # its SHA-256 (the line of checksums.txt of that release), replicates the file of the crash
       # workload to a directory, and a restore from it is checked. A new release is a hand edit of

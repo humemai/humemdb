@@ -90,8 +90,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain, the release pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version
-      - name: vec1, the SQLite extension that the vector search cases load (#85)
-        run: bash crates/humemdb-conformance/tools/vec1.sh
       - name: Build, the fuzz profile
         run: cargo build --profile fuzz --locked -p humemdb-fuzz
       - name: The self test, a planted panic and a planted hang must be found
@@ -99,7 +97,7 @@ jobs:
           FUZZ_CANARY=1 ./target/fuzz/humemdb-fuzz --out "$RUNNER_TEMP/canary" --seed 5 --iters 3000 --timeout-ms 1500 || true
           grep -q '"kind":"panic"' "$RUNNER_TEMP/canary/findings.jsonl"
           grep -q '"kind":"hang"' "$RUNNER_TEMP/canary/findings.jsonl"
-      - run: tar -C target -cf "$RUNNER_TEMP/fuzz-bin.tar" fuzz/humemdb-fuzz vec1/vec1.so vec1/version
+      - run: tar -C target -cf "$RUNNER_TEMP/fuzz-bin.tar" fuzz/humemdb-fuzz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-bin

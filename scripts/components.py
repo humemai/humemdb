@@ -45,7 +45,6 @@ import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "docs", "components.md")
-VEC1 = os.path.join(ROOT, "crates", "humemdb-conformance", "tools", "vec1.sh")
 LICENCES = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "duckdb")
 ANALYTICS = "humemdb/analytics"
 CRATE_TEXTS = os.path.join(ROOT, "crates", "humemdb-python", "third-party-licenses", "rust-crates.txt")
@@ -72,12 +71,12 @@ NOTICE = re.compile(
 )
 
 # The update rule (#129). The script enforces its checkable parts: every component requirement is
-# exact, the toolchain is an exact release, and vec1 is built from the bundled SQLite release.
+# exact, the toolchain is an exact release, and cksumvfs is of the bundled SQLite release.
 UPDATE_RULE = (
     "Update rule: every component is pinned to an exact version so that a build can be reproduced, "
     "and Dependabot proposes each new release of a crate, a GitHub Action, or the Rust toolchain as a pull request. "
     "A bump merges only when CI passes the conformance cases, the openCypher TCK subset, and the golden SQL, "
-    "and `rusqlite`, `libsqlite3-sys`, `tools/vec1.sh`, and `crates/humemdb/vec1` move in the same pull request, so the bundled SQLite and vec1 stay on one SQLite release."
+    "and `rusqlite`, `libsqlite3-sys`, and `crates/humemdb/cksumvfs` move in the same pull request, so the bundled SQLite and cksumvfs stay on one SQLite release."
 )
 
 # How the pins are kept current: the jobs that watch for a new release, a security advisory, or a
@@ -101,7 +100,7 @@ What to do when one goes red:
 
 Pins that move together:
 
-- `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, `tools/vec1.sh`, and `crates/humemdb/vec1` (the pull request that moves one moves all, or the components check fails).
+- `rusqlite`, `libsqlite3-sys`, the SQLite release they bundle, and `crates/humemdb/cksumvfs` (the pull request that moves one moves all, or the components check fails).
 - The standard library's notices: a toolchain bump takes them again with `scripts/components.py`, which writes `crates/humemdb-python/third-party-licenses/rust-std.txt`; the components check fails until then.
 - A crate and its licence texts: when a bump adds or drops a crate or changes a licence text, run `scripts/components.py` again, which writes `crates/humemdb-python/third-party-licenses/rust-crates.txt`; the components check fails until then.
 - A crate that ships no licence file and its folder in `crates/humemdb-python/third-party-licenses/crates/`: the folder is named after the crate and its version, and holds the text from the crate's repository at that version's tag. A new version means taking the text again, or the components check fails.
@@ -155,20 +154,14 @@ def sqlite_amalgamation(pkg):
     return version, flags
 
 
-def vec1_sqlite():
-    """The SQLite release that tools/vec1.sh builds vec1 from, dotted (3540100 -> 3.54.1)."""
-    n = int(re.search(r"^version=(\d{7})\b", open(VEC1, encoding="utf-8").read(), re.M).group(1))
-    return f"{n // 1000000}.{n // 10000 % 100}.{n // 100 % 100}"
+CKSUMVFS_PIN = os.path.join(ROOT, "crates", "humemdb", "cksumvfs", "PIN")
 
 
-VEC1_PIN = os.path.join(ROOT, "crates", "humemdb", "vec1", "PIN")
-
-
-def vec1_pin():
-    """The fields of crates/humemdb/vec1/PIN, and the SQLite release it names, dotted."""
+def cksumvfs_pin():
+    """The fields of crates/humemdb/cksumvfs/PIN, and the SQLite release it names, dotted."""
     pin = dict(
         line.split("=", 1)
-        for line in open(VEC1_PIN, encoding="utf-8").read().splitlines()
+        for line in open(CKSUMVFS_PIN, encoding="utf-8").read().splitlines()
         if line and not line.startswith("#")
     )
     n = int(pin["version"])
@@ -571,8 +564,8 @@ def crate_texts():
         "package, on any platform it is published for. The exact versions are in the package's list of components",
         *coverage,
         "",
-        "SQLite, which libsqlite3-sys carries, and its extensions vec1 and cksumvfs are in the public domain:",
-        "their authors disclaim copyright, and no licence text applies.",
+        "SQLite, which libsqlite3-sys carries, and its extension cksumvfs are in the public domain: their authors",
+        "disclaim copyright, and no licence text applies.",
         "",
         "Crates and the licences they declare:",
         "",
@@ -698,36 +691,20 @@ def main():
                 f"the amalgamation inside `libsqlite3-sys` {sq['version']}, compiled by its `bundled` feature (requested by `rusqlite`), so it moves only with that crate's exact pin; compile options below",
             ]
         )
-        built = vec1_sqlite()
-        if built != version:
-            sys.exit(
-                f"{rel(VEC1)} builds vec1 from SQLite {built}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
-                "set version, year, and both hashes in that script to the bundled release in the same change"
-            )
-        bundled = vec1_pin()[1]
+        bundled = cksumvfs_pin()[1]
         if bundled != version:
             sys.exit(
-                f"{rel(VEC1_PIN)} names SQLite {bundled}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
-                "move crates/humemdb/vec1/vec1.c and its PIN to the bundled release in the same change"
+                f"{rel(CKSUMVFS_PIN)} names SQLite {bundled}, but libsqlite3-sys {sq['version']} bundles SQLite {version}: "
+                "move crates/humemdb/cksumvfs/cksumvfs.c and its PIN to the bundled release in the same change"
             )
-    pin, release = vec1_pin()
-    rows.append(
-        [
-            "`vec1`",
-            f"bundled, from SQLite {release}",
-            "public domain",
-            f"`crates/humemdb/vec1/vec1.c` is `ext/vec1/vec1.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['vec1_upstream_sha256'][:12]}`) with `vec1/underflow.patch` applied (#601, #606: upstream gives a vector whose float32 squared norm underflows, or two vectors whose squared norms multiply to an underflow, a wrong cosine distance; the patched file is `{pin['vec1_sha256'][:12]}`), all in `{rel(VEC1_PIN)}`). "
-            "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles it into the same build, and HumemDB registers it on every connection, so search never loads an extension (#24); `vec1/update.sh` fetches it again. "
-            f"The tests of `humemdb-conformance` load the extension that `{rel(VEC1)}` builds from the SQLite {vec1_sqlite()} source release; this page fails to generate when either release differs from the bundled SQLite",
-        ]
-    )
+    pin, release = cksumvfs_pin()
     rows.append(
         [
             "`cksumvfs`",
             f"bundled, from SQLite {release}",
             "public domain",
-            f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (the same archive, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(VEC1_PIN)}`). "
-            "`crates/humemdb/build.rs` checks the file's SHA-256, compiles a copy of it in which the checksum function is replaced by one with the same result that runs four sums side by side (`cksumvfs/humem_cksum_fast.h`, #713; a test compares the stored checksums with SQLite's definition) and in which the write also puts the checksum on the pages that reach a new file before its page 1, as those of a large `VACUUM INTO` do (`cksumvfs/humem_cksum_late.h`, #836), into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `vec1/update.sh` fetches it again",
+            f"`crates/humemdb/cksumvfs/cksumvfs.c` is `ext/misc/cksumvfs.c` of the SQLite {release} source release (archive SHA-256 `{pin['src_sha256'][:12]}`, file SHA-256 `{pin['cksumvfs_sha256'][:12]}`, in `{rel(CKSUMVFS_PIN)}`). "
+            "`crates/humemdb/build.rs` checks the file's SHA-256 and that the bundled SQLite is the same release, compiles a copy of it in which the checksum function is replaced by one with the same result that runs four sums side by side (`cksumvfs/humem_cksum_fast.h`, #713; a test compares the stored checksums with SQLite's definition) and in which the write also puts the checksum on the pages that reach a new file before its page 1, as those of a large `VACUUM INTO` do (`cksumvfs/humem_cksum_late.h`, #836), into the same build with `SQLITE_CKSUMVFS_STATIC`, and HumemDB registers it as the default VFS before it opens a file: a file that HumemDB creates keeps an 8-byte checksum at the end of each page and every page read from it is verified (#343); `cksumvfs/update.sh` fetches it again",
         ]
     )
     rows.append(

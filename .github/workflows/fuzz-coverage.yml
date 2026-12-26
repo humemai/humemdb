@@ -55,8 +55,6 @@ jobs:
         run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal && rustc +"$FUZZ_TOOLCHAIN" --version
       - name: cargo-fuzz
         run: cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
-      - name: vec1, the SQLite extension that the fixtures of the search suite load (#85)
-        run: bash crates/humemdb-conformance/tools/vec1.sh
       # the self test: a planted panic (FUZZ_CANARY) must be found and minimized, or the run proves nothing
       - name: Self test, a planted panic must be found and minimized
         run: |

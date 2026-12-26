@@ -73,6 +73,19 @@ def fts_text(text: str) -> str:
     more of them first. Text with no word finds nothing.
     """
 
+class Limits:
+    def __enter__(self) -> Limits: ...
+    def __exit__(self, *exc: object) -> None: ...
+
+def limits(
+    *, timeout: float | None = None, max_rows: int | None = None, max_bytes: int | None = None
+) -> Limits:
+    """Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added after
+    0.7.0). `timeout` is in seconds, counted from entering the block; it covers the wait for the
+    writer and for a free reader and stops SQLite and DuckDB with `OperationalError`, code
+    "timeout". A write it stops is rolled back whole. `max_rows` and `max_bytes` cut each result
+    and set `truncated` on it; a statement that writes runs to its end."""
+
 def connect(
     database: str | os.PathLike[str],
     *,
@@ -82,6 +95,7 @@ def connect(
     open_graph: bool | None = None,
     duckdb: bool | None = None,
     restricted: bool | None = None,
+    duckdb_memory: int | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:".
 
@@ -257,6 +271,9 @@ class Cursor:
     @property
     def lastrowid(self) -> int | None: ...
     @property
+    def truncated(self) -> bool:
+        """Whether a limit of `humemdb.limits` cut rows from the end of the last result."""
+    @property
     def engine(self) -> Literal["sqlite", "duckdb"] | None:
         """Which engine ran the last statement on this cursor (from 0.7.0). `"duckdb"` only for a read
         that the DuckDB copy answered; a write, and a read that was tried on DuckDB and answered by
@@ -337,6 +354,9 @@ class Result:
         answered, else `"sqlite"`, writes included."""
     @property
     def records(self) -> list[Record]: ...
+    @property
+    def truncated(self) -> bool:
+        """Whether a limit of `humemdb.limits` cut rows from the end of the result."""
     @property
     def notices(self) -> list[str]: ...
     @property

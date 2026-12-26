@@ -266,6 +266,59 @@ struct Opened {
     open_graph: bool,
     duckdb: bool,
     restricted: bool,
+    duckdb_memory: Option<u64>,
+}
+
+/// What `humemdb.limits` returns: the limits hold on this thread inside its `with` block.
+#[pyclass(unsendable, module = "humemdb")]
+struct Limits {
+    limits: humemdb::Limits,
+    scopes: Vec<humemdb::LimitsScope>,
+}
+
+#[pymethods]
+impl Limits {
+    fn __enter__(mut slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
+        let scope = slf.limits.enter();
+        slf.scopes.push(scope);
+        slf
+    }
+
+    #[pyo3(signature = (*_exc))]
+    fn __exit__(&mut self, _exc: &Bound<'_, PyTuple>) {
+        self.scopes.pop();
+    }
+}
+
+/// Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added after
+/// 0.7.0). `timeout` is in seconds, counted from entering the block: it covers the wait for the
+/// writer and for a free reader, and stops SQLite and DuckDB with `OperationalError`, code
+/// `timeout`; a write it stops is rolled back whole. `max_rows` and `max_bytes` cut each result
+/// (texts and blobs by their length, 8 bytes for each other value) and set `truncated` on it: a
+/// read stops there, a statement that writes runs to its end.
+#[pyfunction]
+#[pyo3(signature = (*, timeout=None, max_rows=None, max_bytes=None))]
+fn limits(
+    timeout: Option<f64>,
+    max_rows: Option<usize>,
+    max_bytes: Option<usize>,
+) -> PyResult<Limits> {
+    let mut limits = humemdb::Limits::default();
+    limits.time = timeout
+        .map(|s| {
+            std::time::Duration::try_from_secs_f64(s).map_err(|_| {
+                ProgrammingError::new_err(format!(
+                    "timeout={s}: pass a number of seconds, 0 or more"
+                ))
+            })
+        })
+        .transpose()?;
+    limits.rows = max_rows;
+    limits.bytes = max_bytes;
+    Ok(Limits {
+        limits,
+        scopes: Vec::new(),
+    })
 }
 
 /// The refusal of a call that a transaction block does not take.
@@ -313,7 +366,7 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         E::Data(_) => DataError::new_err(message),
         // a block whose transaction SQLite rolled back by itself (#175)
         // and a wait for the writer that a block held for too long
-        E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) => {
+        E::Open(_) | E::SqliteTooOld { .. } | E::Rollback(_) | E::Busy(_) | E::Timeout(_) => {
             OperationalError::new_err(message)
         }
         E::Program(_) => InternalError::new_err(message),
@@ -1554,7 +1607,7 @@ fn fts_text(text: &str) -> String {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None, restricted=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None, restricted=None, duckdb_memory=None))]
 #[allow(clippy::too_many_arguments)] // one per keyword of humemdb.connect
 fn connect(
     py: Python<'_>,
@@ -1565,6 +1618,7 @@ fn connect(
     open_graph: Option<bool>,
     duckdb: Option<bool>,
     restricted: Option<bool>,
+    duckdb_memory: Option<u64>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1583,6 +1637,7 @@ fn connect(
     options.open_graph = open_graph.unwrap_or(options.open_graph);
     options.duckdb = duckdb.unwrap_or(options.duckdb);
     options.restricted = restricted.unwrap_or(options.restricted);
+    options.duckdb_memory = duckdb_memory;
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1597,6 +1652,7 @@ fn connect(
         open_graph: options.open_graph,
         duckdb: options.duckdb,
         restricted: options.restricted,
+        duckdb_memory: options.duckdb_memory,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
@@ -1671,11 +1727,12 @@ fn connect(
                 || durability.is_some_and(|d| d != opened.durability)
                 || open_graph.is_some_and(|o| o != opened.open_graph)
                 || duckdb.is_some_and(|d| d != opened.duckdb)
-                || restricted.is_some_and(|r| r != opened.restricted);
+                || restricted.is_some_and(|r| r != opened.restricted)
+                || duckdb_memory.is_some_and(|m| Some(m) != opened.duckdb_memory);
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}, duckdb_memory={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
@@ -1684,6 +1741,7 @@ fn connect(
                     opened.open_graph,
                     opened.duckdb,
                     opened.restricted,
+                    opened.duckdb_memory.map_or("None".to_owned(), |m| m.to_string()),
                 )));
             }
             return Ok(opened);
@@ -2385,6 +2443,12 @@ impl Cursor {
         self.rowcount
     }
 
+    /// Whether a limit of `humemdb.limits` cut rows from the end of the last result.
+    #[getter]
+    fn truncated(&self) -> bool {
+        self.rows.truncated
+    }
+
     /// The rowid of the last row inserted through this cursor, or `None`.
     #[getter]
     fn lastrowid(&self) -> Option<i64> {
@@ -2443,6 +2507,8 @@ impl Cursor {
             _ => Vec::new(),
         };
         let rows = std::mem::take(&mut self.rows);
+        // `truncated` is still asked of the cursor after the export
+        self.rows.truncated = rows.truncated;
         let from = self.next.min(rows.len());
         self.next = 0;
         let columns = &self.columns;
@@ -2954,6 +3020,12 @@ impl CypherResult {
         self.rows.notices.clone()
     }
 
+    /// Whether a limit of `humemdb.limits` cut rows from the end of the result.
+    #[getter]
+    fn truncated(&self) -> bool {
+        self.rows.truncated
+    }
+
     /// What a write changed: a `Counters`. `None` for a statement that is not a write.
     #[getter]
     fn counters(&self) -> Option<PyCounters> {
@@ -3177,6 +3249,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("paramstyle", "qmark")?;
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(limits, m)?)?;
     m.add_function(wrap_pyfunction!(fts_text, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
     m.add_class::<Connection>()?;
@@ -3184,6 +3257,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Transaction>()?;
     m.add_class::<Record>()?;
     m.add_class::<CypherResult>()?;
+    m.add_class::<Limits>()?;
     m.add_class::<PyCounters>()?;
     m.add_class::<ImportResult>()?;
     for (name, ty) in [

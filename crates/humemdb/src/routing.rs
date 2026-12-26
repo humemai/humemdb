@@ -1828,6 +1828,7 @@ fn same_shape(rows: Rows, names: Vec<String>) -> std::result::Result<Rows, Strin
         }
         out.end_row().map_err(|e| e.to_string())?;
     }
+    out.truncated |= rows.truncated;
     Ok(out)
 }
 

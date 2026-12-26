@@ -23,7 +23,7 @@
 use sqlite3_parser::ast::{
     As, Distinctness, Expr, FrameBound, FrameExclude, FrameMode, FromClause, FunctionTail,
     JoinConstraint, JoinOperator, JoinType, LikeOperator, Literal, Name, NullsOrder, OneSelect,
-    Operator, Over, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator,
+    Operator, Over, ResultColumn, Select, SelectTable, SortOrder, UnaryOperator, With,
 };
 
 use super::{
@@ -78,6 +78,31 @@ struct Walk<'c> {
     grouping: Vec<String>,
     /// How many `EXISTS`, `IN`, and scalar subqueries are around what is walked.
     in_expression: usize,
+    /// The names of `WITH` that are seen here, the innermost last.
+    ctes: Vec<Cte>,
+    /// The tables of `WITH` that have been written, for the name of the next one.
+    named_ctes: usize,
+    /// The outer joins walked so far, a table of `WITH` counted each time it is read.
+    outer_joins: usize,
+}
+
+/// A name of a `WITH`. Its table gets a name of the router's own in the text for DuckDB, so that DuckDB resolves
+/// no name of `WITH` itself: it would take a table of the schema where SQLite takes a later table of the same
+/// `WITH`.
+struct Cte {
+    name: String,
+    /// `None` while its own body, or that of an earlier one of the same `WITH`, is walked: SQLite reads this one
+    /// there, not a table of that name further out.
+    def: Option<CteDef>,
+}
+
+#[derive(Clone)]
+struct CteDef {
+    sql: String,
+    cols: Vec<Col>,
+    seen: Seen,
+    outer_join: bool,
+    read: bool,
 }
 
 /// The text DuckDB gets for one `SELECT`, or why it stays on SQLite.
@@ -94,6 +119,9 @@ pub fn statement(s: &Select<'_>, params: &[Value], catalog: &Catalog) -> R<Strin
         loose: Vec::new(),
         grouping: Vec::new(),
         in_expression: 0,
+        ctes: Vec::new(),
+        named_ctes: 0,
+        outer_joins: 0,
     };
     let (_, sql) = walk.select(s, None, false, 0)?;
     // `HAVING` that DuckDB can decide without the groups drops the sums of integers with them (#738, #768)
@@ -388,7 +416,13 @@ fn params_in_tail(tail: Option<&FunctionTail<'_>>, depth: usize) -> R<usize> {
 }
 
 fn params_in_select(s: &Select<'_>, depth: usize) -> R<usize> {
+    if depth > MAX_DEPTH {
+        return Err(TOO_DEEP.into());
+    }
     let mut n = 0;
+    for c in s.with.iter().flat_map(|w| w.ctes.iter()) {
+        n += params_in_select(c.select, depth + 1)?;
+    }
     if let OneSelect::Select {
         columns,
         from,
@@ -492,7 +526,7 @@ impl Walk<'_> {
         let top = self.nested == 0;
         self.nested += 1;
         let aggregate = self.seen.aggregate;
-        let (out, seen) = self.part(|w| w.core(s, outer, top, exists, depth))?;
+        let (out, seen) = self.part(|w| w.query(s, outer, top, exists, depth))?;
         self.nested -= 1;
         // an aggregate inside a subquery does not group the `SELECT` around it
         if !top {
@@ -505,6 +539,114 @@ impl Walk<'_> {
         Ok(out)
     }
 
+    /// A `SELECT` with its `WITH`, whose tables are seen in all of it and nowhere else.
+    fn query(
+        &mut self,
+        s: &Select<'_>,
+        outer: Option<&Scope<'_>>,
+        top: bool,
+        exists: bool,
+        depth: usize,
+    ) -> R<(Vec<Col>, String)> {
+        let Some(with) = &s.with else {
+            return self.core(s, outer, top, exists, depth);
+        };
+        let base = self.ctes.len();
+        let mut sql = self.with(with, depth)?;
+        let (cols, body) = self.core(s, outer, top, exists, depth)?;
+        // SQLite never looks into a table that nothing reads, which DuckDB would check, and may refuse
+        if self
+            .ctes
+            .drain(base..)
+            .any(|c| c.def.is_none_or(|d| !d.read))
+        {
+            return Err(
+                "a table of `WITH` that nothing reads, which SQLite never looks into".into(),
+            );
+        }
+        sql.push_str(&body);
+        Ok((cols, sql))
+    }
+
+    /// The text of a `WITH`, whose names are pushed on `ctes`. A body sees no column of a `SELECT` around it.
+    fn with(&mut self, with: &With<'_>, depth: usize) -> R<String> {
+        if with.recursive {
+            return Err("`WITH RECURSIVE` is not checked".into());
+        }
+        let base = self.ctes.len();
+        for c in with.ctes {
+            let name = name_of(c.tbl_name.0);
+            if self.ctes[base..].iter().any(|o| o.name == name) {
+                return Err(format!("two tables of `WITH` are called `{name}`"));
+            }
+            self.ctes.push(Cte { name, def: None });
+        }
+        let around = std::mem::take(&mut self.grouping);
+        let mut texts = Vec::new();
+        for (i, c) in with.ctes.iter().enumerate() {
+            ident(c.tbl_name.0)?;
+            let joins = self.outer_joins;
+            let ((mut cols, body), mut seen) =
+                self.part(|w| w.select(c.select, None, false, depth))?;
+            seen.aggregate = false;
+            self.named_ctes += 1;
+            let sql = format!("{GENERATED}w{}", self.named_ctes);
+            let mut text = quoted(&sql);
+            if let Some(names) = c.columns {
+                if names.len() != cols.len() {
+                    return Err("`WITH` names another number of columns than its SELECT has".into());
+                }
+                let mut written = Vec::new();
+                for (at, n) in names.iter().enumerate() {
+                    if n.collation_name.is_some() || n.order.is_some() {
+                        return Err(
+                            "a collation or an order among the column names of `WITH`".into()
+                        );
+                    }
+                    written.push(ident(n.col_name.0)?);
+                    cols[at].name = name_of(n.col_name.0);
+                }
+                text.push_str(&format!("({})", written.join(", ")));
+            }
+            texts.push(format!("{text} AS ({body})"));
+            self.ctes[base + i].def = Some(CteDef {
+                sql,
+                cols,
+                seen,
+                outer_join: self.outer_joins > joins,
+                read: false,
+            });
+        }
+        self.grouping = around;
+        Ok(format!("WITH {} ", texts.join(", ")))
+    }
+
+    /// The table of a `WITH` that the name `table` of a `FROM` means, `None` when it means a table of the schema.
+    fn with_table(&mut self, table: &str) -> R<Option<CteDef>> {
+        let Some(cte) = self.ctes.iter_mut().rev().find(|c| c.name == table) else {
+            return Ok(None);
+        };
+        let Some(def) = &mut cte.def else {
+            return Err(format!(
+                "`{table}` is a table of `WITH` that reads itself or a later one"
+            ));
+        };
+        def.read = true;
+        let def = def.clone();
+        if def.outer_join {
+            // the outer join of a subquery of an expression, wherever it is written (duckdb/duckdb#30364)
+            if self.in_expression > 0 {
+                return Err(
+                    "an outer join in a subquery of an expression: DuckDB can lose rows there"
+                        .into(),
+                );
+            }
+            self.outer_joins += 1;
+        }
+        self.seen.add(def.seen);
+        Ok(Some(def))
+    }
+
     fn core(
         &mut self,
         s: &Select<'_>,
@@ -513,9 +655,6 @@ impl Walk<'_> {
         exists: bool,
         depth: usize,
     ) -> R<(Vec<Col>, String)> {
-        if s.with.is_some() {
-            return Err("`WITH` does not mean the same in DuckDB".into());
-        }
         if s.body.compounds.is_some() {
             return Err("`UNION`, `EXCEPT`, and `INTERSECT` do not mean the same in DuckDB".into());
         }
@@ -881,6 +1020,9 @@ impl Walk<'_> {
                         // 2.0.2.dev2612181210: look again with the first release that has the fix, 2.1
                         return Err("an outer join in a subquery of an expression: DuckDB can lose rows there".into());
                     }
+                    if left || right {
+                        self.outer_joins += 1;
+                    }
                     if right && comma {
                         return Err("`RIGHT` or `FULL JOIN` after a comma: SQLite joins from left to right, DuckDB joins what follows the comma first".into());
                     }
@@ -943,6 +1085,21 @@ impl Walk<'_> {
                     return Err("`INDEXED BY` does not mean the same in DuckDB".into());
                 }
                 let table = name_of(q.name.0);
+                // `main.name` is never a table of `WITH`
+                if q.db_name.is_none()
+                    && let Some(def) = self.with_table(&table)?
+                {
+                    sql.push_str(&quoted(&def.sql));
+                    sql.push_str(" AS ");
+                    let name = alias.as_ref().map_or(q.name.0, |a| alias_name(a).0);
+                    sql.push_str(&ident(name)?);
+                    sources.push(Source {
+                        name: name_of(name),
+                        cols: def.cols,
+                        table: false,
+                    });
+                    return Ok(());
+                }
                 if let Some(db) = &q.db_name {
                     sql.push_str(&ident(db.0)?);
                     sql.push('.');

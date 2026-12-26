@@ -631,9 +631,14 @@ fn compounds_quoted_functions_integer_sums_and_text_against_numbers_stay_on_sqli
     )
     .unwrap();
     // SQLite keeps integer 1 and text '1' apart; DuckDB coerces to one row
-    let want = stays_on_sqlite(&db, "SELECT 1 UNION SELECT '1'", &[], "union");
+    let want = stays_on_sqlite(&db, "SELECT 1 UNION SELECT '1'", &[], "another type");
     assert_eq!(want.to_values().len(), 2);
-    stays_on_sqlite(&db, "SELECT hits FROM h EXCEPT SELECT '5'", &[], "except");
+    stays_on_sqlite(
+        &db,
+        "SELECT hits FROM h EXCEPT SELECT '5'",
+        &[],
+        "another type",
+    );
     // a quoted name is a function call all the same: scalar 2 in SQLite, a list in DuckDB
     let want = stays_on_sqlite(&db, "SELECT \"max\"(1, 2)", &[], "quoted function");
     assert_eq!(want.to_values(), vec![vec![Value::Integer(2)]]);
@@ -3522,5 +3527,106 @@ fn window_functions_use_the_copy_where_their_answer_is_sqlites() {
     let sql = "SELECT sum(n) OVER (ORDER BY id) FROM w";
     assert!(db.query(sql, &[]).is_err());
     assert!(db.query_on(sql, &[], Engine::DuckDb).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn copy_answers(db: &Database, cases: &[(&str, &[Value])]) {
+    for (sql, params) in cases {
+        let want = db.query_on(sql, params, Engine::Sqlite).unwrap();
+        let got = db.query_on(sql, params, Engine::DuckDb).unwrap();
+        assert_eq!(got.engine, Engine::DuckDb, "{sql}: {}", got.reason);
+        same(sql, &want.rows, &got.rows);
+    }
+}
+
+fn with_and_compound_database(tag: &str) -> (Database, PathBuf) {
+    let dir = scratch(tag);
+    let db = Database::open(dir.join("w.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE m (id INTEGER PRIMARY KEY, agent TEXT, n INTEGER, r REAL); \
+         INSERT INTO m VALUES (1, 'a', 3, 0.5), (2, 'b', 1, -0.0), (3, 'a', NULL, 0.0), (4, NULL, 1, 1.0); \
+         CREATE TABLE o (id INTEGER PRIMARY KEY, agent TEXT, n INTEGER); \
+         INSERT INTO o VALUES (1, 'B', 1), (2, 'a', 9), (3, NULL, NULL);",
+    )
+    .unwrap();
+    (db, dir)
+}
+
+/// Tables of `WITH` (#857): each name means what it means in SQLite, a table of the schema or an alias of its name
+/// included, and the parameters keep their places.
+#[test]
+fn reads_with_tables_of_with_answer_on_the_copy() {
+    let (db, dir) = with_and_compound_database("with");
+    let one = [Value::Integer(1)];
+    let three = [Value::Integer(1), Value::Integer(2), Value::Integer(10)];
+    copy_answers(
+        &db,
+        &[
+            (
+                "WITH c AS (SELECT agent, count(*) AS n FROM m GROUP BY agent) SELECT * FROM c ORDER BY 1",
+                &[],
+            ),
+            // the name of a table of the schema, read inside as the table and outside as the table of `WITH`
+            (
+                "WITH m AS (SELECT * FROM o) SELECT id, agent FROM m ORDER BY id",
+                &[],
+            ),
+            (
+                "WITH o AS (SELECT * FROM main.o WHERE id > 1) SELECT o.id FROM o ORDER BY 1",
+                &[],
+            ),
+            (
+                "WITH c AS (SELECT id FROM m) SELECT * FROM (WITH m AS (SELECT 9 AS i) SELECT c.id, m.i FROM c, m) ORDER BY 1",
+                &[],
+            ),
+            // one reading another, read twice, with column names, with a hint
+            (
+                "WITH a(k, v) AS MATERIALIZED (SELECT agent, n FROM m), b AS NOT MATERIALIZED (SELECT k, count(v) AS c FROM a GROUP BY k) \
+              SELECT x.k, y.c, (SELECT max(c) FROM b) FROM b AS x JOIN b AS y ON x.k = y.k ORDER BY 1",
+                &[],
+            ),
+            (
+                "WITH a AS (SELECT id FROM m WHERE id > ?) SELECT id + ? FROM a WHERE id < ? ORDER BY 1",
+                &three,
+            ),
+            (
+                "SELECT id, (WITH c AS (SELECT 7 AS x) SELECT x FROM c) FROM m ORDER BY 1",
+                &[],
+            ),
+            (
+                "SELECT id FROM m WHERE id > ? AND id IN (WITH c AS (SELECT id FROM o) SELECT id FROM c) ORDER BY 1",
+                &one,
+            ),
+        ],
+    );
+    for (sql, why) in [
+        (
+            "WITH RECURSIVE c(x) AS (SELECT 1) SELECT x FROM c",
+            "`WITH RECURSIVE`",
+        ),
+        (
+            "WITH a AS (SELECT id FROM m), o AS (SELECT 1 AS id) SELECT id FROM a",
+            "nothing reads",
+        ),
+        // SQLite reads the later `o` here, and DuckDB would read the table
+        (
+            "WITH a AS (SELECT id FROM o), o AS (SELECT 1 AS id) SELECT a.id FROM a, o ORDER BY 1",
+            "a later one",
+        ),
+        (
+            "SELECT id, (WITH c AS (SELECT m.id AS x) SELECT x FROM c) FROM m ORDER BY id",
+            "no source declares",
+        ),
+        (
+            "WITH c AS (SELECT m.id FROM m LEFT JOIN o ON o.id = m.id) SELECT id FROM m WHERE id IN (SELECT id FROM c)",
+            "outer join in a subquery",
+        ),
+        (
+            "WITH c AS (SELECT sum(n) AS s FROM m) SELECT s FROM c",
+            "a sum of integers in a subquery",
+        ),
+    ] {
+        stays_on_sqlite(&db, sql, &[], why);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

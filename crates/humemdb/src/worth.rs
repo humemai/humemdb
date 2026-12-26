@@ -311,6 +311,8 @@ fn parse(detail: &str) -> Option<Step> {
         Some(name) => (name, true),
         None => (name, false),
     };
+    // a table behind its schema, where a `WITH` has its name too
+    let name = name.strip_prefix("main.").unwrap_or(name);
     let name = name
         .split(" AS ")
         .next()
@@ -465,6 +467,7 @@ pub(crate) fn estimate(
     drop(plan);
 
     let words = words(sql);
+    let made_names: HashSet<String> = made.iter().map(|(_, name)| name.clone()).collect();
     let mut est = Estimate::default();
     let mut read: HashSet<String> = HashSet::new();
     if groups.is_empty() {
@@ -494,8 +497,9 @@ pub(crate) fn estimate(
         let mut loops = 1.0_f64;
         for s in steps {
             let Some(table) = resolve(&s.name, tables, &words) else {
-                // a subquery that is read a second time, at another place of the plan
-                if made.iter().any(|(_, name)| *name == s.name) {
+                // a subquery that is read a second time, at another place of the plan, or under an alias (`FROM
+                // recent AS r` of a table of `WITH`); and the one row of a `SELECT` without a table
+                if resolve(&s.name, &made_names, &words).is_some() || s.name == "constant row" {
                     continue;
                 }
                 return Ok(Ok(None));

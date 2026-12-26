@@ -2616,7 +2616,6 @@ mod tests {
             "SELECT a FROM t WHERE a IS NOT (SELECT NULL)",
             "SELECT (a = 'x') + 1 FROM t",
             "SELECT -(a = 'x') FROM t",
-            "WITH c AS (SELECT 1) SELECT * FROM c",
             "DELETE FROM t",
             "",
         ] {

@@ -26,11 +26,11 @@ use diskann_quantization::CompressInto;
 use diskann_quantization::algorithms::Transform;
 use diskann_quantization::algorithms::transforms::NullTransform;
 use diskann_quantization::distances;
-use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxL2Squared, MinMaxQuantizer};
+use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxQuantizer};
 use diskann_quantization::num::Positive;
 use diskann_utils::Reborrow;
+use diskann_vector::DistanceFunction;
 use diskann_vector::distance::Metric;
-use diskann_vector::{DistanceFunction, PureDistanceFunction};
 use parking_lot::lock_api::ArcRwLockReadGuard;
 use parking_lot::{Mutex, RawRwLock, RwLock};
 
@@ -167,11 +167,17 @@ impl Coder {
         Ok(out.into())
     }
 
+    /// The library's `MinMaxL2Squared`, but for one thing: that uses the instructions of the CPU that the program is compiled for,
+    /// which is any x86-64 for a wheel, and this those of the CPU it runs on.
     fn distance(&self, x: &[u8], y: &[u8]) -> Option<f32> {
         let x = DataRef::<BITS>::from_canonical_front(x, self.dim).ok()?;
         let y = DataRef::<BITS>::from_canonical_front(y, self.dim).ok()?;
-        let d: distances::Result<f32> = MinMaxL2Squared::evaluate(x, y);
-        d.ok()
+        let product: distances::MathematicalResult<u32> =
+            diskann_wide::arch::dispatch2(distances::InnerProduct, x.vector(), y.vector());
+        let product = product.ok()?.into_inner() as f32;
+        let (x, y) = (x.meta(), y.meta());
+        let product = (x.a * y.a) * product + x.n * y.b + y.n * x.b + (x.b * y.b) * self.dim as f32;
+        Some(-2.0 * product + x.norm_squared + y.norm_squared)
     }
 }
 
@@ -1037,8 +1043,8 @@ impl QueryLabelProvider<u32> for Allowed<'_> {
     }
 }
 
-/// The ids of up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length. With `allowed`,
-/// only those rows.
+/// The ids of up to `list` rows near `v` (made by [`prepare`]), the nearest by their codes first, found by the graph with a search list
+/// of that length. With `allowed`, only those rows.
 pub(crate) fn search(
     base: Base,
     changes: &mut Changes,
@@ -1107,6 +1113,30 @@ mod tests {
             .collect();
         let (point, _) = middle(&sample, 1, false).unwrap();
         assert!(!sample.contains(&point[0]), "{point:?}");
+    }
+
+    #[test]
+    fn the_distance_of_two_codes_is_the_one_of_the_library() {
+        use diskann_quantization::minmax::MinMaxL2Squared;
+        use diskann_vector::PureDistanceFunction;
+        for dim in [1, 7, 31, 32, 33, 384, 1536] {
+            let coder = Coder::new(dim, false, vec![0.0; dim], 1.0).unwrap();
+            let codes: Vec<_> = (0..20)
+                .map(|r| {
+                    let v: Vec<f32> = (0..dim)
+                        .map(|d| ((r * 7919 + d * 104_729) % 1009) as f32 / 500.0 - 1.0)
+                        .collect();
+                    coder.encode(&v).unwrap()
+                })
+                .collect();
+            for x in &codes {
+                for y in &codes {
+                    let of = |c| DataRef::<BITS>::from_canonical_front(c, dim).unwrap();
+                    let library: distances::Result<f32> = MinMaxL2Squared::evaluate(of(x), of(y));
+                    assert_eq!(coder.distance(x, y), library.ok(), "{dim}");
+                }
+            }
+        }
     }
 
     #[test]

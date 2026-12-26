@@ -15,6 +15,7 @@ diskann = "=0.64.0"
 diskann-quantization = { version = "=0.64.0", default-features = false }
 diskann-utils = { version = "=0.64.0", default-features = false }
 diskann-vector = "=0.64.0"
+diskann-wide = "=0.64.0"
 # owned read guards of the memory copy, so that the library's provider can hold one
 parking_lot = { version = "0.12.5", features = ["arc_lock", "send_guard"] }
 # The same pin as crates/humemdb, moved with it. `vtab` is the read-only search function.

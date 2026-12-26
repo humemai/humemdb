@@ -1446,6 +1446,14 @@ fn repair_checksums(py: Python<'_>, database: PathBuf) -> PyResult<()> {
         .map_err(|e| error(py, e))
 }
 
+/// `humemdb serve` with the arguments after `serve`: it returns the exit code when the server has
+/// stopped. Only for the command of the package, which is a process of its own; a Python program is
+/// offered no server inside itself.
+#[pyfunction(name = "_serve")]
+fn serve(py: Python<'_>, args: Vec<String>) -> u8 {
+    py.detach(|| humemdb_server::run(args))
+}
+
 /// The full-text query that searches `text` as plain words: the SQL function `fts_text`, for a
 /// parameter of a Cypher search.
 #[pyfunction]
@@ -3080,6 +3088,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("sqlite_version", rusqlite::version())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
     m.add_function(wrap_pyfunction!(fts_text, m)?)?;
+    m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;

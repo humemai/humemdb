@@ -4,6 +4,7 @@ members = [
     "crates/humemdb-cypher",
     "crates/humemdb-conformance",
     "crates/humemdb-python",
+    "crates/humemdb-server",
     "bench/overhead",
     "bench/crash",
     "bench/fuzz",

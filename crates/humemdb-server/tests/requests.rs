@@ -1,0 +1,277 @@
+//! The routes, the values in both directions, batches, and the schema.
+
+mod common;
+
+use common::{Folder, Server};
+use serde_json::{Value as Json, json};
+
+fn rows(server: &Server, path: &str, query: &str, params: Json) -> Json {
+    server.ok(path, json!({"query": query, "params": params}))["rows"].clone()
+}
+
+#[test]
+fn every_value_round_trips() {
+    let folder = Folder::new("values");
+    let server = Server::start(&folder.file(), &[]);
+    let same = [
+        json!(null),
+        json!(true),
+        json!("text"),
+        json!("$not a tag"),
+        json!(1),
+        json!(1.0),
+        json!(-2.5),
+        json!(9007199254740992_i64),
+        json!({"$int": "9007199254740993"}),
+        json!({"$int": "-9223372036854775808"}),
+        json!({"$float": "Infinity"}),
+        json!({"$float": "-Infinity"}),
+        json!({"$bytes": "AAECAw=="}),
+        json!([1, 2.0, "three", [null]]),
+        json!({"a": 1, "b": {"c": [1.5]}}),
+        json!({"$map": {"$int": "5", "plain": 1}}),
+        json!({"$date": "2026-12-25"}),
+        json!({"$datetime": "2026-12-25T11:00:00+00:00"}),
+    ];
+    for value in &same {
+        let got = rows(&server, "/v1/cypher", "RETURN $v AS v", json!({"v": value}));
+        assert_eq!(&got[0][0], value, "Cypher");
+    }
+    // the forms that are read but written the plain way
+    for (sent, got) in [
+        (json!({"$int": "5"}), json!(5)),
+        (json!({"$float": "1.0"}), json!(1.0)),
+        (json!({"$float": "2"}), json!(2.0)),
+    ] {
+        assert_eq!(
+            rows(&server, "/v1/cypher", "RETURN $v AS v", json!({"v": sent}))[0][0],
+            got
+        );
+    }
+    // SQL has no lists, booleans, or dates of its own: they are stored as the library stores them
+    for (sent, got) in [
+        (json!(null), json!(null)),
+        (json!(true), json!(1)),
+        (json!(1), json!(1)),
+        (json!(1.0), json!(1.0)),
+        (json!("text"), json!("text")),
+        (
+            json!({"$int": "9007199254740993"}),
+            json!({"$int": "9007199254740993"}),
+        ),
+        (json!({"$float": "Infinity"}), json!({"$float": "Infinity"})),
+        (json!({"$bytes": "AAECAw=="}), json!({"$bytes": "AAECAw=="})),
+        (json!({"$vector": [1.0]}), json!({"$bytes": "AACAPw=="})),
+        (json!({"$date": "2026-12-25"}), json!("2026-12-25")),
+        (
+            json!({"$datetime": "2026-12-25T11:00:00Z"}),
+            json!("2026-12-25T11:00:00Z"),
+        ),
+    ] {
+        assert_eq!(
+            rows(&server, "/v1/sql", "SELECT ?", json!([sent]))[0][0],
+            got,
+            "SQL {sent}"
+        );
+    }
+    for wrong in [
+        json!({"$int": 5}),
+        json!({"$int": "a"}),
+        json!({"$float": "NaN"}),
+        json!({"$bytes": "?"}),
+        json!({"$vector": [1e300]}),
+        json!({"$vector": ["a"]}),
+        json!({"$other": 1}),
+        json!({"$int": "1", "x": 1}),
+        json!({"$step": 0, "column": "id"}),
+    ] {
+        let (status, answer) =
+            server.post("/v1/sql", &json!({"query": "SELECT ?", "params": [wrong]}));
+        assert_eq!(
+            (status, &answer["error"]["code"]),
+            (400, &json!("invalid")),
+            "{wrong}: {answer}"
+        );
+    }
+    let (status, answer) = server.send(
+        "POST",
+        "/v1/sql",
+        Some(common::TOKEN),
+        &[],
+        r#"{"query": "SELECT ?", "params": [100000000000000000000]}"#,
+    );
+    assert_eq!(status, 400, "{answer}");
+}
+
+#[test]
+fn vectors_nodes_and_relationships() {
+    let folder = Folder::new("graph");
+    let server = Server::start(&folder.file(), &[]);
+    for ddl in [
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB)",
+    ] {
+        server.ok("/v1/sql", json!({"query": ddl}));
+    }
+    server.ok(
+        "/v1/cypher",
+        json!({"query": "CREATE REL TABLE knows(FROM person TO person)"}),
+    );
+    server.ok(
+        "/v1/cypher",
+        json!({"query":
+        "CREATE VECTOR INDEX doc_embedding IF NOT EXISTS FOR (d:doc) ON (d.embedding) \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}"}),
+    );
+    let made = server.ok(
+        "/v1/cypher",
+        json!({
+            "query": "CREATE (:person {id: 1, name: $name})-[:knows]->(:person {id: 2})",
+            "params": {"name": "Ada"},
+        }),
+    );
+    assert_eq!(made["counters"]["nodes_created"], 2, "{made}");
+    server.ok(
+        "/v1/cypher",
+        json!({
+            "query": "CREATE (:doc {id: 1, embedding: $e})",
+            "params": {"e": {"$vector": [0.1, 0.2]}},
+        }),
+    );
+    let got = rows(
+        &server,
+        "/v1/cypher",
+        "MATCH (d:doc) RETURN d.embedding",
+        json!({}),
+    );
+    assert_eq!(got[0][0], json!({"$vector": [0.1, 0.2]}));
+    let got = rows(&server, "/v1/sql", "SELECT embedding FROM doc", json!([]));
+    assert!(
+        got[0][0]["$bytes"].is_string(),
+        "SQL gives a vector column back as bytes: {got}"
+    );
+    let got = rows(
+        &server,
+        "/v1/cypher",
+        "MATCH (a:person)-[r:knows]->(b) RETURN a, r, date('1815-12-10')",
+        json!({}),
+    );
+    assert_eq!(got[0][0]["_labels"], json!(["person"]), "{got}");
+    assert_eq!(got[0][0]["name"], "Ada");
+    assert_eq!(got[0][1]["_type"], "knows");
+    assert_eq!(got[0][2], json!({"$date": "1815-12-10"}));
+
+    let (status, schema) = server.get("/v1/schema");
+    assert_eq!(status, 200, "{schema}");
+    assert_eq!(schema["labels"], json!(["doc", "person"]), "{schema}");
+    assert_eq!(schema["relationship_types"], json!(["knows"]), "{schema}");
+    let names: Vec<&str> = schema["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(names, ["doc", "knows", "person"], "{schema}");
+    assert_eq!(
+        schema["tables"][2]["columns"][1],
+        json!({"name": "name", "type": "TEXT"})
+    );
+    assert!(
+        schema["indexes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "doc_embedding" && i["kind"] == "VECTOR"),
+        "{schema}"
+    );
+}
+
+#[test]
+fn a_batch_is_one_transaction() {
+    let folder = Folder::new("batch");
+    let server = Server::start(&folder.file(), &[]);
+    server.ok(
+        "/v1/sql",
+        json!({"query": "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)"}),
+    );
+    server.ok(
+        "/v1/sql",
+        json!({"query": "CREATE TABLE note(person INTEGER, text TEXT)"}),
+    );
+    let out = server.ok("/v1/batch", json!({"statements": [
+        {"sql": "INSERT INTO person(name) VALUES (?) RETURNING id", "params": ["Ada"]},
+        {"sql": "INSERT INTO note(person, text) VALUES (?, ?)", "params": [{"$step": 0, "column": "id"}, "likes tea"]},
+        {"cypher": "MATCH (p:person {id: $id}) RETURN p.name AS name", "params": {"id": {"$step": 0, "column": "id"}}},
+    ]}));
+    assert_eq!(out["results"][1]["changes"], 1, "{out}");
+    assert_eq!(out["results"][2]["rows"], json!([["Ada"]]), "{out}");
+
+    let count = || rows(&server, "/v1/sql", "SELECT count(*) FROM person", json!([]))[0][0].clone();
+    for second in [
+        json!({"sql": "SELECT * FROM nowhere"}),
+        json!({"sql": "SELECT ?", "params": [{"$step": 0, "column": "nothing"}]}),
+        json!({"sql": "SELECT ?", "params": [{"$step": 1, "column": "id"}]}),
+        json!({"sql": "COMMIT"}),
+        json!({"sql": "SELECT 1", "cypher": "RETURN 1"}),
+        json!({}),
+    ] {
+        let body = json!({"statements": [
+            {"sql": "INSERT INTO person(name) VALUES ('Bo') RETURNING id"}, second,
+        ]});
+        let (status, answer) = server.post("/v1/batch", &body);
+        assert_eq!(status, 400, "{body}: {answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("statement 1: "),
+            "{answer}"
+        );
+        assert_eq!(count(), 1, "{second}: rolled back");
+    }
+    // no row in that step is an error
+    let (status, answer) = server.post(
+        "/v1/batch",
+        &json!({"statements": [
+            {"sql": "INSERT INTO person(name) VALUES ('Bo')"},
+            {"sql": "SELECT id FROM person WHERE name = 'nobody'"},
+            {"sql": "SELECT ?", "params": [{"$step": 1, "column": "id"}]},
+        ]}),
+    );
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn a_wrong_request_says_what_is_wrong() {
+    let folder = Folder::new("wrong");
+    let server = Server::start(&folder.file(), &["--request-limit", "2000"]);
+    for body in [
+        "",
+        "{",
+        "[]",
+        r#"{"sql": "SELECT 1"}"#,
+        r#"{"query": "SELECT 1", "request_id": "a"}"#,
+        r#"{"query": "SELECT 1", "timeout_s": -1}"#,
+        r#"{"query": "SELECT 1; SELECT 2"}"#,
+        r#"{"query": "SELECT ?", "params": {"a": 1}}"#,
+    ] {
+        let (status, answer) = server.send("POST", "/v1/sql", Some(common::TOKEN), &[], body);
+        assert_eq!(status, 400, "{body}: {answer}");
+        assert!(
+            answer["error"]["code"].is_string() && answer["error"]["message"].is_string(),
+            "{answer}"
+        );
+        assert!(
+            !answer.to_string().contains(folder.0.to_str().unwrap()),
+            "{answer}"
+        );
+    }
+    let big = json!({"query": format!("SELECT '{}'", "a".repeat(3000))});
+    let (status, answer) = server.post("/v1/sql", &big);
+    assert_eq!(
+        (status, &answer["error"]["code"]),
+        (413, &json!("too_large")),
+        "{answer}"
+    );
+}

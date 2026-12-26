@@ -5,11 +5,15 @@
     humemdb memory.db --advise "SELECT id FROM note WHERE kind = ?"
     humemdb memory.db --repair-checksums
 
+``humemdb serve memory.db`` starts the server instead, so that several programs share the file over
+HTTP (``humemdb serve --help``).
+
 Also ``python -m humemdb``. For a shell that has no Python session of its own, such as an agent's.
 """
 
 import argparse
 import json
+import signal
 import sys
 
 import humemdb
@@ -45,10 +49,23 @@ def _line(row: dict) -> str:
     return json.dumps(row, ensure_ascii=False, default=str)
 
 
+def _serve(args: list[str]) -> int:
+    from humemdb._humemdb import _serve
+
+    # the server handles these itself: Python's handlers do not run while it does
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    return _serve(args)
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["serve"]:
+        return _serve(argv[1:])
     parser = argparse.ArgumentParser(
         prog="humemdb",
         description="Run one SQL or Cypher statement on a HumemDB file, print rows as JSON lines.",
+        epilog="humemdb serve FILE serves the file over HTTP instead: see humemdb serve --help.",
     )
     parser.add_argument("database", help="the file; it is created when it does not exist")
     parser.add_argument(
@@ -85,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"humemdb {humemdb.__version__}")
     args = parser.parse_intermixed_args(argv)
+    if args.database == "serve":
+        parser.error(
+            "`serve` as the first word starts the server: humemdb serve FILE. To run a statement "
+            "on a file that is named serve, write ./serve"
+        )
     if args.repair_checksums:
         try:
             humemdb.repair_checksums(args.database)

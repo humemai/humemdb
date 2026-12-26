@@ -41,7 +41,8 @@ fn a_node_that_coalesce_or_case_picks_is_refused_wherever_it_stands() {
         "[coalesce(p, 1)]",
         "{a: coalesce(n, p)}",
         "collect(coalesce(n, p))",
-        "count(DISTINCT coalesce(n, p))",
+        "count(DISTINCT coalesce(p, r))",
+        "coalesce(head([p]), head([q]))",
         "coalesce(n, p).name",
         "coalesce(n, p) = p",
         "coalesce(p, 1) IN [7]",
@@ -70,6 +71,18 @@ fn a_node_that_coalesce_or_case_picks_is_refused_wherever_it_stands() {
             Value::from("a"),
         ),
         ("CASE p WHEN q THEN 1 ELSE 2 END", Value::from(2)),
+        (
+            "CASE p WHEN n THEN 1 WHEN p THEN 3 ELSE 2 END",
+            Value::from(3),
+        ),
+        ("CASE p WHEN null THEN 1 ELSE 2 END", Value::from(2)),
+        ("count(DISTINCT coalesce(n, p))", Value::from(1)),
+        // a node out of a list is the node
+        ("coalesce(head([p]), head([q])).name", Value::from("a")),
+        (
+            "size([y IN [p, q] | CASE WHEN y.id > 1 THEN y END])",
+            Value::from(2),
+        ),
         ("size(coalesce([n], [p]))", Value::from(1)),
     ] {
         assert_eq!(ask(&db, x), Ok(vec![vec![want]]), "{x}");
@@ -91,4 +104,26 @@ fn a_function_for_lists_texts_or_numbers_does_not_take_a_node() {
             assert!(e.contains("Invalid input"), "{f}({x}): {e}");
         }
     }
+}
+
+/// The keys of two tables can be equal, and their nodes are not.
+#[test]
+fn a_simple_case_does_not_take_the_nodes_of_two_tables_for_one() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY); CREATE TABLE company(id INTEGER PRIMARY KEY);
+         INSERT INTO person VALUES (7); INSERT INTO company VALUES (7);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person, company);",
+    )
+    .unwrap();
+    let ask = |x: &str| {
+        db.cypher(&format!("MATCH (p:person), (c:company) RETURN {x}"), &[])
+            .map(|r| r.to_values())
+            .map_err(|e| e.to_string())
+    };
+    // as `p = c` does
+    let same = ask("p = c").expect_err("two tables");
+    let e = ask("CASE p WHEN c THEN 1 ELSE 2 END").expect_err("two tables");
+    assert_eq!(e.split(':').next(), same.split(':').next());
+    assert!(ask("count(DISTINCT coalesce(p, c))").is_err());
 }

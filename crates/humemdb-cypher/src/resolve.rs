@@ -686,18 +686,15 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
     }
 }
 
-/// Whether the branches of a `CASE` or `coalesce()` are one variable, or null.
-fn picks_one(e: &Expr) -> bool {
-    let branches: Vec<&Expr> = match e {
+/// What a `CASE` or a `coalesce()` picks from, nulls aside; nothing for another expression.
+fn picked(e: &Expr) -> Vec<&Expr> {
+    let mut from: Vec<&Expr> = match e {
         Expr::Case(_, bs, o) => bs.iter().map(|(_, v)| v).chain(o.as_deref()).collect(),
         Expr::Call(Func::Coalesce, args) => args.iter().collect(),
-        _ => return false,
+        _ => Vec::new(),
     };
-    let mut picked = branches.into_iter().filter(|b| **b != Expr::Null);
-    match picked.next() {
-        Some(first @ Expr::Var(_)) => picked.all(|b| b == first),
-        _ => false,
-    }
+    from.retain(|x| **x != Expr::Null);
+    from
 }
 
 /// Whether `e` is a whole vector, which is a blob and not the JSON text of its type.
@@ -1221,6 +1218,7 @@ pub(crate) const SET_PROPERTY: &str = "write.set.property";
 pub(crate) const SET_REPLACE: &str = "write.set.replace";
 pub(crate) const REMOVE_PROPERTY: &str = "write.remove.property";
 /// The support matrix ids of `DELETE` and `DETACH DELETE`.
+const CHOICE_FIX: &str = "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH";
 pub(crate) const DELETE: &str = "write.delete";
 pub(crate) const DETACH_DELETE: &str = "write.detach_delete";
 const DELETE_FIX: &str = "DELETE takes variables that a MATCH binds to nodes or relationships: match what to delete, as in MATCH (n:Label {key: $key}) DELETE n, or UNWIND the list and match each";
@@ -3459,6 +3457,15 @@ impl Resolver<'_> {
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
+            // (one out of a list too: its properties would come back as JSON text)
+            if !picked(&expr).is_empty()
+                && matches!(
+                    type_of(self.m, &self.vars, &expr),
+                    Type::Node | Type::Relationship
+                )
+            {
+                return Err(self.refuse("read.with", p.span, CHOICE_FIX));
+            }
             let kind = self.carry(&expr);
             let var = self.push(&name, kind, false);
             self.vars[var].vector = self.carries_vector(&expr);
@@ -3770,31 +3777,43 @@ impl Resolver<'_> {
         Ok(found)
     }
 
-    /// A node that `coalesce()` or `CASE` picks is its key to SQL: a property read from it is null,
-    /// and a result, an element of a list, or an operand is the key. Only whether it is null
-    /// is right, so `IS NULL` and `count()` take it.
+    /// A matched node that `coalesce()` or `CASE` picks is its key to SQL: a property read from it is null,
+    /// and a result, an element of a list, or an operand is the key. Only whether it is null is right, so
+    /// `IS NULL` and `count()` take it. A node out of a list is the node, but beside a value of another type
+    /// its JSON text would be the answer.
     fn choice(&self, e: &Expr, span: Span) -> Result<(), Error> {
-        let entity = |x: &Expr| {
+        let from = picked(e);
+        let key = |x: &&Expr| matches!(x, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)));
+        let entity = |x: &&Expr| {
             matches!(
                 type_of(self.m, &self.vars, x),
                 Type::Node | Type::Relationship
             )
         };
-        let picks = match e {
-            Expr::Case(_, branches, otherwise) => {
-                branches.iter().any(|(_, x)| entity(x)) || otherwise.as_deref().is_some_and(entity)
-            }
-            Expr::Call(Func::Coalesce, args) => args.iter().any(entity),
-            _ => false,
-        };
-        if picks {
-            return Err(self.refuse(
-                "read.with",
-                span,
-                "coalesce() and CASE do not give a node here: read the property in each branch, as in CASE WHEN c THEN a.name ELSE b.name END, or use OPTIONAL MATCH",
-            ));
+        if from.iter().any(key)
+            || (from.iter().any(entity) && type_of(self.m, &self.vars, e) == Type::Any)
+        {
+            return Err(self.refuse("read.with", span, CHOICE_FIX));
         }
         Ok(())
+    }
+
+    /// Whether no two different nodes that `e` picks from can have equal keys: they are one variable, or all
+    /// of one table.
+    fn keys_apart(&self, e: &Expr) -> bool {
+        let from = picked(e);
+        let source = |x: &Expr| match x {
+            Expr::Var(v) => match &self.vars[*v].kind {
+                VarKind::Node { labels } if labels.len() == 1 => Some((true, labels[0])),
+                VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                    Some((false, sources[0]))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        from.windows(2)
+            .all(|w| w[0] == w[1] || (source(w[0]).is_some() && source(w[0]) == source(w[1])))
     }
 
     fn any_expr(&mut self, e: &ast::Expr, agg: bool) -> Result<Expr, Error> {
@@ -4036,6 +4055,17 @@ impl Resolver<'_> {
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
                 if subject.is_some() && bs.is_empty() {
                     return Ok(otherwise.map_or(Expr::Null, |o| *o));
+                }
+                // nodes are compared as `=` compares them: their keys alone can be those of two tables
+                if let (Some(s), Some(Type::Node | Type::Relationship)) = (&subject, st) {
+                    let eq = BinaryOp::Eq;
+                    let bs = bs.into_iter().map(|(w, t)| {
+                        let w = Box::new(w);
+                        let same = fold_equality(eq, s, &w)
+                            .unwrap_or_else(|| Expr::Binary(eq, s.clone(), w));
+                        (same, t)
+                    });
+                    return Ok(Expr::Case(None, bs.collect(), otherwise));
                 }
                 Expr::Case(subject, bs, otherwise)
             }
@@ -4788,8 +4818,8 @@ impl Resolver<'_> {
             let arg = self.expr(&args[0], false);
             self.in_aggregate = outer;
             let arg = arg?;
-            // the keys of two variables can be those of two tables, and equal
-            if distinct && !picks_one(&arg) {
+            // the keys of two tables can be equal
+            if distinct && !self.keys_apart(&arg) {
                 self.choice(&arg, args[0].span)?;
             }
             let t = type_of(self.m, &self.vars, &arg);

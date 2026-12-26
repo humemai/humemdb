@@ -3256,7 +3256,8 @@ fn a_forced_read_that_caught_the_copy_up_leaves_nothing_for_a_background_catch_u
 }
 
 // Plain reads of a whole table have nothing to filter, group, or sort: they start no copy and add nothing to what pays
-// for one, however often they run. A copy that other reads paid for serves them, but they do not catch it up (#985).
+// for one, however often they run. A copy that other reads paid for serves those that leave a column out, but they do not
+// catch it up. A read of every column stays on SQLite, which is faster at it (#985).
 #[test]
 fn a_plain_read_of_a_table_starts_and_pays_for_no_work_on_the_copy() {
     let (db, dir) = unbuilt("plain-read", 200_000);
@@ -3281,9 +3282,17 @@ fn a_plain_read_of_a_table_starts_and_pays_for_no_work_on_the_copy() {
     let (fresh, other) = unbuilt("plain-read-control", 200_000);
     assert_eq!(paid, until_build_starts(&fresh, AGG).1);
     until_duckdb(&db, AGG);
-    // the copy that the aggregate paid for serves a plain read
-    let served = db.query_routed(plain[0], &[]).unwrap();
+    // the copy that the aggregate paid for serves a plain read of some columns, and none of all of them, also when SQLite
+    // was slow at it
+    let served = db.query_routed(plain[1], &[]).unwrap();
     assert_eq!(served.engine, Engine::DuckDb, "{}", served.reason);
+    let columns = db.query("SELECT * FROM big LIMIT 1", &[]).unwrap();
+    let every = format!("SELECT {} FROM big", columns.columns.join(", "));
+    for sql in [plain[0], plain[2], &every] {
+        read(sql);
+        db.set_route_observed(sql, Some(5e9), None);
+        read(sql);
+    }
     // with changes waiting, a plain read leaves the copy as it is
     db.execute("UPDATE big SET amount = amount + 1 WHERE id <= 1000", &[])
         .unwrap();

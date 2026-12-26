@@ -883,6 +883,11 @@ pub(crate) struct Facts {
         std::sync::Mutex<std::collections::HashMap<String, Option<&'static str>>>,
 }
 
+/// Whether the statement hands out every row and column of one table (#985).
+pub(crate) fn whole_table(sql: &str, facts: &Facts) -> bool {
+    parse::whole_table(sql, &facts.catalog)
+}
+
 /// For each text, the verdicts by the classes of the bound values: the text DuckDB gets, or the reason.
 type Verdicts = HashMap<String, Vec<(Box<[u8]>, Verdict)>>;
 type Verdict = std::result::Result<Arc<str>, Arc<str>>;
@@ -1842,6 +1847,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            whole_table: false,
         };
         memo.record(LOOKUP, Some(est), true, 0);
         memo
@@ -1965,6 +1971,7 @@ mod tests {
             touched: 1.0,
             duck_observed_ns: None,
             may_end_early: false,
+            whole_table: false,
         };
         memo.record(LOOKUP, Some(est.clone()), true, 0);
         read(&memo, 2.3e6);

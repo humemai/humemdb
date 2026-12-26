@@ -10,6 +10,7 @@ use humemdb::Database;
 use humemdb_cypher::plan::read_patterns_whole;
 use rusqlite::types::Value as Cell;
 use rusqlite::{Connection, StatementStatus};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 struct Db {
     db: Database,
@@ -25,7 +26,11 @@ impl Drop for Db {
 }
 
 fn open(name: &str, schema: &str) -> Db {
-    let path = std::env::temp_dir().join(format!("humemdb-byends-{}-{name}", std::process::id()));
+    // tests run at the same time, and two of them may ask for one name
+    static OPENED: AtomicU32 = AtomicU32::new(0);
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    let file = format!("humemdb-byends-{}-{nth}-{name}", std::process::id());
+    let path = std::env::temp_dir().join(file);
     let _ = std::fs::remove_file(&path);
     let db = Database::open(&path).unwrap();
     db.execute_batch(schema).unwrap();
@@ -332,6 +337,33 @@ fn a_filter_after_the_walk_is_still_read_before_it() {
         let new = run(&d, &sql(&d.db, query, false), 20_000);
         let (new, _) = new.unwrap_or_else(|| panic!("lists the walk: {query}"));
         assert_eq!(new, old, "{query}");
+    }
+}
+
+/// A unique column is no proof of one relationship per node where the join to the node compares
+/// over two types or without case: '1' and '01' are two texts, and both refer to the integer 1.
+#[test]
+fn a_unique_column_that_joins_one_node_twice_keeps_the_old_form() {
+    for (key, src, dst, by_ends) in [
+        ("INTEGER", "INTEGER", "INTEGER", true),
+        ("TEXT", "TEXT", "TEXT", true),
+        ("INTEGER", "TEXT", "INTEGER", false),
+        ("INTEGER", "INTEGER", "TEXT", false),
+        ("TEXT", "TEXT COLLATE NOCASE", "TEXT", false),
+        ("TEXT COLLATE NOCASE", "TEXT", "TEXT COLLATE NOCASE", false),
+    ] {
+        let d = open(
+            "exact",
+            &format!(
+                "CREATE TABLE n(id {key} NOT NULL PRIMARY KEY);
+                 CREATE TABLE up(id INTEGER PRIMARY KEY, src {src} UNIQUE REFERENCES n(id), dst {dst} REFERENCES n(id));
+                 CREATE PROPERTY GRAPH g VERTEX TABLES (n)
+                   EDGE TABLES (up SOURCE KEY (src) REFERENCES n (id) DESTINATION KEY (dst) REFERENCES n (id));"
+            ),
+        );
+        let query = "MATCH (a:n)-[:up*]->(b:n) RETURN count(*) AS n";
+        let same = sql(&d.db, query, false) == sql(&d.db, query, true);
+        assert_eq!(!same, by_ends, "{key} from {src} to {dst}");
     }
 }
 

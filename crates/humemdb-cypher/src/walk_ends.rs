@@ -150,27 +150,45 @@ pub(crate) fn one_way(sources: &[usize], m: &Mapping) -> bool {
     directions.iter().any(|ends| {
         let goes_on = |table: &str| rels().any(|r| ends(r).0.table == table);
         rels().all(|r| {
-            let (at, _) = ends(r);
+            let (at, to) = ends(r);
             let others = rels().filter(|o| {
                 let (other, next) = ends(o);
                 other.table == at.table && goes_on(&next.table)
             });
-            unique(r, &at.columns, m) && others.count() <= 1
+            unique(r, &at.columns, m)
+                && [at, to].iter().all(|end| exact(r, end, m))
+                && others.count() <= 1
         })
     })
 }
 
+/// The table that holds the columns of the relationship.
+fn holder(r: &RelationshipSource) -> &str {
+    match &r.origin {
+        RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table } => table,
+    }
+}
+
 /// Whether the database keeps `columns` unique in the table that holds the relationship.
 fn unique(r: &RelationshipSource, columns: &[String], m: &Mapping) -> bool {
-    let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
-        &r.origin;
-    // under another collation the walk may find rows that differ for a BINARY index
-    let binary = |c: &String| m.collation(table, c) == Collation::Binary;
-    columns.iter().all(binary)
-        && m.tables.get(table).is_some_and(|f| {
-            let held = |u: &Vec<String>| !u.is_empty() && u.iter().all(|c| columns.contains(c));
-            f.unique.iter().any(held)
-        })
+    m.tables.get(holder(r)).is_some_and(|f| {
+        let held = |u: &Vec<String>| !u.is_empty() && u.iter().all(|c| columns.contains(c));
+        f.unique.iter().any(held)
+    })
+}
+
+/// Whether two values that differ for a unique index also differ for the join of `end` to its
+/// node. They need not over two affinities, where the texts '1' and '01' both equal the integer
+/// 1, or under another collation than `BINARY`.
+fn exact(r: &RelationshipSource, end: &End, m: &Mapping) -> bool {
+    let of = |t: &str, c: &String| {
+        let affinity = m.affinities.get(&(t.to_owned(), c.clone()));
+        affinity.filter(|_| m.collation(t, c) == Collation::Binary)
+    };
+    end.columns.iter().zip(&end.referenced).all(|(c, key)| {
+        let own = of(holder(r), c);
+        own.is_some() && own == of(&end.table, key)
+    })
 }
 
 /// Whether the column `end` of the walk has the affinity `own`, an integer or text one, in its

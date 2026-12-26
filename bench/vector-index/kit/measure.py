@@ -137,8 +137,9 @@ def make_data(a):
         def read(name, rows):
             path = Path(a.source) / name
             n, d = np.fromfile(path, dtype="<u4", count=2)
-            assert d == 768 and n >= rows, (name, n, d)
-            return np.array(np.memmap(path, dtype="<f4", mode="r", offset=8, shape=(int(n), 768))[:rows])
+            # a prefix of a file keeps the header of the whole file, so the size says how many rows are there
+            assert d == 768 and n >= rows and path.stat().st_size >= 8 + rows * 768 * 4, (name, n, d)
+            return np.array(np.memmap(path, dtype="<f4", mode="r", offset=8, shape=(rows, 768)))
 
         base, queries = read("wikipedia_base_prefix1M.bin", total), read("wikipedia_query.bin", QUERIES)
     else:

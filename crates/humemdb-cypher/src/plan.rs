@@ -1533,6 +1533,14 @@ fn temporal_form(t: ValueType) -> Option<Form> {
     }
 }
 
+/// How the `WHEN`s of a `CASE` are written.
+enum CaseTests<'e> {
+    /// Each one as `subject = when`.
+    Equals(&'e Expr),
+    /// Each one as its value, for SQL to compare with the subject: beside a stored vector of this type, if there is one.
+    Beside(Option<VectorType>),
+}
+
 impl Planner<'_> {
     fn name(&mut self, prefix: &str) -> String {
         self.names += 1;
@@ -3914,6 +3922,20 @@ impl Planner<'_> {
         })
     }
 
+    /// `x`, the value of `e`, as it is compared with a stored vector of type `t`: the vector reads as floats, so a list is read
+    /// the same way (1 equals 1.0), and so is each list in a list. A string that the query
+    /// gives is no list, whatever it holds; a column of text can hold a list.
+    fn beside_vector(&self, t: Option<VectorType>, e: &Expr, x: SExpr) -> SExpr {
+        let string = matches!(e, Expr::Str(_) | Expr::Param(..))
+            && self.b.type_of(self.m, e) == Type::String;
+        match t {
+            Some(t) if !string && !self.is_vector_prop(e) => {
+                SExpr::Call(SqlFn::VectorList(t), vec![x])
+            }
+            _ => x,
+        }
+    }
+
     /// The list that `IN` searches: a stored value that is no list is a list of that one value.
     fn searched(&mut self, b: &Expr) -> Result<SExpr, Error> {
         // (a value that carries its JSON type is SQL's own value, which may be no list)
@@ -4312,10 +4334,11 @@ impl Planner<'_> {
     fn member_of(
         &mut self,
         x: SExpr,
-        b: &Expr,
+        (a, b): (&Expr, &Expr),
         keep: Option<&'static str>,
     ) -> Result<SExpr, Error> {
         let list = self.searched(b)?;
+        let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
         // a null list reads as the list `[null]`, which gives null for every `x`, where the
         // empty set of `json_each` would give false; the form stays `x IN (SELECT ... json_each)`
         // so that an index on `x` is searched (a CASE around it makes it a scan)
@@ -4745,32 +4768,11 @@ impl Planner<'_> {
                 self.compare(w)?;
             }
         }
-        // a subject or a `WHEN` that carries its JSON type is compared as `=` compares it:
-        // SQLite would compare '3' with a column of integers as the number
-        let kinded = match subject {
-            Some(s) => self.kinded_case(s, branches)?,
-            None => false,
-        };
+        let (subject, tests) = self.case_subject(subject, branches)?;
         let mut bs = Vec::new();
-        let subject = if kinded {
-            let s = subject.expect("a simple CASE has a subject");
-            for (w, t) in branches {
-                bs.push((
-                    self.binary_plain(BinaryOp::Eq, s, w)?,
-                    self.branch_value(t, carried)?,
-                ));
-            }
-            None
-        } else {
-            let subject = match subject {
-                Some(s) => Some(Box::new(self.value(s)?)),
-                None => None,
-            };
-            for (w, t) in branches {
-                bs.push((self.value(w)?, self.branch_value(t, carried)?));
-            }
-            subject
-        };
+        for (w, t) in branches {
+            bs.push((self.case_test(&tests, w)?, self.branch_value(t, carried)?));
+        }
         let otherwise = match otherwise {
             Some(o) => Some(Box::new(self.branch_value(o, carried)?)),
             None => None,
@@ -4782,17 +4784,52 @@ impl Planner<'_> {
         })
     }
 
-    /// Whether the subject of a simple `CASE`, or one of its `WHEN`s, carries its JSON type.
+    /// The subject of a `CASE`, if SQL compares it with each `WHEN`, and how [`Planner::case_test`] writes the `WHEN`s.
+    fn case_subject<'e>(
+        &mut self,
+        subject: Option<&'e Expr>,
+        branches: &[(Expr, Expr)],
+    ) -> Result<(Option<Box<SExpr>>, CaseTests<'e>), Error> {
+        let Some(s) = subject else {
+            return Ok((None, CaseTests::Beside(None)));
+        };
+        if self.kinded_case(s, branches)? {
+            return Ok((None, CaseTests::Equals(s)));
+        }
+        let whens = branches.iter().map(|(w, _)| w);
+        let vector = std::iter::once(s)
+            .chain(whens)
+            .find_map(|e| self.b.vector_of(self.m, e));
+        let x = self.value(s)?;
+        let x = self.beside_vector(vector, s, x);
+        Ok((Some(Box::new(x)), CaseTests::Beside(vector)))
+    }
+
+    fn case_test(&mut self, tests: &CaseTests<'_>, w: &Expr) -> Result<SExpr, Error> {
+        match tests {
+            CaseTests::Equals(s) => self.binary_plain(BinaryOp::Eq, s, w),
+            CaseTests::Beside(t) => {
+                let x = self.value(w)?;
+                Ok(self.beside_vector(*t, w, x))
+            }
+        }
+    }
+
+    /// Whether each `WHEN` of a simple `CASE` is written as `=`. The subject or a `WHEN` carries its JSON type (SQLite would
+    /// compare '3' with a column of integers as the number), or the subject is read in a different way beside some of the
+    /// `WHEN`s: a list beside a stored vector and beside another list.
     fn kinded_case(&mut self, subject: &Expr, branches: &[(Expr, Expr)]) -> Result<bool, Error> {
         if self.json_kind(subject)?.is_some() {
             return Ok(true);
         }
+        let mut read = Vec::new();
         for (w, _) in branches {
             if self.json_kind(w)?.is_some() {
                 return Ok(true);
             }
+            read.push(self.b.vector_of(self.m, w));
         }
-        Ok(false)
+        Ok(!self.is_vector_prop(subject) && read.windows(2).any(|r| r[0] != r[1]))
     }
 
     /// `size()` of a value that carries its JSON type: the characters of a text, the elements of
@@ -5044,29 +5081,12 @@ impl Planner<'_> {
                 )));
             }
             Expr::Case(subject, branches, otherwise) if self.b.is_open_key(self.m, e) => {
-                let kinded = match subject {
-                    Some(s) => self.kinded_case(s, branches)?,
-                    None => false,
-                };
+                let (subject, tests) = self.case_subject(subject.as_deref(), branches)?;
                 let mut bs = Vec::new();
-                let mut simple = None;
-                if kinded {
-                    let s = subject.as_deref().expect("a simple CASE has a subject");
-                    for (w, t) in branches {
-                        let k = self.branch_kind(t)?;
-                        bs.push((self.binary_plain(BinaryOp::Eq, s, w)?, k));
-                    }
-                } else {
-                    simple = match subject {
-                        Some(s) => Some(Box::new(self.value(s)?)),
-                        None => None,
-                    };
-                    for (w, t) in branches {
-                        let k = self.branch_kind(t)?;
-                        bs.push((self.value(w)?, k));
-                    }
+                for (w, t) in branches {
+                    let k = self.branch_kind(t)?;
+                    bs.push((self.case_test(&tests, w)?, k));
                 }
-                let subject = simple;
                 let otherwise = match otherwise {
                     Some(o) => self.branch_kind(o)?,
                     None => SExpr::Str("null".into()),
@@ -5149,14 +5169,11 @@ impl Planner<'_> {
             } else {
                 left || right
             };
-        // a stored vector reads as floats, so the list beside it is read the same way: 1 equals 1.0
-        let (x, y) = match op {
-            B::Eq | B::Ne => match (self.b.vector_of(self.m, a), self.b.vector_of(self.m, b)) {
-                (Some(t), None) => (x, SExpr::Call(SqlFn::VectorList(t), vec![y])),
-                (None, Some(t)) => (SExpr::Call(SqlFn::VectorList(t), vec![x]), y),
-                _ => (x, y),
-            },
-            _ => (x, y),
+        let (x, y) = if matches!(op, B::Eq | B::Ne) {
+            let (va, vb) = (self.b.vector_of(self.m, a), self.b.vector_of(self.m, b));
+            (self.beside_vector(vb, a, x), self.beside_vector(va, b, y))
+        } else {
+            (x, y)
         };
         self.operator(op, (a, b), (ta, tb), x, y)
     }
@@ -5183,16 +5200,24 @@ impl Planner<'_> {
                 // IN is = on each element: an element of a type that x never equals is
                 // left out, as `=` answers false for it, where SQLite would convert '30' to
                 // 30 for an INTEGER column or read true as 1 (#171)
-                let mut vs = Vec::new();
+                // (x is read as each stored vector is that it is compared with: one IN for each type of them)
+                let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
                 let mut left_out = false;
+                let vector = self.b.vector_of(self.m, a);
                 for i in items {
                     if ta.disjoint(&self.b.type_of(self.m, i)) {
                         left_out = true;
                         continue;
                     }
-                    vs.push(self.value(i)?);
+                    let y = self.value(i)?;
+                    let y = self.beside_vector(vector, i, y);
+                    let of = self.b.vector_of(self.m, i).filter(|_| vector.is_none());
+                    match groups.iter_mut().find(|(t, _)| *t == of) {
+                        Some((_, vs)) => vs.push(y),
+                        None => groups.push((of, vec![y])),
+                    }
                 }
-                if vs.is_empty() && left_out {
+                if groups.is_empty() && left_out {
                     // no element can be x: null when x is null, else false
                     SExpr::Case {
                         subject: None,
@@ -5200,11 +5225,19 @@ impl Planner<'_> {
                         otherwise: Some(Box::new(SExpr::Bool(false))),
                     }
                 } else {
-                    SExpr::InValues(Box::new(x), vs)
+                    groups
+                        .into_iter()
+                        .map(|(t, vs)| {
+                            let x = self.beside_vector(t, a, x.clone());
+                            SExpr::InValues(Box::new(x), vs)
+                        })
+                        .reduce(|o, one| SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)))
+                        .unwrap_or_else(|| SExpr::InValues(Box::new(x), Vec::new()))
                 }
             }
             b if matches!(ta, Type::List(_) | Type::Map) && self.holds_stored(b) => {
                 let list = self.searched(b)?;
+                let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
                 self.quantifiers += 1;
                 let alias = format!("q{}", self.quantifiers);
                 let element = col(&alias, "value");
@@ -5245,7 +5278,7 @@ impl Planner<'_> {
                     Type::Boolean if te != Type::Boolean => Some("'true', 'false', 'null'"),
                     _ => None,
                 };
-                self.member_of(x, b, keep)?
+                self.member_of(x, (a, b), keep)?
             }
         })
     }

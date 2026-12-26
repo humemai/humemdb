@@ -654,3 +654,102 @@ fn a_read_beside_the_copy_has_the_same_vectors() {
         assert_eq!(on(Engine::DuckDb), on(Engine::Sqlite), "{text}");
     }
 }
+
+/// `IN` and a simple `CASE` find what `=` finds, for vectors of both types (#1129).
+#[test]
+fn in_and_case_compare_a_vector_as_equals_does() {
+    for t in ["float32", "float16"] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, other BLOB)")
+            .unwrap();
+        for (column, t) in [("embedding", t), ("other", "float16")] {
+            db.execute(
+                &format!("CREATE VECTOR INDEX doc_{column} ON doc({column}) WITH (metric = 'cosine', dimensions = 2, type = '{t}')"),
+                &[],
+            )
+            .unwrap();
+        }
+        let v = Value::List(vec![Value::Real(0.123456789012), Value::from(1)]);
+        let other = Value::List(vec![Value::Real(0.5), Value::from(1)]);
+        // a list that only a float16 vector rounds to the numbers of `v`
+        let near = Value::List(vec![Value::Real(0.12346), Value::from(1)]);
+        db.cypher(
+            "CREATE (:doc {id: 1, embedding: $v, other: $w})",
+            &[("v", v.clone()), ("w", other.clone())],
+        )
+        .unwrap();
+        for test in [
+            "d.embedding = $v",
+            "$v = d.embedding",
+            "d.embedding IN [$w, $v]",
+            "d.embedding IN $vs",
+            "d.embedding IN [x IN $vs | x]",
+            "$v IN [d.embedding]",
+            "CASE d.embedding WHEN $w THEN false WHEN $v THEN true ELSE false END",
+            "CASE $v WHEN d.embedding THEN true ELSE false END",
+            "NOT d.embedding IN [$w]",
+            "NOT d.embedding IN $ws",
+            "CASE d.embedding WHEN d.embedding THEN true END",
+            "CASE CASE d.embedding WHEN $v THEN $v END WHEN d.embedding THEN true ELSE false END",
+            // each pair is compared for itself: two lists that round to one vector are not equal
+            "NOT $v IN [$near, d.other]",
+            "$v IN [$near, d.other, d.embedding]",
+            "CASE $v WHEN $near THEN false WHEN d.other THEN false WHEN d.embedding THEN true END",
+            "NOT d.embedding IN [d.other]",
+            // the JSON type of a mixed CASE is that of the branch it takes
+            "(CASE d.embedding WHEN $v THEN 1 ELSE 'no' END) = 1",
+            "(CASE $v WHEN d.embedding THEN 1 ELSE 'no' END) = 1",
+            // a string is no vector
+            "NOT d.embedding = '[0.123456789012,1]'",
+            "NOT d.embedding IN ['[0.123456789012,1]']",
+            "NOT d.embedding IN ['[0.123456789012,1]', $w]",
+            "CASE d.embedding WHEN '[0.123456789012,1]' THEN false ELSE true END",
+        ] {
+            let params: Vec<(&str, Value)> = [
+                ("v", v.clone()),
+                ("w", other.clone()),
+                ("near", near.clone()),
+                ("vs", Value::List(vec![other.clone(), v.clone()])),
+                ("ws", Value::List(vec![other.clone()])),
+            ]
+            .into_iter()
+            .filter(|(n, _)| {
+                test.split(|c: char| !c.is_ascii_alphanumeric() && c != '$')
+                    .any(|w| w.strip_prefix('$') == Some(n))
+            })
+            .collect();
+            let q = format!("MATCH (d:doc) RETURN {test} AS found");
+            assert_eq!(
+                cypher(&db, &q, &params)[0][0],
+                Value::from(true),
+                "{t}: {test}"
+            );
+        }
+    }
+}
+
+/// A long list beside a vector stays one flat `IN`, and a JSON column with blanks around its list equals the vector (#1129).
+#[test]
+fn a_long_list_and_a_list_with_blanks_are_compared_with_a_vector() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, meta JSON);
+         CREATE VECTOR INDEX doc_v ON doc(embedding) WITH (metric = 'cosine', dimensions = 2);
+         INSERT INTO doc VALUES (1, vector_from_json('[1,2]'), ' [1, 2] ');",
+    )
+    .unwrap();
+    let mut items: Vec<String> = (0..1500).map(|i| format!("[{i}, 7]")).collect();
+    let found = |test: &str| {
+        cypher(&db, &format!("MATCH (d:doc) RETURN {test} AS found"), &[])[0][0].clone()
+    };
+    assert_eq!(found("d.embedding = d.meta"), Value::from(true));
+    assert_eq!(
+        found(&format!("d.embedding IN [{}]", items.join(", "))),
+        Value::from(false)
+    );
+    items.push("[1, 2]".into());
+    assert_eq!(
+        found(&format!("d.embedding IN [{}]", items.join(", "))),
+        Value::from(true)
+    );
+}

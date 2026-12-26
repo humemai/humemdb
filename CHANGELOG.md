@@ -1,6 +1,8 @@
 # Changes in 0.9.0
 
+- A vector index can hold float16 vectors, which take about half the space: 1,537 bytes instead of 3,072 for a vector of 768 numbers ([#658](https://github.com/humemai/humemdb/issues/658)). Write `type = 'float16'` in the `WITH` of `CREATE VECTOR INDEX`, `` `vector.type`: 'float16' `` in Cypher, or pgvector's `halfvec_cosine_ops` or `halfvec_l2_ops`. Cypher writes and imports convert by themselves, and in SQL the new function `vector16(x)` does. An index without a type is float32, as before ([how](docs/cypher.md#half-size-vectors-float16)).
 - Python: `cypher()`, `advise()`, and `explain()` take any mapping as parameters, not only a `dict`. A tuple or a list raises `ProgrammingError`, which says to give parameters by name; it was a `TypeError` that did not.
+- Rust, in the crate `humemdb-cypher`: `NewVectorIndex` has a field `vector_type`, and so has the record of an index in a `Mapping`.
 
 # Changes in 0.8.1
 

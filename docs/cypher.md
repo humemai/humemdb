@@ -772,7 +772,7 @@ not supported yet (schema.drop.user): HumemDB drops only the indexes and constra
 
 ## Keyword and vector search
 
-A full-text index is an FTS5 table, and a vector index is a graph in ordinary SQLite tables, which HumemDB searches in place of reading every row once a table is large ([exact or approximate](#exact-or-approximate)). A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats (little-endian, finite values). In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vector_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j. The default tokenizer of a full-text index is `porter unicode61`, which stems words; `cjk` uses `trigram` ([#620](https://github.com/humemai/humemdb/issues/620)).
+A full-text index is an FTS5 table, and a vector index is a graph in ordinary SQLite tables, which HumemDB searches in place of reading every row once a table is large ([exact or approximate](#exact-or-approximate)). A full-text index covers one node table and a vector index covers one node table or, with the relationship syntax of [A vector index on relationships](#a-vector-index-on-relationships), one edge table; each needs a key of one column, of any type, and triggers keep it in step with the table. A vector is a BLOB of `dimensions × 4` bytes, packed 32-bit floats (little-endian, finite values), or in an index of [float16 vectors](#half-size-vectors-float16) about half of that. In Cypher it is a list: `SET n.embedding = $list` or `CREATE (:doc {embedding: [0.1, 0.9]})` on a property that a vector index covers stores the blob, and reading the property gives the list back, so a Cypher user never sees the bytes. In SQL, bind a blob or call `vector_from_json('[0.1, 0.9]')`. A write of the wrong length, or of a value that is not finite, is refused with the fix, in Cypher and by the index triggers in SQL. There is no JSON storage form: a text value in a vector column is refused. You search with the procedures named as in Neo4j. The default tokenizer of a full-text index is `porter unicode61`, which stems words; `cjk` uses `trigram` ([#620](https://github.com/humemai/humemdb/issues/620)).
 
 ```python
 conn.executescript(
@@ -851,7 +851,7 @@ vec.close()
 [(1, 12), (2, 12), (3, None)]
 ```
 
-The dimension is an integer literal and must be the one of the vector index and the length of the value; a value of another length is refused with the number it declares and the length it got. `FLOAT32` is the only coordinate type, because a vector is stored as 32-bit floats: `FLOAT`, `INTEGER`, and the others are refused and name `FLOAT32`. The call is for the value of a property in `CREATE`, `MERGE`, and `SET`; `vector_dimension_count(n.embedding)` gives the size of a vector, and a `VECTOR<FLOAT32>(n)` column type is not built (the index declares the dimensions).
+The dimension is an integer literal and must be the one of the vector index and the length of the value; a value of another length is refused with the number it declares and the length it got. `FLOAT32` is the only coordinate type: `FLOAT`, `INTEGER`, and the others are refused and name `FLOAT32`. The call is for the value of a property in `CREATE`, `MERGE`, and `SET`; `vector_dimension_count(n.embedding)` gives the size of a vector, and a `VECTOR<FLOAT32>(n)` column type is not built (the index declares the dimensions).
 
 ### Reading a vector: a list, or a float32 array
 
@@ -860,6 +860,50 @@ A vector property reads as a list of numbers by default. In Python, `vectors="nu
 For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("MATCH (n:note {id: 1}) RETURN n.embedding AS e", vectors="numpy").single()["e"]` gives `array([0.1, 0.9, 0. ], dtype=float32)`.
 
 `vectors` is a keyword-only argument of `cypher()`, so a query parameter of that name goes in the `parameters` dict.
+
+### Half-size vectors: float16
+
+From 0.9.0 a vector index can hold 16-bit floats instead of 32-bit ones. A vector then takes `2 × dimensions + 1` bytes instead of `4 × dimensions`: for 768 numbers, 1,537 bytes instead of 3,072. Each number keeps about 3 digits instead of 7. You choose when you make the index: `type = 'float16'` in SQL, or `` `vector.type`: 'float16' `` in Cypher. Without it the type is `float32`.
+
+```python
+half = humemdb.connect(":memory:")
+half.executescript(
+    """
+    CREATE TABLE memory(id INTEGER PRIMARY KEY, embedding BLOB);
+    CREATE VECTOR INDEX memory_embedding ON memory(embedding)
+        WITH (metric = 'cosine', dimensions = 3, type = 'float16');
+    INSERT INTO memory VALUES (1, vector16('[0.1, 0.9, 0.0]'));
+    """
+)
+half.cypher("CREATE (:memory {id: 2, embedding: $v})", v=[0.9, 0.1, 0.0])
+print(half.execute("SELECT id, length(embedding) FROM memory ORDER BY id").fetchall())
+print(half.cypher("MATCH (m:memory {id: 1}) RETURN m.embedding AS e").single()["e"])
+print(
+    half.execute(
+        "SELECT id FROM memory ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 1",
+        ("[0.8, 0.2, 0.0]",),
+    ).fetchall()
+)
+try:
+    half.execute("INSERT INTO memory VALUES (3, vector_from_json('[1, 0, 0]'))")
+except humemdb.Error as e:
+    print(e)
+half.close()
+```
+
+```text
+[(1, 7), (2, 7)]
+[0.099975586, 0.89990234, 0.0]
+[(2,)]
+SQLite: vector index: the vector column has an index of float16 vectors, and this is a float32 one: write it with vector16(?)
+```
+
+- In SQL, write a vector with `vector16(x)`, where `x` is a float32 blob, a JSON array, or a float16 blob, which stays as it is. A write of a float32 blob is refused with this fix, and so is a float16 blob in a float32 index: the type of a column never changes by itself.
+- In Cypher, write the list or the array as before. `CREATE`, `SET`, `MERGE`, and `UNWIND` store it in the type of the index, and so do [the imports](data-models.md#load-a-csv-or-json-file).
+- A search takes the same query vectors for both types: a float32 blob, a float16 blob, or a JSON array. `vector_distance`, `vector_to_json`, and a read in Cypher take both types too. An index of either type can miss a row in the same way ([exact or approximate](#exact-or-approximate)).
+- The largest number is 65,504. A number that rounds to more is refused, and a very small one becomes 0.
+- To change a column that has float32 vectors, drop the index, convert the column with `UPDATE memory SET embedding = vector16(embedding)`, and make the index again with `type = 'float16'`. The digits that this drops do not come back. The file keeps its size until you run `VACUUM`.
+- The stored form is the numbers as little-endian 16-bit floats, and then one byte with the value 5, which makes the length odd, so that it is never taken for float32.
 
 ### Upgrading from 0.2.0: vectors are stored as float32 blobs
 
@@ -1043,7 +1087,7 @@ print(ranked.data())
 | Cosine of a vector whose elements are all zero | `ArgumentError`, where `vector_distance` answers 1 |
 | An argument that is not a list (a string, a number) | `SyntaxError`, as in Neo4j |
 
-The numbers are read as 32-bit floats, as the column stores them and as Neo4j does, so a result agrees with Neo4j to about 7 digits. A filter in the `MATCH` applies before the ranking, so the function ranks exactly the rows that the filter selects (`MATCH (m:memory {user_id: 'u1'}) RETURN m.id ORDER BY vector.similarity.cosine(m.embedding, $q) DESC LIMIT 2` gives the two best of one user's rows). `db.index.vector.queryNodes` ranks first and filters after, which gives fewer rows when the filter is selective. The function reads every row it is asked about, so its time grows with the rows that the filter selects: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
+The numbers are read as 32-bit floats, as Neo4j does, so a result agrees with Neo4j to about 7 digits (about 3 for [float16 vectors](#half-size-vectors-float16)). A filter in the `MATCH` applies before the ranking, so the function ranks exactly the rows that the filter selects (`MATCH (m:memory {user_id: 'u1'}) RETURN m.id ORDER BY vector.similarity.cosine(m.embedding, $q) DESC LIMIT 2` gives the two best of one user's rows). `db.index.vector.queryNodes` ranks first and filters after, which gives fewer rows when the filter is selective. The function reads every row it is asked about, so its time grows with the rows that the filter selects: to find the nearest rows of a large table, use `db.index.vector.queryNodes`, which uses the index. Other `vector.*` functions are refused.
 
 ### Text keys
 
@@ -1099,6 +1143,7 @@ These functions are built in, so SQL can rank rows by a vector without an index,
 | Function | Result |
 |---|---|
 | `vector_from_json(text)` | the vector of a JSON array of numbers, as 32-bit floats in a blob; null gives null |
+| `vector16(x)` | the vector as [16-bit floats](#half-size-vectors-float16) in a blob of half the size, from a blob or a JSON array; null gives null (from 0.9.0) |
 | `vector_to_json(blob)` | the JSON array of a vector; null gives null |
 | `vector_distance(a, b, metric)` | the distance: for `'cosine'` it is `1 - cos`, which is 0 for the same direction, 2 for the opposite one, and 1 when either vector is all zeros; for `'l2'` the Euclidean distance; for `'ip'` the negative inner product. Null gives null |
 
@@ -1150,8 +1195,8 @@ error
 
 | Statement | What it does |
 |---|---|
-| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N)]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
-| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, and the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes) or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
+| `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) [WITH (metric = 'cosine', dimensions = N, type = 'float16')]` | makes the index that `CREATE VECTOR INDEX ... FOR (n:Label) ON n.column` makes in Cypher, so `db.index.vector.queryNodes(name, ...)` searches it too. `metric` is `'cosine'` (the default) or `'l2'`. `type` is `'float32'` (the default) or [`'float16'`](#half-size-vectors-float16). The dimensions are read from the first vector in the column; an empty column needs `dimensions`. Without `IF NOT EXISTS`, a name that is taken is an error. `db.cypher("DROP INDEX name")` removes it (SQL's `DROP INDEX` does not know it yet) |
+| `vector_distance(a, b, metric)` | the exact distance between two vectors: `1 - cos` for `'cosine'`, the Euclidean distance for `'l2'`, and the negative inner product for `'ip'` (no index serves it). A smaller number is nearer. Each vector is a float32 blob (`dimensions * 4` bytes), a [float16](#half-size-vectors-float16) blob, or a JSON array as text such as `'[0.1, 0.9]'`; null gives null |
 | `SELECT ... FROM t ORDER BY vector_distance(column, ?, 'metric') [ASC] LIMIT k` | the `k` nearest rows. Over a column with a vector index of that metric, the statement is answered from the index: it walks the graph and can miss a row ([exact or approximate](#exact-or-approximate)). Otherwise it is an exact scan of the table |
 
 ```python
@@ -1236,7 +1281,7 @@ except humemdb.ProgrammingError as e:
 
 ```text
 [(3, 0.0, 0.0, -25.0), (2, 0.2, 3.6056, -8.0)]
-misuse: `::halfvec` is not supported: HumemDB vectors are float32, pgvector's `vector`: drop the cast, or write `::vector`
+misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since a float16 column is searched with the same query vectors; vector16(x) makes a float16 vector
 ```
 
 - Write the query vector as a parameter bound to a float32 blob or to a JSON array text, as a text literal `'[1,2,3]'`, or as `vector_from_json(?)`. A `::vector` or `::vector(3)` cast after an operand is dropped, since a text or blob is a vector as it is; any other cast (`::halfvec`, `::sparsevec`) is refused with the fix named.
@@ -1302,6 +1347,6 @@ What is refused, with the fix in the error:
 | vectors of different lengths | the query vector must have the dimensions of the column |
 | text that is not a JSON array of numbers | pass a JSON array, a float32 blob, or `vector_from_json('[...]')` |
 | a metric other than `'cosine'` and `'l2'` | use `'cosine'` or `'l2'` |
-| a number, or a blob that is not a multiple of 4 bytes | bind the query vector as a blob or as `'[...]'` text |
+| a number, or a blob that is no vector (not a multiple of 4 bytes, and not float16) | bind the query vector as a blob or as `'[...]'` text |
 | `CREATE VECTOR INDEX` of an empty column | add `WITH (dimensions = N)` |
 | `CREATE VECTOR INDEX` of a name that exists | write `IF NOT EXISTS`, or drop the index first |

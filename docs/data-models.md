@@ -11,7 +11,7 @@ Every block on this page runs in CI against the wheel of the pull request, with 
 | [Key-value](#key-value) | `(ns, k, v)` as `WITHOUT ROWID` | SQL | scan a prefix with a range, never with `LIKE` |
 | [Time series](#time-series) | `(series, ts, value)` as `WITHOUT ROWID` | SQL | one transaction for many points; delete old rows yourself |
 | [Text search](#text-search) | an FTS5 table, or `CREATE FULLTEXT INDEX` | SQL or Cypher | the index holds a copy: write both in one transaction |
-| [Vector](#vector) | a `BLOB` of 32-bit floats | SQL or Cypher | the dimension is fixed, and a row without a vector must be left out of the distance |
+| [Vector](#vector) | a `BLOB` of 32-bit or 16-bit floats | SQL or Cypher | the dimension is fixed, and a row without a vector must be left out of the distance |
 | [Graph](#graph) | tables with foreign keys, or `CREATE NODE TABLE` | Cypher | a relationship table has a key of exactly two references |
 
 The figures below come from [the storage study](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md). They ran in Python's own SQLite (3.46.1 for the storage study, 3.53.1 for the multi-model note), not the SQLite (3.55.0) inside HumemDB, so read them as the shape of the answer, not as a speed you will see.
@@ -391,7 +391,7 @@ In Cypher, pass `humemdb.fts_text(text)` (`humemdb::fts_text` in Rust) as the [p
 
 ## Vector
 
-A vector is a `BLOB` of packed 32-bit floats. `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
+A vector is a `BLOB` of packed 32-bit floats, or of 16-bit ones in about half the space ([half-size vectors](cypher.md#half-size-vectors-float16)). `vector_from_json` makes one, and `vector_distance` compares two, with the metric `'cosine'` or `'l2'`. The query below reads every row, so its time grows with the table.
 
 ```python
 query = "[0.1, 0.9, 0]"
@@ -688,7 +688,7 @@ A new table takes its types from the Arrow schema, not from the values:
 | date | `TEXT` in [the standard form](dates.md); `DATE` on a node or relationship |
 | timestamp with a time zone | `TEXT` in UTC, as `2026-01-31T09:30:00+00:00`; a datetime on a node or relationship |
 | timestamp without a time zone | the same without `+00:00`; a local datetime on a node or relationship |
-| fixed-size list of `float32` | a vector: a `BLOB` of 32-bit floats; a null or non-finite element is an error |
+| fixed-size list of `float32` | a vector: a `BLOB` of 32-bit floats, or of 16-bit ones where the column has an index of float16 vectors; a null or non-finite element is an error |
 | null | `TEXT`, every value `NULL` |
 
 A column of any other type (decimal, struct, variable-size list, time, duration, a list of `float64`) raises `ProgrammingError` with its name before anything is written: cast it, or leave it out. A null is `NULL`. A timestamp in nanoseconds is taken when it has whole microseconds. In a documents import each row is one JSON object of its columns, and a binary column is refused. An existing table keeps its declared types, as with a file, and a `BLOB` column takes strings as [a file's text](#load-a-csv-or-json-file): UTF-8 bytes, or a vector for a JSON array of numbers, so the key-value table loads from Parquet. A `float32` that goes into a `TEXT` column or a document is written with the shortest digits that read back as it (`0.1`, not `0.10000000149011612`), and a `NaN` is `NULL` in a `TEXT` column too. The vectors of a Cypher result come as fixed-size lists of `float32`, so they load back as vectors. A date or timestamp goes into an existing column as its text above, whatever the column is for, as an `INSERT` of it would, except into a column of bytes (`BLOB`, `BYTEA`, `BINARY`, `VARBINARY`), which refuses it ([dates](dates.md#the-first-comparison-is-refused)). Inside a transaction block, the code that produces the stream (a Python generator behind a `RecordBatchReader`) cannot use the same connection, and must not wait for another thread that does.

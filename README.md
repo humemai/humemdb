@@ -12,13 +12,14 @@ A HumemDB file is a normal SQLite file. You can open an existing SQLite database
 
 The idea behind it: an embedded database for agent memory in one process, written in Rust around existing engines. SQLite is the source of truth and runs the transactional work, DuckDB runs analytical queries over a copy, a DiskANN graph kept in the same file serves vector search, `humemdb-cypher` gives Cypher over ordinary tables, and Rust code handles concurrency, failure safety, and routing. The research notes below test this idea, and each decision is open to change: see the [state of the research](docs/README.md).
 
-## One repository, four crates
+## One repository, several crates
 
 | Path | What it is |
 |---|---|
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. Its compile step does no I/O. It is a component of HumemDB, not the product. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
-| `crates/humemdb-vector` | A vector index for data that keeps changing: a DiskANN graph in tables of the SQLite file, written in the writer's own transaction ([#479](https://github.com/humemai/humemdb/issues/479)). HumemDB does not use it yet. |
+| `crates/humemdb-vector` | A vector index for data that keeps changing: a DiskANN graph in tables of the SQLite file, written in the writer's own transaction ([#479](https://github.com/humemai/humemdb/issues/479)). |
+| `crates/humemdb-vector-form` | The bytes of a stored vector, float32 or float16, in one place for the crates above. |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |
 | `crates/humemdb-python` | The Python binding (`humemdb` on PyPI), built with PyO3 and maturin; see [Python](#python). |
 | `bench/filtered-vector-timing` | Timing of the two plans of a filtered vector search ([#160](https://github.com/humemai/humemdb/issues/160)): the pre-registration, `summarize.py`, and the test `crates/humemdb/tests/filtered_vector_timing.rs`. CI runs the smallest scale and reads no time. |

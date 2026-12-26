@@ -495,7 +495,7 @@ mod tests {
 
     /// The shared copy is read with the metric of what is read, not of the transaction of the connection that asks for it.
     #[test]
-    fn an_index_made_anew_and_rolled_back_leaves_the_copy_its_center() {
+    fn an_index_made_anew_and_rolled_back_leaves_the_copy_its_metric_and_center() {
         let (path, conn, session) = indexed("anew", "WAL");
         drop((conn, session));
         let conn = Connection::open(&path).unwrap();
@@ -509,6 +509,8 @@ mod tests {
         create_index(&conn, "i", "t", "v", 2, Metric::Cosine).unwrap();
         conn.execute_batch("ROLLBACK").unwrap();
         let shared = session.used.lock()["humemdb_vector_i"].shared.clone();
+        let cosine = shared.store.read().coder.as_ref().map(|c| c.cosine());
+        assert_eq!(cosine, Some(false));
         let center: Option<Vec<u8>> = shared
             .store
             .read()

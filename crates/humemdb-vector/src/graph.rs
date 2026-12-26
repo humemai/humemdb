@@ -58,6 +58,9 @@ pub(crate) const FULL: &str = "an index holds at most 2147483647 rows";
 /// The largest number, up or down, that is coded: the library's distances multiply two of them, once for each dimension, in
 /// `f32`.
 const LARGEST: f64 = 1e15;
+/// How far from zero a vector without a direction is coded: 1 + sqrt(2), so that its squared distance from any row of length 1 is 2
+/// or more, which is a cosine distance of 1.
+const NOWHERE: f64 = 1.0 + std::f64::consts::SQRT_2;
 /// The most threads a build is ever given.
 const MOST_THREADS: usize = 64;
 /// How often a build inserts again the rows that no walk reaches.
@@ -91,13 +94,16 @@ pub(crate) fn code_bytes(dim: usize) -> usize {
 ///
 /// For cosine the rows are of length 1, and their squared l2 distance is twice the cosine distance: the order is the same. The product
 /// of two codes would lose the difference between rows that point almost the same way. A zero vector has no direction and is at cosine
-/// distance 1 from every row, but halfway in l2, before rows that are nearer: it is coded as the point opposite the center.
+/// distance 1 from every row, but halfway in l2, before rows that are nearer: it is coded as a point [`NOWHERE`] out, on the side
+/// opposite the center.
 pub(crate) struct Coder {
     quantizer: MinMaxQuantizer,
     dim: usize,
     cosine: bool,
     center: Vec<f32>,
     scale: f64,
+    /// what a zero vector is coded as
+    nowhere: Vec<f32>,
 }
 
 impl Coder {
@@ -110,17 +116,30 @@ impl Coder {
             Transform::Null(NullTransform::new(width)),
             Positive::new(GRID_SCALE).map_err(err)?,
         );
+        let mut nowhere = prepare(center.iter().map(|x| -x).collect(), true);
+        if nowhere.iter().all(|x| *x == 0.0) {
+            nowhere[0] = 1.0;
+        }
+        nowhere
+            .iter_mut()
+            .for_each(|x| *x = (f64::from(*x) * NOWHERE) as f32);
         Ok(Self {
             quantizer,
             dim,
             cosine,
             center,
             scale,
+            nowhere,
         })
     }
 
     pub(crate) fn center(&self) -> &[f32] {
         &self.center
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cosine(&self) -> bool {
+        self.cosine
     }
 
     pub(crate) fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
@@ -129,13 +148,16 @@ impl Coder {
         }
         let mut out = vec![0u8; code_bytes(self.dim)];
         let code = DataMutRef::<BITS>::from_canonical_front_mut(&mut out, self.dim).map_err(err)?;
-        let nowhere = self.cosine && v.iter().all(|x| *x == 0.0);
+        let v = if self.cosine && v.iter().all(|x| *x == 0.0) {
+            &self.nowhere
+        } else {
+            v
+        };
         let v: Vec<f32> = v
             .iter()
             .zip(&self.center)
             .map(|(x, c)| {
-                let x = if nowhere { -c } else { *x };
-                let x = (f64::from(x) - f64::from(*c)) * self.scale;
+                let x = (f64::from(*x) - f64::from(*c)) * self.scale;
                 x.clamp(-LARGEST, LARGEST) as f32
             })
             .collect();

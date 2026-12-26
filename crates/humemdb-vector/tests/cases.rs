@@ -1163,25 +1163,34 @@ fn many_zero_vectors_with_cosine_push_no_row_out() {
     let mut r = Rng(5);
     let c = open(&dir.db());
     create(&c, Metric::Cosine);
-    for id in 1..=400 {
+    let at = |r: &mut Rng, first: f32| {
         let mut v: Vec<f32> = r.vector().iter().map(|x| x * 0.1).collect();
-        v[0] += 1.0;
-        insert(&c, id, &v);
+        v[0] += first;
+        v
+    };
+    for id in 1..=400 {
+        insert(&c, id, &at(&mut r, 1.0));
         insert(&c, 1000 + id, &[0.0; DIM]);
+        // a few rows on the other side of zero, where nothing of the rest is
+        if id % 10 == 0 {
+            insert(&c, 500 + id, &at(&mut r, -1.0));
+        }
     }
-    let mut right = 0;
-    for _ in 0..30 {
-        let mut q: Vec<f32> = r.vector().iter().map(|x| x * 0.1).collect();
-        q[0] += 0.3;
-        q[1] += 1.0;
-        let want = nearest(&c, &q, 10, Metric::Cosine);
-        assert!(want.iter().all(|id| *id < 1000), "{want:?}");
-        let before = compared_all();
-        let got = search(&c, &q, 10).unwrap();
-        assert_eq!(compared_all(), before, "every row was compared");
-        right += usize::from(got.iter().filter(|g| want.contains(&g.0)).count() >= 9);
+    for (first, second) in [(0.3, 1.0), (-0.3, 1.0), (-1.0, 0.0), (-1.0, 1.0)] {
+        let mut right = 0;
+        for _ in 0..30 {
+            let mut q = at(&mut r, first);
+            q[1] += second;
+            let want = nearest(&c, &q, 10, Metric::Cosine);
+            assert!(want.iter().all(|id| *id < 1000), "{want:?}");
+            let before = compared_all();
+            let got = search(&c, &q, 10).unwrap();
+            assert_eq!(compared_all(), before, "every row was compared");
+            right += usize::from(got.iter().filter(|g| want.contains(&g.0)).count() >= 9);
+        }
+        println!("{first} {second}: {right} of 30");
+        assert!(right >= 27, "{first} {second}: {right} of 30");
     }
-    assert!(right >= 27, "{right} of 30");
 }
 
 /// The ways SQLite writes an integer: in a record, 8 bytes; as a key of a row, in groups of 7 bits.

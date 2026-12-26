@@ -103,12 +103,9 @@
    "table": "memory",
    "search_table": "memory_vec",
    "columns": [
-    "vector"
-   ],
-   "node_column": "embedding"
+    "embedding"
+   ]
   }
  ],
- "needs": [
-  "vec1"
- ]
+ "needs": []
 }

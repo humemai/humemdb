@@ -1,6 +1,6 @@
 //! Search indexes after every kind of write (humemdb#238, humemdb#243): `CREATE FULLTEXT INDEX`
 //! and `CREATE VECTOR INDEX` on a table whose key is an integer (the key is the `rowid` of the
-//! FTS5 or `vec1` table) and on a table whose key is text (a key table gives each key a `rowid`).
+//! FTS5 table or the vector index) and on a table whose key is text (a key table gives each key a `rowid`).
 //! After each write, every search must return what the table holds: no row for text or a vector
 //! that a row no longer has, and no row missing.
 
@@ -110,7 +110,7 @@ impl Fixture {
         let (body, embedding, _) = self.version();
         self.db
             .execute(
-                &format!("{verb} INTO doc(id, slug, body, embedding) VALUES (?, ?, ?, vec1_from_json(?)) {tail}"),
+                &format!("{verb} INTO doc(id, slug, body, embedding) VALUES (?, ?, ?, vector_from_json(?)) {tail}"),
                 &[self.id(i), slug.into(), body.into(), embedding.into()],
             )
             .unwrap();
@@ -247,7 +247,7 @@ const WRITES: &[(&str, Write)] = &[
         let (body, embedding, _) = f.version();
         let id = f.id(2);
         f.db.execute(
-            "UPDATE doc SET body = ?, embedding = vec1_from_json(?) WHERE id = ?",
+            "UPDATE doc SET body = ?, embedding = vector_from_json(?) WHERE id = ?",
             &[body.into(), embedding.into(), id],
         )
         .unwrap();
@@ -306,7 +306,7 @@ const WRITES: &[(&str, Write)] = &[
         // other cases keep JSON text, as a file from before the blobs does
         let has_vector =
             f.db.query(
-                "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%vec1%'",
+                "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%vector%'",
                 &[],
             )
             .unwrap()
@@ -418,16 +418,13 @@ fn a_full_text_index_of_a_text_key_stays_right_when_recursive_triggers_are_off()
     );
 }
 
-/// The risk that the documentation names: with the setting off, a replace that removes a row
-/// through a second unique column leaves its vector in the index, and a search of `K` rows can
-/// return fewer. Nothing else comes up short or wrong.
+/// So is a vector index: with the setting off, a replace that removes a row through a second unique
+/// column leaves its entry, and a search passes over an entry whose row is gone.
 #[test]
-fn a_vector_search_can_come_up_short_when_recursive_triggers_are_off() {
-    let failures = check(Key::Text, Indexes::Vector, false);
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert!(
-        failures[0].starts_with("replace that removes a row through a second unique column"),
-        "{failures:?}"
+fn a_vector_index_of_a_text_key_stays_right_when_recursive_triggers_are_off() {
+    assert_eq!(
+        check(Key::Text, Indexes::Vector, false),
+        Vec::<String>::new()
     );
 }
 
@@ -452,20 +449,17 @@ fn names(db: &Database, like: &str) -> Vec<String> {
 
 #[test]
 fn a_key_table_is_made_only_for_a_key_that_is_not_an_integer_and_dropped_with_the_index() {
-    for (key, tables) in [(Key::Integer, 0), (Key::Text, 1)] {
+    // the key table of a vector index has three triggers with its name on the user's table
+    for (key, both, vector) in [(Key::Integer, 0, 0), (Key::Text, 5, 4)] {
         let f = Fixture::new(key, Indexes::Both, true);
-        assert_eq!(
-            names(&f.db, "humemdb\\_key\\_%").len(),
-            2 * tables,
-            "{key:?}"
-        );
+        assert_eq!(names(&f.db, "humemdb\\_key\\_%").len(), both, "{key:?}");
         // a key table is not a node label
         let labels =
             f.db.cypher("MATCH (n:doc) RETURN count(n) AS c", &[])
                 .unwrap();
         assert_eq!(labels.to_values()[0][0], Value::Integer(6));
         f.db.cypher("DROP INDEX ft", &[]).unwrap();
-        assert_eq!(names(&f.db, "humemdb\\_key\\_%").len(), tables, "{key:?}");
+        assert_eq!(names(&f.db, "humemdb\\_key\\_%").len(), vector, "{key:?}");
         f.db.cypher("DROP INDEX ve", &[]).unwrap();
         assert_eq!(
             names(&f.db, "humemdb\\_%"),

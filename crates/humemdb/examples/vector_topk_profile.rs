@@ -1,5 +1,5 @@
-//! Profile of the flat vector top-k (#578): builds N seeded vectors, then times the Cypher
-//! `queryNodes` call and the plain `vec1` query it runs. `cargo run --release --example
+//! Profile of the vector top-k (#578): builds N seeded vectors, then times the Cypher
+//! `queryNodes` call. `cargo run --release --example
 //! vector_topk_profile -- FILE N [CACHE_KB]`; prints the ids and distances of one answer.
 use humemdb::{Database, Value};
 use std::time::Instant;
@@ -51,10 +51,6 @@ fn main() {
         db.execute_batch(&format!("PRAGMA cache_size = -{kb}"))
             .unwrap();
     }
-    println!(
-        "{:?}",
-        db.query("SELECT vec1_info()", &[]).unwrap().to_values()
-    );
     let q = vec_of(n + 7, d);
     let time = |label: &str, f: &dyn Fn() -> String| {
         let mut xs = Vec::new();

@@ -12,6 +12,7 @@ publish = false
 humemdb = { path = "../../crates/humemdb" }
 humemdb-cypher = { path = "../../crates/humemdb-cypher" }
 humemdb-conformance = { path = "../../crates/humemdb-conformance" }
+humemdb-vector = { path = "../../crates/humemdb-vector" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it.
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 serde_json = "1.0.157"

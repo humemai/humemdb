@@ -1,18 +1,17 @@
-//! The recall half of filtered vector search (#160): what a filter that is selective does to the
-//! recall of a `vec1` IVF index, and what the plan choice of `SEARCH ... WHERE` gives back.
+//! The recall half of filtered vector search (#160): what a selective filter does to the recall of
+//! a search of the graph, and what `SEARCH ... WHERE` gives.
 //!
-//! The vector note (docs/research/vector-path.md, "Search with a filter") measured, on 99,000
-//! vectors of 768 dimensions, recall@10 of 1.000 for an exact scan of the rows that an ordinary
-//! index selects, and 0.103 (1% of the rows pass) and 0.009 (0.1% pass) for a `vec1` IVF search
-//! with the filter in a join after it. This test builds the same arms on generated vectors
-//! (clusters of random directions, 768 dimensions, 20,000 rows unless HUMEMDB_FILTERED_RECALL_ROWS
-//! says otherwise), compares each with a brute-force ranking in the test, and prints the table.
+//! On generated vectors (clusters of random directions, 768 dimensions, 20,000 rows unless
+//! HUMEMDB_FILTERED_RECALL_ROWS says otherwise) it compares with a brute-force ranking in the test:
+//! the exact order of the rows that an ordinary filter selects, in SQL; `SEARCH ... WHERE` as the
+//! engine runs it, which compares so few rows; the same statement made to walk the graph, which
+//! passes only the rows selected; and `queryNodes` with the filter after it, which loses most of
+//! its hits. It prints the table.
 //!
-//! Only recall is read: no time is asserted or compared, so a shared runner is enough. The
-//! timing of the two plans stays on a timed lane (the open part of #160).
+//! Only recall is read: no time is asserted or compared, so a shared runner is enough.
 //!
-//! Ignored by default, because training the index of 20,000 vectors takes the better part of a
-//! minute and the CI test job runs in debug. It runs with
+//! Ignored by default, because building the graph of 20,000 vectors takes minutes in debug. It
+//! runs with
 //! `cargo test --release -p humemdb --test filtered_vector_recall -- --ignored --nocapture`,
 //! as .github/workflows/filtered-vector-recall.yml does.
 
@@ -25,9 +24,6 @@ use std::fmt::Write as _;
 
 const K: usize = 10;
 const QUERIES: usize = 50;
-/// The candidates that the IVF search takes before the filter, as in the note (`K:100`).
-const CANDIDATES: usize = 100;
-const NPROBE: usize = 16;
 /// The attribute is 0..999, independent of the vector; a share `s` of the rows has it below `1000 * s`.
 const BUCKETS: i64 = 1000;
 
@@ -75,8 +71,8 @@ impl Arm {
 }
 
 #[test]
-#[ignore = "trains an IVF index of 768-dimension vectors: run with --release -- --ignored (see the header)"]
-fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_keeps() {
+#[ignore = "builds the graph of 768-dimension vectors: run with --release -- --ignored (see the header)"]
+fn a_selective_filter_after_a_search_loses_the_recall_that_a_filter_inside_it_keeps() {
     let n = rows();
     let (data, queries) = vectors(n, QUERIES);
     // the attribute, independent of the vector and the same for every build
@@ -86,7 +82,11 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
         bucket.swap(i, (rng.next() * (i + 1) as f64) as usize % (i + 1));
     }
 
-    let db = Database::open_in_memory().unwrap();
+    // a file: a database in memory has no graph
+    let dir = std::env::temp_dir().join(format!("humemdb-fvr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("v.db");
+    let db = Database::open(&file).unwrap();
     db.execute(
         "CREATE TABLE memory(id INTEGER PRIMARY KEY, bucket INTEGER NOT NULL, embedding BLOB NOT NULL)",
         &[],
@@ -111,35 +111,15 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
     })
     .unwrap();
 
-    // The vec1 table of the index becomes an IVF index: trained on every third row, 64-byte
-    // optimised product codes, about 100 vectors a bucket, as the note builds it.
-    let vtab = "humemdb_vec_mem_vec";
-    let nbucket = (n / 100).max(16);
-    let model = match &db
-        .query(
-            &format!(
-                "SELECT vec1_train(vector, '{{distance:\"cos\", quantizer:\"opq\", codesize:64, nbucket:{nbucket}, nthread:4}}') \
-                 FROM {vtab} WHERE rowid % 3 = 0"
-            ),
-            &[],
-        )
-        .unwrap()
-        .to_values()[0][0]
-    {
-        Value::Blob(b) => b.clone(),
-        other => panic!("{other:?}"),
-    };
-    db.execute(
-        &format!("INSERT INTO {vtab}(cmd, arg) VALUES('rebuild', ?1)"),
-        &[Value::Blob(model)],
-    )
-    .unwrap();
+    drop(db);
+    let db = Database::open(&file).unwrap();
+    let walking = Database::open_with(&file, Options::default().with_search_scan_up_to(0)).unwrap();
 
     let table = |share: f64| (share * BUCKETS as f64).round() as i64;
     let mut out = String::new();
     writeln!(
         out,
-        "\n### Recall@10 of a filtered vector search (#160)\n\n{n} generated vectors of {DIM} dimensions in {CLUSTERS} clusters, a `vec1` IVF index of {nbucket} buckets, {QUERIES} queries, the filter column random and independent of the vector. Each cell is recall@10 against a brute-force ranking of the rows that pass, with the mean number of rows returned. The note's figures on 99,000 dbpedia vectors: 1.000, 0.103, and 0.009.\n\n| share of rows that pass | rows that pass | exact scan of the rows selected (SQL) | `SEARCH ... WHERE` (plan choice) | `vec1` IVF, filter in a join after the search | `queryNodes` then `WHERE` |\n|---|---:|---|---|---|---|"
+        "\n### Recall@10 of a filtered vector search (#160)\n\n{n} generated vectors of {DIM} dimensions in {CLUSTERS} clusters, {QUERIES} queries, the filter column random and independent of the vector. Each cell is recall@10 against a brute-force ranking of the rows that pass, with the mean number of rows returned.\n\n| share of rows that pass | rows that pass | exact order of the rows selected (SQL) | `SEARCH ... WHERE` | the same, made to walk the graph | `queryNodes` then `WHERE` |\n|---|---:|---|---|---|---|"
     )
     .unwrap();
 
@@ -147,7 +127,7 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
     for share in [0.01, 0.001] {
         let limit = table(share);
         let passing: Vec<usize> = (0..n).filter(|i| bucket[*i] < limit).collect();
-        let (mut scan, mut search, mut join, mut after) = (
+        let (mut scan, mut search, mut walk, mut after) = (
             Arm {
                 hits: 0,
                 returned: 0,
@@ -184,46 +164,34 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
                 ids(db
                     .query(
                         &format!(
-                            "SELECT m.id FROM memory m JOIN {vtab} v ON v.rowid = m.id WHERE m.bucket < ?1 \
-                             ORDER BY vec1_cos_distance(v.vector, vec1_from_json(?2)), m.id LIMIT {K}"
+                            "SELECT id FROM memory WHERE bucket < ?1 \
+                             ORDER BY vector_distance(embedding, ?2, 'cosine'), id LIMIT {K}"
                         ),
                         &[limit.into(), qj.clone().into()],
                     )
                     .unwrap()),
             );
-            // the search that takes the filter: the plan choice scans the rows it selects
-            count(
-                &mut search,
-                ids(db
-                    .cypher(
-                        &format!(
-                            "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q WHERE m.bucket < $b LIMIT {K}) \
-                             SCORE AS s RETURN m.id AS id, s ORDER BY s DESC, id"
-                        ),
-                        &[
-                            (
-                                "q",
-                                Value::List(q.iter().map(|x| Value::Real(*x as f64)).collect()),
+            // the search that takes the filter: as it runs, and made to walk the graph
+            for (db, arm) in [(&db, &mut search), (&walking, &mut walk)] {
+                count(
+                    arm,
+                    ids(db
+                        .cypher(
+                            &format!(
+                                "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q WHERE m.bucket < $b LIMIT {K}) \
+                                 SCORE AS s RETURN m.id AS id, s ORDER BY s DESC, id"
                             ),
-                            ("b", limit.into()),
-                        ],
-                    )
-                    .unwrap()),
-            );
-            // the IVF index asked for 100 candidates, the filter in a join after it
-            count(
-                &mut join,
-                ids(db
-                    .query(
-                        &format!(
-                            "SELECT a.rowid FROM {vtab}(vec1_from_json(?1), '{{K:{CANDIDATES}, nprobe:{NPROBE}}}') a \
-                             JOIN memory m ON m.id = a.rowid WHERE m.bucket < ?2 \
-                             ORDER BY vec1_cos_distance(a.vector, vec1_from_json(?1)), a.rowid LIMIT {K}"
-                        ),
-                        &[qj.clone().into(), limit.into()],
-                    )
-                    .unwrap()),
-            );
+                            &[
+                                (
+                                    "q",
+                                    Value::List(q.iter().map(|x| Value::Real(*x as f64)).collect()),
+                                ),
+                                ("b", limit.into()),
+                            ],
+                        )
+                        .unwrap()),
+                );
+            }
             // the procedure of Neo4j: the top k first, then the filter
             count(
                 &mut after,
@@ -251,12 +219,14 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
             passing.len(),
             scan.cell(),
             search.cell(),
-            join.cell(),
+            walk.cell(),
             after.cell()
         )
         .unwrap();
-        checks.push((share, passing.len(), scan, search, join, after));
+        checks.push((share, passing.len(), scan, search, walk, after));
     }
+    drop((db, walking));
+    let _ = std::fs::remove_dir_all(&dir);
     println!("{out}");
     if let Some(p) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
@@ -268,7 +238,7 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
         f.write_all(out.as_bytes()).unwrap();
     }
 
-    for (share, passing, scan, search, join, after) in checks {
+    for (share, passing, scan, search, walk, after) in checks {
         // fewer rows than the default threshold of the plan choice, so the search scans them
         assert!(
             passing as i64 <= Options::default().search_scan_up_to,
@@ -285,21 +255,14 @@ fn a_selective_filter_after_an_ivf_search_loses_the_recall_that_the_plan_choice_
             K as f64,
             "{share}: k rows pass, k rows come back"
         );
-        // the filter in a join keeps the rows of the 100 candidates that pass: about
-        // 100 * share rows, so about that many tenths of the recall (the note: 0.103, 0.009)
-        let expected_rows = CANDIDATES as f64 * share;
         assert!(
-            join.returned() < 3.0 * expected_rows + 1.0,
-            "{share}: the join returned {} rows a query, {expected_rows} expected",
-            join.returned()
+            walk.recall() >= 0.8 && walk.returned() == K as f64,
+            "{share}: the walk with the filter inside: {} of {} rows",
+            walk.recall(),
+            walk.returned()
         );
         assert!(
-            join.recall() <= (3.0 * expected_rows + 1.0) / K as f64 && join.recall() < 0.5,
-            "{share}: the join recall is {}, which an IVF search with the filter after it cannot reach",
-            join.recall()
-        );
-        assert!(
-            after.recall() <= join.recall() + 0.05 && after.recall() < 0.15,
+            after.recall() < 0.15,
             "{share}: the procedure with a WHERE after it: {}",
             after.recall()
         );

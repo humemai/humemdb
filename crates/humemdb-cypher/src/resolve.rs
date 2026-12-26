@@ -2597,7 +2597,7 @@ impl Resolver<'_> {
             return Err(self.semantic(
                 code,
                 format!(
-                    "{message}. Declare it in the mapping's search list, with the FTS5 or vec1 table that holds it"
+                    "{message}. Declare it in the mapping's search list, with the FTS5 table or the vector index that holds it"
                 ),
                 c.arguments[0].span,
             ));
@@ -2752,7 +2752,7 @@ impl Resolver<'_> {
             return Err(self.semantic(
                 "IndexNotFound",
                 format!(
-                    "No such index '{}'. Declare it in the mapping's search list, with the vec1 table that holds it",
+                    "No such index '{}'. Declare it in the mapping's search list, with the vector index that holds it",
                     name.text
                 ),
                 name.span,

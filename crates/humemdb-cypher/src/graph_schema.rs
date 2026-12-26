@@ -330,15 +330,37 @@ pub fn route(sql: &str) -> Option<Route> {
     None
 }
 
-/// A change of a table that a search index belongs to (#817): the SQL statement `DROP TABLE` or
-/// `ALTER TABLE ... RENAME TO`, which a SQL entry point carries out together with the index.
+/// A change of a table that a search index belongs to (#817): the SQL statement `DROP TABLE`,
+/// `ALTER TABLE ... RENAME TO`, or `ALTER TABLE ... RENAME COLUMN`, which a SQL entry point carries
+/// out together with the index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableChange {
-    Drop { table: String, if_exists: bool },
-    Rename { table: String, to: String },
+    Drop {
+        table: String,
+        if_exists: bool,
+    },
+    Rename {
+        table: String,
+        to: String,
+    },
+    RenameColumn {
+        table: String,
+        from: String,
+        to: String,
+    },
 }
 
-/// The [`TableChange`] that `sql` is, if it is one of the two statements on a table of the main
+impl TableChange {
+    pub fn table(&self) -> &str {
+        match self {
+            TableChange::Drop { table, .. }
+            | TableChange::Rename { table, .. }
+            | TableChange::RenameColumn { table, .. } => table,
+        }
+    }
+}
+
+/// The [`TableChange`] that `sql` is, if it is one of these statements on a table of the main
 /// schema (`main.t` is the table `t`; any other schema is not).
 pub fn table_change(sql: &str) -> Option<TableChange> {
     let toks = lex(sql).ok()?;
@@ -383,8 +405,31 @@ pub fn table_change(sql: &str) -> Option<TableChange> {
             };
             return ended(at + 3).then_some(TableChange::Rename { table, to });
         }
+        if w(at, "rename") {
+            let word = |i: usize| match toks.get(i) {
+                Some(T::Word(x) | T::Quoted(x)) => Some(x.clone()),
+                _ => None,
+            };
+            // COLUMN may be left out; a column may have that name too
+            let at = if w(at + 1, "column") && !w(at + 2, "to") {
+                at + 2
+            } else {
+                at + 1
+            };
+            let (from, to) = (word(at)?, word(at + 2)?);
+            return (w(at + 1, "to") && ended(at + 3)).then_some(TableChange::RenameColumn {
+                table,
+                from,
+                to,
+            });
+        }
     }
     None
+}
+
+/// Whether a [`TableChange`] names the schema of its table, which can only be `main`.
+pub fn names_main(sql: &str) -> bool {
+    lex(sql).is_ok_and(|toks| toks.iter().any(|t| matches!(t, T::Sym('.'))))
 }
 
 struct P {

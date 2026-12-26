@@ -40,7 +40,7 @@ fn vectors() -> Vec<Vec<f64>> {
 }
 
 /// A vector as the blob that the column holds: packed 32-bit floats.
-fn vec1_blob(v: &[f64]) -> Value {
+fn floats(v: &[f64]) -> Value {
     Value::Blob(v.iter().flat_map(|x| (*x as f32).to_ne_bytes()).collect())
 }
 
@@ -87,7 +87,7 @@ fn open(scan_up_to: i64, text_key: bool) -> Database {
                 id,
                 tenant(i as i64 + 1).into(),
                 ((i as i64 + 1) % 5).into(),
-                vec1_blob(v),
+                floats(v),
             ],
         )
         .unwrap();
@@ -255,23 +255,19 @@ fn the_count_of_selected_rows_picks_the_plan() {
             "{tenant_name} with {scan_up_to}"
         );
         // the plan's own SQL: the scan scores the rows from the node column and never reads
-        // the vec1 table, the index asks it for every vector
+        // the index, the index is asked for the nearest of the rows selected
         if plan == "scan" {
-            assert!(!sql.contains("\"humemdb_vec"), "{sql}");
+            assert!(!sql.contains("humemdb_vector_search("), "{sql}");
             assert!(
                 sql.contains("typeof(\"f1\".\"embedding\") = 'blob'"),
                 "{sql}"
             );
-            assert!(
-                !sql.contains("max(1, count(*)) FROM \"humemdb_vec"),
-                "{sql}"
-            );
         } else {
-            assert!(sql.contains("max(1, count(*)) FROM \"humemdb_vec"), "{sql}");
+            assert!(sql.contains("humemdb_vector_search("), "{sql}");
+            assert!(sql.contains("json_group_array("), "{sql}");
             // and takes only the rowid from it: the score comes from the node row (#525)
-            assert!(!sql.contains("\"v\".\"vector\""), "{sql}");
             assert!(
-                sql.contains("vec1_cos_distance(\"f1\".\"embedding\""),
+                sql.contains("humemdb_vector_score(\"v\".\"embedding\""),
                 "{sql}"
             );
         }
@@ -297,7 +293,7 @@ fn the_default_scans_1500_selected_rows_and_gives_the_index_plans_answer() {
             for (i, v) in vectors().iter().cycle().take(1700).enumerate() {
                 tx.execute(
                     "INSERT INTO memory VALUES (?1, ?2)",
-                    &[(i as i64 + 1).into(), vec1_blob(v)],
+                    &[(i as i64 + 1).into(), floats(v)],
                 )?;
             }
             Ok(())
@@ -457,7 +453,7 @@ fn the_filter_may_be_more_than_neo4j_allows() {
 }
 
 /// A node whose vector is NULL is in neither plan's hits: the scan scores the rows from the node
-/// column, and the `IS NOT NULL` keeps what the join to the `vec1` table left out (#525).
+/// column, and the `IS NOT NULL` keeps what the index leaves out (#525).
 #[test]
 fn a_row_with_no_vector_is_not_a_hit_in_either_plan() {
     for scan_up_to in [i64::MAX, 0] {
@@ -480,7 +476,7 @@ fn a_row_with_no_vector_is_not_a_hit_in_either_plan() {
         for (i, v) in vectors().iter().enumerate() {
             let id = i as i64 + 1;
             let embedding = if has_vector(id) {
-                vec1_blob(v)
+                floats(v)
             } else {
                 Value::Null
             };
@@ -515,11 +511,10 @@ fn a_row_with_no_vector_is_not_a_hit_in_either_plan() {
     }
 }
 
-/// A value that is not a vector (here the integer 7) before the index exists is left out by
-/// backfill, so neither plan may score it: the scan has the same condition, and nothing raises
-/// (#525).
+/// A value that is not a vector (here the integer 7) before the index exists: the index is refused
+/// with the fix, and the row without it is in no plan's hits (#525).
 #[test]
-fn a_value_that_backfill_left_out_is_not_a_hit_and_does_not_raise() {
+fn a_value_that_is_no_vector_refuses_the_index_with_the_fix() {
     for scan_up_to in [i64::MAX, 0] {
         let db =
             Database::open_in_memory_with(Options::default().with_search_scan_up_to(scan_up_to))
@@ -531,17 +526,21 @@ fn a_value_that_backfill_left_out_is_not_a_hit_and_does_not_raise() {
         .unwrap();
         db.execute("INSERT INTO memory VALUES (1000, 'many', 0, 7)", &[])
             .unwrap();
-        db.cypher(
-            "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
-             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}",
-            &[],
-        )
-        .unwrap();
+        let index = "CREATE VECTOR INDEX mem_vec IF NOT EXISTS FOR (m:memory) ON m.embedding OPTIONS \
+             {indexConfig: {`vector.dimensions`: 4, `vector.similarity_function`: 'cosine'}}";
+        let e = db.cypher(index, &[]).unwrap_err().to_string();
+        let fix = e
+            .split("as in ")
+            .nth(1)
+            .and_then(|s| s.split(", or write").next())
+            .unwrap_or_else(|| panic!("no fix in {e}"));
+        db.execute(fix, &[]).unwrap();
+        db.cypher(index, &[]).unwrap();
         for (i, v) in vectors().iter().enumerate() {
             let id = i as i64 + 1;
             db.execute(
                 "INSERT INTO memory VALUES (?1, ?2, ?3, ?4)",
-                &[id.into(), tenant(id).into(), (id % 5).into(), vec1_blob(v)],
+                &[id.into(), tenant(id).into(), (id % 5).into(), floats(v)],
             )
             .unwrap();
         }
@@ -556,27 +555,15 @@ fn a_value_that_backfill_left_out_is_not_a_hit_and_does_not_raise() {
     }
 }
 
-/// An index made before vectors were blobs holds JSON text in the node column, which the score
-/// cannot read: a filtered search on it is refused with the fix, in both plans, as a write is.
+/// An index of HumemDB 0.7 or older that was not converted has no graph to search and may lie over
+/// JSON text: a filtered search on it is refused with the fix, in both plans, as a write is.
 #[test]
-fn a_filtered_search_on_a_legacy_index_is_refused_with_the_fix() {
+fn a_filtered_search_on_an_unconverted_index_is_refused_with_the_fix() {
     for scan_up_to in [i64::MAX, 0] {
         let db = open(scan_up_to, false);
         db.execute_batch(
-            "DROP TRIGGER humemdb_vec_mem_vec_insert;
-             DROP TRIGGER humemdb_vec_mem_vec_delete;
-             DROP TRIGGER humemdb_vec_mem_vec_update;
-             CREATE TRIGGER humemdb_vec_mem_vec_insert AFTER INSERT ON memory BEGIN
-               INSERT INTO humemdb_vec_mem_vec(rowid, vector)
-               SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
-             CREATE TRIGGER humemdb_vec_mem_vec_delete AFTER DELETE ON memory BEGIN
-               DELETE FROM humemdb_vec_mem_vec WHERE rowid = old.id; END;
-             CREATE TRIGGER humemdb_vec_mem_vec_update AFTER UPDATE OF id, embedding ON memory BEGIN
-               DELETE FROM humemdb_vec_mem_vec WHERE rowid = old.id;
-               INSERT INTO humemdb_vec_mem_vec(rowid, vector)
-               SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
-             UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
-               WHERE type = 'trigger';",
+            "UPDATE humemdb_objects SET object = 'humemdb_vec_mem_vec' WHERE type = 'table';
+             CREATE TABLE read_the_schema_again(id INTEGER PRIMARY KEY);",
         )
         .unwrap();
         let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
@@ -588,7 +575,8 @@ fn a_filtered_search_on_a_legacy_index_is_refused_with_the_fix() {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("DROP INDEX `mem_vec`") && error.contains("vec1_from_json"),
+            error.contains("DROP INDEX `mem_vec`")
+                && error.contains("CREATE VECTOR INDEX mem_vec ON memory(embedding)"),
             "scan_up_to {scan_up_to}: {error}"
         );
     }
@@ -625,7 +613,7 @@ fn mixed(scan_up_to: i64) -> Database {
                     Mixed::Number(x) => Value::Real(x),
                 },
                 mixed_tag(id).map_or(Value::Null, Value::from),
-                vec1_blob(vector),
+                floats(vector),
             ],
         )
         .unwrap();
@@ -772,22 +760,21 @@ fn range_mapping() -> humemdb_cypher::mapping::Mapping {
         name: "mem_vec".into(),
         kind: SearchKind::Vector(Similarity::Cosine),
         table: "memory".into(),
-        search_table: "humemdb_vec_mem_vec".into(),
+        search_table: "mem_vec".into(),
         key_table: None,
-        columns: vec!["vector".into()],
-        node_column: Some("embedding".into()),
+        columns: vec!["embedding".into()],
         tokenizer: None,
     });
     mapping
 }
 
 /// The three statements of a filtered search with a range inside it: the count that picks the
-/// plan and the exact scan search the column's index; the index plan reads `vec1` first and each
+/// plan and the exact scan search the column's index; the index plan reads the search first and each
 /// hit by its key, so no filter can turn the join around (#882).
 #[test]
 fn a_range_filter_searches_the_index_of_its_column() {
     let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
-    let blob = vec1_blob(&query_vector());
+    let blob = floats(&query_vector());
     let mapping = range_mapping();
     for (op, sql_op) in [("<", "<"), ("<=", "<"), (">", ">"), (">=", ">")] {
         let statement = search_where(&format!("m.v {op} $b"));
@@ -824,18 +811,18 @@ fn a_range_filter_searches_the_index_of_its_column() {
             if scan {
                 assert!(at(&searched).is_some(), "{op}: {plan:?}");
             } else {
-                let vec1 = at("SCAN v VIRTUAL TABLE").expect("vec1 is read");
-                let row = at("SEARCH f1 USING INTEGER PRIMARY KEY").expect("a row by its key");
-                assert!(vec1 < row, "{op}: {plan:?}");
+                let search = at("SCAN h VIRTUAL TABLE").expect("the index is searched");
+                let row = at("SEARCH v USING INTEGER PRIMARY KEY").expect("a row by its key");
+                assert!(search < row, "{op}: {plan:?}");
             }
         }
     }
 }
 
 /// A filter on the node key, which SQLite would read the node table first for: the index plan
-/// still reads `vec1` once.
+/// still searches the index once.
 #[test]
-fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
+fn the_index_plan_searches_the_index_first_under_a_key_filter() {
     let db = mixed(0);
     let q = Value::List(query_vector().into_iter().map(Value::Real).collect());
     let e = db
@@ -845,7 +832,7 @@ fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
     let plan = query_plan(
         &db,
         chosen.sql.as_deref().unwrap(),
-        &[vec1_blob(&query_vector()), 5i64.into()],
+        &[floats(&query_vector()), 5i64.into()],
     );
     let at = |part: &str| {
         plan.iter()
@@ -853,7 +840,7 @@ fn the_index_plan_reads_the_vec1_table_first_under_a_key_filter() {
             .expect("in the plan")
     };
     assert!(
-        at("SCAN v VIRTUAL TABLE") < at("SEARCH f1 USING INTEGER PRIMARY KEY"),
+        at("SCAN h VIRTUAL TABLE") < at("SEARCH v USING INTEGER PRIMARY KEY"),
         "{plan:?}"
     );
 }
@@ -865,7 +852,7 @@ fn work(sql: &str, bounds: &[rusqlite::types::Value]) -> i32 {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     // the functions of a scan's score and the checked addition, which read nothing here
     for (name, args) in [
-        ("vec1_cos_distance", 2),
+        ("humemdb_vector_score", 3),
         ("humemdb_vector_blob", 2),
         ("humemdb_add", 2),
     ] {

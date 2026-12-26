@@ -43,7 +43,7 @@ fn fill(db: &Database) {
     db.transaction(|tx| {
         for i in 1..=400i64 {
             tx.execute(
-                "INSERT INTO note VALUES (?1, ?2, ?3, vec1_from_json(?4))",
+                "INSERT INTO note VALUES (?1, ?2, ?3, vector_from_json(?4))",
                 &[
                     i.into(),
                     format!("o{}", i % 7).into(),
@@ -250,7 +250,7 @@ fn a_file_without_checksums_gets_them_and_keeps_its_data_and_indexes() {
     );
     // writes after it keep the checksums
     db.execute(
-        "INSERT INTO note VALUES (1000, 'x', 'y', vec1_from_json('[1, 1]'))",
+        "INSERT INTO note VALUES (1000, 'x', 'y', vector_from_json('[1, 1]'))",
         &[],
     )
     .unwrap();
@@ -332,6 +332,12 @@ fn repair_checksums_writes_the_checksums_of_a_file_that_does_not_open() {
     {
         let db = Database::open(d.file()).unwrap();
         fill(&db);
+        // the check and the rewrite of the file compute what is stored, with HumemDB's functions
+        db.execute_batch(
+            "CREATE TABLE made(j TEXT, v BLOB AS (vector_from_json(j)) STORED); INSERT INTO made VALUES ('[1, 2]');
+             CREATE INDEX made_v ON made(vector_to_json(v))",
+        )
+        .unwrap();
     }
     // another program writes the first page too: a new table changes page 1
     {

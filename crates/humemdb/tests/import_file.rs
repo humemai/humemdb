@@ -390,7 +390,7 @@ fn a_json_array_of_numbers_goes_into_an_existing_vector_column() {
     assert_eq!(
         q(
             &db,
-            "SELECT id FROM m ORDER BY vec1_cos_distance(embedding, vec1_from_json('[0, 1, 0]')) LIMIT 1"
+            "SELECT id FROM m ORDER BY vector_distance(embedding, vector_from_json('[0, 1, 0]'), 'cosine') LIMIT 1"
         ),
         vec![vec![int(2)]]
     );

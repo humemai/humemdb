@@ -58,7 +58,7 @@ fn query_relationships_k10() {
         db.transaction(|tx| {
             for i in 0..n {
                 tx.execute(
-                    "INSERT INTO fact VALUES (?1, 1 + ?1 % 4, 1 + (?1 / 4) % 4, ?1 % 100, vec1_from_json(?2))",
+                    "INSERT INTO fact VALUES (?1, 1 + ?1 % 4, 1 + (?1 / 4) % 4, ?1 % 100, vector_from_json(?2))",
                     &[(i as i64 + 1).into(), json(&rng.vec()).into()],
                 )?;
             }
@@ -152,7 +152,7 @@ fn query_relationships_key_index() {
         }
         for i in 0..n {
             tx.execute(
-                "INSERT INTO fact VALUES (?1, 1000001 + ?2, 1000001 + ?3, vec1_from_json(?4))",
+                "INSERT INTO fact VALUES (?1, 1000001 + ?2, 1000001 + ?3, vector_from_json(?4))",
                 &[
                     (i as i64 + 1).into(),
                     (((rng.next() + 0.5) * v as f64) as i64)

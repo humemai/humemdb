@@ -643,10 +643,9 @@ impl Renderer {
         }
     }
 
-    /// The query vector of a vector search as vec1 takes it: a list is parsed from its JSON, and a
+    /// The query vector of a vector search as a blob: a list is parsed from its JSON, and a
     /// blob of 32-bit floats (a float32 array from Python, #487) is the vector as it is, checked
-    /// as a write checks it (whole, finite floats), since the filtered scan has no vec1 to refuse
-    /// it. Every search plan builds its query vector here.
+    /// as a write checks it (whole, finite floats). Every search plan builds its query vector here.
     fn query_vector(&self, query: &SExpr) -> String {
         let q = self.expr(query);
         let blob = functions::VECTOR_BLOB;
@@ -712,7 +711,9 @@ impl Renderer {
                 )
             }
             SearchPlan::Vector {
-                table,
+                index,
+                node,
+                key,
                 column,
                 similarity,
                 query,
@@ -720,57 +721,34 @@ impl Renderer {
                 keys,
                 selection,
             } => {
-                let v = quote("v");
-                let qv = self.query_vector(query);
-                let c = format!("{v}.{}", quote(column));
-                let score = match similarity {
-                    Similarity::Cosine => format!("1.0 - vec1_cos_distance({c}, {qv}) / 2.0"),
-                    Similarity::Euclidean => {
-                        format!("1.0 / (1.0 + vec1_l2_distance({c}, {qv}))")
-                    }
+                let v = VectorSearch {
+                    index,
+                    node,
+                    key,
+                    column,
+                    keys,
+                    similarity: *similarity,
+                    query: self.query_vector(query),
+                    k: format!("CAST({} AS INTEGER)", self.expr(k)),
                 };
-                let hits = format!(
-                    "{}({qv}, '{{K:' || CAST({} AS INTEGER) || '}}') AS {v}",
-                    quote(table),
-                    self.expr(k)
-                );
-                let plain = match keys {
-                    None => {
-                        format!("SELECT {v}.rowid AS \"key\", {score} AS \"score\" FROM {hits}")
-                    }
-                    Some(k) => {
-                        let kt = quote(&k.table);
-                        format!(
-                            "SELECT {kt}.\"key\" AS \"key\", \"h\".\"score\" AS \"score\" FROM (SELECT {v}.rowid AS \"rid\", {score} AS \"score\" FROM {hits}) AS \"h\" JOIN {kt} ON {kt}.\"rid\" = \"h\".\"rid\""
-                        )
-                    }
-                };
+                let plain = v.nearest(&quote("v"), &v.k, None);
                 match selection {
                     None => plain,
-                    Some(sel) if !sel.endpoints_only => {
-                        self.filtered_vector(table, similarity, (query, k), keys, sel, None)
-                    }
+                    Some(sel) if !sel.endpoints_only => self.filtered_vector(&v, sel, None),
                     // The CTEs are named with the prefix `sqlite_`, which SQLite keeps for itself: no
                     // table can carry it, so a CTE never shadows a table of the mapping.
                     // The `k` nearest rows answer when every one passes the endpoint check: they
                     // are then the `k` nearest of the rows that pass. When one fails, the plan
                     // that checks first runs instead; SQLite skips a branch whose guard is false.
                     Some(sel) => {
-                        let (f, node) = (quote(&sel.alias), quote(&sel.node));
+                        let (f, node) = (quote(&sel.alias), quote(node));
                         let passing = format!(
                             "SELECT count(*) FROM \"sqlite_humemdb_hits\" JOIN {node} AS {f} ON {f}.{} = \"sqlite_humemdb_hits\".\"key\" WHERE ({})",
-                            quote(&sel.key),
+                            quote(key),
                             self.expr(&sel.filter)
                         );
                         let ok = "(SELECT \"ok\" FROM \"sqlite_humemdb_ok\")";
-                        let filtered = self.filtered_vector(
-                            table,
-                            similarity,
-                            (query, k),
-                            keys,
-                            sel,
-                            Some(ok),
-                        );
+                        let filtered = self.filtered_vector(&v, sel, Some(ok));
                         format!(
                             "WITH \"sqlite_humemdb_hits\" AS MATERIALIZED ({plain}), \"sqlite_humemdb_ok\" AS (SELECT (SELECT count(*) FROM \"sqlite_humemdb_hits\") = ({passing}) AS \"ok\") SELECT \"key\", \"score\" FROM \"sqlite_humemdb_hits\" WHERE (SELECT \"ok\" FROM \"sqlite_humemdb_ok\") UNION ALL SELECT \"key\", \"score\" FROM ({filtered}) WHERE NOT (SELECT \"ok\" FROM \"sqlite_humemdb_ok\")"
                         )
@@ -784,70 +762,50 @@ impl Renderer {
     /// pass, as a `SELECT` of `key` and `score`, ordered by the score and then the key.
     fn filtered_vector(
         &self,
-        table: &str,
-        similarity: &Similarity,
-        (query, k): (&SExpr, &SExpr),
-        keys: &Option<KeyTable>,
+        v: &VectorSearch<'_>,
         sel: &Selection,
         skip_when: Option<&str>,
     ) -> String {
-        let (f, node, vtab) = (quote(&sel.alias), quote(&sel.node), quote(table));
-        let node_key = format!("{f}.{}", quote(&sel.key));
+        let (f, node) = (quote(&sel.alias), quote(v.node));
+        let node_key = format!("{f}.{}", quote(v.key));
         let filter = self.expr(&sel.filter);
         // `LIMIT 0` makes SQLite skip the whole query
         let limit = match skip_when {
-            None => format!("CAST({} AS INTEGER)", self.expr(k)),
-            Some(g) => format!(
-                "CASE WHEN {g} THEN 0 ELSE CAST({} AS INTEGER) END",
-                self.expr(k)
-            ),
+            None => v.k.clone(),
+            Some(g) => format!("CASE WHEN {g} THEN 0 ELSE {} END", v.k),
         };
-        let qv = self.query_vector(query);
-        // the score is read from the node row, which holds the same blob as the `vec1` table:
-        // reading the vector from `vec1` by rowid walks its chunk index, linear in the table (#525)
-        let (v, vector) = (quote("v"), format!("{f}.{}", quote(&sel.column)));
-        let eligible = crate::schema::vector_valid(&vector, sel.dimensions);
-        let score = match similarity {
-            Similarity::Cosine => {
-                format!("1.0 - vec1_cos_distance({vector}, {qv}) / 2.0")
-            }
-            Similarity::Euclidean => {
-                format!("1.0 / (1.0 + vec1_l2_distance({vector}, {qv}))")
-            }
-        };
-        // a key table maps the key to the rid that the `vec1` table holds
-        let join_key = match keys {
-            None => String::new(),
+        // a key table maps the key to the row id of the index
+        let (id, join_key) = match v.keys {
+            None => (node_key.clone(), String::new()),
             Some(kt) => {
                 let ktab = quote(&kt.table);
-                format!(" JOIN {ktab} ON {ktab}.\"key\" = {node_key}")
+                (
+                    format!("{ktab}.\"rid\""),
+                    format!(" JOIN {ktab} ON {ktab}.\"key\" = {node_key}"),
+                )
             }
         };
         match sel.method {
-            // the rows the filter selects that the `vec1` table holds (a vector of the index's
-            // dimensions, as backfill takes them), scored from their own row
-            SearchMethod::Scan => format!(
-                "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}"
-            ),
-            // every row of the `vec1` table, nearest first, scored from the node row, and the
-            // first `k` rows that pass. `CROSS JOIN` keeps the `vec1` table outermost: were the
-            // node table read first, its filter or key would have SQLite rank every vector once
-            // for each of its rows
-            SearchMethod::Index => {
-                let every = format!("(SELECT max(1, count(*)) FROM {vtab})");
+            // the rows the filter selects that the index holds (a vector of its dimensions), scored
+            // from their own row
+            SearchMethod::Scan => {
+                let eligible = crate::schema::vector_valid(
+                    &format!("{f}.{}", quote(v.column)),
+                    sel.dimensions,
+                );
                 format!(
-                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM (SELECT {v}.rowid AS \"rid\" FROM {vtab}({qv}, '{{K:' || {every} || '}}') AS {v}) AS \"h\" {join}CROSS JOIN {node} AS {f} ON {on} WHERE ({filter}) ORDER BY \"score\" DESC, {node_key} LIMIT {limit}",
-                    join = match keys {
-                        None => String::new(),
-                        Some(kt) => format!(
-                            "CROSS JOIN {ktab} ON {ktab}.\"rid\" = \"h\".\"rid\" ",
-                            ktab = quote(&kt.table)
-                        ),
-                    },
-                    on = match keys {
-                        None => format!("{node_key} = \"h\".\"rid\""),
-                        Some(kt) => format!("{node_key} = {}.\"key\"", quote(&kt.table)),
-                    }
+                    "SELECT {node_key} AS \"key\", {score} AS \"score\" FROM {node} AS {f}{join_key} WHERE ({filter}) AND {eligible} ORDER BY \"score\" DESC, \"key\" LIMIT {limit}",
+                    score = v.score(&f)
+                )
+            }
+            // the ids of the rows the filter selects, for the index to search among
+            SearchMethod::Index => {
+                let ids = format!(
+                    "(SELECT json_group_array({id}) FROM {node} AS {f}{join_key} WHERE ({filter}))"
+                );
+                format!(
+                    "{} ORDER BY \"score\" DESC, \"key\"",
+                    v.nearest(&quote("v"), &limit, Some(&ids))
                 )
             }
         }
@@ -1251,6 +1209,58 @@ impl Renderer {
                 a(0)
             ),
         }
+    }
+}
+
+/// One vector search, its parts as SQL where they are expressions.
+struct VectorSearch<'a> {
+    index: &'a str,
+    node: &'a str,
+    key: &'a str,
+    column: &'a str,
+    keys: &'a Option<KeyTable>,
+    similarity: Similarity,
+    query: String,
+    k: String,
+}
+
+impl VectorSearch<'_> {
+    /// The score of the row `alias` of the table. Every plan reads it from the row, so that one
+    /// row has one score.
+    fn score(&self, alias: &str) -> String {
+        format!(
+            "humemdb_vector_score({alias}.{}, {}, '{}')",
+            quote(self.column),
+            self.query,
+            match self.similarity {
+                Similarity::Cosine => "cosine",
+                Similarity::Euclidean => "euclidean",
+            }
+        )
+    }
+
+    /// The `k` nearest rows, or those among `ids`, as a `SELECT` of `key` and `score`. `CROSS
+    /// JOIN` keeps the search outermost, so that it runs once.
+    fn nearest(&self, alias: &str, k: &str, ids: Option<&str>) -> String {
+        let (key, join) = match self.keys {
+            None => ("\"h\".rowid".to_owned(), String::new()),
+            Some(kt) => {
+                let ktab = quote(&kt.table);
+                (
+                    format!("{ktab}.\"key\""),
+                    format!("CROSS JOIN {ktab} ON {ktab}.\"rid\" = \"h\".rowid "),
+                )
+            }
+        };
+        format!(
+            "SELECT {alias}.{node_key} AS \"key\", {score} AS \"score\" FROM humemdb_vector_search({index}, {query}, {k}{ids}) AS \"h\" {join}CROSS JOIN {node} AS {alias} ON {alias}.{node_key} = {key}",
+            node_key = quote(self.key),
+            score = self.score(alias),
+            index = string(self.index),
+            query = self.query,
+            ids = ids.map_or(String::new(), |ids| format!(", {ids}")),
+            node = quote(self.node),
+        )
     }
 }
 

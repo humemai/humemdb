@@ -1,4 +1,5 @@
-//! The flat vector search answers exactly, and its page cache grows to the index (#578).
+//! A vector search that compares every row answers exactly, and its page cache grows to the vectors
+//! (#578).
 
 use humemdb::{Database, Value};
 
@@ -205,17 +206,18 @@ fn a_cancelled_fit_returns_the_cancellation_and_the_next_search_fits() {
     })
     .unwrap();
     db.cypher(&index_ddl(), &[]).unwrap();
-    // a SQL statement over the vec1 table fits the cache before it runs
-    let sql = "SELECT count(*) FROM humemdb_vec_ve_base";
+    // a SQL statement that searches the index fits the cache before it runs
+    let sql = "SELECT count(*) FROM humemdb_vector_search('ve', ?1, 3)";
+    let q = [blob(&vec_of(7))];
     db.transaction(|tx| {
         armed.store(true, Ordering::SeqCst);
-        let e = tx.query(sql, &[]).unwrap_err().to_string().to_lowercase();
+        let e = tx.query(sql, &q).unwrap_err().to_string().to_lowercase();
         assert!(e.contains("interrupt"), "{e}");
         assert!(
             cache_kib(tx) <= 32 * 1024,
             "the cancelled fit changed the cache"
         );
-        tx.query(sql, &[]).unwrap();
+        tx.query(sql, &q).unwrap();
         let index_kib = (ROWS * DIM * 4 / 1024) as i64;
         assert!(cache_kib(tx) >= index_kib, "{} KiB", cache_kib(tx));
         Ok(())
@@ -256,7 +258,7 @@ fn a_temp_table_of_a_backing_name_does_not_stop_a_search() {
     let db = Database::open(dir.join("v.db")).unwrap();
     make(&db, "v", "ve", 300);
     db.transaction(|tx| {
-        tx.execute_batch("CREATE TEMP TABLE humemdb_vec_ve_idx(x)")?;
+        tx.execute_batch("CREATE TEMP TABLE humemdb_vector_ve_code(x)")?;
         let rows = tx.cypher(
             "CALL db.index.vector.queryNodes('ve', 3, $v) YIELD node RETURN node.id AS id",
             &[("v", blob(&vec_of(7)))],
@@ -276,8 +278,8 @@ fn a_rollback_of_a_dropped_index_does_not_keep_the_smaller_fit() {
     make(&db, "v", "ve", ROWS);
     make(&db, "w", "we", 100);
     let tx = db.begin().unwrap();
-    // the raw statement skips the fit; the search of the small index measures without `ve`
-    tx.execute_batch("DROP TABLE humemdb_vec_ve").unwrap();
+    // the drop fits nothing; the search of the small index measures without `ve`
+    tx.cypher("DROP INDEX ve", &[]).unwrap();
     tx.cypher(
         "CALL db.index.vector.queryNodes('we', 3, $v) YIELD node RETURN node.id AS id",
         &[("v", blob(&vec_of(7)))],
@@ -309,7 +311,7 @@ fn a_hand_written_search_fits_the_cache_of_the_reader() {
     // outside a block, on the reader
     let found = db
         .query(
-            "SELECT rowid FROM humemdb_vec_ve(?1, '{K:3}')",
+            "SELECT rowid FROM humemdb_vector_search('ve', ?1, 3)",
             std::slice::from_ref(&q),
         )
         .unwrap();
@@ -347,7 +349,7 @@ fn a_fit_taken_in_a_rolled_back_transaction_is_not_kept_for_the_restored_state()
     // small set), and the transaction is rolled back, which restores the large index
     let rolled: humemdb::Result<()> = db.transaction(|tx| {
         // a failure here fails the test, so only the deliberate error below rolls back
-        tx.execute_batch("DROP TABLE humemdb_vec_ve_idx").unwrap();
+        tx.cypher("DROP INDEX ve", &[]).unwrap();
         tx.cypher(&search("sm"), &[("v", q.clone())]).unwrap();
         Err(humemdb::Error::Misuse("roll back".into()))
     });

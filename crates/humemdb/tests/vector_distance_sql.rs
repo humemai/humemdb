@@ -78,33 +78,39 @@ fn real(v: &Value) -> f64 {
 }
 
 #[test]
-fn the_function_is_exact_and_agrees_with_vec1() {
+fn the_function_is_exact() {
     let db = table("INTEGER");
     let q = blob(&vector(999));
     let r = rows(
         &db,
-        "SELECT vector_distance(embedding, ?1, 'cosine'), vec1_cos_distance(embedding, ?1), \
-         vector_distance(embedding, ?1, 'l2'), vec1_l2_distance(embedding, ?1) \
+        "SELECT vector_distance(embedding, ?1, 'cosine'), vector_distance(embedding, ?1, 'l2') \
          FROM memory ORDER BY id",
         &[q],
     );
     assert_eq!(r.len(), 200);
-    for row in &r {
-        assert!((real(&row[0]) - real(&row[1])).abs() < 1e-6, "{row:?}");
-        // vec1 returns the squared distance
-        assert!(
-            (real(&row[2]).powi(2) - real(&row[3])).abs() < 1e-6,
-            "{row:?}"
-        );
+    // the definitions, in doubles
+    let query = vector(999);
+    for (row, id) in r.iter().zip(1..) {
+        let v = vector(id);
+        let sum = |f: fn(f64, f64) -> f64| -> f64 {
+            v.iter()
+                .zip(&query)
+                .map(|(a, b)| f(f64::from(*a), f64::from(*b)))
+                .sum()
+        };
+        let cosine = 1.0 - sum(|a, b| a * b) / (sum(|a, _| a * a) * sum(|_, b| b * b)).sqrt();
+        let l2 = sum(|a, b| (a - b) * (a - b)).sqrt();
+        assert!((real(&row[0]) - cosine).abs() < 1e-9, "{row:?}");
+        assert!((real(&row[1]) - l2).abs() < 1e-9, "{row:?}");
     }
     // by hand
     let h = rows(
         &db,
-        "SELECT vector_distance(vec1_from_json('[1, 0]'), vec1_from_json('[0, 1]'), 'cosine'), \
-         vector_distance(vec1_from_json('[1, 0]'), vec1_from_json('[0, 1]'), 'l2'), \
-         vector_distance(vec1_from_json('[0, 0]'), vec1_from_json('[0, 1]'), 'cosine'), \
-         vector_distance(NULL, vec1_from_json('[0, 1]'), 'cosine'), \
-         vector_distance(vec1_from_json('[3, 4]'), '[0, 0]', 'L2')",
+        "SELECT vector_distance(vector_from_json('[1, 0]'), vector_from_json('[0, 1]'), 'cosine'), \
+         vector_distance(vector_from_json('[1, 0]'), vector_from_json('[0, 1]'), 'l2'), \
+         vector_distance(vector_from_json('[0, 0]'), vector_from_json('[0, 1]'), 'cosine'), \
+         vector_distance(NULL, vector_from_json('[0, 1]'), 'cosine'), \
+         vector_distance(vector_from_json('[3, 4]'), '[0, 0]', 'L2')",
         &[],
     );
     assert!((real(&h[0][0]) - 1.0).abs() < 1e-9);
@@ -147,7 +153,7 @@ fn refusals_name_the_fix() {
         (
             "SELECT vector_distance(embedding, 'hello', 'cosine') FROM memory",
             vec![],
-            "pass a JSON array, a float32 blob, or vec1_from_json",
+            "pass a JSON array, a float32 blob, or vector_from_json",
         ),
         (
             "SELECT vector_distance(embedding, ?1, 'manhattan') FROM memory",
@@ -306,7 +312,7 @@ fn parameters_alias_and_literals_of_every_style() {
             vec![json.clone()],
         ),
         (
-            "SELECT id, ? AS tag FROM memory ORDER BY vector_distance(embedding, vec1_from_json(?), 'cosine') LIMIT ?",
+            "SELECT id, ? AS tag FROM memory ORDER BY vector_distance(embedding, vector_from_json(?), 'cosine') LIMIT ?",
             vec![Value::from("x"), json.clone(), Value::from(4)],
         ),
         (
@@ -393,7 +399,7 @@ fn the_index_statement_is_idempotent_and_its_errors_name_the_fix() {
         .unwrap();
     empty
         .execute(
-            "INSERT INTO note VALUES (1, vec1_from_json('[1, 0]')), (2, vec1_from_json('[0, 1]'))",
+            "INSERT INTO note VALUES (1, vector_from_json('[1, 0]')), (2, vector_from_json('[0, 1]'))",
             &[],
         )
         .unwrap();
@@ -442,13 +448,13 @@ fn index_names_that_differ_only_in_case_are_refused() {
             .to_string();
         assert!(e.contains("named i already exists"), "{e}");
         db.execute(
-            "INSERT INTO note VALUES (1, vec1_from_json('[10, 0]')), (2, vec1_from_json('[1, 1]'))",
+            "INSERT INTO note VALUES (1, vector_from_json('[10, 0]')), (2, vector_from_json('[1, 1]'))",
             &[],
         )
         .unwrap();
         let r = rows(
             &db,
-            "SELECT id FROM note ORDER BY vector_distance(v, vec1_from_json('[1, 0]'), 'cosine') LIMIT 2",
+            "SELECT id FROM note ORDER BY vector_distance(v, vector_from_json('[1, 0]'), 'cosine') LIMIT 2",
             &[],
         );
         assert_eq!(ids(&r), vec![Value::from(1i64), Value::from(2i64)]);
@@ -464,7 +470,7 @@ fn small(db: &Database, table: &str, rows: &[(i64, &str)]) {
     .unwrap();
     for (id, json) in rows {
         db.execute(
-            &format!("INSERT INTO {table} VALUES (?1, vec1_from_json(?2))"),
+            &format!("INSERT INTO {table} VALUES (?1, vector_from_json(?2))"),
             &[Value::from(*id), Value::from(*json)],
         )
         .unwrap();
@@ -580,7 +586,7 @@ fn a_temp_table_of_the_name_is_searched_not_the_index_of_main() {
     .unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE note(id INTEGER PRIMARY KEY, v BLOB);
-         INSERT INTO temp.note VALUES (10, vec1_from_json('[1, 0]')), (11, vec1_from_json('[0, 1]'));",
+         INSERT INTO temp.note VALUES (10, vector_from_json('[1, 0]')), (11, vector_from_json('[0, 1]'));",
     )
     .unwrap();
     let r = rows(
@@ -621,12 +627,12 @@ fn the_sql_column_is_resolved_to_the_property_that_maps_it() {
         .unwrap();
     let triggers = rows(
         &db,
-        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vec_%'",
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vector_%'",
         &[],
     );
     let text = format!("{triggers:?}");
-    assert!(text.contains("new.\\\"v\\\""), "{text}");
-    assert!(!text.contains("new.\\\"w\\\""), "{text}");
+    assert!(text.contains("NEW.\\\"v\\\""), "{text}");
+    assert!(!text.contains("NEW.\\\"w\\\""), "{text}");
 }
 
 #[test]
@@ -679,7 +685,7 @@ fn a_temp_table_of_the_target_name_refuses_the_index_statement() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE note(id INTEGER PRIMARY KEY, v BLOB);
-         INSERT INTO note VALUES (1, vec1_from_json('[1, 0]')), (2, vec1_from_json('[0, 1]'));
+         INSERT INTO note VALUES (1, vector_from_json('[1, 0]')), (2, vector_from_json('[0, 1]'));
          CREATE TEMP TABLE note(id INTEGER PRIMARY KEY, v BLOB);",
     )
     .unwrap();
@@ -694,7 +700,7 @@ fn a_temp_table_of_the_target_name_refuses_the_index_statement() {
     // nothing was created for the main table
     let left = rows(
         &db,
-        "SELECT count(*) FROM main.sqlite_master WHERE name LIKE 'humemdb_vec_%'",
+        "SELECT count(*) FROM main.sqlite_master WHERE name LIKE 'humemdb_vector_%'",
         &[],
     );
     assert_eq!(left[0][0], Value::from(0));
@@ -741,7 +747,7 @@ fn the_index_statement_resolves_its_label_against_the_mapping_in_force() {
         .unwrap();
     let on_a = rows(
         &one,
-        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vec_j%' AND tbl_name = 'a'",
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'humemdb_vector_j%' AND tbl_name = 'a'",
         &[],
     );
     assert_eq!(on_a[0][0], Value::from(3), "{on_a:?}");
@@ -751,7 +757,7 @@ fn the_index_statement_resolves_its_label_against_the_mapping_in_force() {
 
 // ---- float32 near-tie beyond the candidate slack (#581) ----------------------------------------
 
-/// `n` rows `[1, 0.0001]` that `vec1` ties with the row `[1, 0]` in 32-bit floats, and the row
+/// `n` rows `[1, 0.0001]` that tie with the row `[1, 0]` in 32-bit floats, and the row
 /// that is nearest in doubles last (so the index keeps the first rows of the tie).
 fn tied(n: i64) -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -760,7 +766,7 @@ fn tied(n: i64) -> Database {
     for id in 1..=n {
         let json = if id == n { "[1, 0]" } else { "[1, 0.0001]" };
         db.execute(
-            "INSERT INTO note VALUES (?1, vec1_from_json(?2))",
+            "INSERT INTO note VALUES (?1, vector_from_json(?2))",
             &[Value::from(id), Value::from(json)],
         )
         .unwrap();
@@ -791,8 +797,7 @@ fn a_float32_tie_wider_than_the_candidate_slack_still_gives_the_exact_rows() {
 
 #[test]
 fn tables_named_like_the_rewrite_helpers_give_the_exact_rows() {
-    // the rewrite names its own CTEs `humemdb_cand` and `humemdb_gate`: tables `c` and `g` are
-    // not shadowed by them (#581)
+    // a table's name is never mistaken for a name the rewrite makes (#581)
     for (name, json_tied) in [("c", false), ("g", true), ("c", true)] {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(&format!(
@@ -810,7 +815,7 @@ fn tables_named_like_the_rewrite_helpers_give_the_exact_rows() {
                 format!("[1, {}]", id as f64 / 10.0)
             };
             db.execute(
-                &format!("INSERT INTO {name}(id, v) VALUES (?1, vec1_from_json(?2))"),
+                &format!("INSERT INTO {name}(id, v) VALUES (?1, vector_from_json(?2))"),
                 &[Value::from(id), Value::from(json)],
             )
             .unwrap();

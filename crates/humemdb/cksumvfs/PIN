@@ -1,0 +1,8 @@
+# cksumvfs.c here is ext/misc/cksumvfs.c of this SQLite source release, the page checksum VFS (#343):
+# the release whose amalgamation libsqlite3-sys bundles. build.rs refuses to build when the file's
+# SHA-256 or the bundled SQLite version differs; update.sh fetches the file again and checks the
+# archive. Read by build.rs, update.sh, and scripts/components.py.
+version=3550000
+year=2026
+src_sha256=253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f
+cksumvfs_sha256=75469843a1b2a680eab82a610f665fd04f9ce1083a71d2be01b379f1bb0b19a0

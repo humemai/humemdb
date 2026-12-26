@@ -1,6 +1,6 @@
 //! The conformance cases of the search procedures and the schema commands, run through the
 //! Database API: a fresh database in memory per case, with the fixture's tables, its declared
-//! mapping, and the bundled vec1 (no extension load). Each case must end with the same outcome
+//! mapping, and the vector index. Each case must end with the same outcome
 //! that `humemdb-cypher` records on its own runner (crates/humemdb-conformance/tests/
 //! compiler-outcomes.tsv).
 
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use humemdb::{Database, Error, Options, Value};
 use humemdb_conformance::cypher::adapt;
 use humemdb_conformance::{Case, Expected, Fixture, Response, Suite, judge};
+use humemdb_cypher::mapping::{SearchIndex, SearchKind};
 use serde_json::{Value as Json, json};
 
 /// A parameter in the README's tagged form as a value: a date or a datetime as its own value.
@@ -92,10 +93,27 @@ fn response(r: Result<humemdb::Rows, Error>) -> Response {
 }
 
 fn answer(case: &Case, fixture: &Fixture) -> Response {
-    let ad = adapt(&fixture.mapping);
-    let db = Database::open_in_memory_with(Options::with_mapping(ad.mapping)).unwrap();
+    let mut mapping = adapt(&fixture.mapping).mapping;
+    // a vector index is made by its statement, not by the SQL of the fixture
+    let (vectors, others) = mapping
+        .search
+        .into_iter()
+        .partition(|s| matches!(s.kind, SearchKind::Vector(_)));
+    mapping.search = others;
+    let db = Database::open_in_memory_with(Options::with_mapping(mapping)).unwrap();
     db.execute_batch(&fixture.schema).unwrap();
     db.execute_batch(&fixture.data).unwrap();
+    let vectors: Vec<SearchIndex> = vectors;
+    for v in vectors {
+        db.execute(
+            &format!(
+                "CREATE VECTOR INDEX {} ON {}({})",
+                v.name, v.table, v.columns[0]
+            ),
+            &[],
+        )
+        .unwrap();
+    }
     for s in &case.setup {
         match response(db.cypher(s, &[])) {
             Response::Rows { .. } => {}

@@ -10,7 +10,7 @@ const FULLTEXT: &str = "CREATE FULLTEXT INDEX zf IF NOT EXISTS FOR (n:z) ON EACH
 const SEARCH: &str = "CALL db.index.fulltext.queryNodes('zf', $q) YIELD node RETURN node.id AS i";
 const VECTOR: &str = "CREATE VECTOR INDEX zv ON z(e) WITH (metric = 'l2')";
 const NEAREST: &str =
-    "SELECT id FROM z ORDER BY vector_distance(e, vec1_from_json(?), 'l2') LIMIT 1";
+    "SELECT id FROM z ORDER BY vector_distance(e, vector_from_json(?), 'l2') LIMIT 1";
 
 fn ids(db: &Database, q: &str) -> Result<Vec<i64>, String> {
     let rows = db
@@ -43,7 +43,7 @@ fn nearest(db: &Database, to: &str) -> Result<Vec<i64>, String> {
 fn make(db: &Database) {
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
-         INSERT INTO z VALUES (1, 'kiwi', vec1_from_json('[1,0]')), (2, 'fig', vec1_from_json('[0,1]'));",
+         INSERT INTO z VALUES (1, 'kiwi', vector_from_json('[1,0]')), (2, 'fig', vector_from_json('[0,1]'));",
     )
     .unwrap();
     db.cypher(FULLTEXT, &[]).unwrap();
@@ -85,7 +85,7 @@ fn drop_table_drops_its_indexes_and_the_new_table_has_none() {
     );
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
-         INSERT INTO z VALUES (1, 'plum', vec1_from_json('[0,1]')), (2, 'new', vec1_from_json('[1,0]')), (3, 'far', vec1_from_json('[5,5]'));",
+         INSERT INTO z VALUES (1, 'plum', vector_from_json('[0,1]')), (2, 'new', vector_from_json('[1,0]')), (3, 'far', vector_from_json('[5,5]'));",
     )
     .unwrap();
     // the old index is not there to answer
@@ -135,14 +135,14 @@ fn rename_table_keeps_the_indexes_working_under_the_new_name() {
     db.execute("ALTER TABLE z RENAME TO y", &[]).unwrap();
     assert_eq!(ids(&db, "kiwi").unwrap(), [1]);
     db.execute(
-        "INSERT INTO y VALUES (3, 'plum', vec1_from_json('[5,5]'))",
+        "INSERT INTO y VALUES (3, 'plum', vector_from_json('[5,5]'))",
         &[],
     )
     .unwrap();
     assert_eq!(ids(&db, "plum").unwrap(), [3]);
     let rows = db
         .query(
-            "SELECT id FROM y ORDER BY vector_distance(e, vec1_from_json('[5,5]'), 'l2') LIMIT 1",
+            "SELECT id FROM y ORDER BY vector_distance(e, vector_from_json('[5,5]'), 'l2') LIMIT 1",
             &[],
         )
         .unwrap();
@@ -161,7 +161,7 @@ fn the_twelve_steps_of_sqlite_through_humemdb_leave_no_index_that_answers() {
          INSERT INTO z_new SELECT id, b, e, 1 FROM z;
          DROP TABLE z;
          ALTER TABLE z_new RENAME TO z;
-         INSERT INTO z(id, b, e) VALUES (3, 'plum', vec1_from_json('[5,5]'));",
+         INSERT INTO z(id, b, e) VALUES (3, 'plum', vector_from_json('[5,5]'));",
     )
     .unwrap();
     // the rebuilt table has no index: a search says so, and the statements make it again
@@ -332,7 +332,7 @@ fn a_vector_index_of_a_table_rebuilt_outside_is_refused_in_sql_and_in_cypher() {
 #[test]
 fn a_search_after_a_rename_outside_never_panics() {
     let (db, path, dir) = file("panic");
-    // (the other program has no vec1, so its rename can only be of a table with a text index)
+    // (the other program has only SQLite)
     db.execute_batch(
         "CREATE TABLE z(id INTEGER PRIMARY KEY, b TEXT, e BLOB);
          INSERT INTO z VALUES (1, 'kiwi', NULL), (2, 'fig', NULL);",

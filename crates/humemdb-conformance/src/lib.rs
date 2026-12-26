@@ -13,6 +13,8 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use humemdb_cypher::NewVectorIndex;
+use humemdb_cypher::mapping::SearchKind;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -56,17 +58,27 @@ impl Fixture {
     pub fn open(&self) -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;
         register_functions(&db)?;
+        humemdb_vector::register(&db, humemdb_vector::COMPARE_UP_TO)?;
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let needs = self.mapping["needs"].as_array();
-        if needs.is_some_and(|n| n.iter().any(|x| x == "vec1")) {
-            load_vec1(&db)?;
-        } else if vec1_path().exists() {
-            // a user who sends CREATE VECTOR INDEX has vec1 loaded; without it that is refused
-            load_vec1(&db)?;
-        }
         db.execute_batch(&self.schema)?;
         db.execute_batch(&self.data)?;
         db.execute_batch(&cypher::temporal_indexes(&self.mapping))?;
+        // a vector index that the mapping declares is made here: no SQL of a fixture can
+        for s in cypher::adapt(&self.mapping).mapping.search {
+            if let SearchKind::Vector(similarity) = s.kind {
+                cypher::make_vector_index(
+                    &db,
+                    &NewVectorIndex {
+                        index: s.search_table,
+                        table: s.table,
+                        keys: None,
+                        column: s.columns[0].clone(),
+                        dimensions: None,
+                        similarity,
+                    },
+                )?;
+            }
+        }
         Ok(db)
     }
 }
@@ -106,56 +118,6 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_collation(humemdb_cypher::functions::ANY_DEPTH, |_, _| {
         std::cmp::Ordering::Equal
     })?;
-    Ok(())
-}
-
-/// Where `tools/vec1.sh` builds SQLite's `vec1` extension: `HUMEMDB_VEC1`, or
-/// `target/vec1/vec1.so` of the workspace.
-pub fn vec1_path() -> PathBuf {
-    std::env::var_os("HUMEMDB_VEC1").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vec1/vec1.so"),
-        PathBuf::from,
-    )
-}
-
-/// Load `vec1` on a connection, as a user of a vector index does on theirs. `rusqlite` keeps
-/// `load_extension` behind a feature, so this calls SQLite's own functions on the handle.
-pub fn load_vec1(db: &Connection) -> rusqlite::Result<()> {
-    use rusqlite::ffi;
-    let path = vec1_path();
-    let fail =
-        |msg: String| rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), Some(msg));
-    if !path.exists() {
-        return Err(fail(format!(
-            "{} does not exist: build vec1 with crates/humemdb-conformance/tools/vec1.sh",
-            path.display()
-        )));
-    }
-    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())
-        .map_err(|e| fail(e.to_string()))?;
-    let mut err: *mut std::os::raw::c_char = std::ptr::null_mut();
-    // SAFETY: the handle is open for the life of `db`; the error text is SQLite's and is freed
-    // with sqlite3_free.
-    let rc = unsafe {
-        let h = db.handle();
-        ffi::sqlite3_enable_load_extension(h, 1);
-        let rc = ffi::sqlite3_load_extension(h, c.as_ptr(), std::ptr::null(), &mut err);
-        ffi::sqlite3_enable_load_extension(h, 0);
-        rc
-    };
-    if rc != ffi::SQLITE_OK {
-        let msg = if err.is_null() {
-            format!("loading {} failed with code {rc}", path.display())
-        } else {
-            // SAFETY: SQLite wrote a NUL-terminated message
-            let m = unsafe { std::ffi::CStr::from_ptr(err) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { ffi::sqlite3_free(err.cast()) };
-            m
-        };
-        return Err(fail(msg));
-    }
     Ok(())
 }
 

@@ -10,7 +10,7 @@ loads the same graph into Neo4j with a full-text index (standard analyzer), a CJ
 (`cjk` analyzer), and a cosine vector index, runs every case in a transaction that is rolled back,
 and writes fixtures/search/cases.jsonl. Scores are recorded as Neo4j gave them; the runner compares
 only the order they sort (column names in `scores`). Embedding components are exact in float32,
-so Neo4j and vec1 hold the same vectors, and texts and vectors are chosen so that no two hits of a
+so Neo4j and HumemDB hold the same vectors, and texts and vectors are chosen so that no two hits of a
 case tie.
 """
 
@@ -711,18 +711,15 @@ def write_fixture():
         "-- the indexes that the search procedures read, by the names of the mapping\n"
         "CREATE VIRTUAL TABLE memory_text USING fts5(text, content='memory', content_rowid='id');\n"
         "CREATE VIRTUAL TABLE memory_cjk USING fts5(text, kind, content='memory', content_rowid='id', tokenize='trigram');\n"
-        "CREATE VIRTUAL TABLE memory_vec USING vec1(vector);\n"
     )
     rows = [f"INSERT INTO topic VALUES({i}, {lit(n)});" for i, n in TOPICS]
     rows += [
-        f"INSERT INTO memory VALUES({i}, {lit(t)}, {lit(k)}, {tp}, vec1_from_json({lit(json.dumps(e))}));"
+        f"INSERT INTO memory VALUES({i}, {lit(t)}, {lit(k)}, {tp}, vector_from_json({lit(json.dumps(e))}));"
         for i, t, k, tp, e in MEMORIES
     ]
     rows += [
         "INSERT INTO memory_text(memory_text) VALUES('rebuild');",
         "INSERT INTO memory_cjk(memory_cjk) VALUES('rebuild');",
-        "INSERT INTO memory_vec(rowid, vector) SELECT id, embedding FROM memory;",
-        "INSERT INTO memory_vec(cmd, arg) VALUES('rebuild', '{index:\"flat\", distance:\"cos\"}');",
     ]
     (d / "data.sql").write_text("\n".join(rows) + "\n")
 
@@ -781,11 +778,10 @@ def write_fixture():
                 "similarity": "cosine",
                 "table": "memory",
                 "search_table": "memory_vec",
-                "columns": ["vector"],
-                "node_column": "embedding",
+                "columns": ["embedding"],
             },
         ],
-        "needs": ["vec1"],
+        "needs": [],
     }
     (d / "mapping.json").write_text(json.dumps(mapping, indent=1, ensure_ascii=False) + "\n")
 

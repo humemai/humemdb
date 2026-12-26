@@ -1,5 +1,5 @@
 //! A vector is a BLOB of packed 32-bit floats (#482): Cypher writes and reads lists, SQL binds
-//! blobs or calls `vec1_from_json`, the index triggers pass a blob to `vec1`.
+//! blobs or calls `vector_from_json`, the index refuses any other value.
 
 use humemdb::{Database, Value};
 
@@ -76,14 +76,14 @@ fn cypher_stores_a_blob_and_reads_the_list_back() {
 }
 
 #[test]
-fn sql_binds_a_blob_or_calls_vec1_from_json_and_the_trigger_checks_it() {
+fn sql_binds_a_blob_or_calls_vector_from_json_and_the_trigger_checks_it() {
     let db = db();
     db.execute(
         "INSERT INTO doc VALUES (1, 'a', ?1)",
         &[floats(&[1.0, 0.0, 0.0])],
     )
     .unwrap();
-    db.execute_batch("INSERT INTO doc VALUES (2, 'b', vec1_from_json('[0, 1, 0]'))")
+    db.execute_batch("INSERT INTO doc VALUES (2, 'b', vector_from_json('[0, 1, 0]'))")
         .unwrap();
     assert_eq!(
         ids(&db, &[0.0, 1.0, 0.0]),
@@ -99,11 +99,7 @@ fn sql_binds_a_blob_or_calls_vec1_from_json_and_the_trigger_checks_it() {
             .execute("INSERT INTO doc VALUES (3, 'c', ?1)", &[bad])
             .unwrap_err()
             .to_string();
-        // the length is the trigger's, and `vec1` itself refuses a value that is not finite
-        assert!(
-            err.contains("vec1_from_json") || err.contains("non-finite"),
-            "{err}"
-        );
+        assert!(err.contains("vector_from_json"), "{err}");
     }
     let err = db
         .execute(
@@ -136,7 +132,7 @@ fn json_text_in_a_vector_column_is_refused_with_the_fix() {
         .execute("INSERT INTO doc VALUES (1, 'a', '[1.0, 0.0, 0.0]')", &[])
         .unwrap_err()
         .to_string();
-    assert!(err.contains("vec1_from_json"), "{err}");
+    assert!(err.contains("vector_from_json"), "{err}");
 }
 
 const EDGES: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
@@ -331,12 +327,12 @@ fn an_index_over_json_text_vectors_is_refused_with_the_fix() {
         .unwrap();
     let error = db.cypher(INDEX, &[]).unwrap_err().to_string();
     assert!(
-        error.contains("JSON text") && error.contains("vec1_from_json"),
+        error.contains("JSON text") && error.contains("vector_from_json"),
         "{error}"
     );
     // the fix the message names makes the index possible
     db.execute_batch(
-        "UPDATE doc SET embedding = vec1_from_json(embedding) WHERE typeof(embedding) = 'text'",
+        "UPDATE doc SET embedding = vector_from_json(embedding) WHERE typeof(embedding) = 'text'",
     )
     .unwrap();
     db.cypher(INDEX, &[]).unwrap();
@@ -357,37 +353,36 @@ fn a_merge_upsert_with_a_vector_in_a_map_compiles_and_writes() {
     assert_eq!(ids(&db, &[1.0, 0.0, 0.0]), vec![Value::from(1)]);
 }
 
-/// Put the JSON-form maintenance triggers of an index made before #482 in place of the current
-/// ones, in `sqlite_schema` and in the record.
-fn make_legacy(db: &Database) {
-    db.execute_batch(
-        "DROP TRIGGER humemdb_vec_doc_embedding_insert;
-         DROP TRIGGER humemdb_vec_doc_embedding_delete;
-         DROP TRIGGER humemdb_vec_doc_embedding_update;
-         CREATE TRIGGER humemdb_vec_doc_embedding_insert AFTER INSERT ON doc BEGIN
-           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
-           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
-         CREATE TRIGGER humemdb_vec_doc_embedding_delete AFTER DELETE ON doc BEGIN
-           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id; END;
-         CREATE TRIGGER humemdb_vec_doc_embedding_update AFTER UPDATE OF id, embedding ON doc BEGIN
-           DELETE FROM humemdb_vec_doc_embedding WHERE rowid = old.id;
-           INSERT INTO humemdb_vec_doc_embedding(rowid, vector)
-           SELECT new.id, vec1_from_json(new.embedding) WHERE CASE WHEN json_valid(new.embedding) THEN json_type(new.embedding) = 'array' ELSE 0 END; END;
-         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
-           WHERE type = 'trigger';",
-    )
+/// Leave the record that the conversion of an old file leaves where it cannot make the index again
+/// (`src/old_vectors.rs`): the index is named, and its table is the one of HumemDB 0.7 and older.
+fn leave_unconverted(db: &Database, index: &str) {
+    for (kind, ends) in [
+        ("TRIGGER", ["insert", "update", "delete"].as_slice()),
+        ("INDEX", &["column"]),
+        ("TABLE", &["meta", "code", "link", "log", "first"]),
+    ] {
+        for end in ends {
+            db.execute_batch(&format!("DROP {kind} humemdb_vector_{index}_{end}"))
+                .unwrap();
+        }
+    }
+    db.execute_batch(&format!(
+        "UPDATE humemdb_objects SET object = 'humemdb_vec_{index}' WHERE type = 'table';
+         DELETE FROM humemdb_objects WHERE type = 'trigger';
+         CREATE TABLE humemdb_vec_{index}(not_converted);"
+    ))
     .unwrap();
 }
 
 #[test]
-fn an_index_with_json_triggers_is_refused_with_the_fix() {
+fn an_index_that_is_not_converted_is_refused_with_the_fix() {
     let db = db();
     db.cypher(
         "CREATE (:doc {id: 1, title: 'a', embedding: [1, 0, 0]})",
         &[],
     )
     .unwrap();
-    make_legacy(&db);
+    leave_unconverted(&db, "doc_embedding");
     for statement in [
         INDEX,
         "MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]",
@@ -395,11 +390,12 @@ fn an_index_with_json_triggers_is_refused_with_the_fix() {
     ] {
         let error = db.cypher(statement, &[]).unwrap_err().to_string();
         assert!(
-            error.contains("DROP INDEX `doc_embedding`") && error.contains("vec1_from_json"),
+            error.contains("DROP INDEX `doc_embedding`")
+                && error.contains("CREATE VECTOR INDEX doc_embedding ON doc(embedding)"),
             "{statement}: {error}"
         );
     }
-    // the fix the message names: drop, convert, create again
+    // the fix the message names: drop, create again
     db.cypher("DROP INDEX doc_embedding", &[]).unwrap();
     db.cypher(INDEX, &[]).unwrap();
     db.cypher("MATCH (d:doc {id: 1}) SET d.embedding = [0, 1, 0]", &[])
@@ -416,7 +412,7 @@ fn an_index_over_a_blob_of_the_wrong_length_is_refused_with_the_fix() {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(schema).unwrap();
         db.execute_batch(
-            "INSERT INTO doc VALUES (1, 'ok', vec1_from_json('[1,0,0]')), (2, 'none', NULL), \
+            "INSERT INTO doc VALUES (1, 'ok', vector_from_json('[1,0,0]')), (2, 'none', NULL), \
              (3, 'short', x'0000803f00000000')",
         )
         .unwrap();
@@ -480,7 +476,7 @@ fn a_projected_vector_equals_a_json_list_property() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB, tags TEXT);
-         INSERT INTO doc VALUES (1, vec1_from_json('[1,0,0]'), '[1,0,0]');",
+         INSERT INTO doc VALUES (1, vector_from_json('[1,0,0]'), '[1,0,0]');",
     )
     .unwrap();
     db.cypher(INDEX, &[]).unwrap();
@@ -532,7 +528,7 @@ fn a_map_without_the_vector_updates_the_rest_on_a_legacy_index() {
         &[],
     )
     .unwrap();
-    make_legacy(&db);
+    leave_unconverted(&db, "doc_embedding");
     db.cypher(
         "MATCH (d:doc {id: 1}) SET d += $p",
         &[(
@@ -564,7 +560,7 @@ fn an_explicit_assignment_from_a_map_entry_is_refused_on_a_legacy_index() {
         &[],
     )
     .unwrap();
-    make_legacy(&db);
+    leave_unconverted(&db, "doc_embedding");
     let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
     let error = db
         .cypher(
@@ -584,7 +580,7 @@ fn a_merge_on_a_legacy_index_refuses_the_vector_only_in_the_branch_that_runs() {
         &[],
     )
     .unwrap();
-    make_legacy(&db);
+    leave_unconverted(&db, "doc_embedding");
     let patch = Value::Map([("embedding".to_owned(), list(&[0.0, 1.0, 0.0]))].into());
     // the row exists: ON MATCH SET runs and takes the vector
     let error = db
@@ -619,7 +615,7 @@ fn a_refused_merge_item_keeps_the_earlier_work_of_its_transaction() {
         &[],
     )
     .unwrap();
-    make_legacy(&db);
+    leave_unconverted(&db, "doc_embedding");
     // an earlier item of the MERGE writes `title`, where a trigger ends the transaction
     db.execute_batch(
         "CREATE TRIGGER doc_title_guard BEFORE UPDATE OF title ON doc
@@ -679,22 +675,14 @@ fn the_suggested_fixes_quote_the_names_they_use() {
     )
     .unwrap();
     db.cypher(index, &[]).unwrap();
-    db.execute_batch(
-        "DROP TRIGGER \"humemdb_vec_my idx_update\";
-         CREATE TRIGGER \"humemdb_vec_my idx_update\" AFTER UPDATE OF id, embedding ON \"my docs\" BEGIN
-           SELECT 1 WHERE CASE WHEN json_valid(new.embedding) THEN 1 ELSE 0 END; END;
-         UPDATE humemdb_objects SET sql = (SELECT sql FROM sqlite_schema WHERE name = object)
-           WHERE type = 'trigger';",
-    )
-    .unwrap();
+    leave_unconverted(&db, "my_20idx");
     let error = db
         .cypher("MATCH (d:`my docs`) SET d.embedding = [1, 0, 0]", &[])
         .unwrap_err()
         .to_string();
     assert!(
         error.contains("DROP INDEX `my idx`")
-            && error
-                .contains("UPDATE \"my docs\" SET \"embedding\" = vec1_from_json(\"embedding\")"),
+            && error.contains("CREATE VECTOR INDEX \"my idx\" ON \"my docs\"(embedding)"),
         "{error}"
     );
 }
@@ -1014,7 +1002,7 @@ fn the_strict_recipe_keeps_an_index_and_a_composite_uniqueness_constraint() {
     db.execute_batch(
         "BEGIN;
          CREATE TABLE note_new (id INTEGER PRIMARY KEY, text TEXT, category TEXT, embedding BLOB) STRICT;
-         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vec1_from_json(embedding) ELSE embedding END FROM note;
+         INSERT INTO note_new SELECT id, text, category, CASE WHEN typeof(embedding) = 'text' THEN vector_from_json(embedding) ELSE embedding END FROM note;
          DROP TABLE note;
          ALTER TABLE note_new RENAME TO note;
          COMMIT;",

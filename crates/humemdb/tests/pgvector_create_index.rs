@@ -116,7 +116,7 @@ fn the_catalog_and_explain_name_the_real_method_never_hnsw() {
     )
     .unwrap();
     let rec = record(&db);
-    assert!(rec.contains("vec1"), "{rec}");
+    assert!(rec.contains("humemdb_vector_"), "{rec}");
     let sql = "SELECT id FROM memory ORDER BY embedding <=> ?1 LIMIT 5";
     let plan = format!(
         "{:?}",
@@ -206,7 +206,7 @@ fn comments_around_the_declaration_are_skipped() {
         &[],
     )
     .unwrap();
-    assert!(record(&db).contains("vec1"), "{}", record(&db));
+    assert!(record(&db).contains("humemdb_vector_"), "{}", record(&db));
     // an ordinary index with a comment is still SQLite's
     db.execute("CREATE INDEX memory_id ON memory(id) /* plain */", &[])
         .unwrap();

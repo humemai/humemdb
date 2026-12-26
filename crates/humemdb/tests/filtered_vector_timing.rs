@@ -1,5 +1,5 @@
 //! The timing half of filtered vector search (#160): the time of the two plans of
-//! `SEARCH ... WHERE` on the flat `vec1` index, at the shares of rows that pass the filter, and
+//! `SEARCH ... WHERE` on the vector index, at the shares of rows that pass the filter, and
 //! the crossover that `Options::search_scan_up_to` (1,000 rows when the study was written) is
 //! meant to sit at.
 //!
@@ -14,8 +14,8 @@
 //! the order scan, index, index, scan, so that a drift of the host shows as a difference between
 //! the two rounds of one plan. Each round warms the page cache with one untimed pass and then
 //! times every query at every share once, one call at a time, no other work in the process. A
-//! validation pass (untimed) checks that both plans return the same ids in the same order for every
-//! query and share. Ignored by default (it builds a file of about a gigabyte at the full size):
+//! validation pass (untimed) checks that both plans return as many rows, and that the index finds at
+//! least 90% of the rows of the scan, which is exact. Ignored by default (it builds a file of about a gigabyte at the full size):
 //!
 //! `HUMEMDB_FVT_ROWS=99000 HUMEMDB_FVT_OUT=out.json cargo test --release -p humemdb --test
 //! filtered_vector_timing -- --ignored --nocapture`
@@ -124,7 +124,7 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
         Database::open_with(&file, Options::default().with_search_scan_up_to(up_to)).unwrap()
     };
 
-    // validation: both plans give the same ids in the same order, and k rows when k pass
+    // validation: k rows when k pass, and the index finds what the exact scan finds
     let mut answers: Vec<Vec<Vec<i64>>> = Vec::new();
     for plan in ["scan", "index"] {
         let db = open(plan);
@@ -135,18 +135,21 @@ fn the_two_plans_of_a_filtered_search_cross_where_the_threshold_says() {
                 .collect(),
         );
     }
-    assert_eq!(
-        answers[0], answers[1],
-        "the two plans return different rows"
-    );
-    for (a, i) in answers[0].iter().zip(0..) {
-        let share = i / nq;
+    let (mut wanted, mut found) = (0, 0);
+    for (i, (scan, index)) in answers[0].iter().zip(&answers[1]).enumerate() {
+        let rows = (K as usize).min(passing[i / nq]);
         assert_eq!(
-            a.len(),
-            (K as usize).min(passing[share]),
+            (scan.len(), index.len()),
+            (rows, rows),
             "k rows pass, k rows come back"
         );
+        wanted += rows;
+        found += scan.iter().filter(|id| index.contains(id)).count();
     }
+    assert!(
+        found * 10 >= wanted * 9,
+        "the index finds {found} of the {wanted} rows"
+    );
 
     // rounds: per round and share, the median of the per-query times, in microseconds
     let mut rounds: Vec<(String, Vec<f64>)> = Vec::new();

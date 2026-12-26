@@ -1256,18 +1256,38 @@ What the index changes and what it does not:
 
 The vectors often stand in a table of their own, and the filter reads another one. Both forms use the vector index:
 
-```sql
-SELECT v.id, r.title
-FROM vectors v JOIN records r ON r.id = v.id
-WHERE r.year BETWEEN 1950 AND 1987
-ORDER BY vector_distance(v.embedding, ?, 'cosine')
-LIMIT 10;
+```python
+import humemdb
 
-SELECT id
-FROM vectors
-WHERE id IN (SELECT id FROM records WHERE year BETWEEN 1950 AND 1987)
-ORDER BY vector_distance(embedding, ?, 'cosine')
-LIMIT 10;
+with humemdb.connect("records.db") as db:
+    db.executescript("""
+        CREATE TABLE records(id INTEGER PRIMARY KEY, title TEXT, year INTEGER);
+        CREATE INDEX records_year ON records(year);
+        CREATE TABLE vectors(id INTEGER PRIMARY KEY, embedding BLOB);
+        INSERT INTO records VALUES (1, 'old', 1920), (2, 'middle', 1970), (3, 'late', 1980);
+        INSERT INTO vectors VALUES (1, vector_from_json('[1, 0]')),
+            (2, vector_from_json('[0, 1]')), (3, vector_from_json('[1, 1]'));
+        CREATE VECTOR INDEX vectors_embedding ON vectors(embedding) WITH (metric = 'cosine');
+    """)
+    join = """
+        SELECT v.id, r.title
+        FROM vectors v JOIN records r ON r.id = v.id
+        WHERE r.year BETWEEN 1950 AND 1987
+        ORDER BY vector_distance(v.embedding, ?, 'cosine')
+        LIMIT 10"""
+    inside = """
+        SELECT id
+        FROM vectors
+        WHERE id IN (SELECT id FROM records WHERE year BETWEEN 1950 AND 1987)
+        ORDER BY vector_distance(embedding, ?, 'cosine')
+        LIMIT 10"""
+    print(db.execute(join, ("[1, 0]",)).fetchall())
+    print(db.execute(inside, ("[1, 0]",)).fetchall())
+```
+
+```text
+[(3, 'late'), (2, 'middle')]
+[(3,), (2,)]
 ```
 
 - The answer is that of the join: its first rows by distance. A vector that is in the join with three rows of the other table is three rows of the answer.

@@ -2293,7 +2293,12 @@ impl Planner<'_> {
             self.pushdown = None;
             return self.reach_between(rel, optional, &spec, filter);
         }
-        self.carried = !matches!(rel, Plan::Unit) && crate::seed::seeds_walks(&rel, self.m);
+        let walks = paths
+            .iter()
+            .flat_map(|p| &p.steps)
+            .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded));
+        self.carried =
+            walks && !matches!(rel, Plan::Unit) && crate::seed::seeds_walks(&rel, self.m);
         let related = self.match_relation(paths, &unread, set_only);
         self.carried = false;
         self.pushdown = None;
@@ -2754,7 +2759,7 @@ impl Planner<'_> {
     /// property maps that read that end alone: from the right end, following the relationships
     /// back, when its tests are narrower. An end that an earlier clause matched starts from the
     /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
-    /// than any test but a whole key. The statement applies every test again, so this only leaves
+    /// than an end with no `=` test. The statement applies every test again, so this only leaves
     /// out paths that could not be returned.
     fn walk(
         &mut self,
@@ -2778,14 +2783,10 @@ impl Planner<'_> {
         let (lt, rt) = (tests_of(left), tests_of(step.node));
         let rank = |v: VarId, label: usize, tests: &[&Expr]| {
             let own = 2 * self.narrowness(v, label, tests);
-            // a key that compares otherwise is not used to limit a seed
-            let n = &self.m.nodes[label];
-            let seeds = self.carried
-                && self.cols.contains_key(&v)
-                && n.key
-                    .first()
-                    .is_some_and(|k| self.m.collation(&n.table, k) == Collation::Binary);
-            if seeds { own.max(5) } else { own }
+            // below any `=` test, which may name one node by a unique column
+            let seeds =
+                self.carried && self.cols.contains_key(&v) && crate::seed::seeds_by(self.m, label);
+            if seeds { own.max(3) } else { own }
         };
         let back = rank(step.node, r.1, &rt) > rank(left, l.1, &lt);
         let (from, to, tests) = if back {

@@ -188,7 +188,7 @@ fn restrict_walks(
     // in a table of their own, ordered rows keep their order when the join reads them first; where
     // the order comes from deeper inside them, they stay as they are
     let ordered = ordered(left, rows);
-    if ordered && !in_order(left, rows) {
+    if (ordered && !in_order(left, rows)) || from_a_walk(left, rows) {
         return false;
     }
     let name = format!("{ROWS}{}", rows.len() + 1);
@@ -293,7 +293,38 @@ fn few(p: &Plan, m: &Mapping) -> bool {
 /// Whether a walk that starts at a node of the rows `p` gets its seed limited to them (see
 /// [`restrict_walks`]): the planner weighs such an end only then.
 pub(crate) fn seeds_walks(p: &Plan, m: &Mapping) -> bool {
-    few(p, m) && (!ordered(&mut p.clone(), &[]) || in_order(p, &[]))
+    few(p, m)
+        && !from_a_walk(&mut p.clone(), &[])
+        && (!ordered(&mut p.clone(), &[]) || in_order(p, &[]))
+}
+
+/// Whether the keys of the node table `label` can limit a seed, however a node's id holds them
+/// (see [`filter`]).
+pub(crate) fn seeds_by(m: &Mapping, label: usize) -> bool {
+    let n = &m.nodes[label];
+    n.key.first().is_some_and(|k| {
+        m.collation(&n.table, k) == Collation::Binary
+            && matches!(
+                m.affinities.get(&(n.table.clone(), k.clone())),
+                Some(Affinity::Integer | Affinity::Text)
+            )
+    })
+}
+
+/// Whether rows of `p` come out of a walk or a search with no `LIMIT` of at most [`MAX_FEW`]
+/// after it: they are reached from a looked up node, and may still be most of a table.
+fn from_a_walk(p: &mut Plan, rows: &[(String, Plan)]) -> bool {
+    match p {
+        Plan::Walk { .. } | Plan::Reach { .. } => true,
+        Plan::Limit {
+            limit: Some(SExpr::Int(n)),
+            ..
+        } if *n <= MAX_FEW => false,
+        Plan::Scan { table, .. } => rows
+            .iter()
+            .any(|(n, r)| n == table && from_a_walk(&mut r.clone(), rows)),
+        p => parts(p).1.into_iter().any(|c| from_a_walk(c, rows)),
+    }
 }
 
 /// The tables that the earlier rows read and the terms that join them.

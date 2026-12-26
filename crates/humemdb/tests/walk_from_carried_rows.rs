@@ -89,7 +89,8 @@ fn sorted(mut rows: Vec<Vec<Value>>) -> Vec<String> {
     out
 }
 
-/// The same read with the walk started from every node, as it was before.
+/// The same read with no seed limited to the earlier rows. The end a walk starts from is chosen
+/// as for the limited one.
 fn whole(db: &Database, query: &str) -> Vec<Vec<Value>> {
     // a text the compiler has not seen, so that it compiles again
     read_patterns_whole(true);
@@ -281,6 +282,7 @@ fn many_carried_rows_and_order_behind_a_match_are_left_as_they_were() {
     for query in [
         "MATCH (a:person) WHERE a.id > 1 WITH a MATCH (b:person)-[:knows*]->(a) RETURN a.id, b.id",
         "MATCH (a:person) WITH a ORDER BY a.id MATCH (a)-[:knows*]->(b:person) RETURN a.id, b.id",
+        "MATCH (:person {id: 1})-[:knows*]->(a) WITH a MATCH (a)-[:knows*]->(b:person) RETURN a.id, b.id",
         "MATCH (a:person {id: 1}) WITH a ORDER BY a.id MATCH (a)-[:knows]->(x) MATCH (a)-[:knows*]->(b:person) WHERE b.id > 3 RETURN x.id, b.id",
     ] {
         let (sql, _) = plan(&db, &path, query);

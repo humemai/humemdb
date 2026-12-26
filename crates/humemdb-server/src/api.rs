@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -259,6 +259,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .method_not_allowed_fallback(async || {
             Failure::new("method", "this route does not take this method")
         })
+        .layer(DefaultBodyLimit::max(server.request_limit))
         // in front of every route, also the two fallbacks
         .layer(from_fn_with_state(server.clone(), gate))
         .with_state(server)
@@ -337,12 +338,15 @@ struct Step {
     params: Option<Json>,
 }
 
-async fn body<T: DeserializeOwned>(server: &Server, body: Body) -> Result<T, Failure> {
-    let bytes = to_bytes(body, server.request_limit).await.map_err(|_| {
-        Failure::new(
-            "too_large",
-            format!("a request is at most {} bytes", server.request_limit),
-        )
+async fn body<T: DeserializeOwned>(server: &Server, request: Request) -> Result<T, Failure> {
+    // the router's `DefaultBodyLimit` is the limit that this reads under
+    let bytes = Bytes::from_request(request, &()).await.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            let limit = server.request_limit;
+            Failure::new("too_large", format!("a request is at most {limit} bytes"))
+        } else {
+            Failure::invalid("the request did not arrive whole")
+        }
     })?;
     values::check_integers(&bytes).map_err(Failure::invalid)?;
     serde_json::from_slice(&bytes).map_err(|e| Failure::invalid(format!("the request: {e}")))
@@ -439,7 +443,7 @@ async fn cypher(State(s): State<Arc<Server>>, request: Request) -> Result<Respon
 /// A statement is run as a read first. One that would write then waits in the line.
 async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response, Failure> {
     let access = access(&request)?;
-    let one: One = body(&s, request.into_body()).await?;
+    let one: One = body(&s, request).await?;
     let limits = Lower {
         timeout_s: one.timeout_s,
         max_rows: one.max_rows,
@@ -555,7 +559,7 @@ fn statements(
 
 async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
     let access = access(&request)?;
-    let batch: Batch = body(&s, request.into_body()).await?;
+    let batch: Batch = body(&s, request).await?;
     let limits = Lower {
         timeout_s: batch.timeout_s,
         max_rows: batch.max_rows,

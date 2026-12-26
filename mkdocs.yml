@@ -109,4 +109,5 @@ nav:
       - Cypher support: cypher.md
       - Dates and datetimes: dates.md
       - Transactions and concurrency: transactions.md
+      - Server: server.md
   - Limits: limits.md

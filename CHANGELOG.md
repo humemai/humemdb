@@ -1,3 +1,7 @@
+# Unreleased
+
+- `humemdb serve FILE` serves one file over HTTP with JSON, so that several programs and agents share it: a token, a second read-only token, batches as one transaction, and one line of writes ([server](docs/server.md), [#1000](https://github.com/humemai/humemdb/issues/1000)).
+
 # Changes in 0.7.0
 
 0.7.0 is about the work that agents do. Cypher has date maths ("the last 7 days"), `UNION`, list comprehensions, paths without an upper bound, and statements that go on after a write. `import_arrow` loads data from pyarrow, Polars, pandas, DuckDB, and Parquet files that one of these has read. More heavy reads may run on the DuckDB copy, always with SQLite's answer, and small reads and writes cost less.

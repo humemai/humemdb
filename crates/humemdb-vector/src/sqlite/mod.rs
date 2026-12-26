@@ -378,48 +378,6 @@ pub fn has_index(conn: &Connection, name: &str) -> Result<bool> {
     )
 }
 
-/// The bytes of the pages with the vectors that a search of each index reads where it compares all rows, for a page cache that holds
-/// them: a vector that does not fit in what is left of a page starts another one. It reads the size of an index, not its rows, and
-/// does not count long values in the other columns.
-pub fn compared_bytes(conn: &Connection, limit: usize) -> Result<u64> {
-    let metas: Vec<String> = conn
-        .prepare("SELECT name FROM main.sqlite_schema WHERE type = 'table' AND name GLOB 'humemdb_vector_*_meta' \
-                  AND sql = 'CREATE TABLE ' || name || ?1")?
-        .query_map([TABLES[0].1], |r| r.get(0))?
-        .collect::<Result<_>>()?;
-    let page: i64 = conn.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
-    let page = page as u64;
-    let mut bytes = 0;
-    for meta in metas {
-        let code = quoted(&format!("{}_code", &meta[..meta.len() - "_meta".len()]));
-        let sizes = conn.query_row(
-            &format!(
-                "SELECT coalesce((SELECT v FROM main.{} WHERE k = 'dimensions'), 0), \
-                     coalesce((SELECT max(slot) + 1 FROM main.{code}), 0)",
-                quoted(&meta)
-            ),
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-        );
-        match sizes {
-            Ok((dimensions, rows)) => {
-                // with the row's header and a few small columns
-                let row = dimensions.max(0) as u64 * 4 + 64;
-                let row = if row > page {
-                    row.next_multiple_of(page)
-                } else {
-                    page / (page / row)
-                };
-                bytes += row * (rows.max(0) as u64).min(limit as u64);
-            }
-            // another connection dropped it after the names were read
-            Err(e) if e.to_string().contains("no such table") => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(bytes)
-}
-
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.
 pub fn drop_index(conn: &Connection, name: &str) -> Result<()> {
     // with no record of the caller's own, the table must also say that it is an index's
@@ -537,7 +495,7 @@ mod tests {
 
     /// The shared copy is read with the metric of what is read, not of the transaction of the connection that asks for it.
     #[test]
-    fn an_index_made_anew_and_rolled_back_leaves_the_copy_its_metric() {
+    fn an_index_made_anew_and_rolled_back_leaves_the_copy_its_center() {
         let (path, conn, session) = indexed("anew", "WAL");
         drop((conn, session));
         let conn = Connection::open(&path).unwrap();
@@ -551,8 +509,20 @@ mod tests {
         create_index(&conn, "i", "t", "v", 2, Metric::Cosine).unwrap();
         conn.execute_batch("ROLLBACK").unwrap();
         let shared = session.used.lock()["humemdb_vector_i"].shared.clone();
-        let cosine = shared.store.read().coder.as_ref().map(|c| c.cosine());
-        assert_eq!(cosine, Some(false));
+        let center: Option<Vec<u8>> = shared
+            .store
+            .read()
+            .coder
+            .as_ref()
+            .map(|c| c.center().iter().flat_map(|x| x.to_le_bytes()).collect());
+        let kept: Vec<u8> = conn
+            .query_row(
+                "SELECT v FROM humemdb_vector_i_meta WHERE k = 'center'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(center, Some(kept));
         drop(conn);
         std::fs::remove_file(path).unwrap();
     }

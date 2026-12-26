@@ -312,7 +312,7 @@ fn the_default_scans_1500_selected_rows_and_gives_the_index_plans_answer() {
     let chosen = e.steps.iter().find(|s| s.kind == "choose").unwrap();
     assert_eq!(
         chosen.sql.as_deref().unwrap().lines().next().unwrap(),
-        "-- scan: 1500 rows selected, a scan when 100000 or fewer"
+        "-- scan: 1500 rows selected, a scan when 10000 or fewer"
     );
     let got = scan.cypher(statement, &params).unwrap().to_values();
     assert_eq!(got.len(), 25);

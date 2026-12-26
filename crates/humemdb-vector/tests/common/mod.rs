@@ -59,7 +59,7 @@ impl Drop for Dir {
     }
 }
 
-/// Every search above `exact_up_to` rows walks the graph.
+/// A search for more than `exact_up_to` allowed rows walks the graph, and so does each search for all rows.
 pub fn open_with(path: &Path, exact_up_to: usize, effort: usize) -> Connection {
     let c = Connection::open(path).unwrap();
     c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
@@ -103,6 +103,23 @@ pub fn search(c: &Connection, q: &[f32], k: usize) -> Result<Vec<(i64, f64)>> {
         c.prepare_cached("SELECT rowid, distance FROM humemdb_vector_search('i', ?1, ?2)")?;
     let rows = s.query_map(params![blob(q), k as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
+}
+
+/// The `k` nearest rows of the table by comparing every one, without the index.
+#[allow(dead_code)] // not every test target compares with it
+pub fn nearest(c: &Connection, q: &[f32], k: usize, metric: Metric) -> Vec<i64> {
+    let metric = match metric {
+        Metric::Cosine => "cosine",
+        Metric::L2 => "l2",
+    };
+    c.prepare_cached(
+        "SELECT id FROM t WHERE v IS NOT NULL ORDER BY vector_distance(v, ?1, ?2) LIMIT ?3",
+    )
+    .unwrap()
+    .query_map(params![blob(q), metric, k as i64], |r| r.get(0))
+    .unwrap()
+    .collect::<Result<_>>()
+    .unwrap()
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> f64 {

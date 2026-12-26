@@ -947,7 +947,7 @@ How search differs from Neo4j:
 
 ### Exact or approximate
 
-A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, while the column holds fewer than 256 different vectors, where a filter selects 10,000 rows or fewer, and in a database in memory.
+A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 10,000 rows or fewer, and in a database in memory.
 
 - The graph is made when the column holds 256 vectors that are clearly different, and each write after that changes it, in the same transaction. A search sees the rows of its own transaction.
 - The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.

@@ -26,9 +26,7 @@ use diskann_quantization::CompressInto;
 use diskann_quantization::algorithms::Transform;
 use diskann_quantization::algorithms::transforms::NullTransform;
 use diskann_quantization::distances;
-use diskann_quantization::minmax::{
-    Data, DataMutRef, DataRef, MinMaxCosineNormalized, MinMaxL2Squared, MinMaxQuantizer,
-};
+use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxL2Squared, MinMaxQuantizer};
 use diskann_quantization::num::Positive;
 use diskann_utils::Reborrow;
 use diskann_vector::distance::Metric;
@@ -57,7 +55,7 @@ const ALONE: u32 = 1_000;
 const NONE: u32 = u32::MAX;
 /// The error of a graph that has no slot left.
 pub(crate) const FULL: &str = "an index holds at most 2147483647 rows";
-/// The largest number, up or down, that is coded for l2: the library's distances multiply two of them, once for each dimension, in
+/// The largest number, up or down, that is coded: the library's distances multiply two of them, once for each dimension, in
 /// `f32`.
 const LARGEST: f64 = 1e15;
 /// The most threads a build is ever given.
@@ -86,22 +84,25 @@ pub(crate) fn code_bytes(dim: usize) -> usize {
 }
 
 /// 8-bit codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
-/// well as the first. For l2 the codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
+/// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
 /// overflow. A row more than [`LARGEST`] times as far out as is usual is coded as one that is not so far.
+///
+/// For cosine the rows are of length 1, and their squared l2 distance is twice the cosine distance: the order is the same. The product
+/// of two codes would lose the difference between rows that point almost the same way. A zero vector has no direction and is at cosine
+/// distance 1 from every row, but halfway in l2, before rows that are nearer: it is coded as the point opposite the center.
 pub(crate) struct Coder {
     quantizer: MinMaxQuantizer,
     dim: usize,
     cosine: bool,
-    /// empty for cosine
     center: Vec<f32>,
     scale: f64,
 }
 
 impl Coder {
     pub(crate) fn new(dim: usize, cosine: bool, center: Vec<f32>, scale: f64) -> ANNResult<Self> {
-        if !center.is_empty() && center.len() != dim {
+        if center.len() != dim {
             return Err(err("a center of other dimensions"));
         }
         let width = NonZeroUsize::new(dim).ok_or_else(|| err("no dimensions"))?;
@@ -122,43 +123,32 @@ impl Coder {
         &self.center
     }
 
-    #[cfg(test)]
-    pub(crate) fn cosine(&self) -> bool {
-        self.cosine
-    }
-
     pub(crate) fn encode(&self, v: &[f32]) -> ANNResult<Arc<[u8]>> {
         if v.len() != self.dim {
             return Err(ANNError::message("wrong dimension"));
         }
         let mut out = vec![0u8; code_bytes(self.dim)];
         let code = DataMutRef::<BITS>::from_canonical_front_mut(&mut out, self.dim).map_err(err)?;
-        if self.center.is_empty() {
-            self.quantizer.compress_into(v, code).map_err(err)?;
-        } else {
-            let v: Vec<f32> = v
-                .iter()
-                .zip(&self.center)
-                .map(|(x, c)| {
-                    let x = (f64::from(*x) - f64::from(*c)) * self.scale;
-                    x.clamp(-LARGEST, LARGEST) as f32
-                })
-                .collect();
-            self.quantizer
-                .compress_into(v.as_slice(), code)
-                .map_err(err)?;
-        }
+        let nowhere = self.cosine && v.iter().all(|x| *x == 0.0);
+        let v: Vec<f32> = v
+            .iter()
+            .zip(&self.center)
+            .map(|(x, c)| {
+                let x = if nowhere { -c } else { *x };
+                let x = (f64::from(x) - f64::from(*c)) * self.scale;
+                x.clamp(-LARGEST, LARGEST) as f32
+            })
+            .collect();
+        self.quantizer
+            .compress_into(v.as_slice(), code)
+            .map_err(err)?;
         Ok(out.into())
     }
 
     fn distance(&self, x: &[u8], y: &[u8]) -> Option<f32> {
         let x = DataRef::<BITS>::from_canonical_front(x, self.dim).ok()?;
         let y = DataRef::<BITS>::from_canonical_front(y, self.dim).ok()?;
-        let d: distances::Result<f32> = if self.cosine {
-            MinMaxCosineNormalized::evaluate(x, y)
-        } else {
-            MinMaxL2Squared::evaluate(x, y)
-        };
+        let d: distances::Result<f32> = MinMaxL2Squared::evaluate(x, y);
         d.ok()
     }
 }
@@ -700,11 +690,7 @@ fn index(
     threads: Option<NonZeroUsize>,
 ) -> ANNResult<DiskANNIndex<Provider>> {
     use graph::config::{Builder, MaxDegree};
-    let metric = if coder.cosine {
-        Metric::CosineNormalized
-    } else {
-        Metric::L2
-    };
+    let metric = Metric::L2;
     let mut config = Builder::new(
         DEGREE,
         MaxDegree::new(MAX_DEGREE),

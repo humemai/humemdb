@@ -1020,12 +1020,8 @@ fn start(
     drop(rows);
 
     let (middle, usual) = graph::middle(&sample, meta.dimensions, cosine).map_err(fail)?;
-    let (center, scale) = if cosine {
-        (Vec::new(), 1.0)
-    } else {
-        (middle.clone(), 1.0 / usual)
-    };
-    let coder = Arc::new(Coder::new(meta.dimensions, cosine, center, scale).map_err(fail)?);
+    let scale = 1.0 / usual;
+    let coder = Arc::new(Coder::new(meta.dimensions, cosine, middle.clone(), scale).map_err(fail)?);
     let start = Node {
         id: 0,
         code: coder.encode(&middle).map_err(fail)?,

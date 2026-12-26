@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{DIM, Dir, Rng, blob, check, create, insert, open, open_with, search};
+use common::{DIM, Dir, Rng, blob, check, create, insert, nearest, open, open_with, search};
 use humemdb_vector::{Metric, compared_all, create_index, drop_index};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
@@ -205,11 +205,10 @@ fn rows_replaced_on_another_column_do_not_pile_up() {
 
 /// How many of 30 walks of an l2 index find 9 of the 10 rows that comparing every row finds.
 fn right_walks(dir: &Dir, c: &Connection, mut query: impl FnMut() -> Vec<f32>) -> usize {
-    let exact = open_with(&dir.db(), usize::MAX, 0);
     (0..30)
         .filter(|_| {
             let q = query();
-            let right = search(&exact, &q, 10).unwrap();
+            let right = nearest(c, &q, 10, Metric::L2);
             let before = compared_all();
             let got = search(c, &q, 10).unwrap();
             assert_eq!(
@@ -218,7 +217,7 @@ fn right_walks(dir: &Dir, c: &Connection, mut query: impl FnMut() -> Vec<f32>) -
                 "every row was compared {}",
                 dir.db().display()
             );
-            got.iter().filter(|g| right.contains(g)).count() >= 9
+            got.iter().filter(|g| right.contains(&g.0)).count() >= 9
         })
         .count()
 }
@@ -764,13 +763,12 @@ fn rows_that_are_nearly_the_same_do_not_start_the_graph() {
         }
         assert_eq!(code_rows(&c), 1300 + 1, "{metric:?}");
         // the exact answers of the same index, and the walked ones
-        let exact = open_with(&dir.db(), usize::MAX, 0);
         let (mut found, mut of) = (0, 0);
         for _ in 0..50 {
             let q = r.vector();
-            let right = search(&exact, &q, 10).unwrap();
+            let right = nearest(&c, &q, 10, metric);
             let got = search(&c, &q, 10).unwrap();
-            found += got.iter().filter(|g| right.contains(g)).count();
+            found += got.iter().filter(|g| right.contains(&g.0)).count();
             of += right.len();
         }
         assert!(found * 10 >= of * 9, "{metric:?}: {found} of {of}");
@@ -1114,6 +1112,78 @@ fn rows_unlike_the_first_ones_are_found_as_well() {
     }
 }
 
+/// The start point and the l2 center are set once, from the first rows. Data that moves on, until no row is left that is like the
+/// first ones, is still found: each step puts a row a little further away and deletes the oldest.
+#[test]
+fn rows_that_move_away_from_the_first_ones_step_by_step_are_found() {
+    for metric in [Metric::L2, Metric::Cosine] {
+        let dir = Dir::new(&format!("moves-{metric:?}"));
+        let mut r = Rng(11);
+        let c = open(&dir.db());
+        create(&c, metric);
+        let at = |r: &mut Rng, id: i64| -> Vec<f32> {
+            let away = id as f32 * 0.01;
+            r.vector()
+                .iter()
+                .enumerate()
+                .map(|(d, x)| x + if d % 2 == 0 { away } else { -away })
+                .collect()
+        };
+        let window = 1000;
+        for id in 1..=8 * window {
+            let v = at(&mut r, id);
+            insert(&c, id, &v);
+            if id > window {
+                c.execute("DELETE FROM t WHERE id = ?1", [id - window])
+                    .unwrap();
+            }
+            if id % (2 * window) == 0 {
+                let right = (0..30)
+                    .filter(|i| {
+                        let q = at(&mut r, id - i * 30);
+                        let want = nearest(&c, &q, 10, metric);
+                        let before = compared_all();
+                        let got = search(&c, &q, 10).unwrap();
+                        assert_eq!(compared_all(), before, "every row was compared");
+                        got.iter().filter(|g| want.contains(&g.0)).count() >= 9
+                    })
+                    .count();
+                println!("{metric:?} after {id} rows: {right} of 30");
+                assert!(right >= 27, "{metric:?} after {id} rows: {right} of 30");
+            }
+        }
+    }
+}
+
+/// An embedding that failed is often all zeros. For cosine such a row is at distance 1 from everything: many of them do not take the
+/// places of nearer rows, also where those are not very near.
+#[test]
+fn many_zero_vectors_with_cosine_push_no_row_out() {
+    let dir = Dir::new("zeros");
+    let mut r = Rng(5);
+    let c = open(&dir.db());
+    create(&c, Metric::Cosine);
+    for id in 1..=400 {
+        let mut v: Vec<f32> = r.vector().iter().map(|x| x * 0.1).collect();
+        v[0] += 1.0;
+        insert(&c, id, &v);
+        insert(&c, 1000 + id, &[0.0; DIM]);
+    }
+    let mut right = 0;
+    for _ in 0..30 {
+        let mut q: Vec<f32> = r.vector().iter().map(|x| x * 0.1).collect();
+        q[0] += 0.3;
+        q[1] += 1.0;
+        let want = nearest(&c, &q, 10, Metric::Cosine);
+        assert!(want.iter().all(|id| *id < 1000), "{want:?}");
+        let before = compared_all();
+        let got = search(&c, &q, 10).unwrap();
+        assert_eq!(compared_all(), before, "every row was compared");
+        right += usize::from(got.iter().filter(|g| want.contains(&g.0)).count() >= 9);
+    }
+    assert!(right >= 27, "{right} of 30");
+}
+
 /// The ways SQLite writes an integer: in a record, 8 bytes; as a key of a row, in groups of 7 bits.
 fn as_sqlite_writes(id: i64) -> [Vec<u8>; 2] {
     let mut varint = vec![(id & 0x7f) as u8];
@@ -1369,13 +1439,12 @@ fn huge_and_tiny_numbers() {
             assert!(got.iter().any(|g| g.0 == id), "{metric:?} {x}: {got:?}");
             assert!(got[0].1.is_finite(), "{metric:?} {x}: {got:?}");
         }
-        let exact = open_with(&dir.db(), usize::MAX, 0);
         let right = (0..30)
             .filter(|_| {
                 let q = r.vector();
-                let want = search(&exact, &q, 10).unwrap();
+                let want = nearest(&c, &q, 10, metric);
                 let got = search(&c, &q, 10).unwrap();
-                got.iter().filter(|g| want.contains(g)).count() >= 9
+                got.iter().filter(|g| want.contains(&g.0)).count() >= 9
             })
             .count();
         assert!(right >= 27, "{metric:?}: {right}");

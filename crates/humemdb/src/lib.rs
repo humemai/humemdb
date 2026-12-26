@@ -2940,8 +2940,6 @@ struct Connection {
     seen: Arc<Seen>,
     /// The writer, not a reader.
     writer: bool,
-    /// [`Options::search_scan_up_to`], for the size of the page cache.
-    compare_up_to: usize,
     /// A connection of the read-only transactions: its state may be older than the newest, so
     /// what it reads of the mapping is not shared with other connections.
     snapshot: Cell<bool>,
@@ -2966,11 +2964,6 @@ struct Connection {
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
     last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
-    /// What the file looked like when [`Connection::fit_vector_cache`] last measured the vector
-    /// indexes (page count, `data_version`, this connection's `total_changes`), so that a search
-    /// measures them again only after something changed, including inserts that reuse free pages
-    /// (#578).
-    fitted: Cell<(i64, i64, i64, i64)>,
     /// The names that the mapping last read for this connection could find rows of in the open
     /// graph under (see [`catalog::watched`]); empty for a file with no open graph.
     watched: RefCell<Vec<(bool, String)>>,
@@ -2980,11 +2973,6 @@ struct Connection {
     /// connection's `total_changes` it was measured at, and the hash.
     held_seen: Cell<(i64, i64, i64, u64)>,
 }
-
-/// The most that a connection's page cache grows to for a vector search (1 GiB): a search that
-/// compares every row reads the whole table, and a cache smaller than it reads and checks each page
-/// again on every search (#578). A larger table is read through this much cache.
-const VECTOR_CACHE_MAX_KIB: i64 = 1024 * 1024;
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
 /// `sqlite3` (the statements of a program, and a caller's SQL, stay prepared; rusqlite's own is
@@ -3345,60 +3333,10 @@ impl Connection {
             #[cfg(feature = "analytics")]
             route_off: Cell::new(false),
             last_query: Cell::new(None),
-            fitted: Cell::new((-1, -1, -1, -1)),
             watched: RefCell::new(Vec::new()),
             watched_gen: Cell::new(0),
-            compare_up_to,
             held_seen: Cell::new((-1, -1, -1, 0)),
         })
-    }
-
-    /// Before a statement that searches a vector index: raise this connection's page cache to hold
-    /// the vectors that a search compares, up to [`VECTOR_CACHE_MAX_KIB`], and never lower it
-    /// (#578). A search that compares every row reads the whole table, so with a smaller cache every
-    /// search reads its pages again and checks each page's checksum again. SQLite allocates the cache
-    /// as pages are read, so the setting costs nothing until a search needs it. The measure
-    /// ([`humemdb_vector::compared_bytes`]) is repeated only when the page count, the
-    /// `data_version`, or this connection's own count of changes differs from the last measure,
-    /// and what was seen is recorded only after the measure succeeded, and only outside a
-    /// transaction (#588). An error, a cancellation
-    /// by [`Progress`] included, is returned and the statement does not run.
-    fn fit_vector_cache(&self, sql: &str) -> Result<()> {
-        if !sql.contains("humemdb_vector_search(") {
-            return Ok(());
-        }
-        let pages: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
-        let version: i64 = self
-            .conn
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        // the schema version is what a rollback of a dropped or created table puts back, so a
-        // measure taken inside a transaction that was rolled back is not trusted afterwards
-        let schema: i64 = self
-            .conn
-            .query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-        let seen = (pages, version, self.conn.total_changes() as i64, schema);
-        if seen == self.fitted.get() {
-            return Ok(());
-        }
-        let bytes = humemdb_vector::compared_bytes(&self.conn, self.compare_up_to)?;
-        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX / 2);
-        // the pages hold the vectors with a little over them
-        let want = ((bytes + bytes / 16) / 1024 + 1).min(VECTOR_CACHE_MAX_KIB);
-        let size: i64 = self.conn.query_row("PRAGMA cache_size", [], |r| r.get(0))?;
-        let page: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        // a negative size is KiB, a positive one is pages
-        let have = if size < 0 { -size } else { size * page / 1024 };
-        if want > have {
-            self.conn
-                .execute_batch(&format!("PRAGMA cache_size = -{want}"))?;
-        }
-        // what a transaction measured may be rolled back, and SQLite can then reuse the schema
-        // version, so that the record would match a state it never described: only the committed
-        // state is recorded, and a search inside a transaction measures again when it differs
-        if self.conn.is_autocommit() {
-            self.fitted.set(seen);
-        }
-        Ok(())
     }
 
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
@@ -4248,8 +4186,6 @@ impl Connection {
 
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
-        // every SQL statement over a vector index, on the writer or a reader, fits the cache
-        self.fit_vector_cache(sql)?;
         self.seen.touched.store(false, Ordering::Relaxed);
         let mut st = self
             .statements
@@ -4512,7 +4448,7 @@ impl Connection {
     /// compiled program depends on ([`catalog::mapping`]): SQL on this or another connection may
     /// write such a row with no schema change. A file with nothing to watch pays for a borrow. Else
     /// `data_version` (another connection's commits) and `total_changes` (this one's) tell when to
-    /// look again, as [`Connection::fit_vector_cache`] does; the lookups are one seek each in the
+    /// look again; the lookups are one seek each in the
     /// index on `kind`. What was seen is recorded only outside a transaction, which may be rolled
     /// back.
     fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
@@ -5338,7 +5274,6 @@ impl Connection {
                         }
                         _ => unreachable!("matched as a query or a choice"),
                     };
-                    self.fit_vector_cache(sql)?;
                     let mut st = self.statements.take(&self.conn, sql)?;
                     let mut found = st.query(rusqlite::params_from_iter(bind_refs(&given, b)))?;
                     // the labels of the last node read: the text of a mapped node's labels is the

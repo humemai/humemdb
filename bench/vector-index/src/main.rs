@@ -32,25 +32,20 @@ fn read(path: &Path, from: usize, n: usize) -> Res<(usize, Vec<Vec<u8>>)> {
     Ok((dim, rows))
 }
 
-fn open(path: &Path, exact_up_to: usize, effort: usize) -> Res<Connection> {
-    open_on(path, exact_up_to, effort, 0)
+fn open(path: &Path, effort: usize) -> Res<Connection> {
+    open_on(path, effort, 0)
 }
 
-fn open_on(
-    path: &Path,
-    exact_up_to: usize,
-    effort: usize,
-    build_threads: usize,
-) -> Res<Connection> {
+fn open_on(path: &Path, effort: usize, build_threads: usize) -> Res<Connection> {
     let c = Connection::open(path)?;
     c.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     c.execute_batch("PRAGMA synchronous = NORMAL")?;
     register_tuned(
         &c,
         Tuning {
-            exact_up_to,
             effort,
             build_threads,
+            ..Tuning::default()
         },
     )?;
     Ok(c)
@@ -103,8 +98,11 @@ fn load(c: &Connection, rows: &[Vec<u8>], first: i64) -> Res<()> {
     Ok(())
 }
 
-fn answers(c: &Connection, queries: &[Vec<u8>]) -> Res<(Vec<Vec<i64>>, f64)> {
-    let mut search = c.prepare("SELECT rowid FROM humemdb_vector_search('i', ?1, 10)")?;
+const WALK: &str = "SELECT rowid FROM humemdb_vector_search('i', ?1, 10)";
+const COMPARE_ALL: &str = "SELECT id FROM t ORDER BY vector_distance(v, ?1, 'cosine') LIMIT 10";
+
+fn answers(c: &Connection, sql: &str, queries: &[Vec<u8>]) -> Res<(Vec<Vec<i64>>, f64)> {
+    let mut search = c.prepare(sql)?;
     let mut all = Vec::new();
     let mut ms = Vec::new();
     for q in queries {
@@ -123,10 +121,10 @@ fn answers(c: &Connection, queries: &[Vec<u8>]) -> Res<(Vec<Vec<i64>>, f64)> {
 fn graph_memory(path: &Path, query: &Path, n: u64) -> Res<()> {
     let (dim, q) = read(query, 0, 1)?;
     // everything that is not the graph is in use already: an exact search of another, unindexed connection
-    let c = open(path, 0, 10)?;
+    let c = open(path, 10)?;
     c.query_row("SELECT count(v) FROM t", [], |_| Ok(()))?;
     let before = memory()?;
-    answers(&c, &q)?;
+    answers(&c, WALK, &q)?;
     println!(
         "memory of the graph: {} bytes per row ({dim} dimensions)",
         memory()?.saturating_sub(before) / n
@@ -152,7 +150,7 @@ fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()
         "rows" => 0,
         n => n.parse().map_err(|_| "HOW: rows, or a number of threads")?,
     };
-    let c = open_on(&path, usize::MAX, 0, threads)?;
+    let c = open_on(&path, 0, threads)?;
     c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")?;
     if how == "rows" {
         create_index(&c, "i", "t", "v", dim, Metric::Cosine)?;
@@ -179,9 +177,9 @@ fn build(base: &Path, queries: &Path, n: usize, dir: &Path, how: &str) -> Res<()
         );
     }
     println!("build {how}: {seconds:.1} s");
-    let (exact, _) = answers(&c, &queries)?;
+    let (exact, _) = answers(&c, COMPARE_ALL, &queries)?;
     for effort in [50, 200] {
-        let (found, _) = answers(&open(&path, 0, effort)?, &queries)?;
+        let (found, _) = answers(&open(&path, effort)?, WALK, &queries)?;
         println!(
             "build {how}: effort {effort}: recall@10 {:.4}",
             recall(&found, &exact)
@@ -233,7 +231,7 @@ fn main() -> Res<()> {
             "plain.sqlite"
         });
         remove_database(&path);
-        let c = open(&path, usize::MAX, 0)?;
+        let c = open(&path, 0)?;
         c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")?;
         if with_index {
             create_index(&c, "i", "t", "v", dim, Metric::Cosine)?;
@@ -257,7 +255,7 @@ fn main() -> Res<()> {
     }
 
     let path = dir.join("indexed.sqlite");
-    let (exact, p50) = answers(&open(&path, usize::MAX, 0)?, &queries)?;
+    let (exact, p50) = answers(&open(&path, 0)?, COMPARE_ALL, &queries)?;
     println!("exact search p50 {p50:.2} ms");
     // in a process of its own, whose allocator holds nothing of the writes above
     let status = std::process::Command::new(std::env::current_exe()?)
@@ -269,7 +267,7 @@ fn main() -> Res<()> {
         return Err("the memory run failed".into());
     }
     for effort in EFFORTS {
-        let (found, p50) = answers(&open(&path, 0, effort)?, &queries)?;
+        let (found, p50) = answers(&open(&path, effort)?, WALK, &queries)?;
         println!(
             "effort {effort}: recall@10 {:.4}, search p50 {p50:.3} ms",
             recall(&found, &exact)

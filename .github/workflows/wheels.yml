@@ -15,10 +15,10 @@ name: wheels
 # minutes to compile on a runner with an empty cache and about 3 with a warm one, so pull requests, pushes
 # to main, and the schedule build through sccache on the repository's GitHub Actions cache; it keeps one
 # entry per compiled file, so a run writes only what changed, and the runs on main keep it warm for pull
-# requests. A run started by hand is the release build and uses no cache: release.yml publishes only the
-# wheels of such a run, so that no published wheel holds an object that another job could have written to
-# the shared cache. The organization is on GitHub Team (60 concurrent jobs, 5 on macOS), so the legs run
-# in parallel (#384).
+# requests, which only read it (SCCACHE_GHA_RW_MODE). A run started by hand is the release build and uses
+# no cache: release.yml publishes only the wheels of such a run, so that no published wheel holds an
+# object that another job could have written to the shared cache. The organization is on GitHub Team (60
+# concurrent jobs, 5 on macOS), so the legs run in parallel (#384).
 
 on:
   push:
@@ -46,6 +46,11 @@ on:
 
 permissions:
   contents: read
+
+# Pull requests read the sccache entries and save none: theirs filled the 10 GB limit of the Actions
+# cache. maturin-action passes SCCACHE_* variables into the Linux containers too.
+env:
+  SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
 
 # A newer push to a pull request replaces its run. Runs on main are never cancelled: two merges
 # close together cancelled each other's full matrix, so each push to main finishes its own.

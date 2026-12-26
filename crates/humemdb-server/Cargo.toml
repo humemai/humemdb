@@ -24,7 +24,9 @@ humemdb = { path = "../humemdb" }
 # Reads the labels and relationship types of /v1/schema from the graph that the engine writes out.
 humemdb-cypher = { path = "../humemdb-cypher" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+# float_roundtrip: a float of a request is the one that was sent, to the last bit, as in a parameter
+# of the embedded library.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.55.0", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [features]

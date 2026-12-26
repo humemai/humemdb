@@ -104,6 +104,47 @@ fn every_value_round_trips() {
 }
 
 #[test]
+fn a_float_arrives_to_the_last_bit() {
+    let folder = Folder::new("floats");
+    let server = Server::start(&folder.file(), &[]);
+    // a plain reading of JSON is off by one in the last place for some of these
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    for _ in 0..200 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let f = f64::from_bits(x);
+        if !f.is_finite() {
+            continue;
+        }
+        let body =
+            format!(r#"{{"query": "SELECT ? = CAST(? AS REAL)", "params": [{f:?}, "{f:?}"]}}"#);
+        let (status, answer) = server.send("POST", "/v1/sql", Some(common::TOKEN), &[], &body);
+        assert_eq!((status, &answer["rows"]), (200, &json!([[1]])), "{f:?}");
+        let got = rows(&server, "/v1/sql", "SELECT ?", json!([f]))[0][0].as_f64();
+        assert_eq!(got.map(f64::to_bits), Some(f.to_bits()), "{f:?}");
+    }
+}
+
+#[test]
+fn a_view_of_a_dropped_table_leaves_the_schema_readable() {
+    let folder = Folder::new("broken-view");
+    let server = Server::start(&folder.file(), &[]);
+    for ddl in [
+        "CREATE TABLE gone(a)",
+        "CREATE TABLE kept(a)",
+        "CREATE VIEW v AS SELECT * FROM gone",
+        "DROP TABLE gone",
+    ] {
+        server.ok("/v1/sql", json!({"query": ddl}));
+    }
+    let (status, schema) = server.get("/v1/schema");
+    assert_eq!(status, 200, "{schema}");
+    assert_eq!(schema["tables"][0]["columns"][0]["name"], "a", "{schema}");
+    assert!(schema["tables"][1]["error"].is_string(), "{schema}");
+}
+
+#[test]
 fn vectors_nodes_and_relationships() {
     let folder = Folder::new("graph");
     let server = Server::start(&folder.file(), &[]);

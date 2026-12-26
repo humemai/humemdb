@@ -1,15 +1,16 @@
 //! `GET /v1/schema`: the tables, labels, relationship types, and indexes, all of one state.
 
-use humemdb::{Database, Error, Rows, Transaction};
+use humemdb::{Database, Error, Rows, Transaction, Value};
 use humemdb_cypher::graph_ddl::{self, Element, Statement};
 use serde_json::{Value as Json, json};
 
 use crate::{engine, values};
 
 const TABLES: &str = "\
-SELECT m.name, m.type, p.name, p.type FROM pragma_table_list AS m, pragma_table_info(m.name) AS p \
-WHERE m.schema = 'main' AND m.type <> 'shadow' AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-AND m.name NOT LIKE 'humemdb\\_%' ESCAPE '\\' ORDER BY m.name, p.cid";
+SELECT name, type FROM pragma_table_list WHERE schema = 'main' AND type <> 'shadow' \
+AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\' ORDER BY name";
+
+const COLUMNS: &str = "SELECT name, type FROM pragma_table_info(?) ORDER BY cid";
 
 const INDEXES: &str = "\
 SELECT name, tbl_name, sql FROM main.sqlite_schema WHERE type = 'index' AND sql IS NOT NULL \
@@ -22,18 +23,24 @@ WHERE kind IN ('FULLTEXT', 'VECTOR') ORDER BY name";
 
 pub fn read(db: &Database) -> Result<Json, Error> {
     engine::read(db, |tx| {
-        let mut tables: Vec<(String, String, Vec<Json>)> = Vec::new();
+        let mut tables: Vec<Json> = Vec::new();
         for row in rows(tx, TABLES)? {
-            let [name, kind, column, declared] = &row[..] else {
-                continue;
+            let name = text(&row[0]);
+            // one table at a time: a view whose table was dropped has no columns to tell
+            let columns = match tx.query(COLUMNS, &[Value::Text(name.clone())]) {
+                Ok(columns) => columns,
+                Err(e) => {
+                    tables.push(json!({"name": name, "type": row[1], "error": e.to_string()}));
+                    continue;
+                }
             };
-            let name = text(name);
-            if tables.last().is_none_or(|t| t.0 != name) {
-                tables.push((name, text(kind), Vec::new()));
-            }
-            if let Some(table) = tables.last_mut() {
-                table.2.push(json!({"name": column, "type": declared}));
-            }
+            let columns: Vec<Json> = columns
+                .iter()
+                .map(|c| {
+                    json!({"name": values::encode(c.get(0), None), "type": values::encode(c.get(1), None)})
+                })
+                .collect();
+            tables.push(json!({"name": name, "type": row[1], "columns": columns}));
         }
         let mut indexes: Vec<Json> = rows(tx, INDEXES)?
             .into_iter()
@@ -57,10 +64,7 @@ pub fn read(db: &Database) -> Result<Json, Error> {
             types = names(&graph.edge_tables);
         }
         Ok(json!({
-            "tables": tables
-                .into_iter()
-                .map(|(name, kind, columns)| json!({"name": name, "type": kind, "columns": columns}))
-                .collect::<Vec<_>>(),
+            "tables": tables,
             "labels": labels,
             "relationship_types": types,
             "indexes": indexes,

@@ -111,4 +111,5 @@ nav:
       - Transactions and concurrency: transactions.md
       - Errors: errors.md
       - Limits for one call: call-limits.md
+      - Server: server.md
   - Limits: limits.md

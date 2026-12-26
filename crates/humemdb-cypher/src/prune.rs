@@ -92,7 +92,7 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
 }
 
 /// The direct subexpressions of an expression (not the plan of an `EXISTS`).
-fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
+pub(crate) fn subexprs(e: &mut SExpr) -> Vec<&mut SExpr> {
     match e {
         SExpr::Column { .. }
         | SExpr::Out(_)

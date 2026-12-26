@@ -265,7 +265,7 @@ pub(crate) fn walk_mut<'p>(p: &'p mut Plan, name: &str) -> Option<&'p mut WalkPl
 }
 
 /// The column of the walk `walk` that the term joins to `key`, when it is one of its start.
-pub(crate) fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> {
+fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> {
     let SExpr::Binary(SqlOp::Eq, a, b) = term else {
         return None;
     };

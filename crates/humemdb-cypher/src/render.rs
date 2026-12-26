@@ -551,7 +551,7 @@ impl Renderer {
             out.push(u);
         }
         // `t` holds one value here: an index by it would give the whole walk to each search
-        let t = if w.by_start { format!("+{t}") } else { t };
+        let t = if w.by_ends { format!("+{t}") } else { t };
         format!(
             "{text}) SELECT {} FROM {cte} WHERE {t} = {} AND {d} >= {}",
             out.join(", "),

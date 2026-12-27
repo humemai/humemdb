@@ -203,6 +203,16 @@ def test_non_success_status_needs_a_matching_error():
             assert "HTTP 400" in failure["error"]["message"] and "private" not in failure["error"]["message"]
 
 
+def test_unsupported_content_type_is_a_refusal():
+    def reply(request):
+        return httpx2.Response(415, text="Unsupported Media Type: Content-Type must be application/json")
+
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(reply)) as client:
+        failure = _forward(client, b'{"jsonrpc":"2.0","id":1,"method":"ping"}')
+    assert failure["id"] == 1
+    assert "HTTP 415" in failure["error"]["message"] and "saved" not in failure["error"]["message"]
+
+
 def test_a_file_named_mcp(tmp_path):
     done = subprocess.run(
         [sys.executable, "-m", "humemdb", "mcp", "SELECT 1"], cwd=tmp_path, capture_output=True, timeout=60

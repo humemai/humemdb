@@ -98,6 +98,8 @@ def _failure(request_id: str | int | None, status: int) -> dict:
         return _error(request_id, -32602, "HumemDB rejected the request (HTTP 400). Check the parameters.")
     if status == 413:
         return _error(request_id, -32000, "Request exceeds the server's size limit (HTTP 413).")
+    if status == 415:
+        return _error(request_id, -32600, "HumemDB rejected the request's content type (HTTP 415).")
     return _error(
         request_id, -32000, "No valid reply from HumemDB. A write may have been saved. Check before resending."
     )

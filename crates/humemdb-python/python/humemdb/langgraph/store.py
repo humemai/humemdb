@@ -71,6 +71,20 @@ def _condition(value, *, literal=False):
     return value
 
 
+def _terms(value):
+    """Yield decoded strings and exact JSON numbers, including integers wider than SQLite's."""
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from _terms(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _terms(child)
+    elif isinstance(value, str):
+        yield value
+    elif value is not None:
+        yield json.dumps(value)
+
+
 def _number(value):
     if isinstance(value, (int, Decimal)):
         return Decimal(value)
@@ -263,13 +277,8 @@ class HumemDBStore(Database, BaseStore):
         if op.index is False:
             self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", (item_id,))
         else:
-            # Tokenize decoded text. JSON escaping would turn the first word after a newline into nword.
-            self._db.execute(
-                """INSERT OR REPLACE INTO langgraph_fts(rowid, body)
-                   SELECT ?, group_concat(CASE WHEN type IN ('true','false') THEN type ELSE atom END, ' ')
-                   FROM json_tree(?) WHERE atom IS NOT NULL""",
-                (item_id, value),
-            )
+            body = " ".join(_terms(json.loads(value)))
+            self._db.execute("INSERT OR REPLACE INTO langgraph_fts(rowid, body) VALUES (?, ?)", (item_id, body))
         self._db.execute("DELETE FROM langgraph_vectors WHERE item_id=?", (item_id,))
         if vectors:
             self._db.executemany(

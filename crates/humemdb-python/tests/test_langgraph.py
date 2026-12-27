@@ -343,3 +343,9 @@ def test_filter_operands_and_decimal_context():
             {"count": {"$gt": Decimal("1")}},
         ):
             assert [x.key for x in store.search(ns, filter=condition)] == ["a"]
+
+
+def test_full_text_preserves_large_json_numbers():
+    with HumemDBStore(":memory:") as store:
+        store.put(("a",), "k", {"history": [{"account": 12345678901234567890}, True, None]})
+        assert [item.key for item in store.search(("a",), query="12345678901234567890")] == ["k"]

@@ -332,6 +332,10 @@ fn run_outside(call: &str) -> humemdb::Error {
 /// What to do about several statements in one call.
 const SCRIPT_FIX: &str = "run a script with executescript()";
 
+/// What to do when another process holds the file.
+const SHARE_FIX: &str = "another process is writing to the file: send the statement again, or let \
+    `humemdb serve FILE` own the file and connect to its URL, so that several programs share it";
+
 /// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
 /// engine's stable `code` and, where there is advice, `fix`; a statement error of Cypher also
 /// carries Neo4j's code as `neo4j_code`.
@@ -341,6 +345,12 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     let code = e.code();
     let fix = match &e {
         E::Sqlite(rusqlite::Error::MultipleStatement) => Some(SCRIPT_FIX.to_owned()),
+        // the writers of one process share one `Database`: another process holds the file
+        E::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == rusqlite::ErrorCode::DatabaseBusy =>
+        {
+            Some(SHARE_FIX.to_owned())
+        }
         e => e.fix().map(|fix| for_python(fix.to_owned())),
     };
     let neo4j_code = match &e {
@@ -1849,6 +1859,16 @@ impl Connection {
         Ok(cur)
     }
 
+    /// Several SQL and Cypher statements as one transaction (`humemdb._batch`).
+    fn batch<'py>(
+        slf: Bound<'py, Self>,
+        statements: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        slf.py()
+            .import("humemdb._batch")?
+            .call_method1("batch", (slf, statements))
+    }
+
     /// Run SQL statements separated by semicolons, without parameters.
     fn executescript(slf: Py<Self>, py: Python<'_>, sql_script: &str) -> PyResult<Cursor> {
         slf.get().run(py, |t| match t {
@@ -2412,6 +2432,11 @@ impl Cursor {
         };
         slf.try_borrow_mut()?.store_many(changes, last);
         Ok(slf.clone())
+    }
+
+    /// The first row, without a fetch: what `$step` of a batch reads.
+    fn _first<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.rows.get(0).map(|row| sql_row(py, row)).transpose()
     }
 
     fn fetchone<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {

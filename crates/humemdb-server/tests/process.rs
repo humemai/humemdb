@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{Folder, Server, TOKEN, program, try_send};
@@ -119,6 +119,28 @@ fn writes_wait_in_a_line_and_then_say_busy() {
         assert_eq!(status, 200, "{answer}");
     });
     assert_eq!(server.sql("SELECT count(*) FROM t").1["rows"], json!([[1]]));
+}
+
+/// Long reads of some callers leave a connection for the short read of another, also on a machine with few cores.
+#[test]
+fn a_short_read_does_not_wait_for_long_ones() {
+    let folder = Folder::new("long-reads");
+    let server = with_table(&folder, &["--time-limit", "600"]);
+    let ended = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let (status, answer) = server.sql(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000000) SELECT count(*) FROM n",
+                );
+                ended.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(status, 200, "{answer}");
+            });
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.sql("SELECT 1").0, 200);
+        assert_eq!(ended.load(Ordering::SeqCst), 0);
+    });
 }
 
 #[test]

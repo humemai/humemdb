@@ -58,8 +58,9 @@ pub enum Query {
 pub fn options(durability: Durability, stop: Arc<AtomicBool>) -> Options {
     let mut options = Options::default().with_durability(durability);
     options.restricted = true;
-    // long reads of some callers leave connections for the short ones of others
-    options.readers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16));
+    // more than the cores of a small machine: where long reads hold every connection, a short one waits until one of them ends, and
+    // with a connection of its own it shares the cores with them
+    options.readers = 16;
     options.progress = Some(Progress {
         every: 1_000,
         check: Arc::new(move || stop.load(Ordering::Relaxed)),

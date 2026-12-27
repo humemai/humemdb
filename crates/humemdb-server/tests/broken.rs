@@ -318,7 +318,8 @@ fn tells_nothing(folder: &Folder, text: &str) -> Result<(), &'static str> {
     if text.contains(TOKEN) || text.contains(READ) {
         return Err("a token");
     }
-    if text.contains(folder.0.to_str().unwrap()) {
+    // the last part, which JSON writes as it is on every system
+    if text.contains(folder.0.file_name().unwrap().to_str().unwrap()) {
         return Err("the folder of the file");
     }
     Ok(())
@@ -329,12 +330,18 @@ fn check(folder: &Folder, server: &Server, request: &[u8], whole: bool) -> Strin
     let answer = raw(&server.address, request, whole);
     let text = String::from_utf8_lossy(&answer);
     let wrong = tells_nothing(folder, &text).err().or_else(|| {
+        let last = text.trim_start_matches("HTTP/1.1 100 Continue\r\n\r\n");
         // "HTTP/1.1 200 OK", or 1.0 to a request that says so
-        let status = text.strip_prefix("HTTP/1.").and_then(|t| t.get(2..5));
+        let status = last.strip_prefix("HTTP/1.").and_then(|t| t.get(2..5));
+        // MCP answers 200, with the error as JSON inside JSON
+        let inside = ["internal", "corrupt", "io", "open"]
+            .iter()
+            .any(|code| text.contains(&format!("\\\"code\\\":\\\"{code}\\\"")));
         match status {
-            None if answer.is_empty() && !whole => None,
+            None if last.is_empty() && !whole => None,
             None => Some("an answer that is not HTTP"),
             Some("500") => Some("a failure inside"),
+            Some(_) if inside => Some("a failure inside, over MCP"),
             Some(_) => None,
         }
     });
@@ -460,9 +467,11 @@ fn slow_and_greedy_clients_do_not_hold_the_others() {
         let first = scope.spawn(|| write(&long));
         // until it runs: a write that does not wait says so by its place in the line
         std::thread::sleep(Duration::from_millis(300));
-        let writers: Vec<_> = (0..100)
-            .map(|_| {
-                scope.spawn(|| write(&json!({"query": "INSERT INTO t VALUES (NULL)"}).to_string()))
+        let write = &write;
+        let writers: Vec<_> = (1..=100)
+            .map(|key| {
+                let body = json!({"query": "INSERT INTO t VALUES (?)", "params": [key]});
+                scope.spawn(move || (key, write(&body.to_string())))
             })
             .collect();
         let mut beside = 0;
@@ -474,20 +483,25 @@ fn slow_and_greedy_clients_do_not_hold_the_others() {
         assert!(beside > 0, "the reads waited for the write");
         assert_eq!(first.join().unwrap().0, 200);
         let answers: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
-        let written = answers.iter().filter(|a| a.0 == 200).count();
-        for (status, answer) in answers.iter().filter(|a| a.0 != 200) {
+        let (written, refused): (Vec<_>, Vec<_>) = answers.iter().partition(|(_, a)| a.0 == 200);
+        for (_, (status, answer)) in &refused {
             assert_eq!(
                 (*status, &answer["error"]["code"]),
                 (503, &json!("busy")),
                 "{answer}"
             );
         }
-        assert!(written >= 64, "{written} of a line of 64");
-        assert!(written < 100, "the line took more than its 64 places");
-        // each answered write is there, and no refused one
+        assert!(written.len() >= 64, "{} of a line of 64", written.len());
+        assert!(!refused.is_empty(), "the line took more than its 64 places");
+        // each answered write is there, and no refused one; the long write stored a number below 0
+        let keys: Vec<_> = written.iter().map(|(key, _)| json!([key])).collect();
         assert_eq!(
-            server.sql("SELECT count(*) FROM t").1["rows"],
-            json!([[written + 1]])
+            server.sql("SELECT a FROM t WHERE a > 0 ORDER BY a").1["rows"],
+            json!(keys)
+        );
+        assert_eq!(
+            server.sql("SELECT count(*) FROM t WHERE a < 0").1["rows"],
+            json!([[1]])
         );
     });
     drop(slow);

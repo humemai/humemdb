@@ -37,6 +37,73 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
   -d '{"query": "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)"}'
 ```
 
+## Python
+
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `batch`, `import_file`, and `import_arrow` stay as they are, with the same cursors, records, and exceptions.
+
+```python
+import humemdb
+from humemdb.testing import server
+
+# for a test or a notebook: a server as a process of its own, stopped when the block ends
+with server("shared.db") as running:
+    conn = humemdb.connect(running.url, token=running.token)  # or HUMEMDB_TOKEN
+    conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE note(person INTEGER REFERENCES person, text TEXT)")
+    # several statements as one transaction, on a server and on a file
+    conn.batch(
+        [
+            {"sql": "INSERT INTO person(name) VALUES (?) RETURNING id", "params": ["Ada"]},
+            {"sql": "INSERT INTO note VALUES (?, ?)", "params": [{"$step": 0, "column": "id"}, "likes tea"]},
+        ]
+    )
+    print(conn.execute("SELECT name, text FROM person JOIN note ON person = id").fetchall())
+    print(conn.cypher("MATCH (p:person) RETURN p.name AS name").data())
+    conn.close()
+```
+
+```text
+[('Ada', 'likes tea')]
+[{'name': 'Ada'}]
+```
+
+For asyncio, `humemdb.connect_async` takes a URL or a file, and the calls are awaited. The cursor or result that a call returns already has its rows. `async with` closes the connection. Tasks may share one connection. On a file their calls run one after another, and `async with conn.transaction():` makes the calls of the other tasks wait until the block ends.
+
+```python
+import asyncio
+
+
+async def main():
+    async with server("shared.db") as running:
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            add = "INSERT INTO person(name) VALUES (?)"
+            await asyncio.gather(conn.execute(add, ["Grace"]), conn.execute(add, ["Edsger"]))
+            cursor = await conn.execute("SELECT count(*) FROM person")
+            print(cursor.fetchone())
+
+
+asyncio.run(main())
+```
+
+```text
+(3,)
+```
+
+What differs on a server:
+
+| On a file | On a server |
+|---|---|
+| `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise, since a transaction does not stay open across requests: use `batch()`. To close at the end of a block, use `contextlib.closing(conn)` |
+| `read()`, `read_cypher()` | raise: connect with the read token, which can only read |
+| `explain()`, `advise()`, `property_graph()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
+| `engine` of a cursor or result | None |
+| Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
+| `import_file`, `import_arrow` | the client reads the data and sends the rows. A large file takes several requests, each a transaction of its own, and the error of a later one says how many rows are saved. `relationship=` and `on_conflict="replace"` raise |
+
+- **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`, and says whether a write was saved.
+- **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
+- A cancelled task stops waiting, but a call that has started runs to its end.
+
 ## Routes
 
 | Route | Does |

@@ -23,6 +23,45 @@ The command comes with the `humemdb` package and runs as a process of its own. O
 
 Ctrl-C and SIGTERM start no new write, let the running one finish, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
 
+## Container and program file
+
+The server also comes without Python: as a container image and as a program in one file. Both have `humemdb serve` only, not `humemdb FILE STATEMENT`, with the same engine. Added in 0.9.0.
+
+### Container
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ docker run -p 127.0.0.1:8080:8080 -e HUMEMDB_TOKEN -v humemdb:/data ghcr.io/humemai/humemdb
+```
+
+The image `ghcr.io/humemai/humemdb` is for `linux/amd64` and `linux/arm64`, with a tag for each version and `latest`. The file is `/data/memory.db`, here in the volume `humemdb`. The server runs as the user 65532, not as root, and the image has no shell.
+
+- **Port.** Inside the container the server listens on `0.0.0.0:8080`, so `-p` decides who reaches it. Keep `127.0.0.1:` in front: without it, other machines reach the port, and there is [no TLS](#https-with-a-proxy).
+- **Docker before 28.0.0.** There, `127.0.0.1:` is not enough: [hosts within the same L2 segment (for example, hosts connected to the same network switch) can reach ports published to localhost](https://docs.docker.com/engine/network/port-publishing/). Use Docker 28.0.0 or later.
+- **Options** follow the file, and the file must then be named: `... ghcr.io/humemai/humemdb /data/memory.db --time-limit 60`.
+- **A folder of yours** in place of the volume: make it first, and run as yourself, `-v "$PWD/data:/data" --user "$(id -u):$(id -g)"`.
+- **Stop.** `docker stop` sends SIGTERM, and the server closes the file. For long writes, see [Start](#start).
+
+### Program file
+
+Each [release on GitHub](https://github.com/humemai/humemdb/releases) has the program for these platforms, the file `SHA256SUMS`, and in each archive the license texts of what the program contains.
+
+| Platform | File |
+|---|---|
+| Linux x86-64, glibc 2.28 or later | `humemdb-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux Arm64, glibc 2.28 or later | `humemdb-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86-64 with musl, such as Alpine | `humemdb-VERSION-x86_64-unknown-linux-musl.tar.gz` |
+| macOS on Apple silicon | `humemdb-VERSION-aarch64-apple-darwin.tar.gz` |
+| Windows x86-64 | `humemdb-VERSION-x86_64-pc-windows-msvc.zip` |
+
+With the archive and `SHA256SUMS` in one folder (on macOS, `shasum -a 256` in place of `sha256sum`):
+
+```console
+$ sha256sum --check --ignore-missing SHA256SUMS
+$ tar -xzf humemdb-0.9.0-x86_64-unknown-linux-gnu.tar.gz
+$ ./humemdb-0.9.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
+```
+
 ## Connect
 
 Every route but `/health` needs the header `Authorization: Bearer <token>`. The token comes from `--token-file`, else from `HUMEMDB_TOKEN`, else the server makes a new one and prints it. A second, optional token from `HUMEMDB_READ_TOKEN` or `--read-token-file` can only read. A token is never a command-line argument, which other users of the machine can read.
@@ -36,6 +75,75 @@ $ humemdb serve memory.db
 $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
   -d '{"query": "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)"}'
 ```
+
+## Python
+
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, and `batch` stay as they are, with the same cursors, records, and exceptions.
+
+```python
+import humemdb
+from humemdb.testing import server
+
+# for a test or a notebook: a server as a process of its own, stopped when the block ends
+with server("shared.db") as running:
+    conn = humemdb.connect(running.url, token=running.token)  # or HUMEMDB_TOKEN
+    conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE note(person INTEGER REFERENCES person, text TEXT)")
+    # several statements as one transaction, on a server and on a file
+    conn.batch(
+        [
+            {"sql": "INSERT INTO person(name) VALUES (?) RETURNING id", "params": ["Ada"]},
+            {"sql": "INSERT INTO note VALUES (?, ?)", "params": [{"$step": 0, "column": "id"}, "likes tea"]},
+        ]
+    )
+    print(conn.execute("SELECT name, text FROM person JOIN note ON person = id").fetchall())
+    print(conn.cypher("MATCH (p:person) RETURN p.name AS name").data())
+    conn.close()
+```
+
+```text
+[('Ada', 'likes tea')]
+[{'name': 'Ada'}]
+```
+
+For asyncio, `humemdb.connect_async` takes a URL or a file, and the calls are awaited. The cursor or result that a call returns already has its rows. `async with` closes the connection. Tasks may share one connection. On a file their calls run one after another, and `async with conn.transaction():` makes the calls of the other tasks wait until the block ends.
+
+```python
+import asyncio
+
+
+async def main():
+    async with server("shared.db") as running:
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            add = "INSERT INTO person(name) VALUES (?)"
+            await asyncio.gather(conn.execute(add, ["Grace"]), conn.execute(add, ["Edsger"]))
+            cursor = await conn.execute("SELECT count(*) FROM person")
+            print(cursor.fetchone())
+
+
+asyncio.run(main())
+```
+
+```text
+(3,)
+```
+
+`batch()` on a file is a [transaction block](transactions.md): when threads share a connection, a statement of another thread runs in it, so give each thread its own `connect()`.
+
+What differs on a server:
+
+| On a file | On a server |
+|---|---|
+| `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise, since a transaction does not stay open across requests: use `batch()`. To close at the end of a block, use `contextlib.closing(conn)` |
+| `limits()` | not used: [the limits of the server](#limits) hold |
+| `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
+| `engine` of a cursor or result | None |
+| Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
+| `import_file`, `import_arrow` | raise: import before the server starts, or send the rows with `executemany` |
+
+- **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
+- **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
+- A cancelled task stops waiting, but a call that has started runs to its end.
 
 ## Routes
 
@@ -216,8 +324,31 @@ With `"read": true` a request that would write fails with `read_only`, also with
 
 ## Safety
 
-- The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a proxy with TLS in front.
+- The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a [proxy with TLS](#https-with-a-proxy) in front.
 - A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
 - It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
 - Either token can keep the server busy: a statement can use much memory and all of its time limit, one function call over megabytes of text can run past that limit, and the server does not limit how many connections a caller opens or how slowly it sends. Give a token to programs you trust with that, and let the container or the system limit the memory of the server where others share the machine.
 - Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.
+
+## HTTPS with a proxy
+
+For other machines, a proxy takes HTTPS and passes each request on to the server, which stays on the local machine. With [Caddy](https://caddyserver.com/), this is the whole `Caddyfile`:
+
+```console
+$ cat Caddyfile
+memory.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+The proxy passes the `Host` name of the request on, so tell the server to accept it:
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ humemdb serve memory.db --allow-host memory.example.com
+$ caddy run
+```
+
+For a container, give the name as `-e HUMEMDB_ALLOW_HOST=memory.example.com` to `docker run`. Clients then use `https://memory.example.com`, such as `humemdb.connect("https://memory.example.com", token=...)`.
+
+Caddy gets the certificate by itself when the name is public and reaches this machine. For a name that only your network knows, add the line `tls internal` inside the braces: Caddy then signs with its own root certificate, which each client has to trust ([how](https://caddyserver.com/docs/automatic-https#local-https)). The Python client reads the system's certificates, or the file that `SSL_CERT_FILE` names.

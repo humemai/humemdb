@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
@@ -50,6 +51,9 @@ pub fn program(args: &[&str]) -> Command {
 pub struct Server {
     pub child: Child,
     pub address: String,
+    /// What the server printed after its first line.
+    log: Arc<Mutex<String>>,
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -57,6 +61,8 @@ impl Server {
         let mut command = program(&["serve", file.to_str().unwrap(), "--listen", "127.0.0.1:0"]);
         command
             .args(args)
+            // a relative path in a statement is one in the folder of the test
+            .current_dir(file.parent().unwrap())
             .env("HUMEMDB_TOKEN", TOKEN)
             .env("HUMEMDB_READ_TOKEN", READ)
             .stderr(Stdio::piped());
@@ -69,8 +75,21 @@ impl Server {
             .1
             .to_owned();
         // the pipe stays open and empty for the rest of the server's life
-        std::thread::spawn(move || lines.for_each(drop));
-        Server { child, address }
+        let log = Arc::new(Mutex::new(String::new()));
+        let kept = log.clone();
+        let reader = std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let mut kept = kept.lock().unwrap();
+                kept.push_str(&line);
+                kept.push('\n');
+            }
+        });
+        Server {
+            child,
+            address,
+            log,
+            reader: Some(reader),
+        }
     }
 
     pub fn post(&self, path: &str, body: &Json) -> (u16, Json) {
@@ -111,6 +130,14 @@ impl Server {
             .status()
             .unwrap();
         assert!(done.success());
+    }
+
+    /// End the server at once, and give all that it printed after its first line.
+    pub fn end(&mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.reader.take().unwrap().join().unwrap();
+        self.log.lock().unwrap().clone()
     }
 
     pub fn wait(&mut self) -> ExitStatus {

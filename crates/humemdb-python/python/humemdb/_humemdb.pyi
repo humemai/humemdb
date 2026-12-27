@@ -94,27 +94,7 @@ def connect(
     duckdb: bool | None = None,
     restricted: bool | None = None,
     duckdb_memory: int | None = None,
-) -> Connection:
-    """Open a handle on the database of a file, or a new one for ":memory:".
-
-    Connecting again to a file open in this process shares its database. `readers` is the most
-    read-only connections beside the writer (4), `cache_entries` the most compiled Cypher
-    programs kept (256), `durability` what a commit promises for a file after a power cut:
-    "relaxed" (the default: WAL with synchronous=NORMAL; a power cut or an operating system crash
-    may lose the newest commits, never corrupts the file; a process crash loses none) or "strict"
-    (synchronous=FULL; the log is on the device when the commit returns). `open_graph=True` lets
-    Cypher writes use labels, relationship types, and properties that nobody declared: they go to two
-    tables that HumemDB owns (off by default, and the write is then refused). `duckdb=False` (from
-    0.7.0) keeps DuckDB off: every read runs on SQLite, no copy of the file is built, DuckDB is never
-    started, and the triggers and change log of an earlier copy are dropped at the open (on by default;
-    docs/limits.md, "Keeping DuckDB off").
-
-    The graph mapping is inferred from the tables; override it per table with the standard SQL/PGQ
-    statement `conn.execute("CREATE PROPERTY GRAPH ...")`, and read it back with
-    `Connection.property_graph()` (docs, "Tables as a graph"). A "date", "datetime", or
-    "localdatetime" column holds one standard text form; a statement that compares it is refused
-    until the SQL its message names has run (docs, "Dates and datetimes").
-    """
+) -> Connection: ...
 
 class Connection:
     @property
@@ -135,6 +115,11 @@ class Connection:
         """`cypher()` for a statement that can never write. Added in 0.9.0."""
     def executemany(self, sql: str, seq_of_parameters: Iterable[Sequence[SqlParam]]) -> Cursor:
         """Run the statement once per parameter sequence, all in one transaction."""
+    def batch(self, statements: Iterable[Mapping[str, Any]]) -> list[Any]:
+        """Several statements as one transaction: each is `{"sql": ..., "params": [...]}` or
+        `{"cypher": ..., "params": {...}}`, and a parameter `{"$step": 0, "column": "id"}` takes
+        that column in the first row of statement 0. Returns a `Cursor` for each SQL statement and
+        a `Result` for each Cypher one. If one fails, nothing is written. Added in 0.9.0."""
     def executescript(self, sql_script: str) -> Cursor:
         """Outside a block, a script of several statements is one transaction: a failure leaves none
         of the statements before it, unless it controls transactions itself (BEGIN, COMMIT,

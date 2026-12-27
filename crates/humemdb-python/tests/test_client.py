@@ -295,13 +295,14 @@ def test_a_wrong_token_and_no_server_are_told_at_connect(running):
     assert e.value.code == "open" and "humemdb serve" in e.value.fix
 
 
-def test_a_timeout_says_that_a_write_may_be_saved(running):
-    with contextlib.closing(humemdb.connect(running.url, token=running.token, timeout=0.2)) as conn:
-        with pytest.raises(humemdb.OperationalError) as e:
-            conn.execute(
-                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000000) "
-                "SELECT count(*) FROM c"
-            )
+def test_a_timeout_says_that_a_write_may_be_saved(tmp_path):
+    # the server ends the statement itself after 3 s, so that it can stop
+    with server(tmp_path / "m.db", "--time-limit", "3") as running:
+        # the first read may start DuckDB, and `connect` asks within its timeout too
+        humemdb.connect(running.url, token=running.token).close()
+        with contextlib.closing(humemdb.connect(running.url, token=running.token, timeout=1)) as conn:
+            with pytest.raises(humemdb.OperationalError) as e:
+                conn.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c")
     assert e.value.code == "timeout" and "may still have been saved" in e.value.fix
 
 

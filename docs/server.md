@@ -201,9 +201,9 @@ The [request limit](#limits) applies to the file, including a chunked upload. Th
 
 ## Import Arrow data
 
-For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. It reads any object with `__arrow_c_stream__` and writes the batches to a temporary file before sending them. If the producer fails, nothing reaches the server. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
+For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. It reads any object with `__arrow_c_stream__` and writes the batches to a temporary file before sending them. The client splits large batches by row count and size. If the producer fails, nothing reaches the server. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
 
-For HTTP, send `POST /v1/import?format=arrow&table=person&key=id` with a write token and an uncompressed Arrow IPC stream (metadata version 5, with its end marker) in the body. The stream can replace a dictionary with a new one. Dictionary deltas are refused. The request size and time limits apply as for a file.
+For HTTP, send `POST /v1/import?format=arrow&table=person&key=id` with a write token and an uncompressed Arrow IPC stream (metadata version 5, with its end marker) in the body. The stream must use the server's byte order. It can replace a dictionary with a new one. Dictionary deltas are refused. The request size and time limits apply as for a file.
 
 Each message can hold up to 1 MiB of metadata and 32 MiB of data. A batch can have up to 8,388,608 values, including the elements of a vector. The schema can have up to 4,096 columns, and the decoded text and bytes of one row can take up to 32 MiB.
 

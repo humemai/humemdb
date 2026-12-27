@@ -8,7 +8,7 @@ use arrow_array::types::{
     TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use arrow_array::{Array, RecordBatch, RecordBatchReader};
-use arrow_schema::{DataType, TimeUnit};
+use arrow_schema::{ArrowError, DataType, TimeUnit};
 use chrono::{DateTime, Datelike, NaiveDate, Timelike};
 use humemdb::{ColumnType, RowSource, Value};
 
@@ -131,6 +131,9 @@ impl<R: RecordBatchReader> RowSource for ArrowRows<R> {
             match self.reader.next() {
                 None => return Ok(None),
                 Some(Ok(batch)) => (self.batch, self.at) = (Some(batch), 0),
+                Some(Err(ArrowError::ExternalError(e))) if e.is::<humemdb::Error>() => {
+                    return Err(*e.downcast::<humemdb::Error>().unwrap());
+                }
                 Some(Err(e)) => {
                     // the last line of the traceback that the producer puts in its message
                     self.interrupted = e.to_string().trim_end().ends_with("\nKeyboardInterrupt");

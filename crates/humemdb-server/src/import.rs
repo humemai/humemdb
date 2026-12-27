@@ -60,11 +60,15 @@ pub(crate) async fn import(
             let _upload = upload;
             let _limits = limits.enter();
             if arrow {
-                let reader = Ipc::new(file).map_err(|e| Failure::new("data", e.to_string()))?;
-                let mut rows = ArrowRows::new(reader)
-                    .map_err(|e| Failure::new("misuse", e))?
-                    .with_row_limit(32 << 20);
-                s.db.import_rows(&mut rows, &options)
+                s.db.transaction(|tx| {
+                    tx.poll_progress()?;
+                    let reader = Ipc::new(file, tx)
+                        .map_err(|e| humemdb::Error::Data(e.to_string().into()))?;
+                    let mut rows = ArrowRows::new(reader)
+                        .map_err(|e| humemdb::Error::Misuse(e.into()))?
+                        .with_row_limit(32 << 20);
+                    tx.import_rows(&mut rows, &options)
+                })
             } else {
                 s.db.import_upload(&file, &options)
             }

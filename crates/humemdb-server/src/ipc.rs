@@ -18,16 +18,18 @@ fn invalid(why: &str) -> ArrowError {
     ArrowError::IpcError(why.to_owned())
 }
 
-pub(crate) struct Ipc {
+pub(crate) struct Ipc<'a, 'db> {
+    tx: &'a humemdb::Transaction<'db>,
     file: File,
     remaining: u64,
     decoder: StreamDecoder,
 }
 
-impl Ipc {
-    pub fn new(mut file: File) -> Result<Self, ArrowError> {
+impl<'a, 'db> Ipc<'a, 'db> {
+    pub fn new(mut file: File, tx: &'a humemdb::Transaction<'db>) -> Result<Self, ArrowError> {
         file.rewind()?;
         let mut reader = Self {
+            tx,
             remaining: file.metadata()?.len(),
             file,
             decoder: StreamDecoder::new(),
@@ -68,7 +70,7 @@ impl Ipc {
         self.remaining -= size as u64;
         let options = flatbuffers::VerifierOptions {
             max_apparent_size: 4 * MAX_METADATA,
-            max_tables: 16_384,
+            max_tables: 32_768,
             ..Default::default()
         };
         let message = arrow_ipc::root_as_message_with_opts(&options, &bytes[8..])
@@ -95,11 +97,15 @@ impl Ipc {
     }
 }
 
-impl Iterator for Ipc {
+impl Iterator for Ipc<'_, '_> {
     type Item = Result<RecordBatch, ArrowError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
+            // A stream can have many empty batches or dictionaries between rows.
+            if let Err(e) = self.tx.poll_progress() {
+                return Some(Err(ArrowError::ExternalError(Box::new(e))));
+            }
             match self.message() {
                 Ok(Some(batch)) => return Some(Ok(batch)),
                 Ok(None) if self.remaining == 0 => return None,
@@ -110,7 +116,7 @@ impl Iterator for Ipc {
     }
 }
 
-impl RecordBatchReader for Ipc {
+impl RecordBatchReader for Ipc<'_, '_> {
     fn schema(&self) -> SchemaRef {
         self.decoder
             .schema()
@@ -127,6 +133,9 @@ fn check(message: Message<'_>, first: bool, body: usize) -> Result<(), ArrowErro
             let schema = message
                 .header_as_schema()
                 .ok_or_else(|| invalid("missing Arrow schema"))?;
+            if !schema.endianness().equals_to_target_endianness() {
+                return Err(invalid("the Arrow stream has a different byte order"));
+            }
             let fields = schema
                 .fields()
                 .ok_or_else(|| invalid("missing Arrow fields"))?;

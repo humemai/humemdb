@@ -360,6 +360,34 @@ def test_the_calls_that_are_wrong(conn, pa):
         conn.import_arrow(pa.table([[1], [2]], names=["id", "id"]), table="t")
 
 
+def test_upload_slices_wide_and_large_arrow_batches(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    booleans = pa.record_batch([pa.nulls(1_000_000, pa.bool_())] * 9, names=[f"f{i}" for i in range(9)])
+    binary = pa.record_batch([pa.array([b"t" * 1024] * 34000)], names=["v"])
+    for batch in (booleans, binary):
+        parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+        assert len(parts) > 1
+        assert sum(part.num_rows for part in parts) == batch.num_rows
+        assert all(part.num_rows * part.num_columns <= 8 << 20 and part.nbytes <= 32 << 20 for part in parts)
+
+
+@pytest.mark.parametrize("kind", ["string_view", "binary_view"])
+def test_a_sliced_view_sends_only_its_own_bytes(pa, kind):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    value = "t" * 128
+    batch = pa.record_batch([pa.array([value] * 100, type=getattr(pa, kind)()).slice(0, 1)], names=["v"])
+    (part,) = _arrow_batches(pa, batch, _arrow_schema(pa, batch.schema))
+    assert part.nbytes < 200
+
+
+def test_a_server_cursor_keeps_its_own_error(path, pa):
+    with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
+        with pytest.raises(humemdb.NotSupportedError, match="fetchall"):
+            c.import_arrow(c.execute("SELECT 1 AS id"), table="t")
+
+
 def test_the_server_needs_a_complete_uncompressed_arrow_stream(path, pa):
     data = pa.table({"id": [1, 2]})
 

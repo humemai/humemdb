@@ -288,6 +288,41 @@ def _import_params(
     return {name: str.__str__(value) for name, value in params.items()}
 
 
+def _arrow_schema(pa, schema):
+    """IPC can include all the backing buffers of sliced view arrays. Send just the selected data."""
+    if not hasattr(pa, "string_view"):
+        return schema
+    fields = []
+    for field in schema:
+        ty = field.type
+        if pa.types.is_string_view(ty):
+            field = field.with_type(pa.large_string())
+        elif pa.types.is_binary_view(ty):
+            field = field.with_type(pa.large_binary())
+        elif pa.types.is_dictionary(ty) and pa.types.is_string_view(ty.value_type):
+            field = field.with_type(pa.dictionary(ty.index_type, pa.large_string(), ordered=ty.ordered))
+        fields.append(field)
+    return pa.schema(fields, metadata=schema.metadata)
+
+
+def _arrow_batches(pa, batch, schema):
+    # The server counts the list itself and each element. Leave space for IPC alignment.
+    width = sum(1 + field.type.list_size if pa.types.is_fixed_size_list(field.type) else 1 for field in schema)
+    limit = max(1, (8 << 20) // max(1, width))
+    offset = 0
+    while offset < batch.num_rows:
+        length = min(limit, batch.num_rows - offset)
+        while True:
+            part = batch.slice(offset, length)
+            if part.schema != schema:
+                part = part.cast(schema)
+            if part.nbytes <= 31 << 20 or length == 1:
+                break
+            length //= 2
+        yield part
+        offset += length
+
+
 def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
     """The last HTTP chunk goes only after checking the open file and the name again."""
 
@@ -767,16 +802,24 @@ class RemoteConnection:
         except ImportError:
             raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
         # A producer may fail after some batches. Finish the stream locally before sending any of it.
-        with tempfile.TemporaryFile() as file:
+        try:
+            file = tempfile.TemporaryFile()
+        except OSError as e:
+            raise refusal(embedded.DataError, f"cannot keep the Arrow stream: {e}", "data") from e
+        with file:
             rows = 0
             try:
-                reader = pa.RecordBatchReader.from_stream(data)
-                options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
-                with pa.ipc.new_stream(file, reader.schema, options=options) as stream:
-                    for batch in reader:
-                        stream.write_batch(batch)
-                        rows += batch.num_rows
+                with pa.RecordBatchReader.from_stream(data) as reader:
+                    schema = _arrow_schema(pa, reader.schema)
+                    options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
+                    with pa.ipc.new_stream(file, schema, options=options) as stream:
+                        for batch in reader:
+                            for part in _arrow_batches(pa, batch, schema):
+                                stream.write_batch(part)
+                                rows += part.num_rows
                 file.seek(0)
+            except embedded.Error:
+                raise
             except Exception as e:
                 # The producer's Python exception crosses the Arrow C stream as text.
                 if str(e).rstrip().endswith("\nKeyboardInterrupt"):

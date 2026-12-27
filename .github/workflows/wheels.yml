@@ -140,7 +140,9 @@ jobs:
           before-script-linux: &musl_cxx |
             if [ "${{ matrix.manylinux }}" = musllinux_1_2 ]; then
               mkdir -p /opt/static-cxx
-              echo 'INPUT(libstdc++.a)' > /opt/static-cxx/libstdc++.so
+              # with the C library again: rustc may name it before libstdc++, which then finds none of it in
+              # the program, where both are static
+              echo 'GROUP(libstdc++.a -lc)' > /opt/static-cxx/libstdc++.so
               echo 'GROUP(libgcc_eh.a libgcc.a)' > /opt/static-cxx/libgcc_s.so
             fi
       - name: Wait before the second try

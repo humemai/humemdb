@@ -1,5 +1,7 @@
 # Changes in 0.9.0
 
+- `humemdb serve FILE` serves one file over HTTP with JSON, so that several programs and agents share it: a token, a second read-only token, batches as one transaction, and one line of writes ([server](docs/server.md), [#1000](https://github.com/humemai/humemdb/issues/1000)).
+- Agents such as Claude Code, Codex, and Cursor connect to `humemdb serve` through MCP at `POST /mcp`, with the tools `schema`, `read`, and `write`; the read token does not see `write` ([setup](docs/server.md#agents-mcp), [#1001](https://github.com/humemai/humemdb/issues/1001)).
 - A vector index can hold float16 vectors, which take about half the space: 1,537 bytes instead of 3,072 for a vector of 768 numbers ([#658](https://github.com/humemai/humemdb/issues/658)). Write `type = 'float16'` in the `WITH` of `CREATE VECTOR INDEX`, `` `vector.type`: 'float16' `` in Cypher, or pgvector's `halfvec_cosine_ops` or `halfvec_l2_ops`. Cypher writes and imports convert by themselves, and in SQL the new function `vector16(x)` does. An index without a type is float32, as before ([how](docs/cypher.md#half-size-vectors-float16)).
 - Python: `cypher()`, `advise()`, and `explain()` take any mapping as parameters, not only a `dict`. A tuple or a list raises `ProgrammingError`, which says to give parameters by name; it was a `TypeError` that did not.
 - The first vector search after opening a database reads the index into memory in about 60% of the time, measured with 1 million vectors of 128 numbers ([#1110](https://github.com/humemai/humemdb/issues/1110)).
@@ -10,6 +12,7 @@
 - Rust, in the crate `humemdb-cypher`: `NewVectorIndex` has a field `vector_type`, and so has the record of an index in a `Mapping`.
 - Every error has a stable code (`e.code()` in Rust, `error.code` in Python) and its advice as a field of its own where there is one (`fix`). In Python, Neo4j's code of a Cypher error moves from `error.code` to `error.neo4j_code`, and in Rust, the text of several `Error` variants is a `Message` instead of a `String` ([errors](docs/errors.md), [#999](https://github.com/humemai/humemdb/issues/999)).
 - A read that can never write, `conn.read()` and `conn.read_cypher()` (Rust `Database::read` and `read_cypher`), and `connect(path, restricted=True)` (`Options::restricted`), which refuses `ATTACH`, `VACUUM`, extensions, temporary objects, and most PRAGMAs. A read-only transaction refuses a write with the code `read_only` (Rust `Error::ReadOnly`, no longer `Error::Misuse`) ([reads](docs/transactions.md#a-read-that-cannot-write), [#997](https://github.com/humemai/humemdb/issues/997)).
+- A time limit, a row limit, and a size limit for one call, `humemdb.limits` (Rust `Limits`), with `truncated` on a cut result, and a memory limit for DuckDB, `connect(path, duckdb_memory=...)` (`Options::duckdb_memory`) ([limits for one call](docs/call-limits.md), [#998](https://github.com/humemai/humemdb/issues/998)).
 
 # Changes in 0.8.1
 

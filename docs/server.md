@@ -1,0 +1,222 @@
+# Server
+
+`humemdb serve` lets several programs and agents share one HumemDB file: one process owns the file, and the others ask it over HTTP with JSON. Added in 0.9.0. The embedded library stays as it is.
+
+## Start
+
+```console
+$ humemdb serve memory.db
+humemdb serve: a new token (set HUMEMDB_TOKEN to keep one): 4f1c...
+humemdb serve: memory.db on http://127.0.0.1:8080
+```
+
+The command comes with the `humemdb` package and runs as a process of its own. One server serves one file, and a second one on the same file stops with an error that names the first. The server keeps a lock file beside the database, `memory.db-server-lock`, and says in `memory.db-server-lock-owner` who holds it. To run a statement on a file that is named `serve`, write `./serve`.
+
+| Option | What it does | Default |
+|---|---|---|
+| `--listen ADDRESS:PORT` | where to listen | `127.0.0.1:8080` |
+| `--allow-host NAME` | a `Host` name to accept besides `localhost`, `127.0.0.1`, and `[::1]`; repeat it for more, or set `HUMEMDB_ALLOW_HOST` (separated by commas) | none |
+| `--token-file PATH`, `--read-token-file PATH` | read a token from a file | |
+| `--durability relaxed` or `strict` | [what a commit promises](transactions.md#durability) | `relaxed` |
+| `--write-wait SECONDS` | how long a write waits for the writes before it | 5 |
+| `--time-limit SECONDS`, `--row-limit ROWS`, `--answer-limit BYTES`, `--request-limit BYTES` | [the limits of one request](#limits) | 30, 10,000, 32 MiB, 10 MiB |
+
+Ctrl-C and SIGTERM start no new write, let the running one finish, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
+
+## Connect
+
+Every route but `/health` needs the header `Authorization: Bearer <token>`. The token comes from `--token-file`, else from `HUMEMDB_TOKEN`, else the server makes a new one and prints it. A second, optional token from `HUMEMDB_READ_TOKEN` or `--read-token-file` can only read. A token is never a command-line argument, which other users of the machine can read.
+
+```console
+$ export HUMEMDB_TOKEN=secret HUMEMDB_READ_TOKEN=look
+$ humemdb serve memory.db
+```
+
+```console
+$ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
+  -d '{"query": "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)"}'
+```
+
+## Routes
+
+| Route | Does |
+|---|---|
+| `POST /v1/sql` | one SQL statement: `{"query": ..., "params": [...]}` |
+| `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
+| `POST /v1/batch` | several statements as one transaction |
+| `GET /v1/schema` | tables, labels, relationship types, and indexes |
+| `POST /mcp` | [tools for agents](#agents-mcp) |
+| `GET /health` | `{"ok": true}` when reads work and writes move; no token, no data |
+
+An answer of one statement has `columns`, `rows`, and `truncated`. An SQL `INSERT`, `UPDATE`, or `DELETE` adds `changes` and `last_insert_rowid`, a Cypher write adds `counters`, and Cypher may add `notices`.
+
+```http
+POST /v1/cypher
+{"query": "MATCH (p:person {name: $name}) RETURN p.name AS name", "params": {"name": "Ada"}}
+
+{"columns":["name"],"rows":[["Ada"]],"truncated":false}
+```
+
+In a batch, each statement has `sql` or `cypher`, and `params`. A parameter `{"$step": 0, "column": "id"}` takes the value of that column in the first row of statement 0. If a statement fails, or the step has no row, nothing of the batch is written.
+
+```http
+POST /v1/batch
+{"statements": [
+  {"sql": "INSERT INTO person(name) VALUES (?) RETURNING id", "params": ["Ada"]},
+  {"sql": "INSERT INTO note(person, text) VALUES (?, ?)", "params": [{"$step": 0, "column": "id"}, "likes tea"]}
+]}
+
+{"results":[{"changes":1,"columns":["id"],"last_insert_rowid":1,"rows":[[1]],"truncated":false},{"changes":1,"columns":[],"last_insert_rowid":1,"rows":[],"truncated":false}]}
+```
+
+`BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent: a transaction does not stay open across requests. Use a batch.
+
+## Values
+
+A value that JSON holds exactly is plain JSON. Any other is an object with one key that starts with `$`, the same in both directions.
+
+| Value | JSON |
+|---|---|
+| null, boolean, text, list, map | itself |
+| integer up to 2^53, finite float | a number (`1` is an integer, `1.0` a float) |
+| larger integer | `{"$int": "9007199254740993"}` |
+| infinity, or a float that must stay one | `{"$float": "Infinity"}`, `{"$float": "1.0"}` |
+| bytes | `{"$bytes": "<base64>"}` |
+| float32 vector | `{"$vector": [0.1, 0.2]}` |
+| date, datetime | `{"$date": "2026-12-25"}`, `{"$datetime": "2026-12-25T11:00:00+00:00"}` |
+| node, relationship | a map with `_labels` or `_type` |
+| a map of yours with a key that starts with `$` | `{"$map": {...}}` |
+
+JavaScript writes the float `1.0` as `1`, so send `$float` where the difference matters. SQL has no booleans, dates, lists, or vectors of its own: it stores a boolean as 0 or 1, a date as its text, and a vector as bytes, and gives them back so, as the library does. A list or a map is a parameter of Cypher only. Cypher gives a datetime with `Z` back as `+00:00`. A stored map whose only key is `$date` or `$datetime`, with a date as its text, comes back as that date.
+
+## Agents (MCP)
+
+Agents such as Claude Code, Codex, and Cursor connect through `POST /mcp` (the [Model Context Protocol](https://modelcontextprotocol.io/) over streamable HTTP, without sessions). Several agents then share one memory. Start the server with a token of your own, so that it stays the same:
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ humemdb serve memory.db
+```
+
+### Claude Code
+
+For all your projects (the token is written into Claude Code's settings file):
+
+```console
+$ claude mcp add --transport http --scope user humemdb http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $HUMEMDB_TOKEN"
+```
+
+For one project, in `.mcp.json` at its root, which holds the name of the variable and not the token:
+
+```json
+{
+  "mcpServers": {
+    "humemdb": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {"Authorization": "Bearer ${HUMEMDB_TOKEN}"}
+    }
+  }
+}
+```
+
+### Codex
+
+```console
+$ codex mcp add humemdb --url http://127.0.0.1:8080/mcp --bearer-token-env-var HUMEMDB_TOKEN
+```
+
+This writes the following into `~/.codex/config.toml`. Codex reads the token from the variable when it runs.
+
+```toml
+[mcp_servers.humemdb]
+url = "http://127.0.0.1:8080/mcp"
+bearer_token_env_var = "HUMEMDB_TOKEN"
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project. Cursor needs `HUMEMDB_TOKEN` in its environment.
+
+```json
+{
+  "mcpServers": {
+    "humemdb": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {"Authorization": "Bearer ${env:HUMEMDB_TOKEN}"}
+    }
+  }
+}
+```
+
+### Tools
+
+| Tool | Does |
+|---|---|
+| `schema` | what `GET /v1/schema` gives |
+| `read` | one statement that only reads: `sql` or `cypher`, and `params` |
+| `write` | one statement, also one that writes. The read token does not see it |
+
+`params` and the values of an answer are written as [on the other routes](#values). A statement that fails gives a result with `isError` and the [error](#errors) with its `fix`, which the agent can act on.
+
+An agent reads an answer whole, so it is short: at most 1,000 rows and 50,000 characters, cut between rows, with `"truncated": true` and a `note`. A write is never cut: it is saved whole, and only the rows of its answer are left out. A schema that is too long leaves out the graph's definition first, then what does not fit.
+
+The server tells each agent to search before a task, to save after it, and to find words with full-text search. In a new file it suggests this table, which you can also make yourself:
+
+```python
+import humemdb
+
+conn = humemdb.connect(":memory:")  # or the file, or the URL of the server
+conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory USING fts5(text, tokenize = 'porter unicode61')")
+conn.execute("INSERT INTO memory(text) VALUES (?)", ["Ada likes green tea"])
+print(conn.execute("SELECT text FROM memory WHERE memory MATCH ? ORDER BY rank LIMIT 10", ['"teas" OR "bob"']).fetchall())
+```
+
+```text
+[('Ada likes green tea',)]
+```
+
+## Errors
+
+Every route answers an error in one shape, and the status says what kind it is:
+
+```json
+{"error":{"code":"unauthorized","message":"a token is needed","fix":"send the header Authorization: Bearer <token>"}}
+```
+
+`fix` is there when HumemDB has advice. The [codes of the library](errors.md) apply, and the server adds these:
+
+| Code | Status | What happened |
+|---|---|---|
+| `unauthorized` | 401 | no token, or a wrong one |
+| `forbidden` | 403 | a `Host` or an `Origin` that the server does not answer to, or a statement that a [restricted database](transactions.md) refuses |
+| `read_only` | 403 | the read token was used for something that writes |
+| `not_found`, `method` | 404, 405 | no such route, or not with this method |
+| `timeout` | 408 | the request ran longer than the time limit: it was stopped, and nothing was written |
+| `too_large` | 413 | the request is over the size limit |
+| `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, or the server is stopping: nothing was written |
+
+Writes run one at a time, first come, first served. A write that the client gave up on may still be saved: check before you send it again.
+
+## Limits
+
+The operator sets the limits when the server starts, and a request may lower them for itself, never raise them.
+
+| Limit | Option | In a request | Default |
+|---|---|---|---|
+| how long a request runs | `--time-limit SECONDS` | `timeout_s` | 30 seconds |
+| rows of one answer | `--row-limit ROWS` | `max_rows` | 10,000 |
+| size of the values in an answer | `--answer-limit BYTES` | `max_bytes` | 32 MiB |
+| size of the request | `--request-limit BYTES` | | 10 MiB |
+
+A request over the time limit fails with `timeout`. An answer over the row or size limit is cut after the last row that fits and says `"truncated": true`; a write whose answer is cut is still saved. In a batch the time and the size are for all statements together, and the row limit is for each. Waiting for other writes counts for `--write-wait`, not for the time limit.
+
+With `"read": true` a request that would write fails with `read_only`, also with the token that may write.
+
+## Safety
+
+- The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a proxy with TLS in front.
+- A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
+- It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
+- Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.

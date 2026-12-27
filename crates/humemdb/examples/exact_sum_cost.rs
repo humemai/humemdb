@@ -31,7 +31,7 @@ fn main() {
         .nth(1)
         .map_or(10_000_000, |a| a.parse().expect("rows"));
     let check_rows = rows.min(1_000_000);
-    let con = BenchDuck::open(None, false).expect("open DuckDB");
+    let con = BenchDuck::open(None, false, None).expect("open DuckDB");
     emit(
         json!({"kind": "versions", "duckdb": con.query_row("SELECT version()", [], |r| r.get::<_, String>(0)).unwrap(),
         "sqlite": rusqlite::version(), "rows": rows}),

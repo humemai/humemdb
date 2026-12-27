@@ -1,0 +1,34 @@
+[package]
+name = "humemdb-server"
+version = "0.8.1"
+description = "humemdb serve: HTTP with JSON over one HumemDB file, so that several programs share it"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The program for machines without Python: `humemdb serve FILE` and nothing else.
+[[bin]]
+name = "humemdb"
+path = "src/main.rs"
+# the library crate has the same name, and `cargo doc` would write both to one folder
+doc = false
+
+[dependencies]
+# No default features: HTTP/1 only, and none of axum's JSON, form, or logging parts.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23.1"
+getrandom = "0.4.4"
+humemdb = { path = "../humemdb" }
+# Reads the labels and relationship types of /v1/schema from the graph that the engine writes out.
+humemdb-cypher = { path = "../humemdb-cypher" }
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# float_roundtrip: a float of a request is the one that was sent, to the last bit, as in a parameter
+# of the embedded library.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+tokio = { version = "1.55.0", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[features]
+analytics = ["humemdb/analytics"]

@@ -70,6 +70,7 @@ mod fileid;
 mod fork_safe;
 mod fts;
 mod import;
+mod limits;
 #[cfg(feature = "analytics")]
 #[doc(hidden)]
 pub use copy_life::copy_threads;
@@ -125,6 +126,7 @@ pub use humemdb_cypher::write::Counters;
 #[doc(hidden)]
 pub use import::{ColumnType, RowSource};
 pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
+pub use limits::{Limits, LimitsScope};
 #[cfg(feature = "analytics")]
 pub use routing::{Engine, Routed};
 pub use rows::{CellRef, Row, Rows};
@@ -157,15 +159,34 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a call that the caller's [`Progress`] check stopped fails with: SQLite's `SQLITE_INTERRUPT`.
 pub(crate) fn interrupted() -> Error {
+    if limits::fired() {
+        return Error::timeout();
+    }
     Error::Sqlite(rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
         Some("interrupted".to_owned()),
     ))
 }
 
+/// Asked by SQLite while a statement runs: whether the time of the call ([`Limits`]), or the time
+/// that the router gave the statement, is up.
+fn time_is_up() -> bool {
+    limits::stop_now() || routed_time_is_up()
+}
+
+#[cfg(feature = "analytics")]
+use routing::time_is_up as routed_time_is_up;
+
+/// Without DuckDB there is no router to give a statement a time.
+#[cfg(not(feature = "analytics"))]
+fn routed_time_is_up() -> bool {
+    false
+}
+
 /// Whether the caller's check stopped what failed with `e`.
 fn is_interrupt(e: &Error) -> bool {
-    matches!(e, Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted)
+    matches!(e, Error::Timeout(_))
+        || matches!(e, Error::Sqlite(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::OperationInterrupted)
 }
 
 /// A check that SQLite makes while a statement runs, for a caller that must be able to stop it
@@ -253,6 +274,9 @@ pub struct Options {
     /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
     /// feature does: one without it leaves them as they are). From 0.7.0.
     pub duckdb: bool,
+    /// The most memory, in bytes, that DuckDB takes for the analytical copy; `None` is DuckDB's
+    /// own default, 80% of the machine's memory. SQLite's memory is not counted. Added in 0.9.0.
+    pub duckdb_memory: Option<u64>,
     /// For a database that callers who are not trusted send statements to: every connection
     /// refuses `ATTACH`, `DETACH`, `VACUUM`, loading extensions, temporary tables, views, and
     /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
@@ -314,6 +338,7 @@ impl Default for Options {
             durability: Durability::Relaxed,
             open_graph: false,
             duckdb: true,
+            duckdb_memory: None,
             restricted: false,
         }
     }
@@ -688,6 +713,12 @@ impl Database {
 
     pub fn open_with(path: impl AsRef<Path>, options: Options) -> Result<Database> {
         check_floor()?;
+        if options.duckdb_memory == Some(0) {
+            return Err(Error::Misuse(Message::with_fix(
+                "duckdb_memory is 0 bytes: ",
+                "leave it out for DuckDB's own limit, or give a number of bytes",
+            )));
+        }
         let path = path.as_ref().to_path_buf();
         let target = path
             .to_str()
@@ -867,7 +898,7 @@ impl Database {
                 shared_by_threads: AtomicBool::new(false),
                 foreign_keys: AtomicBool::new(true),
                 #[cfg(feature = "analytics")]
-                analytics: analytics::State::default(),
+                analytics: analytics::State::with_memory(options.duckdb_memory),
                 #[cfg(feature = "analytics")]
                 missed: worth::Missed::default(),
                 #[cfg(feature = "analytics")]
@@ -967,6 +998,13 @@ impl Database {
             }
             return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
         }
+        // refused by its first word, without waiting for a connection
+        if sql_kind(start) != Kind::Read
+            && !explains_a_read(start)
+            && first_word(sql).is_some_and(|w| STATEMENT_WORDS.contains(&w.as_str()))
+        {
+            return Err(read_only_refusal());
+        }
         let mut own_state = false;
         let read = self.on_read_connection(|conn| {
             // what a vector index is, and the search in it, are read in one state; the pool ends
@@ -1028,7 +1066,9 @@ impl Database {
         // checks each page's checksum, while the writer's cache holds what it wrote and read.
         // The read is checked as on a reader: a statement that is not read only, or that reads
         // the connection's own state, is run as a statement of the writer, as it always was.
+        // (not with a time limit, which the wait for a connection looks at)
         if plain_read
+            && !limits::timed()
             && self.solo()
             && let Some(conn) = self.shared.writer.try_get()
         {
@@ -1650,7 +1690,8 @@ impl Transaction<'_> {
         } else {
             "ROLLBACK TO humemdb_call; RELEASE humemdb_call"
         };
-        self.conn.execute_batch(sql)?;
+        // on SQLite's connection: the undo of a call that the time limit stopped is not stopped
+        self.conn.conn.execute_batch(sql)?;
         if !keep {
             // a rollback can bring back or remove a temp table or an attached database
             self.conn.seen.recheck.store(true, Ordering::Relaxed);
@@ -1678,7 +1719,7 @@ impl Transaction<'_> {
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         let query = without_mark(query);
-        self.statement(query, || {
+        self.statement(None, query, || {
             let read_only = !self.conn.writer;
             match self
                 .conn
@@ -1706,7 +1747,7 @@ impl Transaction<'_> {
     /// `BEGIN`, `COMMIT`, and `ROLLBACK`, and the savepoints of its Cypher, are prepared
     /// outside this.
     fn sql<T>(&self, sql: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.statement(sql, || {
+        self.statement(Some(sql), sql, || {
             let _caller = CallerSql::mark(&self.conn.seen.caller_in_block);
             run()
         })
@@ -1717,11 +1758,30 @@ impl Transaction<'_> {
     /// rolled it back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error
     /// such as a full disk), the block is over from here on, and nothing after it runs outside
     /// the transaction.
-    fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    ///
+    /// `sql` is the SQL that it runs, `None` for Cypher, which `text` then is.
+    fn statement<T>(
+        &self,
+        sql: Option<&str>,
+        text: &str,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         self.conn.block_open()?;
-        failpoints::hit("tx.statement")?;
-        let out = run();
+        limits::begin_call();
+        let out = limits::check().and_then(|()| {
+            failpoints::hit("tx.statement")?;
+            run()
+        });
         self.conn.after_write(self.shared);
+        // a write that the time limit stops, also before it starts or between the statements of
+        // a script, takes the block's transaction with it
+        if matches!(&out, Err(e) if e.code() == "timeout")
+            && self.conn.writer
+            && self.conn.in_transaction()
+            && !sql.is_some_and(|sql| self.conn.only_reads(sql))
+        {
+            let _ = self.conn.rollback();
+        }
         if self.conn.in_transaction() {
             return out;
         }
@@ -2094,18 +2154,33 @@ impl Pool {
         held: Option<&Mutex<Option<Hold>>>,
         turn: Option<Turn<'_>>,
     ) -> Result<Lease<'_>> {
+        limits::begin_call();
         let mut idle = lock(&self.idle);
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
         loop {
+            // and ends the wait when the call's time is up ([`Limits::time`])
+            if let Err(e) = limits::check() {
+                // the wake-up that ended this wait may be the only one for a free connection
+                let waiting = idle.waiting > 0;
+                drop(idle);
+                if waiting {
+                    self.freed.notify_all();
+                }
+                return Err(e);
+            }
+            let left_of_call = limits::left().unwrap_or(Duration::MAX);
             if (turn.is_some() || idle.next == 0)
                 && let Some(conn) = idle.conns.pop()
             {
+                drop(idle);
                 clear_checksum_fault();
-                return Ok(Lease {
+                let lease = Lease {
                     pool: self,
                     slot: Some(conn),
-                });
+                };
+                lease.wait_no_longer()?;
+                return Ok(lease);
             }
             if idle.open < self.max {
                 idle.open += 1;
@@ -2123,10 +2198,14 @@ impl Pool {
                     self.compare_up_to,
                     self.restricted,
                 ) {
-                    Ok(conn) => Ok(Lease {
-                        pool: self,
-                        slot: Some(Box::new(conn)),
-                    }),
+                    Ok(conn) => {
+                        let lease = Lease {
+                            pool: self,
+                            slot: Some(Box::new(conn)),
+                        };
+                        lease.wait_no_longer()?;
+                        Ok(lease)
+                    }
                     Err(e) => {
                         let mut idle = lock(&self.idle);
                         idle.open -= 1;
@@ -2154,7 +2233,7 @@ impl Pool {
                     idle.waiting += 1;
                     idle = self
                         .freed
-                        .wait_timeout(idle, left.min(TURN_TICK))
+                        .wait_timeout(idle, left.min(TURN_TICK).min(left_of_call))
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                     idle.waiting -= 1;
@@ -2163,10 +2242,18 @@ impl Pool {
             }
             let Some(held) = held else {
                 idle.waiting += 1;
-                idle = self
-                    .freed
-                    .wait(idle)
-                    .unwrap_or_else(PoisonError::into_inner);
+                idle = match limits::left() {
+                    None => self
+                        .freed
+                        .wait(idle)
+                        .unwrap_or_else(PoisonError::into_inner),
+                    Some(left) => {
+                        self.freed
+                            .wait_timeout(idle, left)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                };
                 idle.waiting -= 1;
                 continue;
             };
@@ -2196,7 +2283,7 @@ impl Pool {
             idle.waiting += 1;
             idle = self
                 .freed
-                .wait_timeout(idle, left.max(Duration::from_millis(1)))
+                .wait_timeout(idle, left.min(left_of_call).max(Duration::from_millis(1)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
             idle.waiting -= 1;
@@ -2225,6 +2312,7 @@ impl Pool {
     /// connection that was lost.
     fn put(&self, conn: Option<Box<Connection>>) {
         let conn = conn.filter(|c| !c.in_transaction() || c.rollback().is_ok());
+        let conn = conn.filter(|c| c.wait_as_before().is_ok());
         let mut idle = lock(&self.idle);
         let surplus = match conn {
             Some(c) if idle.conns.len() < self.keep => {
@@ -3032,12 +3120,15 @@ fn rows(st: &mut statements::Held<'_>, params: &[Value]) -> Result<Rows> {
         now.column_names().map(str::to_owned).collect()
     };
     let n = columns.len();
+    let only_reads = now.readonly();
     let mut out = Rows::with_columns(columns);
     while let Some(r) = next {
         for i in 0..n {
             out.push_sql(r.get_ref(i)?)?;
         }
-        out.end_row()?;
+        if !out.end_row()? && only_reads {
+            break;
+        }
         next = found.next()?;
     }
     Ok(out)
@@ -3088,6 +3179,8 @@ struct Connection {
     ended: RefCell<Option<String>>,
     /// What the authorizer saw while SQLite prepared statements here.
     seen: Arc<Seen>,
+    /// SQLite's wait for a lock was shortened to the call's time.
+    short_wait: Cell<Option<Duration>>,
     /// The writer, not a reader.
     writer: bool,
     /// A connection of the read-only transactions: its state may be older than the newest, so
@@ -3644,38 +3737,35 @@ impl Connection {
             // SQLite takes zero or less as no check at all
             Some(p) if p.every > 0 => {
                 let check = p.check.clone();
-                #[cfg(feature = "analytics")]
-                {
-                    // the clock is looked at more often than a caller with a long `every` asks for its check, and
-                    // less often than one with a short: a rollback after the time was up is not stopped too
-                    let asked = i64::from(p.every);
-                    let every = p.every.min(routing::LIMIT_EVERY_MAX);
-                    let (mut to_check, mut to_look) = (0i64, 0i64);
-                    let look = move || {
-                        to_check += i64::from(every);
-                        to_look += i64::from(every);
-                        if to_check >= asked {
-                            to_check -= asked;
-                            if check() {
-                                return true;
-                            }
+                // the clocks are looked at more often than a caller with a long `every` asks for its check, and
+                // less often than one with a short: a rollback after the time was up is not stopped too
+                let asked = i64::from(p.every);
+                let every = p.every.min(limits::LIMIT_EVERY_MAX);
+                let (mut to_check, mut to_look) = (0i64, 0i64);
+                let look = move || {
+                    to_check += i64::from(every);
+                    to_look += i64::from(every);
+                    if to_check >= asked {
+                        to_check -= asked;
+                        if check() {
+                            return true;
                         }
-                        if to_look < i64::from(routing::LIMIT_EVERY) {
-                            return false;
-                        }
-                        to_look = 0;
-                        routing::time_is_up()
-                    };
-                    conn.progress_handler(every, Some(look))?;
-                }
-                #[cfg(not(feature = "analytics"))]
-                conn.progress_handler(p.every, Some(move || check()))?;
+                    }
+                    if to_look < i64::from(limits::LIMIT_EVERY) {
+                        return false;
+                    }
+                    to_look = 0;
+                    time_is_up()
+                };
+                conn.progress_handler(every, Some(look))?;
             }
-            #[cfg(feature = "analytics")]
-            _ => conn.progress_handler(routing::LIMIT_EVERY, Some(routing::time_is_up))?,
-            #[cfg(not(feature = "analytics"))]
-            _ => {}
+            _ => conn.progress_handler(limits::LIMIT_EVERY, Some(time_is_up))?,
         }
+        // from the commit of a write on, no time limit stops the call (#998)
+        conn.commit_hook(Some(|| {
+            limits::committed();
+            false
+        }))?;
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),
             control: statements::Statements::new(CONTROL_STATEMENTS),
@@ -3686,6 +3776,7 @@ impl Connection {
             writer,
             snapshot: Cell::new(false),
             progress: progress.cloned(),
+            short_wait: Cell::new(None),
             foreign_keys: Cell::new(true),
             #[cfg(feature = "analytics")]
             log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
@@ -3698,6 +3789,30 @@ impl Connection {
             watched_gen: Cell::new(0),
             held_seen: Cell::new((-1, -1, -1, 0)),
         })
+    }
+
+    /// Let SQLite wait for another process's lock no longer than the call has ([`Limits::time`]).
+    fn wait_no_longer(&self) -> Result<()> {
+        if let Some(left) = limits::left() {
+            // a little more than is left: SQLite counts its sleeps, and a wait that gave up
+            // must be one whose time is up
+            let wait = left + Duration::from_millis(5);
+            let before: i64 =
+                self.own(|| self.conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)))?;
+            let before = Duration::from_millis(before.max(0) as u64);
+            if wait < before {
+                self.conn.busy_timeout(wait)?;
+                self.short_wait.set(Some(before));
+            }
+        }
+        Ok(())
+    }
+
+    fn wait_as_before(&self) -> Result<()> {
+        if let Some(before) = self.short_wait.take() {
+            self.conn.busy_timeout(before)?;
+        }
+        Ok(())
     }
 
     /// Run a statement of HumemDB's own that sets what a [restricted](Options::restricted)
@@ -4645,7 +4760,8 @@ impl Connection {
     /// `PRAGMA`, `ATTACH`) are not wrapped: the run before one commits, and the rest runs as
     /// SQLite runs it. Inside a transaction the text runs in it.
     fn execute_batch(&self, sql: &str) -> Result<()> {
-        let parts = if self.conn.is_autocommit() {
+        // with a time limit, also inside a transaction, so that the time is looked at between them
+        let parts = if self.conn.is_autocommit() || limits::left().is_some() {
             statements_of(sql)
         } else {
             Vec::new()
@@ -4682,9 +4798,11 @@ impl Connection {
                     self.conn.execute_batch("BEGIN IMMEDIATE")?;
                     open = true;
                 }
+                limits::check()?;
                 step(part)?;
             }
             if open {
+                limits::check()?;
                 open = false;
                 self.conn.execute_batch("COMMIT")?;
             }
@@ -4812,6 +4930,7 @@ impl Connection {
 
     /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.
     fn poll_progress(&self) -> Result<()> {
+        limits::check()?;
         match &self.progress {
             Some(p) if (p.check)() => Err(interrupted()),
             _ => Ok(()),
@@ -4907,6 +5026,15 @@ impl Connection {
         // not a read after all: this statement is not kept
         st.discard();
         Ok(None)
+    }
+
+    /// Whether SQLite says of every statement of `sql` that it does not write. `false` where it
+    /// cannot say: a text that does not prepare, and a PRAGMA, which preparing can already set.
+    fn only_reads(&self, sql: &str) -> bool {
+        statements_of(sql).iter().all(|part| {
+            first_word(part).as_deref() != Some("PRAGMA")
+                && self.conn.prepare(part).is_ok_and(|st| st.readonly())
+        })
     }
 
     /// Record that SQLite rolled the block's transaction back at this statement.
@@ -5817,7 +5945,10 @@ impl Connection {
                                 }
                             }
                         }
-                        rows.end_row()?;
+                        // a read stops where a limit cuts it; a write runs to its end
+                        if !rows.end_row()? && program.access == Access::ReadOnly {
+                            break;
+                        }
                     }
                     drop(found);
                     self.last_query.set(Some((
@@ -6589,6 +6720,64 @@ fn notice(n: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
+
+    /// A waiter for a connection that is woken as its time is up passes the wake-up on (#998).
+    #[test]
+    fn a_waiter_whose_time_is_up_wakes_the_next() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("humemdb-wake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = super::Options {
+            readers: 1,
+            duckdb: false,
+            ..Default::default()
+        };
+        let db = Database::open_with(dir.join("a.db"), options).unwrap();
+        let pool = &db.shared.readers;
+        let held = db.reader().unwrap().unwrap();
+        let waiting = |n: usize| {
+            while lock(&pool.idle).waiting < n {
+                std::thread::yield_now();
+            }
+        };
+        let (got, woke) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let time = Duration::from_millis(500);
+            let limits = crate::Limits {
+                time: Some(time),
+                ..Default::default()
+            };
+            let db = &db;
+            let first = s.spawn(move || limits.run(|| db.reader().map(drop)));
+            // the first to wait is the first that is woken
+            waiting(1);
+            let by = Instant::now() + time;
+            s.spawn(move || {
+                let lease = db.reader();
+                let _ = got.send(lease.is_ok());
+            });
+            waiting(2);
+            {
+                // the connection comes back before the first one's time is up, and the lock is
+                // kept until after it: the woken thread finds both
+                let mut held = held;
+                let mut idle = lock(&pool.idle);
+                idle.conns.extend(held.slot.take());
+                pool.freed.notify_one();
+                std::thread::sleep(by.saturating_duration_since(Instant::now()) + time / 10);
+                drop(idle);
+                // its connection is back already, and dropping it would wake a second thread
+                std::mem::forget(held);
+            }
+            assert_eq!(first.join().unwrap().unwrap_err().code(), "timeout");
+            let second = woke.recv_timeout(Duration::from_secs(10));
+            // so that a waiter left asleep ends, and the test with it
+            pool.freed.notify_all();
+            assert_eq!(second, Ok(true), "the second waiter was not woken");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_text_is_cut_into_its_statements_where_sqlite_says_they_end() {

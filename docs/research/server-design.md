@@ -162,7 +162,7 @@ Read on `main` at `8a4c3ff1`:
 | results are built whole in memory | a row limit and a size limit that stop the work early |
 | errors have no common code | a stable code on every error |
 
-Known limits that stay, and that the docs must name: four SQLite reads run at once by default, and reads that DuckDB runs go one at a time.
+Known limits that stay, and that the docs must name: 16 SQLite reads run at once (4 in an embedded database by default), and reads that DuckDB runs go one at a time.
 
 ## Left out
 

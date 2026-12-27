@@ -305,7 +305,7 @@ Every route answers an error in one shape, and the status says what kind it is:
 | `too_large` | 413 | the request is over the size limit |
 | `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, or the server is stopping: nothing was written |
 
-Writes run one at a time, first come, first served. A write that the client gave up on may still be saved: check before you send it again.
+Up to 16 reads run on SQLite at the same time, and more wait for one of them to end. Writes run one at a time, first come, first served. A write that the client gave up on may still be saved: check before you send it again.
 
 ## Limits
 

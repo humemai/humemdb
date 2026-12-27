@@ -288,7 +288,6 @@ fn main() {
         panic!("load SERVER_PROGRAM FOLDER [SECONDS]");
     };
     let time = Duration::from_secs(rest.first().map_or(5, |s| s.parse().unwrap()));
-    let readers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16));
     let folder = Path::new(folder);
     std::fs::create_dir_all(folder).unwrap();
     let file = folder.join("load.db");
@@ -318,7 +317,7 @@ fn main() {
             drop(server);
             // as many readers as the server has
             let mut options = Options::default();
-            options.readers = readers;
+            options.readers = 16;
             let db = Database::open_with(&file, options).unwrap();
             let (rate, times, cpu) = load("self", callers, time, || {
                 let db = &db;

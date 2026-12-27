@@ -2,6 +2,7 @@
 shows code or output that was not run.
 
     python docs-site/run_snippets.py python   # with the humemdb wheel installed (ci.yml)
+    python docs-site/run_snippets.py langgraph   # with the langgraph extra
     python docs-site/run_snippets.py bash     # needs git, uv, and cargo (build-docs.yml)
 
 Python blocks of a page run in order in one namespace, in an empty directory of the page. Bash
@@ -80,6 +81,12 @@ def main(wanted: str) -> None:
     # the README is read like a page: its blocks must run too (#819)
     pages = [ROOT / "README.md"] + sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
     doctests = (ROOT / "crates/humemdb/src/lib.rs").read_text(encoding="utf-8")
+    # Keep ordinary wheel checks independent of the optional agent framework.
+    if wanted == "langgraph":
+        pages = [ROOT / "docs/langgraph.md"]
+        wanted = "python"
+    elif wanted == "python":
+        pages = [page for page in pages if page.name != "langgraph.md"]
     ran = checked = 0
     failures = []
     for page in pages:
@@ -132,6 +139,6 @@ def main(wanted: str) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["python"], ["bash"]):
-        sys.exit("usage: run_snippets.py python|bash")
+    if sys.argv[1:] not in (["python"], ["bash"], ["langgraph"]):
+        sys.exit("usage: run_snippets.py python|bash|langgraph")
     main(sys.argv[1])

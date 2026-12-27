@@ -102,6 +102,12 @@ def test_per_request_metadata_without_initialize(tmp_path):
         "io.modelcontextprotocol/clientCapabilities": {},
     }
     discover = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}
+    future = {
+        **discover,
+        "id": "future",
+        "params": {"_meta": {**meta, "io.modelcontextprotocol/protocolVersion": "2099-12-31"}},
+    }
+    unknown = {**discover, "id": 0, "method": "unknown/method"}
     tools = {**discover, "id": 2, "method": "tools/list"}
     call = {
         "jsonrpc": "2.0",
@@ -110,9 +116,12 @@ def test_per_request_metadata_without_initialize(tmp_path):
         "params": {"_meta": meta, "name": "read", "arguments": {"sql": "SELECT 1"}},
     }
     with server(tmp_path / "memory.db") as running:
-        done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, discover, tools, call)
+        done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, future, unknown, discover, tools, call)
         assert done.returncode == 0, done.stderr
-        info, listed, result = map(json.loads, done.stdout.splitlines())
+        unsupported, missing, info, listed, result = map(json.loads, done.stdout.splitlines())
+        assert unsupported["id"] == "future" and unsupported["error"]["code"] == -32022
+        assert version in unsupported["error"]["data"]["supported"]
+        assert missing["id"] == 0 and missing["error"]["code"] == -32601
         assert version in info["result"]["supportedVersions"]
         assert [tool["name"] for tool in listed["result"]["tools"]] == ["schema", "read", "write"]
         assert json.loads(result["result"]["content"][0]["text"])["rows"] == [[1]]
@@ -133,7 +142,39 @@ def test_a_lost_reply_never_retries_the_write():
     assert len(calls) == 1
     assert failure["id"] == 9
     assert "may have been saved" in failure["error"]["message"]
+    assert "--request-limit" in failure["error"]["message"]
     assert "private" not in failure["error"]["message"]
+
+
+def test_unreachable_server():
+    def unreachable(request):
+        raise httpx2.ConnectTimeout("details that must stay private")
+
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(unreachable)) as client:
+        failure = _forward(client, b'{"jsonrpc":"2.0","id":0,"method":"ping"}')
+    assert failure["id"] == 0
+    message = failure["error"]["message"]
+    assert "humemdb serve" in message and "port" in message
+    assert "saved" not in message and "private" not in message
+
+
+def test_non_success_status_needs_a_matching_error():
+    def reply(request):
+        return httpx2.Response(400, json=next(bodies))
+
+    error = {"code": -32602, "message": "details that must stay private"}
+    bodies = iter(
+        [
+            {"jsonrpc": "2.0", "id": 1, "result": {}},
+            {"jsonrpc": "2.0", "id": True, "error": error},
+            {"jsonrpc": "2.0", "id": 1, "error": {"message": error["message"]}},
+        ]
+    )
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(reply)) as client:
+        for _ in range(3):
+            failure = _forward(client, b'{"jsonrpc":"2.0","id":1,"method":"ping"}')
+            assert failure["id"] == 1
+            assert "HTTP 400" in failure["error"]["message"] and "private" not in failure["error"]["message"]
 
 
 def test_a_file_named_mcp(tmp_path):

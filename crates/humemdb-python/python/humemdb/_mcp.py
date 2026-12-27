@@ -39,7 +39,7 @@ def _headers(client: httpx2.Client, method: str, params: dict) -> dict[str, str]
 
 
 def _reply(client: httpx2.Client, request: dict, response: httpx2.Response) -> dict:
-    if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0] != "application/json":
+    if response.headers.get("content-type", "").split(";")[0] != "application/json":
         raise ValueError
 
     answer = response.json(parse_constant=_reject_constant)
@@ -49,11 +49,30 @@ def _reply(client: httpx2.Client, request: dict, response: httpx2.Response) -> d
         or type(answer.get("id")) is not type(request["id"])
         or answer["id"] != request["id"]
         or ("result" in answer) == ("error" in answer)
+        or (response.status_code != 200 and "error" not in answer)
     ):
         raise ValueError
+    if "error" in answer:
+        error = answer["error"]
+        if (
+            not isinstance(error, dict)
+            or type(error.get("code")) is not int
+            or not isinstance(error.get("message"), str)
+        ):
+            raise ValueError
     if request.get("method") == "initialize" and "result" in answer:
         client.headers["MCP-Protocol-Version"] = answer["result"]["protocolVersion"]
     return answer
+
+
+def _failure(request_id: str | int | None, status: int) -> dict:
+    if status == 400:
+        return _error(request_id, -32602, "HumemDB rejected the request (HTTP 400). Check the parameters.")
+    if status == 413:
+        return _error(request_id, -32000, "Request exceeds the server's size limit (HTTP 413).")
+    return _error(
+        request_id, -32000, "No valid reply from HumemDB. A write may have been saved. Check before resending."
+    )
 
 
 def _forward(client: httpx2.Client, line: bytes) -> dict | None:
@@ -82,22 +101,26 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         return _error(request_id, -32600, "Invalid request")
     try:
         response = client.post("/mcp", content=line, headers=headers)
+    except (httpx2.ConnectError, httpx2.ConnectTimeout):
+        failure = _error(request_id, -32000, "Cannot reach HumemDB. Start humemdb serve FILE or check the port.")
+    except httpx2.RequestError:
+        failure = _error(
+            request_id,
+            -32000,
+            "The connection failed. A write may have been saved. Check before resending. "
+            "A request over the server's --request-limit can also fail this way.",
+        )
+    else:
         if response.status_code == 401:
             response.raise_for_status()
-        if response.status_code == 400:
-            failure = _error(request_id, -32602, "HumemDB rejected the request (HTTP 400). Check the parameters.")
-        elif response.status_code == 413:
-            failure = _error(request_id, -32000, "Request exceeds the server's size limit (HTTP 413).")
-        elif request_id is None and response.status_code == 202:
+        if request_id is None and response.status_code == 202:
             return None
-        elif request_id is not None:
-            return _reply(client, request, response)
-        else:
-            raise ValueError
-    except (httpx2.RequestError, ValueError, KeyError, TypeError, RecursionError):
-        failure = _error(
-            request_id, -32000, "No valid reply from HumemDB. A write may have been saved. Check before resending."
-        )
+        failure = _failure(request_id, response.status_code)
+        if request_id is not None:
+            try:
+                return _reply(client, request, response)
+            except (ValueError, KeyError, TypeError, RecursionError):
+                return failure
     if request_id is None:
         print(f"humemdb mcp: {failure['error']['message']}", file=sys.stderr)
         return None

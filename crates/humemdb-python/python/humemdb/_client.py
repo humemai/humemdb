@@ -7,6 +7,7 @@ write is never done twice.
 
 import base64
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -259,19 +260,22 @@ def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
     def stamp(info):
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
-    sent = 0
+    # A regular file can report an inaccurate size, and an edit can preserve its mtime.
+    # Check what actually went over the wire against a second read, in bounded chunks.
+    sent = hashlib.sha256()
+    checked = hashlib.sha256()
     try:
         while chunk := file.read(65536):
-            sent += len(chunk)
-            if before.st_size and sent > before.st_size:
-                break
+            sent.update(chunk)
             yield chunk
+        file.seek(0)
+        while chunk := file.read(65536):
+            checked.update(chunk)
         after = os.fstat(file.fileno())
         named = os.stat(path)
     except (OSError, ValueError) as e:
         raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
-    # Some virtual filesystems report zero even for a nonempty regular file.
-    if (before.st_size and sent != before.st_size) or stamp(before) != stamp(after) or stamp(before) != stamp(named):
+    if sent.digest() != checked.digest() or stamp(before) != stamp(after) or stamp(before) != stamp(named):
         raise refusal(
             embedded.DataError,
             f"{path} changed while it was imported: nothing was imported",
@@ -730,6 +734,8 @@ class RemoteConnection:
         params["on_conflict"] = on_conflict
         if not all(isinstance(value, str) for value in params.values()):
             raise TypeError("import options are strings")
+        # A str subclass can have its own __str__, as with a string-valued Enum.
+        params = {name: str.__str__(value) for name, value in params.items()}
         try:
             # Opening a named pipe can block even before reading its first byte.
             if not stat.S_ISREG(os.stat(path).st_mode):

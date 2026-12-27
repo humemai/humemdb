@@ -4,6 +4,7 @@ the embedded connection, and what only a server connection does."""
 import asyncio
 import contextlib
 import datetime
+import enum
 import http.server
 import json
 import math
@@ -429,7 +430,8 @@ def test_import_file_rejects_a_nul_path(remote, tmp_path):
             assert e.value.code == "data"
 
 
-def test_an_edit_during_upload_keeps_nothing(remote, tmp_path, monkeypatch):
+@pytest.mark.parametrize("restore_time", [False, True])
+def test_an_edit_during_upload_keeps_nothing(remote, tmp_path, monkeypatch, restore_time):
     source = tmp_path / "t.csv"
     source.write_bytes(b"id,name\n" + b"1,Ada\n" * 20000)
     before = source.stat()
@@ -446,9 +448,11 @@ def test_an_edit_during_upload_keeps_nothing(remote, tmp_path, monkeypatch):
                     chunks = iter(stream)
                     yield next(chunks)
                     with source.open("r+b") as f:
-                        f.seek(-4, os.SEEK_END)
-                        f.write(b"Bob\n")
-                    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns - 2_000_000_000))
+                        # Change a byte which has already gone to the server.
+                        f.seek(len(b"id,name\n"))
+                        f.write(b"2")
+                    modified = before.st_mtime_ns if restore_time else before.st_mtime_ns - 2_000_000_000
+                    os.utime(source, ns=(before.st_atime_ns, modified))
                     yield from chunks
 
             request.stream = Edited()
@@ -915,16 +919,28 @@ def test_a_file_held_by_another_process_names_serve(path):
         conn.close()
 
 
-def test_upload_without_a_reported_size(tmp_path):
+def test_import_uses_the_string_value_of_an_enum(remote, tmp_path):
+    class Label(str, enum.Enum):
+        PERSON = "person"
+
+    source = tmp_path / "people.csv"
+    source.write_bytes(b"id,name\n1,Ada\n")
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            assert conn.import_file(source, node=Label.PERSON, key="id").name == "person"
+
+
+@pytest.mark.parametrize("reported_size", [0, 1, 100])
+def test_upload_with_an_inaccurate_reported_size(tmp_path, reported_size):
     from humemdb._client import _upload
 
     source = tmp_path / "source.csv"
     source.write_bytes(b"id,name\n1,Ada\n")
     with source.open("rb") as file:
         before = os.fstat(file.fileno())
-        # Simulate a filesystem that reports zero on stat and fstat.
+        # Simulate a filesystem that reports a stable but incorrect size.
         from unittest.mock import patch
 
-        info = os.stat_result((*before[:6], 0, *before[7:]))
+        info = os.stat_result((*before[:6], reported_size, *before[7:]))
         with patch("os.fstat", return_value=info), patch("os.stat", return_value=info):
             assert b"".join(_upload(source, file, info)) == b"id,name\n1,Ada\n"

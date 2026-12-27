@@ -261,9 +261,11 @@ jobs:
 
   # `humemdb serve` without Python: the same crates and DuckDB, built by maturin in the same containers
   # (`-b bin`, which also checks the glibc floor), then packed with the licence texts. A job of its own, so
-  # that the release waits for the longer of the two builds and not for both.
+  # that the release waits for the longer of the two builds and not for both. Not on a pull request: the
+  # wheel job there checks the same server, and five more builds would slow every one down.
   program:
     needs: plan
+    if: github.event_name != 'pull_request'
     name: program (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

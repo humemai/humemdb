@@ -186,6 +186,12 @@ impl Rows {
         }
     }
 
+    /// The bytes of the rows as [`crate::Limits::bytes`] counts them; 0 where that limit was not
+    /// set.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     /// The engine that answered, `"sqlite"` or `"duckdb"`, for the Python package's `engine`. In
     /// Rust, [`Database::query_routed`](crate::Database) says it with the reason.
     #[doc(hidden)]

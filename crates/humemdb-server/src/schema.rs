@@ -22,7 +22,7 @@ SELECT DISTINCT name, kind, entity, columns FROM humemdb_objects \
 WHERE kind IN ('FULLTEXT', 'VECTOR') ORDER BY name";
 
 pub fn read(db: &Database) -> Result<Json, Error> {
-    engine::read(db, |tx| {
+    engine::snapshot(db, |tx| {
         let mut tables: Vec<Json> = Vec::new();
         for row in rows(tx, TABLES)? {
             let name = text(&row[0]);

@@ -1,10 +1,10 @@
 # Server
 
-`humemdb serve` lets several programs and agents share one HumemDB file: one process owns the file, and the others ask it over HTTP with JSON. It was added after 0.7.0, so it needs a [build from source](install.md) until the next release. The embedded library stays as it is.
+`humemdb serve` lets several programs and agents share one HumemDB file: one process owns the file, and the others ask it over HTTP with JSON. Added in 0.9.0. The embedded library stays as it is.
 
 ## Start
 
-```text
+```console
 $ humemdb serve memory.db
 humemdb serve: a new token (set HUMEMDB_TOKEN to keep one): 4f1c...
 humemdb serve: memory.db on http://127.0.0.1:8080
@@ -19,6 +19,7 @@ The command comes with the `humemdb` package and runs as a process of its own. O
 | `--token-file PATH`, `--read-token-file PATH` | read a token from a file | |
 | `--durability relaxed` or `strict` | [what a commit promises](transactions.md#durability) | `relaxed` |
 | `--write-wait SECONDS` | how long a write waits for the writes before it | 5 |
+| `--time-limit SECONDS`, `--row-limit ROWS`, `--answer-limit BYTES`, `--request-limit BYTES` | [the limits of one request](#limits) | 30, 10,000, 32 MiB, 10 MiB |
 
 Ctrl-C and SIGTERM start no new write, let the running one finish, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
 
@@ -26,13 +27,13 @@ Ctrl-C and SIGTERM start no new write, let the running one finish, and close the
 
 Every route but `/health` needs the header `Authorization: Bearer <token>`. The token comes from `--token-file`, else from `HUMEMDB_TOKEN`, else the server makes a new one and prints it. A second, optional token from `HUMEMDB_READ_TOKEN` or `--read-token-file` can only read. A token is never a command-line argument, which other users of the machine can read.
 
-```bash
-export HUMEMDB_TOKEN=secret HUMEMDB_READ_TOKEN=look
-humemdb serve memory.db
+```console
+$ export HUMEMDB_TOKEN=secret HUMEMDB_READ_TOKEN=look
+$ humemdb serve memory.db
 ```
 
-```bash
-curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
+```console
+$ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
   -d '{"query": "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)"}'
 ```
 
@@ -48,7 +49,7 @@ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 
 An answer of one statement has `columns`, `rows`, and `truncated`. An SQL `INSERT`, `UPDATE`, or `DELETE` adds `changes` and `last_insert_rowid`, a Cypher write adds `counters`, and Cypher may add `notices`.
 
-```text
+```http
 POST /v1/cypher
 {"query": "MATCH (p:person {name: $name}) RETURN p.name AS name", "params": {"name": "Ada"}}
 
@@ -57,7 +58,7 @@ POST /v1/cypher
 
 In a batch, each statement has `sql` or `cypher`, and `params`. A parameter `{"$step": 0, "column": "id"}` takes the value of that column in the first row of statement 0. If a statement fails, or the step has no row, nothing of the batch is written.
 
-```text
+```http
 POST /v1/batch
 {"statements": [
   {"sql": "INSERT INTO person(name) VALUES (?) RETURNING id", "params": ["Ada"]},
@@ -91,7 +92,7 @@ JavaScript writes the float `1.0` as `1`, so send `$float` where the difference 
 
 Every route answers an error in one shape, and the status says what kind it is:
 
-```text
+```json
 {"error":{"code":"unauthorized","message":"a token is needed","fix":"send the header Authorization: Bearer <token>"}}
 ```
 
@@ -103,6 +104,7 @@ Every route answers an error in one shape, and the status says what kind it is:
 | `forbidden` | 403 | a `Host` or an `Origin` that the server does not answer to, or a statement that a [restricted database](transactions.md) refuses |
 | `read_only` | 403 | the read token was used for something that writes |
 | `not_found`, `method` | 404, 405 | no such route, or not with this method |
+| `timeout` | 408 | the request ran longer than the time limit: it was stopped, and nothing was written |
 | `too_large` | 413 | the request is over the size limit |
 | `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, or the server is stopping: nothing was written |
 
@@ -110,7 +112,18 @@ Writes run one at a time, first come, first served. A write that the client gave
 
 ## Limits
 
-A request is at most 10 MiB (`--request-limit BYTES`).
+The operator sets the limits when the server starts, and a request may lower them for itself, never raise them.
+
+| Limit | Option | In a request | Default |
+|---|---|---|---|
+| how long a request runs | `--time-limit SECONDS` | `timeout_s` | 30 seconds |
+| rows of one answer | `--row-limit ROWS` | `max_rows` | 10,000 |
+| size of the values in an answer | `--answer-limit BYTES` | `max_bytes` | 32 MiB |
+| size of the request | `--request-limit BYTES` | | 10 MiB |
+
+A request over the time limit fails with `timeout`. An answer over the row or size limit is cut after the last row that fits and says `"truncated": true`; a write whose answer is cut is still saved. In a batch the time and the size are for all statements together, and the row limit is for each. Waiting for other writes counts for `--write-wait`, not for the time limit.
+
+With `"read": true` a request that would write fails with `read_only`, also with the token that may write.
 
 ## Safety
 

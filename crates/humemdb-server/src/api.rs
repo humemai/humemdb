@@ -11,14 +11,14 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use humemdb::{Database, Error, Type, Value};
+use humemdb::{Database, Error, Rows, Type, Value};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
 use tokio::sync::{RwLock, Semaphore};
 
 use crate::auth::{self, Access, Tokens};
-use crate::engine::{self, Answer, Limits, Query};
+use crate::engine::{self, Limits, Query};
 use crate::{schema, values};
 
 /// The most writes that wait for the one that runs; each holds its request in memory.
@@ -204,6 +204,14 @@ impl Failure {
         Failure::new("read_only", "this token can only read; nothing was written")
     }
 
+    fn only_read() -> Failure {
+        Failure::new(
+            "read_only",
+            "the request says read, and this writes; nothing was written",
+        )
+        .fix("leave out \"read\": true to write")
+    }
+
     /// The error of statement `i` of a batch.
     fn at(mut self, i: usize) -> Failure {
         self.message = format!("statement {i}: {}", self.message);
@@ -317,6 +325,9 @@ impl Lower {
 struct One {
     query: String,
     params: Option<Json>,
+    /// Refuse a statement that would write, also with the token that may.
+    #[serde(default)]
+    read: bool,
     timeout_s: Option<f64>,
     max_rows: Option<usize>,
     max_bytes: Option<usize>,
@@ -326,6 +337,8 @@ struct One {
 #[serde(deny_unknown_fields)]
 struct Batch {
     statements: Vec<Step>,
+    #[serde(default)]
+    read: bool,
     timeout_s: Option<f64>,
     max_rows: Option<usize>,
     max_bytes: Option<usize>,
@@ -394,8 +407,7 @@ fn params_of(
     })
 }
 
-fn answer(a: &Answer) -> Json {
-    let rows = &a.rows;
+fn answer(rows: &Rows) -> Json {
     let types = rows.types();
     let mut out = json!({
         "columns": rows.columns.as_ref(),
@@ -410,7 +422,7 @@ fn answer(a: &Answer) -> Json {
                 )
             })
             .collect::<Vec<_>>(),
-        "truncated": a.truncated,
+        "truncated": rows.truncated,
     });
     if let Some(n) = rows.changes {
         out["changes"] = n.into();
@@ -451,10 +463,11 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
         max_bytes: one.max_bytes,
     }
     .of(s.limits)?;
+    let only_read = one.read;
     let query = params_of(cypher, one.query, one.params, None)?;
     let (query, read) = s
         .job(move |s| {
-            let read = match engine::read(&s.db, |tx| engine::run(tx, &query, &limits)) {
+            let read = match engine::read(&s.db, &query, &limits) {
                 Ok(a) => Some(answer(&a)),
                 Err(e) if engine::writes(&e) => None,
                 Err(e) => return Err(s.failure(&e)),
@@ -465,6 +478,7 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
     let out = match read {
         Some(out) => out,
         None if access == Access::Read => return Err(Failure::read_token()),
+        None if only_read => return Err(Failure::only_read()),
         None => {
             s.write(move |s| {
                 engine::write(&s.db, &query, &limits)
@@ -479,12 +493,11 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
 
 /// The value that `{"$step": n, "column": name}` stands for: that column in the first row of the
 /// statement `n` before.
-fn step_value(done: &[Answer], n: u64, column: &str) -> Result<Value, String> {
+fn step_value(done: &[Rows], n: u64, column: &str) -> Result<Value, String> {
     let rows = &usize::try_from(n)
         .ok()
         .and_then(|n| done.get(n))
-        .ok_or_else(|| format!("$step {n} does not name an earlier statement"))?
-        .rows;
+        .ok_or_else(|| format!("$step {n} does not name an earlier statement"))?;
     let i = rows
         .columns
         .iter()
@@ -504,7 +517,7 @@ fn step_value(done: &[Answer], n: u64, column: &str) -> Result<Value, String> {
 }
 
 enum Ran {
-    Done(Vec<Answer>),
+    Done(Vec<Rows>),
     /// A statement would write, and this run could only read.
     Writes,
 }
@@ -516,9 +529,12 @@ fn statements(
     limits: &Limits,
     write: bool,
 ) -> Result<Ran, Failure> {
+    let _limits = limits.enter();
     let mut failed = None;
     let run = |tx: &humemdb::Transaction<'_>| {
-        let mut done: Vec<Answer> = Vec::with_capacity(steps.len());
+        let mut done: Vec<Rows> = Vec::with_capacity(steps.len());
+        // the size limit is one for all answers together
+        let mut bytes = limits.bytes;
         for (i, step) in steps.iter().enumerate() {
             let value = |n, column: &str| step_value(&done, n, column);
             let query = match (&step.sql, &step.cypher) {
@@ -533,14 +549,21 @@ fn statements(
                 )),
             };
             let answer = match query {
-                Ok(query) => engine::run(tx, &query, limits),
+                Ok(query) => {
+                    let _left = Limits { bytes, ..*limits }.enter();
+                    engine::run(tx, &query)
+                }
                 Err(e) => {
                     failed = Some(e.at(i));
                     return Err(Error::Rollback("a statement failed".into()));
                 }
             };
             match answer {
-                Ok(a) => done.push(a),
+                Ok(rows) => {
+                    bytes =
+                        bytes.saturating_sub(usize::try_from(rows.size()).unwrap_or(usize::MAX));
+                    done.push(rows);
+                }
                 Err(e) if !write && engine::writes(&e) => return Ok(Ran::Writes),
                 Err(e) => {
                     failed = Some(server.failure(&e).at(i));
@@ -553,7 +576,7 @@ fn statements(
     let out = if write {
         server.db.transaction(run)
     } else {
-        engine::read(&server.db, run)
+        server.db.read_transaction(run)
     };
     out.map_err(|e| failed.unwrap_or_else(|| server.failure(&e)))
 }
@@ -567,8 +590,8 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
         max_bytes: batch.max_bytes,
     }
     .of(s.limits)?;
-    let results =
-        |done: Vec<Answer>| json!({"results": done.iter().map(answer).collect::<Vec<_>>()});
+    let results = |done: Vec<Rows>| json!({"results": done.iter().map(answer).collect::<Vec<_>>()});
+    let only_read = batch.read;
     let steps = batch.statements;
     let (steps, read) = s
         .job(move |s| {
@@ -582,6 +605,7 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
     let out = match read {
         Some(out) => out,
         None if access == Access::Read => return Err(Failure::read_token()),
+        None if only_read => return Err(Failure::only_read()),
         None => {
             s.write(move |s| match statements(s, &steps, &limits, true)? {
                 Ran::Done(done) => Ok(results(done)),
@@ -621,7 +645,7 @@ async fn health(State(s): State<Arc<Server>>) -> Result<Response, Failure> {
         let turn = s.probe.clone().acquire_owned().await;
         s.job(move |s| {
             let _turn = turn;
-            engine::read(&s.db, |tx| {
+            engine::snapshot(&s.db, |tx| {
                 tx.query(
                     "SELECT count(*) FROM (SELECT 1 FROM sqlite_schema LIMIT 1)",
                     &[],

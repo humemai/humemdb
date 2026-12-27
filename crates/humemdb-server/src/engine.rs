@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use humemdb::{Database, Durability, Error, Options, Progress, Rows, Transaction, Value};
+use humemdb::{
+    Database, Durability, Error, LimitsScope, Options, Progress, Rows, Transaction, Value,
+};
 
 /// The limits of one request. A request may only lower the operator's.
 #[derive(Debug, Clone, Copy)]
@@ -25,20 +27,26 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    /// Hold the limits on this thread, for one request. The time counts from here.
+    pub fn enter(&self) -> LimitsScope {
+        let mut limits = humemdb::Limits::default();
+        limits.time = Some(self.time);
+        limits.rows = Some(self.rows);
+        limits.bytes = Some(self.bytes);
+        limits.enter()
+    }
+}
+
 /// One statement with its parameters.
 pub enum Query {
     Sql(String, Vec<Value>),
     Cypher(String, Vec<(String, Value)>),
 }
 
-pub struct Answer {
-    pub rows: Rows,
-    pub truncated: bool,
-}
-
 /// The options of the server's database: no statement reaches another file, loads an extension, or
-/// changes a setting that the other callers see ([`Options::restricted`]). `stop` stops the statements that run, so that they are
-/// rolled back.
+/// changes a setting that the other callers see ([`Options::restricted`]). `stop` stops the
+/// statements that run, so that they are rolled back.
 pub fn options(durability: Durability, stop: Arc<AtomicBool>) -> Options {
     let mut options = Options::default().with_durability(durability);
     options.restricted = true;
@@ -50,43 +58,46 @@ pub fn options(durability: Durability, stop: Arc<AtomicBool>) -> Options {
 }
 
 /// Run one statement in a transaction.
-pub fn run(tx: &Transaction<'_>, query: &Query, _limits: &Limits) -> Result<Answer, Error> {
-    let rows = match query {
+pub fn run(tx: &Transaction<'_>, query: &Query) -> Result<Rows, Error> {
+    match query {
         Query::Sql(text, params) => tx.query(text, params),
-        Query::Cypher(text, params) => {
-            let params: Vec<(&str, Value)> = params
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.clone()))
-                .collect();
-            tx.cypher(text, &params)
-        }
-    }?;
-    Ok(Answer {
-        rows,
-        truncated: false,
-    })
+        Query::Cypher(text, params) => tx.cypher(text, &by_name(params)),
+    }
 }
 
 /// One statement as its own transaction, on the writer.
-pub fn write(db: &Database, query: &Query, limits: &Limits) -> Result<Answer, Error> {
-    let rows = match query {
-        // outside a block, so that what SQLite refuses inside a transaction still runs
+pub fn write(db: &Database, query: &Query, limits: &Limits) -> Result<Rows, Error> {
+    let _limits = limits.enter();
+    match query {
         Query::Sql(text, params) => db.query(text, params),
-        Query::Cypher(..) => return db.transaction(|tx| run(tx, query, limits)),
-    }?;
-    Ok(Answer {
-        rows,
-        truncated: false,
-    })
+        Query::Cypher(text, params) => db.cypher(text, &by_name(params)),
+    }
 }
 
-/// Reads that see one state of the data and can never write. `writes` tells the error of a
+/// One statement that can never write, on SQLite or DuckDB. [`writes`] tells the error of a
 /// statement that would.
-pub fn read<T>(
+pub fn read(db: &Database, query: &Query, limits: &Limits) -> Result<Rows, Error> {
+    let _limits = limits.enter();
+    match query {
+        Query::Sql(text, params) => db.read(text, params),
+        Query::Cypher(text, params) => db.read_cypher(text, &by_name(params)),
+    }
+}
+
+/// Several reads that see one state of the data and can never write, without the limits of a
+/// request: what the server asks for itself.
+pub fn snapshot<T>(
     db: &Database,
     f: impl FnOnce(&Transaction<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     db.read_transaction(f)
+}
+
+fn by_name(params: &[(String, Value)]) -> Vec<(&str, Value)> {
+    params
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect()
 }
 
 pub fn writes(e: &Error) -> bool {

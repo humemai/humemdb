@@ -31,6 +31,29 @@ def _no_statement():
     )
 
 
+class Rows:
+    """The answer to SQL on an async connection: the cursor of `connect`, for its rows. The cursor's
+    own `execute` would run beside the turns of the tasks, so it is not here."""
+
+    _READS = frozenset(
+        ("fetchone", "fetchmany", "fetchall", "description", "rowcount", "lastrowid", "engine", "truncated", "close")
+    )
+
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def __getattr__(self, name: str):
+        if name in Rows._READS:
+            return getattr(self._cursor, name)
+        raise AttributeError(f"{name}: an async connection runs statements with await conn.execute(...)")
+
+    def __iter__(self):
+        return iter(self._cursor)
+
+    def __arrow_c_stream__(self, requested_schema=None):
+        return self._cursor.__arrow_c_stream__(requested_schema)
+
+
 class AsyncConnection:
     def __init__(self, database, options: dict):
         self._database = database
@@ -38,6 +61,7 @@ class AsyncConnection:
         self._connection = None
         self._threads = None
         self._closed = False
+        self._closing = None
         # of a file: one transaction or one call at a time. A task, and the tasks it starts, is in
         # the transaction whose mark it holds
         self._lock = asyncio.Lock()
@@ -45,6 +69,8 @@ class AsyncConnection:
         self._mine = ContextVar("humemdb_transaction", default=None)
 
     async def _open(self) -> "AsyncConnection":
+        if self._threads is not None and self._connection is None and not self._closed:
+            raise refusal(humemdb.ProgrammingError, "another task is opening this connection", "misuse")
         if self._threads is None:
             workers = _REQUESTS if humemdb._is_url(self._database) else 1
             self._threads = ThreadPoolExecutor(workers, thread_name_prefix="humemdb")
@@ -94,20 +120,20 @@ class AsyncConnection:
             return await self._run(getattr(self._connection, method), *args, **kwargs)
 
     async def execute(self, sql: str, parameters=None):
-        """As `Connection.execute`. The cursor has its rows: fetch from it without await."""
+        """As `Connection.execute`. The answer has its rows: fetch from it without await."""
         # a transaction of one task would take in the writes of the others
         if isinstance(sql, str) and is_transaction_statement(sql):
             raise _no_statement()
-        return await self._call("execute", sql, parameters)
+        return Rows(await self._call("execute", sql, parameters))
 
     async def executemany(self, sql: str, seq_of_parameters):
-        return await self._call("executemany", sql, seq_of_parameters)
+        return Rows(await self._call("executemany", sql, seq_of_parameters))
 
     async def cypher(self, query: str, parameters=None, **kwargs):
         return await self._call("cypher", query, parameters, **kwargs)
 
     async def read(self, sql: str, parameters=None):
-        return await self._call("read", sql, parameters)
+        return Rows(await self._call("read", sql, parameters))
 
     async def read_cypher(self, query: str, parameters=None, **kwargs):
         return await self._call("read_cypher", query, parameters, **kwargs)
@@ -116,7 +142,7 @@ class AsyncConnection:
         return await self._call("explain", query, parameters, **kwargs)
 
     async def batch(self, statements):
-        return await self._call("batch", statements)
+        return [Rows(r) if hasattr(r, "fetchone") else r for r in await self._call("batch", statements)]
 
     async def import_file(self, path, **kwargs):
         return await self._call("import_file", path, **kwargs)
@@ -158,6 +184,8 @@ class AsyncConnection:
                 await asyncio.shield(self._run(block.__exit__, *failed))
 
     async def close(self) -> None:
+        if self._closing is not None:
+            return await asyncio.shield(self._closing)
         if self._closed or self._connection is None:
             self._closed = True
             return
@@ -166,5 +194,11 @@ class AsyncConnection:
         # the transaction of another task, and the calls that run, end first
         async with self._turn():
             self._closed = True
-        await asyncio.to_thread(self._threads.shutdown)
-        self._connection.close()
+
+        def end():
+            self._threads.shutdown()
+            self._connection.close()
+
+        # also when this task is cancelled, and a second close() waits for it
+        self._closing = asyncio.ensure_future(asyncio.to_thread(end))
+        await asyncio.shield(self._closing)

@@ -436,6 +436,8 @@ class Cursor:
         self.connection._check_open()
         statements = [{"sql": sql, "params": _encode(_sql_params(p))} for p in seq_of_parameters]
         answers = self.connection._post("v1/batch", {"statements": statements})["results"] if statements else []
+        for answer in answers:
+            _whole(answer)
         changes = [a["changes"] for a in answers if "changes" in a]
         ids = [a["last_insert_rowid"] for a in answers if "last_insert_rowid" in a]
         self._set({})
@@ -570,6 +572,7 @@ class RemoteConnection:
                     _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
                 return answer
             error = answer["error"]
+            _ = error["code"], error["message"]
         except (ValueError, KeyError, TypeError):
             raise refusal(
                 embedded.InterfaceError,

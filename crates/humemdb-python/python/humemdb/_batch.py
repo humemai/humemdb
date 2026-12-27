@@ -1,12 +1,15 @@
 """Several statements as one transaction: ``Connection.batch`` on a file, and what both forms check."""
 
+import array
 import re
+import sys
 from collections.abc import Mapping
 
 from ._humemdb import Error, ProgrammingError
 
-# a block comment ends at its first */, and one that never does runs to the end
-BLANKS = re.compile(r"\ufeff?(?:\s|--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))*")
+# A block comment ends at its first */, and one that never does runs to the end. Nothing that matched
+# is tried a second way (`*+`), so that a long line of dashes takes no longer than its length.
+BLANKS = re.compile(r"\ufeff?(?:\s|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/|\Z))*+")
 _TRANSACTION_WORDS = {"begin", "commit", "end", "rollback", "savepoint", "release"}
 
 
@@ -66,6 +69,17 @@ def _step_value(done: list, n: int, column: str):
     return row[names.index(column)]
 
 
+def _sql_step(value, done: list):
+    """A parameter of SQL. SQL takes no lists: one that Cypher gave is a vector, sent as its bytes."""
+    value = _fill(value, done)
+    if isinstance(value, list) and value and all(isinstance(x, (int, float)) for x in value):
+        floats = array.array("f", value)
+        if sys.byteorder == "big":
+            floats.byteswap()
+        return floats.tobytes()
+    return value
+
+
 def _fill(value, done: list):
     """`value` with each ``$step`` replaced by what it names."""
     if isinstance(value, Mapping):
@@ -92,7 +106,7 @@ def batch(conn, statements) -> list:
             try:
                 if kind == "sql":
                     if params is not None and not isinstance(params, (str, Mapping)):
-                        params = [_fill(v, done) for v in params]
+                        params = [_sql_step(v, done) if isinstance(v, Mapping) else v for v in params]
                     done.append(conn.execute(text, params))
                 else:
                     if isinstance(params, Mapping):

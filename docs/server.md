@@ -89,6 +89,8 @@ asyncio.run(main())
 (3,)
 ```
 
+`batch()` on a file is a [transaction block](transactions.md): when threads share a connection, a statement of another thread runs in it, so give each thread its own `connect()`.
+
 What differs on a server:
 
 | On a file | On a server |

@@ -639,6 +639,52 @@ def test_a_service_that_is_no_humemdb(answer):
             humemdb.connect(url, token="t")
 
 
+def test_a_long_comment_takes_no_time(remote):
+    assert remote.execute("-" * 5000 + "\nSELECT 1").fetchone() == (1,)
+    assert remote.execute("/*" + "*" * 5000 + "/ SELECT 1").fetchone() == (1,)
+
+
+def test_a_vector_goes_from_step_to_step(remote, tmp_path):
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            conn.execute("CREATE TABLE doc(id INTEGER PRIMARY KEY, e BLOB)")
+            conn.cypher(
+                "CREATE VECTOR INDEX doc_e IF NOT EXISTS FOR (d:doc) ON (d.e) OPTIONS {indexConfig: "
+                "{`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}"
+            )
+            conn.cypher("CREATE (:doc {id: 1, e: [0.1, 0.2]})")
+            conn.batch(
+                [
+                    {"cypher": "MATCH (d:doc) RETURN d.e AS e"},
+                    {"sql": "INSERT INTO doc VALUES (2, ?)", "params": [{"$step": 0, "column": "e"}]},
+                ]
+            )
+            assert conn.execute("SELECT count(DISTINCT e), count(*) FROM doc").fetchone() == (1, 2)
+
+
+def test_executemany_with_a_cut_answer(tmp_path):
+    with server(tmp_path / "m.db", "--row-limit", "1") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            conn.execute("CREATE TABLE t(a)")
+            with pytest.raises(humemdb.DataError):
+                conn.executemany("INSERT INTO t VALUES (?), (?) RETURNING a", [(1, 2)])
+
+
+def test_the_answers_of_an_async_connection_run_nothing(tmp_path):
+    async def main():
+        conn = await humemdb.connect_async(tmp_path / "m.db")
+        rows = await conn.execute("SELECT 1 AS a")
+        assert rows.description[0][0] == "a" and list(rows) == [(1,)]
+        with pytest.raises(AttributeError, match="await"):
+            rows.execute("BEGIN")
+        first, second = asyncio.create_task(conn.close()), asyncio.create_task(conn.close())
+        await asyncio.gather(first, second)
+        with pytest.raises(humemdb.ProgrammingError):
+            await conn.execute("SELECT 1")
+
+    asyncio.run(main())
+
+
 def test_options_belong_to_one_kind_of_connect(tmp_path):
     with pytest.raises(TypeError, match="token"):
         humemdb.connect(tmp_path / "m.db", token="t")

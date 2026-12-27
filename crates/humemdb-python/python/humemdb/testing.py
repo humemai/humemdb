@@ -13,6 +13,7 @@ import contextlib
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -34,7 +35,11 @@ class server:
     def start(self) -> "server":
         env = {**os.environ, "HUMEMDB_TOKEN": self.token}
         env.pop("HUMEMDB_READ_TOKEN", None)
-        process = subprocess.Popen(self._command, stderr=subprocess.PIPE, text=True, errors="replace", env=env)
+        # Windows can ask a process to stop only when it leads a group of its own
+        group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        process = subprocess.Popen(
+            self._command, stderr=subprocess.PIPE, text=True, errors="replace", env=env, creationflags=group
+        )
         self._process = process
         said = []
         for line in process.stderr:
@@ -53,7 +58,7 @@ class server:
         process, self._process = self._process, None
         if process is None:
             return
-        process.terminate()
+        process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
         try:
             process.wait(60)
         except subprocess.TimeoutExpired:

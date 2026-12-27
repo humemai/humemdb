@@ -1,0 +1,106 @@
+"""Run with the langchain extra and langchain-test dependency group."""
+
+import asyncio
+
+import pytest
+
+import humemdb
+
+pytest.importorskip("langchain_tests")
+from langchain_core.embeddings import Embeddings
+from langchain_tests.integration_tests.vectorstores import VectorStoreIntegrationTests
+
+from humemdb.langchain import HumemDBVectorStore
+
+
+class TestHumemDB(VectorStoreIntegrationTests):
+    @pytest.fixture
+    def vectorstore(self, tmp_path):
+        with HumemDBVectorStore(tmp_path / "store.db", embedding=self.get_embeddings()) as store:
+            yield store
+
+
+class Drinks(Embeddings):
+    def embed_documents(self, texts):
+        return [self.embed_query(t) for t in texts]
+
+    def embed_query(self, text):
+        return [1.0, 0.0] if "tea" in text else [0.0, 1.0]
+
+
+def test_filtered_search(tmp_path):
+    db = tmp_path / "store.db"
+    with HumemDBVectorStore(db, embedding=Drinks()) as store:
+        store.add_texts(
+            ["tea"] * 220 + ["juice", "milk"],
+            [{"a.b": True}] * 220 + [{"a.b": 1, "other": None}, {"a.b": "1"}],
+        )
+        for value, expected in [(1, "juice"), ("1", "milk"), (True, "tea")]:
+            docs = store.similarity_search("tea", k=1, filter={"a.b": value})
+            assert [d.page_content for d in docs] == [expected]
+        assert [d.page_content for d in store.hybrid_search("tea", filter={"a.b": 1, "other": None})] == ["juice"]
+        assert not store.similarity_search("tea", filter={"absent": None})
+        assert not store.similarity_search("tea", filter={"' OR 1 --": "one"})
+        with pytest.raises(ValueError):
+            store.similarity_search("tea", filter={"nested": {"a": 1}})
+        assert not store.similarity_search("tea", k=0)
+        with pytest.raises(ValueError):
+            store.similarity_search("tea", k=-1)
+
+
+def test_persistence_and_indexes(tmp_path):
+    db = tmp_path / "store.db"
+    with HumemDBVectorStore.from_texts(["tea", "milk"], Drinks(), ids=["a", "b"], database=db) as store:
+        store.add_texts(["coffee"], ids=["a"])
+        store.delete([])
+        with pytest.raises((ValueError, humemdb.Error)):
+            store.add_embeddings([[1, 0], [1]], [{"data": "tea"}, {"data": "bad"}], ids=["a", "c"])
+        with pytest.raises(ValueError):
+            store.add_texts(["tea", "milk"], ids=["short"])
+        assert [doc.page_content for doc in store.get_by_ids(["a", "b", "c"])] == ["coffee", "milk"]
+    with humemdb.connect(db) as dbconn:
+        assert dbconn.execute("SELECT content FROM langchain_fts ORDER BY rowid").fetchall() == [("coffee",), ("milk",)]
+        assert (
+            dbconn.cypher("MATCH (d:langchain_documents {document_id:'a'}) RETURN d.content AS s").single()["s"]
+            == "coffee"
+        )
+    with HumemDBVectorStore(db, embedding=Drinks()) as store:
+        assert store.as_retriever(search_kwargs={"k": 1}).invoke("coffee")[0].id in ("a", "b")
+        store.delete()
+        assert store.hybrid_search("coffee") == []
+    with humemdb.connect(db) as dbconn:
+        assert dbconn.execute("SELECT count(*) FROM langchain_fts").fetchone() == (0,)
+
+
+def test_hybrid():
+    with HumemDBVectorStore(":memory:", embedding=Drinks()) as store:
+        store.add_embeddings(
+            [[1, 0], [1, 0.1], [0, 1]], [{"data": "green"}, {"data": "tea"}, {"data": "tea cup"}], ["a", "b", "c"]
+        )
+        assert [d.id for d in store.similarity_search("tea", k=2)] == ["a", "b"]
+        assert [d.id for d in asyncio.run(store.ahybrid_search("tea", k=2))] == ["b", "a"]
+        assert len(store.hybrid_search('" OR !', k=2)) == 2
+        assert [d.id for d in store.hybrid_search("", k=1)] == ["c"]
+        with pytest.raises(ValueError):
+            store.add_embeddings([[float("inf"), 0]])
+        with pytest.raises(ValueError):
+            store.add_embeddings([[]])
+
+
+def test_mem0():
+    pytest.importorskip("langchain_community")
+    provider = pytest.importorskip("mem0.vector_stores.langchain")
+    with HumemDBVectorStore(":memory:", embedding=Drinks()) as store:
+        client = provider.Langchain(client=store)
+        client.insert(
+            [[1, 0], [-1, 0]], [{"data": "first", "user_id": "a"}, {"data": "second", "user_id": "b"}], ["a", "b"]
+        )
+        assert client.get("a").payload["data"] == "first"
+        results = client.search("tea", [1, 0], filters={"user_id": "b"})
+        assert [(d.id, d.score) for d in results] == [("b", 0.0)]
+        client.update("b", [1, 0], {"data": "new"})
+        assert client.get("b").payload["data"] == "new"
+        client.delete("a")
+        assert client.get("a") is None
+        client.reset()
+        assert store.similarity_search("tea") == []

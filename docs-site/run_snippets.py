@@ -77,16 +77,19 @@ def run_bash(source: str, cwd: str) -> str:
     return done.stdout
 
 
+OPTIONAL_PAGES = ("langgraph", "langchain")
+
+
 def main(wanted: str) -> None:
     # the README is read like a page: its blocks must run too (#819)
     pages = [ROOT / "README.md"] + sorted(p for p in (ROOT / "docs").glob("*.md") if p.name not in NOT_PAGES)
     doctests = (ROOT / "crates/humemdb/src/lib.rs").read_text(encoding="utf-8")
     # Keep ordinary wheel checks independent of the optional agent framework.
-    if wanted == "langgraph":
-        pages = [ROOT / "docs/langgraph.md"]
+    if wanted in OPTIONAL_PAGES:
+        pages = [ROOT / f"docs/{wanted}.md"]
         wanted = "python"
     elif wanted == "python":
-        pages = [page for page in pages if page.name != "langgraph.md"]
+        pages = [page for page in pages if page.stem not in OPTIONAL_PAGES]
     ran = checked = 0
     failures = []
     for page in pages:
@@ -139,6 +142,6 @@ def main(wanted: str) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["python"], ["bash"], ["langgraph"]):
-        sys.exit("usage: run_snippets.py python|bash|langgraph")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("python", "bash", *OPTIONAL_PAGES):
+        sys.exit("usage: run_snippets.py python|bash|" + "|".join(OPTIONAL_PAGES))
     main(sys.argv[1])

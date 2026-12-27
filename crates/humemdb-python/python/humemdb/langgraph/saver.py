@@ -11,7 +11,7 @@ from langgraph.checkpoint.base import (
     get_checkpoint_metadata,
 )
 
-from ._database import Database
+from humemdb._database import Database
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS langgraph_checkpoints (

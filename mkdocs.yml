@@ -113,4 +113,5 @@ nav:
       - Limits for one call: call-limits.md
       - Server: server.md
       - LangGraph: langgraph.md
+      - LangChain: langchain.md
   - Limits: limits.md

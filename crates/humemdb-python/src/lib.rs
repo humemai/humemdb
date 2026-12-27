@@ -275,6 +275,9 @@ fn run_outside(call: &str) -> humemdb::Error {
     ))
 }
 
+/// What to do about several statements in one call.
+const SCRIPT_FIX: &str = "run a script with executescript()";
+
 /// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
 /// engine's stable `code` and, where there is advice, `fix`; a statement error of Cypher also
 /// carries Neo4j's code as `neo4j_code`.
@@ -282,7 +285,10 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     use humemdb::Error as E;
     let message = for_python(e.to_string());
     let code = e.code();
-    let fix = e.fix().map(|fix| for_python(fix.to_owned()));
+    let fix = match &e {
+        E::Sqlite(rusqlite::Error::MultipleStatement) => Some(SCRIPT_FIX.to_owned()),
+        e => e.fix().map(|fix| for_python(fix.to_owned())),
+    };
     let neo4j_code = match &e {
         // not the codes HumemDB makes up for its own failures, which are not Neo4j's
         E::Statement { code, .. } if code.starts_with("Neo.") => Some(code.clone()),
@@ -342,9 +348,9 @@ fn sqlite_error(e: &rusqlite::Error, message: String) -> PyErr {
                 _ => OperationalError::new_err(message),
             }
         }
-        rusqlite::Error::MultipleStatement => ProgrammingError::new_err(
-            "you can only execute one statement at a time: run a script with executescript()",
-        ),
+        rusqlite::Error::MultipleStatement => ProgrammingError::new_err(format!(
+            "you can only execute one statement at a time: {SCRIPT_FIX}"
+        )),
         rusqlite::Error::InvalidParameterCount(..)
         | rusqlite::Error::InvalidParameterName(_)
         | rusqlite::Error::ExecuteReturnedResults
@@ -1536,13 +1542,19 @@ fn connect(
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
             // refused before the registry is read, as Database::open refuses it (#179)
-            return Err(ConnectError::Db(humemdb::Error::Open(format!(
-                "{}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a \
-                 path: pass the plain path (for a file whose name starts with `file:`, write \
-                 `./{}`)",
-                database.display(),
-                database.display()
-            ).into())));
+            let name = database.display();
+            return Err(ConnectError::Db(humemdb::Error::Open(
+                humemdb::Message::with_fix(
+                    format!(
+                        "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB \
+                         takes a path: "
+                    ),
+                    format!(
+                        "pass the plain path (for a file whose name starts with `file:`, write \
+                         `./{name}`)"
+                    ),
+                ),
+            )));
         }
         if database.as_os_str() == ":memory:" {
             let db = Database::open_in_memory_with(options.clone()).map_err(ConnectError::Db)?;

@@ -146,9 +146,13 @@ fn vector_fix(e: &rusqlite::Error) -> Option<&str> {
         return None;
     };
     let m = m.strip_prefix("vector index: ")?;
-    ["write it with ", "drop the index and create it again"]
-        .iter()
-        .find_map(|start| m.find(start).map(|at| &m[at..]))
+    [
+        "write it with ",
+        "write the float32 vector, or ",
+        "drop the index and create it again",
+    ]
+    .iter()
+    .find_map(|start| m.find(start).map(|at| &m[at..]))
 }
 
 /// Every code that [`Error::code`] gives. A code stays; the text of an error may change.
@@ -190,6 +194,20 @@ fn by_neo4j_code(code: &str) -> &'static str {
     }
 }
 
+/// Whether SQLite (or FTS5, for the text of a query) says with `m` that a text does not parse.
+/// By the start of `m`, because a name in it is the caller's (`no such table: syntax error`).
+fn is_syntax(m: &str) -> bool {
+    (m.starts_with("near \"") && m.ends_with("\": syntax error"))
+        || [
+            "syntax error after column name",
+            "fts5: syntax error near",
+            "incomplete input",
+            "unrecognized token",
+        ]
+        .iter()
+        .any(|start| m.starts_with(start))
+}
+
 /// The code of an error of SQLite's, or of `rusqlite`'s own.
 fn sqlite_code(e: &rusqlite::Error) -> &'static str {
     use rusqlite::Error as E;
@@ -219,13 +237,7 @@ fn sqlite_code(e: &rusqlite::Error) -> &'static str {
         ffi::SQLITE_RANGE => "parameter",
         ffi::SQLITE_ERROR => match message {
             Some("malformed JSON") => "data",
-            Some(m)
-                if m.contains("syntax error")
-                    || m.starts_with("incomplete input")
-                    || m.starts_with("unrecognized token") =>
-            {
-                "syntax"
-            }
+            Some(m) if is_syntax(m) => "syntax",
             _ => "invalid",
         },
         _ => "internal",

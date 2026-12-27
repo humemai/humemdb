@@ -41,6 +41,18 @@ def test_advice_is_a_field_and_in_the_message(conn):
     assert raised.value.fix in str(raised.value)
 
 
+def test_advice_that_the_binding_gives(conn):
+    with pytest.raises(humemdb.ProgrammingError) as raised:
+        conn.execute("SELECT 1; SELECT 2")
+    assert (raised.value.code, raised.value.fix) == ("misuse", "run a script with executescript()")
+    assert raised.value.fix in str(raised.value)
+    with pytest.raises(humemdb.OperationalError) as raised:
+        humemdb.connect("file:x.db")
+    assert raised.value.code == "open"
+    assert raised.value.fix.startswith("pass the plain path")
+    assert raised.value.fix in str(raised.value)
+
+
 def test_an_error_of_the_binding_has_a_code_too():
     conn = humemdb.connect(":memory:")
     conn.close()

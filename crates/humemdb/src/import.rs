@@ -2261,7 +2261,10 @@ fn row_error<H: Host>(
             }
         }
     }
-    data(format!("{pos}: {text}"))
+    match e.fix().and_then(|fix| Some((text.strip_suffix(fix)?, fix))) {
+        Some((why, fix)) => data(crate::Message::with_fix(format!("{pos}: {why}"), fix)),
+        None => data(format!("{pos}: {text}")),
+    }
 }
 
 /// Make the table, and say how.

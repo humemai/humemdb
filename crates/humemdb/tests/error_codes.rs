@@ -61,6 +61,12 @@ fn errors_of_real_calls() {
     db.execute("INSERT INTO t VALUES (1, 'a')", &[]).unwrap();
     assert_eq!(fails(&db, "SELEC 1").code(), "syntax");
     assert_eq!(fails(&db, "SELECT * FROM missing").code(), "invalid");
+    // a name in the message is not a syntax error
+    assert_eq!(
+        fails(&db, "SELECT * FROM \"near \"\"x\"\": syntax error\"").code(),
+        "invalid"
+    );
+    assert_eq!(fails(&db, "SELECT 'a").code(), "syntax");
     assert_eq!(
         fails(&db, "INSERT INTO t VALUES (1, 'b')").code(),
         "constraint"
@@ -119,6 +125,10 @@ fn a_value_the_vector_index_refuses_gives_its_advice_apart() {
         (
             "INSERT INTO half VALUES (1, vector_from_json('[1, 2]'))",
             "write it with vector16(?)",
+        ),
+        (
+            "INSERT INTO t VALUES (1, vector16('[1, 2]'))",
+            "write the float32 vector, or vector_from_json(",
         ),
     ] {
         let e = db.execute(write, &[]).unwrap_err();

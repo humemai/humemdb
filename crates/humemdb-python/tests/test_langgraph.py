@@ -287,3 +287,39 @@ def test_shared_database(tmp_path):
             store.search((), offset=-1)
         with pytest.raises(ValueError):
             list(saver.list(None, limit=-1))
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_delete_indexes_without_foreign_keys(tmp_path, expire):
+    path = tmp_path / "vectors.db"
+    with HumemDBStore(path, index={"dims": 2, "embed": embed}) as store, closing(humemdb.connect(path)) as db:
+        ns = ("catalogue",)
+        store.put(ns, "keep", {"text": "fruit"})
+        store.put(ns, "remove", {"text": "tool"}, ttl=1)
+        db.execute("PRAGMA foreign_keys=OFF")
+        assert db.execute("PRAGMA foreign_keys").fetchone() == (0,)
+        if expire:
+            db.execute("UPDATE langgraph_store SET expires_at=0 WHERE key='remove'")
+        else:
+            store.delete(ns, "remove")
+        assert [x.key for x in store.search(ns, query="fruit")] == ["keep"]
+        for table in ("langgraph_vectors", "langgraph_fts"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (1,)
+
+
+def test_literal_fields_and_range_filters():
+    ns = ("m",)
+    with HumemDBStore(":memory:") as store:
+        store.put(ns, "a", {"price": "5", "schema": {"$ref": "#/x"}, "$ref": "#/x", "$eq": 1})
+        for condition in (
+            {"$ref": "#/x"},
+            {"$eq": 1},
+            {"schema": {"$eq": {"$ref": "#/x"}}},
+            {"price": {"$gt": 3, "$lt": "10", "$gte": 5, "$lte": "5"}},
+        ):
+            assert [x.key for x in store.search(ns, filter=condition)] == ["a"]
+        assert not store.search(ns, filter={"schema": {"$ne": {"$ref": "#/x"}}})
+        assert not store.search(ns, filter={"price": {"$eq": 5}})
+        with pytest.raises(UnicodeEncodeError):
+            store.batch([PutOp(ns, "ok", {"t": "x"}), PutOp(ns, "bad", {"t": "\ud800"})])
+        assert store.get(ns, "ok") is None

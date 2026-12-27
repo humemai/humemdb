@@ -94,6 +94,8 @@ chai 1.0
 ```
 
 - A namespace prefix matches whole labels. Filters can match nested fields and use `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, and `$lte`. Filtering precedes pagination.
+- Range filters compare numeric strings as numbers. Equality uses the stored JSON type. Top-level keys are field names, including `$ref`. Use `$eq` to compare a whole object containing a key that starts with `$`.
+- Values must be JSON objects with valid UTF-8 text. An unpaired surrogate raises `UnicodeEncodeError` and rolls back the batch. Deletion and expiry remove text and vector entries even if the application has disabled foreign keys.
 - Vector search scans the matching vectors and takes the highest cosine similarity per memory. Unembedded items follow scored items. Use `index=False` on a put to skip both embedding and full-text indexing. Keep the same model and dimensions when reopening a file. To change the model, write the memories again.
 - TTL is in minutes. A read refreshes the lifetime of returned items unless you pass `refresh_ttl=False`. Set defaults with `ttl={"default_ttl": 60, "refresh_on_read": False}` on the store. Each batch removes expired memories and their index rows before reading. There is no background sweep.
 

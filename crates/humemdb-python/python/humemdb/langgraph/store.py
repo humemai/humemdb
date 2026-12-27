@@ -7,6 +7,7 @@ import operator
 import time
 from array import array
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 
 from langgraph.store.base import (
     BaseStore,
@@ -54,16 +55,32 @@ _COMPARISONS = {
 }
 
 
-def _filter(value):
-    """Normalize a filter once and reject unknown operators even on an empty result."""
+def _validate_condition(value):
     if isinstance(value, dict):
-        for key in value:
-            if key.startswith("$") and key not in _COMPARISONS:
+        for key, operand in value.items():
+            if not key.startswith("$"):
+                _validate_condition(operand)
+            elif key not in _COMPARISONS:
                 raise ValueError(f"Unknown filter operator {key}")
-        return {key: _filter(v) for key, v in value.items()}
-    if isinstance(value, (tuple, list)):
-        return [_filter(v) for v in value]
-    return value
+            # An operator's operand is literal data, including any keys starting with '$'.
+    elif isinstance(value, list):
+        for part in value:
+            _validate_condition(part)
+
+
+def _compare(key, actual, expected):
+    if key not in ("$eq", "$ne") and isinstance(actual, (str, int, float)) and isinstance(expected, (str, int, float)):
+        if isinstance(actual, str) or isinstance(expected, str):
+            try:
+                left, right = Decimal(str(actual)), Decimal(str(expected))
+            except InvalidOperation:
+                pass  # Keep lexical comparisons for nonnumeric strings.
+            else:
+                return left.is_finite() and right.is_finite() and _COMPARISONS[key](left, right)
+    try:
+        return _COMPARISONS[key](actual, expected)
+    except TypeError:
+        return False
 
 
 def _matches(value, condition):
@@ -79,10 +96,7 @@ def _matches(value, condition):
         return isinstance(value, dict)
     for key, expected in condition.items():
         if key.startswith("$"):
-            try:
-                if not _COMPARISONS[key](value, expected):
-                    return False
-            except TypeError:
+            if not _compare(key, value, expected):
                 return False
         elif not isinstance(value, dict) or not _matches(value.get(key), expected):
             return False
@@ -190,7 +204,7 @@ class HumemDBStore(Database, BaseStore):
         if now is not None:
             expired = self._execute("DELETE FROM langgraph_store WHERE expires_at <= ? RETURNING id", (now,)).fetchall()
             if expired:
-                self._db.executemany("DELETE FROM langgraph_fts WHERE rowid=?", expired)
+                self._delete_indexes(expired)
         results = []
         for op, vectors in prepared:
             if isinstance(op, PutOp):
@@ -211,6 +225,11 @@ class HumemDBStore(Database, BaseStore):
                 raise TypeError(f"Unknown store operation {type(op)}")
         return results
 
+    def _delete_indexes(self, rows):
+        # Another connection to the same file can disable foreign key cascades.
+        self._db.executemany("DELETE FROM langgraph_vectors WHERE item_id=?", rows)
+        self._db.executemany("DELETE FROM langgraph_fts WHERE rowid=?", rows)
+
     def _put(self, op, vectors, now):
         name = ".".join(op.namespace)
         if op.value is None:
@@ -218,7 +237,7 @@ class HumemDBStore(Database, BaseStore):
                 "DELETE FROM langgraph_store WHERE namespace=? AND key=? RETURNING id", (name, op.key)
             ).fetchone()
             if row:
-                self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", row)
+                self._delete_indexes([row])
             return
         value = json.dumps(dict(op.value), ensure_ascii=False, allow_nan=False)
         expires = None if op.ttl is None else now + op.ttl * 60
@@ -276,12 +295,15 @@ class HumemDBStore(Database, BaseStore):
         results, refresh = [], []
         skip = op.offset if search and op.filter else 0
         if search and op.filter:
-            condition = _filter(op.filter)
+            # Top-level keys always name fields. Convert tuples to their stored JSON form.
+            fields = json.loads(json.dumps(op.filter))
+            for condition in fields.values():
+                _validate_condition(condition)
         for row in rows:
             if search and len(results) >= op.limit:
                 break
             item = _item(row, search=search)
-            if search and op.filter and not _matches(item.value, condition):
+            if search and op.filter and not all(_matches(item.value.get(k), v) for k, v in fields.items()):
                 continue
             if skip:
                 skip -= 1

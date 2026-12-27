@@ -3,6 +3,8 @@
 - A vector index can hold float16 vectors, which take about half the space: 1,537 bytes instead of 3,072 for a vector of 768 numbers ([#658](https://github.com/humemai/humemdb/issues/658)). Write `type = 'float16'` in the `WITH` of `CREATE VECTOR INDEX`, `` `vector.type`: 'float16' `` in Cypher, or pgvector's `halfvec_cosine_ops` or `halfvec_l2_ops`. Cypher writes and imports convert by themselves, and in SQL the new function `vector16(x)` does. An index without a type is float32, as before ([how](docs/cypher.md#half-size-vectors-float16)).
 - Python: `cypher()`, `advise()`, and `explain()` take any mapping as parameters, not only a `dict`. A tuple or a list raises `ProgrammingError`, which says to give parameters by name; it was a `TypeError` that did not.
 - The first vector search after opening a database reads the index into memory in about 60% of the time, measured with 1 million vectors of 128 numbers ([#1110](https://github.com/humemai/humemdb/issues/1110)).
+- Cypher: `n.embedding IN $lists` and `CASE n.embedding WHEN $list` find the vectors that `n.embedding = $list` finds. They missed a vector whose numbers were rounded when it was stored ([#1129](https://github.com/humemai/humemdb/issues/1129)).
+- SQL: `DROP INDEX name` drops a vector or a full-text index. Only Cypher's `DROP INDEX` did, and `DROP INDEX IF EXISTS` in SQL left the index there without a word ([#1131](https://github.com/humemai/humemdb/issues/1131)).
 - Rust, in the crate `humemdb-cypher`: `NewVectorIndex` has a field `vector_type`, and so has the record of an index in a `Mapping`.
 
 # Changes in 0.8.1
@@ -11,7 +13,7 @@
 - SQL: a nearest-rows `SELECT` with a `WHERE`, such as `WHERE owner = ? ORDER BY vector_distance(embedding, ?, 'cosine') LIMIT 10`, now uses the vector index. It compared the vector of every row that passed before. With more than 200 rows that pass, the answer is now approximate.
 - SQL: a nearest-rows `SELECT` over a join uses the vector index too, such as `FROM vectors v JOIN records r ON r.id = v.id WHERE r.year > 1950 ORDER BY vector_distance(v.embedding, ?, 'cosine') LIMIT 10`, and so does one that stands after a `WITH` ([joins](docs/cypher.md#joins-in-a-nearest-rows-search)).
 - Many vectors written in one transaction go into the vector index together at the commit, on several threads. 1,000 inserts, updates, or deletes in a transaction take about a quarter of the time they took in 0.8.0 ([#1124](https://github.com/humemai/humemdb/issues/1124)). A search inside the transaction finds the rows before that. A commit now does the work, so an interrupt or a full disk can make the `COMMIT` fail, which rolls the transaction back.
-- **Breaking**: a vector index made by 0.8.0 must be made again: `DROP INDEX`, then `CREATE VECTOR INDEX`. Until then its searches and writes are refused with that advice.
+- **Breaking**: a vector index made by 0.8.0 must be made again: `conn.cypher("DROP INDEX my_index")`, then `CREATE VECTOR INDEX`. Until then its searches and writes are refused with that advice.
 - Cypher: a value read from a map or a JSON property, carried through many `WITH` or `ORDER BY` clauses, no longer doubles the time of the query with each of them.
 - Rust, in the crate `humemdb-cypher`: `Step::Choose` and `Options::search_scan_up_to` are gone. A filtered vector search is one `Step::Query`.
 

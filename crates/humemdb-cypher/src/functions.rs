@@ -849,15 +849,49 @@ fn elements(a: Arg<'_>, not_zero: bool) -> Option<Vec<f64>> {
     }
 }
 
-/// A list as a column of vectors of type `t` reads it; one that the column cannot hold equals none of them, and stays as it is.
+/// A list as a column of vectors of type `t` reads it, and so is each list in a list, for `IN`; one that the column cannot hold
+/// equals none of them, and stays as it is.
 fn vector_list(a: Arg<'_>, t: VectorType) -> Out {
-    match a {
-        Arg::Text(text) => vector(text, false)
-            .and_then(|x| form::decode(&t.encode(&narrow(&x)).ok()?))
-            .map_or_else(|| Out::Text(text.to_owned()), |v| Out::Text(list_text(&v))),
-        Arg::Null => Out::Null,
-        other => Out::from(other),
+    let read = |list: &str| {
+        let v = form::decode(&t.encode(&narrow(&vector(list, false)?)).ok()?)?;
+        Some(list_text(&v))
+    };
+    let Arg::Text(text) = a else {
+        return Out::from(a);
+    };
+    if let Some(v) = read(text) {
+        return Out::Text(v);
     }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['[', '"']) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        // a string is passed over, whatever it holds; a list ends where no other one starts in it
+        let end = if from.starts_with('"') {
+            let mut escaped = false;
+            let close = from.char_indices().skip(1).find(|&(_, c)| {
+                let closes = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                closes
+            });
+            close.map_or(from.len(), |(i, _)| i + 1)
+        } else {
+            let next = from
+                .char_indices()
+                .skip(1)
+                .find(|(_, c)| "[]\"".contains(*c));
+            next.filter(|(_, c)| *c == ']').map_or(1, |(i, _)| i + 1)
+        };
+        let (part, after) = from.split_at(end);
+        match read(part) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(part),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    Out::Text(out)
 }
 
 fn narrow(x: &[f64]) -> Vec<f32> {
@@ -1376,6 +1410,46 @@ fn text(a: Arg<'_>, f: fn(&str) -> String) -> Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lists_in_a_list_are_read_as_a_vector_is() {
+        for (given, float32, float16) in [
+            ("[1, 0.1]", "[1.0,0.1]", "[1.0,0.099975586]"),
+            (" [1, 0.1] ", "[1.0,0.1]", "[1.0,0.099975586]"),
+            (
+                "[[1,0.1],null, [0.1]]",
+                "[[1.0,0.1],null, [0.1]]",
+                "[[1.0,0.099975586],null, [0.099975586]]",
+            ),
+            // no list of numbers, a number that no float16 holds, and text that looks like a list
+            (
+                "[[],[true],{\"a\":\"x\"}]",
+                "[[],[true],{\"a\":\"x\"}]",
+                "[[],[true],{\"a\":\"x\"}]",
+            ),
+            ("[[1e6]]", "[[1000000.0]]", "[[1e6]]"),
+            (
+                "[\"[1]\",\"\\\"[1]\\\\\",[1]]",
+                "[\"[1]\",\"\\\"[1]\\\\\",[1.0]]",
+                "[\"[1]\",\"\\\"[1]\\\\\",[1.0]]",
+            ),
+            ("[\"open", "[\"open", "[\"open"),
+            ("[[[1", "[[[1", "[[[1"),
+            ("", "", ""),
+        ] {
+            let read = |t| vector_list(Arg::Text(given), t);
+            assert_eq!(
+                read(VectorType::Float32),
+                Out::Text(float32.into()),
+                "{given}"
+            );
+            assert_eq!(
+                read(VectorType::Float16),
+                Out::Text(float16.into()),
+                "{given}"
+            );
+        }
+    }
 
     fn call(name: &str, args: &[Arg<'_>]) -> Out {
         let f = FUNCTIONS.iter().find(|f| f.name == name).unwrap();

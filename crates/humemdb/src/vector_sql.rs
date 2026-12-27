@@ -1773,6 +1773,34 @@ fn emit(
 /// thread's stack).
 const MAX_NESTING: usize = 64;
 
+// ---------------------------------------------------------------- DROP INDEX
+
+/// The index that `DROP INDEX [IF EXISTS] [main.]name` names, and whether it says `main`. `None` for any other
+/// statement.
+pub(crate) fn dropped_index(sql: &str) -> Option<(String, bool)> {
+    let toks = tokens(sql)?;
+    // empty statements around it, which SQLite takes too
+    let empty = |t: &&Tok| t.kind == K::Punct(b';');
+    let toks = &toks[toks.iter().take_while(empty).count()..];
+    let toks = &toks[..toks.len() - toks.iter().rev().take_while(empty).count()];
+    let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
+    let p = |i: usize, c: u8| toks.get(i).is_some_and(|t| t.kind == K::Punct(c));
+    if !(w(0, "drop") && w(1, "index")) {
+        return None;
+    }
+    let mut i = if w(2, "if") && w(3, "exists") { 4 } else { 2 };
+    let mut name = name_of(sql, toks.get(i)?)?;
+    let main = p(i + 1, b'.');
+    if main {
+        if !name.eq_ignore_ascii_case("main") {
+            return None;
+        }
+        i += 2;
+        name = name_of(sql, toks.get(i)?)?;
+    }
+    (i + 1 == toks.len()).then_some((name, main))
+}
+
 // ---------------------------------------------------------------- CREATE VECTOR INDEX
 
 /// A `CREATE VECTOR INDEX [IF NOT EXISTS] name ON table (column) [WITH (metric = 'cosine',

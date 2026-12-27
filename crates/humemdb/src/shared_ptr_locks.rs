@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn all_the_locks_are_held_until_the_guard_is_dropped() {
         // links DuckDB, and with it the C++ standard library
-        drop(crate::exact_sum::Duck::open(None, false).unwrap());
+        drop(crate::exact_sum::Duck::open(None, false, None).unwrap());
         let addresses = addresses();
         assert_eq!(addresses.len(), 16);
         let all = lock_all();

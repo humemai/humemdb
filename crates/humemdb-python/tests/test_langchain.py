@@ -141,3 +141,18 @@ def test_async_embeddings():
             assert (await store.ahybrid_search("tea", k=1))[0].page_content == "tea"
 
     asyncio.run(run())
+
+
+def test_indexing_and_lazy_ids():
+    from langchain_core.documents import Document
+    from langchain_core.indexing import InMemoryRecordManager, aindex, index
+
+    with HumemDBVectorStore(":memory:", embedding=Drinks()) as store:
+        records = InMemoryRecordManager(namespace="test")
+        records.create_schema()
+        options = {"batch_size": 2, "key_encoder": "sha256"}
+        assert index([Document(page_content="tea")], records, store, **options)["num_added"] == 1
+        assert asyncio.run(aindex([Document(page_content="milk")], records, store, **options))["num_added"] == 1
+        assert store.get_by_ids(doc.id for doc in store.similarity_search("tea", k=1))[0].page_content == "tea"
+        store.delete(doc.id for doc in store.similarity_search("milk", k=1))
+        assert [doc.page_content for doc in store.similarity_search("milk")] == ["tea"]

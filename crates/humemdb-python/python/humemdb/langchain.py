@@ -83,6 +83,14 @@ def _metadata(value):
     return encoded
 
 
+def _batches(texts, batch_size):
+    size = max(1, len(texts)) if batch_size is None else operator.index(batch_size)
+    if size < 1:
+        raise ValueError("batch_size must be positive")
+    for start in range(0, len(texts), size):
+        yield texts[start : start + size]
+
+
 def _document(row):
     return Document(id=row[0], page_content=row[1], metadata=json.loads(row[2]))
 
@@ -124,14 +132,20 @@ class HumemDBVectorStore(Database, VectorStore):
             await asyncio.to_thread(store.close)
             raise
 
-    def add_texts(self, texts, metadatas=None, *, ids=None):
+    def add_texts(self, texts, metadatas=None, *, ids=None, batch_size=None):
         texts = list(texts)
-        vectors = self.embeddings.embed_documents(texts) if texts else []
+        vectors = []
+        for batch in _batches(texts, batch_size):
+            embeddings = self.embeddings.embed_documents(batch)
+            vectors.extend(vector for _, vector in zip(batch, embeddings, strict=True))
         return self._put(texts, vectors, metadatas, ids)
 
-    async def aadd_texts(self, texts, metadatas=None, *, ids=None):
+    async def aadd_texts(self, texts, metadatas=None, *, ids=None, batch_size=None):
         texts = list(texts)
-        vectors = await self.embeddings.aembed_documents(texts) if texts else []
+        vectors = []
+        for batch in _batches(texts, batch_size):
+            embeddings = await self.embeddings.aembed_documents(batch)
+            vectors.extend(vector for _, vector in zip(batch, embeddings, strict=True))
         return await asyncio.to_thread(self._put, texts, vectors, metadatas, ids)
 
     def add_embeddings(self, embeddings, metadatas=None, ids=None):
@@ -172,9 +186,10 @@ class HumemDBVectorStore(Database, VectorStore):
         return [row[0] for row in rows]
 
     def get_by_ids(self, ids, /):
+        keys = dict.fromkeys(ids)
         docs = []
         with self._lock, self._snapshot():
-            for key in dict.fromkeys(ids):
+            for key in keys:
                 row = self._execute(
                     f"SELECT {_COLUMNS} FROM langchain_documents d WHERE d.document_id = ?", (key,)
                 ).fetchone()
@@ -183,6 +198,8 @@ class HumemDBVectorStore(Database, VectorStore):
         return docs
 
     def delete(self, ids=None):
+        if ids is not None:
+            ids = list(ids)
         with self._lock, self._db.transaction():
             if ids is None:
                 self._execute("DELETE FROM langchain_documents")

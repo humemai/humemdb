@@ -374,7 +374,7 @@ const MAX_FEW: i64 = 100;
 /// found by a whole unique key, or is what a `LIMIT` of at most [`MAX_FEW`] leaves, and everything
 /// else is reached from those. A range, an `IN` list, or any other equality may keep most of a
 /// table, and then the pattern is read whole.
-fn few(p: &Plan, m: &Mapping) -> bool {
+pub(crate) fn few(p: &Plan, m: &Mapping) -> bool {
     let mut graph = Joined::default();
     graph.read(p, m) && graph.all_found(m)
 }

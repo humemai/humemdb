@@ -1301,6 +1301,23 @@ fn bare(column: SExpr) -> SExpr {
     SExpr::Unindexed(Box::new(column))
 }
 
+fn scan_tables(tables: Vec<(String, String)>) -> Plan {
+    let mut input = Plan::Unit;
+    for (table, alias) in tables {
+        input = if matches!(input, Plan::Unit) {
+            Plan::Scan { table, alias }
+        } else {
+            Plan::Expand {
+                input: Box::new(input),
+                table,
+                alias,
+                on: SExpr::Bool(true),
+            }
+        };
+    }
+    input
+}
+
 fn eq(a: SExpr, b: SExpr) -> SExpr {
     SExpr::Binary(SqlOp::Eq, Box::new(a), Box::new(b))
 }
@@ -2772,6 +2789,118 @@ impl Planner<'_> {
         out
     }
 
+    /// For each walk end, one fixed hop to a node looked up by a unique key (#1094).
+    /// The original join remains responsible for multiplicity and relationship reuse.
+    fn neighbours(&mut self, paths: &[Path], alt: &Alt) -> Result<BTreeMap<VarId, Plan>, Error> {
+        let mut out = BTreeMap::new();
+        let Some(filter) = self.pushdown.as_ref() else {
+            return Ok(out);
+        };
+        if self.strict {
+            return Ok(out);
+        }
+        let mut ends = BTreeSet::new();
+        let mut hops = Vec::new();
+        let mut picks = alt.picks.iter();
+        for path in paths {
+            let mut left = path.start;
+            for step in &path.steps {
+                let choice = picks.next().unwrap();
+                if step.length.is_some_and(syntax::ast::Length::unbounded) {
+                    ends.extend([left, step.node]);
+                } else if step.length.is_none()
+                    && step.choices.iter().all(|c| c.forward == choice[0].forward)
+                    && self.m.open_kind(choice[0].source).is_none()
+                {
+                    hops.push((left, step.node, choice[0]));
+                }
+                left = step.node;
+            }
+        }
+        if ends.is_empty() {
+            return Ok(out);
+        }
+        let mut tests = Vec::new();
+        conjuncts(filter, &mut tests);
+        let mut equalities: BTreeMap<VarId, Vec<Expr>> = BTreeMap::new();
+        for test in tests {
+            if let Expr::Binary(BinaryOp::Eq, a, b) = test {
+                for (x, y) in [(a, b), (b, a)] {
+                    if let Expr::Prop(v, _) = x.as_ref()
+                        && matches!(y.as_ref(), Expr::Param(..) | Expr::Int(_) | Expr::Str(_))
+                    {
+                        equalities.entry(*v).or_default().push(test.clone());
+                    }
+                }
+            }
+        }
+        for (left, right, c) in hops {
+            for (start, other) in [(left, right), (right, left)] {
+                if !ends.contains(&start) || out.contains_key(&start) || start == other {
+                    continue;
+                }
+                let Some(tests) = equalities.get(&other) else {
+                    continue;
+                };
+                if let Some(lookup) =
+                    self.neighbour_lookup(alt, start, other, c, start == left, tests)?
+                {
+                    out.insert(start, lookup);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn neighbour_lookup(
+        &mut self,
+        alt: &Alt,
+        start: VarId,
+        other: VarId,
+        c: RelChoice,
+        from_left: bool,
+        tests: &[Expr],
+    ) -> Result<Option<Plan>, Error> {
+        let label = alt.labels[&start];
+        let n = &self.m.nodes[label];
+        if n.key.len() != 1 || !crate::seed::seeds_by(self.m, label) {
+            return Ok(None);
+        }
+        let target = (self.name("n"), alt.labels[&other]);
+        let table = self.m.nodes[target.1].table.clone();
+        let tests: Vec<_> = tests.iter().collect();
+        let mut preds = self.node_tests(other, &target.0, target.1, &tests)?;
+        let scan = Plan::Filter {
+            input: Box::new(Plan::Scan {
+                table: table.clone(),
+                alias: target.0.clone(),
+            }),
+            predicate: and(preds.clone()),
+        };
+        if !crate::seed::few(&scan, self.m) {
+            return Ok(None);
+        }
+        let source = (self.name("n"), label);
+        let mut tables = vec![
+            (n.table.clone(), source.0.clone()),
+            (table, target.0.clone()),
+        ];
+        let (l, r) = if from_left {
+            (&source, &target)
+        } else {
+            (&target, &source)
+        };
+        self.hop(c, l, r, false, &mut tables, &mut preds);
+        Ok(Some(Plan::Project {
+            input: Box::new(Plan::Filter {
+                input: Box::new(scan_tables(tables)),
+                predicate: and(preds),
+            }),
+            items: vec![(col(&source.0, &n.key[0]), "id".into())],
+            distinct: false,
+        }))
+    }
+
     /// The walk of a step without an upper bound from the node `left` (on table `ls`) to the node
     /// of the step (on table `le`), and what joins it to the two node rows, `l` and `r`.
     ///
@@ -2779,7 +2908,8 @@ impl Planner<'_> {
     /// property maps that read that end alone: from the right end, following the relationships
     /// back, when its tests are narrower. An end that an earlier clause matched starts from the
     /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
-    /// than an end with no `=` test. The statement applies every test again, so this only leaves
+    /// than an end with no `=` test. A lookup through a fixed hop has the same rank.
+    /// The statement applies every test again, so this only leaves
     /// out paths that could not be returned.
     fn walk(
         &mut self,
@@ -2787,6 +2917,7 @@ impl Planner<'_> {
         left: VarId,
         l: &(String, usize),
         r: &(String, usize),
+        neighbours: &BTreeMap<VarId, Plan>,
         lo: u32,
     ) -> Result<(Plan, String, Vec<SExpr>), Error> {
         let pushed = self.pushdown.clone();
@@ -2806,7 +2937,11 @@ impl Planner<'_> {
             // below any `=` test, which may name one node by a unique column
             let seeds =
                 self.carried && self.cols.contains_key(&v) && crate::seed::seeds_by(self.m, label);
-            if seeds { own.max(3) } else { own }
+            if seeds || neighbours.contains_key(&v) {
+                own.max(3)
+            } else {
+                own
+            }
         };
         let back = rank(step.node, r.1, &rt) > rank(left, l.1, &lt);
         let (from, to, tests) = if back {
@@ -2848,7 +2983,13 @@ impl Planner<'_> {
         let sa = self.name("n");
         let n = &self.m.nodes[from.1];
         let (table, key) = (n.table.clone(), n.key.clone());
-        let seed_where = self.node_tests(from_var, &sa, from.1, &tests)?;
+        let mut seed_where = self.node_tests(from_var, &sa, from.1, &tests)?;
+        if let Some(lookup) = neighbours.get(&from_var) {
+            seed_where.push(SExpr::InRows(
+                Box::new(col(&sa, &key[0])),
+                Box::new(lookup.clone()),
+            ));
+        }
         let padded = |j: usize| key.get(j).map_or(SExpr::Null, |k| col(&sa, k));
         let mut items: Vec<(SExpr, String)> = Vec::new();
         items.extend(
@@ -3377,6 +3518,15 @@ impl Planner<'_> {
         let mut path_len: BTreeMap<VarId, (i64, Vec<SExpr>)> = BTreeMap::new();
         // each walk, its alias, and the relationship sources it follows
         let mut walks: Vec<(Plan, String, BTreeSet<usize>)> = Vec::new();
+        let neighbours = if paths
+            .iter()
+            .flat_map(|p| &p.steps)
+            .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded))
+        {
+            self.neighbours(paths, alt)?
+        } else {
+            BTreeMap::new()
+        };
         let mut k = 0;
         for p in paths {
             let mut left = p.start;
@@ -3407,7 +3557,7 @@ impl Planner<'_> {
                     };
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
                 } else if let Some(len) = s.length.filter(|len| len.unbounded()) {
-                    let (walk, alias, on) = self.walk(s, left, &l, &r, len.min)?;
+                    let (walk, alias, on) = self.walk(s, left, &l, &r, &neighbours, len.min)?;
                     preds.extend(on);
                     if let Some(v) = p.var {
                         path_len.entry(v).or_default().1.push(col(&alias, "d"));
@@ -3525,19 +3675,7 @@ impl Planner<'_> {
                 items.push((e, c.clone()));
             }
         }
-        let mut input = Plan::Unit;
-        for (table, alias) in tables {
-            input = if matches!(input, Plan::Unit) {
-                Plan::Scan { table, alias }
-            } else {
-                Plan::Expand {
-                    input: Box::new(input),
-                    table,
-                    alias,
-                    on: SExpr::Bool(true),
-                }
-            };
-        }
+        let mut input = scan_tables(tables);
         for (mut walk, _, _) in walks {
             if let Plan::Walk { walk, alias } = &mut walk {
                 walk.used = compared.contains(alias);

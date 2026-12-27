@@ -140,6 +140,61 @@ fn forums(posts: i64) -> Db {
     d
 }
 
+/// Ten tagged comments, each at the end of a three-comment chain (#1094).
+#[test]
+fn a_walk_starts_from_the_comments_with_the_rare_tag() {
+    let schema = FORUMS.replace("name TEXT", "name TEXT UNIQUE");
+    let mut steps = Vec::new();
+    for posts in [1000, 4000, 16000] {
+        let d = open("rare", &schema);
+        d.db.execute_batch(&format!(
+            "INSERT INTO person VALUES (1, 'c');
+             INSERT INTO forum VALUES (1, 1);
+             INSERT INTO tag VALUES (1, 'rare');
+             WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < {posts})
+             INSERT INTO post SELECT n, 1, 1 FROM i;
+             WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < {posts} * 3)
+             INSERT INTO comment SELECT n, iif(n % 3 = 0, n / 3, NULL), iif(n % 3 = 0, NULL, n - 1) FROM i;
+             INSERT INTO has_tag SELECT id, 1 FROM comment WHERE id < 30 AND id % 3 = 2;"
+        ))
+        .unwrap();
+        let query = "MATCH (c:comment)-[:has_tag]->(:tag {name: 'rare'}), (c)-[:reply_of*]->(p:post) RETURN count(*) AS n";
+        let statement = sql(&d.db, query, false).replace("?1", "'rare'");
+        assert!(statement.contains(" IN (SELECT "), "{statement}");
+        let (rows, count) = run(&d, &statement, NO_END).unwrap();
+        assert_eq!(rows, ["[Integer(10)]"]);
+        println!("{} comments: {count} steps", 3 * posts);
+        steps.push(count);
+    }
+    assert!(steps[2] < 2 * steps[0], "{steps:?}");
+}
+
+#[test]
+fn the_neighbour_can_be_at_either_end_and_the_join_keeps_duplicates() {
+    let d = forums(10);
+    d.db.execute_batch(
+        "UPDATE tag SET name = 't1' WHERE id = 2; INSERT INTO has_tag VALUES (1, 2);",
+    )
+    .unwrap();
+    for walk in [
+        "(c:comment)-[:reply_of*]->(p:post)",
+        "(p:post)<-[:reply_of*]-(c:comment)",
+    ] {
+        let query =
+            format!("MATCH {walk}, (t:tag)<-[:has_tag]-(c) WHERE t.id = $tag RETURN count(*) AS n");
+        let rows =
+            d.db.cypher(&query, &[("tag", 1.into())])
+                .unwrap()
+                .to_values();
+        assert_eq!(rows, [[humemdb::Value::Integer(5)]]);
+        let query = format!(
+            "MATCH {walk}, (t:tag)<-[:has_tag]-(c) WHERE t.name = 't1' RETURN count(*) AS n"
+        );
+        let (rows, _) = run(&d, &sql(&d.db, &query, false), NO_END).unwrap();
+        assert_eq!(rows, ["[Integer(10)]"]);
+    }
+}
+
 const THREADS: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY);
 CREATE TABLE post(id INTEGER PRIMARY KEY, author INTEGER NOT NULL REFERENCES person(id));

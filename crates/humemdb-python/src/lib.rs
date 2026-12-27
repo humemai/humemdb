@@ -290,8 +290,8 @@ impl Limits {
     }
 }
 
-/// Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added after
-/// 0.7.0). `timeout` is in seconds, counted from entering the block: it covers the wait for the
+/// Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added in
+/// 0.9.0). `timeout` is in seconds, counted from entering the block: it covers the wait for the
 /// writer and for a free reader, and stops SQLite and DuckDB with `OperationalError`, code
 /// `timeout`; a write it stops is rolled back whole. `max_rows` and `max_bytes` cut each result
 /// (texts and blobs by their length, 8 bytes for each other value) and set `truncated` on it: a

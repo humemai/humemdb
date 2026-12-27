@@ -78,8 +78,8 @@ class Limits:
     def __exit__(self, *exc: object) -> None: ...
 
 def limits(*, timeout: float | None = None, max_rows: int | None = None, max_bytes: int | None = None) -> Limits:
-    """Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added after
-    0.7.0). `timeout` is in seconds, counted from entering the block; it covers the wait for the
+    """Limits for the calls made inside `with humemdb.limits(...):`, on this thread (added in
+    0.9.0). `timeout` is in seconds, counted from entering the block; it covers the wait for the
     writer and for a free reader and stops SQLite and DuckDB with `OperationalError`, code
     "timeout". A write it stops is rolled back whole. `max_rows` and `max_bytes` cut each result
     and set `truncated` on it; a statement that writes runs to its end."""

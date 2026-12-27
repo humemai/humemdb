@@ -195,6 +195,10 @@ pub const NUMBER_ONLY: &str = "humemdb_number_only";
 /// answer null unless another element already differs, and lists of other lengths, or maps of
 /// other keys, differ (#821).
 pub const JSON_EQUAL: &str = "humemdb_json_equal";
+/// `IN` over JSON values. A dynamic list has its own JSON types and a null third
+/// argument. A written list passes two groups of SQL values in chunks, one for
+/// JSON equality and one for ordinary equality.
+pub const JSON_IN: &str = "humemdb_json_in";
 
 /// The number of characters of a text, a NUL character counted (SQLite's `length()` stops at one).
 pub const TEXT_LENGTH: &str = "humemdb_text_length";
@@ -411,22 +415,36 @@ pub const FUNCTIONS: &[Function] = &[
         name: JSON_EQUAL,
         arity: 2,
         call: |a| {
-            // a column declared JSON holds what SQL wrote: a number, or text that is not JSON,
-            // is the value that a read gives, so it is unequal to every list and map (#1026)
-            let side = |v| match v {
-                Arg::Null => Ok(None),
-                Arg::Text(t) => json::stored(t).map(Some).map_err(refused),
-                Arg::Integer(i) => Ok(Some(json::Value::Int(i))),
-                Arg::Real(f) => Ok(Some(json::Value::Real(f))),
-                Arg::Blob(_) => Err(refused("compare lists and maps that are JSON text")),
-            };
-            let (Some(x), Some(y)) = (side(a[0])?, side(a[1])?) else {
+            let (x, y) = (json::side(a[0])?, json::side(a[1])?);
+            Ok(json::equal(&x, &y)
+                .map_err(refused)?
+                .map_or(Out::Null, |v| Out::Integer(v.into())))
+        },
+    },
+    Function {
+        name: JSON_IN,
+        arity: 3,
+        call: |a| {
+            let x = json::side(a[0])?;
+            let Arg::Text(list) = a[1] else {
                 return Ok(Out::Null);
             };
-            Ok(match json::equal(&x, &y).map_err(refused)? {
-                Some(b) => Out::Integer(i64::from(b)),
-                None => Out::Null,
-            })
+            let written = !matches!(a[2], Arg::Null);
+            let mut found = json::member(&x, list, written, true).map_err(refused)?;
+            if let Arg::Text(plain) = a[2]
+                && found != Some(true)
+                && plain != "[]"
+            {
+                let x = match a[0] {
+                    Arg::Text(t) => json::Value::Text(t.to_owned()),
+                    _ => x,
+                };
+                let other = json::member(&x, plain, true, false).map_err(refused)?;
+                if other != Some(false) {
+                    found = other;
+                }
+            }
+            Ok(found.map_or(Out::Null, |v| Out::Integer(v.into())))
         },
     },
     Function {
@@ -1242,6 +1260,61 @@ mod json {
                 }
             }
         }
+    }
+
+    /// A column declared JSON can also hold a number or text that is not JSON (#1026).
+    pub fn side(v: super::Arg<'_>) -> Result<Value, super::Raised> {
+        use super::Arg;
+        match v {
+            Arg::Null => Ok(Value::Null),
+            Arg::Text(t) => stored(t).map_err(super::refused),
+            Arg::Integer(i) => Ok(Value::Int(i)),
+            Arg::Real(f) => Ok(Value::Real(f)),
+            Arg::Blob(_) => Err(super::refused(SYNTAX)),
+        }
+    }
+
+    /// True wins over null, and null wins over false. A written list nests chunks of
+    /// SQL values, so text there is the stored value, as on either side of equality.
+    pub fn member(
+        x: &Value,
+        list: &str,
+        written: bool,
+        decode_text: bool,
+    ) -> Result<Option<bool>, Bad> {
+        let Value::List(items) = parse(list)? else {
+            return Ok(None);
+        };
+        let mut result = Some(false);
+        let mut matches = |y: &Value| -> Result<bool, Bad> {
+            match equal(x, y)? {
+                Some(true) => return Ok(true),
+                None => result = None,
+                Some(false) => {}
+            }
+            Ok(false)
+        };
+        for item in items {
+            if !written {
+                if matches(&item)? {
+                    return Ok(Some(true));
+                }
+                continue;
+            }
+            let Value::List(chunk) = item else {
+                return Err(SYNTAX);
+            };
+            for y in chunk {
+                let found = match y {
+                    Value::Text(t) if decode_text => matches(&stored(&t)?)?,
+                    _ => matches(&y)?,
+                };
+                if found {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Cypher's `=`: `Ok(None)` is null.

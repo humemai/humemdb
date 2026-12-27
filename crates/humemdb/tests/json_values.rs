@@ -91,6 +91,166 @@ fn a_value_keeps_its_type_however_it_is_reached() {
 }
 
 #[test]
+fn written_lists_compare_json_by_value_in_both_directions() {
+    for (stored, value) in [
+        ("[1, 2]", "[1, 2]"),
+        ("[1, 2]", "[1, 2.0]"),
+        (r#"{"a": 1, "b": 2}"#, "{b: 2, a: 1}"),
+    ] {
+        let db = db(stored);
+        for test in [
+            format!("d.meta = {value}"),
+            format!("d.meta IN [{value}]"),
+            format!("{value} IN [d.meta]"),
+        ] {
+            let q = format!("MATCH (d:doc) RETURN {test}");
+            assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+        }
+    }
+}
+
+#[test]
+fn lists_of_lists_keep_value_equality_when_bound() {
+    let db = db("[1, 2]");
+    let q = "MATCH (d:doc) WITH d, [[1, 2.0]] AS items RETURN d.meta IN items";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+    let items = Value::List(vec![Value::List(vec![Value::Integer(1), Value::Real(2.0)])]);
+    for q in [
+        "MATCH (d:doc) RETURN d.meta IN $items",
+        "RETURN [1, 2] IN $items",
+    ] {
+        let rows = db.cypher(q, &[("items", items.clone())]).unwrap();
+        assert_eq!(rows.to_values()[0][0], Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn stored_lists_accept_sqlite_json_formats() {
+    let db = db("[1, 2]");
+    for stored in ["'[[1,2,],]'", "jsonb('[[1,2]]')"] {
+        db.execute_batch(&format!("UPDATE doc SET meta = {stored}"))
+            .unwrap();
+        let q = "MATCH (d:doc) RETURN [1, 2] IN d.meta";
+        assert_eq!(one(&db, q), Value::Boolean(true), "{stored}");
+    }
+}
+
+#[test]
+fn mixed_candidates_keep_sql_scalar_types() {
+    let db = db("1");
+    for test in [
+        "d.meta IN [1, [2]]",
+        "d.meta IN [1.0, [2]]",
+        "d.meta IN [1, null]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn written_lists_compare_expressions_and_aggregates() {
+    let db = db("[1, 2]");
+    for test in [
+        "[1, 2] IN [d.meta, [3]]",
+        "d.meta IN [d.meta, [3]]",
+        "collect(d.id) IN [[1], [3]]",
+        "[1] IN [collect(d.id), [3]]",
+        "['doc', 1] = id(d)",
+        "['doc', 1] IN [[3], id(d)]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn membership_preserves_aggregate_scope() {
+    let db = db("[1, 2]");
+    let items = Value::List(vec![
+        Value::List(vec![Value::Integer(1)]),
+        Value::List(vec![Value::Integer(3)]),
+    ]);
+    let q = "MATCH (d:doc) RETURN collect(d.id) IN $items";
+    let rows = db.cypher(q, &[("items", items)]).unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    for test in [
+        "collect(1) IN [[1], [3]]",
+        "[count(*)] IN [[1], [3]]",
+        "{n: count(*)} IN [{n: 1}, {n: 3}]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+    db.execute_batch("INSERT INTO doc VALUES (2, '[1, 2]')")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN [2] IN [[count(*)], [3]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
+fn nested_membership_plans_the_subject_once() {
+    let db = db("[1, 2]");
+    let items = Value::List(vec![Value::List(vec![Value::Integer(1)])]);
+    for list in ["$items", "[[1], null]", "[[1], id(d)]"] {
+        let mut test = "d.id = 1".to_owned();
+        for _ in 0..4 {
+            test = format!("[CASE WHEN {test} THEN 1 ELSE 0 END] IN {list}");
+        }
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        let params = if list == "$items" {
+            vec![("items", items.clone())]
+        } else {
+            vec![]
+        };
+        let sql = db.explain(&q, &params).unwrap().steps[0]
+            .sql
+            .clone()
+            .unwrap();
+        assert_eq!(sql.matches("humemdb_json_in").count(), 4, "{list}: {sql}");
+        let rows = db.cypher(&q, &params).unwrap();
+        assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    }
+}
+
+#[test]
+fn a_long_written_list_of_lists_stays_flat() {
+    let db = db("[1, 2]");
+    let mut items = vec!["[0]"; 1_500];
+    items.push("[1, 2]");
+    let q = format!("MATCH (d:doc) RETURN d.meta IN [{}]", items.join(", "));
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 1);
+    assert_eq!(one(&db, &q), Value::Boolean(true));
+}
+
+#[test]
+fn nested_membership_does_not_repeat_the_inner_test() {
+    let db = db("[1, 2]");
+    let mut test = "d.meta IN [[1, 2], [3]]".to_owned();
+    for _ in 0..40 {
+        test = format!("({test}) IN [true, d.meta]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 1);
+    assert_eq!(one(&db, &q), Value::Boolean(true));
+}
+
+#[test]
+fn written_lists_keep_unknown_comparisons_until_a_match() {
+    let db = db("[1, 2]");
+    for (test, want) in [
+        ("d.meta IN [[1, null], [2, 3]]", Value::Null),
+        ("d.meta IN [[1, null], [1, 2]]", Value::Boolean(true)),
+        ("d.meta IN [[2, null], [2, 3]]", Value::Boolean(false)),
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), want, "{q}");
+    }
+}
+
+#[test]
 fn in_takes_a_map_as_one_value_and_a_list_as_it_is() {
     let map = db("{\"k\": 1}");
     for v in DIRECT {

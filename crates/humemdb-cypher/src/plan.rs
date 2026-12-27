@@ -529,6 +529,8 @@ pub enum SqlFn {
     ToFloat,
     /// `functions::JSON_EQUAL`.
     JsonEqual,
+    /// `functions::JSON_IN`.
+    JsonIn,
     /// `json_valid`.
     JsonValid,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
@@ -5187,17 +5189,6 @@ impl Planner<'_> {
 
     /// `a IN b`.
     fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
-        // a whole column of JSON looked for in a stored list is read as the value it holds
-        if !matches!(b, Expr::List(_))
-            && *ta == Type::Json
-            && !self.is_vector_prop(a)
-            && !self.b.is_open_key(self.m, a)
-            && (self.holds_stored(b) || tb.element() == Type::Json)
-        {
-            let kind = self.branch_kind(a)?;
-            let x = self.branch_value(a, true)?;
-            return self.kinded_member(kind, &x, b);
-        }
         let x = self.value(a)?;
         if let Some(e) = self.kinded_in(a, b, &x)? {
             return Ok(e);
@@ -5210,6 +5201,8 @@ impl Planner<'_> {
                 // answers null, so that much of it stays
                 // (x is read as each stored vector is that it is compared with: one IN for each type of them)
                 let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
+                let mut json = Vec::new();
+                let mut plain = Vec::new();
                 let mut left_out = false;
                 let mut nulls: Vec<SExpr> = Vec::new();
                 let vector = self.b.vector_of(self.m, a);
@@ -5217,7 +5210,8 @@ impl Planner<'_> {
                 let no_list = ta.disjoint(&Type::List(Box::new(Type::Any)));
                 for i in items {
                     let of = self.b.vector_of(self.m, i);
-                    if ta.disjoint(&self.b.type_of(self.m, i)) || no_list && of.is_some() {
+                    let ti = self.b.type_of(self.m, i);
+                    if ta.disjoint(&ti) || no_list && of.is_some() {
                         left_out = true;
                         // what is written or passed is not null, or its type would be
                         let written = matches!(
@@ -5236,6 +5230,27 @@ impl Planner<'_> {
                         continue;
                     }
                     let y = self.value(i)?;
+                    if vector.is_none() && of.is_none() && is_json_value(ta) {
+                        if is_json_value(&ti) || ti == Type::Null {
+                            json.push(y);
+                        } else {
+                            // id(d) has a JSON subtype but compares as text. Strip it
+                            // before packing, keeping numbers in their SQL types.
+                            let y = if matches!(i, Expr::Call(Func::Id, ..))
+                                || ti == Type::Any && matches!(ta, Type::List(_) | Type::Map)
+                            {
+                                SExpr::Binary(
+                                    SqlOp::Concat,
+                                    Box::new(y),
+                                    Box::new(SExpr::Str(String::new())),
+                                )
+                            } else {
+                                y
+                            };
+                            plain.push(y);
+                        }
+                        continue;
+                    }
                     let y = self.beside_vector(vector, i, y);
                     let of = of.filter(|_| vector.is_none());
                     match groups.iter_mut().find(|(t, _)| *t == of) {
@@ -5248,7 +5263,7 @@ impl Planner<'_> {
                     branches: nulls.into_iter().map(|n| (n, SExpr::Null)).collect(),
                     otherwise: Some(Box::new(SExpr::Bool(false))),
                 };
-                if groups.is_empty() && left_out {
+                if groups.is_empty() && plain.is_empty() && json.is_empty() && left_out {
                     // no element can be x: null when x or one of them is null, else false
                     nulls.insert(0, SExpr::IsNull(false, Box::new(x)));
                     any_null(nulls)
@@ -5260,36 +5275,30 @@ impl Planner<'_> {
                             let x = self.beside_vector(t, a, x.clone());
                             SExpr::InValues(Box::new(x), vs)
                         })
+                        .chain((!plain.is_empty() || !json.is_empty()).then(|| {
+                            if json.is_empty() {
+                                SExpr::InValues(Box::new(x.clone()), plain)
+                            } else {
+                                json_in_values(x.clone(), json, plain)
+                            }
+                        }))
                         .chain(nulls)
                         .reduce(|o, one| SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)))
                         .unwrap_or_else(|| SExpr::InValues(Box::new(x), Vec::new()))
                 }
             }
-            b if matches!(ta, Type::List(_) | Type::Map) && self.holds_stored(b) => {
+            b if !self.is_vector_prop(a)
+                && is_json_value(ta)
+                && (self.holds_stored(b) || is_json_value(&tb.element())) =>
+            {
                 let list = self.searched(b)?;
-                let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
-                self.quantifiers += 1;
-                let alias = format!("q{}", self.quantifiers);
-                let element = col(&alias, "value");
-                let null = SExpr::Binary(
-                    SqlOp::Or,
-                    Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
-                    Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
-                );
-                SExpr::Quant {
-                    kind: crate::syntax::ast::QuantKind::Any,
-                    list: Box::new(list),
-                    pred: Box::new(SExpr::Case {
-                        subject: None,
-                        branches: vec![(null, SExpr::Null)],
-                        otherwise: Some(Box::new(Self::equals_element(
-                            &x,
-                            &alias,
-                            SExpr::Bool(false),
-                        ))),
-                    }),
-                    alias,
-                }
+                let list = if self.holds_stored(b) {
+                    // SQLite also reads JSONB and JSON5 from a stored column.
+                    SExpr::Call(SqlFn::Json, vec![list])
+                } else {
+                    list
+                };
+                SExpr::Call(SqlFn::JsonIn, vec![x, list, SExpr::Null])
             }
             b => {
                 // the elements of another type than x cannot equal it (#166); nulls stay
@@ -5342,10 +5351,9 @@ impl Planner<'_> {
         }
         // two lists or two maps are equal element by element, a 1 and a 1.0 equal, a null element
         // making the answer null: the JSON texts are not compared
-        let listy = |t: &Type| matches!(t, Type::List(_) | Type::Map | Type::Json);
         if matches!(op, B::Eq | B::Ne)
-            && listy(&ta)
-            && listy(&tb)
+            && is_json_value(&ta)
+            && is_json_value(&tb)
             && !self.is_vector_prop(a)
             && !self.is_vector_prop(b)
         {
@@ -6707,6 +6715,28 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
         Expr::Float(f) => f.is_finite() && !(zero_matters && *f == 0.0),
         _ => false,
     }
+}
+
+/// A written list gets one scalar call, so its subject and any aggregates stay in
+/// the enclosing query. Split the arguments below SQLite's limit of 1,000 per call.
+fn json_in_values(x: SExpr, items: Vec<SExpr>, plain: Vec<SExpr>) -> SExpr {
+    let chunks = |items: Vec<SExpr>| {
+        let mut chunks = Vec::new();
+        let mut items = items.into_iter();
+        while !items.as_slice().is_empty() {
+            chunks.push(SExpr::Call(
+                SqlFn::JsonArray,
+                items.by_ref().take(1000).collect(),
+            ));
+        }
+        SExpr::Call(SqlFn::JsonArray, chunks)
+    };
+    SExpr::Call(SqlFn::JsonIn, vec![x, chunks(items), chunks(plain)])
+}
+
+/// The types whose values are compared as JSON when both operands have one.
+fn is_json_value(t: &Type) -> bool {
+    matches!(t, Type::List(_) | Type::Map | Type::Json)
 }
 
 /// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers

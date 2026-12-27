@@ -1145,6 +1145,7 @@ impl Renderer {
             SqlFn::ToInteger => named(functions::TO_INTEGER),
             SqlFn::ToFloat => named(functions::TO_FLOAT),
             SqlFn::JsonEqual => named(functions::JSON_EQUAL),
+            SqlFn::JsonIn => named(functions::JSON_IN),
             SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
             SqlFn::Shift => named(functions::SHIFT),
             SqlFn::FromEpoch => named(functions::FROM_EPOCH),

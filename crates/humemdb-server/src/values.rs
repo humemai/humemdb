@@ -89,7 +89,7 @@ fn tagged(mut o: Map<String, Json>, step: Option<Step<'_>>) -> Result<Value, Str
             for x in a {
                 let f = x.as_f64().map(|f| f as f32).filter(|f| f.is_finite());
                 let f = f.ok_or_else(|| format!("$vector takes finite 32-bit floats, not {x}"))?;
-                bytes.extend_from_slice(&f.to_ne_bytes());
+                bytes.extend_from_slice(&f.to_le_bytes());
             }
             Ok(Value::Blob(bytes))
         }
@@ -134,8 +134,10 @@ fn other(v: &Value, kind: Option<&Type>) -> Json {
             Json::Array(items.iter().map(|x| encode(x.into(), each)).collect())
         }
         Value::Map(m) => {
-            // how the engine writes a date inside a map
-            if let (1, Some((k, Value::Text(s)))) = (m.len(), m.iter().next()) {
+            // how the engine writes a date inside a map; a map of the caller's may have the key too
+            if let (1, Some((k, Value::Text(s)))) = (m.len(), m.iter().next())
+                && matches!(s.as_bytes(), [_, _, _, _, b'-', _, _, b'-', ..])
+            {
                 match k.as_str() {
                     "$date" => return one("$date", s.clone().into()),
                     "$datetime" | "$localdatetime" => return one("$datetime", s.clone().into()),

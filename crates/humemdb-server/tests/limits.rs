@@ -108,6 +108,28 @@ fn a_batch_has_one_size_limit() {
 }
 
 #[test]
+fn a_step_whose_row_the_limits_cut_says_so() {
+    let folder = Folder::new("limit-step");
+    let server = started(&folder, &[]);
+    let (status, answer) = server.post(
+        "/v1/batch",
+        &json!({"max_rows": 0, "statements": [
+            {"sql": "INSERT INTO t VALUES (4, '') RETURNING a"},
+            {"sql": "INSERT INTO t VALUES (?, '')", "params": [{"$step": 0, "column": "a"}]},
+        ]}),
+    );
+    assert_eq!(status, 400, "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("max_rows"),
+        "{answer}"
+    );
+    assert_eq!(count(&server), 3);
+}
+
+#[test]
 fn a_request_that_says_read_never_writes() {
     let folder = Folder::new("limit-read");
     let server = started(&folder, &[]);

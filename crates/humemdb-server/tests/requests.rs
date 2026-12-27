@@ -30,6 +30,7 @@ fn every_value_round_trips() {
         json!([1, 2.0, "three", [null]]),
         json!({"a": 1, "b": {"c": [1.5]}}),
         json!({"$map": {"$int": "5", "plain": 1}}),
+        json!({"$map": {"$date": "tomorrow"}}),
         json!({"$date": "2026-12-25"}),
         json!({"$datetime": "2026-12-25T11:00:00+00:00"}),
     ];

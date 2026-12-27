@@ -46,7 +46,7 @@ fn a_signal_finishes_the_running_write_and_closes_the_file() {
             !folder.0.join("memory.db-wal").exists(),
             "the file was closed"
         );
-        assert!(!folder.0.join("memory.db-server").exists());
+        assert!(!folder.0.join("memory.db-server-lock-owner").exists());
         assert_eq!(stored(&folder), 1);
     }
 }

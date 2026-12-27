@@ -10,7 +10,7 @@ humemdb serve: a new token (set HUMEMDB_TOKEN to keep one): 4f1c...
 humemdb serve: memory.db on http://127.0.0.1:8080
 ```
 
-The command comes with the `humemdb` package and runs as a process of its own. One server serves one file, and a second one on the same file stops with an error that names the first. The server keeps a lock file beside the database, `memory.db-server-lock`. To run a statement on a file that is named `serve`, write `./serve`.
+The command comes with the `humemdb` package and runs as a process of its own. One server serves one file, and a second one on the same file stops with an error that names the first. The server keeps a lock file beside the database, `memory.db-server-lock`, and says in `memory.db-server-lock-owner` who holds it. To run a statement on a file that is named `serve`, write `./serve`.
 
 | Option | What it does | Default |
 |---|---|---|

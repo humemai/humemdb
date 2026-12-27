@@ -506,7 +506,13 @@ fn step_value(done: &[Rows], n: u64, column: &str) -> Result<Value, String> {
     let value = rows
         .get(0)
         .map(|row| row.get(i))
-        .ok_or_else(|| format!("$step {n} returned no row"))?
+        .ok_or_else(|| {
+            if rows.truncated {
+                format!("the limits of the request leave no row of $step {n}: raise max_rows or max_bytes")
+            } else {
+                format!("$step {n} returned no row")
+            }
+        })?
         .to_value();
     // the type of the column goes with the value
     Ok(match (value, rows.types().get(i)) {
@@ -593,13 +599,14 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
     let results = |done: Vec<Rows>| json!({"results": done.iter().map(answer).collect::<Vec<_>>()});
     let only_read = batch.read;
     let steps = batch.statements;
-    let (steps, read) = s
+    let (steps, read, spent) = s
         .job(move |s| {
+            let start = Instant::now();
             let read = match statements(s, &steps, &limits, false)? {
                 Ran::Done(done) => Some(results(done)),
                 Ran::Writes => None,
             };
-            Ok((steps, read))
+            Ok((steps, read, start.elapsed()))
         })
         .await?;
     let out = match read {
@@ -607,6 +614,11 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
         None if access == Access::Read => return Err(Failure::read_token()),
         None if only_read => return Err(Failure::only_read()),
         None => {
+            // the reads before the first write have run once already
+            let limits = Limits {
+                time: limits.time.saturating_sub(spent),
+                ..limits
+            };
             s.write(move |s| match statements(s, &steps, &limits, true)? {
                 Ran::Done(done) => Ok(results(done)),
                 Ran::Writes => Err(Failure::new("internal", "a write was taken for a read")),

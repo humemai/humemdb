@@ -130,7 +130,8 @@ impl Alone {
             name.push(end);
             PathBuf::from(name)
         };
-        let (path, who) = (beside("-server-lock"), beside("-server"));
+        // Windows lets no one read a locked file, so who holds it is in a second one
+        let (path, who) = (beside("-server-lock"), beside("-server-lock-owner"));
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)

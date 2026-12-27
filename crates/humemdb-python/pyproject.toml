@@ -40,6 +40,7 @@ humemdb = "humemdb.__main__:main"
 Repository = "https://github.com/humemai/humemdb"
 
 [project.optional-dependencies]
+crewai = ["crewai>=1.15.55"]
 langgraph = [
     "langgraph>=1.3.6",
     "langgraph-checkpoint>=4.4.2",

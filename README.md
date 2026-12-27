@@ -40,6 +40,8 @@ On the development branch, [LangGraph](docs/langgraph.md) can save checkpoints a
 
 The development branch also includes a [LangChain vector store](docs/langchain.md). The optional `langchain` extra adds `HumemDBVectorStore` for vector search, metadata filters, and combined text and vector search.
 
+The optional `crewai` extra adds [CrewAI memory storage](docs/crewai.md) on the development branch. `HumemDBStorage` keeps the crew's records and embeddings in the same file and supports filtered vector search.
+
 The binding is `crates/humemdb-python`, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. The latest release, `0.9.0`, is on PyPI and installs with `uv add humemdb`. The old `0.0.0` and `0.1.0.dev*` of the project on PyPI are a different, earlier package and are yanked. To build it from source instead, `uv run python examples/quickstart.py` in that directory builds it and runs the example. CI builds the wheel for Linux (manylinux_2_28 on x86-64 and arm64, musllinux_1_2 on x86-64), macOS (arm64), and Windows x86-64, and tests each one on CPython 3.11 and 3.15 ([`wheels.yml`](.github/workflows/wheels.yml)); the release wheels are the ones that [`release.yml`](.github/workflows/release.yml) uploads from a tag, and [`install-from-index.yml`](.github/workflows/install-from-index.yml) installs the published package on each target.
 
 ```python

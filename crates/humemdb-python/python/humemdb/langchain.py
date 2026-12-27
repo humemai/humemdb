@@ -13,7 +13,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
 from humemdb import fts_text
-from humemdb._database import Database
+from humemdb._database import Database, encode_metadata
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS langchain_documents (
@@ -66,21 +66,6 @@ def _where(filters):
                            AND (m.type != 'integer' OR typeof(m.atom) = 'integer'))""")
         params.extend((key, json.dumps(value, allow_nan=False), value))
     return " AND ".join(terms), params
-
-
-def _metadata(value):
-    # Serialize first so the encoder rejects circular references before walking the keys.
-    encoded = json.dumps(value, allow_nan=False)
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
-            if not all(isinstance(k, str) for k in item):
-                raise ValueError("Metadata keys must be strings")
-            pending.extend(item.values())
-        elif isinstance(item, (list, tuple)):
-            pending.extend(item)
-    return encoded
 
 
 def _batches(texts, batch_size):
@@ -167,7 +152,7 @@ class HumemDBVectorStore(Database, VectorStore):
                 key = str(uuid4())
             if not isinstance(key, str) or not isinstance(text, str) or not isinstance(metadata, dict):
                 raise ValueError("Expected string IDs, text, and metadata dictionaries")
-            rows.append((key, text, _metadata(metadata), _vector(vector)))
+            rows.append((key, text, encode_metadata(metadata), _vector(vector)))
         if not rows:
             return []
         dims = len(rows[0][3]) // 4

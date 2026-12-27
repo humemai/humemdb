@@ -1,8 +1,24 @@
+import json
 import os
 from contextlib import ExitStack, contextmanager
 from threading import Lock
 
 import humemdb
+
+
+def encode_metadata(value):
+    # Serialize first so the encoder rejects circular references before walking the keys.
+    encoded = json.dumps(value, allow_nan=False)
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if not all(isinstance(k, str) for k in item):
+                raise ValueError("Metadata keys must be strings")
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return encoded
 
 
 class Database:

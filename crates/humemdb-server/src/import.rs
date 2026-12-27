@@ -10,7 +10,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use humemdb::ImportArgs;
+use humemdb::{ImportArgs, ImportOptions};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -25,32 +25,16 @@ pub(crate) async fn import(
     if access(&request)? == Access::Read {
         return Err(Failure::read_token());
     }
-    let query = request.uri().query().unwrap_or_default();
-    // Form decoding replaces invalid UTF-8. Never import under a different label.
-    percent_encoding::percent_decode_str(query)
-        .decode_utf8()
-        .map_err(|_| Failure::invalid("import options must be UTF-8"))?;
-    let mut args: ImportArgs = serde_urlencoded::from_str(query)
-        .map_err(|e| Failure::invalid(format!("the import options: {e}")))?;
-    let arrow = args.format.as_deref() == Some("arrow");
-    if arrow {
-        args.format = None;
-    }
-    let options = args.options().map_err(|e| Failure::new("misuse", e))?;
-    if !arrow && options.format.is_none() {
-        return Err(Failure::invalid(
-            "an import needs format=csv, jsonl, json, or arrow",
-        ));
-    }
+    let options = options(request.uri().query().unwrap_or_default());
     // Bound the space taken by files in transit and those waiting for the writer together.
     let upload = server.uploads.clone().try_acquire_owned().map_err(|_| {
         Failure::new("busy", "too many imports in progress; nothing was written")
             .fix("send it again")
     })?;
     let start = Instant::now();
-    let file = tokio::time::timeout(
+    let (arrow, options, file) = tokio::time::timeout(
         server.limits.time,
-        receive(request.into_body(), server.request_limit),
+        receive(request.into_body(), server.request_limit, options),
     )
     .await
     .map_err(|_| Failure::new("timeout", "the upload took too long; nothing was written"))??;
@@ -88,11 +72,52 @@ pub(crate) async fn import(
     ))
 }
 
-async fn receive(body: Body, limit: usize) -> Result<File, Failure> {
+fn options(query: &str) -> Result<(bool, ImportOptions), Failure> {
+    // Form decoding replaces invalid UTF-8. Never import under a different label.
+    percent_encoding::percent_decode_str(query)
+        .decode_utf8()
+        .map_err(|_| Failure::invalid("import options must be UTF-8"))?;
+    let mut args: ImportArgs = serde_urlencoded::from_str(query)
+        .map_err(|e| Failure::invalid(format!("the import options: {e}")))?;
+    let arrow = args.format.as_deref() == Some("arrow");
+    if arrow {
+        args.format = None;
+    }
+    let options = args.options().map_err(|e| Failure::new("misuse", e))?;
+    if !arrow && options.format.is_none() {
+        return Err(Failure::invalid(
+            "an import needs format=csv, jsonl, json, or arrow",
+        ));
+    }
+    Ok((arrow, options))
+}
+
+async fn receive(
+    body: Body,
+    limit: usize,
+    options: Result<(bool, ImportOptions), Failure>,
+) -> Result<(bool, ImportOptions, File), Failure> {
     let too_large = || Failure::new("too_large", format!("a request is at most {limit} bytes"));
     if body.size_hint().lower() > limit as u64 {
         return Err(too_large());
     }
+    let mut body = Limited::new(body, limit);
+    let failed = |e: axum::BoxError| {
+        if e.is::<LengthLimitError>() {
+            too_large()
+        } else {
+            Failure::invalid("the upload did not arrive whole")
+        }
+    };
+    let (arrow, options) = match options {
+        Ok(options) => options,
+        Err(error) => {
+            // Closing with unread bytes can reset the connection before the client sees the
+            // option error. Discard the body under the same limits, without staging a file.
+            while body.frame().await.transpose().map_err(failed)?.is_some() {}
+            return Err(error);
+        }
+    };
     let io = || {
         Failure::new("io", "cannot keep the upload on the server")
             .fix("check free space and write access in the server's temporary directory")
@@ -102,19 +127,12 @@ async fn receive(body: Body, limit: usize) -> Result<File, Failure> {
         .map_err(|_| io())?
         .map_err(|_| io())?;
     let mut file = tokio::fs::File::from_std(file);
-    let mut body = Limited::new(body, limit);
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| {
-            if e.is::<LengthLimitError>() {
-                too_large()
-            } else {
-                Failure::invalid("the upload did not arrive whole")
-            }
-        })?;
+        let frame = frame.map_err(failed)?;
         if let Ok(bytes) = frame.into_data() {
             file.write_all(&bytes).await.map_err(|_| io())?;
         }
     }
     file.flush().await.map_err(|_| io())?;
-    Ok(file.into_std().await)
+    Ok((arrow, options, file.into_std().await))
 }

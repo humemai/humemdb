@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import errno
 import json
 import os
 import sys
@@ -20,14 +21,31 @@ def _reject_constant(_: str) -> None:
     raise ValueError
 
 
+def _parse_int(text: str) -> int | None:
+    # Only the envelope is inspected here. Leave larger arguments in the original bytes for the server.
+    # A signed 64-bit integer occupies at most 20 characters, including the sign.
+    return int(text) if len(text) <= 20 else None
+
+
+def _version(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.isascii()
+        or not value.isprintable()
+        or not value
+        or value != value.strip()
+    ):
+        raise ValueError
+    return value
+
+
 def _headers(client: httpx2.Client, method: str, params: dict) -> dict[str, str]:
     # From 2026-07-28 each request carries its own version and routing information.
     meta = params.get("_meta", {})
     version = meta.get("io.modelcontextprotocol/protocolVersion", client.headers.get("MCP-Protocol-Version"))
     if version is None:
         return {}
-    if not isinstance(version, str) or not version.isascii() or not version.isprintable():
-        raise ValueError
+    version = _version(version)
     headers = {"MCP-Protocol-Version": version}
     if version >= "2026-07-28":
         headers["Mcp-Method"] = method
@@ -61,7 +79,7 @@ def _reply(client: httpx2.Client, request: dict, response: httpx2.Response) -> d
         ):
             raise ValueError
     if request.get("method") == "initialize" and "result" in answer:
-        client.headers["MCP-Protocol-Version"] = answer["result"]["protocolVersion"]
+        client.headers["MCP-Protocol-Version"] = _version(answer["result"]["protocolVersion"])
     return answer
 
 
@@ -77,7 +95,7 @@ def _failure(request_id: str | int | None, status: int) -> dict:
 
 def _forward(client: httpx2.Client, line: bytes) -> dict | None:
     try:
-        request = json.loads(line.decode("utf-8"), parse_constant=_reject_constant)
+        request = json.loads(line.decode("utf-8"), parse_int=_parse_int, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         return _error(None, -32700, "Parse error")
     if not isinstance(request, dict) or ("id" in request and type(request["id"]) not in (str, int)):
@@ -127,6 +145,19 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
     return failure
 
 
+def _write(answer: dict) -> None:
+    # Even a pretty-printed HTTP reply must be one line on stdout.
+    line = json.dumps(answer, separators=(",", ":")).encode() + b"\n"
+    try:
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+    except OSError as error:
+        # Windows may report EINVAL when the reader closes its end of a pipe.
+        if sys.platform == "win32" and error.errno == errno.EINVAL:
+            raise BrokenPipeError from error
+        raise
+
+
 def main(argv: list[str]) -> int:
     file_hint = "To run a statement on a file named mcp, write ./mcp."
     parser = argparse.ArgumentParser(
@@ -161,9 +192,7 @@ def main(argv: list[str]) -> int:
             for line in sys.stdin.buffer:
                 answer = _forward(client, line)
                 if answer is not None:
-                    # Even a pretty-printed HTTP reply must be one line on stdout.
-                    sys.stdout.buffer.write(json.dumps(answer, separators=(",", ":")).encode() + b"\n")
-                    sys.stdout.buffer.flush()
+                    _write(answer)
     except httpx2.HTTPStatusError as error:
         print(f"humemdb mcp: server returned HTTP {error.response.status_code}", file=sys.stderr)
         return 1

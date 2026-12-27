@@ -94,6 +94,32 @@ def test_bad_requests_leave_the_next_request_usable(tmp_path):
         assert ok == {"jsonrpc": "2.0", "id": 3, "result": {}}
 
 
+def test_large_integer_argument_keeps_the_request_id(tmp_path):
+    digits = b"1" * 5000
+    call = (
+        b'{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"read",'
+        b'"arguments":{"sql":"SELECT ?","params":[' + digits + b"]}}}"
+    )
+    invalid_id = b'{"jsonrpc":"2.0","id":' + digits + b',"method":"ping"}'
+    with server(tmp_path / "memory.db") as running:
+        done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, call, invalid_id)
+        assert done.returncode == 0, done.stderr
+        refused, invalid = map(json.loads, done.stdout.splitlines())
+        assert refused["id"] == 42 and "HTTP 400" in refused["error"]["message"]
+        assert invalid["id"] is None and invalid["error"]["code"] == -32600
+
+
+def test_invalid_initialize_version_does_not_change_headers():
+    def reply(request):
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": version}})
+
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(reply)) as client:
+        for version in (1234, "雪", "bad\nheader"):
+            failure = _forward(client, b'{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+            assert failure["id"] == 1 and failure["error"]["code"] == -32000
+            assert "MCP-Protocol-Version" not in client.headers
+
+
 def test_per_request_metadata_without_initialize(tmp_path):
     version = "2026-07-28"
     meta = {

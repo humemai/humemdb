@@ -1,6 +1,7 @@
 # Changes in 0.9.0
 
 - `humemdb serve FILE` serves one file over HTTP with JSON, so that several programs and agents share it: a token, a second read-only token, batches as one transaction, and one line of writes ([server](docs/server.md), [#1000](https://github.com/humemai/humemdb/issues/1000)).
+- Agents such as Claude Code, Codex, and Cursor connect to `humemdb serve` through MCP at `POST /mcp`, with the tools `schema`, `read`, and `write`; the read token does not see `write` ([setup](docs/server.md#agents-mcp), [#1001](https://github.com/humemai/humemdb/issues/1001)).
 - A vector index can hold float16 vectors, which take about half the space: 1,537 bytes instead of 3,072 for a vector of 768 numbers ([#658](https://github.com/humemai/humemdb/issues/658)). Write `type = 'float16'` in the `WITH` of `CREATE VECTOR INDEX`, `` `vector.type`: 'float16' `` in Cypher, or pgvector's `halfvec_cosine_ops` or `halfvec_l2_ops`. Cypher writes and imports convert by themselves, and in SQL the new function `vector16(x)` does. An index without a type is float32, as before ([how](docs/cypher.md#half-size-vectors-float16)).
 - Python: `cypher()`, `advise()`, and `explain()` take any mapping as parameters, not only a `dict`. A tuple or a list raises `ProgrammingError`, which says to give parameters by name; it was a `TypeError` that did not.
 - The first vector search after opening a database reads the index into memory in about 60% of the time, measured with 1 million vectors of 128 numbers ([#1110](https://github.com/humemai/humemdb/issues/1110)).

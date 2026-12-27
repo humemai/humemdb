@@ -20,7 +20,7 @@ use tokio::sync::{RwLock, Semaphore};
 
 use crate::auth::{self, Access, Tokens};
 use crate::engine::{self, Limits, Query};
-use crate::{schema, values};
+use crate::{mcp, schema, values};
 
 /// The most writes that wait for the one that runs; each holds its request in memory.
 const LINE: usize = 64;
@@ -29,13 +29,13 @@ const LINE: usize = 64;
 const HEALTH_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Server {
-    db: Database,
+    pub(crate) db: Database,
     /// The full path of the file, which no error shows.
     path: String,
     tokens: Tokens,
-    allow_hosts: Vec<String>,
-    limits: Limits,
-    request_limit: usize,
+    pub(crate) allow_hosts: Vec<String>,
+    pub(crate) limits: Limits,
+    pub(crate) request_limit: usize,
     write_wait: Duration,
     /// The one line of writes: first come, first served.
     pub line: Arc<Semaphore>,
@@ -72,7 +72,7 @@ impl Server {
 
     /// Run `f` on a thread of its own: the engine blocks. It runs to its end also when the client
     /// has gone.
-    async fn job<T: Send + 'static>(
+    pub(crate) async fn job<T: Send + 'static>(
         self: &Arc<Self>,
         f: impl FnOnce(&Server) -> Result<T, Failure> + Send + 'static,
     ) -> Result<T, Failure> {
@@ -121,8 +121,43 @@ impl Server {
         .await
     }
 
+    /// Run one statement as a read, which can never write, and give `render` its answer. `None` when
+    /// the statement would write; the limits are what is left for that write.
+    pub(crate) async fn try_read(
+        self: &Arc<Self>,
+        query: Query,
+        limits: Limits,
+        render: impl FnOnce(&Rows) -> Json + Send + 'static,
+    ) -> Result<(Query, Option<Json>, Limits), Failure> {
+        self.job(move |s| {
+            let start = Instant::now();
+            let read = match engine::read(&s.db, &query, &limits) {
+                Ok(a) => Some(render(&a)),
+                Err(e) if engine::writes(&e) => None,
+                Err(e) => return Err(s.failure(&e)),
+            };
+            Ok((query, read, limits.after(start)))
+        })
+        .await
+    }
+
+    /// Run one statement that writes, in the line of writes.
+    pub(crate) async fn write_one(
+        self: &Arc<Self>,
+        query: Query,
+        limits: Limits,
+        render: impl FnOnce(&Rows) -> Json + Send + 'static,
+    ) -> Result<Json, Failure> {
+        self.write(move |s| {
+            engine::write(&s.db, &query, &limits)
+                .map(|a| render(&a))
+                .map_err(|e| s.failure(&e))
+        })
+        .await
+    }
+
     /// The error of the engine, without the folders of the file.
-    fn failure(&self, e: &Error) -> Failure {
+    pub(crate) fn failure(&self, e: &Error) -> Failure {
         let (code, message, fix) = engine::error_parts(e);
         let name = self.path.rsplit(['/', '\\']).next().unwrap_or_default();
         let hide = |text: String| match self.path.is_empty() {
@@ -174,13 +209,13 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// An error, in the one shape of every route.
 #[derive(Debug)]
 pub struct Failure {
-    code: &'static str,
-    message: String,
-    fix: Option<String>,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) fix: Option<String>,
 }
 
 impl Failure {
-    fn new(code: &'static str, message: impl Into<String>) -> Failure {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Failure {
         Failure {
             code,
             message: message.into(),
@@ -188,7 +223,7 @@ impl Failure {
         }
     }
 
-    fn fix(mut self, fix: impl Into<String>) -> Failure {
+    pub(crate) fn fix(mut self, fix: impl Into<String>) -> Failure {
         self.fix = Some(fix.into());
         self
     }
@@ -197,11 +232,11 @@ impl Failure {
         Failure::new("busy", "the server is stopping; nothing was written")
     }
 
-    fn invalid(message: impl Into<String>) -> Failure {
+    pub(crate) fn invalid(message: impl Into<String>) -> Failure {
         Failure::new("invalid", message)
     }
 
-    fn read_token() -> Failure {
+    pub(crate) fn read_token() -> Failure {
         Failure::new("read_only", "this token can only read; nothing was written")
     }
 
@@ -211,6 +246,15 @@ impl Failure {
             "the request says read, and this writes; nothing was written",
         )
         .fix("leave out \"read\": true to write")
+    }
+
+    /// The one shape of an error.
+    pub(crate) fn body(&self) -> Json {
+        let mut error = json!({"code": self.code, "message": self.message});
+        if let Some(fix) = &self.fix {
+            error["fix"] = fix.as_str().into();
+        }
+        json!({ "error": error })
     }
 
     /// The error of statement `i` of a batch.
@@ -234,11 +278,7 @@ impl IntoResponse for Failure {
             "internal" | "corrupt" | "io" | "open" => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };
-        let mut error = json!({"code": self.code, "message": self.message});
-        if let Some(fix) = self.fix {
-            error["fix"] = fix.into();
-        }
-        let mut response = json_response(status, &json!({ "error": error }));
+        let mut response = json_response(status, &self.body());
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -259,7 +299,14 @@ fn json_response(status: StatusCode, body: &Json) -> Response {
 }
 
 pub fn router(server: Arc<Server>) -> Router {
+    let tools = mcp::service(&server);
     Router::new()
+        .route(
+            "/mcp",
+            post(move |State(s): State<Arc<Server>>, request: Request| {
+                mcp::post(s, tools.clone(), request)
+            }),
+        )
         .route("/v1/sql", post(sql))
         .route("/v1/cypher", post(cypher))
         .route("/v1/batch", post(batch))
@@ -354,6 +401,12 @@ struct Step {
 }
 
 async fn body<T: DeserializeOwned>(server: &Server, request: Request) -> Result<T, Failure> {
+    let bytes = whole(server, request).await?;
+    serde_json::from_slice(&bytes).map_err(|e| Failure::invalid(format!("the request: {e}")))
+}
+
+/// The bytes of a request, under the size limit and with integers that all fit.
+pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Failure> {
     // the router's `DefaultBodyLimit` is the limit that this reads under
     let bytes = Bytes::from_request(request, &()).await.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -364,10 +417,10 @@ async fn body<T: DeserializeOwned>(server: &Server, request: Request) -> Result<
         }
     })?;
     values::check_integers(&bytes).map_err(Failure::invalid)?;
-    serde_json::from_slice(&bytes).map_err(|e| Failure::invalid(format!("the request: {e}")))
+    Ok(bytes)
 }
 
-fn params_of(
+pub(crate) fn params_of(
     cypher: bool,
     text: String,
     params: Option<Json>,
@@ -408,7 +461,8 @@ fn params_of(
     })
 }
 
-fn answer(rows: &Rows) -> Json {
+/// An answer in JSON.
+pub(crate) fn answer(rows: &Rows) -> Json {
     let types = rows.types();
     let mut out = json!({
         "columns": rows.columns.as_ref(),
@@ -466,29 +520,12 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
     .of(s.limits)?;
     let only_read = one.read;
     let query = params_of(cypher, one.query, one.params, None)?;
-    let (query, read, left) = s
-        .job(move |s| {
-            let start = Instant::now();
-            let read = match engine::read(&s.db, &query, &limits) {
-                Ok(a) => Some(answer(&a)),
-                Err(e) if engine::writes(&e) => None,
-                Err(e) => return Err(s.failure(&e)),
-            };
-            Ok((query, read, limits.after(start)))
-        })
-        .await?;
+    let (query, read, left) = s.try_read(query, limits, answer).await?;
     let out = match read {
         Some(out) => out,
         None if access == Access::Read => return Err(Failure::read_token()),
         None if only_read => return Err(Failure::only_read()),
-        None => {
-            s.write(move |s| {
-                engine::write(&s.db, &query, &left)
-                    .map(|a| answer(&a))
-                    .map_err(|e| s.failure(&e))
-            })
-            .await?
-        }
+        None => s.write_one(query, left, answer).await?,
     };
     Ok(json_response(StatusCode::OK, &out))
 }

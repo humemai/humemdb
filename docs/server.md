@@ -45,6 +45,7 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
 | `GET /v1/schema` | tables, labels, relationship types, and indexes |
+| `POST /mcp` | [tools for agents](#agents-mcp) |
 | `GET /health` | `{"ok": true}` when reads work and writes move; no token, no data |
 
 An answer of one statement has `columns`, `rows`, and `truncated`. An SQL `INSERT`, `UPDATE`, or `DELETE` adds `changes` and `last_insert_rowid`, a Cypher write adds `counters`, and Cypher may add `notices`.
@@ -87,6 +88,94 @@ A value that JSON holds exactly is plain JSON. Any other is an object with one k
 | a map of yours with a key that starts with `$` | `{"$map": {...}}` |
 
 JavaScript writes the float `1.0` as `1`, so send `$float` where the difference matters. SQL has no booleans, dates, lists, or vectors of its own: it stores a boolean as 0 or 1, a date as its text, and a vector as bytes, and gives them back so, as the library does. A list or a map is a parameter of Cypher only. Cypher gives a datetime with `Z` back as `+00:00`. A stored map whose only key is `$date` or `$datetime`, with a date as its text, comes back as that date.
+
+## Agents (MCP)
+
+Agents such as Claude Code, Codex, and Cursor connect through `POST /mcp` (the [Model Context Protocol](https://modelcontextprotocol.io/) over streamable HTTP, without sessions). Several agents then share one memory. Start the server with a token of your own, so that it stays the same:
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ humemdb serve memory.db
+```
+
+### Claude Code
+
+For all your projects (the token is written into Claude Code's settings file):
+
+```console
+$ claude mcp add --transport http --scope user humemdb http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $HUMEMDB_TOKEN"
+```
+
+For one project, in `.mcp.json` at its root, which holds the name of the variable and not the token:
+
+```json
+{
+  "mcpServers": {
+    "humemdb": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {"Authorization": "Bearer ${HUMEMDB_TOKEN}"}
+    }
+  }
+}
+```
+
+### Codex
+
+```console
+$ codex mcp add humemdb --url http://127.0.0.1:8080/mcp --bearer-token-env-var HUMEMDB_TOKEN
+```
+
+This writes the following into `~/.codex/config.toml`. Codex reads the token from the variable when it runs.
+
+```toml
+[mcp_servers.humemdb]
+url = "http://127.0.0.1:8080/mcp"
+bearer_token_env_var = "HUMEMDB_TOKEN"
+```
+
+### Cursor
+
+In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project. Cursor needs `HUMEMDB_TOKEN` in its environment.
+
+```json
+{
+  "mcpServers": {
+    "humemdb": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {"Authorization": "Bearer ${env:HUMEMDB_TOKEN}"}
+    }
+  }
+}
+```
+
+### Tools
+
+| Tool | Does |
+|---|---|
+| `schema` | what `GET /v1/schema` gives |
+| `read` | one statement that only reads: `sql` or `cypher`, and `params` |
+| `write` | one statement, also one that writes. The read token does not see it |
+
+`params` and the values of an answer are written as [on the other routes](#values). A statement that fails gives a result with `isError` and the [error](#errors) with its `fix`, which the agent can act on.
+
+An agent reads an answer whole, so it is short: at most 1,000 rows and 50,000 characters, cut between rows, with `"truncated": true` and a `note`. A write is never cut: it is saved whole, and only the rows of its answer are left out. A schema that is too long leaves out the graph's definition first, then what does not fit.
+
+The server tells each agent to search before a task, to save after it, and to find words with full-text search. In a new file it suggests this table, which you can also make yourself:
+
+```python
+import humemdb
+
+conn = humemdb.connect(":memory:")  # or the file, or the URL of the server
+conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory USING fts5(text, tokenize = 'porter unicode61')")
+conn.execute("INSERT INTO memory(text) VALUES (?)", ["Ada likes green tea"])
+print(conn.execute("SELECT text FROM memory WHERE memory MATCH ? ORDER BY rank LIMIT 10", ['"teas" OR "bob"']).fetchall())
+```
+
+```text
+[('Ada likes green tea',)]
+```
 
 ## Errors
 

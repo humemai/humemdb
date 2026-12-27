@@ -49,7 +49,17 @@ def _headers(client: httpx2.Client, method: str, params: dict) -> dict[str, str]
     headers = {"MCP-Protocol-Version": version}
     if version >= "2026-07-28":
         headers["Mcp-Method"] = method
-        if method == "tools/call" and isinstance(name := params.get("name"), str):
+        key = {
+            "tools/call": "name",
+            "prompts/get": "name",
+            "resources/read": "uri",
+            "resources/subscribe": "uri",
+            "resources/unsubscribe": "uri",
+            "tasks/get": "taskId",
+            "tasks/update": "taskId",
+            "tasks/cancel": "taskId",
+        }.get(method)
+        if key and isinstance(name := params.get(key), str):
             if not name.isascii() or not name.isprintable() or name != name.strip() or name.startswith("=?base64?"):
                 name = "=?base64?" + base64.b64encode(name.encode()).decode() + "?="
             headers["Mcp-Name"] = name
@@ -98,6 +108,9 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         request = json.loads(line.decode("utf-8"), parse_int=_parse_int, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         return _error(None, -32700, "Parse error")
+    if isinstance(request, dict) and "method" not in request and ("result" in request or "error" in request):
+        # The sessionless server never requests anything from the client. Never reply to a response.
+        return None
     if not isinstance(request, dict) or ("id" in request and type(request["id"]) not in (str, int)):
         return _error(None, -32600, "Invalid request")
     request_id = request.get("id")
@@ -109,6 +122,7 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         or not method
         or not method.isascii()
         or not method.isprintable()
+        or method != method.strip()
         or not isinstance(params, dict)
         or not isinstance(params.get("_meta", {}), dict)
     ):

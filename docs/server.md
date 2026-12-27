@@ -208,7 +208,7 @@ $ humemdb serve memory.db
 
 ### Claude Desktop
 
-The Python package's `humemdb mcp` passes MCP messages from stdin to `POST /mcp` on the running server and writes the replies to stdout. Only `humemdb serve` opens the database. Start it as above, then add this entry to `claude_desktop_config.json` in [Claude Desktop's developer settings](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+The `humemdb mcp` command is on the development branch for 0.10.0. It is absent from 0.9.0. The Python command passes MCP messages from stdin to `POST /mcp` on the running server and writes the replies to stdout. Only `humemdb serve` opens the database. Start it as above, then add this entry to `claude_desktop_config.json` in [Claude Desktop's developer settings](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ```json
 {

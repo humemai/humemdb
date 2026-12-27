@@ -209,3 +209,21 @@ def test_a_file_named_mcp(tmp_path):
     )
     assert done.returncode == 2 and b"./mcp" in done.stderr
     assert not list(tmp_path.iterdir())
+
+
+def test_routing_headers_and_unexpected_replies():
+    def reply(request):
+        assert request.headers["Mcp-Name"] == value
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(reply)) as client:
+        for method, key, value in [
+            ("prompts/get", "name", "welcome"),
+            ("resources/read", "uri", "file:///example"),
+            ("tasks/get", "taskId", "a"),
+        ]:
+            call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {"_meta": meta, key: value}}
+            assert _forward(client, json.dumps(call).encode())["result"] == {}
+        assert _forward(client, b'{"jsonrpc":"2.0","id":1,"result":{}}') is None
+        assert _forward(client, b'{"jsonrpc":"2.0","id":1,"method":"ping "}')["error"]["code"] == -32600

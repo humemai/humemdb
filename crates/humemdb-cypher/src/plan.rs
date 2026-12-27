@@ -5206,10 +5206,12 @@ impl Planner<'_> {
             Expr::List(items) => {
                 // IN is = on each element: an element of a type that x never equals is
                 // left out, as `=` answers false for it, where SQLite would convert '30' to
-                // 30 for an INTEGER column or read true as 1 (#171)
+                // 30 for an INTEGER column or read true as 1 (#171). Where it is null, `=`
+                // answers null, so that much of it stays
                 // (x is read as each stored vector is that it is compared with: one IN for each type of them)
                 let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
                 let mut left_out = false;
+                let mut nulls: Vec<SExpr> = Vec::new();
                 let vector = self.b.vector_of(self.m, a);
                 // a stored vector is a list, which no text, number, or boolean equals
                 let no_list = ta.disjoint(&Type::List(Box::new(Type::Any)));
@@ -5217,6 +5219,20 @@ impl Planner<'_> {
                     let of = self.b.vector_of(self.m, i);
                     if ta.disjoint(&self.b.type_of(self.m, i)) || no_list && of.is_some() {
                         left_out = true;
+                        // what is written or passed is not null, or its type would be
+                        let written = matches!(
+                            i,
+                            Expr::Int(_)
+                                | Expr::Float(_)
+                                | Expr::Str(_)
+                                | Expr::Bool(_)
+                                | Expr::List(_)
+                                | Expr::Map(_)
+                                | Expr::Param(..)
+                        );
+                        if !written {
+                            nulls.push(SExpr::IsNull(false, Box::new(self.value(i)?)));
+                        }
                         continue;
                     }
                     let y = self.value(i)?;
@@ -5227,20 +5243,24 @@ impl Planner<'_> {
                         None => groups.push((of, vec![y])),
                     }
                 }
+                let any_null = |nulls: Vec<SExpr>| SExpr::Case {
+                    subject: None,
+                    branches: nulls.into_iter().map(|n| (n, SExpr::Null)).collect(),
+                    otherwise: Some(Box::new(SExpr::Bool(false))),
+                };
                 if groups.is_empty() && left_out {
-                    // no element can be x: null when x is null, else false
-                    SExpr::Case {
-                        subject: None,
-                        branches: vec![(SExpr::IsNull(false, Box::new(x)), SExpr::Null)],
-                        otherwise: Some(Box::new(SExpr::Bool(false))),
-                    }
+                    // no element can be x: null when x or one of them is null, else false
+                    nulls.insert(0, SExpr::IsNull(false, Box::new(x)));
+                    any_null(nulls)
                 } else {
+                    let nulls = (!nulls.is_empty()).then(|| any_null(nulls));
                     groups
                         .into_iter()
                         .map(|(t, vs)| {
                             let x = self.beside_vector(t, a, x.clone());
                             SExpr::InValues(Box::new(x), vs)
                         })
+                        .chain(nulls)
                         .reduce(|o, one| SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)))
                         .unwrap_or_else(|| SExpr::InValues(Box::new(x), Vec::new()))
                 }

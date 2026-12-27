@@ -36,7 +36,7 @@ The dependency goes one way only: `humemdb` may use `humemdb-cypher`, never the 
 
 ## Python
 
-On the development branch, [LangGraph](docs/langgraph.md) can save checkpoints and long-term memories in the same file as application tables. The optional `langgraph` extra adds `HumemDBSaver` and `HumemDBStore` for embedded use.
+On the development branch, [LangGraph](docs/langgraph.md) can save checkpoints and long-term memories in the same file as application tables. The optional `langgraph` extra adds `HumemDBSaver` and `HumemDBStore` for embedded use. The store removes text and vector entries in the same transaction as the memory, even when foreign keys are off.
 
 The binding is `crates/humemdb-python`, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. The latest release, `0.9.0`, is on PyPI and installs with `uv add humemdb`. The old `0.0.0` and `0.1.0.dev*` of the project on PyPI are a different, earlier package and are yanked. To build it from source instead, `uv run python examples/quickstart.py` in that directory builds it and runs the example. CI builds the wheel for Linux (manylinux_2_28 on x86-64 and arm64, musllinux_1_2 on x86-64), macOS (arm64), and Windows x86-64, and tests each one on CPython 3.11 and 3.15 ([`wheels.yml`](.github/workflows/wheels.yml)); the release wheels are the ones that [`release.yml`](.github/workflows/release.yml) uploads from a tag, and [`install-from-index.yml`](.github/workflows/install-from-index.yml) installs the published package on each target.
 

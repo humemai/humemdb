@@ -4,9 +4,11 @@ import asyncio
 import json
 import math
 import operator
+import re
 import time
 from array import array
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, localcontext
 
 from langgraph.store.base import (
     BaseStore,
@@ -54,16 +56,58 @@ _COMPARISONS = {
 }
 
 
-def _filter(value):
-    """Normalize a filter once and reject unknown operators even on an empty result."""
+def _condition(value, *, literal=False):
+    """Match tuples as JSON arrays without coercing comparison operands."""
     if isinstance(value, dict):
-        for key in value:
-            if key.startswith("$") and key not in _COMPARISONS:
+        normalized = {}
+        for key, operand in value.items():
+            is_operator = not literal and key.startswith("$")
+            if is_operator and key not in _COMPARISONS:
                 raise ValueError(f"Unknown filter operator {key}")
-        return {key: _filter(v) for key, v in value.items()}
+            normalized[key] = _condition(operand, literal=literal or is_operator)
+        return normalized
     if isinstance(value, (tuple, list)):
-        return [_filter(v) for v in value]
+        return [_condition(part, literal=literal) for part in value]
     return value
+
+
+def _terms(value):
+    """Yield decoded strings and exact JSON numbers, including integers wider than SQLite's."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            stack.extend(reversed(item))
+        elif isinstance(item, str):
+            yield item
+        elif item is not None:
+            yield json.dumps(item)
+
+
+def _number(value):
+    if isinstance(value, (int, Decimal)):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, str) and re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
+        return Decimal(value)
+    return None
+
+
+def _compare(key, actual, expected):
+    if key not in ("$eq", "$ne") and (isinstance(actual, str) or isinstance(expected, str)):
+        # Failed conversions produce NaN locally. Keep dates and names such as "Nan" as text.
+        with localcontext() as context:
+            context.traps[InvalidOperation] = False
+            left, right = _number(actual), _number(expected)
+            if left is not None and right is not None and not left.is_nan() and not right.is_nan():
+                return _COMPARISONS[key](left, right)
+    try:
+        return _COMPARISONS[key](actual, expected)
+    except TypeError:
+        return False
 
 
 def _matches(value, condition):
@@ -79,10 +123,7 @@ def _matches(value, condition):
         return isinstance(value, dict)
     for key, expected in condition.items():
         if key.startswith("$"):
-            try:
-                if not _COMPARISONS[key](value, expected):
-                    return False
-            except TypeError:
+            if not _compare(key, value, expected):
                 return False
         elif not isinstance(value, dict) or not _matches(value.get(key), expected):
             return False
@@ -190,7 +231,7 @@ class HumemDBStore(Database, BaseStore):
         if now is not None:
             expired = self._execute("DELETE FROM langgraph_store WHERE expires_at <= ? RETURNING id", (now,)).fetchall()
             if expired:
-                self._db.executemany("DELETE FROM langgraph_fts WHERE rowid=?", expired)
+                self._delete_indexes(expired)
         results = []
         for op, vectors in prepared:
             if isinstance(op, PutOp):
@@ -211,6 +252,11 @@ class HumemDBStore(Database, BaseStore):
                 raise TypeError(f"Unknown store operation {type(op)}")
         return results
 
+    def _delete_indexes(self, rows):
+        # Another connection to the same file can disable foreign key cascades.
+        self._db.executemany("DELETE FROM langgraph_vectors WHERE item_id=?", rows)
+        self._db.executemany("DELETE FROM langgraph_fts WHERE rowid=?", rows)
+
     def _put(self, op, vectors, now):
         name = ".".join(op.namespace)
         if op.value is None:
@@ -218,7 +264,7 @@ class HumemDBStore(Database, BaseStore):
                 "DELETE FROM langgraph_store WHERE namespace=? AND key=? RETURNING id", (name, op.key)
             ).fetchone()
             if row:
-                self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", row)
+                self._delete_indexes([row])
             return
         value = json.dumps(dict(op.value), ensure_ascii=False, allow_nan=False)
         expires = None if op.ttl is None else now + op.ttl * 60
@@ -232,13 +278,8 @@ class HumemDBStore(Database, BaseStore):
         if op.index is False:
             self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", (item_id,))
         else:
-            # Tokenize decoded text. JSON escaping would turn the first word after a newline into nword.
-            self._db.execute(
-                """INSERT OR REPLACE INTO langgraph_fts(rowid, body)
-                   SELECT ?, group_concat(CASE WHEN type IN ('true','false') THEN type ELSE atom END, ' ')
-                   FROM json_tree(?) WHERE atom IS NOT NULL""",
-                (item_id, value),
-            )
+            body = " ".join(_terms(json.loads(value)))
+            self._db.execute("INSERT OR REPLACE INTO langgraph_fts(rowid, body) VALUES (?, ?)", (item_id, body))
         self._db.execute("DELETE FROM langgraph_vectors WHERE item_id=?", (item_id,))
         if vectors:
             self._db.executemany(
@@ -276,12 +317,13 @@ class HumemDBStore(Database, BaseStore):
         results, refresh = [], []
         skip = op.offset if search and op.filter else 0
         if search and op.filter:
-            condition = _filter(op.filter)
+            # Top-level keys always name fields. Convert tuples to their stored JSON form.
+            fields = {k: _condition(v) for k, v in op.filter.items()}
         for row in rows:
             if search and len(results) >= op.limit:
                 break
             item = _item(row, search=search)
-            if search and op.filter and not _matches(item.value, condition):
+            if search and op.filter and not all(_matches(item.value.get(k), v) for k, v in fields.items()):
                 continue
             if skip:
                 skip -= 1

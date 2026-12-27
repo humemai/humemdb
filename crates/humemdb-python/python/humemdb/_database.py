@@ -8,10 +8,12 @@ import humemdb
 class Database:
     """One connection per adapter. Serialize whole transactions, including calls from asyncio workers."""
 
+    _framework = "LangGraph"
+
     def _open(self, database, schema):
         self._lock = Lock()
         if os.fspath(database).lower().startswith(("http://", "https://")):
-            raise ValueError("LangGraph requires an embedded HumemDB database")
+            raise ValueError(f"{self._framework} requires an embedded HumemDB database")
         self._file = os.fspath(database) != ":memory:"
         self._db = humemdb.connect(database)
         try:
@@ -23,7 +25,7 @@ class Database:
     def _execute(self, sql, params=()):
         cursor = self._db.execute(sql, params)
         if cursor.truncated:
-            raise humemdb.OperationalError("HumemDB limits truncated a LangGraph operation")
+            raise humemdb.OperationalError(f"HumemDB limits truncated a {self._framework} operation")
         return cursor
 
     @contextmanager

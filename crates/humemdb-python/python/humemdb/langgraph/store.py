@@ -28,7 +28,7 @@ from langgraph.store.base import (
 
 from humemdb import fts_text
 
-from ._database import Database
+from humemdb._database import Database
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS langgraph_store (

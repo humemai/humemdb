@@ -176,6 +176,16 @@ jobs:
             pytest crates/humemdb-python/tests/test_langgraph.py
           "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[langgraph]' \
             python docs-site/run_snippets.py langgraph
+      - name: LangChain standard tests, Mem0, and documentation example
+        run: |
+          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
+          uv="$RUNNER_TEMP/uv/uv"
+          "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[langchain]' \
+            --with pytest==9.2.0 --with pytest-asyncio --with langchain-tests --with numpy \
+            --with mem0ai --with langchain-community \
+            pytest --asyncio-mode=auto crates/humemdb-python/tests/test_langchain.py
+          "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[langchain]' \
+            python docs-site/run_snippets.py langchain
       # every action of the speed test (#945) runs and gives the same answer on both sides; no time is read
       - name: The speed test at smoke scale, for errors and answers
         run: |

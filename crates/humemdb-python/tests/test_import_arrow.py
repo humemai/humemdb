@@ -382,6 +382,28 @@ def test_a_sliced_view_sends_only_its_own_bytes(pa, kind):
     assert part.nbytes < 200
 
 
+def test_arrow_batch_limits_include_tensor_storage_and_exclude_dictionary_messages(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    ty = pa.fixed_shape_tensor(pa.float32(), [2])
+    tensor = pa.ExtensionArray.from_storage(ty, pa.nulls(3_500_000, type=ty.storage_type))
+    batch = pa.record_batch([tensor], names=["v"])
+    parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+    assert len(parts) > 1
+    assert all(part.num_rows * 3 <= 8 << 20 for part in parts)
+
+    words = pa.DictionaryArray.from_arrays(pa.array([0, 0]), pa.array(["x" * (16 << 20)]))
+    batch = pa.record_batch([words, words], names=["a", "b"])
+    assert len(list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))) == 1
+
+
+def test_the_server_imports_nulls_without_unused_schema_metadata(path, pa):
+    data = pa.table({"a": pa.nulls(3)}).replace_schema_metadata({"unused": "x" * (1 << 20)})
+    with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
+        assert c.import_arrow(data, table="t").rows == 3
+        assert c.execute("SELECT a FROM t").fetchall() == [(None,)] * 3
+
+
 def test_a_server_cursor_keeps_its_own_error(path, pa):
     with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
         with pytest.raises(humemdb.NotSupportedError, match="fetchall"):

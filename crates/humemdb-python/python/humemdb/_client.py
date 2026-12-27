@@ -289,26 +289,34 @@ def _import_params(
 
 
 def _arrow_schema(pa, schema):
-    """IPC can include all the backing buffers of sliced view arrays. Send just the selected data."""
-    if not hasattr(pa, "string_view"):
-        return schema
+    """Keep only the storage types and names that the importer uses."""
     fields = []
     for field in schema:
-        ty = field.type
-        if pa.types.is_string_view(ty):
-            field = field.with_type(pa.large_string())
-        elif pa.types.is_binary_view(ty):
-            field = field.with_type(pa.large_binary())
-        elif pa.types.is_dictionary(ty) and pa.types.is_string_view(ty.value_type):
-            field = field.with_type(pa.dictionary(ty.index_type, pa.large_string(), ordered=ty.ordered))
-        fields.append(field)
-    return pa.schema(fields, metadata=schema.metadata)
+        ty = getattr(field.type, "storage_type", field.type)
+        # IPC can include all the backing buffers of sliced view arrays.
+        if hasattr(pa, "string_view"):
+            if pa.types.is_string_view(ty):
+                ty = pa.large_string()
+            elif pa.types.is_binary_view(ty):
+                ty = pa.large_binary()
+            elif pa.types.is_dictionary(ty) and pa.types.is_string_view(ty.value_type):
+                ty = pa.dictionary(ty.index_type, pa.large_string(), ordered=ty.ordered)
+        fields.append(pa.field(field.name, ty, nullable=field.nullable))
+    return pa.schema(fields)
 
 
 def _arrow_batches(pa, batch, schema):
+    # Each dictionary has its own IPC message. Only the indices take space in this batch.
+    def size(part):
+        return sum(
+            column.indices.nbytes if pa.types.is_dictionary(column.type) else column.nbytes for column in part.columns
+        )
+
     # The server counts the list itself and each element. Leave space for IPC alignment.
     width = sum(1 + field.type.list_size if pa.types.is_fixed_size_list(field.type) else 1 for field in schema)
-    limit = max(1, (8 << 20) // max(1, width))
+    limit = (8 << 20) // max(1, width)
+    # Estimate before casting so a large view is never copied in full for every slice.
+    limit = max(1, min(limit, (31 << 20) * batch.num_rows // max(1, size(batch))))
     offset = 0
     while offset < batch.num_rows:
         length = min(limit, batch.num_rows - offset)
@@ -316,9 +324,10 @@ def _arrow_batches(pa, batch, schema):
             part = batch.slice(offset, length)
             if part.schema != schema:
                 part = part.cast(schema)
-            if part.nbytes <= 31 << 20 or length == 1:
+            if size(part) <= 31 << 20 or length == 1:
                 break
             length //= 2
+            limit = length
         yield part
         offset += length
 

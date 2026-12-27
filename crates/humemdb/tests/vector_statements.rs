@@ -460,6 +460,89 @@ fn comparing_the_codes_and_walking_the_graph_find_the_exact_rows() {
     assert!(found[0] >= 198 && found[1] >= 190, "{found:?} of 200");
 }
 
+/// Follow both ends of a move, including a reader that cached the graph before the writes.
+#[test]
+fn moving_deleting_and_reusing_an_id_survives_reopen() {
+    // Two orthogonal directions. A larger offset from the axis ranks farther away.
+    let point = |axis: usize, offset: f32| {
+        let mut v = [0.0; DIM];
+        v[axis] = 1.0;
+        v[2] = offset;
+        blob(&v)
+    };
+    let check = |db: &Database, x: [i64; 2], y: [i64; 2]| {
+        for (axis, expected) in [x, y].into_iter().enumerate() {
+            let ids = |sql: &str, indexed: bool| {
+                let plan = db
+                    .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[point(axis, 0.0)])
+                    .unwrap();
+                let plan = format!("{:?}", plan.to_values());
+                assert_eq!(
+                    plan.contains("humemdb_vector_search"),
+                    indexed,
+                    "{sql}: {plan}"
+                );
+                db.query(sql, &[point(axis, 0.0)])
+                    .unwrap()
+                    .to_values()
+                    .iter()
+                    .map(|r| id(&r[0]))
+                    .collect::<Vec<_>>()
+            };
+            // Adding zero keeps the exact reference out of the index rewrite.
+            let exact = ids(
+                "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') + 0 LIMIT 2",
+                false,
+            );
+            assert_eq!(exact, expected, "reference on axis {axis}");
+            let found = ids(
+                "SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'cosine') LIMIT 2",
+                true,
+            );
+            assert_eq!(found, exact, "graph on axis {axis}");
+        }
+    };
+    let dir = Dir::new("move-reuse");
+    let writer = filled(&dir, "INTEGER");
+    let insert = "INSERT INTO doc VALUES (?1, 0, ?2)";
+    for (key, axis, offset) in [
+        (9001_i64, 0, 0.0),
+        (9002, 0, 0.1),
+        (9003, 0, 0.2),
+        (9004, 0, 0.3),
+        (9010, 1, 0.1),
+        (9011, 1, 0.2),
+    ] {
+        writer
+            .execute(insert, &[key.into(), point(axis, offset)])
+            .unwrap();
+    }
+    let open = || Database::open_with(dir.file(), walking()).unwrap();
+    let reader = open();
+    check(&reader, [9001, 9002], [9010, 9011]);
+
+    writer
+        .execute(
+            "UPDATE doc SET embedding = ?1 WHERE id = 9001",
+            &[point(1, 0.0)],
+        )
+        .unwrap();
+    check(&reader, [9002, 9003], [9001, 9010]);
+    writer
+        .execute("DELETE FROM doc WHERE id = 9002", &[])
+        .unwrap();
+    check(&reader, [9003, 9004], [9001, 9010]);
+    drop((writer, reader));
+
+    let db = open();
+    check(&db, [9003, 9004], [9001, 9010]);
+    db.execute(insert, &[9002_i64.into(), point(1, 0.05)])
+        .unwrap();
+    check(&db, [9003, 9004], [9001, 9002]);
+    drop(db);
+    check(&open(), [9003, 9004], [9001, 9002]);
+}
+
 #[test]
 fn a_search_finds_what_another_process_wrote() {
     const CHILD: &str = "HUMEMDB_VECTOR_STATEMENTS_CHILD";

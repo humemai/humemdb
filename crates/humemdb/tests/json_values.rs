@@ -136,6 +136,56 @@ fn stored_lists_accept_sqlite_json_formats() {
 }
 
 #[test]
+fn mixed_candidates_keep_sql_comparisons() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON, raw BLOB, t TEXT);
+        INSERT INTO doc VALUES (1, '[1,2]', x'ff00', CAST(x'ff' AS TEXT))",
+    )
+    .unwrap();
+    let mut wrong = Vec::new();
+    for (stored, test, want) in [
+        (
+            "'[{\"a\":1}]'",
+            "d.meta IN [d.raw, [1]]",
+            Value::Boolean(false),
+        ),
+        (
+            "'hello'",
+            "d.meta IN [d.t, 'hello', [1]]",
+            Value::Boolean(true),
+        ),
+        ("'5'", "d.meta IN ['5', null]", Value::Boolean(true)),
+        ("'5'", "d.meta IN ['5', [2]]", Value::Boolean(true)),
+        ("0.1+0.2", "d.meta IN [0.1+0.2, [1]]", Value::Boolean(true)),
+        (
+            r#"'["doc",1]'"#,
+            "d.meta IN [coalesce(id(d), 'x'), [3]]",
+            Value::Boolean(true),
+        ),
+        ("jsonb('[1,2]')", "d.meta IN [[1,2]]", Value::Boolean(true)),
+        ("jsonb('[1,2]')", "d.meta IN [d.meta]", Value::Boolean(true)),
+        (r#"'["\ud800",[1]]'"#, "[1] IN d.meta", Value::Boolean(true)),
+    ] {
+        db.execute_batch(&format!("UPDATE doc SET meta={stored}"))
+            .unwrap();
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
+        }
+    }
+    db.execute_batch(r#"UPDATE doc SET meta='["doc",1]'"#)
+        .unwrap();
+    let q = "MATCH (d:doc) WITH d, id(d) AS i RETURN d.meta IN [i, [3]]";
+    let got = db.cypher(q, &[]).map(|r| r.to_values()[0][0].clone());
+    if !matches!(got, Ok(Value::Boolean(true))) {
+        wrong.push(format!("{q} {got:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn mixed_candidates_keep_sql_scalar_types() {
     let db = db("1");
     for test in [

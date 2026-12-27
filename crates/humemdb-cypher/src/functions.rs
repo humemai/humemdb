@@ -195,9 +195,9 @@ pub const NUMBER_ONLY: &str = "humemdb_number_only";
 /// answer null unless another element already differs, and lists of other lengths, or maps of
 /// other keys, differ (#821).
 pub const JSON_EQUAL: &str = "humemdb_json_equal";
-/// `IN` over JSON values. A dynamic list has its own JSON types and a null third
-/// argument. A written list passes two groups of SQL values in chunks, one for
-/// JSON equality and one for ordinary equality.
+/// `IN` over JSON values. A null third argument means the list has its own JSON
+/// types. A written list passes chunks of SQL values and either 1 or chunks of
+/// IDs to compare by their exact text.
 pub const JSON_IN: &str = "humemdb_json_in";
 
 /// The number of characters of a text, a NUL character counted (SQLite's `length()` stops at one).
@@ -431,15 +431,14 @@ pub const FUNCTIONS: &[Function] = &[
             };
             let written = !matches!(a[2], Arg::Null);
             let mut found = json::member(&x, list, written, true).map_err(refused)?;
-            if let Arg::Text(plain) = a[2]
+            if let Arg::Text(ids) = a[2]
                 && found != Some(true)
-                && plain != "[]"
             {
                 let x = match a[0] {
                     Arg::Text(t) => json::Value::Text(t.to_owned()),
                     _ => x,
                 };
-                let other = json::member(&x, plain, true, false).map_err(refused)?;
+                let other = json::member(&x, ids, true, false).map_err(refused)?;
                 if other != Some(false) {
                     found = other;
                 }
@@ -1202,6 +1201,19 @@ mod json {
             u32::from_str_radix(h, 16).map_err(|_| SYNTAX)
         }
 
+        /// Skip the rest of a quoted string, including any escaped quote.
+        fn skip_string(&mut self) -> Result<(), Bad> {
+            loop {
+                let b = *self.b.get(self.i).ok_or(SYNTAX)?;
+                self.i += 1;
+                match b {
+                    b'"' => return Ok(()),
+                    b'\\' => self.i += 1,
+                    _ => {}
+                }
+            }
+        }
+
         /// A text: runs between a quote and a backslash are copied as slices of the input.
         fn text(&mut self) -> Result<String, Bad> {
             if self.b.get(self.i) != Some(&b'"') {
@@ -1282,9 +1294,6 @@ mod json {
         written: bool,
         decode_text: bool,
     ) -> Result<Option<bool>, Bad> {
-        let Value::List(items) = parse(list)? else {
-            return Ok(None);
-        };
         let mut result = Some(false);
         let mut matches = |y: &Value| -> Result<bool, Bad> {
             match equal(x, y)? {
@@ -1294,23 +1303,49 @@ mod json {
             }
             Ok(false)
         };
-        for item in items {
-            if !written {
-                if matches(&item)? {
+        if !written {
+            let mut p = Parser {
+                s: list,
+                b: list.as_bytes(),
+                i: 0,
+            };
+            if !p.eat(b'[') {
+                return Ok(None);
+            }
+            if p.eat(b']') {
+                return Ok(Some(false));
+            }
+            loop {
+                // A scalar string cannot match a container. As with json_each,
+                // its contents (including a lone surrogate) need not be decoded.
+                if matches!(x, Value::List(_) | Value::Map(_)) && p.eat(b'"') {
+                    p.skip_string()?;
+                } else if matches(&p.value(0)?)? {
                     return Ok(Some(true));
                 }
-                continue;
+                if p.eat(b']') {
+                    break;
+                }
+                if !p.eat(b',') {
+                    return Err(SYNTAX);
+                }
             }
-            let Value::List(chunk) = item else {
-                return Err(SYNTAX);
+        } else {
+            let Value::List(items) = parse(list)? else {
+                return Ok(None);
             };
-            for y in chunk {
-                let found = match y {
-                    Value::Text(t) if decode_text => matches(&stored(&t)?)?,
-                    _ => matches(&y)?,
+            for item in items {
+                let Value::List(chunk) = item else {
+                    return Err(SYNTAX);
                 };
-                if found {
-                    return Ok(Some(true));
+                for y in chunk {
+                    let found = match y {
+                        Value::Text(t) if decode_text => matches(&stored(&t)?)?,
+                        _ => matches(&y)?,
+                    };
+                    if found {
+                        return Ok(Some(true));
+                    }
                 }
             }
         }

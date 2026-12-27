@@ -289,11 +289,13 @@ impl Parser {
     }
 
     fn fail<T>(&self, want: &str) -> Parsed<T> {
-        Err(format!(
-            "CREATE PROPERTY GRAPH: expected {want} near {}; the form is {EXAMPLE}",
-            self.near()
-        )
-        .into())
+        Err(Message::with_fix(
+            format!(
+                "CREATE PROPERTY GRAPH: expected {want} near {}; ",
+                self.near()
+            ),
+            format!("the form is {EXAMPLE}"),
+        ))
     }
 
     fn is_kw(&self, kw: &str) -> bool {

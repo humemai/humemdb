@@ -122,7 +122,8 @@ fn sqlite_fix(e: &rusqlite::Error) -> Option<&'static str> {
 
 /// Where the advice starts in an error that arrives as text: one that a function or a trigger
 /// raised through SQLite, or a check of a Cypher program. A statement of the advice stands after
-/// a colon and ends the message.
+/// a colon and ends the message. One that ends here with a space or a bracket goes on there; the
+/// others are whole, so that a table named `update items` is not taken for `update it`.
 const CARRIED_FIXES: &[&str] = &[
     // the vector functions and the vector index
     "write it with ",
@@ -130,7 +131,8 @@ const CARRIED_FIXES: &[&str] = &[
     "drop the index and create it again",
     "write the vector with vector_from_json(",
     "write finite numbers, ",
-    "pass a JSON array",
+    "pass a JSON array, ",
+    "pass a JSON array of numbers as text",
     "bind the query vector as ",
     "bind a float32 blob or a JSON array",
     "the query vector must have ",
@@ -143,6 +145,7 @@ const CARRIED_FIXES: &[&str] = &[
     "rewrite the value as a list of numbers",
     "write it as ",
     "pass bytes",
+    "pass bytes, or ",
     "pass a list of ",
     // other functions, parameters, and the analytical copy
     "write fts_text(",
@@ -160,7 +163,9 @@ fn carried_fix(message: &str) -> Option<&str> {
     // the last one, since a name or a value in the message may hold the words of another
     let ends = CARRIED_FIXES.iter().filter_map(|start| {
         let at = message.rfind(start)?;
-        message[..at].ends_with(": ").then_some(at)
+        let goes_on = start.ends_with([' ', '(']);
+        (message[..at].ends_with(": ") && (goes_on || message[at..].len() == start.len()))
+            .then_some(at)
     });
     ends.max().map(|at| &message[at..])
 }

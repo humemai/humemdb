@@ -208,4 +208,5 @@ fn every_advice_after_a_colon_is_in_fix() {
     )
     .unwrap();
     assert_eq!(fails(&db, "INSERT INTO c VALUES (0)").fix(), None);
+    assert_eq!(fails(&db, "SELECT * FROM \"update items\"").fix(), None);
 }

@@ -311,7 +311,7 @@ jobs:
           "$py" scripts/package-program.py program/*.whl "$TARGET" dist | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir unpacked
           if [ "$RUNNER_OS" = Windows ]; then
-            unzip -q dist/*.zip -d unpacked
+            "$py" -m zipfile -e dist/*.zip unpacked  # the runner has no unzip
           else
             tar -xzf dist/*.tar.gz -C unpacked
           fi

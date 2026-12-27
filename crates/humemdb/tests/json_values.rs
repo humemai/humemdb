@@ -317,3 +317,99 @@ fn nested_coalesce_is_planned_at_once() {
     let took = started.elapsed().as_secs_f64();
     assert!(took < 5.0, "{took} s");
 }
+
+/// `x IN [a, b]` is `x = a OR x = b` for values of every type, on a row that holds them and on one that holds only
+/// nulls: an element of another type than `x` is not equal to it, and where it is null the answer is not known.
+#[test]
+fn in_a_written_list_is_the_or_of_its_equals() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY, name TEXT, age INTEGER, x REAL, b BOOLEAN, day DATE,
+                        meta JSON, v BLOB);
+         CREATE VECTOR INDEX p_v ON p(v) WITH (metric = 'cosine', dimensions = 2);
+         INSERT INTO p(id) VALUES (1);
+         INSERT INTO p VALUES (2, 'a', 1, 1.0, 1, '2026-01-02', '[1,2]', vector_from_json('[1, 2]'));",
+    )
+    .unwrap();
+    let values = [
+        "1",
+        "1.0",
+        "'a'",
+        "true",
+        "null",
+        "[1, 2]",
+        "n.id",
+        "n.name",
+        "n.age",
+        "n.x",
+        "n.b",
+        "n.day",
+        "n.meta",
+        "n.v",
+        "n.nothing",
+        "$one",
+        "toUpper(n.name)",
+        "size([1])",
+    ];
+    let mut wrong = Vec::new();
+    let mut compared = 0;
+    for id in [1, 2] {
+        let ask = |test: &str| {
+            let query = format!("MATCH (n:p) WHERE n.id = {id} RETURN {test} AS v");
+            db.cypher(&query, &[("one", Value::from(1i64))])
+                .map(|r| r.to_values()[0][0].clone())
+                .map_err(|e| e.to_string())
+        };
+        for x in values {
+            for a in values {
+                for b in ["n.name", "2", "n.age"] {
+                    // what `=` refuses is not compared
+                    let or = ask(&format!("{x} = {a} OR {x} = {b}"));
+                    if or.is_err() {
+                        continue;
+                    }
+                    let is_in = ask(&format!("{x} IN [{a}, {b}]"));
+                    compared += 1;
+                    if or != is_in {
+                        wrong.push(format!(
+                            "row {id}: {x} IN [{a}, {b}]: {is_in:?}, not {or:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 1000, "{compared} compared");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A written list is never null, so it is not asked: SQLite takes at most 1,000
+/// arguments for one function, which a long list inside the list would exceed.
+#[test]
+fn a_long_written_list_that_no_number_equals_is_left_out() {
+    let db = Database::open_in_memory().unwrap();
+    let long = vec!["1"; 1_500].join(", ");
+    let rows = db.cypher(&format!("RETURN 1 IN [[{long}]] AS v"), &[]);
+    assert_eq!(rows.unwrap().to_values()[0][0], Value::from(false));
+}
+
+/// A parameter of a type that the column never equals leaves the primary key in use.
+#[test]
+fn a_parameter_of_another_type_in_the_list_keeps_the_index() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE p(id INTEGER PRIMARY KEY, name TEXT)")
+        .unwrap();
+    let query = "MATCH (n:p) WHERE n.id IN [1, 'b', $text] RETURN n.name";
+    let plan = db.explain(query, &[("text", Value::from("a"))]).unwrap();
+    let sql = plan.steps[0].sql.clone().unwrap();
+    // a term beside the IN would make SQLite read every row
+    assert!(sql.contains("IN (1)") && !sql.contains("CASE"), "{sql}");
+    // a null one makes the answer null where no element matches
+    let rows = db.cypher("RETURN 1 IN [2, $text] AS v", &[("text", Value::Null)]);
+    assert_eq!(rows.unwrap().to_values()[0][0], Value::Null);
+}

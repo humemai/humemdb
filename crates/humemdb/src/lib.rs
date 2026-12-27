@@ -94,7 +94,7 @@ mod vector_sql;
 mod worth;
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -2029,6 +2029,7 @@ impl Drop for Holder<'_> {
 /// `max` open, each opened when first needed. A caller waits when all are lent.
 struct Pool {
     idle: Mutex<Idle>,
+    /// For the callers that have the next turn ([`Pool::get_next`]); the others wait in [`Idle::line`].
     freed: Condvar,
     max: usize,
     /// The most connections kept idle: a returned one past that is closed.
@@ -2062,11 +2063,55 @@ struct Idle {
     // the box is the point: the connection is moved in and out on every call
     conns: Vec<Box<Connection>>,
     open: usize,
-    /// Callers waiting on [`Pool::freed`]: a wake-up costs a `futex` system call whether or not
-    /// anyone waits, so [`Pool::put`] makes it only when this is not 0 (#161).
-    waiting: usize,
-    /// Of those, the ones that have the next turn ([`Pool::get_next`]).
+    /// The callers that wait, the first to come in front, each with what wakes it. One that wakes and finds nothing keeps its place.
+    line: VecDeque<Arc<Condvar>>,
+    /// Callers that have the next turn, before the line ([`Pool::get_next`]).
     next: usize,
+    /// Of `conns`, how many are kept for the front of the line ([`FAIR`]), and when the last one was.
+    kept: usize,
+    kept_at: Option<Instant>,
+}
+
+/// A caller that gives a connection back and asks again at once takes it before a waiting one has woken, which is fast, and could go on
+/// for as long as it calls. So once in this time a connection that comes back is kept for the front of the line.
+const FAIR: Duration = Duration::from_micros(500);
+
+impl Idle {
+    /// A connection for the caller with this place in the line, which leaves the line with it, or for one that has just come. What is kept
+    /// is only for the front of the line, and for a caller that is `next`.
+    fn take(&mut self, place: Option<&Arc<Condvar>>, next: bool) -> Option<Box<Connection>> {
+        if self.conns.is_empty() {
+            return None;
+        }
+        let kept =
+            place.is_some_and(|p| self.line.iter().take(self.kept).any(|w| Arc::ptr_eq(w, p)));
+        if !next && !kept && self.conns.len() <= self.kept {
+            return None;
+        }
+        let conn = self.conns.pop();
+        self.kept = (self.kept - usize::from(kept)).min(self.conns.len());
+        self.leave(place);
+        conn
+    }
+
+    /// Take a caller out of the line.
+    fn leave(&mut self, place: Option<&Arc<Condvar>>) {
+        if let Some(at) = place.and_then(|p| self.line.iter().position(|w| Arc::ptr_eq(w, p))) {
+            self.line.remove(at);
+            self.kept = self.kept.min(self.line.len());
+        }
+    }
+
+    /// Keep one of the idle connections for the front of the line, where it is time to.
+    fn keep(&mut self) {
+        if self.line.len() > self.kept && self.conns.len() > self.kept {
+            let now = Instant::now();
+            if self.kept_at.is_none_or(|at| now.duration_since(at) >= FAIR) {
+                self.kept += 1;
+                self.kept_at = Some(now);
+            }
+        }
+    }
 }
 
 impl Pool {
@@ -2083,8 +2128,10 @@ impl Pool {
             idle: Mutex::new(Idle {
                 conns: Vec::new(),
                 open: 0,
-                waiting: 0,
+                line: VecDeque::new(),
                 next: 0,
+                kept: 0,
+                kept_at: None,
             }),
             freed: Condvar::new(),
             max,
@@ -2105,6 +2152,7 @@ impl Pool {
         let mut idle = lock(&self.idle);
         let n = idle.conns.len();
         idle.conns.clear();
+        idle.kept = 0;
         idle.open -= n;
     }
 
@@ -2139,12 +2187,27 @@ impl Pool {
         let out = self.get_in(target, file, identity, None, Some(turn));
         let mut idle = lock(&self.idle);
         idle.next -= 1;
-        let waiting = idle.waiting > 0;
-        drop(idle);
-        if out.is_err() && waiting {
-            self.freed.notify_all();
-        }
+        self.wake(idle);
         out
+    }
+
+    /// Wake those who can go on: the callers that have the next turn, or one of the line for each connection that is idle or may be
+    /// opened. A wake-up is a system call whether or not anyone waits, so there is none for an empty line (#161).
+    fn wake(&self, idle: MutexGuard<'_, Idle>) {
+        if idle.next > 0 {
+            drop(idle);
+            self.freed.notify_all();
+            return;
+        }
+        let free = idle.conns.len() + self.max.saturating_sub(idle.open);
+        for other in idle.line.iter().take(free).skip(1) {
+            other.notify_one();
+        }
+        let first = idle.line.front().filter(|_| free > 0).cloned();
+        drop(idle);
+        if let Some(first) = first {
+            first.notify_one();
+        }
     }
 
     fn get_in(
@@ -2159,20 +2222,19 @@ impl Pool {
         let mut idle = lock(&self.idle);
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
+        // its place in the line, from the first wait on
+        let mut place: Option<Arc<Condvar>> = None;
         loop {
             // and ends the wait when the call's time is up ([`Limits::time`])
             if let Err(e) = limits::check() {
                 // the wake-up that ended this wait may be the only one for a free connection
-                let waiting = idle.waiting > 0;
-                drop(idle);
-                if waiting {
-                    self.freed.notify_all();
-                }
+                idle.leave(place.as_ref());
+                self.wake(idle);
                 return Err(e);
             }
             let left_of_call = limits::left().unwrap_or(Duration::MAX);
             if (turn.is_some() || idle.next == 0)
-                && let Some(conn) = idle.conns.pop()
+                && let Some(conn) = idle.take(place.as_ref(), turn.is_some())
             {
                 drop(idle);
                 clear_checksum_fault();
@@ -2185,6 +2247,7 @@ impl Pool {
             }
             if idle.open < self.max {
                 idle.open += 1;
+                idle.leave(place.as_ref());
                 drop(idle);
                 clear_checksum_fault();
                 return match Connection::open_checked(
@@ -2210,11 +2273,7 @@ impl Pool {
                     Err(e) => {
                         let mut idle = lock(&self.idle);
                         idle.open -= 1;
-                        let waiting = idle.waiting > 0;
-                        drop(idle);
-                        if waiting {
-                            self.freed.notify_one();
-                        }
+                        self.wake(idle);
                         Err(e)
                     }
                 };
@@ -2231,31 +2290,28 @@ impl Pool {
                 }
                 idle = lock(&self.idle);
                 if idle.conns.is_empty() {
-                    idle.waiting += 1;
                     idle = self
                         .freed
                         .wait_timeout(idle, left.min(TURN_TICK).min(left_of_call))
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
-                    idle.waiting -= 1;
                 }
                 continue;
             }
+            let bell = place.get_or_insert_with(|| {
+                let bell = Arc::new(Condvar::new());
+                idle.line.push_back(bell.clone());
+                bell
+            });
             let Some(held) = held else {
-                idle.waiting += 1;
                 idle = match limits::left() {
-                    None => self
-                        .freed
-                        .wait(idle)
-                        .unwrap_or_else(PoisonError::into_inner),
+                    None => bell.wait(idle).unwrap_or_else(PoisonError::into_inner),
                     Some(left) => {
-                        self.freed
-                            .wait_timeout(idle, left)
+                        bell.wait_timeout(idle, left)
                             .unwrap_or_else(PoisonError::into_inner)
                             .0
                     }
                 };
-                idle.waiting -= 1;
                 continue;
             };
             let now = Instant::now();
@@ -2263,6 +2319,8 @@ impl Pool {
             waited = match (block, waited) {
                 (Some(b), Some((w, since))) if b == w => {
                     if now.duration_since(since) >= BUSY_TIMEOUT {
+                        idle.leave(place.as_ref());
+                        self.wake(idle);
                         return Err(Error::Busy(crate::Message::with_fix(
                             format!(
                                 "the writer is held by an open transaction block, which did not end \
@@ -2281,13 +2339,10 @@ impl Pool {
             let left = waited.map_or(BUSY_TIMEOUT, |(_, since)| {
                 BUSY_TIMEOUT.saturating_sub(now.duration_since(since))
             });
-            idle.waiting += 1;
-            idle = self
-                .freed
+            idle = bell
                 .wait_timeout(idle, left.min(left_of_call).max(Duration::from_millis(1)))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
-            idle.waiting -= 1;
         }
     }
 
@@ -2296,10 +2351,10 @@ impl Pool {
     /// has the next turn, so a loop of reads cannot keep a write waiting.
     fn try_get(&self) -> Option<Lease<'_>> {
         let mut idle = lock(&self.idle);
-        if idle.waiting > 0 {
+        if idle.next > 0 || !idle.line.is_empty() {
             return None;
         }
-        let conn = idle.conns.pop()?;
+        let conn = idle.take(None, false)?;
         drop(idle);
         clear_checksum_fault();
         Some(Lease {
@@ -2325,17 +2380,10 @@ impl Pool {
                 lost_or_surplus
             }
         };
-        let waiting = idle.waiting > 0;
-        let next = idle.next > 0;
-        drop(idle);
+        idle.keep();
+        self.wake(idle);
         // closed with the pool unlocked
         drop(surplus);
-        if next {
-            // one woken thread might be one that has to let the next turn go first
-            self.freed.notify_all();
-        } else if waiting {
-            self.freed.notify_one();
-        }
     }
 }
 
@@ -6765,7 +6813,7 @@ mod tests {
         let pool = &db.shared.readers;
         let held = db.reader().unwrap().unwrap();
         let waiting = |n: usize| {
-            while lock(&pool.idle).waiting < n {
+            while lock(&pool.idle).line.len() < n {
                 std::thread::yield_now();
             }
         };
@@ -6792,7 +6840,7 @@ mod tests {
                 let mut held = held;
                 let mut idle = lock(&pool.idle);
                 idle.conns.extend(held.slot.take());
-                pool.freed.notify_one();
+                idle.line[0].notify_one();
                 std::thread::sleep(by.saturating_duration_since(Instant::now()) + time / 10);
                 drop(idle);
                 // its connection is back already, and dropping it would wake a second thread
@@ -6801,7 +6849,9 @@ mod tests {
             assert_eq!(first.join().unwrap().unwrap_err().code(), "timeout");
             let second = woke.recv_timeout(Duration::from_secs(10));
             // so that a waiter left asleep ends, and the test with it
-            pool.freed.notify_all();
+            for waits in &lock(&pool.idle).line {
+                waits.notify_one();
+            }
             assert_eq!(second, Ok(true), "the second waiter was not woken");
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -6984,6 +7034,49 @@ mod tests {
         db.enable_checksums().unwrap();
         assert_eq!((refused, open, added), (true, 4, 0));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Threads that give their connection back and ask again at once do not keep another from its turn (#1152).
+    #[test]
+    fn every_thread_that_waits_for_a_connection_gets_its_turn() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("humemdb-turns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = super::Options {
+            readers: 1,
+            ..Default::default()
+        };
+        let db = Database::open_with(dir.join("a.db"), options).unwrap();
+        db.execute_batch("CREATE TABLE t(a)").unwrap();
+        let longest = |call: &(dyn Fn() + Sync)| {
+            let end = Instant::now() + Duration::from_secs(2);
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..6)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut longest = Duration::ZERO;
+                            while Instant::now() < end {
+                                let start = Instant::now();
+                                call();
+                                longest = longest.max(start.elapsed());
+                            }
+                            longest
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).max()
+            })
+            .unwrap()
+        };
+        let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT count(*) FROM n, t";
+        let read = longest(&|| drop(db.query(count, &[]).unwrap()));
+        let write = longest(&|| {
+            db.execute(&format!("INSERT INTO t {count}"), &[]).unwrap();
+        });
+        assert!(read < Duration::from_secs(1), "a read waited {read:?}");
+        assert!(write < Duration::from_secs(1), "a write waited {write:?}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

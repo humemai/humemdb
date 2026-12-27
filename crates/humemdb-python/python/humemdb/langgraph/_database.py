@@ -1,4 +1,5 @@
 import os
+from contextlib import ExitStack, contextmanager
 from threading import Lock
 
 import humemdb
@@ -18,6 +19,25 @@ class Database:
         except BaseException:
             self.close()
             raise
+
+    def _execute(self, sql, params=()):
+        cursor = self._db.execute(sql, params)
+        if cursor.truncated:
+            raise humemdb.OperationalError("HumemDB limits truncated a LangGraph operation")
+        return cursor
+
+    @contextmanager
+    def _snapshot(self):
+        # A file can use a separate reader unless the shared writer has temp objects or attachments.
+        with ExitStack() as stack:
+            if self._file:
+                try:
+                    stack.enter_context(self._db.transaction(read_only=True))
+                except humemdb.ProgrammingError:
+                    stack.enter_context(self._db.transaction())
+            else:
+                stack.enter_context(self._db.transaction())
+            yield
 
     def close(self):
         with self._lock:

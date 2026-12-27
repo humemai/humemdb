@@ -43,7 +43,7 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
 
     def put(self, config, checkpoint, metadata, new_versions):
         conf = config["configurable"]
-        key = str(conf["thread_id"]), conf.get("checkpoint_ns", ""), checkpoint["id"]
+        key = str(conf["thread_id"]), conf.get("checkpoint_ns") or "", checkpoint["id"]
         # A snapshot includes even channels unchanged in new_versions.
         with self._lock:
             self._db.execute(
@@ -64,7 +64,7 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
 
     def put_writes(self, config, writes, task_id, task_path=""):
         conf = config["configurable"]
-        key = str(conf["thread_id"]), conf.get("checkpoint_ns", ""), conf["checkpoint_id"]
+        key = str(conf["thread_id"]), conf.get("checkpoint_ns") or "", conf["checkpoint_id"]
         # Retries keep ordinary writes. Special channels such as errors replace their own slot.
         with self._lock:
             self._db.executemany(
@@ -87,6 +87,10 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
         return next(self.list({"configurable": conf}, limit=1), None)
 
     def list(self, config, *, filter=None, before=None, limit=None):
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be nonnegative")
+        if filter:
+            filter = json.loads(json.dumps(filter))
         conditions, params = [], []
         if config is not None:
             conf = config["configurable"]
@@ -110,14 +114,14 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
 
         # Read writes and checkpoints from one snapshot. Never hold the lock across a yield.
         results = []
-        with self._lock, self._db.transaction(read_only=self._file):
-            for thread, ns, cid, parent, encoding, blob, raw in self._db.execute(sql, params):
+        with self._lock, self._snapshot():
+            for thread, ns, cid, parent, encoding, blob, raw in self._execute(sql, params):
                 if limit is not None and len(results) >= limit:
                     break
                 metadata = json.loads(raw)
                 if filter and any(metadata.get(k) != v for k, v in filter.items()):
                     continue
-                writes = self._db.execute(
+                writes = self._execute(
                     """SELECT task_id, channel, encoding, value FROM langgraph_writes
                        WHERE thread_id=? AND checkpoint_ns=? AND checkpoint_id=? ORDER BY task_path, task_id, idx""",
                     (thread, ns, cid),

@@ -70,6 +70,8 @@ order
 
 Use the same adapters for `await graph.ainvoke(...)`. Each adapter serializes transactions on its own connection. Async calls run database work on a worker thread. Close the adapters after all graph calls finish. Each `:memory:` connection has a separate database.
 
+Finish application writes before calling an adapter that needs the writer. This includes store reads when memories have an expiry time, and reads when the database has temporary tables or attachments. If a [call limit](call-limits.md) cuts an internal result, the adapter raises `OperationalError` to avoid returning incomplete state.
+
 ## Search and expiry
 
 Without an embedding model, `query` searches the values in the JSON for [plain words](data-models.md#text-search) with FTS5. For semantic search, pass an embedding function and its dimensions. This example uses two fixed directions to make the ranking easy to check.

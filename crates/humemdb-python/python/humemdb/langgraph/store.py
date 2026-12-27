@@ -54,6 +54,18 @@ _COMPARISONS = {
 }
 
 
+def _filter(value):
+    """Normalize a filter once and reject unknown operators even on an empty result."""
+    if isinstance(value, dict):
+        for key in value:
+            if key.startswith("$") and key not in _COMPARISONS:
+                raise ValueError(f"Unknown filter operator {key}")
+        return {key: _filter(v) for key, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_filter(v) for v in value]
+    return value
+
+
 def _matches(value, condition):
     if isinstance(condition, (list, tuple)):
         return (
@@ -67,8 +79,6 @@ def _matches(value, condition):
         return isinstance(value, dict)
     for key, expected in condition.items():
         if key.startswith("$"):
-            if key not in _COMPARISONS:
-                raise ValueError(f"Unknown filter operator {key}")
             try:
                 if not _COMPARISONS[key](value, expected):
                     return False
@@ -112,6 +122,8 @@ class HumemDBStore(Database, BaseStore):
 
     def _texts(self, op):
         validate_op_namespace(op)
+        if isinstance(op, (SearchOp, ListNamespacesOp)) and (op.limit < 0 or op.offset < 0):
+            raise ValueError("limit and offset must be nonnegative")
         if isinstance(op, PutOp) and op.value is not None:
             if not op.namespace or op.namespace[0] == "langgraph":
                 raise InvalidNamespaceError("Expected a nonempty, non-reserved namespace")
@@ -163,37 +175,46 @@ class HumemDBStore(Database, BaseStore):
         return await asyncio.to_thread(self._run, prepared)
 
     def _run(self, prepared):
-        with self._lock, self._db.transaction():
-            now = time.time()
-            expired = self._db.execute(
-                "DELETE FROM langgraph_store WHERE expires_at <= ? RETURNING id", (now,)
-            ).fetchall()
+        with self._lock:
+            if self._file and not any(isinstance(op, PutOp) for op, _ in prepared):
+                with self._snapshot():
+                    # Expiry and refresh require a writer. Check in the same snapshot as the reads.
+                    if not self._execute(
+                        "SELECT 1 FROM langgraph_store WHERE expires_at IS NOT NULL LIMIT 1"
+                    ).fetchone():
+                        return self._apply(prepared, None)
+            with self._db.transaction():
+                return self._apply(prepared, time.time())
+
+    def _apply(self, prepared, now):
+        if now is not None:
+            expired = self._execute("DELETE FROM langgraph_store WHERE expires_at <= ? RETURNING id", (now,)).fetchall()
             if expired:
                 self._db.executemany("DELETE FROM langgraph_fts WHERE rowid=?", expired)
-            results = []
-            for op, vectors in prepared:
-                if isinstance(op, PutOp):
-                    self._put(op, vectors, now)
-                    results.append(None)
-                elif isinstance(op, ListNamespacesOp):
-                    names = self._db.execute("SELECT DISTINCT namespace FROM langgraph_store")
-                    matches = {
-                        ns[: op.max_depth]
-                        for (name,) in names
-                        for ns in [tuple(name.split("."))]
-                        if all(_namespace_matches(ns, c) for c in op.match_conditions or ())
-                    }
-                    results.append(sorted(matches)[op.offset : op.offset + op.limit])
-                elif isinstance(op, (GetOp, SearchOp)):
-                    results.append(self._read(op, vectors, now))
-                else:
-                    raise TypeError(f"Unknown store operation {type(op)}")
-            return results
+        results = []
+        for op, vectors in prepared:
+            if isinstance(op, PutOp):
+                self._put(op, vectors, now)
+                results.append(None)
+            elif isinstance(op, ListNamespacesOp):
+                names = self._execute("SELECT DISTINCT namespace FROM langgraph_store")
+                matches = {
+                    ns[: op.max_depth]
+                    for (name,) in names
+                    for ns in [tuple(name.split("."))]
+                    if all(_namespace_matches(ns, c) for c in op.match_conditions or ())
+                }
+                results.append(sorted(matches)[op.offset : op.offset + op.limit])
+            elif isinstance(op, (GetOp, SearchOp)):
+                results.append(self._read(op, vectors, now))
+            else:
+                raise TypeError(f"Unknown store operation {type(op)}")
+        return results
 
     def _put(self, op, vectors, now):
         name = ".".join(op.namespace)
         if op.value is None:
-            row = self._db.execute(
+            row = self._execute(
                 "DELETE FROM langgraph_store WHERE namespace=? AND key=? RETURNING id", (name, op.key)
             ).fetchone()
             if row:
@@ -201,7 +222,7 @@ class HumemDBStore(Database, BaseStore):
             return
         value = json.dumps(dict(op.value), ensure_ascii=False, allow_nan=False)
         expires = None if op.ttl is None else now + op.ttl * 60
-        (item_id,) = self._db.execute(
+        (item_id,) = self._execute(
             """INSERT INTO langgraph_store (namespace, key, value, created_at, updated_at, ttl, expires_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(namespace, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at,
@@ -214,7 +235,8 @@ class HumemDBStore(Database, BaseStore):
             # Tokenize decoded text. JSON escaping would turn the first word after a newline into nword.
             self._db.execute(
                 """INSERT OR REPLACE INTO langgraph_fts(rowid, body)
-                   SELECT ?, group_concat(atom, ' ') FROM json_tree(?) WHERE atom IS NOT NULL""",
+                   SELECT ?, group_concat(CASE WHEN type IN ('true','false') THEN type ELSE atom END, ' ')
+                   FROM json_tree(?) WHERE atom IS NOT NULL""",
                 (item_id, value),
             )
         self._db.execute("DELETE FROM langgraph_vectors WHERE item_id=?", (item_id,))
@@ -250,20 +272,22 @@ class HumemDBStore(Database, BaseStore):
         if search and not op.filter:
             sql += " LIMIT ? OFFSET ?"
             params.extend((op.limit, op.offset))
-        rows = self._db.execute(sql, params)
+        rows = self._execute(sql, params)
         results, refresh = [], []
         skip = op.offset if search and op.filter else 0
+        if search and op.filter:
+            condition = _filter(op.filter)
         for row in rows:
             if search and len(results) >= op.limit:
                 break
             item = _item(row, search=search)
-            if search and op.filter and not _matches(item.value, op.filter):
+            if search and op.filter and not _matches(item.value, condition):
                 continue
             if skip:
                 skip -= 1
                 continue
             results.append(item)
-            if op.refresh_ttl:
+            if now is not None and op.refresh_ttl:
                 refresh.append((now, row[0]))
         if refresh:
             self._db.executemany(

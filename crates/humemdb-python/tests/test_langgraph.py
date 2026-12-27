@@ -249,3 +249,41 @@ def test_file_snapshot(tmp_path):
             assert saver.get_tuple(saved).checkpoint["id"] == checkpoint["id"]
             assert saver.get_tuple(config).parent_config is None
             assert len(list(saver.list(config, filter={"absent": None}))) == 1
+
+
+def test_limits_never_return_partial_state(tmp_path):
+    path = tmp_path / "limited.db"
+    with HumemDBSaver(path) as saver, HumemDBStore(path) as store, closing(humemdb.connect(path)) as db:
+        cfg = saver.put({"configurable": {"thread_id": "job", "checkpoint_ns": None}}, empty_checkpoint(), {}, {})
+        saver.put_writes(cfg, [("x", 1), ("y", 2)], "task")
+        for key in ("first", "second"):
+            store.put(("a",), key, {"key": key}, ttl=10)
+        db.execute("UPDATE langgraph_store SET expires_at=0")
+        with humemdb.limits(max_rows=1):
+            with pytest.raises(humemdb.OperationalError, match="truncated"):
+                saver.get_tuple(cfg)
+            with pytest.raises(humemdb.OperationalError, match="truncated"):
+                store.search(())
+        assert db.execute("SELECT count(*) FROM langgraph_store").fetchone() == (2,)
+        assert len(saver.get_tuple(cfg).pending_writes) == 2
+        assert not store.search(())
+        assert db.execute("SELECT count(*) FROM langgraph_fts").fetchone() == (0,)
+
+
+def test_shared_database(tmp_path):
+    path = tmp_path / "shared.db"
+    with HumemDBSaver(path) as saver, HumemDBStore(path) as store, closing(humemdb.connect(path)) as db:
+        cfg = saver.put({"configurable": {"thread_id": "job"}}, empty_checkpoint(), {"tags": ("a",)}, {})
+        store.put(("a",), "first", {"vegan": True, "tags": ["a"]})
+        with db.transaction():
+            assert store.get(("a",), "first").value["vegan"]
+            assert store.search((), query="true", filter={"tags": {"$eq": ("a",)}})[0].key == "first"
+        db.execute("CREATE TEMP TABLE scratch(x)")
+        assert len(list(saver.list(cfg, filter={"tags": ("a",)}))) == 1
+        assert store.list_namespaces() == [("a",)]
+        with pytest.raises(ValueError):
+            store.search(("unknown",), filter={"bad": {"$in": []}})
+        with pytest.raises(ValueError):
+            store.search((), offset=-1)
+        with pytest.raises(ValueError):
+            list(saver.list(None, limit=-1))

@@ -58,8 +58,8 @@ With the archive and `SHA256SUMS` in one folder (on macOS, `shasum -a 256` in pl
 
 ```console
 $ sha256sum --check --ignore-missing SHA256SUMS
-$ tar -xzf humemdb-0.9.0-x86_64-unknown-linux-gnu.tar.gz
-$ ./humemdb-0.9.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
+$ tar -xzf humemdb-0.10.0-x86_64-unknown-linux-gnu.tar.gz
+$ ./humemdb-0.10.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
 ```
 
 ## Connect
@@ -183,7 +183,7 @@ POST /v1/batch
 
 ## Import a file
 
-Server imports require the development branch for 0.10.0 on both ends.
+Server imports require version 0.10.0 or later on both ends.
 
 `conn.import_file("people.csv", table="person", key="id")` reads the file on the client and sends its bytes to the server. The server runs the [same importer](data-models.md#load-a-csv-or-json-file) as an embedded connection and returns the same `ImportResult`. The client infers the format from the extension unless you pass `format=`. A duplicate key fails the import by default. Use `on_conflict="ignore"` to skip it or `on_conflict="replace"` to update the columns in the file.
 
@@ -238,7 +238,7 @@ $ humemdb serve memory.db
 
 ### Claude Desktop
 
-The `humemdb mcp` command is on the development branch for 0.10.0. It is absent from 0.9.0. The Python command passes MCP messages from stdin to `POST /mcp` on the running server and writes the replies to stdout. Only `humemdb serve` opens the database. Start it as above, then add this entry to `claude_desktop_config.json` in [Claude Desktop's developer settings](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+From version 0.10.0, the Python command `humemdb mcp` passes MCP messages from stdin to `POST /mcp` on the running server and writes the replies to stdout. Only `humemdb serve` opens the database. Start it as above, then add this entry to `claude_desktop_config.json` in [Claude Desktop's developer settings](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
 
 ```json
 {

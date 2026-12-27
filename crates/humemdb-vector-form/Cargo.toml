@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-vector-form"
-version = "0.9.0"
+version = "0.10.0"
 description = "The stored form of a vector of HumemDB: a blob of float32 or float16 numbers"
 edition.workspace = true
 license.workspace = true

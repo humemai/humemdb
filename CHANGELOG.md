@@ -1,3 +1,11 @@
+# Changes in 0.10.0
+
+- Save [LangGraph checkpoints and long-term memories](docs/langgraph.md) in the same file as your application tables with `HumemDBSaver` and `HumemDBStore`.
+- Store documents and metadata in [LangChain](docs/langchain.md) with `HumemDBVectorStore`. Search by vector or combine text and vector search.
+- Keep [CrewAI memories](docs/crewai.md) and embeddings in a local file with `HumemDBStorage`. Each framework has its own optional Python extra.
+- Connect MCP clients that use standard input and output with [`humemdb mcp`](docs/server.md#claude-desktop). The running server owns the file.
+- [Import files and Arrow data](docs/server.md#import-a-file) over a server connection. The client sends the contents, so the server needs no access to the original path.
+
 # Changes in 0.9.0
 
 - `humemdb serve` also comes without Python: the container image `ghcr.io/humemai/humemdb` (`linux/amd64` and `linux/arm64`, not as root) and a program file for each platform of the wheels on the GitHub release, with checksums and license texts ([container and program file](docs/server.md#container-and-program-file), [HTTPS with a proxy](docs/server.md#https-with-a-proxy), [#1003](https://github.com/humemai/humemdb/issues/1003)).

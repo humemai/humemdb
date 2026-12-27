@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-conformance"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "humemdb-cypher",
  "humemdb-vector",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-coverage-fuzz"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "humemdb-conformance",
  "libfuzzer-sys",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "diskann",
  "diskann-quantization",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector-form"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "half",
 ]

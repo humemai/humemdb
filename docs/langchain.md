@@ -2,7 +2,7 @@
 
 Use `HumemDBVectorStore` to keep LangChain documents, metadata, and embeddings beside the tables of your application. It runs in your process and opens a file or `:memory:`. Use one store per file and the same embedding model when you reopen it.
 
-On the development branch for 0.10.0, run `uv run --extra langchain python` from `crates/humemdb-python`. For a release that includes the adapter, use `uv add "humemdb[langchain]"`. Only the adapter imports LangChain.
+Use `uv add "humemdb[langchain]"`. Only the adapter imports LangChain.
 
 ## Search one user's documents
 

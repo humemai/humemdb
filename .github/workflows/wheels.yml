@@ -32,6 +32,7 @@ on:
       - "scripts/install-uv.ps1"
       - "scripts/package-program.py"
       - "scripts/check-serve.py"
+      - "scripts/check-wheel.py"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -43,6 +44,7 @@ on:
       - "scripts/install-uv.ps1"
       - "scripts/package-program.py"
       - "scripts/check-serve.py"
+      - "scripts/check-wheel.py"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -197,18 +199,7 @@ jobs:
       - name: Tests and the example on Python 3.11 and 3.15
         if: matrix.manylinux != 'musllinux_1_2'
         run: |
-          wheel=$(ls dist/humemdb-*.whl)
-          for py in 3.11 3.15; do
-            uv run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
-              pytest crates/humemdb-python/tests
-            uv run --no-project --python "$py" --with "$wheel" \
-              python crates/humemdb-python/examples/quickstart.py
-            if [ "${{ matrix.arrow }}" = true ]; then
-              uv run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
-                --with pyarrow==26.0.1 pytest crates/humemdb-python/tests/test_arrow.py \
-                crates/humemdb-python/tests/test_import_arrow.py
-            fi
-          done
+          uv run --no-project --python 3.11 python scripts/check-wheel.py "${{ matrix.arrow }}"
       - name: The wheel serves (`humemdb serve`), start, write, read, stop
         if: matrix.manylinux != 'musllinux_1_2'
         run: |
@@ -229,12 +220,7 @@ jobs:
             apk add --no-cache curl >/dev/null
             sh /io/scripts/install-uv.sh /opt/uv
             wheel=$(ls dist/humemdb-*.whl)
-            for py in 3.11 3.15; do
-              /opt/uv/uv run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 \
-                pytest -p no:cacheprovider crates/humemdb-python/tests
-              /opt/uv/uv run --no-project --python "$py" --with "$wheel" \
-                python crates/humemdb-python/examples/quickstart.py
-            done
+            PATH="/opt/uv:$PATH" uv run --no-project --python 3.11 python scripts/check-wheel.py false
             /opt/uv/uv run --no-project --no-build --python 3.12 --with "$wheel" python scripts/check-serve.py humemdb
             /opt/uv/uv run --no-project --no-build --python 3.12 --with "$wheel" python docs-site/run_snippets.py python'
       # The release build and the schedule: the tests again with every SQL read that both engines can run done on both, and the

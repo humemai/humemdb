@@ -2,7 +2,8 @@ name: overhead
 
 # Indicative numbers for docs/research/cypher-overhead.md (#96): humemdb-cypher against
 # hand-written SQL. Shared runners, one process per part: not a timed study (that runs on a
-# Tower compare lane, bench/overhead/study.sh). Runs when the harness changes, or by hand.
+# Tower compare lane, bench/overhead/study.sh). Check changed revisions nightly,
+# on harness changes, and by hand. Only the answers and coverage can fail the check.
 
 on:
   push:
@@ -10,17 +11,22 @@ on:
     paths:
       - "bench/overhead/**"
       - ".github/workflows/overhead.yml"
+      - "docs/research/experiments/overhead/report.py"
   pull_request:
     paths:
       - "bench/overhead/**"
       - ".github/workflows/overhead.yml"
+      - "docs/research/experiments/overhead/report.py"
+  schedule:
+    - cron: "0 4 * * *"
+      timezone: Europe/Bucharest
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: overhead-${{ github.ref }}
+  group: overhead-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # every `run` step is `bash -eo pipefail`: by default a pipe takes the exit status of its last
@@ -30,7 +36,30 @@ defaults:
     shell: bash
 
 jobs:
+  # Only scheduled runs need the history lookup. A failed revision gets another try.
+  nightly:
+    if: github.event_name == 'schedule' && github.repository == 'humemai/humemdb'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/overhead.yml/runs?event=schedule&status=completed&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].conclusion // "none"')
+          if [ "$last" != success ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already checked $GITHUB_SHA overnight." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   part:
+    needs: nightly
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.nightly.outputs.run == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -61,3 +90,40 @@ jobs:
             overhead-${{ matrix.part }}.jsonl
             overhead-${{ matrix.part }}-warm.jsonl
           if-no-files-found: error
+      - name: Check that every expected pair returned the same rows cold and warm
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
+          out="$RUNNER_TEMP/check"
+          mkdir -p "$out/rep-1" "$out/warm-1"
+          cp "overhead-$PART.jsonl" "$out/rep-1/"
+          cp "overhead-$PART-warm.jsonl" "$out/warm-1/"
+          "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
+
+  report:
+    needs: [nightly, part]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.repository == 'humemai/humemdb' && (needs.nightly.result == 'failure' || needs.part.result != 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Keep one issue open until the nightly suite passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.part.result }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="$RUNNER_TEMP/overhead-issue.md"
+          if [ "$RESULT" = success ]; then
+            printf 'Green again in [this run](%s).\n' "$url" > "$body"
+            scripts/open-check-issue.sh --resolve "slow CI: overhead failed" "$body"
+          else
+            printf 'The [nightly overhead check](%s) failed on `%s`. Check the first failing step and the cold and warm answers.\n' "$url" "$GITHUB_SHA" > "$body"
+            scripts/open-check-issue.sh "slow CI: overhead failed" "$body" bug area:testing
+          fi

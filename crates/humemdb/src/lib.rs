@@ -84,6 +84,8 @@ mod failpoints;
 #[cfg(feature = "analytics")]
 mod routing;
 mod rows;
+#[cfg(all(feature = "analytics", target_os = "linux"))]
+mod shared_ptr_locks;
 mod statements;
 mod value;
 mod vector_sql;
@@ -512,8 +514,12 @@ pub struct ForkLocks {
     /// Comes after the list above: the order is at [`exact_sum`]'s lock.
     #[cfg(feature = "analytics")]
     _duckdb: exact_sum::ForkEntry,
-    /// Last: a thread that holds it takes none of the others.
+    /// A thread that holds it takes none of the others.
     _vectors: humemdb_vector::ForkLock,
+    /// Last: the C++ library's, which DuckDB takes under any of the above. Only in a process that has used DuckDB: these
+    /// are the locks of every C++ library in it, and one of those may use them in a fork handler of its own.
+    #[cfg(all(feature = "analytics", target_os = "linux"))]
+    _shared_ptrs: Option<shared_ptr_locks::AllLocks>,
 }
 
 /// For a binding whose process calls `fork`: take these locks before it, and drop them after it, in the parent and
@@ -521,12 +527,18 @@ pub struct ForkLocks {
 /// say). A child that inherits one locked by a thread it does not have waits for it for ever.
 #[doc(hidden)]
 pub fn lock_for_fork() -> ForkLocks {
+    #[cfg(feature = "analytics")]
+    let _copy_threads = copy_life::lock_list();
+    #[cfg(feature = "analytics")]
+    let _duckdb = exact_sum::fork_entry();
     ForkLocks {
-        #[cfg(feature = "analytics")]
-        _copy_threads: copy_life::lock_list(),
-        #[cfg(feature = "analytics")]
-        _duckdb: exact_sum::fork_entry(),
         _vectors: humemdb_vector::lock_for_fork(),
+        #[cfg(all(feature = "analytics", target_os = "linux"))]
+        _shared_ptrs: _duckdb.then(shared_ptr_locks::lock_all),
+        #[cfg(feature = "analytics")]
+        _copy_threads,
+        #[cfg(feature = "analytics")]
+        _duckdb,
     }
 }
 

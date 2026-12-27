@@ -443,6 +443,33 @@ fn a_vector_index_works_restricted_and_in_a_read_on_the_writer() {
     }
 }
 
+/// A statement that a connection keeps is prepared again when a view of it changes, and may then
+/// ask for the state of the connection.
+#[test]
+fn a_view_that_comes_to_ask_for_the_writers_state_is_answered_by_the_writer() {
+    let dir = std::env::temp_dir().join(format!("humemdb-safe-view-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Database::open(dir.join("v.db")).unwrap();
+    db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.execute("CREATE VIEW v AS SELECT 0 AS n", &[]).unwrap();
+    let sql = "SELECT n FROM v";
+    for _ in 0..3 {
+        assert_eq!(
+            db.read(sql, &[]).unwrap().to_values()[0][0],
+            Value::Integer(0)
+        );
+    }
+    db.execute_batch("DROP VIEW v; CREATE VIEW v AS SELECT last_insert_rowid() AS n")
+        .unwrap();
+    db.execute("INSERT INTO t VALUES (77)", &[]).unwrap();
+    for rows in [db.read(sql, &[]), db.query(sql, &[])] {
+        assert_eq!(rows.unwrap().to_values()[0][0], Value::Integer(77));
+    }
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A setting is each connection's own: a read says the writer's, which `execute` set.
 #[test]
 fn a_read_of_a_setting_is_the_writers() {

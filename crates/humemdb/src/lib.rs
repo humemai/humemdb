@@ -928,7 +928,9 @@ impl Database {
     /// [`Error::ReadOnly`] and does not run. `last_insert_rowid()`, `changes()`, and
     /// `total_changes()` are asked of the connection that writes. Several reads that must see one
     /// state go in a [read-only transaction](Database::read_transaction), which takes neither
-    /// these three nor a PRAGMA. As [`Database::query`], it may run on the DuckDB copy. Added in 0.9.0.
+    /// these three nor a PRAGMA. As [`Database::query`], it may run on the DuckDB copy, which
+    /// HumemDB then may make or bring up to date: that writes tables of its own, never the caller's.
+    /// Added in 0.9.0.
     pub fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         #[cfg(feature = "analytics")]
         if self.shared.duckdb && sql_kind(after_comments(sql)) == Kind::Read {
@@ -955,6 +957,11 @@ impl Database {
         }
         let mut own_state = false;
         let read = self.on_read_connection(|conn| {
+            // what a vector index is, and the search in it, are read in one state; the pool ends
+            // the transaction as it takes the connection back
+            if !conn.writer && vector_sql::mentions(sql) {
+                conn.conn.execute_batch("BEGIN")?;
+            }
             conn.seen.state.store(false, Ordering::Relaxed);
             let read = Transaction {
                 conn,
@@ -4866,7 +4873,12 @@ impl Connection {
         self.seen.state.store(false, Ordering::Relaxed);
         let mut st = self.prepare_as(sql, kind)?;
         if st.readonly() && !self.seen.state.load(Ordering::Relaxed) {
-            return rows(&mut st, params).map(Some);
+            let found = rows(&mut st, params);
+            // a kept statement is prepared again as it runs when the schema has changed: a view
+            // may ask for the state of the connection only now
+            if !self.seen.state.load(Ordering::Relaxed) {
+                return found.map(Some);
+            }
         }
         // not a read after all: this statement is not kept
         st.discard();

@@ -1,6 +1,6 @@
 [package]
 name = "humemdb-server"
-version = "0.8.1"
+version = "0.9.0"
 description = "humemdb serve: HTTP with JSON over one HumemDB file, so that several programs share it"
 edition.workspace = true
 license.workspace = true

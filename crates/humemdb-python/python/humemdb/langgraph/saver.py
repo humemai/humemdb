@@ -55,7 +55,7 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
                    checkpoint=excluded.checkpoint, metadata=excluded.metadata""",
                 (
                     *key,
-                    get_checkpoint_id(config),
+                    get_checkpoint_id(config) or None,
                     *self.serde.dumps_typed(checkpoint),
                     json.dumps(get_checkpoint_metadata(config, metadata)),
                 ),
@@ -91,10 +91,12 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
         if config is not None:
             conf = config["configurable"]
             for field in ("thread_id", "checkpoint_ns", "checkpoint_id"):
+                if field == "checkpoint_id" and not get_checkpoint_id(config):
+                    continue
                 if conf.get(field) is not None:
                     conditions.append(f"{field} = ?")
                     params.append(str(conf[field]))
-        if before is not None:
+        if before is not None and get_checkpoint_id(before):
             conditions.append("checkpoint_id < ?")
             params.append(get_checkpoint_id(before))
         sql = """SELECT thread_id, checkpoint_ns, checkpoint_id, parent_id, encoding, checkpoint, metadata
@@ -108,12 +110,12 @@ class HumemDBSaver(Database, BaseCheckpointSaver[int]):
 
         # Read writes and checkpoints from one snapshot. Never hold the lock across a yield.
         results = []
-        with self._lock, self._db.transaction():
+        with self._lock, self._db.transaction(read_only=self._file):
             for thread, ns, cid, parent, encoding, blob, raw in self._db.execute(sql, params):
                 if limit is not None and len(results) >= limit:
                     break
                 metadata = json.loads(raw)
-                if filter and not filter.items() <= metadata.items():
+                if filter and any(metadata.get(k) != v for k, v in filter.items()):
                     continue
                 writes = self._db.execute(
                     """SELECT task_id, channel, encoding, value FROM langgraph_writes

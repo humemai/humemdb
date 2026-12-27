@@ -72,7 +72,7 @@ Use the same adapters for `await graph.ainvoke(...)`. Each adapter serializes tr
 
 ## Search and expiry
 
-Without an embedding model, `query` searches the JSON for [plain words](data-models.md#text-search) with FTS5. For semantic search, pass an embedding function and its dimensions. This example uses two fixed directions to make the ranking easy to check.
+Without an embedding model, `query` searches the values in the JSON for [plain words](data-models.md#text-search) with FTS5. For semantic search, pass an embedding function and its dimensions. This example uses two fixed directions to make the ranking easy to check.
 
 ```python
 def embed(texts):

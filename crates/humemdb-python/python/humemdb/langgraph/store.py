@@ -55,8 +55,16 @@ _COMPARISONS = {
 
 
 def _matches(value, condition):
+    if isinstance(condition, (list, tuple)):
+        return (
+            isinstance(value, list)
+            and len(value) == len(condition)
+            and all(_matches(actual, expected) for actual, expected in zip(value, condition))
+        )
     if not isinstance(condition, dict):
         return value == condition
+    if not condition:
+        return isinstance(value, dict)
     for key, expected in condition.items():
         if key.startswith("$"):
             if key not in _COMPARISONS:
@@ -104,7 +112,7 @@ class HumemDBStore(Database, BaseStore):
 
     def _texts(self, op):
         validate_op_namespace(op)
-        if isinstance(op, PutOp):
+        if isinstance(op, PutOp) and op.value is not None:
             if not op.namespace or op.namespace[0] == "langgraph":
                 raise InvalidNamespaceError("Expected a nonempty, non-reserved namespace")
             if op.ttl is not None and (not math.isfinite(op.ttl) or op.ttl < 0):
@@ -191,7 +199,7 @@ class HumemDBStore(Database, BaseStore):
             if row:
                 self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", row)
             return
-        value = json.dumps(op.value, ensure_ascii=False, allow_nan=False)
+        value = json.dumps(dict(op.value), ensure_ascii=False, allow_nan=False)
         expires = None if op.ttl is None else now + op.ttl * 60
         (item_id,) = self._db.execute(
             """INSERT INTO langgraph_store (namespace, key, value, created_at, updated_at, ttl, expires_at)
@@ -203,7 +211,12 @@ class HumemDBStore(Database, BaseStore):
         if op.index is False:
             self._db.execute("DELETE FROM langgraph_fts WHERE rowid=?", (item_id,))
         else:
-            self._db.execute("INSERT OR REPLACE INTO langgraph_fts(rowid, body) VALUES (?, ?)", (item_id, value))
+            # Tokenize decoded text. JSON escaping would turn the first word after a newline into nword.
+            self._db.execute(
+                """INSERT OR REPLACE INTO langgraph_fts(rowid, body)
+                   SELECT ?, group_concat(atom, ' ') FROM json_tree(?) WHERE atom IS NOT NULL""",
+                (item_id, value),
+            )
         self._db.execute("DELETE FROM langgraph_vectors WHERE item_id=?", (item_id,))
         if vectors:
             self._db.executemany(

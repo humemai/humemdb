@@ -220,3 +220,32 @@ def test_pending_write_retries(tmp_path):
             ("worker", "__error__", b"second"),
             ("worker", "body", b"first"),
         ]
+
+
+def test_store_edge_cases():
+    from types import MappingProxyType
+
+    ns = ("notes",)
+    with HumemDBStore(":memory:") as store:
+        store.put(ns, "a", {"text": "first\nsecond\tthird", "details": 5})
+        store.put(ns, "b", {"tags": ["a", "b"], "n": [1, 2], "details": {"x": True}})
+        for word in ("second", "third"):
+            assert [r.key for r in store.search(ns, query=word)] == ["a"]
+        store.put(ns, "c", MappingProxyType({"text": "other"}))
+        for condition in ({"details": {}}, {"tags": ("a", "b")}, {"n": [{"$gt": 0}, 2]}):
+            assert [r.key for r in store.search(ns, filter=condition)] == ["b"]
+        store.delete(("langgraph",), "x")
+        store.delete((), "x")
+        assert store.get(ns, "c").value == {"text": "other"}
+
+
+def test_file_snapshot(tmp_path):
+    path = tmp_path / "read.db"
+    with HumemDBSaver(path) as saver, closing(humemdb.connect(path)) as db:
+        config = {"configurable": {"thread_id": "first", "checkpoint_id": ""}}
+        checkpoint = empty_checkpoint()
+        saved = saver.put(config, checkpoint, {}, {})
+        with db.transaction():
+            assert saver.get_tuple(saved).checkpoint["id"] == checkpoint["id"]
+            assert saver.get_tuple(config).parent_config is None
+            assert len(list(saver.list(config, filter={"absent": None}))) == 1

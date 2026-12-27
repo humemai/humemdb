@@ -11,6 +11,7 @@ class Database:
         self._lock = Lock()
         if os.fspath(database).lower().startswith(("http://", "https://")):
             raise ValueError("LangGraph requires an embedded HumemDB database")
+        self._file = os.fspath(database) != ":memory:"
         self._db = humemdb.connect(database)
         try:
             self._db.executescript(schema)

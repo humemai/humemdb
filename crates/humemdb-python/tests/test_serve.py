@@ -120,9 +120,7 @@ def test_a_command_for_a_file_named_serve_starts_no_server(tmp_path, args):
 
 
 def test_a_file_named_serve_is_written_with_a_folder(tmp_path):
-    done = subprocess.run(
-        command("./serve", "SELECT 1 AS a"), cwd=tmp_path, capture_output=True, text=True
-    )
+    done = subprocess.run(command("./serve", "SELECT 1 AS a"), cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert done.stdout == '{"a": 1}\n'
 

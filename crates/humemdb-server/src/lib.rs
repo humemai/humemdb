@@ -17,11 +17,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use humemdb::Database;
+use tokio::net::{TcpListener, TcpSocket};
 
 pub use cli::USAGE;
 
 /// How long a stop waits for the answers to leave, once no call runs.
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
+
+/// The most new connections that wait to be taken. The system may have a lower limit of its own.
+const CONNECTIONS_THAT_WAIT: u32 = 1024;
 
 /// `humemdb serve` with the arguments after `serve`. It returns when the server has stopped, with
 /// the exit code of the process.
@@ -69,7 +73,7 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
         engine::options(config.durability, force.clone()),
     )
     .map_err(|e| e.to_string())?;
-    let listener = tokio::net::TcpListener::bind(&config.listen)
+    let listener = listen(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
@@ -114,6 +118,30 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
         }
     }
     Ok(force.load(Ordering::SeqCst))
+}
+
+/// `TcpListener::bind` with a longer queue of connections that are not taken yet. That one holds 128:
+/// when 200 callers came at once, the system dropped some, and they tried again a second later.
+async fn listen(address: &str) -> std::io::Result<TcpListener> {
+    let mut out = Err(std::io::ErrorKind::AddrNotAvailable.into());
+    for address in tokio::net::lookup_host(address).await? {
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()
+        } else {
+            TcpSocket::new_v6()
+        };
+        out = socket.and_then(|socket| {
+            // a server that starts again at once gets its port; on Windows the option lets others share it
+            #[cfg(unix)]
+            socket.set_reuseaddr(true)?;
+            socket.bind(address)?;
+            socket.listen(CONNECTIONS_THAT_WAIT)
+        });
+        if out.is_ok() {
+            break;
+        }
+    }
+    out
 }
 
 /// The one server of a file: a lock beside it, and who holds it.

@@ -14,6 +14,7 @@ for record in conn.cypher("MATCH (p:person) RETURN p.name AS name"):
 
 # a cursor and a Cypher result are Arrow streams; pyarrow and polars are optional
 import pyarrow
+
 table = pyarrow.table(conn.execute("SELECT * FROM person"))
 ```
 

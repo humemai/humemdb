@@ -320,12 +320,8 @@ pub(super) fn state(conn: &Connection, p: &str) -> Result<(Stamp, bool)> {
     .query_row([], |r| Ok((Stamp { incarnation: r.get(0)?, seq: r.get(1)?, token: r.get(2)? }, r.get(3)?)))
 }
 
-fn words(b: &[u8]) -> Vec<u32> {
-    b.as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect()
+fn words(b: &[u8]) -> impl Iterator<Item = u32> {
+    b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c))
 }
 
 fn bytes(w: &[u32]) -> Vec<u8> {
@@ -372,35 +368,20 @@ pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
     let (stamp, _) = state(conn, p)?;
     let n = code_bytes(meta.dimensions);
     let mut store = Store::new(n, MAX_DEGREE);
-    let mut changes = Changes::default();
-    let empty = Store::new(n, MAX_DEGREE);
     let mut q = conn.prepare_cached(&format!(
         "SELECT c.slot, c.id, c.code, l.links FROM main.{p}_code AS c LEFT JOIN main.{p}_link AS l USING (slot) ORDER BY c.slot"
     ))?;
     let mut rows = q.query([])?;
-    let mut held = 0;
     while let Some(r) = rows.next()? {
         let code = r.get_ref(2)?.as_blob()?;
         if code.len() != n {
             return Err(fail("a saved code of another dimension"));
         }
-        let node = Node {
-            id: r.get(1)?,
-            code: code.into(),
-        };
-        let links = r
-            .get_ref(3)?
-            .as_blob_or_null()?
-            .map(words)
-            .unwrap_or_default();
-        changes.load(&empty, r.get(0)?, Some(node), links);
-        held += 1;
-        // in parts, so that the changes never hold a second copy of a large graph
-        if held % 4096 == 0 {
-            store.apply(std::mem::take(&mut changes)).map_err(memory)?;
-        }
+        let links = r.get_ref(3)?.as_blob_or_null()?.unwrap_or_default();
+        store
+            .place(r.get(0)?, r.get(1)?, code, words(links))
+            .map_err(memory)?;
     }
-    store.apply(changes).map_err(memory)?;
     store.coder = coder(conn, meta)?;
     store.history = History::from(stamp.seq);
     store.stamp = stamp;
@@ -462,7 +443,7 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
                     node,
                     r.get_ref(2)?
                         .as_blob_or_null()?
-                        .map(words)
+                        .map(|b| words(b).collect::<Vec<_>>())
                         .unwrap_or_default(),
                 ))
             })

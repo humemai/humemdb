@@ -82,7 +82,8 @@ impl From<usize> for Vectors {
 }
 
 /// How a search with a filter is answered: up to this many rows that the filter selects, the code of each is compared; more are searched
-/// through the graph, which has to walk past the rows that the filter leaves out. A search without a filter walks the graph as soon as
+/// through the graph, which has to walk past the rows that the filter leaves out. In an index of more than a million rows the number is
+/// larger, see `compared`. A search without a filter walks the graph as soon as
 /// there is one.
 pub const COMPARE_UP_TO: usize = 40_000;
 

@@ -256,7 +256,7 @@ fn a_selective_filter_after_a_search_loses_the_recall_that_a_filter_inside_it_ke
             "{share}: k rows pass, k rows come back"
         );
         assert!(
-            walk.recall() >= 0.8 && walk.returned() == K as f64,
+            walk.recall() >= 0.97 && walk.returned() == K as f64,
             "{share}: the walk with the filter inside: {} of {} rows",
             walk.recall(),
             walk.returned()

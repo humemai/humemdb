@@ -254,8 +254,9 @@ pub struct Options {
     pub progress: Option<Progress>,
     /// A vector search with a filter compares the 8-bit code of every row that the filter selects,
     /// when they are this many or fewer, and walks the graph of the index otherwise, which misses
-    /// more of them. A search without a filter walks the graph whenever there is one. The default
-    /// is 40,000.
+    /// more of them. In an index of more than a million rows the number grows with the root of the
+    /// rows: ten times the rows, 3.2 times the number. A search without a filter walks the graph
+    /// whenever there is one. The default is 40,000.
     pub search_scan_up_to: i64,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer

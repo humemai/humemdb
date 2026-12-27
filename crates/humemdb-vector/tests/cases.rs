@@ -2052,6 +2052,26 @@ fn among(c: &Connection, q: &[f32], k: i64, ids: &[i64]) -> Vec<(i64, f64)> {
         .unwrap()
 }
 
+/// A filter that selects many rows and none with a vector finds none, and so does one more search with it.
+#[test]
+fn a_filter_that_selects_only_rows_without_a_vector() {
+    let dir = Dir::new("only-null");
+    let (c, mut r) = filled(&dir, 300);
+    c.execute_batch(
+        "INSERT INTO t(id) WITH RECURSIVE n(i) AS (SELECT 5000 UNION ALL SELECT i + 1 FROM n WHERE i < 5400) SELECT i FROM n",
+    )
+    .unwrap();
+    let mut ids: Vec<i64> = (5_000..=5_400).collect();
+    let q = r.vector();
+    for _ in 0..2 {
+        assert_eq!(among(&c, &q, 10, &ids), []);
+    }
+    // with a few that have one, those are found
+    ids.splice(0..0, 1..=5);
+    assert_eq!(among(&c, &q, 10, &ids).len(), 5);
+    walked(&c, &q, 10);
+}
+
 /// The graph still has the rows that a transaction changed where they were: they do not take the places of the ones that are near now.
 #[test]
 fn rows_moved_away_in_the_transaction_hide_no_other() {

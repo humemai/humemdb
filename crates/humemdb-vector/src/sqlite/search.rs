@@ -402,7 +402,14 @@ fn candidates(
     // the newer copy has up to `ahead` rows more or fewer than this connection sees: where that
     // decides which way the search goes, its own rows are counted, so that one view of the database
     // is searched one way
-    let seen = if len.saturating_sub(ahead) <= limit && limit < len.saturating_add(ahead) {
+    let (least, most) = (len.saturating_sub(ahead), len.saturating_add(ahead));
+    // the rows that wait are compared by themselves
+    let left = allowed.map(|ids| {
+        let wait = waiting.iter().filter(|id| ids.binary_search(id).is_ok());
+        ids.len() - wait.count()
+    });
+    let few = |len| left.is_some_and(|n| n <= compared(session.tuning.compare_up_to, len));
+    let seen = if least <= limit && limit < most || few(least) != few(most) {
         conn.query_row(
             // but for the start point of the graph, which holds no row
             &format!("SELECT count(*) FROM main.{}_code WHERE slot <> ?1", meta.p),
@@ -436,7 +443,7 @@ fn candidates(
         None => Of::AllBut(&written),
     };
     let found = match of {
-        Of::These(ids) if ids.len() <= session.tuning.compare_up_to => {
+        Of::These(ids) if few(seen) => {
             let view = View {
                 store: &base,
                 changes,
@@ -459,6 +466,12 @@ fn candidates(
             Ok(None)
         }
     }
+}
+
+/// How many allowed rows are compared one by one in an index of `len` rows, where `up_to` are in one of a million. The work of a walk grows
+/// as the share of the allowed rows falls, so the number at which both are the same grows with the root of the rows.
+fn compared(up_to: usize, len: usize) -> usize {
+    (up_to as f64 * (len as f64 / 1e6).sqrt().max(1.0)) as usize
 }
 
 fn search(
@@ -528,6 +541,16 @@ fn search(
 mod tests {
     use super::super::{Tuning, add, create_index};
     use super::*;
+
+    #[test]
+    fn more_rows_are_compared_in_a_larger_index() {
+        assert_eq!(compared(40_000, 1_000), 40_000);
+        assert_eq!(compared(40_000, 1_000_000), 40_000);
+        assert_eq!(compared(40_000, 4_000_000), 80_000);
+        assert_eq!(compared(40_000, 100_000_000), 400_000);
+        assert_eq!(compared(0, 100_000_000), 0);
+        assert_eq!(compared(usize::MAX, 1_000), usize::MAX);
+    }
 
     /// A transaction that sees as many rows as are compared all goes on comparing them all when
     /// another connection has written one more and the shared copy holds it.

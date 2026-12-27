@@ -197,7 +197,9 @@ $ curl 'http://127.0.0.1:8080/v1/import?format=csv&table=person&key=id' \
 
 The answer has `name`, `rows`, `created`, `skipped`, `columns` (pairs of names and types), and `statement` (the statement that created the table, or `null`). The server needs free space and write access in the system temporary directory. It streams the body into a private temporary file and joins the write queue only after the upload is complete. A failed import rolls back the whole transaction.
 
-The [request limit](#limits) applies to the file, including a chunked upload. The upload and import share the time limit. Up to four imports can be in progress, including uploads and those waiting for the writer. A fifth receives `busy`.
+The [request limit](#limits) applies to the file, including a chunked upload. The upload and import share the time limit. Up to four imports can be in progress, including uploads and those waiting for the writer. The server rejects a fifth with `busy`.
+
+The server can reject an upload before reading the whole body, for example when all upload slots are in use, the token is read-only, or the file exceeds the request limit. A client still sending data may see a connection error before it receives the error response. If the connection breaks, check the database before retrying a write.
 
 ## Import Arrow data
 

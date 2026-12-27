@@ -5,8 +5,8 @@ use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
 /// Limits for the calls made inside [`Limits::run`] or while a [`LimitsScope`] is held, on the
-/// thread that holds it. `None` is no limit, and with no limit at all nothing changes. Added after
-/// 0.7.0.
+/// thread that holds it. `None` is no limit, and with no limit at all nothing changes. Added in
+/// 0.9.0.
 ///
 /// ```
 /// let db = humemdb::Database::open_in_memory()?;
@@ -153,7 +153,6 @@ pub(crate) fn active() -> Active {
 }
 
 /// Whether there is a time limit.
-#[cfg(feature = "analytics")]
 pub(crate) fn timed() -> bool {
     ACTIVE.get().deadline.is_some()
 }

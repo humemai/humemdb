@@ -1049,7 +1049,7 @@ impl Database {
         // the connection's own state, is run as a statement of the writer, as it always was.
         // (not with a time limit, which the wait for a connection looks at)
         if plain_read
-            && limits::left().is_none()
+            && !limits::timed()
             && self.solo()
             && let Some(conn) = self.shared.writer.try_get()
         {

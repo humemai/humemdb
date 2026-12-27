@@ -355,6 +355,21 @@ fn an_autocommit_write_that_committed_is_not_reported_as_timed_out() {
 /// Any statement that can write takes the block with it, whatever word it starts with; one that
 /// only reads does not.
 #[test]
+fn a_read_after_a_committed_write_of_the_same_scope_ends_at_the_time_limit() {
+    let dir = folder("write-then-read");
+    let db = filled(Database::open(dir.join("memory.db")).unwrap());
+    let started = Instant::now();
+    let scope = time(300).enter();
+    db.query("INSERT INTO person VALUES (4, 'Edsger')", &[])
+        .unwrap();
+    let read = db.query(FOREVER, &[]);
+    assert!(matches!(read, Err(Error::Timeout(_))), "{read:?}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    drop(scope);
+    assert_eq!(people(&db), 4);
+}
+
+#[test]
 fn a_write_behind_with_that_the_time_stops_ends_the_block() {
     let db = filled(Database::open_in_memory().unwrap());
     let writes = [

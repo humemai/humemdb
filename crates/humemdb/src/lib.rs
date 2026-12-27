@@ -3841,9 +3841,9 @@ impl Connection {
             && *first != name
             && let Some(second) = one(&named("AND name <> ?3"), &[&name, &main, first])?
         {
-            return Err(Error::Misuse(format!(
-                "the name {name} fits the indexes {first} and {second}: write the name of the one to drop as it \
-                 stands here"
+            return Err(Error::Misuse(Message::with_fix(
+                format!("the name {name} fits the indexes {first} and {second}: "),
+                "write the name of the one to drop as it stands here",
             )));
         }
         Ok(found)

@@ -281,7 +281,8 @@ pub struct Options {
     /// refuses `ATTACH`, `DETACH`, `VACUUM`, loading extensions, temporary tables, views, and
     /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
     /// statement reaches another file or changes what other callers see. SQLite's authorizer
-    /// decides, not the text. Off by default. Added in 0.9.0.
+    /// decides, not the text. The tables that a full-text index keeps its data in take no direct
+    /// write, and a value or a row has at most 128 MiB. Off by default. Added in 0.9.0.
     pub restricted: bool,
 }
 
@@ -3348,6 +3349,16 @@ fn authorize(
     ctx: AuthContext<'_>,
 ) -> Authorization {
     use rusqlite::hooks::AuthAction as A;
+    // it reads and sets addresses of this program's memory, and SQLite takes it where its argument is a parameter
+    if let A::Function { function_name } = ctx.action
+        && function_name.eq_ignore_ascii_case("fts3_tokenizer")
+    {
+        error::refuse(Error::Forbidden(Message::with_fix(
+            "HumemDB does not take fts3_tokenizer(): ",
+            "name one of SQLite's own tokenizers in CREATE VIRTUAL TABLE, as in tokenize=porter",
+        )));
+        return Authorization::Deny;
+    }
     if restricted
         && !seen.own.load(Ordering::Relaxed)
         && let Some(why) = forbidden(seen, &ctx)
@@ -3452,6 +3463,10 @@ fn authorize(
     }
     Authorization::Allow
 }
+
+/// The most bytes of one value, and of one row, in a [restricted](Options::restricted) database; SQLite's own limit of
+/// a billion lets one small statement take that much memory.
+const LONGEST_RESTRICTED: i32 = 128 << 20;
 
 /// The PRAGMAs that a [restricted](Options::restricted) database takes with any argument: they
 /// read what the argument names, or write a number of the caller's in this file.
@@ -3716,6 +3731,14 @@ impl Connection {
         let mut conn = open_sqlite(target, file, create, checksums, durability, compare_up_to)?;
         if readonly {
             conn.execute_batch("PRAGMA query_only = ON")?;
+        }
+        if restricted {
+            // what SQLite recommends for statements of others (https://www.sqlite.org/security.html)
+            conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+            conn.set_limit(
+                rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+                LONGEST_RESTRICTED,
+            )?;
         }
         let writer = seen.is_some();
         let seen = seen.unwrap_or_default();

@@ -36,7 +36,7 @@ IntegrityError constraint
 | `constraint` | a constraint of a table or of the graph failed |
 | `corrupt` | the file is damaged |
 | `data` | a value or an input file cannot be taken |
-| `forbidden` | the database was opened with `restricted`, which does not take this statement |
+| `forbidden` | the database was opened with `restricted`, which does not take this statement, or the statement calls `fts3_tokenizer()`, which no database takes |
 | `internal` | HumemDB or SQLite failed |
 | `interrupted` | a check of the caller stopped the statement |
 | `invalid` | the statement parses and cannot run, such as a table that does not exist |

@@ -212,12 +212,58 @@ fn a_restricted_database_reaches_no_other_file() {
         .query("SELECT load_extension('anything')", &[])
         .unwrap_err();
     assert_eq!(load.code(), "forbidden", "{load}");
+    // the tables that hold a full-text index are written by the index only
+    db.execute_batch("CREATE VIRTUAL TABLE f USING fts5(x); INSERT INTO f VALUES ('tea')")
+        .unwrap();
+    let shadow = db
+        .execute("UPDATE f_data SET block = x'00'", &[])
+        .unwrap_err();
+    assert!(shadow.to_string().contains("f_data"), "{shadow}");
+    // one statement does not make a value of a billion bytes
+    for sql in [
+        "SELECT length(zeroblob(200000000) || 'x')",
+        "SELECT length(printf('%200000000d', 1))",
+    ] {
+        let long = db.query(sql, &[]).unwrap_err();
+        assert!(long.to_string().contains("too big"), "{sql}: {long}");
+    }
     assert!(!other.exists() && !copy.exists() && !dir.join("x.db").exists());
     // Cypher has no form for any of these
     for cypher in ["ATTACH DATABASE 'x.db' AS x", "PRAGMA user_version"] {
         assert!(db.cypher(cypher, &[]).is_err(), "{cypher}");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The function takes an address, and gives one, where its argument is a parameter.
+#[test]
+fn no_database_takes_fts3_tokenizer() {
+    let name = Value::from("simple");
+    for options in [restricted(), Options::default()] {
+        let db = Database::open_in_memory_with(options).unwrap();
+        db.execute_batch("CREATE VIRTUAL TABLE f USING fts3(x, tokenize=porter)")
+            .unwrap();
+        for (sql, params) in [
+            ("SELECT fts3_tokenizer('simple')", vec![]),
+            ("SELECT FTS3_Tokenizer(?1)", vec![name.clone()]),
+            (
+                "SELECT fts3_tokenizer(?1, ?2)",
+                vec![name.clone(), Value::Blob(vec![0; 8])],
+            ),
+            (
+                "SELECT 1 FROM f WHERE \"fts3_tokenizer\"(?1) IS NULL",
+                vec![name.clone()],
+            ),
+        ] {
+            for error in [
+                db.query(sql, &params).unwrap_err(),
+                db.read(sql, &params).unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "forbidden", "{sql}: {error}");
+                assert!(error.fix().is_some(), "{sql}");
+            }
+        }
+    }
 }
 
 #[test]

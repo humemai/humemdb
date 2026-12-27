@@ -219,4 +219,5 @@ With `"read": true` a request that would write fails with `read_only`, also with
 - The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a proxy with TLS in front.
 - A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
 - It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
+- Either token can keep the server busy: a statement can use much memory and all of its time limit, and the server does not limit how many connections a caller opens or how slowly it sends. Give a token to programs you trust with that, and let the container or the system limit the memory of the server where others share the machine.
 - Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.

@@ -227,3 +227,15 @@ def test_routing_headers_and_unexpected_replies():
             assert _forward(client, json.dumps(call).encode())["result"] == {}
         assert _forward(client, b'{"jsonrpc":"2.0","id":1,"result":{}}') is None
         assert _forward(client, b'{"jsonrpc":"2.0","id":1,"method":"ping "}')["error"]["code"] == -32600
+
+
+def test_notifications_and_new_handshake(tmp_path):
+    with server(tmp_path / "memory.db") as running:
+        hello = {"jsonrpc": "2.0", "id": 0, "method": "initialize"}
+        info = {"capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+        versions = ["2025-06-18", "2025-11-25"]
+        calls = [{**hello, "id": i, "params": {**info, "protocolVersion": v}} for i, v in enumerate(versions)]
+        notice = {"jsonrpc": "2.0", "method": "notifications/initialized", "params": []}
+        done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, calls[0], notice, calls[1])
+        assert done.returncode == 0, done.stderr
+        assert [json.loads(line)["result"]["protocolVersion"] for line in done.stdout.splitlines()] == versions

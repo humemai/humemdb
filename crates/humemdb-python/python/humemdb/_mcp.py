@@ -126,10 +126,18 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         or not isinstance(params, dict)
         or not isinstance(params.get("_meta", {}), dict)
     ):
+        if request_id is None and isinstance(method, str):
+            print("humemdb mcp: invalid notification", file=sys.stderr)
+            return None
         return _error(request_id, -32600, "Invalid request")
     try:
+        if method == "initialize":
+            client.headers.pop("MCP-Protocol-Version", None)
         headers = _headers(client, method, params)
     except ValueError:
+        if request_id is None and isinstance(method, str):
+            print("humemdb mcp: invalid notification", file=sys.stderr)
+            return None
         return _error(request_id, -32600, "Invalid request")
     try:
         response = client.post("/mcp", content=line, headers=headers)

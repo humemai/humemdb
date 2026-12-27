@@ -5211,14 +5211,17 @@ impl Planner<'_> {
                 let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
                 let mut left_out = false;
                 let vector = self.b.vector_of(self.m, a);
+                // a stored vector is a list, which no text, number, or boolean equals
+                let no_list = ta.disjoint(&Type::List(Box::new(Type::Any)));
                 for i in items {
-                    if ta.disjoint(&self.b.type_of(self.m, i)) {
+                    let of = self.b.vector_of(self.m, i);
+                    if ta.disjoint(&self.b.type_of(self.m, i)) || no_list && of.is_some() {
                         left_out = true;
                         continue;
                     }
                     let y = self.value(i)?;
                     let y = self.beside_vector(vector, i, y);
-                    let of = self.b.vector_of(self.m, i).filter(|_| vector.is_none());
+                    let of = of.filter(|_| vector.is_none());
                     match groups.iter_mut().find(|(t, _)| *t == of) {
                         Some((_, vs)) => vs.push(y),
                         None => groups.push((of, vec![y])),

@@ -782,3 +782,39 @@ fn text_keeps_its_kind_and_nested_cases_stay_small_beside_a_vector() {
     let r = cypher(&db, &format!("MATCH (d:doc) RETURN {e} = [1, 2] AS r"), &[]);
     assert_eq!(r[0][0], Value::from(true));
 }
+
+/// An `IN` in an `IN`, many times, stays as large as its text: what the outer ones test is a
+/// boolean, which no stored vector equals.
+#[test]
+fn nested_in_tests_with_a_vector_stay_small() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);
+         INSERT INTO doc VALUES (1, vector16('[1, 2]'));",
+    )
+    .unwrap();
+    db.execute(
+        "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 2, type = 'float16')",
+        &[],
+    )
+    .unwrap();
+    for (subject, list) in [
+        ("true", "[true, d.embedding]"),
+        ("'a'", "['a', true, 1, d.embedding]"),
+        ("coalesce($x, d.embedding)", "[true, d.embedding]"),
+    ] {
+        let mut test = format!("({subject} IN {list})");
+        for _ in 0..40 {
+            test = format!("({test} IN {list})");
+        }
+        let start = std::time::Instant::now();
+        let query = format!("MATCH (d:doc) RETURN {test} AS found");
+        let rows = db.cypher(&query, &[("x", Value::Null)]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "{subject} {:?}",
+            start.elapsed()
+        );
+    }
+}

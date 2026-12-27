@@ -146,3 +146,35 @@ fn a_parameter_is_refused_before_anything_is_dropped() {
     }
     assert_eq!(objects(&db), before);
 }
+
+#[test]
+fn a_property_graph_of_the_name_stays() {
+    let db = db();
+    db.execute(
+        "CREATE PROPERTY GRAPH doc_v VERTEX TABLES (doc LABEL paper)",
+        &[],
+    )
+    .unwrap();
+    db.execute("DROP INDEX doc_v", &[]).unwrap();
+    assert_eq!(objects(&db), Value::from(0));
+    let graph = db.property_graph().unwrap();
+    assert!(graph.contains("GRAPH doc_v"), "{graph}");
+    assert!(graph.contains("LABEL paper"), "{graph}");
+}
+
+#[test]
+fn a_name_that_fits_two_indexes_drops_none() {
+    let db = db();
+    db.cypher(
+        "CREATE FULLTEXT INDEX Doc_V IF NOT EXISTS FOR (d:doc) ON EACH [d.name]",
+        &[],
+    )
+    .unwrap();
+    let before = objects(&db);
+    let e = db.execute("DROP INDEX DOC_V", &[]).unwrap_err().to_string();
+    assert!(e.contains("Doc_V") && e.contains("doc_v"), "{e}");
+    assert_eq!(objects(&db), before);
+    db.execute("DROP INDEX Doc_V", &[]).unwrap();
+    db.execute("DROP INDEX DOC_V", &[]).unwrap();
+    assert_eq!(objects(&db), Value::from(0));
+}

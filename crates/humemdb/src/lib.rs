@@ -3481,14 +3481,26 @@ impl Connection {
         if one(record, &[])?.is_none() {
             return Ok(None);
         }
-        one(
-            "SELECT name FROM main.humemdb_objects WHERE kind IN ('VECTOR', 'FULLTEXT') \
-             AND name = ?1 COLLATE NOCASE \
+        let named = |also: &str| {
+            format!(
+                "SELECT name FROM main.humemdb_objects WHERE kind IN ('VECTOR', 'FULLTEXT') \
+             AND name = ?1 COLLATE NOCASE {also} \
              AND NOT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'index' AND name = ?1 COLLATE NOCASE) \
              AND (?2 OR NOT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE type = 'index' AND name = ?1 COLLATE NOCASE)) \
-             ORDER BY name = ?1 DESC LIMIT 1",
-            &[&name, &main],
-        )
+             ORDER BY name = ?1 DESC LIMIT 1"
+            )
+        };
+        let found = one(&named(""), &[&name, &main])?;
+        if let Some(first) = &found
+            && *first != name
+            && let Some(second) = one(&named("AND name <> ?3"), &[&name, &main, first])?
+        {
+            return Err(Error::Misuse(format!(
+                "the name {name} fits the indexes {first} and {second}: write the name of the one to drop as it \
+                 stands here"
+            )));
+        }
+        Ok(found)
     }
 
     /// `DROP TABLE` or `ALTER TABLE ... RENAME` of a table that has a search index (#817): the

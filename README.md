@@ -18,7 +18,7 @@ The idea behind it: an embedded database for agent memory in one process, writte
 |---|---|
 | `crates/humemdb-cypher` | Cypher to SQL over ordinary tables. Its compile step does no I/O. It is a component of HumemDB, not the product. It does not depend on `humemdb`, so it can be published on its own. |
 | `crates/humemdb` | HumemDB: SQLite, DuckDB, vector search and query routing, with Cypher through `humemdb-cypher`. |
-| `crates/humemdb-vector` | A vector index for data that keeps changing: a DiskANN graph in tables of the SQLite file, written in the writer's own transaction ([#479](https://github.com/humemai/humemdb/issues/479)). |
+| `crates/humemdb-vector` | A vector index for data that keeps changing: a DiskANN graph in tables of the SQLite file, written in the writer's own transaction ([#479](https://github.com/humemai/humemdb/issues/479)). The [index tests](crates/humemdb/tests/vector_statements.rs) check which IDs a search returns after a move, deletion, and reuse of a key, including after reopening the file. |
 | `crates/humemdb-vector-form` | The bytes of a stored vector, float32 or float16, in one place for the crates above. |
 | `crates/humemdb-server` | The server behind `humemdb serve`: HTTP with JSON and MCP over one file ([its page](docs/server.md)). |
 | `crates/humemdb-conformance` | The tests of `humemdb-cypher` against Neo4j: SQLite fixtures with Neo4j's recorded answers, the openCypher TCK scenarios of the first subset, and a runner with four outcomes per case ([its README](crates/humemdb-conformance/README.md)). Never published. |

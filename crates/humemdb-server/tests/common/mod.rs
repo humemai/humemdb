@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
@@ -50,6 +51,8 @@ pub fn program(args: &[&str]) -> Command {
 pub struct Server {
     pub child: Child,
     pub address: String,
+    /// What the server printed after its first line.
+    pub log: Arc<Mutex<String>>,
 }
 
 impl Server {
@@ -69,8 +72,20 @@ impl Server {
             .1
             .to_owned();
         // the pipe stays open and empty for the rest of the server's life
-        std::thread::spawn(move || lines.for_each(drop));
-        Server { child, address }
+        let log = Arc::new(Mutex::new(String::new()));
+        let kept = log.clone();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let mut kept = kept.lock().unwrap();
+                kept.push_str(&line);
+                kept.push('\n');
+            }
+        });
+        Server {
+            child,
+            address,
+            log,
+        }
     }
 
     pub fn post(&self, path: &str, body: &Json) -> (u16, Json) {

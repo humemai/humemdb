@@ -282,7 +282,7 @@ pub struct Options {
     /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
     /// statement reaches another file or changes what other callers see. SQLite's authorizer
     /// decides, not the text. The tables that a full-text index keeps its data in take no direct
-    /// write, and a value or a stored row has at most 128 MiB. Off by default. Added in 0.9.0.
+    /// write, and a value or a stored row has at most 128 MiB in SQLite. Off by default. Added in 0.9.0.
     pub restricted: bool,
 }
 

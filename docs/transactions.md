@@ -224,7 +224,7 @@ When people or agents that you do not trust write the SQL, open the file with `r
 - loading extensions;
 - temporary tables, views, and triggers, which other callers of the same handle would see;
 - direct writes to the tables that a full-text index keeps its data in (SQLite's defensive mode, with the code `invalid`);
-- a value, or a stored row, of more than 128 MiB, with the code `too_large`;
+- a value, or a stored row, of more than 128 MiB, with the code `too_large` (in SQLite; what DuckDB takes is limited by `duckdb_memory`);
 - every `PRAGMA` but these: `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`, `foreign_key_check`, `integrity_check`, `quick_check`, `user_version`, `defer_foreign_keys` (set only inside a transaction), and `wal_checkpoint`; and, without a value, `application_id`, `busy_timeout`, `cache_size`, `checksum_verification`, `data_version`, `encoding`, `foreign_keys`, `freelist_count`, `journal_mode`, `locking_mode`, `max_page_count`, `module_list`, `page_count`, `page_size`, `recursive_triggers`, `schema_version`, `secure_delete`, and `synchronous`.
 
 SQLite's authorizer decides this as it reads the statement, so no way of writing the text gets past it. It limits what a statement reaches, not what it may change in this file: for that, use `read` and `read_cypher`. It does not limit `import_file`, which reads the path that your program gives it. The default is off.

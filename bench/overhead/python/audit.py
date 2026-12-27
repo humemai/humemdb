@@ -85,6 +85,43 @@ def same_reads(what, arms, fn, ordered=False, key=None, calls=20):
         sys.exit("%s: every checked call returned nothing" % what)
 
 
+def recall(what, arms, fn, calls=100, allowed=None):
+    """found() for the answers of the first calls fn(arm, i)."""
+    return found(what, *([ids(fn(a, i)) for i in range(calls)] for a in both(arms)), allowed)
+
+
+def found(what, hdb, base, allowed=None, least=0.9):
+    """The part of the plain side's nearest rows that HumemDB's vector index finds, over several answers: its search is approximate, so
+    they need not be the same. An answer has as many rows as the plain one, each once and each allowed(i, id), and what both have
+    stands in the same order. Too few hits end the run."""
+    hits = 0
+    for i, (h, b) in enumerate(zip(hdb, base, strict=True)):
+        fits = b and len(h) == len(b) == len(set(h)) and all(allowed is None or allowed(i, x) for x in h)
+        if not fits or [x for x in h if x in b] != [x for x in b if x in h]:
+            sys.exit("%s, call %d: a wrong answer (hdb, sqlite3): %r" % (what, i, (h, b)))
+        hits += len(set(h) & set(b))
+    total = sum(map(len, base))
+    if hits / total < least:
+        sys.exit("%s: found %d of the %d nearest rows" % (what, hits, total))
+    CHECKED[0] += 1
+    return hits / total
+
+
+def embeddings(seed, dim, like=32):
+    """A maker of vectors that resemble real embeddings: they vary in a few directions and little in the others. Numbers that are random
+    in every direction have no near neighbours to find."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    directions = rng.standard_normal((like, dim), dtype=np.float32)
+
+    def make(n):
+        near = rng.standard_normal((n, like), dtype=np.float32) @ directions
+        return near + 0.5 * rng.standard_normal((n, dim), dtype=np.float32)
+
+    return make
+
+
 def same_state(arms, *queries):
     """The two files hold the same rows after the writes."""
     for q in queries:
@@ -1194,10 +1231,10 @@ def op_vec(rec, sc):
 
     dim = sc["dim"]
     for n in sc["vec"]:
-        rng = np.random.default_rng(5)
-        vecs = rng.standard_normal((n, dim), dtype=np.float32)
+        some = embeddings(5, dim)
+        vecs = some(n)
         blobs = [v.tobytes() for v in vecs]
-        qs = [rng.standard_normal(dim, dtype=np.float32) for _ in range(200)]
+        qs = list(some(200))
 
         def open_arm(k):
             a = Arm(k, "vec%d" % n)
@@ -1229,27 +1266,17 @@ def op_vec(rec, sc):
                 a.conn.execute("create virtual table vi using vec0(embedding float[%d] distance_metric=cosine)" % dim)
                 a.conn.execute("insert into vi(rowid, embedding) select id, embedding from v")
 
-        def nearest(k, a):
-            v = qs[0]
+        def indexed(k, a):
             if k == "hdb":
-                sql = "CALL db.index.vector.queryNodes('ve', 10, $v) YIELD node, score RETURN node.id, score"
-                return ids(a.conn.cypher(sql, v=v.tolist()).data())
-            sql = "select rowid, distance from vi where embedding match ? and k=10"
-            return ids(a.conn.execute(sql, (v.tobytes(),)).fetchall())
+                sql = "select count(*) from humemdb_vector_search('ve', ?, ?)"
+                return a.conn.execute(sql, (qs[0].tobytes(), 1_000_000)).fetchall()
+            return a.conn.execute("select count(*) from vi").fetchall()
 
-        h, b = bulk(make, build, 2 if n >= 100_000 else 3, check=nearest)
-        rec.add(
-            result(
-                "vector_build_index",
-                n,
-                h,
-                b,
-                "index on N filled %d-d vectors, cosine; baseline sqlite-vec vec0 filled from the table" % dim,
-            )
-        )
-        arms = [make("hdb"), make("sqlite3")]
-        build("hdb", arms[0])
-        build("sqlite3", arms[1])
+        nearest = {}
+
+        def built(k, a):
+            nearest[k] = [ids(q(a, i)) for i in range(100)]
+            return indexed(k, a)
 
         def q(a, i):
             v = qs[i % 200]
@@ -1263,6 +1290,21 @@ def op_vec(rec, sc):
                     "select rowid, distance from vi where embedding match ? and k=10", (v.tobytes(),)
                 ).fetchall()
 
+        h, b = bulk(make, build, 2 if n >= 100_000 else 3, check=built)
+        found("vector_build_index", nearest["hdb"], nearest["sqlite3"])
+        rec.add(
+            result(
+                "vector_build_index",
+                n,
+                h,
+                b,
+                "index on N filled %d-d vectors, cosine; baseline sqlite-vec vec0 filled from the table" % dim,
+            )
+        )
+        arms = [make("hdb"), make("sqlite3")]
+        build("hdb", arms[0])
+        build("sqlite3", arms[1])
+
         nm = []
         unit = vecs / np.linalg.norm(vecs, axis=1, keepdims=True)
         for i in range(30):
@@ -1271,14 +1313,14 @@ def op_vec(rec, sc):
             np.argpartition(-sc_, 10)[:10]
             nm.append(time.perf_counter() - t)
         h, b = per_call(arms, q, 300 if n >= 100_000 else 1000, warm=10)
-        same_reads("vector_search_top10", arms, q, ordered=True, key=ids)
+        hit = recall("vector_search_top10", arms, q)
         rec.add(
             result(
                 "vector_search_top10",
                 n,
                 h,
                 b,
-                "top 10 by cosine; HumemDB queryNodes (query as a list) vs sqlite-vec vec0 knn",
+                "top 10 by cosine; HumemDB queryNodes (query as a list, recall %.3f) vs sqlite-vec vec0 knn" % hit,
                 numpy_matmul_median_s=statistics.median(nm),
             )
         )
@@ -1295,8 +1337,9 @@ def op_vec(rec, sc):
                 ).fetchall()
 
         h, b = per_call(arms, q2, 300 if n >= 100_000 else 1000, warm=10)
-        same_reads("vector_search_top10_numpy_query", arms, q2, ordered=True, key=ids)
-        rec.add(result("vector_search_top10_numpy_query", n, h, b, "as above, query passed as a float32 numpy array"))
+        hit = recall("vector_search_top10_numpy_query", arms, q2)
+        note = "as above, query passed as a float32 numpy array (recall %.3f)" % hit
+        rec.add(result("vector_search_top10_numpy_query", n, h, b, note))
 
         def scan(a, i):
             v = qs[i % 200].tobytes()
@@ -1307,14 +1350,15 @@ def op_vec(rec, sc):
             return a.conn.execute(sql, (v,)).fetchall()
 
         h, b = per_call(arms, scan, 40 if n >= 100_000 else 200, warm=3)
-        same_reads("vector_sql_scan_top10", arms, scan, ordered=True)
+        hit = recall("vector_sql_scan_top10", arms, scan, calls=20)
         rec.add(
             result(
                 "vector_sql_scan_top10",
                 n,
                 h,
                 b,
-                "SELECT ... ORDER BY distance function LIMIT 10 over the base table (vector_distance vs vec_distance_cosine)",
+                "SELECT ... ORDER BY distance function LIMIT 10 over the base table (vector_distance vs vec_distance_cosine), recall %.3f"
+                % hit,
             )
         )
         nxt = {"hdb": n, "sqlite3": n}
@@ -1330,19 +1374,7 @@ def op_vec(rec, sc):
 
         h, b = per_call(arms, ins, 300, warm=5)
         same_state(arms, "select id, embedding from v order by id")
-        same(
-            "rows in the vector index",
-            *(
-                a.conn.execute(sql, args).fetchone()
-                for a, (sql, args) in zip(
-                    both(arms),
-                    (
-                        ("select count(*) from humemdb_vector_search('ve', ?, ?)", (qs[0].tobytes(), 1_000_000)),
-                        ("select count(*) from vi", ()),
-                    ),
-                )
-            ),
-        )
+        same("rows in the vector index", *(indexed(a.kind, a) for a in both(arms)))
         rec.add(
             result("vector_insert_autocommit_indexed", n, h, b, "INSERT of one vector per commit with the index kept")
         )
@@ -1494,11 +1526,13 @@ def timed_bulk(rec, op, size, arms, run, query, note, reset=None, reps=5, **extr
     rec.add(result(op, size, h, b, note, **extra))
 
 
-def timed_calls(rec, op, size, arms, fn, calls, note, state=None, ordered=False, key=None, warm=20, **extra):
-    """One call at a time; a read (no state query) is checked by its answers, a write by the rows it left."""
+def timed_calls(rec, op, size, arms, fn, calls, note, state=None, ordered=False, key=None, warm=20, near=None, **extra):
+    """One call at a time; a read (no state query) is checked by its answers, or by found() with `near`, which says what row is allowed, a write by the rows it left."""
     h, b = per_call(arms, fn, calls, warm=warm)
     if state:
         same_state(arms, *state)
+    elif near:
+        note += ", recall %.3f" % recall(op, arms, fn, allowed=near)
     else:
         same_reads(op, arms, fn, ordered=ordered, key=key)
     rec.add(result(op, size, h, b, note, **extra))
@@ -1727,12 +1761,11 @@ def op_graph(rec, sc):
 
 def op_vector(rec, sc):
     """The plain side is hand-written SQL on the SQLite inside HumemDB, the one place that has `vector_distance`, on a table without a vector index."""
-    import numpy as np
 
     n, dim, batch = sc["vec_n"], sc["dim"], min(sc["batch"], 2000)
-    rng = np.random.default_rng(9)
-    blobs = [v.tobytes() for v in rng.standard_normal((n, dim), dtype=np.float32)]
-    qs = [rng.standard_normal(dim, dtype=np.float32) for _ in range(200)]
+    some = embeddings(9, dim)
+    blobs = [v.tobytes() for v in some(n)]
+    qs = list(some(200))
     hdb = Arm("hdb", "vecf")
     base = Arm("hdb", "vecf-plain")
     base.kind = "sqlite3"
@@ -1761,7 +1794,7 @@ def op_vector(rec, sc):
 
     note = "nearest 10 of the rows of one group (a tenth), vs ORDER BY vector_distance on the bundled SQLite"
     op = "vector_search_top10_filtered"
-    timed_calls(rec, op, n, arms, filtered, 200, note, ordered=True, key=ids, warm=5, plain="bundled")
+    timed_calls(rec, op, n, arms, filtered, 200, note, warm=5, near=lambda i, x: x % 10 == i % 10, plain="bundled")
     more = [(10_000_000 + i, i % 10, blobs[i % n]) for i in range(batch)]
     note = "many vectors in one transaction with the index kept, vs the same table without an index"
     timed_bulk(

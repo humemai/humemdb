@@ -113,7 +113,7 @@ use rusqlite::types::ValueRef;
 pub use analytics::CopyWork;
 pub use cache::CacheStats;
 use cache::{Cache, MappingVersion};
-pub use error::Error;
+pub use error::{ERROR_CODES, Error, Message};
 pub use fts::fts_text;
 pub use humemdb_cypher::mapping::Mapping;
 /// The Cypher type of a result column, from the compiled program ([`Rows::types`]).
@@ -251,6 +251,12 @@ pub struct Options {
     /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
     /// feature does: one without it leaves them as they are). From 0.7.0.
     pub duckdb: bool,
+    /// For a database that callers who are not trusted send statements to: every connection
+    /// refuses `ATTACH`, `DETACH`, `VACUUM`, loading extensions, temporary tables, views, and
+    /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
+    /// statement reaches another file or changes what other callers see. SQLite's authorizer
+    /// decides, not the text. Off by default. Added in 0.9.0.
+    pub restricted: bool,
 }
 
 /// What a commit promises about a power cut or an operating system crash, the two classes of
@@ -306,6 +312,7 @@ impl Default for Options {
             durability: Durability::Relaxed,
             open_graph: false,
             duckdb: true,
+            restricted: false,
         }
     }
 }
@@ -606,11 +613,11 @@ pub fn without_mark(text: &str) -> &str {
 fn pgvector(sql: &str) -> Result<std::borrow::Cow<'_, str>> {
     // SQLite reads a text up to its first NUL and drops the rest: a statement would run cut short
     if sql.contains('\0') {
-        return Err(Error::Misuse(
-            "the SQL text contains a NUL character: remove it (SQLite would read the text only \
-             up to it)"
-                .into(),
-        ));
+        return Err(Error::Misuse(crate::Message::with_fix(
+            "the SQL text contains a NUL character: ",
+            "remove it (SQLite would read the text only \
+             up to it)",
+        )));
     }
     let sql = without_mark(sql);
     vector_sql::duckdb_join_hint(sql).map_err(Error::Misuse)?;
@@ -672,7 +679,7 @@ impl Database {
         let path = path.as_ref().to_path_buf();
         let target = path
             .to_str()
-            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
+            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?
             .to_owned();
         refuse_uri(&target)?;
         // made absolute once: the pool opens more connections later, and a program that changes
@@ -680,7 +687,7 @@ impl Database {
         let path = std::path::absolute(&path).unwrap_or(path);
         let target = path
             .to_str()
-            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?
+            .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?
             .to_owned();
         let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
@@ -738,7 +745,7 @@ impl Database {
         {
             let conn = self.writer()?;
             set_reserve_bytes(&conn.conn, 8)?;
-            conn.conn.execute_batch("VACUUM")?;
+            conn.own(|| conn.conn.execute_batch("VACUUM"))?;
         }
         self.shared.writer.drain();
         self.shared.readers.drain();
@@ -818,6 +825,7 @@ impl Database {
                     options.checksums,
                     options.durability,
                     compare_up_to,
+                    options.restricted,
                 ),
                 readers: Pool::new(
                     readers,
@@ -826,6 +834,7 @@ impl Database {
                     options.checksums,
                     options.durability,
                     compare_up_to,
+                    options.restricted,
                 ),
                 snapshots: Pool {
                     // as many blocks at once as wanted, and no more kept idle than readers
@@ -837,6 +846,7 @@ impl Database {
                         options.checksums,
                         options.durability,
                         compare_up_to,
+                        options.restricted,
                     )
                 },
                 holder: Mutex::new(None),
@@ -913,6 +923,82 @@ impl Database {
         self.query_sqlite(sql, params)
     }
 
+    /// Run one SQL query that can never write: a `SELECT`, `WITH`, or `VALUES` that only
+    /// reads, `EXPLAIN QUERY PLAN` of one, or a PRAGMA that only reads. Anything else is
+    /// [`Error::ReadOnly`] and does not run. `last_insert_rowid()`, `changes()`, and
+    /// `total_changes()` are asked of the connection that writes. Several reads that must see one
+    /// state go in a [read-only transaction](Database::read_transaction), which takes neither
+    /// these three nor a PRAGMA. As [`Database::query`], it may run on the DuckDB copy, which
+    /// HumemDB then may make or bring up to date: that writes tables of its own, never the caller's.
+    /// Added in 0.9.0.
+    pub fn read(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        #[cfg(feature = "analytics")]
+        if self.shared.duckdb && sql_kind(after_comments(sql)) == Kind::Read {
+            return Ok(self.route(sql, params, true, true)?.rows);
+        }
+        self.read_sqlite(sql, params)
+    }
+
+    /// [`Database::read`] on SQLite.
+    pub(crate) fn read_sqlite(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        let sql = &*pgvector(sql)?;
+        let start = after_comments(sql);
+        if first_word(sql).as_deref() == Some("PRAGMA") {
+            // one that describes the schema or checks the file says the same on every
+            // connection; a setting is each connection's own, so the writer is asked
+            let name = pragma_name(start);
+            if PRAGMAS_WITH_ARGUMENT[..10]
+                .iter()
+                .any(|p| name.eq_ignore_ascii_case(p))
+            {
+                return self.on_read_connection(|c| c.read_harmless(sql, params));
+            }
+            return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
+        }
+        let mut own_state = false;
+        let read = self.on_read_connection(|conn| {
+            // what a vector index is, and the search in it, are read in one state; the pool ends
+            // the transaction as it takes the connection back
+            if !conn.writer && vector_sql::mentions(sql) {
+                conn.conn.execute_batch("BEGIN")?;
+            }
+            conn.seen.state.store(false, Ordering::Relaxed);
+            let read = Transaction {
+                conn,
+                shared: &self.shared,
+            }
+            .read(sql, params);
+            own_state = read.is_err()
+                && (sql_kind(start) == Kind::Read || explains_a_read(start))
+                && conn.seen.state.load(Ordering::Relaxed);
+            read
+        });
+        // changes() and last_insert_rowid() are the writer's: a reader has none of its own
+        if own_state {
+            return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
+        }
+        read
+    }
+
+    /// Run one Cypher statement that can never write: a statement that would is
+    /// [`Error::ReadOnly`] and does not run. Added in 0.9.0.
+    pub fn read_cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        self.cypher_as(query, params, true)
+    }
+
+    /// Run `f` on a connection for a read: a reader, which cannot write, or the writer when a
+    /// reader would answer otherwise (a database in memory, temporary objects), with writes
+    /// switched off around `f`.
+    fn on_read_connection<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        if !self.writer_has_local()
+            && !self.writer_has_counter()
+            && let Some(reader) = self.reader()?
+        {
+            return f(&reader);
+        }
+        self.on_writer(|c| c.without_writes(|| f(c)))
+    }
+
     /// [`Database::query`] on SQLite, whatever the features.
     pub(crate) fn query_sqlite(&self, sql: &str, params: &[Value]) -> Result<Rows> {
         // PostgreSQL's vector operators become SQLite's form on every SQLite path (#611)
@@ -983,6 +1069,11 @@ impl Database {
     /// database; a read runs on a reader, a write and a schema command on the writer. A read
     /// runs on the writer while its connection has temp objects or attached databases, as [`Database::query`].
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
+        self.cypher_as(query, params, false)
+    }
+
+    /// [`Database::cypher`], or with `read` [`Database::read_cypher`].
+    fn cypher_as(&self, query: &str, params: &[(&str, Value)], read: bool) -> Result<Rows> {
         let query = without_mark(query);
         let sh = &*self.shared;
         let mut prior = None;
@@ -996,6 +1087,7 @@ impl Database {
         {
             match reader.cypher(sh, query, params, true, None)? {
                 Ran::Rows(rows) => return Ok(rows),
+                Ran::NotRead(..) if read => return Err(read_only_refusal()),
                 // compiled on the reader: the writer runs it when its mapping is the same
                 Ran::NotRead(version, program) => prior = Some((version, program)),
                 // the statement for the router is made while the reader is held, and the reader is
@@ -1013,7 +1105,23 @@ impl Database {
                 .cypher_heavy(query, params, version, program, input, true)?
                 .rows);
         }
-        self.on_writer(|c| c.cypher(sh, query, params, false, prior)?.rows())
+        self.on_writer(|c| {
+            if !read {
+                return c.cypher(sh, query, params, false, prior)?.rows();
+            }
+            c.without_writes(|| {
+                // no router from here: the read runs on this connection, however large
+                #[cfg(feature = "analytics")]
+                let off = c.route_off.replace(true);
+                let ran = c.cypher(sh, query, params, true, None);
+                #[cfg(feature = "analytics")]
+                c.route_off.set(off);
+                match ran? {
+                    Ran::NotRead(..) => Err(read_only_refusal()),
+                    ran => ran.rows(),
+                }
+            })
+        })
     }
 
     /// What a Cypher statement would do, without running it: its steps and SQL, the result
@@ -1107,7 +1215,7 @@ impl Database {
     /// Run `f` in one read-only transaction: every SQL and Cypher read in it sees the database as
     /// it was when the block began, also while this or another process commits. It runs on a
     /// read-only connection of its own and never holds the write lock, so writers go on. A write
-    /// in it fails with [`Error::Misuse`], and every read in it runs on SQLite, not on the DuckDB
+    /// in it fails with [`Error::ReadOnly`], and every read in it runs on SQLite, not on the DuckDB
     /// copy. While it is open, SQLite cannot restart the WAL file, so a long one lets that file
     /// grow. It needs a database in a file.
     pub fn read_transaction<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -1136,20 +1244,20 @@ impl Database {
     fn read_snapshot(&self) -> Result<Lease<'_>> {
         let sh = &*self.shared;
         if sh.path.is_none() {
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "a read-only transaction needs a database in a file: a database in memory has no \
-                 WAL, so no connection can keep one state while another writes. Use a transaction \
-                 that can write instead"
-                    .into(),
-            ));
+                 WAL, so no connection can keep one state while another writes. ",
+                "Use a transaction \
+                 that can write instead",
+            )));
         }
         if self.writer_has_local() {
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "a read-only transaction runs on a connection of its own, which does not see the \
-                 temp tables, views, and attached databases of this handle: drop or detach them \
-                 first, or use a transaction that can write"
-                    .into(),
-            ));
+                 temp tables, views, and attached databases of this handle: ",
+                "drop or detach them \
+                 first, or use a transaction that can write",
+            )));
         }
         self.solo();
         let conn = sh.snapshots.get(&sh.target, true, &sh.file_id, None)?;
@@ -1275,11 +1383,11 @@ impl Database {
         // the thread is asked for only when a block holds the writer: `thread::current` clones
         // and drops an `Arc` on every call otherwise (#347)
         if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
-            return Err(Error::Misuse(
-                "this thread holds the writer in an open transaction block: run the statement \
-                 on the block's Transaction"
-                    .into(),
-            ));
+            return Err(Error::Misuse(crate::Message::with_fix(
+                "this thread holds the writer in an open transaction block: ",
+                "run the statement \
+                 on the block's Transaction",
+            )));
         }
         Ok(())
     }
@@ -1350,11 +1458,11 @@ impl Database {
             let undone = conn.rollback();
             out?;
             undone?;
-            return Err(Error::Misuse(
+            return Err(Error::Misuse(crate::Message::with_fix(
                 "the statement began a transaction and did not end it, so it was rolled back: \
-                 run a transaction with Database::transaction"
-                    .into(),
-            ));
+                 ",
+                "run a transaction with Database::transaction",
+            )));
         }
         // outside a transaction only: the log it reads holds what is committed
         #[cfg(feature = "analytics")]
@@ -1391,7 +1499,7 @@ impl Transaction<'_> {
         if self.conn.writer {
             return Ok(());
         }
-        Err(Error::Misuse(READ_ONLY.into()))
+        Err(read_only_refusal())
     }
 
     /// A query of a read-only transaction: a `SELECT`, `WITH`, or `VALUES` that only reads.
@@ -1417,7 +1525,7 @@ impl Transaction<'_> {
                 return Ok(rows);
             }
         }
-        Err(Error::Misuse(READ_ONLY.into()))
+        Err(read_only_refusal())
     }
 
     /// Run one SQL statement that returns no rows; the number of rows it changed.
@@ -1564,7 +1672,7 @@ impl Transaction<'_> {
                 .conn
                 .cypher(self.shared, query, params, read_only, None)?
             {
-                Ran::NotRead(..) if read_only => Err(Error::Misuse(READ_ONLY.into())),
+                Ran::NotRead(..) if read_only => Err(read_only_refusal()),
                 ran => ran.rows(),
             }
         })
@@ -1861,6 +1969,8 @@ struct Pool {
     durability: Durability,
     /// [`Options::search_scan_up_to`].
     compare_up_to: usize,
+    /// [`Options::restricted`].
+    restricted: bool,
 }
 
 /// How long [`Pool::get_next`] waits, and what else ends its wait.
@@ -1894,6 +2004,7 @@ impl Pool {
         checksums: bool,
         durability: Durability,
         compare_up_to: usize,
+        restricted: bool,
     ) -> Pool {
         Pool {
             idle: Mutex::new(Idle {
@@ -1911,6 +2022,7 @@ impl Pool {
             checksums,
             durability,
             compare_up_to,
+            restricted,
         }
     }
 
@@ -1997,6 +2109,7 @@ impl Pool {
                     self.checksums,
                     self.durability,
                     self.compare_up_to,
+                    self.restricted,
                 ) {
                     Ok(conn) => Ok(Lease {
                         pool: self,
@@ -2050,11 +2163,14 @@ impl Pool {
             waited = match (block, waited) {
                 (Some(b), Some((w, since))) if b == w => {
                     if now.duration_since(since) >= BUSY_TIMEOUT {
-                        return Err(Error::Busy(format!(
-                            "the writer is held by an open transaction block, which did not end \
-                             in {} s: end the block (commit or roll back), or run this statement \
+                        return Err(Error::Busy(crate::Message::with_fix(
+                            format!(
+                                "the writer is held by an open transaction block, which did not end \
+                             in {} s: ",
+                                BUSY_TIMEOUT.as_secs()
+                            ),
+                            "end the block (commit or roll back), or run this statement \
                              in it",
-                            BUSY_TIMEOUT.as_secs()
                         )));
                     }
                     Some((w, since))
@@ -2205,9 +2321,9 @@ fn register_cksumvfs() -> Result<()> {
         sqlite3_register_cksumvfs(std::ptr::null())
     });
     if rc != rusqlite::ffi::SQLITE_OK {
-        return Err(Error::Open(format!(
-            "the checksum VFS did not register (SQLite result code {rc})"
-        )));
+        return Err(Error::Open(
+            format!("the checksum VFS did not register (SQLite result code {rc})").into(),
+        ));
     }
     Ok(())
 }
@@ -2232,9 +2348,9 @@ fn set_reserve_bytes(conn: &rusqlite::Connection, n: i32) -> Result<()> {
         )
     };
     if rc != rusqlite::ffi::SQLITE_OK {
-        return Err(Error::Open(format!(
-            "SQLite did not set the reserve bytes of the file (result code {rc})"
-        )));
+        return Err(Error::Open(
+            format!("SQLite did not set the reserve bytes of the file (result code {rc})").into(),
+        ));
     }
     Ok(())
 }
@@ -2275,9 +2391,14 @@ fn make_vector_index(
 fn refuse_uri(name: &str) -> Result<()> {
     // SQLite compares the prefix case-sensitively (`sqlite3ParseUri`)
     if name.starts_with("file:") {
-        return Err(Error::Open(format!(
-            "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a path: \
-             pass the plain path (for a file whose name starts with `file:`, write `./{name}`)"
+        return Err(Error::Open(crate::Message::with_fix(
+            format!(
+                "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a path: \
+             "
+            ),
+            format!(
+                "pass the plain path (for a file whose name starts with `file:`, write `./{name}`)"
+            ),
         )));
     }
     Ok(())
@@ -2417,9 +2538,9 @@ fn open_sqlite_at(
         }
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
-            return Err(Error::Open(format!(
-                "{target}: the journal mode is {mode}, and HumemDB needs WAL"
-            )));
+            return Err(Error::Open(
+                format!("{target}: the journal mode is {mode}, and HumemDB needs WAL").into(),
+            ));
         }
         // set on every connection, since SQLite keeps it per connection and its own default
         // depends on how it was built
@@ -2480,11 +2601,14 @@ fn unwritable_folder(target: &str, e: rusqlite::Error) -> Error {
     if let rusqlite::Error::SqliteFailure(f, _) = &e
         && f.code == rusqlite::ErrorCode::ReadOnly
     {
-        return Error::Open(format!(
-            "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
+        return Error::Open(crate::Message::with_fix(
+            format!(
+                "{target} cannot be opened: SQLite must write the files `{target}-wal` and \
              `{target}-shm` beside it to read a WAL database, and the folder (or the file) is \
-             read-only. Make the folder writable, or close every program that has the database open \
-             and copy it, with its `-wal` file, to a folder that is"
+             read-only. "
+            ),
+            "Make the folder writable, or close every program that has the database open \
+             and copy it, with its `-wal` file, to a folder that is",
         ));
     }
     Error::from(e)
@@ -2505,10 +2629,10 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
     let target = path
         .to_str()
-        .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display())))?;
+        .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?;
     refuse_uri(target)?;
     if !path.is_file() {
-        return Err(Error::Open(format!("{target} is not a file")));
+        return Err(Error::Open(format!("{target} is not a file").into()));
     }
     register_cksumvfs()?;
     let open = |flags: rusqlite::OpenFlags| -> Result<rusqlite::Connection> {
@@ -2534,9 +2658,12 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
         let probe = open(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let found = integrity(&probe)?;
         if found != ["ok"] {
-            return Err(Error::Corrupt(format!(
-                "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: restore a backup",
-                found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+            return Err(Error::Corrupt(crate::Message::with_fix(
+                format!(
+                    "{target} fails PRAGMA integrity_check ({}), so new checksums would hide the damage and nothing was changed: ",
+                    found.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
+                ),
+                "restore a backup",
             )));
         }
     }
@@ -2557,7 +2684,7 @@ pub fn repair_checksums(path: impl AsRef<Path>) -> Result<()> {
         return Err(Error::Corrupt(format!(
             "{target} fails PRAGMA integrity_check with the page check on after the rewrite ({})",
             after.iter().take(3).cloned().collect::<Vec<_>>().join("; ")
-        )));
+        ).into()));
     }
     Ok(())
 }
@@ -2860,11 +2987,14 @@ fn check_sql_params(params: &[Value]) -> Result<()> {
             Value::Map(_) | Value::Entity(_) => "a map",
             _ => continue,
         };
-        return Err(Error::Misuse(format!(
-            "SQL parameter {} is {what}, but a ? placeholder takes one scalar: for IN, write one \
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!(
+                "SQL parameter {} is {what}, but a ? placeholder takes one scalar: ",
+                i + 1
+            ),
+            "for IN, write one \
              ? per item (`IN (?, ?, ?)`) and pass the items; for a whole list as one value, pass \
              its JSON text and read it with `IN (SELECT value FROM json_each(?))`",
-            i + 1
         )));
     }
     Ok(())
@@ -3017,15 +3147,20 @@ struct Seen {
     /// The caller set `journal_size_limit` on the writer: it stays as they set it.
     #[cfg(feature = "analytics")]
     log_limit: AtomicBool,
-    /// The fix for the statement that the authorizer refused.
-    refused: Mutex<Option<String>>,
+    /// HumemDB's own statement runs, which [`Options::restricted`] does not hold back.
+    own: AtomicBool,
+    /// A read that never writes prepares a PRAGMA: one that changes something is refused.
+    reading: AtomicBool,
     /// SQLite is preparing the caller's SQL inside a transaction block ([`CallerSql`]).
     caller_in_block: AtomicBool,
 }
 
 /// The fix for a transaction statement in the SQL of a block (#202).
-const TRANSACTION_IN_BLOCK: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and RELEASE are \
-     refused in a transaction block, which begins and ends its own transaction: take the \
+const IN_BLOCK_WHY: &str = "BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT, and RELEASE are \
+     refused in a transaction block, which begins and ends its own transaction: ";
+
+/// The fix for a transaction statement in the SQL of a block (#202).
+const IN_BLOCK_FIX: &str = "take the \
      statement out, and end the block to commit or roll back (return Ok or Err from \
      Database::transaction, or call OwnedTransaction::commit or OwnedTransaction::rollback; \
      in Python, leave the `with` block, or raise an exception in it)";
@@ -3071,11 +3206,16 @@ fn explains_a_read(sql: &str) -> bool {
     sql_kind(after_comments(rest)) == Kind::Read
 }
 
-/// Why a read-only transaction refused a statement.
-const READ_ONLY: &str = "this transaction is read-only, so it cannot write: it takes SELECT, \
-     WITH, and VALUES statements that only read (not last_insert_rowid(), changes(), or \
-     total_changes()), EXPLAIN QUERY PLAN of them, and Cypher reads, and this is none of these. Write outside the block, or in a transaction that is not \
-     read-only";
+fn read_only_refusal() -> Error {
+    Error::ReadOnly(Message::with_fix(READ_ONLY_WHY, READ_ONLY_FIX))
+}
+
+/// Why a read-only transaction refused a statement, and what to do then.
+const READ_ONLY_WHY: &str = "a read cannot write: it takes SELECT, \
+     WITH, and VALUES statements that only read, EXPLAIN QUERY PLAN of them, and Cypher reads, \
+     and this is none of these (a read-only transaction also refuses last_insert_rowid(), \
+     changes(), and total_changes()). ";
+const READ_ONLY_FIX: &str = "Write with execute or cypher, outside a read-only transaction";
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -3095,8 +3235,32 @@ const TEMP_COUNTER: &str =
 /// makes the writer's connection differ from a reader's, on the writer it denies the PRAGMAs
 /// that would break the one writer beside read-only connections, and in the caller's SQL inside
 /// a block it denies the transaction statements.
-fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Authorization {
+fn authorize(
+    seen: &Seen,
+    writer: bool,
+    file: bool,
+    restricted: bool,
+    ctx: AuthContext<'_>,
+) -> Authorization {
     use rusqlite::hooks::AuthAction as A;
+    if restricted
+        && !seen.own.load(Ordering::Relaxed)
+        && let Some(why) = forbidden(seen, &ctx)
+    {
+        error::refuse(Error::Forbidden(why));
+        return Authorization::Deny;
+    }
+    if let A::Pragma {
+        pragma_name,
+        pragma_value,
+    } = ctx.action
+        && seen.reading.load(Ordering::Relaxed)
+        && !seen.own.load(Ordering::Relaxed)
+        && !reads_pragma(pragma_name, pragma_value)
+    {
+        error::refuse(read_only_refusal());
+        return Authorization::Deny;
+    }
     let local = |seen: &Seen| {
         seen.touched.store(true, Ordering::Relaxed);
         seen.local.store(true, Ordering::Relaxed);
@@ -3125,9 +3289,19 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
         {
             local(seen)
         }
-        A::CreateVtable { .. } | A::DropVtable { .. } if ctx.database_name == Some("temp") => {
+        // CREATE TABLE temp.t, without the word TEMP, and a virtual table there
+        A::CreateTable { .. }
+        | A::CreateView { .. }
+        | A::CreateVtable { .. }
+        | A::DropVtable { .. }
+            if ctx.database_name == Some("temp") =>
+        {
             local(seen)
         }
+        A::AlterTable {
+            database_name: "temp",
+            ..
+        } => local(seen),
         A::Function { function_name }
             if STATE_FUNCTIONS
                 .iter()
@@ -3139,10 +3313,10 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
         A::Pragma {
             pragma_name,
             pragma_value: Some(value),
-        } if writer => {
+        } if writer && !seen.own.load(Ordering::Relaxed) => {
             seen.touched.store(true, Ordering::Relaxed);
             if let Some(fix) = refused_pragma(pragma_name, value, file) {
-                *lock(&seen.refused) = Some(fix);
+                error::refuse(Error::Misuse(fix));
                 return Authorization::Deny;
             }
             #[cfg(feature = "analytics")]
@@ -3166,7 +3340,7 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
             if seen.caller_in_block.load(Ordering::Relaxed) =>
         {
             seen.touched.store(true, Ordering::Relaxed);
-            *lock(&seen.refused) = Some(TRANSACTION_IN_BLOCK.into());
+            error::refuse(Error::Misuse(Message::with_fix(IN_BLOCK_WHY, IN_BLOCK_FIX)));
             return Authorization::Deny;
         }
         _ => {}
@@ -3174,28 +3348,186 @@ fn authorize(seen: &Seen, writer: bool, file: bool, ctx: AuthContext<'_>) -> Aut
     Authorization::Allow
 }
 
+/// The PRAGMAs that a [restricted](Options::restricted) database takes with any argument: they
+/// read what the argument names, or write a number of the caller's in this file.
+const PRAGMAS_WITH_ARGUMENT: [&str; 13] = [
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_list",
+    "index_info",
+    "index_xinfo",
+    "foreign_key_list",
+    "foreign_key_check",
+    "integrity_check",
+    "quick_check",
+    "user_version",
+    "defer_foreign_keys",
+    "wal_checkpoint",
+];
+
+/// The PRAGMAs that a restricted database takes without an argument, which only reads them.
+const PRAGMAS_TO_READ: [&str; 18] = [
+    "application_id",
+    "busy_timeout",
+    "cache_size",
+    "checksum_verification",
+    "data_version",
+    "encoding",
+    "foreign_keys",
+    "freelist_count",
+    "journal_mode",
+    // the vector index reads it on the connection that searches or writes
+    "locking_mode",
+    "max_page_count",
+    "module_list",
+    "page_count",
+    "page_size",
+    "recursive_triggers",
+    "schema_version",
+    "secure_delete",
+    "synchronous",
+];
+
+/// The name in a `PRAGMA [schema.]name ...` statement, which starts at `sql`; empty where it is quoted.
+fn pragma_name(sql: &str) -> &str {
+    let word = |s: &str| {
+        s.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(s.len())
+    };
+    let rest = after_comments(&sql[word(sql)..]);
+    let (name, rest) = rest.split_at(word(rest));
+    match after_comments(rest).strip_prefix('.') {
+        Some(rest) => {
+            let rest = after_comments(rest);
+            &rest[..word(rest)]
+        }
+        None => name,
+    }
+}
+
+/// Whether a PRAGMA only reads: one that describes the schema or checks the file, or a setting
+/// asked without a value.
+fn reads_pragma(name: &str, value: Option<&str>) -> bool {
+    let listed = |list: &[&str]| list.iter().any(|p| name.eq_ignore_ascii_case(p));
+    // the first ten of them describe or check; the rest of the list writes
+    listed(&PRAGMAS_WITH_ARGUMENT[..10])
+        || value.is_none() && (listed(&PRAGMAS_TO_READ) || listed(&["user_version"]))
+}
+
+/// Why a [restricted](Options::restricted) database refuses what SQLite is about to do, `None`
+/// when it takes it.
+fn forbidden(seen: &Seen, ctx: &AuthContext<'_>) -> Option<Message> {
+    use rusqlite::ffi::{SQLITE_ATTACH, SQLITE_DETACH};
+    use rusqlite::hooks::AuthAction as A;
+    let listed = |list: &[&str], name: &str| list.iter().any(|p| name.eq_ignore_ascii_case(p));
+    let file = || {
+        Some(Message::with_fix(
+            "a restricted database reaches no other file, so ATTACH, DETACH, and VACUUM are \
+             refused: ",
+            "run it on the file opened without restricted",
+        ))
+    };
+    let temporary = || {
+        Some(Message::with_fix(
+            "a restricted database takes no temporary tables, views, or triggers, which would \
+             change what other callers see: ",
+            "create it without TEMP",
+        ))
+    };
+    // the temporary tables that a Cypher write of HumemDB's makes for itself
+    let held = |table: &str| {
+        (table == HELD || table == GONE || table == CARRIED) && seen.writing.load(Ordering::Relaxed)
+    };
+    match ctx.action {
+        A::Attach { .. } | A::Detach { .. } => file(),
+        A::Unknown { code, .. } if code == SQLITE_ATTACH || code == SQLITE_DETACH => file(),
+        A::CreateTempTable { table_name } | A::DropTempTable { table_name } if held(table_name) => {
+            None
+        }
+        A::CreateTempIndex { table_name, .. } if held(table_name) => None,
+        A::CreateTempIndex { .. }
+        | A::CreateTempTable { .. }
+        | A::CreateTempTrigger { .. }
+        | A::CreateTempView { .. }
+        | A::DropTempIndex { .. }
+        | A::DropTempTable { .. }
+        | A::DropTempTrigger { .. }
+        | A::DropTempView { .. } => temporary(),
+        // CREATE TABLE temp.t, without the word TEMP
+        A::CreateTable { .. } | A::CreateView { .. } if ctx.database_name == Some("temp") => {
+            temporary()
+        }
+        // a rename would give a table of HumemDB's own the name of one of the file's
+        A::AlterTable {
+            database_name: "temp",
+            ..
+        } => temporary(),
+        A::CreateVtable { .. } | A::DropVtable { .. } if ctx.database_name == Some("temp") => {
+            temporary()
+        }
+        A::Function { function_name } if function_name.eq_ignore_ascii_case("load_extension") => {
+            Some("a restricted database loads no extension".into())
+        }
+        // outside a transaction it would hold for the next one, which may be another caller's
+        A::Pragma {
+            pragma_name,
+            pragma_value: Some(_),
+        } if pragma_name.eq_ignore_ascii_case("defer_foreign_keys")
+            && !seen.caller_in_block.load(Ordering::Relaxed) =>
+        {
+            Some(Message::with_fix(
+                "PRAGMA defer_foreign_keys holds until a transaction ends: ",
+                "set it as a statement of the transaction that it is for",
+            ))
+        }
+        A::Pragma {
+            pragma_name,
+            pragma_value,
+        } if !(listed(&PRAGMAS_WITH_ARGUMENT, pragma_name)
+            || pragma_value.is_none() && listed(&PRAGMAS_TO_READ, pragma_name)) =>
+        {
+            Some(Message::with_fix(
+                format!(
+                    "PRAGMA {pragma_name} is not one that a restricted database takes, or not with \
+                     a value: "
+                ),
+                format!(
+                    "it takes {} with or without one, and reads {}",
+                    PRAGMAS_WITH_ARGUMENT.join(", "),
+                    PRAGMAS_TO_READ.join(", ")
+                ),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// The fix for a PRAGMA that would break the one writer beside read-only connections.
-fn refused_pragma(name: &str, value: &str, file: bool) -> Option<String> {
+fn refused_pragma(name: &str, value: &str, file: bool) -> Option<Message> {
     let v = value.trim().to_ascii_lowercase();
     let off = matches!(v.as_str(), "0" | "off" | "false" | "no");
     if name.eq_ignore_ascii_case("query_only") && !off {
-        return Some(
+        return Some(Message::with_fix(
             "PRAGMA query_only would make HumemDB's one writer refuse every write: reads \
-             already run on read-only connections, so leave it off"
-                .into(),
-        );
+             already run on read-only connections, so ",
+            "leave it off",
+        ));
     }
     if name.eq_ignore_ascii_case("locking_mode") && v == "exclusive" {
-        return Some(
+        return Some(Message::with_fix(
             "PRAGMA locking_mode = EXCLUSIVE would lock the read-only connections out of the \
-             file, and HumemDB runs reads beside the writer: keep the locking mode NORMAL"
-                .into(),
-        );
+             file, and HumemDB runs reads beside the writer: ",
+            "keep the locking mode NORMAL",
+        ));
     }
     if file && name.eq_ignore_ascii_case("journal_mode") && v != "wal" {
-        return Some(format!(
-            "PRAGMA journal_mode = {value} would take the file out of WAL mode, which HumemDB \
-             needs to run reads beside the writer: keep WAL"
+        return Some(Message::with_fix(
+            format!(
+                "PRAGMA journal_mode = {value} would take the file out of WAL mode, which HumemDB \
+                 needs to run reads beside the writer: "
+            ),
+            "keep WAL",
         ));
     }
     None
@@ -3216,6 +3548,7 @@ impl Connection {
         checksums: bool,
         durability: Durability,
         compare_up_to: usize,
+        restricted: bool,
     ) -> Result<Connection> {
         if !file {
             return Connection::open(
@@ -3228,6 +3561,7 @@ impl Connection {
                 checksums,
                 durability,
                 compare_up_to,
+                restricted,
             );
         }
         let path = Path::new(target);
@@ -3247,6 +3581,7 @@ impl Connection {
             checksums,
             durability,
             compare_up_to,
+            restricted,
         )?;
         match want {
             Some(w) if file_identity(path) != Some(w) => Err(fileid::replaced(path)),
@@ -3271,6 +3606,7 @@ impl Connection {
         checksums: bool,
         durability: Durability,
         compare_up_to: usize,
+        restricted: bool,
     ) -> Result<Connection> {
         let mut conn = open_sqlite(target, file, create, checksums, durability, compare_up_to)?;
         if readonly {
@@ -3286,7 +3622,7 @@ impl Connection {
         seen.log_limit.store(false, Ordering::Relaxed);
         let hook = seen.clone();
         conn.authorizer(Some(move |ctx: AuthContext<'_>| {
-            authorize(&hook, writer, file, ctx)
+            authorize(&hook, writer, file, restricted, ctx)
         }))?;
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
@@ -3352,15 +3688,43 @@ impl Connection {
         })
     }
 
+    /// Run a statement of HumemDB's own that sets what a [restricted](Options::restricted)
+    /// database does not let a caller set.
+    fn own<T>(&self, run: impl FnOnce() -> T) -> T {
+        let was = self.seen.own.swap(true, Ordering::Relaxed);
+        let out = run();
+        self.seen.own.store(was, Ordering::Relaxed);
+        out
+    }
+
+    /// Run `f` with writes switched off on the writer (`PRAGMA query_only`, as a reader has
+    /// it). A transaction block's writer is not here: this is for a call of its own.
+    fn without_writes<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        // also after an ON that was interrupted, which SQLite has applied already, and a panic
+        struct Back<'a>(&'a Connection);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                let off = "PRAGMA query_only = OFF";
+                // SQLite applies it while it prepares, so an interrupt of the step leaves it off
+                let _ = self.0.own(|| self.0.conn.execute_batch(off));
+            }
+        }
+        let _back = Back(self);
+        self.own(|| self.conn.execute_batch("PRAGMA query_only = ON"))?;
+        f()
+    }
+
     /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
     /// size limit, which depends on the copy.
     fn take_settings(&self, sh: &Shared) -> Result<()> {
         let on = sh.foreign_keys.load(Ordering::Relaxed);
         if self.foreign_keys.get() != on {
-            self.conn.execute_batch(if on {
-                "PRAGMA foreign_keys = ON"
-            } else {
-                "PRAGMA foreign_keys = OFF"
+            self.own(|| {
+                self.conn.execute_batch(if on {
+                    "PRAGMA foreign_keys = ON"
+                } else {
+                    "PRAGMA foreign_keys = OFF"
+                })
             })?;
             self.foreign_keys.set(on);
         }
@@ -3377,9 +3741,10 @@ impl Connection {
                 LOG_LIMIT
             };
             if self.log_limit.get() != limit {
-                let set = self
-                    .conn
-                    .execute_batch(&format!("PRAGMA journal_size_limit = {limit}"));
+                let set = self.own(|| {
+                    self.conn
+                        .execute_batch(&format!("PRAGMA journal_size_limit = {limit}"))
+                });
                 // the authorizer saw this one too, also when it then failed (a stop by `Progress`)
                 self.seen.log_limit.store(false, Ordering::Relaxed);
                 set?;
@@ -3397,9 +3762,11 @@ impl Connection {
             return;
         }
         let ask = |sql: &str| -> rusqlite::Result<bool> {
-            self.statements
-                .take(&self.conn, sql)?
-                .query_row([], |r| r.get(0))
+            self.own(|| {
+                self.statements
+                    .take(&self.conn, sql)?
+                    .query_row([], |r| r.get(0))
+            })
         };
         if self.seen.recheck.swap(false, Ordering::Relaxed) {
             // kept when the recheck fails: a read on the writer is right either way
@@ -3416,7 +3783,7 @@ impl Connection {
         }
     }
 
-    /// [`Connection::sql_error`] for the failure of `sql`: SQLite's tokenizer error for
+    /// SQLite's error for the failure of `sql`, and for SQLite's tokenizer error for
     /// PostgreSQL's `x::date` cast of a value that is not a vector says the SQLite form (#618).
     fn sql_error_of(&self, sql: &str, e: rusqlite::Error) -> Error {
         let tokenizer = match &e {
@@ -3428,17 +3795,8 @@ impl Connection {
             _ => false,
         };
         match (tokenizer, vector_sql::cast_hint(sql)) {
-            (true, Some(fix)) => Error::Misuse(fix),
-            _ => self.sql_error(e),
-        }
-    }
-
-    /// SQLite's error, or [`Error::Misuse`] with the fix for a statement the authorizer
-    /// refused.
-    fn sql_error(&self, e: rusqlite::Error) -> Error {
-        match lock(&self.seen.refused).take() {
-            Some(fix) => Error::Misuse(fix),
-            None => Error::from(e),
+            (true, Some(refusal)) => Error::Misuse(refusal),
+            _ => Error::from(e),
         }
     }
 
@@ -3473,7 +3831,7 @@ impl Connection {
             match self.conn.query_row(sql, p, |r| r.get(0)) {
                 Ok(name) => Ok(Some(name)),
                 Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(e) => Err(self.sql_error(e)),
+                Err(e) => Err(Error::from(e)),
             }
         };
         let record =
@@ -3495,9 +3853,9 @@ impl Connection {
             && *first != name
             && let Some(second) = one(&named("AND name <> ?3"), &[&name, &main, first])?
         {
-            return Err(Error::Misuse(format!(
-                "the name {name} fits the indexes {first} and {second}: write the name of the one to drop as it \
-                 stands here"
+            return Err(Error::Misuse(Message::with_fix(
+                format!("the name {name} fits the indexes {first} and {second}: "),
+                "write the name of the one to drop as it stands here",
             )));
         }
         Ok(found)
@@ -3540,9 +3898,8 @@ impl Connection {
     ) -> Result<()> {
         use humemdb_cypher::graph_schema::TableChange;
         let own = self.conn.is_autocommit();
-        let bracket = |text: &str| {
-            self.internally(|| self.conn.execute_batch(text).map_err(|e| self.sql_error(e)))
-        };
+        let bracket =
+            |text: &str| self.internally(|| self.conn.execute_batch(text).map_err(Error::from));
         bracket(if own {
             "BEGIN IMMEDIATE"
         } else {
@@ -3581,7 +3938,7 @@ impl Connection {
                                 [table, to],
                             )
                             .map(|_| ())
-                            .map_err(|e| self.sql_error(e))
+                            .map_err(Error::from)
                     })?;
                 }
                 TableChange::RenameColumn { table, from, to } => {
@@ -3598,7 +3955,7 @@ impl Connection {
                                 [table, from, to],
                             )
                             .map(|_| ())
-                            .map_err(|e| self.sql_error(e))
+                            .map_err(Error::from)
                     })?;
                 }
             }
@@ -3678,10 +4035,13 @@ impl Connection {
         // the backfill and the triggers name the table unqualified, which a temp table of the name
         // would take: the index is of `main`'s table, so the statement is refused (#583)
         if self.shadowed_by_temp(&c.table)? {
-            return Err(Error::Misuse(format!(
-                "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
-                 drop it, or rename it, and run the statement again",
-                c.name, c.table
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX {}: a temp table or view named {} hides the table to index: \
+                 ",
+                    c.name, c.table
+                ),
+                "drop it, or rename it, and run the statement again",
             )));
         }
         let mapping = self.current_mapping(sh)?;
@@ -3709,7 +4069,7 @@ impl Connection {
                 .map(|()| true)
                 .or_else(|e| match e {
                     rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                    e => Err(self.sql_error(e)),
+                    e => Err(Error::from(e)),
                 })
         };
         // an unnamed pgvector declaration takes the first free name, as PostgreSQL does: this runs
@@ -3728,18 +4088,24 @@ impl Connection {
         // triggers have a namespace of their own, so only tables, views and indexes take a name
         // (an index that does not fit its table is no success: it is refused, #817)
         if c.if_not_exists && name_taken(&c.name)? {
-            if let Some(fix) = mapping.broken_index(&c.name) {
-                return Err(Error::Misuse(fix.to_owned()));
+            if let Some((why, fix)) = mapping.broken_index_parts(&c.name) {
+                return Err(Error::Misuse(Message::with_fix(why, fix)));
             }
             return Ok(None);
         }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
         // name is taken
         if !c.if_not_exists && mapping.search_index(&c.name).is_some() {
-            return Err(Error::Misuse(format!(
-                "CREATE VECTOR INDEX: an index named {0} already exists: write CREATE VECTOR \
+            return Err(Error::Misuse(crate::Message::with_fix(
+                format!(
+                    "CREATE VECTOR INDEX: an index named {0} already exists: ",
+                    c.name
+                ),
+                format!(
+                    "write CREATE VECTOR \
                  INDEX IF NOT EXISTS {0} ..., or run DROP INDEX {0} first",
-                c.name
+                    c.name
+                ),
             )));
         }
         // the SQL table and column name what the statement indexes: the table must be one the
@@ -3750,10 +4116,13 @@ impl Connection {
             .iter()
             .find(|n| n.table.eq_ignore_ascii_case(&c.table))
             .ok_or_else(|| {
-                Error::Misuse(format!(
-                    "CREATE VECTOR INDEX {}: there is no table named {}: name a table of this \
+                Error::Misuse(crate::Message::with_fix(
+                    format!(
+                        "CREATE VECTOR INDEX {}: there is no table named {}: ",
+                        c.name, c.table
+                    ),
+                    "name a table of this \
                      database",
-                    c.name, c.table
                 ))
             })?;
         let property = node
@@ -3761,10 +4130,13 @@ impl Connection {
             .iter()
             .find(|p| p.column.eq_ignore_ascii_case(&c.column))
             .ok_or_else(|| {
-                Error::Misuse(format!(
-                    "CREATE VECTOR INDEX {}: the table {} has no column named {}: name a column \
+                Error::Misuse(crate::Message::with_fix(
+                    format!(
+                        "CREATE VECTOR INDEX {}: the table {} has no column named {}: ",
+                        c.name, c.table, c.column
+                    ),
+                    "name a column \
                      of the table",
-                    c.name, c.table, c.column
                 ))
             })?;
         // a label that no other table carries: Cypher's index names one table by its label, and
@@ -3794,14 +4166,20 @@ impl Connection {
                     .map(Some)
                     .or_else(|e| match e {
                         rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                        e => Err(self.sql_error(e)),
+                        e => Err(Error::from(e)),
                     })?;
                 match first.flatten() {
                     Some(d) => d as i64,
                     None => {
-                        return Err(Error::Misuse(format!(
-                            "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none: add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
-                            c.name, table, column, c.name, table, column
+                        return Err(Error::Misuse(crate::Message::with_fix(
+                            format!(
+                                "CREATE VECTOR INDEX {}: the dimensions are read from the first vector of {}.{}, which has none: ",
+                                c.name, table, column
+                            ),
+                            format!(
+                                "add WITH (dimensions = N), as in CREATE VECTOR INDEX {} ON {}({}) WITH (metric = 'cosine', dimensions = 384)",
+                                c.name, table, column
+                            ),
                         )));
                     }
                 }
@@ -3861,8 +4239,8 @@ impl Connection {
                             .is_some_and(|c| c.eq_ignore_ascii_case(column))
                 })?;
                 // an index that does not fit its table answers from the old one: refused (#817)
-                if let Some(fix) = mapping.broken_index(&found.name) {
-                    *failure.borrow_mut() = Some(Error::Misuse(fix.to_owned()));
+                if let Some((why, fix)) = mapping.broken_index_parts(&found.name) {
+                    *failure.borrow_mut() = Some(Error::Misuse(Message::with_fix(why, fix)));
                     return None;
                 }
                 let node = mapping
@@ -3928,7 +4306,8 @@ impl Connection {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
         };
-        read().map_err(|e| self.sql_error(e))
+        // a restricted database does not list its databases for a caller
+        self.own(read).map_err(Error::from)
     }
 
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {
@@ -3938,7 +4317,7 @@ impl Connection {
                 [table, column],
                 |r| r.get(0),
             )
-            .map_err(|e| self.sql_error(e))
+            .map_err(Error::from)
     }
 
     /// Whether a temp table or view has the name, so that an unqualified `table` is not `main`'s.
@@ -3950,7 +4329,7 @@ impl Connection {
         ) {
             Ok(()) => Ok(true),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-            Err(e) => Err(self.sql_error(e)),
+            Err(e) => Err(Error::from(e)),
         }
     }
 
@@ -3976,9 +4355,7 @@ impl Connection {
         let drops = vector_sql::dropped_index(sql).is_some();
         let own = (drops || vector_sql::is_create_index(sql)) && self.conn.is_autocommit();
         if own {
-            self.conn
-                .execute_batch("BEGIN IMMEDIATE")
-                .map_err(|e| self.sql_error(e))?;
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
         }
         let text = if drops {
             // the index can be gone, or SQLite can have one of the name, since the statement was read
@@ -3996,7 +4373,7 @@ impl Connection {
         });
         if own && !self.conn.is_autocommit() {
             let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
+            let ended = self.conn.execute_batch(end).map_err(Error::from);
             let out = out?;
             ended?;
             return Ok(out);
@@ -4072,19 +4449,17 @@ impl Connection {
     /// connection compiles against is the inferred one with the graph on top. One graph per
     /// database, since a Cypher statement names no graph.
     fn property_graph(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let stmt = graph_ddl::parse(sql).map_err(Error::Misuse)?;
+        let stmt = graph_ddl::parse(sql).map_err(|why| Error::Misuse(why.into()))?;
         let own = self.conn.is_autocommit();
         if own {
-            self.conn
-                .execute_batch("BEGIN IMMEDIATE")
-                .map_err(|e| self.sql_error(e))?;
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
         }
         // inside a caller's transaction a failed step must leave nothing of the statement (the
         // graph row, its record) pending in it, so the statement is a savepoint of its own
         let savepoint = |text: &str| {
             // HumemDB's own savepoint, prepared outside the caller's SQL
             let was = self.seen.caller_in_block.swap(false, Ordering::Relaxed);
-            let out = self.conn.execute_batch(text).map_err(|e| self.sql_error(e));
+            let out = self.conn.execute_batch(text).map_err(Error::from);
             self.seen.caller_in_block.store(was, Ordering::Relaxed);
             out
         };
@@ -4094,7 +4469,7 @@ impl Connection {
         let out = self.store_graph(sh, sql, stmt);
         if own {
             let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-            let ended = self.conn.execute_batch(end).map_err(|e| self.sql_error(e));
+            let ended = self.conn.execute_batch(end).map_err(Error::from);
             out?;
             return ended;
         }
@@ -4111,7 +4486,7 @@ impl Connection {
     fn store_graph(&self, sh: &Shared, sql: &str, stmt: graph_ddl::Statement) -> Result<()> {
         use graph_ddl::Statement;
         let stored = catalog::read_graphs(&self.conn)?;
-        let sqlite = |e: rusqlite::Error| self.sql_error(e);
+        let sqlite = |e: rusqlite::Error| Error::from(e);
         match stmt {
             Statement::Create {
                 graph,
@@ -4125,16 +4500,24 @@ impl Connection {
                     }
                     if !or_replace {
                         return Err(Error::Misuse(if same {
-                            format!(
-                                "the property graph {name} exists: run DROP PROPERTY GRAPH {name} \
-                                 first, or CREATE OR REPLACE PROPERTY GRAPH {name} ..."
+                            Message::with_fix(
+                                format!("the property graph {name} exists: "),
+                                format!(
+                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
+                                     PROPERTY GRAPH {name} ..."
+                                ),
                             )
                         } else {
-                            format!(
-                                "the database has the property graph {name}, and a database has one \
-                                 graph (a Cypher statement names none): run DROP PROPERTY GRAPH \
-                                 {name} first, or CREATE OR REPLACE PROPERTY GRAPH {} ...",
-                                graph.name
+                            Message::with_fix(
+                                format!(
+                                    "the database has the property graph {name}, and a database has \
+                                     one graph (a Cypher statement names none): "
+                                ),
+                                format!(
+                                    "run DROP PROPERTY GRAPH {name} first, or CREATE OR REPLACE \
+                                     PROPERTY GRAPH {} ...",
+                                    graph.name
+                                ),
                             )
                         }));
                     }
@@ -4147,7 +4530,8 @@ impl Connection {
                     &tables,
                     catalog::base_mapping(&tables, sh.declared.as_ref())?,
                 )?;
-                let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
+                let resolved = graph_ddl::resolve(&graph, &tables, &base)
+                    .map_err(|why| Error::Misuse(why.into()))?;
                 self.conn
                     .execute_batch(mapping::RECORD_DDL)
                     .map_err(sqlite)?;
@@ -4170,17 +4554,23 @@ impl Connection {
                 match stored.first() {
                     Some((have, _)) if have.eq_ignore_ascii_case(&name) => {}
                     Some((have, _)) => {
-                        return Err(Error::Misuse(format!(
-                            "there is no property graph named {name}; the database has {have}"
-                        )));
+                        return Err(Error::Misuse(
+                            format!(
+                                "there is no property graph named {name}; the database has {have}"
+                            )
+                            .into(),
+                        ));
                     }
                     None if if_exists => return Ok(()),
                     None => {
-                        return Err(Error::Misuse(format!(
-                            "there is no property graph named {name}: nothing to drop (the \
+                        return Err(Error::Misuse(
+                            format!(
+                                "there is no property graph named {name}: nothing to drop (the \
                              mapping is inferred from the tables; read it with \
                              `Database::property_graph`)"
-                        )));
+                            )
+                            .into(),
+                        ));
                     }
                 }
                 self.conn
@@ -4274,23 +4664,17 @@ impl Connection {
                 if controls_transactions(part) {
                     if open {
                         open = false;
-                        self.conn
-                            .execute_batch("COMMIT")
-                            .map_err(|e| self.sql_error(e))?;
+                        self.conn.execute_batch("COMMIT")?;
                     }
                 } else if !open && self.conn.is_autocommit() {
-                    self.conn
-                        .execute_batch("BEGIN IMMEDIATE")
-                        .map_err(|e| self.sql_error(e))?;
+                    self.conn.execute_batch("BEGIN IMMEDIATE")?;
                     open = true;
                 }
                 step(part)?;
             }
             if open {
                 open = false;
-                self.conn
-                    .execute_batch("COMMIT")
-                    .map_err(|e| self.sql_error(e))?;
+                self.conn.execute_batch("COMMIT")?;
             }
             Ok(())
         };
@@ -4411,7 +4795,7 @@ impl Connection {
     }
 
     fn vector_type(&self, index: &str) -> Result<humemdb_vector::VectorType> {
-        humemdb_vector::vector_type(&self.conn, index).map_err(|e| self.sql_error(e))
+        humemdb_vector::vector_type(&self.conn, index).map_err(Error::from)
     }
 
     /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.
@@ -4478,13 +4862,35 @@ impl Connection {
         self.held_seen.set((-1, -1, -1, 0));
     }
 
+    /// What [`Database::read`] takes and a read-only transaction does not: a PRAGMA that only
+    /// reads, and a query of the connection's own state.
+    fn read_harmless(&self, sql: &str, params: &[Value]) -> Result<Rows> {
+        // a PRAGMA that changes something is refused by the authorizer while `reading` is set;
+        // SQLite calls some that only read, such as journal_mode, not read only
+        let pragma = first_word(sql).as_deref() == Some("PRAGMA");
+        self.seen.reading.store(true, Ordering::Relaxed);
+        let out = self.prepare_as(sql, Kind::Other).and_then(|mut st| {
+            if !pragma && !st.readonly() {
+                return Err(read_only_refusal());
+            }
+            rows(&mut st, params)
+        });
+        self.seen.reading.store(false, Ordering::Relaxed);
+        out
+    }
+
     /// A read, when the statement is read only and does not read the connection's own state;
     /// `None` when it is not, and the writer has to run it.
     fn read_checked(&self, sql: &str, kind: Kind, params: &[Value]) -> Result<Option<Rows>> {
         self.seen.state.store(false, Ordering::Relaxed);
         let mut st = self.prepare_as(sql, kind)?;
         if st.readonly() && !self.seen.state.load(Ordering::Relaxed) {
-            return rows(&mut st, params).map(Some);
+            let found = rows(&mut st, params);
+            // a kept statement is prepared again as it runs when the schema has changed: a view
+            // may ask for the state of the connection only now
+            if !self.seen.state.load(Ordering::Relaxed) {
+                return found.map(Some);
+            }
         }
         // not a read after all: this statement is not kept
         st.discard();
@@ -4509,8 +4915,9 @@ impl Connection {
     /// `Err(Error::Rollback)` in a block whose transaction ended inside it.
     fn block_open(&self) -> Result<()> {
         match &*self.ended.borrow() {
-            Some(how) => Err(Error::Rollback(format!(
-                "{how}, so nothing more runs in this block: end it and run it again"
+            Some(how) => Err(Error::Rollback(crate::Message::with_fix(
+                format!("{how}, so nothing more runs in this block: "),
+                "end it and run it again",
             ))),
             None => Ok(()),
         }
@@ -4520,11 +4927,11 @@ impl Connection {
     fn commit_block(&self) -> Result<()> {
         self.block_open()?;
         if !self.in_transaction() {
-            return Err(Error::Rollback(
-                "the block's transaction ended inside the block, so it was not committed: run \
-                 the block again"
-                    .into(),
-            ));
+            return Err(Error::Rollback(crate::Message::with_fix(
+                "the block's transaction ended inside the block, so it was not committed: ",
+                "run \
+                 the block again",
+            )));
         }
         self.commit()
     }
@@ -5721,8 +6128,9 @@ fn value_type(v: &Value) -> Type {
 /// or the literal, unchecked. No Cypher parameter can have such a name.
 fn check_params(params: &[(&str, Value)]) -> Result<()> {
     if let Some((name, _)) = params.iter().find(|(n, _)| n.starts_with("humemdb.")) {
-        return Err(Error::Misuse(format!(
-            "the parameter ${name} is a name HumemDB fills itself; rename it (names that start with `humemdb.` are reserved)"
+        return Err(Error::Misuse(crate::Message::with_fix(
+            format!("the parameter ${name} is a name HumemDB fills itself; "),
+            "rename it (names that start with `humemdb.` are reserved)",
         )));
     }
     // names in order and all different (one parameter always is): what almost every call passes
@@ -5732,9 +6140,9 @@ fn check_params(params: &[(&str, Value)]) -> Result<()> {
     let mut names: Vec<&str> = params.iter().map(|(n, _)| *n).collect();
     names.sort_unstable();
     match names.windows(2).find(|w| w[0] == w[1]) {
-        Some(w) => Err(Error::Misuse(format!(
-            "the parameter ${} is given twice; pass each name once",
-            w[0]
+        Some(w) => Err(Error::Misuse(crate::Message::with_fix(
+            format!("the parameter ${} is given twice; ", w[0]),
+            "pass each name once",
         ))),
         None => Ok(()),
     }

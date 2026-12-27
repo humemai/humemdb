@@ -265,21 +265,42 @@ struct Opened {
     durability: Durability,
     open_graph: bool,
     duckdb: bool,
+    restricted: bool,
 }
 
-/// The error of a Rust call, as the PEP 249 exception that fits it. A statement error of
-/// Cypher carries Neo4j's code as `code`.
+/// The refusal of a call that a transaction block does not take.
+fn run_outside(call: &str) -> humemdb::Error {
+    humemdb::Error::Misuse(humemdb::Message::with_fix(
+        format!("{call} cannot run inside a transaction block: "),
+        "run it outside",
+    ))
+}
+
+/// What to do about several statements in one call.
+const SCRIPT_FIX: &str = "run a script with executescript()";
+
+/// The error of a Rust call, as the PEP 249 exception that fits it. Every one carries the
+/// engine's stable `code` and, where there is advice, `fix`; a statement error of Cypher also
+/// carries Neo4j's code as `neo4j_code`.
 fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
     use humemdb::Error as E;
     let message = for_python(e.to_string());
-    let code = match &e {
-        E::Statement { code, .. } => Some(code.clone()),
+    let code = e.code();
+    let fix = match &e {
+        E::Sqlite(rusqlite::Error::MultipleStatement) => Some(SCRIPT_FIX.to_owned()),
+        e => e.fix().map(|fix| for_python(fix.to_owned())),
+    };
+    let neo4j_code = match &e {
+        // not the codes HumemDB makes up for its own failures, which are not Neo4j's
+        E::Statement { code, .. } if code.starts_with("Neo.") => Some(code.clone()),
         E::ParameterMissing(_) => Some("Neo.ClientError.Statement.ParameterMissing".to_owned()),
         _ => None,
     };
     let err = match &e {
         E::Sqlite(s) => sqlite_error(s, message),
-        E::Cypher(_) | E::ParameterMissing(_) | E::Misuse(_) => ProgrammingError::new_err(message),
+        E::Cypher(_) | E::ParameterMissing(_) | E::Misuse(_) | E::ReadOnly(_) | E::Forbidden(_) => {
+            ProgrammingError::new_err(message)
+        }
         E::Refused { .. } => NotSupportedError::new_err(message),
         E::Statement { code, .. } if code.contains(".Schema.Constraint") => {
             IntegrityError::new_err(message)
@@ -304,9 +325,14 @@ fn error(py: Python<'_>, e: humemdb::Error) -> PyErr {
         E::Program(_) => InternalError::new_err(message),
         _ => DatabaseError::new_err(message),
     };
-    if let Some(code) = code {
-        // best effort: the exception is still right without the attribute
-        let _ = err.value(py).setattr("code", code);
+    // best effort: the exception is still right without the attributes
+    let value = err.value(py);
+    let _ = value.setattr("code", code);
+    if let Some(fix) = fix {
+        let _ = value.setattr("fix", fix);
+    }
+    if let Some(neo4j_code) = neo4j_code {
+        let _ = value.setattr("neo4j_code", neo4j_code);
     }
     err
 }
@@ -325,9 +351,9 @@ fn sqlite_error(e: &rusqlite::Error, message: String) -> PyErr {
                 _ => OperationalError::new_err(message),
             }
         }
-        rusqlite::Error::MultipleStatement => ProgrammingError::new_err(
-            "you can only execute one statement at a time: run a script with executescript()",
-        ),
+        rusqlite::Error::MultipleStatement => ProgrammingError::new_err(format!(
+            "you can only execute one statement at a time: {SCRIPT_FIX}"
+        )),
         rusqlite::Error::InvalidParameterCount(..)
         | rusqlite::Error::InvalidParameterName(_)
         | rusqlite::Error::ExecuteReturnedResults
@@ -361,6 +387,15 @@ fn key(path: &Path) -> PathBuf {
     p
 }
 
+/// The refusal of a read that never writes in a block that can.
+fn read_in_write_block() -> humemdb::Error {
+    humemdb::Error::Misuse(
+        "read() and read_cypher() are not taken in a transaction that can write: use execute() \
+         or cypher() there, or end it, or use `conn.transaction(read_only=True)`"
+            .into(),
+    )
+}
+
 /// What a statement runs on: the shared `Database` (each call its own transaction), or the
 /// connection's open transaction block.
 enum Target<'a> {
@@ -373,6 +408,24 @@ impl Target<'_> {
         match self {
             Target::Db(db) => db.query(sql, params),
             Target::Tx(tx) => tx.query(sql, params),
+        }
+    }
+
+    /// A query that can never write. A block that can write is not a place for one: its
+    /// connection is the writer's.
+    fn read(&self, sql: &str, params: &[Value]) -> humemdb::Result<Rows> {
+        match self {
+            Target::Db(db) => db.read(sql, params),
+            Target::Tx(tx) if tx.is_read_only() => tx.query(sql, params),
+            Target::Tx(_) => Err(read_in_write_block()),
+        }
+    }
+
+    fn read_cypher(&self, query: &str, params: &[(&str, Value)]) -> humemdb::Result<Rows> {
+        match self {
+            Target::Db(db) => db.read_cypher(query, params),
+            Target::Tx(tx) if tx.is_read_only() => tx.cypher(query, params),
+            Target::Tx(_) => Err(read_in_write_block()),
         }
     }
 
@@ -511,6 +564,42 @@ impl Connection {
             ));
         }
         Ok(())
+    }
+
+    fn run_cypher(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        parameters: Option<&Bound<'_, PyAny>>,
+        vectors: &str,
+        kwparameters: Option<&Bound<'_, PyDict>>,
+        read: bool,
+    ) -> PyResult<CypherResult> {
+        // checked before the statement runs, so that a write is never done and then refused
+        let numpy = match vectors {
+            "list" => false,
+            "numpy" => {
+                PyModule::import(py, "numpy").map_err(|_| {
+                    ProgrammingError::new_err(
+                        "vectors=\"numpy\" needs NumPy, which is not installed: run `uv add numpy`, or read the vectors as lists with vectors=\"list\"",
+                    )
+                })?;
+                true
+            }
+            other => {
+                return Err(ProgrammingError::new_err(format!(
+                    "vectors is \"list\" or \"numpy\", not {other:?}: write vectors=\"numpy\" for float32 arrays, or leave it out for lists"
+                )));
+            }
+        };
+        let mut pairs = named_parameters(parameters, kwparameters)?;
+        let params = borrowed_parameters(&mut pairs)?;
+        let rows = self.run(py, |t| match (read, t) {
+            (true, t) => t.read_cypher(query, &params),
+            (false, Target::Db(db)) => db.cypher(query, &params),
+            (false, Target::Tx(tx)) => tx.cypher(query, &params),
+        })?;
+        Ok(CypherResult::from_rows(rows, numpy))
     }
 
     /// Run `f` on the block's transaction or on the database, with the interpreter lock
@@ -1466,6 +1555,8 @@ fn fts_text(text: &str) -> String {
 /// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
 /// then refused).
 ///
+/// `restricted=True` (added in 0.9.0) is for a file that callers who are not trusted send
+/// statements to: it refuses `ATTACH`, `VACUUM`, temporary objects, extensions, and most PRAGMAs.
 /// `duckdb=False` keeps DuckDB off (from 0.7.0): every read runs on SQLite, no copy of the file is built,
 /// DuckDB is never started, and the triggers and change log of an earlier copy are dropped at the open. DuckDB is on by
 /// default.
@@ -1476,7 +1567,8 @@ fn fts_text(text: &str) -> String {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None, restricted=None))]
+#[allow(clippy::too_many_arguments)] // one per keyword of humemdb.connect
 fn connect(
     py: Python<'_>,
     database: PathBuf,
@@ -1485,6 +1577,7 @@ fn connect(
     durability: Option<&str>,
     open_graph: Option<bool>,
     duckdb: Option<bool>,
+    restricted: Option<bool>,
 ) -> PyResult<Connection> {
     let durability = durability
         .map(|d| match d {
@@ -1502,6 +1595,7 @@ fn connect(
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
     options.open_graph = open_graph.unwrap_or(options.open_graph);
     options.duckdb = duckdb.unwrap_or(options.duckdb);
+    options.restricted = restricted.unwrap_or(options.restricted);
     options.progress = Some(humemdb::Progress {
         every: SIGNAL_EVERY,
         check: Arc::new(signal_check),
@@ -1515,17 +1609,24 @@ fn connect(
         durability: options.durability,
         open_graph: options.open_graph,
         duckdb: options.duckdb,
+        restricted: options.restricted,
     };
     let out = py.detach(|| -> Result<Arc<Opened>, ConnectError> {
         if database.to_str().is_some_and(|s| s.starts_with("file:")) {
             // refused before the registry is read, as Database::open refuses it (#179)
-            return Err(ConnectError::Db(humemdb::Error::Open(format!(
-                "{}: a name that starts with `file:` is a SQLite URI, and HumemDB takes a \
-                 path: pass the plain path (for a file whose name starts with `file:`, write \
-                 `./{}`)",
-                database.display(),
-                database.display()
-            ))));
+            let name = database.display();
+            return Err(ConnectError::Db(humemdb::Error::Open(
+                humemdb::Message::with_fix(
+                    format!(
+                        "{name}: a name that starts with `file:` is a SQLite URI, and HumemDB \
+                         takes a path: "
+                    ),
+                    format!(
+                        "pass the plain path (for a file whose name starts with `file:`, write \
+                         `./{name}`)"
+                    ),
+                ),
+            )));
         }
         if database.as_os_str() == ":memory:" {
             let db = Database::open_in_memory_with(options.clone()).map_err(ConnectError::Db)?;
@@ -1588,11 +1689,12 @@ fn connect(
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || durability.is_some_and(|d| d != opened.durability)
                 || open_graph.is_some_and(|o| o != opened.open_graph)
-                || duckdb.is_some_and(|d| d != opened.duckdb);
+                || duckdb.is_some_and(|d| d != opened.duckdb)
+                || restricted.is_some_and(|r| r != opened.restricted);
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}, duckdb={}): leave the options out, pass the same ones, \
+                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}): leave the options out, pass the same ones, \
                      or close its connections first",
                     key.display(),
                     opened.readers,
@@ -1600,6 +1702,7 @@ fn connect(
                     opened.durability.name(),
                     opened.open_graph,
                     opened.duckdb,
+                    opened.restricted,
                 )));
             }
             return Ok(opened);
@@ -1649,7 +1752,21 @@ impl Connection {
     ) -> PyResult<Cursor> {
         let mut cur = Cursor::new(slf);
         let params = sql_params(parameters)?;
-        cur.run(py, sql, params)?;
+        cur.run(py, sql, params, false)?;
+        Ok(cur)
+    }
+
+    /// Run one SQL query that can never write; a cursor over its rows. Added in 0.9.0.
+    #[pyo3(signature = (sql, parameters=None))]
+    fn read(
+        slf: Py<Self>,
+        py: Python<'_>,
+        sql: &Bound<'_, PyString>,
+        parameters: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Cursor> {
+        let mut cur = Cursor::new(slf);
+        let params = sql_params(parameters)?;
+        cur.run(py, sql, params, true)?;
         Ok(cur)
     }
 
@@ -1888,30 +2005,21 @@ impl Connection {
         vectors: &str,
         kwparameters: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<CypherResult> {
-        // checked before the statement runs, so that a write is never done and then refused
-        let numpy = match vectors {
-            "list" => false,
-            "numpy" => {
-                PyModule::import(py, "numpy").map_err(|_| {
-                    ProgrammingError::new_err(
-                        "vectors=\"numpy\" needs NumPy, which is not installed: run `uv add numpy`, or read the vectors as lists with vectors=\"list\"",
-                    )
-                })?;
-                true
-            }
-            other => {
-                return Err(ProgrammingError::new_err(format!(
-                    "vectors is \"list\" or \"numpy\", not {other:?}: write vectors=\"numpy\" for float32 arrays, or leave it out for lists"
-                )));
-            }
-        };
-        let mut pairs = named_parameters(parameters, kwparameters)?;
-        let params = borrowed_parameters(&mut pairs)?;
-        let rows = self.run(py, |t| match t {
-            Target::Db(db) => db.cypher(query, &params),
-            Target::Tx(tx) => tx.cypher(query, &params),
-        })?;
-        Ok(CypherResult::from_rows(rows, numpy))
+        self.run_cypher(py, query, parameters, vectors, kwparameters, false)
+    }
+
+    /// `cypher()` for a statement that can never write: one that would raises
+    /// `ProgrammingError` and does not run. Added in 0.9.0.
+    #[pyo3(signature = (query, parameters=None, *, vectors="list", **kwparameters))]
+    fn read_cypher(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        parameters: Option<&Bound<'_, PyAny>>,
+        vectors: &str,
+        kwparameters: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<CypherResult> {
+        self.run_cypher(py, query, parameters, vectors, kwparameters, true)
     }
 
     /// Whether the file keeps and verifies a checksum on each page (a file that HumemDB creates
@@ -1920,9 +2028,7 @@ impl Connection {
     fn checksums(&self, py: Python<'_>) -> PyResult<bool> {
         self.run(py, |t| match t {
             Target::Db(db) => db.checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "checksums() cannot run inside a transaction block: run it outside".into(),
-            )),
+            Target::Tx(_) => Err(run_outside("checksums()")),
         })
     }
 
@@ -1931,9 +2037,7 @@ impl Connection {
     fn enable_checksums(&self, py: Python<'_>) -> PyResult<()> {
         self.run(py, |t| match t {
             Target::Db(db) => db.enable_checksums(),
-            Target::Tx(_) => Err(humemdb::Error::Misuse(
-                "enable_checksums() cannot run inside a transaction block: run it outside".into(),
-            )),
+            Target::Tx(_) => Err(run_outside("enable_checksums()")),
         })
     }
 
@@ -2121,6 +2225,7 @@ impl Cursor {
         py: Python<'_>,
         sql: &Bound<'_, PyString>,
         params: Vec<Value>,
+        read: bool,
     ) -> PyResult<()> {
         self.check_closed()?;
         // the checks below read the first word, before the engine sees the text
@@ -2137,7 +2242,9 @@ impl Cursor {
             self.engine = None;
             return Ok(());
         }
-        if params.is_empty()
+        // a read takes no BEGIN, COMMIT, or ROLLBACK: the engine refuses them
+        if !read
+            && params.is_empty()
             && let Some(ctl) = control_of(text)
             && self.conn.get().control(py, ctl)?
         {
@@ -2149,7 +2256,10 @@ impl Cursor {
             self.engine = Some("sqlite");
             return Ok(());
         }
-        let rows = self.conn.get().run(py, |t| t.query(text, &params))?;
+        let rows = self.conn.get().run(py, |t| match read {
+            true => t.read(text, &params),
+            false => t.query(text, &params),
+        })?;
         self.rowcount = rows.changes.map_or(-1, |n| n as i64);
         if rows.last_insert_rowid.is_some() {
             self.lastrowid = rows.last_insert_rowid;
@@ -2219,7 +2329,7 @@ impl Cursor {
             let _reading = Reading::enter(slf)?;
             sql_params(parameters)?
         };
-        slf.try_borrow_mut()?.run(py, sql, params)?;
+        slf.try_borrow_mut()?.run(py, sql, params, false)?;
         Ok(slf.clone())
     }
 
@@ -3126,6 +3236,15 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         m.add(name, ty)?;
     }
+    // what an exception that the binding raises itself says, and every one before its own
+    let base = py.get_type::<Error>();
+    base.setattr("fix", py.None())?;
+    base.setattr("neo4j_code", py.None())?;
+    base.setattr("code", "internal")?;
+    py.get_type::<InterfaceError>().setattr("code", "misuse")?;
+    py.get_type::<ProgrammingError>()
+        .setattr("code", "misuse")?;
+    py.get_type::<DataError>().setattr("code", "data")?;
     // every one-time set up runs now, so that no `fork()` can fall inside one of them (#866)
     #[cfg(unix)]
     {

@@ -121,7 +121,9 @@ impl RowSource for ArrowRows {
                 let mut row = Vec::with_capacity(self.columns.len());
                 for (array, (name, _)) in batch.columns().iter().zip(&self.columns) {
                     row.push(value(array.as_ref(), self.at).map_err(|why| {
-                        humemdb::Error::Data(format!("row {}: column {name}: {why}", self.read + 1))
+                        humemdb::Error::Data(
+                            format!("row {}: column {name}: {why}", self.read + 1).into(),
+                        )
                     })?);
                 }
                 self.at += 1;
@@ -136,10 +138,9 @@ impl RowSource for ArrowRows {
                 Some(Err(e)) => {
                     // the last line of the traceback that the producer puts in its message
                     self.interrupted = e.to_string().trim_end().ends_with("\nKeyboardInterrupt");
-                    return Err(humemdb::Error::Data(format!(
-                        "the Arrow stream failed after row {}: {e}",
-                        self.read
-                    )));
+                    return Err(humemdb::Error::Data(
+                        format!("the Arrow stream failed after row {}: {e}", self.read).into(),
+                    ));
                 }
             }
         }

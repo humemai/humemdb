@@ -278,6 +278,28 @@ fn a_byte_order_mark_is_accepted_by_every_format() {
 }
 
 #[test]
+fn the_error_of_a_row_keeps_its_advice_apart() {
+    let d = dir("advice");
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.execute(
+        "CREATE TABLE c(id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id))",
+        &[],
+    )
+    .unwrap();
+    let f = put(&d, "c.csv", "id,p\n1,7\n");
+    let e = db
+        .import_file(&f, &table("c", Some("id"), OnConflict::Fail))
+        .unwrap_err();
+    assert_eq!(e.code(), "data", "{e}");
+    let fix = e.fix().unwrap_or_else(|| panic!("no advice: {e}"));
+    assert!(fix.contains("Write the referenced row first"), "{fix}");
+    assert!(e.to_string().ends_with(fix), "{e}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn columns_named_like_keywords_are_imported_as_nodes_and_relationships() {
     let d = dir("names");
     let db = Database::open_in_memory().unwrap();

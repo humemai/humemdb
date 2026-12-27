@@ -986,6 +986,13 @@ impl Database {
             }
             return self.on_writer(|c| c.without_writes(|| c.read_harmless(sql, params)));
         }
+        // refused by its first word, without waiting for a connection
+        if sql_kind(start) != Kind::Read
+            && !explains_a_read(start)
+            && first_word(sql).is_some_and(|w| STATEMENT_WORDS.contains(&w.as_str()))
+        {
+            return Err(read_only_refusal());
+        }
         let mut own_state = false;
         let read = self.on_read_connection(|conn| {
             // what a vector index is, and the search in it, are read in one state; the pool ends

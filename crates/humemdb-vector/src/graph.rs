@@ -1102,6 +1102,13 @@ impl Allowed {
     }
 }
 
+impl Allowed {
+    /// The allowed rows that are in the graph.
+    fn count(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+}
+
 impl QueryLabelProvider<u32> for Allowed {
     fn is_match(&self, slot: u32) -> bool {
         self.0
@@ -1109,6 +1116,26 @@ impl QueryLabelProvider<u32> for Allowed {
             .is_some_and(|w| w >> (slot % 64) & 1 == 1)
     }
 }
+
+/// How many times its list a walk with a filter may grow to where it meets few allowed rows.
+const WIDEST: f64 = 16.0;
+
+/// One in this many places of a walk's list for the allowed rows, see [`walked`].
+const EXPECTED: usize = 4;
+
+/// The longest list that [`walked`] makes of a shorter one: the library takes memory for about 46 rows for each place before it starts.
+const LONGEST: usize = 20_000;
+
+/// The length of the search list of a walk among `len` rows that collects only the `allowed` ones, for `list` rows to look at: about a
+/// quarter of those are then expected in it, and more of them are met on the way. Shorter, it misses rows that are near, the more the
+/// fewer are allowed.
+fn walked(list: usize, len: usize, allowed: usize) -> usize {
+    let wide = list.saturating_mul(len) / allowed.saturating_mul(EXPECTED).max(1);
+    wide.min(len + 1).min(LONGEST).max(list)
+}
+
+/// The codes that [`compare`] asks the CPU for at once.
+const AHEAD: usize = 16;
 
 /// The rows of `ids` that look nearest to `v` (made by [`prepare`]), as [`search`] gives them, by comparing the code of each: `list` of
 /// them, and those that look as far as the last.
@@ -1120,13 +1147,23 @@ pub(crate) fn compare(
     ids: &[i64],
 ) -> ANNResult<Vec<(f32, i64)>> {
     let query = coder.encode(v)?;
-    let mut found: Vec<(f32, i64)> = ids
-        .iter()
-        .filter_map(|id| {
-            let code = view.code(view.slot_of(*id)?)?;
-            Some((coder.distance(&query, code)?, *id))
-        })
-        .collect();
+    let mut found: Vec<(f32, i64)> = Vec::with_capacity(ids.len());
+    for ids in ids.chunks(AHEAD) {
+        let mut codes: [(&[u8], i64); AHEAD] = [(&[], 0); AHEAD];
+        let mut n = 0;
+        for &id in ids {
+            if let Some(code) = view.slot_of(id).and_then(|slot| view.code(slot)) {
+                fetch(code);
+                codes[n] = (code, id);
+                n += 1;
+            }
+        }
+        for (code, id) in &codes[..n] {
+            if let Some(far) = coder.distance(&query, code) {
+                found.push((far, *id));
+            }
+        }
+    }
     if (1..found.len()).contains(&list) {
         let last = found
             .select_nth_unstable_by(list - 1, |a, b| a.0.total_cmp(&b.0))
@@ -1138,8 +1175,8 @@ pub(crate) fn compare(
     Ok(found)
 }
 
-/// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length: the distance of the codes and
-/// the id, the nearest first.
+/// Up to `list` rows near `v` (made by [`prepare`]), found by the graph with a search list of that length, or of a longer one where only
+/// few rows are allowed: the distance of the codes and the id, the nearest first.
 pub(crate) fn search(
     base: Base,
     changes: &mut Changes,
@@ -1152,14 +1189,21 @@ pub(crate) fn search(
     let mut slots = vec![0u32; list];
     let mut far = vec![0.0f32; list];
     let mut out = IdDistance::new(&mut slots, &mut far);
-    let knn = Knn::new(list, Some(1)).map_err(err)?;
     let p = index.provider();
     match Allowed::new(p.view(), of) {
+        // a filter that selects only rows without a vector
+        Some(labels) if matches!(of, Of::These(_)) && labels.count() == 0 => {}
         Some(labels) => {
-            // the walk goes over every row and collects the allowed ones; its list widens with the share it rejects (the sample and
-            // the scale of the library's benchmarks)
+            // the walk goes over every row and collects the allowed ones. Its list is made for the share that is allowed in the whole
+            // index; near `v` it can be far smaller, which the library finds out from the first rows it meets
+            let walk = match of {
+                Of::These(_) => walked(list, p.view().len(), labels.count()),
+                Of::AllBut(_) => list,
+            };
+            let knn = Knn::new(walk, Some(1)).map_err(err)?;
+            let more = (WIDEST * list as f64 / walk as f64).max(1.0);
+            let adaptive = AdaptiveL::new(100, more).map_err(err)?;
             let strategy = Filtered::new(Strategy, &labels);
-            let adaptive = AdaptiveL::new(100, 16.0).map_err(err)?;
             now(index.search_with(
                 InlineFilterSearch::new(knn, Some(adaptive)),
                 &strategy,
@@ -1170,6 +1214,7 @@ pub(crate) fn search(
             ))?;
         }
         None => {
+            let knn = Knn::new(list, Some(1)).map_err(err)?;
             now(index.search(knn, &Strategy, &DefaultContext, v, &mut out))?;
         }
     }
@@ -1186,6 +1231,25 @@ pub(crate) fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_walk_widens_with_the_share_that_is_left_out() {
+        assert_eq!(walked(201, 1_000_000, 1_000_000), 201);
+        assert_eq!(walked(201, 1_000_000, 500_000), 201);
+        assert_eq!(walked(201, 1_000_000, 50_000), 1_005);
+        // never longer than the index, nor than the memory for it is worth, and never shorter than what is looked at
+        assert_eq!(walked(201, 1_000, 1), 1_001);
+        assert_eq!(walked(201, 10_000_000, 201), LONGEST);
+        assert_eq!(walked(30_001, 10_000_000, 50_000), 30_001);
+        assert_eq!(walked(201, 100, 0), 201);
+        assert_eq!(walked(usize::MAX, 10, 1), usize::MAX);
+    }
+
+    /// Only the allowed rows that have a place in the graph count: a filter also selects rows without a vector.
+    #[test]
+    fn allowed_rows_without_a_vector_do_not_count() {
+        assert_eq!(Allowed(vec![0b1011, 0, 1 << 63]).count(), 4);
+    }
 
     #[test]
     fn the_start_point_is_no_row_of_the_sample() {

@@ -73,16 +73,17 @@ def _condition(value, *, literal=False):
 
 def _terms(value):
     """Yield decoded strings and exact JSON numbers, including integers wider than SQLite's."""
-    if isinstance(value, dict):
-        for child in value.values():
-            yield from _terms(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _terms(child)
-    elif isinstance(value, str):
-        yield value
-    elif value is not None:
-        yield json.dumps(value)
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(reversed(item.values()))
+        elif isinstance(item, list):
+            stack.extend(reversed(item))
+        elif isinstance(item, str):
+            yield item
+        elif item is not None:
+            yield json.dumps(item)
 
 
 def _number(value):

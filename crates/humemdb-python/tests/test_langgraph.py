@@ -349,3 +349,12 @@ def test_full_text_preserves_large_json_numbers():
     with HumemDBStore(":memory:") as store:
         store.put(("a",), "k", {"history": [{"account": 12345678901234567890}, True, None]})
         assert [item.key for item in store.search(("a",), query="12345678901234567890")] == ["k"]
+
+
+def test_deep_text_keeps_word_order():
+    from humemdb.langgraph.store import _terms
+
+    value = {"first": "a", "rest": ["b", "c"]}
+    for _ in range(1500):
+        value = [value]
+    assert list(_terms(value)) == ["a", "b", "c"]

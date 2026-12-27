@@ -196,4 +196,16 @@ fn every_advice_after_a_colon_is_in_fix() {
         fails(&db, "SELECT vector_distance('[1]', '[1]', 'bad')"),
         "use 'cosine', 'l2' or 'ip'",
     );
+    // a value with the words of another advice is not taken for it
+    check(
+        fails(&db, "SELECT vector_distance('[1]', '[1]', 'a: pass bytes')"),
+        "use 'cosine', 'l2' or 'ip'",
+    );
+    // and neither is a name of the user's
+    db.execute(
+        "CREATE TABLE c(a, CONSTRAINT \"update item\" CHECK (a > 0))",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(fails(&db, "INSERT INTO c VALUES (0)").fix(), None);
 }

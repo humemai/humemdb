@@ -417,7 +417,7 @@ pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Fa
         }
     })?;
     values::check_integers(&bytes)
-        .map_err(|why| Failure::invalid(why).fix("write it with a point"))?;
+        .map_err(|why| Failure::invalid(why).fix("for a float, write it with a point"))?;
     Ok(bytes)
 }
 

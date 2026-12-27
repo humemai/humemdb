@@ -132,6 +132,7 @@ const CARRIED_FIXES: &[&str] = &[
     "write finite numbers, ",
     "pass a JSON array",
     "bind the query vector as ",
+    "bind a float32 blob or a JSON array",
     "the query vector must have ",
     "use 'cosine', 'l2' or 'ip'",
     "scale the vector, ",
@@ -156,18 +157,23 @@ const CARRIED_FIXES: &[&str] = &[
 
 /// The advice that ends an error which arrives as text, where it has some.
 fn carried_fix(message: &str) -> Option<&str> {
-    CARRIED_FIXES.iter().find_map(|start| {
+    // the last one, since a name or a value in the message may hold the words of another
+    let ends = CARRIED_FIXES.iter().filter_map(|start| {
         let at = message.rfind(start)?;
-        message[..at].ends_with(": ").then(|| &message[at..])
-    })
+        message[..at].ends_with(": ").then_some(at)
+    });
+    ends.max().map(|at| &message[at..])
 }
 
-/// [`carried_fix`] of an error of SQLite's.
+/// [`carried_fix`] of an error that a function or a trigger raised. The other constraints name what the
+/// user made, such as a `CHECK`.
 fn raised_fix(e: &rusqlite::Error) -> Option<&str> {
-    let rusqlite::Error::SqliteFailure(_, Some(m)) = e else {
+    let rusqlite::Error::SqliteFailure(code, Some(m)) = e else {
         return None;
     };
-    carried_fix(m)
+    let raised = code.code != rusqlite::ErrorCode::ConstraintViolation
+        || code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER;
+    raised.then(|| carried_fix(m)).flatten()
 }
 
 /// Every code that [`Error::code`] gives. A code stays; the text of an error may change.

@@ -329,9 +329,8 @@ impl Parser {
         match self.peek() {
             Some(Tok::Word { text, quoted }) => {
                 if !quoted && RESERVED.iter().any(|r| text.eq_ignore_ascii_case(r)) {
-                    return self.fail(&Message::with_fix(
-                        format!("{what} (`{text}` is a keyword here: "),
-                        "write it in double quotes to use it as a name)",
+                    return self.fail(&format!(
+                        "{what} (`{text}` is a keyword here: write it in double quotes to use it as a name)"
                     ));
                 }
                 let text = text.clone();

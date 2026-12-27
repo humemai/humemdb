@@ -7,11 +7,13 @@ import datetime
 import http.server
 import json
 import math
+import os
 import sqlite3
 import subprocess
 import sys
 import threading
 
+import httpx2
 import pytest
 
 import humemdb
@@ -417,6 +419,45 @@ def test_import_file_errors_and_atomicity(remote, tmp_path):
         remote.import_file(tmp_path, table="t", format="csv")
     with pytest.raises(humemdb.DataError, match="cannot open"):
         remote.import_file(tmp_path / "missing.csv", table="t")
+
+
+def test_import_file_rejects_a_nul_path(remote, tmp_path):
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            with pytest.raises(humemdb.DataError, match="cannot open") as e:
+                conn.import_file("bad\x00.csv", table="t")
+            assert e.value.code == "data"
+
+
+def test_an_edit_during_upload_keeps_nothing(remote, tmp_path, monkeypatch):
+    source = tmp_path / "t.csv"
+    source.write_bytes(b"id,name\n" + b"1,Ada\n" * 20000)
+    before = source.stat()
+    send = remote._http.send
+
+    def change_file(request, **kwargs):
+        if request.url.path == "/v1/import":
+            assert request.headers["Transfer-Encoding"] == "chunked"
+            assert "Content-Length" not in request.headers
+            stream = request.stream
+
+            class Edited(httpx2.SyncByteStream):
+                def __iter__(self):
+                    chunks = iter(stream)
+                    yield next(chunks)
+                    with source.open("r+b") as f:
+                        f.seek(-4, os.SEEK_END)
+                        f.write(b"Bob\n")
+                    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns - 2_000_000_000))
+                    yield from chunks
+
+            request.stream = Edited()
+        return send(request, **kwargs)
+
+    monkeypatch.setattr(remote._http, "send", change_file)
+    with pytest.raises(humemdb.DataError, match="changed while it was imported"):
+        remote.import_file(source, table="t")
+    assert remote.execute("SELECT name FROM sqlite_schema WHERE name='t'").fetchall() == []
 
 
 def test_an_upload_over_the_request_limit_keeps_nothing(tmp_path):

@@ -13,7 +13,7 @@ import os
 import re
 import stat
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
@@ -251,6 +251,32 @@ def _error(error: Mapping) -> embedded.Error:
     if plain.startswith("Neo."):
         out.neo4j_code = plain.split(":", 1)[0]
     return out
+
+
+def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
+    """The last HTTP chunk goes only after checking the open file and the name again."""
+
+    def stamp(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    sent = 0
+    try:
+        while chunk := file.read(65536):
+            sent += len(chunk)
+            if sent > before.st_size:
+                break
+            yield chunk
+        after = os.fstat(file.fileno())
+        named = os.stat(path)
+    except (OSError, ValueError) as e:
+        raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
+    if sent != before.st_size or stamp(before) != stamp(after) or stamp(before) != stamp(named):
+        raise refusal(
+            embedded.DataError,
+            f"{path} changed while it was imported: nothing was imported",
+            "data",
+            "run it again when the file is complete",
+        )
 
 
 def _whole(answer: dict) -> None:
@@ -548,7 +574,7 @@ class RemoteConnection:
         route: str,
         body: dict | None = None,
         *,
-        upload: BinaryIO | None = None,
+        upload: Iterator[bytes] | None = None,
         params: dict | None = None,
     ) -> dict:
         self._check_open()
@@ -708,12 +734,17 @@ class RemoteConnection:
             if not stat.S_ISREG(os.stat(path).st_mode):
                 raise refusal(embedded.DataError, f"{path} is not a regular file", "data", "write it to a file first")
             flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-            with os.fdopen(os.open(path, flags), "rb") as file:
-                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
-                    raise refusal(embedded.DataError, f"{path} is not a regular file", "data")
-                return self._request("POST", "v1/import", upload=file, params=params)
-        except OSError as e:
-            raise refusal(embedded.DataError, f"cannot open or read {path}: {e}", "data") from e
+            file = os.fdopen(os.open(path, flags), "rb")
+        except (OSError, ValueError) as e:
+            raise refusal(embedded.DataError, f"cannot open {path}: {e}", "data") from e
+        with file:
+            try:
+                before = os.fstat(file.fileno())
+            except (OSError, ValueError) as e:
+                raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
+            if not stat.S_ISREG(before.st_mode):
+                raise refusal(embedded.DataError, f"{path} is not a regular file", "data")
+            return self._request("POST", "v1/import", upload=_upload(path, file, before), params=params)
 
     def import_arrow(self, data, **kwargs):
         raise _unsupported("import_arrow()", _LOAD)

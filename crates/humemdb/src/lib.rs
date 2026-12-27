@@ -282,7 +282,7 @@ pub struct Options {
     /// triggers, and every PRAGMA outside a short list ([`Error::Forbidden`]), so that no
     /// statement reaches another file or changes what other callers see. SQLite's authorizer
     /// decides, not the text. The tables that a full-text index keeps its data in take no direct
-    /// write, and a value or a row has at most 128 MiB. Off by default. Added in 0.9.0.
+    /// write, and a value or a stored row has at most 128 MiB. Off by default. Added in 0.9.0.
     pub restricted: bool,
 }
 
@@ -3464,9 +3464,20 @@ fn authorize(
     Authorization::Allow
 }
 
-/// The most bytes of one value, and of one row, in a [restricted](Options::restricted) database; SQLite's own limit of
+/// The most bytes of one value, and of one stored row, in a [restricted](Options::restricted) database; SQLite's own limit of
 /// a billion lets one small statement take that much memory.
 const LONGEST_RESTRICTED: i32 = 128 << 20;
+
+/// What SQLite recommends for statements of others (<https://www.sqlite.org/security.html>), on every connection of a
+/// restricted database, also the ones that only HumemDB writes on: a trigger of a caller's may run there.
+fn defend(conn: &rusqlite::Connection) -> Result<()> {
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.set_limit(
+        rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+        LONGEST_RESTRICTED,
+    )?;
+    Ok(())
+}
 
 /// The PRAGMAs that a [restricted](Options::restricted) database takes with any argument: they
 /// read what the argument names, or write a number of the caller's in this file.
@@ -3733,12 +3744,7 @@ impl Connection {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
         if restricted {
-            // what SQLite recommends for statements of others (https://www.sqlite.org/security.html)
-            conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-            conn.set_limit(
-                rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
-                LONGEST_RESTRICTED,
-            )?;
+            defend(&conn)?;
         }
         let writer = seen.is_some();
         let seen = seen.unwrap_or_default();

@@ -80,7 +80,7 @@ impl Drop for Graph {
     }
 }
 
-fn graph(rng: &mut Rng, name: u64) -> Graph {
+fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
     let dir = std::env::temp_dir().join(format!("humemdb-later-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("g.db");
@@ -520,6 +520,38 @@ fn env(name: &str, default: u64) -> u64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(default)
+}
+
+/// Seed 1199, read 39 (#1095). Materializing the first three patterns made SQLite scan
+/// the message tables for each combination of their branches.
+#[test]
+fn joining_several_unions_does_not_repeat_the_message_scans() {
+    let g = graph(&mut Rng(1199), "regression-1095");
+    for result in [
+        "RETURN collect(v1.id) AS all",
+        "OPTIONAL MATCH (v4)<-[:wrote]-(v5:person) RETURN collect(v1.id) AS all",
+        "RETURN v1.id, v4.id",
+    ] {
+        let read = Read {
+            text: format!(
+                "MATCH (v1:Message) MATCH (v1)<-[:wrote]-(v2:person) WHERE v2.id IN [40, 1, 2] \
+               MATCH (v1)<-[:wrote]-(v3:person) WHERE v3.id = 44 MATCH (v3)-[:wrote]->(v4:Message) \
+               {result}"
+            ),
+            ordered: false,
+            exact_lists: false,
+            any_rows: false,
+        };
+        let run = |db: &Database, whole| {
+            let sql = sql(db, &read.text, whole).unwrap();
+            rows(&g.run, &sql, &read).unwrap()
+        };
+
+        let (want, before) = run(&g.off, true);
+        let (got, after) = run(&g.on, false);
+        assert_eq!(got, want);
+        assert!(after < 60_000, "{after} steps, whole {before}");
+    }
 }
 
 #[test]

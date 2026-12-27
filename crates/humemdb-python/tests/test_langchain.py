@@ -104,3 +104,40 @@ def test_mem0():
         assert client.get("a") is None
         client.reset()
         assert store.similarity_search("tea") == []
+
+
+def test_literal_json_numbers_and_keys():
+    with HumemDBVectorStore(":memory:", embedding=Drinks()) as store:
+        store.add_embeddings([[1, 0]], (m for m in [{"data": "tea", "n": -(2**63) - 1}]))
+        assert not store.similarity_search("tea", filter={"n": -(2**63)})
+        store.add_texts(["coffee"], [{"n": -(2**63)}])
+        assert [d.page_content for d in store.similarity_search("tea", filter={"n": -(2**63)})] == ["coffee"]
+        with pytest.raises(ValueError, match="keys"):
+            store.add_texts(["tea"], [{"nested": [{1: "one", "1": "two"}]}])
+        nested = []
+        for _ in range(1001):
+            nested = [nested]
+        with pytest.raises((RecursionError, humemdb.Error)):
+            store.add_texts(["tea"], [{"nested": nested}])
+        assert len(store.similarity_search("tea", filter={"data": "tea"})) == 1
+
+
+def test_async_embeddings():
+    class AsyncOnly(Embeddings):
+        def embed_documents(self, texts):
+            raise AssertionError
+
+        def embed_query(self, query):
+            raise AssertionError
+
+        async def aembed_documents(self, texts):
+            return Drinks().embed_documents(texts)
+
+        async def aembed_query(self, query):
+            return Drinks().embed_query(query)
+
+    async def run():
+        with await HumemDBVectorStore.afrom_texts(["coffee", "tea"], AsyncOnly()) as store:
+            assert (await store.ahybrid_search("tea", k=1))[0].page_content == "tea"
+
+    asyncio.run(run())

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS langchain_documents (
     id INTEGER PRIMARY KEY,
     document_id TEXT NOT NULL UNIQUE,
     content TEXT NOT NULL,
-    metadata TEXT NOT NULL,
+    metadata TEXT NOT NULL CHECK(json_valid(metadata)),
     embedding BLOB NOT NULL
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS langchain_fts USING fts5(content);
@@ -52,7 +52,7 @@ def _where(filters):
     """Match literal top-level keys, including dots, without constructing JSON paths."""
     terms, params = [], []
     if filters is None:
-        return "1", params
+        return "", params
     if not isinstance(filters, dict):
         raise ValueError("filter must be a mapping of metadata keys to JSON scalars")
     for key, value in filters.items():
@@ -62,9 +62,25 @@ def _where(filters):
             raise ValueError("Integer filters must fit in a signed 64-bit integer")
         # json_each distinguishes null from missing and booleans from integers.
         terms.append("""EXISTS (SELECT 1 FROM json_each(d.metadata) AS m
-                         WHERE m.key = ? AND m.type = json_type(?) AND m.atom IS ?)""")
+                         WHERE m.key = ? AND m.type = json_type(?) AND m.atom IS ?
+                           AND (m.type != 'integer' OR typeof(m.atom) = 'integer'))""")
         params.extend((key, json.dumps(value, allow_nan=False), value))
-    return " AND ".join(terms) or "1", params
+    return " AND ".join(terms), params
+
+
+def _metadata(value):
+    # Serialize first so the encoder rejects circular references before walking the keys.
+    encoded = json.dumps(value, allow_nan=False)
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if not all(isinstance(k, str) for k in item):
+                raise ValueError("Metadata keys must be strings")
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return encoded
 
 
 def _document(row):
@@ -98,6 +114,16 @@ class HumemDBVectorStore(Database, VectorStore):
             store.close()
             raise
 
+    @classmethod
+    async def afrom_texts(cls, texts, embedding, metadatas=None, *, ids=None, database=":memory:"):
+        store = await asyncio.to_thread(cls, database, embedding=embedding)
+        try:
+            await store.aadd_texts(texts, metadatas, ids=ids)
+            return store
+        except BaseException:
+            await asyncio.to_thread(store.close)
+            raise
+
     def add_texts(self, texts, metadatas=None, *, ids=None):
         texts = list(texts)
         vectors = self.embeddings.embed_documents(texts) if texts else []
@@ -111,6 +137,8 @@ class HumemDBVectorStore(Database, VectorStore):
     def add_embeddings(self, embeddings, metadatas=None, ids=None):
         """Accept Mem0's precomputed vectors and the original text in metadata['data']."""
         vectors = list(embeddings)
+        if metadatas is not None:
+            metadatas = list(metadatas)
         texts = [m.get("data", "") for m in metadatas] if metadatas is not None else [""] * len(vectors)
         return self._put(texts, vectors, metadatas, ids)
 
@@ -125,9 +153,7 @@ class HumemDBVectorStore(Database, VectorStore):
                 key = str(uuid4())
             if not isinstance(key, str) or not isinstance(text, str) or not isinstance(metadata, dict):
                 raise ValueError("Expected string IDs, text, and metadata dictionaries")
-            if not all(isinstance(k, str) for k in metadata):
-                raise ValueError("Metadata keys must be strings")
-            rows.append((key, text, json.dumps(metadata, allow_nan=False), _vector(vector)))
+            rows.append((key, text, _metadata(metadata), _vector(vector)))
         if not rows:
             return []
         dims = len(rows[0][3]) // 4
@@ -170,7 +196,7 @@ class HumemDBVectorStore(Database, VectorStore):
             raise ValueError("k must be nonnegative")
         rows = self._execute(
             f"""SELECT {_COLUMNS}, vector_distance(d.embedding, ?, 'cosine') AS distance
-                FROM langchain_documents d WHERE {where}
+                FROM langchain_documents d {"WHERE " + where if where else ""}
                 ORDER BY distance LIMIT ?""",
             (_vector(embedding), *params, operator.index(k)),
         )
@@ -207,14 +233,16 @@ class HumemDBVectorStore(Database, VectorStore):
 
     def hybrid_search(self, query, k=4, *, filter=None):
         """Fuse the top k per ranking by reciprocal rank, preferring vector hits on ties."""
-        vector = self.embeddings.embed_query(query)
-        where, params = _where(filter)
+        return self._hybrid(query, self.embeddings.embed_query(query), k, filter)
+
+    def _hybrid(self, query, vector, k, filters):
+        where, params = _where(filters)
         with self._lock, self._snapshot():
             nearest = self._nearest(vector, k, where, params)
             rows = self._execute(
                 f"""SELECT {_COLUMNS} FROM langchain_fts
                     JOIN langchain_documents d ON d.id = langchain_fts.rowid
-                    WHERE langchain_fts MATCH ? AND {where}
+                    WHERE langchain_fts MATCH ? {"AND " + where if where else ""}
                     ORDER BY rank LIMIT ?""",
                 (fts_text(query), *params, operator.index(k)),
             )
@@ -227,4 +255,5 @@ class HumemDBVectorStore(Database, VectorStore):
         return [docs[key] for key in sorted(scores, key=scores.get, reverse=True)[:k]]
 
     async def ahybrid_search(self, query, k=4, *, filter=None):
-        return await asyncio.to_thread(self.hybrid_search, query, k, filter=filter)
+        vector = await self.embeddings.aembed_query(query)
+        return await asyncio.to_thread(self._hybrid, query, vector, k, filter)

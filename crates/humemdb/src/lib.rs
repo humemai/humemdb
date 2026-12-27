@@ -3360,8 +3360,9 @@ const PRAGMAS_WITH_ARGUMENT: [&str; 13] = [
 ];
 
 /// The PRAGMAs that a restricted database takes without an argument, which only reads them.
-const PRAGMAS_TO_READ: [&str; 13] = [
+const PRAGMAS_TO_READ: [&str; 18] = [
     "application_id",
+    "busy_timeout",
     "cache_size",
     "checksum_verification",
     "data_version",
@@ -3371,10 +3372,14 @@ const PRAGMAS_TO_READ: [&str; 13] = [
     "journal_mode",
     // the vector index reads it on the connection that searches or writes
     "locking_mode",
+    "max_page_count",
     "module_list",
     "page_count",
     "page_size",
+    "recursive_triggers",
     "schema_version",
+    "secure_delete",
+    "synchronous",
 ];
 
 /// The name in a `PRAGMA [schema.]name ...` statement, which starts at `sql`; empty where it is quoted.
@@ -4282,7 +4287,8 @@ impl Connection {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
         };
-        read().map_err(Error::from)
+        // a restricted database does not list its databases for a caller
+        self.own(read).map_err(Error::from)
     }
 
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {

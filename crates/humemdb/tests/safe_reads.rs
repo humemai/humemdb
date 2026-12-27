@@ -200,6 +200,11 @@ fn a_restricted_database_reaches_no_other_file() {
             "{sql}"
         );
     }
+    // reading a setting is fine
+    for name in ["synchronous", "secure_delete", "cache_size", "busy_timeout"] {
+        let read = db.query(&format!("PRAGMA {name}"), &[]).unwrap();
+        assert_eq!(read.len(), 1, "{name}");
+    }
     // in the middle of a script, the script fails at it, and what ran before it stays
     let script = "INSERT INTO person VALUES (5, 'e'); ATTACH 'x.db' AS x";
     assert!(db.execute_batch(script).is_err());
@@ -415,6 +420,9 @@ fn a_vector_index_works_restricted_and_in_a_read_on_the_writer() {
         }
         let sql = "SELECT id FROM note ORDER BY vector_distance(v, '[1, 0]', 'cosine') LIMIT 3";
         assert_eq!(db.read(sql, &[]).unwrap().len(), 3, "{restricted}");
+        let joined = "SELECT a.id FROM note a JOIN note b ON b.id = a.id \
+                      ORDER BY vector_distance(a.v, '[1, 0]', 'cosine') LIMIT 3";
+        assert_eq!(db.read(joined, &[]).unwrap().len(), 3, "{restricted}");
         let search = "CALL db.index.vector.queryNodes('nv', 3, [1.0, 0.0]) YIELD node \
                       RETURN node.id AS id";
         assert_eq!(

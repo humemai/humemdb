@@ -7,7 +7,7 @@ import operator
 import time
 from array import array
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 from langgraph.store.base import (
     BaseStore,
@@ -55,28 +55,29 @@ _COMPARISONS = {
 }
 
 
-def _validate_condition(value):
+def _condition(value, *, literal=False):
+    """Match tuples as JSON arrays without coercing comparison operands."""
     if isinstance(value, dict):
+        normalized = {}
         for key, operand in value.items():
-            if not key.startswith("$"):
-                _validate_condition(operand)
-            elif key not in _COMPARISONS:
+            is_operator = not literal and key.startswith("$")
+            if is_operator and key not in _COMPARISONS:
                 raise ValueError(f"Unknown filter operator {key}")
-            # An operator's operand is literal data, including any keys starting with '$'.
-    elif isinstance(value, list):
-        for part in value:
-            _validate_condition(part)
+            normalized[key] = _condition(operand, literal=literal or is_operator)
+        return normalized
+    if isinstance(value, (tuple, list)):
+        return [_condition(part, literal=literal) for part in value]
+    return value
 
 
 def _compare(key, actual, expected):
-    if key not in ("$eq", "$ne") and isinstance(actual, (str, int, float)) and isinstance(expected, (str, int, float)):
-        if isinstance(actual, str) or isinstance(expected, str):
-            try:
-                left, right = Decimal(str(actual)), Decimal(str(expected))
-            except InvalidOperation:
-                pass  # Keep lexical comparisons for nonnumeric strings.
-            else:
-                return left.is_finite() and right.is_finite() and _COMPARISONS[key](left, right)
+    if key not in ("$eq", "$ne") and (isinstance(actual, str) or isinstance(expected, str)):
+        # Failed conversions produce NaN locally. Keep dates and names such as "Nan" as text.
+        with localcontext() as context:
+            context.traps[InvalidOperation] = False
+            left, right = Decimal(str(actual)), Decimal(str(expected))
+            if not left.is_nan() and not right.is_nan():
+                return _COMPARISONS[key](left, right)
     try:
         return _COMPARISONS[key](actual, expected)
     except TypeError:
@@ -296,9 +297,7 @@ class HumemDBStore(Database, BaseStore):
         skip = op.offset if search and op.filter else 0
         if search and op.filter:
             # Top-level keys always name fields. Convert tuples to their stored JSON form.
-            fields = json.loads(json.dumps(op.filter))
-            for condition in fields.values():
-                _validate_condition(condition)
+            fields = {k: _condition(v) for k, v in op.filter.items()}
         for row in rows:
             if search and len(results) >= op.limit:
                 break

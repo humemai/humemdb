@@ -323,3 +323,18 @@ def test_literal_fields_and_range_filters():
         with pytest.raises(UnicodeEncodeError):
             store.batch([PutOp(ns, "ok", {"t": "x"}), PutOp(ns, "bad", {"t": "\ud800"})])
         assert store.get(ns, "ok") is None
+
+
+def test_filter_operands_and_decimal_context():
+    from decimal import Decimal, ExtendedContext, localcontext
+
+    ns = ("notes",)
+    with HumemDBStore(":memory:") as store, localcontext(ExtendedContext):
+        store.put(ns, "a", {"date": "2024-05-01", "name": "Nan", "price": "5", "count": 2})
+        for condition in (
+            {"name": {"$gte": "Nan"}},
+            {"price": {"$lt": float("inf")}},
+            {"date": {"$gte": "2024-01-01"}},
+            {"count": {"$gt": Decimal("1")}},
+        ):
+            assert [x.key for x in store.search(ns, filter=condition)] == ["a"]

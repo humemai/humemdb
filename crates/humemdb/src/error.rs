@@ -66,7 +66,7 @@ pub enum Error {
     /// not one.
     ReadOnly(Message),
     /// The database was opened with [`crate::Options::restricted`], which does not take this
-    /// statement.
+    /// statement, or it calls `fts3_tokenizer()`, which no database takes.
     Forbidden(Message),
     /// The call ran past the time limit of [`crate::Limits`] and was stopped.
     Timeout(Message),

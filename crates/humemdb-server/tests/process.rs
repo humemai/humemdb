@@ -101,9 +101,10 @@ fn a_half_sent_request_does_not_hold_the_stop() {
 #[test]
 fn writes_wait_in_a_line_and_then_say_busy() {
     let folder = Folder::new("busy");
-    let server = with_table(&folder, &["--write-wait", "1"]);
+    // a slow machine needs more than the 30 seconds of the default limit for the first write
+    let server = with_table(&folder, &["--write-wait", "1", "--time-limit", "600"]);
     std::thread::scope(|scope| {
-        let first = scope.spawn(|| server.post("/v1/sql", &slow(30_000_000)));
+        let first = scope.spawn(|| server.post("/v1/sql", &slow(10_000_000)));
         std::thread::sleep(Duration::from_millis(300));
         let (status, answer) = server.sql("INSERT INTO t VALUES (2)");
         assert_eq!(

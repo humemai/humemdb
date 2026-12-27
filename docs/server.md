@@ -206,6 +206,28 @@ $ export HUMEMDB_TOKEN=secret
 $ humemdb serve memory.db
 ```
 
+### Claude Desktop
+
+The `humemdb mcp` command is on the development branch for 0.10.0. It is absent from 0.9.0. The Python command passes MCP messages from stdin to `POST /mcp` on the running server and writes the replies to stdout. Only `humemdb serve` opens the database. Start it as above, then add this entry to `claude_desktop_config.json` in [Claude Desktop's developer settings](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+```json
+{
+  "mcpServers": {
+    "humemdb": {
+      "command": "/absolute/path/to/humemdb",
+      "args": ["mcp"],
+      "env": {"HUMEMDB_TOKEN": "secret"}
+    }
+  }
+}
+```
+
+Use the full path to the Python package's command and replace `secret` with the server token. This puts the token in the settings file. To give Claude read access only, use the server's read token as `HUMEMDB_TOKEN`. Restart Claude Desktop and ask it to list the tables with `schema`.
+
+The forwarder uses `127.0.0.1:8080`. For a server started with `--listen 127.0.0.1:9000`, use `"args": ["mcp", "--port", "9000"]`. It sends one message at a time, waits for the server's reply, and stops at end of input. To run a statement on a file named `mcp`, write `./mcp`.
+
+Cancellation is best effort. The forwarder reads a cancellation message only after the current call finishes. A queued write can still run, and a write may already have been saved when the connection breaks. Check the database before retrying.
+
 ### Claude Code
 
 For all your projects (the token is written into Claude Code's settings file):

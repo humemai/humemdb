@@ -6,7 +6,7 @@
     humemdb memory.db --repair-checksums
 
 ``humemdb serve memory.db`` starts the server instead, so that several programs share the file over
-HTTP (``humemdb serve --help``).
+HTTP (``humemdb serve --help``). ``humemdb mcp`` passes MCP messages to that server.
 
 Also ``python -m humemdb``. For a shell that has no Python session of its own, such as an agent's.
 """
@@ -62,10 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["serve"]:
         return _serve(argv[1:])
+    if argv[:1] == ["mcp"]:
+        from humemdb._mcp import main as mcp
+
+        return mcp(argv[1:])
     parser = argparse.ArgumentParser(
         prog="humemdb",
         description="Run one SQL or Cypher statement on a HumemDB file, print rows as JSON lines.",
-        epilog="humemdb serve FILE serves the file over HTTP instead: see humemdb serve --help.",
+        epilog="humemdb serve FILE serves the file over HTTP. humemdb mcp forwards MCP over stdin and stdout.",
     )
     parser.add_argument("database", help="the file; it is created when it does not exist")
     parser.add_argument(
@@ -102,11 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--version", action="version", version=f"humemdb {humemdb.__version__}")
     args = parser.parse_intermixed_args(argv)
-    if args.database == "serve":
-        parser.error(
-            "`serve` as the first word starts the server: humemdb serve FILE. To run a statement "
-            "on a file that is named serve, write ./serve"
-        )
+    if args.database in ("serve", "mcp"):
+        parser.error(f"`{args.database}` is a command. To run a statement on that file, write ./{args.database}")
     if args.repair_checksums:
         try:
             humemdb.repair_checksums(args.database)

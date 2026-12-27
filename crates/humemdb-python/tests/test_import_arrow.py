@@ -382,6 +382,16 @@ def test_a_sliced_view_sends_only_its_own_bytes(pa, kind):
     assert part.nbytes < 200
 
 
+def test_large_first_rows_do_not_split_the_rest_into_single_rows(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    data = pa.array([b"a" * (16 << 20), b"b" * (16 << 20)] + [b"x"] * 500)
+    batch = pa.record_batch([data], names=["v"])
+    parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+    assert len(parts) < 10
+    assert sum(part.num_rows for part in parts) == batch.num_rows
+
+
 def test_arrow_batch_limits_include_tensor_storage_and_exclude_dictionary_messages(pa):
     from humemdb._client import _arrow_batches, _arrow_schema
 

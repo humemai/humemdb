@@ -317,9 +317,25 @@ def _arrow_batches(pa, batch, schema):
     limit = (8 << 20) // max(1, width)
     # Estimate before casting so a large view is never copied in full for every slice.
     limit = max(1, min(limit, (31 << 20) * batch.num_rows // max(1, size(batch))))
+    views = [
+        col
+        for col in batch.columns
+        if hasattr(pa, "string_view") and (pa.types.is_string_view(col.type) or pa.types.is_binary_view(col.type))
+    ]
     offset = 0
     while offset < batch.num_rows:
         length = min(limit, batch.num_rows - offset)
+        # A view can reference the same bytes in many rows. Count those bytes before copying.
+        if views:
+            remaining = 31 << 20
+            for i in range(offset, offset + length):
+                for column in views:
+                    scalar = column[i]
+                    if scalar.is_valid:
+                        remaining -= scalar.as_buffer().size
+                if remaining < 0:
+                    length = max(1, i - offset)
+                    break
         while True:
             part = batch.slice(offset, length)
             if part.schema != schema:
@@ -327,7 +343,6 @@ def _arrow_batches(pa, batch, schema):
             if size(part) <= 31 << 20 or length == 1:
                 break
             length //= 2
-            limit = length
         yield part
         offset += length
 
@@ -812,7 +827,7 @@ class RemoteConnection:
             raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
         # A producer may fail after some batches. Finish the stream locally before sending any of it.
         try:
-            file = tempfile.TemporaryFile()
+            file = tempfile.TemporaryFile(buffering=0)
         except OSError as e:
             raise refusal(embedded.DataError, f"cannot keep the Arrow stream: {e}", "data") from e
         with file:

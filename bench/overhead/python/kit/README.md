@@ -1,6 +1,6 @@
 # Kit: the speed test on a bench host (#945)
 
-One run of every operation of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vector_distance`, the SQL on the SQLite inside HumemDB) in the same process. The result is one table sorted by ratio, with every action above 3 times plain SQLite marked. With two commits the same run also compares before and after.
+One run of every operation of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vector_distance`, the SQL on the SQLite inside HumemDB) in the same process. The SQLite table is sorted by ratio, with every action above 3 times plain SQLite marked. With two commits a second table compares the time spent in HumemDB before and after.
 
 ## Make the kit
 
@@ -9,7 +9,7 @@ bash make_kit.sh <40-hex commit> <target folder>
 bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>
 ```
 
-Both wheels run every operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row has no verdict, since its plain side runs on each wheel's own SQLite.
+Both wheels run every operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row gets a direct latency verdict only, since its plain side runs on each wheel's own SQLite.
 
 Writes `run_ab.sh`, `summary.py`, the `audit.py` of the (last) commit, `config.env` (the commits and the operations) and `SHA256SUMS`. `run_ab.sh` refuses to start when a file differs from the sums, and every label needs a fresh results folder.
 
@@ -30,6 +30,19 @@ The database files are in a folder of their own under `/dev/shm`, removed when t
 
 ## Reading the summary
 
-Per operation and size: the median and the value the slowest 5% start at, for both sides, and the ratio of the medians, each the median over the runs. With two commits, B/A is called `lower` or `higher` only when `|B/A - 1|` is larger than how far two passes of the same wheel differ in one run, every run is on the same side of 1, and the spread over the runs is smaller than the change; otherwise it is `unreadable`. There are no pass or fail bars: this is a measurement.
+The SQLite table shows each operation and size, with the median and the value the slowest 5% start at (p95) for each side. It also shows the ratio of the medians. Each cell takes the median over runs.
+
+For a release comparison, use the previous release as A and the proposed release as B. The report reads the commit IDs from `env.txt`. It rejects invalid, refused, or unfinished runs, repeated directories, and inconsistent pins. It lists missing actions and incomplete pairs by run and omits those actions from both tables. Each action and size needs one result at each of the four positions A, B, B, A in every run.
+
+The direct table shows how long a HumemDB call took on each wheel. For each run, average the two passes of each wheel, then divide B by A. The table shows the median of those paired ratios and their minimum and maximum. It does this separately for median latency and p95. For example, if HumemDB and SQLite both take twice as long, the SQLite ratio stays flat and the direct B/A is 2.
+
+Both tables use the same verdict rule. A `higher` or `lower` verdict requires at least two runs, all ratios strictly on the same side of 1, and a change `|median B/A - 1|` larger than both the full range of the ratios and the largest half spread. The half spread is the absolute difference between the two passes of one wheel divided by their mean, measured for each wheel in each run. Otherwise the verdict is `unreadable`. These timings are measurements only. PR checks use synthetic inputs for the report and check answers and coverage at smoke scale.
+
+To reproduce the report or exercise the synthetic cases from this directory, run
+
+```
+uv run --no-project python summary.py /path/to/kit/results/audit-r{1,2,3}
+uv run --no-project --with pytest python -m pytest -q test_summary.py
+```
 
 `KIT_DRYRUN=1` skips the Worker-only check (run samples) for a setup check on another host; its numbers are never a result. `BUILD_WRAP` replaces the default `nice -n 10` in front of the builds (on the laptop: `flock ~/build-scratch/cargo.lock systemd-run --user --scope -q -p MemoryMax=6G nice -n 10`).

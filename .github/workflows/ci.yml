@@ -43,8 +43,67 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Tests
-        run: cargo test --workspace --locked
+      - name: uv
+        run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
+      # the speed gate R3 reads these pairs (#96): a pair the harness no longer compares fails here (#224)
+      - name: Overhead harness, every expected pair is compared, cold and warm (tiny data, no time is read)
+        run: |
+          out="$RUNNER_TEMP/overhead"
+          mkdir -p "$out/rep-1" "$out/warm-1"
+          for part in conformance tpch-tiny ldbc-tiny labels-tiny; do
+            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/rep-1/$part.jsonl"
+            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/warm-1/$part.jsonl" --warm 1
+          done
+          "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
+      - name: Paired speed report with known changes and noisy repeats
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --with pytest==9.2.0 python -m pytest -q bench/overhead/python/kit/test_summary.py'
+      - name: Verdicts of the route scenario summary (made-up result rows)
+        run: '"$RUNNER_TEMP/uv/uv" run --no-project --with pytest==9.2.0 python -m pytest -q bench/route-scenario/test_summarize.py'
+      # the TCK report has PASS, FAIL, or SKIP with its reason for each scenario; the run fails on a
+      # scenario that passes in tests/tck-outcomes.tsv and does not pass now (#107)
+      - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer), and the TCK report
+        run: |
+          cargo run -p humemdb-conformance --locked -- --tck-report "$RUNNER_TEMP/tck-report.json" \
+            --tck-baseline crates/humemdb-conformance/tests/tck-outcomes.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: TCK report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tck-report
+          path: ${{ runner.temp }}/tck-report.json
+          if-no-files-found: ignore
+      - name: humemdb-cypher packages on its own
+        # humemdb-vector-form is not on crates.io, so it comes from here
+        run: cargo package -p humemdb-cypher --config 'patch.crates-io.humemdb-vector-form.path="crates/humemdb-vector-form"'
+
+  # Test the engine (including its SQLite work bounds) alongside the remaining workspace.
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Engine tests
+        run: cargo test -p humemdb --locked
+
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+      - name: Other workspace tests
+        run: cargo test --workspace --exclude humemdb --locked
+
+  failpoints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain, the release pinned in rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
       # the feature is off in every build above (a library has none of it); this builds it, lints
       # it, and runs each named point of the crate with an abort and with an I/O error (#158)
       - name: Named points inside the crate (feature failpoints)
@@ -70,36 +129,6 @@ jobs:
           tar -xzf "$tgz" -C "$RUNNER_TEMP/litestream" litestream
           "$RUNNER_TEMP/litestream/litestream" version
           HUMEMDB_LITESTREAM="$RUNNER_TEMP/litestream/litestream" cargo test -p humemdb-crash --test litestream --locked -- --nocapture
-      - name: uv
-        run: sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
-      # the speed gate R3 reads these pairs (#96): a pair the harness no longer compares fails here (#224)
-      - name: Overhead harness, every expected pair is compared, cold and warm (tiny data, no time is read)
-        run: |
-          out="$RUNNER_TEMP/overhead"
-          mkdir -p "$out/rep-1" "$out/warm-1"
-          for part in conformance tpch-tiny ldbc-tiny labels-tiny; do
-            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/rep-1/$part.jsonl"
-            cargo run --locked -q -p humemdb-overhead -- --part "$part" --budget-ms 0 --dir "$out" --out "$out/warm-1/$part.jsonl" --warm 1
-          done
-          "$RUNNER_TEMP/uv/uv" run --no-project python docs/research/experiments/overhead/report.py --check "$out"
-      - name: Verdicts of the route scenario summary (made-up result rows)
-        run: '"$RUNNER_TEMP/uv/uv" run --no-project --with pytest==9.2.0 python -m pytest -q bench/route-scenario/test_summarize.py'
-      # the TCK report has PASS, FAIL, or SKIP with its reason for each scenario; the run fails on a
-      # scenario that passes in tests/tck-outcomes.tsv and does not pass now (#107)
-      - name: Conformance counts of humemdb-cypher (the tests above fail on a wrong answer), and the TCK report
-        run: |
-          cargo run -p humemdb-conformance --locked -- --tck-report "$RUNNER_TEMP/tck-report.json" \
-            --tck-baseline crates/humemdb-conformance/tests/tck-outcomes.tsv | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: TCK report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tck-report
-          path: ${{ runner.temp }}/tck-report.json
-          if-no-files-found: ignore
-      - name: humemdb-cypher packages on its own
-        # humemdb-vector-form is not on crates.io, so it comes from here
-        run: cargo package -p humemdb-cypher --config 'patch.crates-io.humemdb-vector-form.path="crates/humemdb-vector-form"'
 
   # The house code style (#545): ruff check and format and shellcheck for Python and shell,
   # actionlint for the workflows, file hygiene. Rust is the check job above. The hooks install in
@@ -154,19 +183,7 @@ jobs:
           echo "Linux x86-64 (not manylinux-audited, see wheels.yml): \`$(basename "$wheel")\`, $(wc -c < "$wheel") bytes" >> "$GITHUB_STEP_SUMMARY"
       - name: Tests and the example on Python 3.11 and 3.15, then Arrow with pyarrow and polars
         run: |
-          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
-          for py in 3.11 3.15; do
-            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" --with pytest==9.2.0 --with numpy \
-              pytest crates/humemdb-python/tests
-            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" \
-              python crates/humemdb-python/examples/quickstart.py
-            # every Python block of the documentation pages, and the output each page shows (#220)
-            "$RUNNER_TEMP/uv/uv" run --no-project --python "$py" --with "$wheel" \
-              python docs-site/run_snippets.py python
-            "$RUNNER_TEMP/uv/uv" run --no-project --no-build --python "$py" --with "$wheel" --with pytest==9.2.0 \
-              --with pyarrow==26.0.1 --with polars==2.2.0 pytest crates/humemdb-python/tests/test_arrow.py \
-              crates/humemdb-python/tests/test_import_arrow.py
-          done
+          PATH="$RUNNER_TEMP/uv:$PATH" uv run --no-project --python 3.11 python scripts/check-wheel.py polars
       - name: LangGraph conformance, SQLite comparison, and documentation example
         run: |
           wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)

@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -57,15 +58,23 @@ def program(path: str) -> None:
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0,
             )
             try:
-                line = server.stderr.readline()
-                listening = re.search(r" on (http://\S+)$", line.rstrip())
-                assert listening, f"the server did not start: {line}{server.stderr.read()}"
+                # a server that never says where it listens is killed, which ends its output
+                late = threading.Timer(60, server.kill)
+                late.start()
+                said, listening = "", None
+                while not listening:
+                    line = server.stderr.readline()
+                    assert line, f"the server did not start: {said}"
+                    said += line
+                    listening = re.search(r" on (http://\S+)$", line.rstrip())
+                late.cancel()
                 step(listening[1])
                 read(listening[1])
                 server.send_signal(signal.CTRL_BREAK_EVENT if windows else signal.SIGTERM)
                 _, rest = server.communicate(timeout=60)
                 assert server.returncode == 0, f"stopped with status {server.returncode}: {rest}"
             finally:
+                late.cancel()
                 if server.poll() is None:
                     server.kill()
     print(f"ok: {found} serves, writes, reads, and stops")

@@ -184,13 +184,19 @@ jobs:
       contents: read
       actions: read
     env:
+      TAG: ${{ github.ref_name }}
       WHEELS_RUN: ${{ inputs.wheels_run_id }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `publish` checks that the run is the right one, and nothing below leaves this run without it
+      # started by hand: only such a run builds without the shared compiler cache (wheels.yml). `publish` needs this job
+      - name: The wheels run was started by hand and succeeded on this commit
+        run: |
+          read -r name sha conclusion event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, (.conclusion // "unfinished"), .event] | @tsv')
+          [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] && [ "$event" = workflow_dispatch ] \
+            || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion' from '$event', not wheels on $GITHUB_SHA with success from 'workflow_dispatch'. Start one with: gh workflow run wheels.yml --ref $TAG"; exit 1; }
       - name: The five programs of the wheels run, and their checksums
         run: |
           gh run download "$WHEELS_RUN" --repo "$GITHUB_REPOSITORY" --dir programs --pattern 'program-*'
@@ -250,12 +256,6 @@ jobs:
         run: |
           sh scripts/install-uv.sh "$RUNNER_TEMP/uv"
           echo "$RUNNER_TEMP/uv" >> "$GITHUB_PATH"
-      # started by hand: only such a run builds without the shared compiler cache (wheels.yml)
-      - name: The wheels run was started by hand and succeeded on this commit
-        run: |
-          read -r name sha conclusion event < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WHEELS_RUN" --jq '[.name, .head_sha, (.conclusion // "unfinished"), .event] | @tsv')
-          [ "$name" = wheels ] && [ "$sha" = "$GITHUB_SHA" ] && [ "$conclusion" = success ] && [ "$event" = workflow_dispatch ] \
-            || { echo "::error::run $WHEELS_RUN is '$name' on $sha with '$conclusion' from '$event', not wheels on $GITHUB_SHA with success from 'workflow_dispatch'. Start one with: gh workflow run wheels.yml --ref $TAG"; exit 1; }
       - name: The five wheels of that run
         run: |
           gh run download "$WHEELS_RUN" --repo "$GITHUB_REPOSITORY" --dir wheels --pattern 'wheel-*'

@@ -435,13 +435,16 @@ class Cursor:
         return self
 
     def execute(self, sql: str, parameters=None) -> "Cursor":
+        return self._run(sql, parameters, {})
+
+    def _run(self, sql: str, parameters, more: dict) -> "Cursor":
         self._open()
         self.connection._check_open()
         if _BLANKS.fullmatch(sql.removeprefix("\ufeff")):
             return self._set({})
         if is_transaction_statement(sql.removeprefix("\ufeff")):
             raise no_transaction("BEGIN, COMMIT, ROLLBACK, or SAVEPOINT")
-        answer = self.connection._post("v1/sql", {"query": sql, "params": _encode(_sql_params(parameters))})
+        answer = self.connection._post("v1/sql", {"query": sql, "params": _encode(_sql_params(parameters)), **more})
         _whole(answer, _wrote(answer))
         return self._set(answer)
 
@@ -600,7 +603,18 @@ class RemoteConnection:
     def executemany(self, sql: str, seq_of_parameters) -> Cursor:
         return Cursor(self).executemany(sql, seq_of_parameters)
 
+    def read(self, sql: str, parameters=None) -> Cursor:
+        """`execute` of a statement that can never write: the server refuses one that would."""
+        return Cursor(self)._run(sql, parameters, {"read": True})
+
     def cypher(self, query: str, parameters=None, *, vectors: str = "list", **kwparameters) -> Result:
+        return self._cypher(query, parameters, vectors, kwparameters, {})
+
+    def read_cypher(self, query: str, parameters=None, *, vectors: str = "list", **kwparameters) -> Result:
+        """`cypher` of a statement that can never write: the server refuses one that would."""
+        return self._cypher(query, parameters, vectors, kwparameters, {"read": True})
+
+    def _cypher(self, query: str, parameters, vectors: str, kwparameters: dict, more: dict) -> Result:
         # checked before the statement runs, so that a write is never done and then refused
         if vectors == "numpy":
             try:
@@ -620,7 +634,7 @@ class RemoteConnection:
                 'write vectors="numpy" for float32 arrays, or leave it out for lists',
             )
         params = _cypher_params(_named_params(parameters, kwparameters))
-        answer = self._post("v1/cypher", {"query": query, "params": params})
+        answer = self._post("v1/cypher", {"query": query, "params": params, **more})
         _whole(answer, _wrote(answer))
         return Result(answer, vectors == "numpy")
 
@@ -658,20 +672,14 @@ class RemoteConnection:
 
         return import_over(self, "import_arrow", data, kwargs)
 
-    def read(self, sql, parameters=None):
-        raise _unsupported("read()", "connect with the server's read token, with which execute() can only read")
-
-    def read_cypher(self, query, parameters=None, **kwargs):
-        raise _unsupported("read_cypher()", "connect with the server's read token, with which cypher() can only read")
-
     def explain(self, query, parameters=None, **kwparameters):
         raise _unsupported("explain()", _USE_EMBEDDED)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")
 
-    def property_graph(self):
-        raise _unsupported("property_graph()", _USE_EMBEDDED)
+    def property_graph(self) -> str:
+        return self._request("GET", "v1/schema")["graph"]
 
     def advise(self, statement, parameters=None, **kwparameters):
         raise _unsupported("advise()", _USE_EMBEDDED)

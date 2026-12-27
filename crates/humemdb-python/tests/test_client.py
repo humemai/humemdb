@@ -369,18 +369,46 @@ def test_what_a_server_connection_refuses_names_what_to_use(remote):
         with pytest.raises(humemdb.NotSupportedError, match="batch"):
             call()
     for call in (
-        lambda: remote.property_graph(),
         lambda: remote.enable_checksums(),
         lambda: remote.advise("SELECT 1"),
         lambda: remote.executescript("SELECT 1"),
         lambda: remote.explain("RETURN 1"),
-        lambda: remote.read("SELECT 1"),
-        lambda: remote.read_cypher("RETURN 1"),
     ):
         with pytest.raises(humemdb.NotSupportedError) as e:
             call()
         assert e.value.code == "refused" and e.value.fix
     assert not remote.in_transaction
+
+
+def test_read_never_writes(remote):
+    remote.execute("CREATE TABLE only_read(id INTEGER PRIMARY KEY)")
+    assert remote.read("SELECT ?", [5]).fetchone() == (5,)
+    assert remote.read_cypher("RETURN $a AS a", a=5).data() == [{"a": 5}]
+    for call in (
+        lambda: remote.read("INSERT INTO only_read VALUES (1)"),
+        lambda: remote.read_cypher("CREATE (:only_read {id: 1})"),
+    ):
+        with pytest.raises(humemdb.ProgrammingError) as e:
+            call()
+        assert e.value.code == "read_only"
+    assert remote.execute("SELECT count(*) FROM only_read").fetchone() == (0,)
+    assert "only_read" in remote.property_graph()
+
+
+def test_the_limits_of_a_real_server(tmp_path):
+    with server(tmp_path / "m.db", "--row-limit", "2", "--time-limit", "1") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            conn.execute("CREATE TABLE t(a)")
+            with pytest.raises(humemdb.DataError) as e:
+                conn.execute("INSERT INTO t VALUES (1), (2), (3) RETURNING a")
+            assert e.value.code == "too_large" and "do not send it again" in e.value.fix
+            assert conn.execute("SELECT count(*) FROM t").fetchone() == (3,)
+            with pytest.raises(humemdb.DataError) as e:
+                conn.execute("SELECT a FROM t")
+            assert e.value.code == "too_large" and "LIMIT" in e.value.fix
+            with pytest.raises(humemdb.OperationalError) as e:
+                conn.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n")
+            assert e.value.code == "timeout"
 
 
 def test_the_read_token_only_reads(tmp_path):

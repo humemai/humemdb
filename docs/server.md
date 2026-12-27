@@ -39,7 +39,7 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 
 ## Python
 
-`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `batch`, `import_file`, and `import_arrow` stay as they are, with the same cursors, records, and exceptions.
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, `batch`, `import_file`, and `import_arrow` stay as they are, with the same cursors, records, and exceptions.
 
 ```python
 import humemdb
@@ -94,8 +94,8 @@ What differs on a server:
 | On a file | On a server |
 |---|---|
 | `transaction()`, `with conn:`, `BEGIN`, `commit()`, `rollback()` | raise, since a transaction does not stay open across requests: use `batch()`. To close at the end of a block, use `contextlib.closing(conn)` |
-| `read()`, `read_cypher()` | raise: connect with the read token, which can only read |
-| `explain()`, `advise()`, `property_graph()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
+| `limits()` | not used: [the limits of the server](#limits) hold |
+| `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
 | Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
 | `import_file`, `import_arrow` | the client reads the data and sends the rows. A large file takes several requests, each a transaction of its own, and the error of a later one says how many rows are saved. `relationship=` and `on_conflict="replace"` raise |

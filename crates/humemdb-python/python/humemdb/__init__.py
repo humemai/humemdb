@@ -97,6 +97,7 @@ def connect(
     open_graph: bool | None = None,
     duckdb: bool | None = None,
     restricted: bool | None = None,
+    duckdb_memory: int | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:", or connect to a
     server (``humemdb serve``) by its URL.
@@ -131,6 +132,7 @@ def connect(
         "open_graph": open_graph,
         "duckdb": duckdb,
         "restricted": restricted,
+        "duckdb_memory": duckdb_memory,
     }
     if _is_url(database):
         given = [name for name, value in options.items() if value is not None]

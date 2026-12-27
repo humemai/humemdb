@@ -2,6 +2,7 @@
 
 import argparse
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -35,8 +36,10 @@ def main():
     args = parser.parse_args()
     (wheel,) = Path("dist").glob("humemdb-*.whl")
     # Shell background jobs can inherit ignored SIGINT and hang test_interrupt.py.
-    # Start both in the foreground and wait for both before reporting any failure.
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Keep Windows serial. Its MCP stdio test saw a transport error while
+    # both suites were running (#1169). Both versions still have to pass.
+    workers = 1 if sys.platform == "win32" else 2
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         jobs = [pool.submit(check, py, wheel, args.arrow) for py in ("3.11", "3.15")]
     for job in jobs:
         job.result()

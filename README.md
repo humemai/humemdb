@@ -121,7 +121,7 @@ The index uses plain SQL, so other SQLite programs can keep writing the table; e
 
 ## Continuous integration
 
-Ordinary pull requests aim for ten minutes of active CI time, with fifteen as the upper target. Count overlapping jobs once and report time in the queue separately. An empty compiler cache can take longer. The engine, the rest of the Rust workspace, and the fault tests run in parallel. Each platform tests the same wheel on Python 3.11 and 3.15 in parallel.
+Ordinary pull requests aim for ten minutes of active CI time, with fifteen as the upper target. Count overlapping jobs once and report time in the queue separately. An empty compiler cache can take longer. The engine, the rest of the Rust workspace, and the fault tests run in parallel. Each platform tests the same wheel on Python 3.11 and 3.15. Linux and macOS run the two suites in parallel. Windows runs them in sequence.
 
 Performance checks on pull requests cover answers, work bounds such as SQLite instructions as inputs grow, and [the speed report](bench/overhead/python/kit/README.md) on synthetic results. Shared runners have no latency threshold. The full cold and warm query comparison runs on harness changes and overnight on new revisions of main. A failed nightly check opens one issue until a run passes. For weekly checks after code changes and for each release, compare wheels on the same host and inspect median and p95 latency alongside the ratios to SQLite.
 

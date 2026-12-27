@@ -69,14 +69,20 @@ def _step_value(done: list, n: int, column: str):
     return row[names.index(column)]
 
 
-def _sql_step(value, done: list):
-    """A parameter of SQL. SQL takes no lists: one that Cypher gave is a vector, sent as its bytes."""
-    value = _fill(value, done)
-    if isinstance(value, list) and value and all(isinstance(x, (int, float)) for x in value):
-        floats = array.array("f", value)
-        if sys.byteorder == "big":
-            floats.byteswap()
-        return floats.tobytes()
+def vector_bytes(floats) -> bytes:
+    """The blob of 32-bit floats, little-endian on every machine, that a stored vector is."""
+    floats = array.array("f", floats)
+    if sys.byteorder == "big":
+        floats.byteswap()
+    return floats.tobytes()
+
+
+def _sql_step(step: Mapping, done: list):
+    """A step as a parameter of SQL, which takes no lists: a stored vector that Cypher gave is sent as its bytes."""
+    n, column = step_parts(step)
+    value = _step_value(done, n, column)
+    if isinstance(value, list) and done[n]._is_vector(column):
+        return vector_bytes(value)
     return value
 
 
@@ -106,7 +112,7 @@ def batch(conn, statements) -> list:
             try:
                 if kind == "sql":
                     if params is not None and not isinstance(params, (str, Mapping)):
-                        params = [_sql_step(v, done) if isinstance(v, Mapping) else v for v in params]
+                        params = [_sql_step(v, done) if isinstance(v, Mapping) and "$step" in v else v for v in params]
                     done.append(conn.execute(text, params))
                 else:
                     if isinstance(params, Mapping):

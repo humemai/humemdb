@@ -3095,6 +3095,12 @@ impl CypherResult {
         self.rows.truncated
     }
 
+    /// Whether the column holds stored vectors, for `batch`: its lists are the same as any others.
+    fn _is_vector(&self, column: &str) -> bool {
+        let i = self.rows.columns.iter().position(|c| c == column);
+        i.is_some_and(|i| matches!(self.rows.types().get(i), Some(Type::Vector)))
+    }
+
     /// What a write changed: a `Counters`. `None` for a statement that is not a write.
     #[getter]
     fn counters(&self) -> Option<PyCounters> {

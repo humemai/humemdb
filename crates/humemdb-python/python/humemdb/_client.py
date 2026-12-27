@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import httpx2
 
 from . import _humemdb as embedded
-from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts
+from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts, vector_bytes
 
 DEFAULT_TIMEOUT = 60.0
 # the largest integer that every JSON reader holds exactly
@@ -129,7 +129,7 @@ def _buffer(value, name: str | None):
             'pass `array.astype("float32")`, or bytes for a blob',
         )
     # the blob of 32-bit floats that the embedded call binds
-    return _encode(view.tobytes())
+    return _encode(vector_bytes(view))
 
 
 def _temporal(kind, text: str):
@@ -163,7 +163,7 @@ def _decode(value):
             return {k: _decode(v) for k, v in inner.items()}
     # a node or a relationship names what it is first, as embedded
     first = [k for k in ("_labels", "_type") if k in value]
-    return {k: _decode(value[k]) for k in [*first, *value]}
+    return {k: _decode(value[k]) for k in [*first, *(k for k in value if k not in first)]}
 
 
 def _sql_params(parameters) -> list:
@@ -185,6 +185,11 @@ def _named_params(parameters, kwparameters=None) -> dict:
             "parameters are given by name, for the $name placeholders",
             "misuse",
             'write name="Ada", or a dict such as {"name": "Ada"}',
+        )
+    twice = [k for k in kwparameters or {} if k in (parameters or {})]
+    if twice:
+        raise refusal(
+            embedded.ProgrammingError, f"the parameter ${twice[0]} is given twice", "misuse", "pass each name once"
         )
     out = {**(parameters or {}), **(kwparameters or {})}
     if not all(isinstance(k, str) for k in out):

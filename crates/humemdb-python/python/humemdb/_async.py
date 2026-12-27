@@ -48,7 +48,8 @@ class Rows:
         raise AttributeError(f"{name}: an async connection runs statements with await conn.execute(...)")
 
     def __iter__(self):
-        return iter(self._cursor)
+        # not the cursor's own iterator, which is the cursor
+        return iter(self._cursor.fetchone, None)
 
     def __arrow_c_stream__(self, requested_schema=None):
         return self._cursor.__arrow_c_stream__(requested_schema)
@@ -69,20 +70,28 @@ class AsyncConnection:
         self._mine = ContextVar("humemdb_transaction", default=None)
 
     async def _open(self) -> "AsyncConnection":
-        if self._threads is not None and self._connection is None and not self._closed:
+        if self._closed and self._connection is None:
+            raise refusal(humemdb.ProgrammingError, "cannot operate on a closed connection", "misuse")
+        if self._threads is not None and self._connection is None:
             raise refusal(humemdb.ProgrammingError, "another task is opening this connection", "misuse")
         if self._threads is None:
             workers = _REQUESTS if humemdb._is_url(self._database) else 1
             self._threads = ThreadPoolExecutor(workers, thread_name_prefix="humemdb")
             opened = self._threads.submit(humemdb.connect, self._database, **self._options)
             try:
-                self._connection = await asyncio.wrap_future(opened)
+                connection = await asyncio.wrap_future(opened)
             except BaseException:
                 # also when the task is cancelled while the file opens
                 opened.add_done_callback(lambda f: f.cancelled() or f.exception() or f.result().close())
                 self._threads.shutdown(wait=False)
                 self._closed = True
                 raise
+            if self._closed:
+                # close() came while it opened
+                self._threads.submit(connection.close)
+                self._threads.shutdown(wait=False)
+                raise refusal(humemdb.ProgrammingError, "the connection was closed while it opened", "misuse")
+            self._connection = connection
         return self
 
     def __await__(self):

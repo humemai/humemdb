@@ -662,12 +662,59 @@ def test_a_vector_goes_from_step_to_step(remote, tmp_path):
             assert conn.execute("SELECT count(DISTINCT e), count(*) FROM doc").fetchone() == (1, 2)
 
 
+def test_a_list_of_numbers_is_no_vector(remote, tmp_path):
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            conn.execute("CREATE TABLE t(a)")
+            with pytest.raises(humemdb.Error):
+                conn.batch(
+                    [
+                        {"cypher": "RETURN [1, 2] AS xs"},
+                        {"sql": "INSERT INTO t VALUES (?)", "params": [{"$step": 0, "column": "xs"}]},
+                    ]
+                )
+            assert conn.execute("SELECT count(*) FROM t").fetchone() == (0,)
+
+
+def test_a_parameter_given_twice_is_refused(remote, tmp_path):
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            with pytest.raises(humemdb.ProgrammingError, match="given twice") as e:
+                conn.cypher("RETURN $x AS x", {"x": 1}, x=2)
+            assert e.value.code == "misuse"
+
+
+def test_a_deep_map_is_decoded_once(remote):
+    deep = 1
+    for _ in range(40):
+        deep = {"_type": deep}
+    assert remote.cypher("RETURN $x AS x", x=deep).records[0]["x"] == deep
+
+
 def test_executemany_with_a_cut_answer(tmp_path):
     with server(tmp_path / "m.db", "--row-limit", "1") as running:
         with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
             conn.execute("CREATE TABLE t(a)")
             with pytest.raises(humemdb.DataError):
                 conn.executemany("INSERT INTO t VALUES (?), (?) RETURNING a", [(1, 2)])
+
+
+def test_close_while_an_async_connection_opens(tmp_path):
+    async def main():
+        conn = humemdb.connect_async(tmp_path / "m.db")
+        opening = asyncio.ensure_future(conn._open())
+        await asyncio.sleep(0)
+        await conn.close()
+        with pytest.raises(humemdb.ProgrammingError, match="closed while it opened"):
+            await opening
+        never = humemdb.connect_async(tmp_path / "m.db")
+        await never.close()
+        with pytest.raises(humemdb.ProgrammingError, match="closed"):
+            await never
+
+    asyncio.run(main())
+    # the file is free again
+    humemdb.connect(tmp_path / "m.db").close()
 
 
 def test_the_answers_of_an_async_connection_run_nothing(tmp_path):
@@ -677,6 +724,7 @@ def test_the_answers_of_an_async_connection_run_nothing(tmp_path):
         assert rows.description[0][0] == "a" and list(rows) == [(1,)]
         with pytest.raises(AttributeError, match="await"):
             rows.execute("BEGIN")
+        assert not hasattr(iter(rows), "execute")
         first, second = asyncio.create_task(conn.close()), asyncio.create_task(conn.close())
         await asyncio.gather(first, second)
         with pytest.raises(humemdb.ProgrammingError):

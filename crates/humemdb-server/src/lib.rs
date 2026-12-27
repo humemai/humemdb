@@ -5,6 +5,7 @@ mod api;
 mod auth;
 mod cli;
 mod engine;
+mod import;
 mod mcp;
 mod schema;
 mod signals;

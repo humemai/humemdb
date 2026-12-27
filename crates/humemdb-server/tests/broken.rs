@@ -281,6 +281,33 @@ fn body(r: &mut Random, path: &str) -> Json {
     }
 }
 
+#[test]
+fn an_incomplete_or_oversized_chunked_import_keeps_nothing() {
+    let folder = Folder::new("chunked-upload");
+    let server = Server::start(&folder.file(), &["--request-limit", "128"]);
+    let header = format!(
+        "POST /v1/import?format=csv&table=t HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        server.address,
+        common::TOKEN
+    );
+    // A valid CSV prefix does not make the upload complete.
+    let partial = format!("{header}5\r\nid\n1\n\r\n");
+    raw(&server.address, partial.as_bytes(), false);
+    let large = format!("{partial}80\r\n{}\r\n0\r\n\r\n", "2\n".repeat(64));
+    let answer = raw(&server.address, large.as_bytes(), true);
+    assert!(answer.starts_with(b"HTTP/1.1 413"));
+    assert_eq!(
+        server
+            .sql("SELECT name FROM sqlite_schema WHERE name='t'")
+            .1["rows"],
+        json!([])
+    );
+    let complete = format!("{partial}2\r\n2\n\r\n0\r\n\r\n");
+    let answer = raw(&server.address, complete.as_bytes(), true);
+    assert!(answer.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(server.sql("SELECT * FROM t").1["rows"], json!([[1], [2]]));
+}
+
 /// Send the bytes and read what the server says until it closes. Where they may be too few, say that no more
 /// come: the server then closes, also without an answer.
 fn raw(address: &str, request: &[u8], whole: bool) -> Vec<u8> {

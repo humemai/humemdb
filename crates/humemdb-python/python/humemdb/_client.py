@@ -11,8 +11,10 @@ import json
 import math
 import os
 import re
+import stat
 import warnings
 from collections.abc import Mapping
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 import httpx2
@@ -540,14 +542,23 @@ class RemoteConnection:
     def _post(self, route: str, body: dict) -> dict:
         return self._request("POST", route, body)
 
-    def _request(self, method: str, route: str, body: dict | None = None) -> dict:
+    def _request(
+        self,
+        method: str,
+        route: str,
+        body: dict | None = None,
+        *,
+        upload: BinaryIO | None = None,
+        params: dict | None = None,
+    ) -> dict:
         self._check_open()
-        content = None
+        content = upload
+        headers = {"Content-Type": "application/octet-stream"} if upload is not None else None
         if body is not None:
             content = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         saved = "a write may still have been saved: check before you send it again"
         try:
-            response = self._http.request(method, route, content=content)
+            response = self._http.request(method, route, content=content, headers=headers, params=params)
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
             raise refusal(
                 embedded.OperationalError,
@@ -572,13 +583,16 @@ class RemoteConnection:
         try:
             answer = response.json()
             if response.is_success:
+                if upload is not None:
+                    answer["columns"] = [tuple(c) for c in answer["columns"]]
+                    return embedded.ImportResult._from_server(**answer)
                 # another service may answer 200 as well
                 for one in answer["results"] if route == "v1/batch" else [answer]:
                     _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
                 return answer
             error = answer["error"]
             _ = error["code"], error["message"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError):
             raise refusal(
                 embedded.InterfaceError,
                 f"{self.url} answered {response.status_code} and not as a HumemDB server does",
@@ -655,8 +669,51 @@ class RemoteConnection:
     def explain(self, query, parameters=None, **kwparameters):
         raise _unsupported("explain()", _USE_EMBEDDED)
 
-    def import_file(self, path, **kwargs):
-        raise _unsupported("import_file()", _LOAD)
+    def import_file(
+        self,
+        path,
+        *,
+        table=None,
+        documents=None,
+        node=None,
+        relationship=None,
+        key=None,
+        source=None,
+        target=None,
+        source_key=None,
+        target_key=None,
+        format=None,
+        on_conflict="fail",
+    ):
+        self._check_open()
+        path = os.fspath(path)
+        options = {
+            "table": table,
+            "documents": documents,
+            "node": node,
+            "relationship": relationship,
+            "key": key,
+            "source": source,
+            "target": target,
+            "source_key": source_key,
+            "target_key": target_key,
+            "format": embedded._import_format(path) if format is None else format,
+        }
+        params = {name: value for name, value in options.items() if value is not None}
+        params["on_conflict"] = on_conflict
+        if not all(isinstance(value, str) for value in params.values()):
+            raise TypeError("import options are strings")
+        try:
+            # Opening a named pipe can block even before reading its first byte.
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                raise refusal(embedded.DataError, f"{path} is not a regular file", "data", "write it to a file first")
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(path, flags), "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    raise refusal(embedded.DataError, f"{path} is not a regular file", "data")
+                return self._request("POST", "v1/import", upload=file, params=params)
+        except OSError as e:
+            raise refusal(embedded.DataError, f"cannot open or read {path}: {e}", "data") from e
 
     def import_arrow(self, data, **kwargs):
         raise _unsupported("import_arrow()", _LOAD)

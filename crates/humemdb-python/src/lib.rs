@@ -1937,12 +1937,12 @@ impl Connection {
         key: Option<String>,
         source: Option<String>,
         target: Option<String>,
-        source_key: Option<&str>,
-        target_key: Option<&str>,
-        format: Option<&str>,
+        source_key: Option<String>,
+        target_key: Option<String>,
+        format: Option<String>,
         on_conflict: &str,
     ) -> PyResult<ImportResult> {
-        let kind = import_kind(ImportNames {
+        let options = humemdb::ImportArgs {
             table,
             documents,
             node,
@@ -1952,24 +1952,11 @@ impl Connection {
             target,
             source_key,
             target_key,
-        })?;
-        let format = match format {
-            None => None,
-            Some("csv") => Some(humemdb::Format::Csv),
-            Some("jsonl") => Some(humemdb::Format::JsonLines),
-            Some("json") => Some(humemdb::Format::JsonArray),
-            Some(other) => {
-                return Err(ProgrammingError::new_err(format!(
-                    "format= is 'csv', 'jsonl', or 'json', not '{other}'"
-                )));
-            }
-        };
-        let on_conflict = import_conflict(on_conflict)?;
-        let options = humemdb::ImportOptions {
-            kind,
             format,
-            on_conflict,
-        };
+            on_conflict: Some(on_conflict.to_owned()),
+        }
+        .options()
+        .map_err(ProgrammingError::new_err)?;
         let done = self.run(py, |t| match t {
             Target::Tx(tx) => tx.import_file(&path, &options),
             Target::Db(db) => db.import_file(&path, &options),
@@ -1992,25 +1979,25 @@ impl Connection {
         key: Option<String>,
         source: Option<String>,
         target: Option<String>,
-        source_key: Option<&str>,
-        target_key: Option<&str>,
+        source_key: Option<String>,
+        target_key: Option<String>,
         on_conflict: &str,
     ) -> PyResult<ImportResult> {
-        let options = humemdb::ImportOptions {
-            kind: import_kind(ImportNames {
-                table,
-                documents,
-                node,
-                relationship,
-                key,
-                source,
-                target,
-                source_key,
-                target_key,
-            })?,
+        let options = humemdb::ImportArgs {
+            table,
+            documents,
+            node,
+            relationship,
+            key,
+            source,
+            target,
+            source_key,
+            target_key,
             format: None,
-            on_conflict: import_conflict(on_conflict)?,
-        };
+            on_conflict: Some(on_conflict.to_owned()),
+        }
+        .options()
+        .map_err(ProgrammingError::new_err)?;
         self.check_fork()?;
         let mut rows = arrow_in::rows(data)?;
         let done = self.run(py, |t| match t {
@@ -2762,81 +2749,12 @@ fn borrowed_parameters<'a>(
         .collect()
 }
 
-/// The arguments of an import that say what the rows are.
-struct ImportNames<'a> {
-    table: Option<String>,
-    documents: Option<String>,
-    node: Option<String>,
-    relationship: Option<String>,
-    key: Option<String>,
-    source: Option<String>,
-    target: Option<String>,
-    source_key: Option<&'a str>,
-    target_key: Option<&'a str>,
-}
-
-/// What `import_file` and `import_arrow` import into.
-fn import_kind(names: ImportNames<'_>) -> PyResult<humemdb::ImportKind> {
-    let ImportNames {
-        table,
-        documents,
-        node,
-        relationship,
-        key,
-        source,
-        target,
-        source_key,
-        target_key,
-    } = names;
-    let wrong = |m: &str| ProgrammingError::new_err(m.to_owned());
-    let named = [&table, &documents, &node, &relationship]
-        .iter()
-        .filter(|n| n.is_some())
-        .count();
-    if named != 1 {
-        return Err(wrong(
-            "name what is imported with exactly one of table=, documents=, node=, or relationship=",
-        ));
-    }
-    if key.is_some() && table.is_none() && node.is_none() {
-        return Err(wrong("key= is for table= and node="));
-    }
-    if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
-        && relationship.is_none()
-    {
-        return Err(wrong(
-            "source=, target=, source_key=, and target_key= are for relationship=",
-        ));
-    }
-    Ok(if let Some(name) = table {
-        humemdb::ImportKind::Table { name, key }
-    } else if let Some(name) = documents {
-        humemdb::ImportKind::Documents { name }
-    } else if let Some(label) = node {
-        humemdb::ImportKind::Node { label, key }
-    } else {
-        humemdb::ImportKind::Relationship {
-            name: relationship.unwrap_or_default(),
-            source,
-            target,
-            source_key: source_key.unwrap_or("src").to_owned(),
-            target_key: target_key.unwrap_or("dst").to_owned(),
-        }
-    })
-}
-
-/// The `on_conflict=` of an import.
-fn import_conflict(on_conflict: &str) -> PyResult<humemdb::OnConflict> {
-    Ok(match on_conflict {
-        "fail" => humemdb::OnConflict::Fail,
-        "ignore" => humemdb::OnConflict::Ignore,
-        "replace" => humemdb::OnConflict::Replace,
-        other => {
-            return Err(ProgrammingError::new_err(format!(
-                "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
-            )));
-        }
-    })
+/// Resolve a local extension without sending the path to the server.
+#[pyfunction]
+fn _import_format(py: Python<'_>, path: PathBuf) -> PyResult<&'static str> {
+    humemdb::Format::from_path(&path)
+        .map(humemdb::Format::as_str)
+        .map_err(|e| error(py, e))
 }
 
 /// What `Connection.import_file` or `import_arrow` did: the rows it read, the table that took
@@ -2847,6 +2765,25 @@ struct ImportResult(humemdb::Imported);
 
 #[pymethods]
 impl ImportResult {
+    #[staticmethod]
+    fn _from_server(
+        name: String,
+        created: bool,
+        rows: u64,
+        skipped: u64,
+        columns: Vec<(String, String)>,
+        statement: Option<String>,
+    ) -> Self {
+        Self(humemdb::Imported {
+            name,
+            created,
+            rows,
+            skipped,
+            columns,
+            statement,
+        })
+    }
+
     /// Rows the file or the stream held.
     #[getter]
     fn rows(&self) -> u64 {
@@ -3371,6 +3308,7 @@ fn _humemdb(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(limits, m)?)?;
     m.add_function(wrap_pyfunction!(fts_text, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
+    m.add_function(wrap_pyfunction!(_import_format, m)?)?;
     m.add_function(wrap_pyfunction!(repair_checksums, m)?)?;
     m.add_class::<Connection>()?;
     m.add_class::<Cursor>()?;

@@ -124,6 +124,8 @@ pub use humemdb_cypher::resolve::Type;
 /// What a Cypher write changed, as Neo4j counts it ([`Rows::counters`]).
 pub use humemdb_cypher::write::Counters;
 #[doc(hidden)]
+pub use import::ImportArgs;
+#[doc(hidden)]
 pub use import::{ColumnType, RowSource};
 pub use import::{Format, ImportOptions, Imported, Kind as ImportKind, OnConflict};
 pub use limits::{Limits, LimitsScope};
@@ -1227,6 +1229,12 @@ impl Database {
         let out = tx.import_file(path, options)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// Import the contents of a private, seekable file with an explicit format, as one write.
+    #[doc(hidden)]
+    pub fn import_upload(&self, file: &std::fs::File, options: &ImportOptions) -> Result<Imported> {
+        self.transaction(|tx| import::import_upload(tx, file, options))
     }
 
     /// [`Database::import_file`] of rows that the caller holds in typed columns (the Arrow data

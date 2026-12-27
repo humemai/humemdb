@@ -78,7 +78,7 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 
 ## Python
 
-`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, and `batch` stay as they are, with the same cursors, records, and exceptions.
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, `import_file`, and `batch` stay as they are, with the same cursors, records, and exceptions.
 
 ```python
 import humemdb
@@ -139,7 +139,8 @@ What differs on a server:
 | `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
 | Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
-| `import_file`, `import_arrow` | raise: import before the server starts, or send the rows with `executemany` |
+| `import_file` | sends the local file to the server for [one import](#import-a-file) |
+| `import_arrow` | raises. Use the embedded connection before starting the server, or send rows with `executemany` |
 
 - **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
 - **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
@@ -152,6 +153,7 @@ What differs on a server:
 | `POST /v1/sql` | one SQL statement: `{"query": ..., "params": [...]}` |
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
+| `POST /v1/import` | [a file](#import-a-file) as one transaction |
 | `GET /v1/schema` | tables, labels, relationship types, and indexes |
 | `POST /mcp` | [tools for agents](#agents-mcp) |
 | `GET /health` | `{"ok": true}` when reads work and writes move; no token, no data |
@@ -178,6 +180,22 @@ POST /v1/batch
 ```
 
 `BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent: a transaction does not stay open across requests. Use a batch.
+
+## Import a file
+
+`conn.import_file("people.csv", table="person", key="id")` reads the file on the client and sends its bytes to the server. The server runs the [same importer](data-models.md#load-a-csv-or-json-file) as an embedded connection and returns the same `ImportResult`. The client infers the format from the extension unless you pass `format=`. A duplicate key fails the import by default. Use `on_conflict="ignore"` to skip it or `on_conflict="replace"` to update the columns in the file.
+
+Send the raw file as the body of `POST /v1/import` with a write token. Put the options in the URL query string, percent-encoded as needed. Set `format` to `csv`, `jsonl`, or `json`, and name exactly one target with `table`, `documents`, `node`, or `relationship`. The other options are `key`, `source`, `target`, `source_key`, `target_key`, and `on_conflict`. The server receives no path.
+
+```console
+$ curl 'http://127.0.0.1:8080/v1/import?format=csv&table=person&key=id' \
+  -H "Authorization: Bearer secret" -H "Content-Type: application/octet-stream" \
+  --data-binary @people.csv
+```
+
+The answer has `name`, `rows`, `created`, `skipped`, `columns` (pairs of names and types), and `statement` (the statement that created the table, or `null`). The server streams the body into a private temporary file and joins the write queue only after the upload is complete. A failed import rolls back the whole transaction.
+
+The [request limit](#limits) applies to the file, including a chunked upload. The upload and import share the time limit. Up to four imports can be in progress, including uploads and those waiting for the writer. A fifth receives `busy`.
 
 ## Values
 
@@ -303,7 +321,7 @@ Every route answers an error in one shape, and the status says what kind it is:
 | `not_found`, `method` | 404, 405 | no such route, or not with this method |
 | `timeout` | 408 | the request ran longer than the time limit: it was stopped, and nothing was written |
 | `too_large` | 413 | the request is over the size limit |
-| `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, or the server is stopping: nothing was written |
+| `busy` | 503 | the writes before this one did not end in time, more than 64 writes wait, four imports are in progress, or the server is stopping: nothing was written |
 
 Up to 16 reads run on SQLite at the same time, and more wait for one of them to end. Writes run one at a time, first come, first served. A write that the client gave up on may still be saved: check before you send it again.
 

@@ -149,7 +149,8 @@ class Connection:
         from the file: names from the header, and a column is a number only if every value in the
         file is one. An existing one keeps its declared types, and a column it lacks is an error
         that names the fix. `on_conflict` is what a duplicate key does. A bad row raises DataError
-        with its line. Inside `with conn.transaction():` it runs under a savepoint."""
+        with its line. Inside `with conn.transaction():` it runs under a savepoint. A server
+        connection uploads the client file and imports it as one transaction."""
     def import_arrow(
         self,
         data: object,

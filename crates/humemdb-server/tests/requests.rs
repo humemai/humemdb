@@ -10,6 +10,52 @@ fn rows(server: &Server, path: &str, query: &str, params: Json) -> Json {
 }
 
 #[test]
+fn import_needs_a_write_token_and_one_set_of_options() {
+    let folder = Folder::new("upload");
+    let server = Server::start(&folder.file(), &["--request-limit", "128"]);
+    let path = "/v1/import?format=csv&table=t&key=id";
+    let body = "id,name\n1,Ada\n";
+    for (token, status) in [(None, 401), (Some(common::READ), 403)] {
+        assert_eq!(server.send("POST", path, token, &[], body).0, status);
+    }
+    for query in [
+        "format=csv&table=t&path=other.csv",
+        "format=csv&table=t&table=u",
+        "format=csv&table=t&documents=d",
+        "table=t",
+        "format=arrow&table=t",
+    ] {
+        let (status, error) = server.send(
+            "POST",
+            &format!("/v1/import?{query}"),
+            Some(common::TOKEN),
+            &[],
+            body,
+        );
+        assert_eq!(status, 400, "{query}: {error}");
+        assert!(error["error"]["code"].is_string());
+    }
+    let (status, error) = server.send("POST", path, Some(common::TOKEN), &[], &body.repeat(20));
+    assert_eq!(
+        (status, &error["error"]["code"]),
+        (413, &json!("too_large"))
+    );
+    assert_eq!(
+        server
+            .sql("SELECT name FROM sqlite_schema WHERE name='t'")
+            .1["rows"],
+        json!([])
+    );
+    let (status, result) = server.send("POST", path, Some(common::TOKEN), &[], body);
+    assert_eq!(status, 200);
+    assert_eq!(
+        result["columns"],
+        json!([["id", "INTEGER"], ["name", "TEXT"]])
+    );
+    assert_eq!(server.sql("SELECT * FROM t").1["rows"], json!([[1, "Ada"]]));
+}
+
+#[test]
 fn every_value_round_trips() {
     let folder = Folder::new("values");
     let server = Server::start(&folder.file(), &[]);

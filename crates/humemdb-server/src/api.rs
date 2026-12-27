@@ -36,6 +36,7 @@ pub struct Server {
     pub(crate) allow_hosts: Vec<String>,
     pub(crate) limits: Limits,
     pub(crate) request_limit: usize,
+    pub(crate) uploads: Arc<Semaphore>,
     write_wait: Duration,
     /// The one line of writes: first come, first served.
     pub line: Arc<Semaphore>,
@@ -60,6 +61,7 @@ impl Server {
             allow_hosts: config.allow_hosts.clone(),
             limits: config.limits,
             request_limit: config.request_limit,
+            uploads: Arc::new(Semaphore::new(4)),
             write_wait: config.write_wait,
             line: Arc::new(Semaphore::new(1)),
             waiting: AtomicUsize::new(0),
@@ -90,7 +92,7 @@ impl Server {
     }
 
     /// Run `f` when the writes before it have ended.
-    async fn write<T: Send + 'static>(
+    pub(crate) async fn write<T: Send + 'static>(
         self: &Arc<Self>,
         f: impl FnOnce(&Server) -> Result<T, Failure> + Send + 'static,
     ) -> Result<T, Failure> {
@@ -289,7 +291,7 @@ impl IntoResponse for Failure {
     }
 }
 
-fn json_response(status: StatusCode, body: &Json) -> Response {
+pub(crate) fn json_response(status: StatusCode, body: &Json) -> Response {
     (
         status,
         [(header::CONTENT_TYPE, "application/json")],
@@ -310,6 +312,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/v1/sql", post(sql))
         .route("/v1/cypher", post(cypher))
         .route("/v1/batch", post(batch))
+        .route("/v1/import", post(crate::import::import))
         .route("/v1/schema", get(schema_of))
         .route("/health", get(health))
         .fallback(async || Failure::new("not_found", "there is no such route"))
@@ -686,7 +689,7 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
     Ok(json_response(StatusCode::OK, &out))
 }
 
-fn access(request: &Request) -> Result<Access, Failure> {
+pub(crate) fn access(request: &Request) -> Result<Access, Failure> {
     // the gate put it there
     request
         .extensions()

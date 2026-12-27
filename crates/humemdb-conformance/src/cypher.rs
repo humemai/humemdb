@@ -825,7 +825,7 @@ impl Compiler {
             Err(Error::Semantic(e)) => {
                 return Err(Response::Error {
                     class: e.code.into(),
-                    message: e.message,
+                    message: e.message.to_string(),
                 });
             }
             Err(e) => {

@@ -30,6 +30,9 @@ pub mod write;
 
 use std::fmt;
 
+mod message;
+pub use message::Message;
+
 pub use humemdb_vector_form::VectorType;
 pub use render::Dialect;
 pub use schema::vector_index_name;
@@ -39,11 +42,12 @@ pub const NAME: &str = "humemdb-cypher";
 
 /// An error of meaning: a name that is not in scope, an aggregation where none is allowed, an
 /// expression that always fails. `code` is the class of the error Neo4j raises for it
-/// (`SyntaxError`, `ArithmeticError`).
+/// (`SyntaxError`, `ArithmeticError`). Where the message ends with advice, [`Message::fix`] of it
+/// gives that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Semantic {
     pub code: &'static str,
-    pub message: String,
+    pub message: Message,
     pub span: syntax::Span,
     pub line: usize,
     pub column: usize,

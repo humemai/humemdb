@@ -416,7 +416,8 @@ pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Fa
             Failure::invalid("the request did not arrive whole")
         }
     })?;
-    values::check_integers(&bytes).map_err(Failure::invalid)?;
+    values::check_integers(&bytes)
+        .map_err(|why| Failure::invalid(why).fix("write it with a point"))?;
     Ok(bytes)
 }
 

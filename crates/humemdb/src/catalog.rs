@@ -293,7 +293,7 @@ pub(crate) fn with_declared(
     if declared.iter().any(|d| !d.node) {
         text.push_str(&format!("EDGE TABLES ({})", list(false)));
     }
-    let fit = |why: String| {
+    let fit = |why: crate::Message| {
         crate::Error::Misuse(crate::Message::with_fix(
             format!(
                 "the tables declared by CREATE NODE TABLE and CREATE REL TABLE no longer fit the \
@@ -426,7 +426,7 @@ pub(crate) fn mapping(
     let mut mapping = base_mapping(&catalog, declared)?;
     mapping = with_declared(&read_declared(db)?, &catalog, mapping)?;
     for (name, sql) in read_graphs(db)? {
-        let fit = |why: String| {
+        let fit = |why: crate::Message| {
             crate::Error::Misuse(crate::Message::with_fix(
                 format!("the property graph {name} no longer fits the tables ({why}): "),
                 format!(

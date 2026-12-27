@@ -23,56 +23,7 @@ fn not_authorized(e: &rusqlite::Error) -> bool {
                 || msg.starts_with("not authorized to use function"))
 }
 
-/// What an error of HumemDB's own says, and in it, where there is one, what to do about it
-/// ([`Error::fix`]). It reads as a `str`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Message {
-    text: String,
-    /// Where the advice starts in `text`: it is always the end of it.
-    fix_at: Option<usize>,
-}
-
-impl Message {
-    /// The message `before` followed by its advice `fix`. `before` ends with what separates
-    /// the two.
-    pub fn with_fix(before: impl Into<String>, fix: impl AsRef<str>) -> Message {
-        let mut text = before.into();
-        let fix_at = Some(text.len());
-        text.push_str(fix.as_ref());
-        Message { text, fix_at }
-    }
-
-    /// The advice, where there is one.
-    pub fn fix(&self) -> Option<&str> {
-        self.fix_at.map(|at| &self.text[at..])
-    }
-}
-
-impl From<String> for Message {
-    fn from(text: String) -> Message {
-        Message { text, fix_at: None }
-    }
-}
-
-impl From<&str> for Message {
-    fn from(text: &str) -> Message {
-        text.to_owned().into()
-    }
-}
-
-impl std::ops::Deref for Message {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.text
-    }
-}
-
-impl fmt::Display for Message {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
-    }
-}
+pub use humemdb_cypher::Message;
 
 /// What went wrong. Every error has a stable [`Error::code`] and, where there is one, its advice
 /// as [`Error::fix`]. A refusal carries the fix that `humemdb-cypher` names: the table, mapping
@@ -169,19 +120,54 @@ fn sqlite_fix(e: &rusqlite::Error) -> Option<&'static str> {
     }
 }
 
-/// The advice that ends an error of the vector index, which its triggers raise through SQLite.
-fn vector_fix(e: &rusqlite::Error) -> Option<&str> {
+/// Where the advice starts in an error that arrives as text: one that a function or a trigger
+/// raised through SQLite, or a check of a Cypher program. A statement of the advice stands after
+/// a colon and ends the message.
+const CARRIED_FIXES: &[&str] = &[
+    // the vector functions and the vector index
+    "write it with ",
+    "write the float32 vector, or ",
+    "drop the index and create it again",
+    "write the vector with vector_from_json(",
+    "write finite numbers, ",
+    "pass a JSON array",
+    "bind the query vector as ",
+    "the query vector must have ",
+    "use 'cosine', 'l2' or 'ip'",
+    "scale the vector, ",
+    "rename that table or view",
+    // the functions and checks of Cypher
+    "delete them in the statement, or use DETACH DELETE",
+    "start the lower bound at 0, ",
+    "rewrite the value as a list of numbers",
+    "write it as ",
+    "pass bytes",
+    "pass a list of ",
+    // other functions, parameters, and the analytical copy
+    "write fts_text(",
+    "update it",
+    "declare the column with a type ",
+    "call again",
+    // what a full-text or vector search needs
+    "build it with ",
+    "create it, as in ",
+    "call humemdb_vector::register ",
+];
+
+/// The advice that ends an error which arrives as text, where it has some.
+fn carried_fix(message: &str) -> Option<&str> {
+    CARRIED_FIXES.iter().find_map(|start| {
+        let at = message.rfind(start)?;
+        message[..at].ends_with(": ").then(|| &message[at..])
+    })
+}
+
+/// [`carried_fix`] of an error of SQLite's.
+fn raised_fix(e: &rusqlite::Error) -> Option<&str> {
     let rusqlite::Error::SqliteFailure(_, Some(m)) = e else {
         return None;
     };
-    let m = m.strip_prefix("vector index: ")?;
-    [
-        "write it with ",
-        "write the float32 vector, or ",
-        "drop the index and create it again",
-    ]
-    .iter()
-    .find_map(|start| m.find(start).map(|at| &m[at..]))
+    carried_fix(m)
 }
 
 /// Every code that [`Error::code`] gives. A code stays; the text of an error may change.
@@ -306,7 +292,7 @@ impl Error {
     /// instead, or the step to take. The text of the error holds it too.
     pub fn fix(&self) -> Option<&str> {
         match self {
-            Error::Sqlite(e) => sqlite_fix(e).or_else(|| vector_fix(e)),
+            Error::Sqlite(e) => sqlite_fix(e).or_else(|| raised_fix(e)),
             Error::Refused { fix, .. } => Some(fix.as_str()).filter(|f| !f.is_empty()),
             Error::Open(m)
             | Error::Misuse(m)
@@ -318,8 +304,9 @@ impl Error {
             | Error::Rollback(m)
             | Error::ResultTooLarge(m)
             | Error::Data(m) => m.fix(),
+            Error::Cypher(humemdb_cypher::Error::Semantic(e)) => e.message.fix(),
+            Error::Statement { message, .. } => carried_fix(message),
             Error::Cypher(_)
-            | Error::Statement { .. }
             | Error::ParameterMissing(_)
             | Error::SqliteTooOld { .. }
             | Error::Program(_) => None,

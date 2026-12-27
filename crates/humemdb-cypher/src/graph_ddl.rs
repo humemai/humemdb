@@ -28,6 +28,7 @@
 //! LABEL (col)` and `DYNAMIC PROPERTIES (col)` map a table that stores a node's kind in a column
 //! and its other properties in a JSON column; an edge table with either is refused with the reason.
 
+use crate::Message;
 use crate::mapping::{
     Catalog, DynamicColumns, End, Mapping, MappingError, NodeSource, Property, RelationshipOrigin,
     RelationshipSource, Table, ValueType, key_of,
@@ -125,7 +126,7 @@ enum Tok {
     Semicolon,
 }
 
-fn tokens(sql: &str) -> Result<Vec<Tok>, String> {
+fn tokens(sql: &str) -> Result<Vec<Tok>, Message> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -160,7 +161,12 @@ fn tokens(sql: &str) -> Result<Vec<Tok>, String> {
             i += 1;
             loop {
                 match chars.get(i) {
-                    None => return Err("a quoted name is not closed: add the closing `\"`".into()),
+                    None => {
+                        return Err(Message::with_fix(
+                            "a quoted name is not closed: ",
+                            "add the closing `\"`",
+                        ));
+                    }
                     Some('"') if chars.get(i + 1) == Some(&'"') => {
                         text.push('"');
                         i += 2;
@@ -192,7 +198,8 @@ fn tokens(sql: &str) -> Result<Vec<Tok>, String> {
                 "unexpected `{c}` in the property graph statement: it takes names, parentheses, \
                  and commas only (a column is a name; an expression other than CAST is not \
                  supported)"
-            ));
+            )
+            .into());
         }
     }
     Ok(out)
@@ -219,7 +226,7 @@ pub fn is_graph_statement(sql: &str) -> bool {
 
 /// The first words of a statement, for [`is_graph_statement`]: stops early so that a long
 /// statement is not tokenized twice.
-fn tokens_head(sql: &str) -> Result<Vec<Tok>, String> {
+fn tokens_head(sql: &str) -> Result<Vec<Tok>, Message> {
     let mut sql = sql;
     loop {
         sql = sql.trim_start();
@@ -259,7 +266,7 @@ struct Parser {
     at: usize,
 }
 
-type Parsed<T> = Result<T, String>;
+type Parsed<T> = Result<T, Message>;
 
 const EXAMPLE: &str = "CREATE PROPERTY GRAPH g VERTEX TABLES (person KEY (id) LABEL Person) \
     EDGE TABLES (knows KEY (src, dst) SOURCE KEY (src) REFERENCES person (id) \
@@ -285,7 +292,8 @@ impl Parser {
         Err(format!(
             "CREATE PROPERTY GRAPH: expected {want} near {}; the form is {EXAMPLE}",
             self.near()
-        ))
+        )
+        .into())
     }
 
     fn is_kw(&self, kw: &str) -> bool {
@@ -321,8 +329,9 @@ impl Parser {
         match self.peek() {
             Some(Tok::Word { text, quoted }) => {
                 if !quoted && RESERVED.iter().any(|r| text.eq_ignore_ascii_case(r)) {
-                    return self.fail(&format!(
-                        "{what} (`{text}` is a keyword here: write it in double quotes to use it as a name)"
+                    return self.fail(&Message::with_fix(
+                        format!("{what} (`{text}` is a keyword here: "),
+                        "write it in double quotes to use it as a name)",
                     ));
                 }
                 let text = text.clone();
@@ -445,13 +454,15 @@ impl Parser {
                     "the edge table {table} needs `SOURCE` and `DESTINATION`, in that order: \
                      SOURCE KEY (col) REFERENCES vertex (col) DESTINATION KEY (col) REFERENCES \
                      vertex (col)"
-                ));
+                )
+                .into());
             }
         } else if self.is_kw("source") || self.is_kw("destination") {
             return Err(format!(
                 "the vertex table {table} has SOURCE or DESTINATION: those belong to a table \
                  under EDGE TABLES"
-            ));
+            )
+            .into());
         }
         let labels = self.labels(&table)?;
         let (mut dynamic_label, mut dynamic_properties) = (None, None);
@@ -465,18 +476,27 @@ impl Parser {
                 return self.fail("`LABEL (column)` or `PROPERTIES (column)` after DYNAMIC");
             };
             if edge {
-                return Err(format!(
-                    "{what} on the edge table {table} is not supported: an edge type is a fixed \
-                     name. Give each type its own table with LABEL, or keep the edges in a vertex \
-                     table's foreign key"
+                return Err(Message::with_fix(
+                    format!(
+                        "{what} on the edge table {table} is not supported: an edge type is a fixed \
+                     name. "
+                    ),
+                    "Give each type its own table with LABEL, or keep the edges in a vertex \
+                     table's foreign key",
                 ));
             }
             if slot.is_some() {
-                return Err(format!("{table} has {what} twice: write it once"));
+                return Err(Message::with_fix(
+                    format!("{table} has {what} twice: "),
+                    "write it once",
+                ));
             }
             let cols = self.names("a column name")?;
             let [col] = cols.as_slice() else {
-                return Err(format!("{what} takes one column: {what} (column)"));
+                return Err(Message::with_fix(
+                    format!("{what} takes one column: "),
+                    format!("{what} (column)"),
+                ));
             };
             *slot = Some(col.clone());
         }
@@ -546,9 +566,10 @@ impl Parser {
             }
         }
         if out.len() > 1 && out.iter().any(|l| l.name.is_none()) {
-            return Err(format!(
-                "{table} has several label or properties clauses and one has no name: give each \
-                 `PROPERTIES` its `LABEL name`"
+            return Err(Message::with_fix(
+                format!("{table} has several label or properties clauses and one has no name: "),
+                "give each \
+                 `PROPERTIES` its `LABEL name`",
             ));
         }
         Ok(out)
@@ -589,8 +610,9 @@ impl Parser {
             let cast = self.type_name()?;
             self.expect(Tok::Close, "`)`")?;
             if !self.kw("as") {
-                return Err(format!(
-                    "CAST({column} AS ...) needs a name: write `CAST({column} AS ...) AS {column}`"
+                return Err(Message::with_fix(
+                    format!("CAST({column} AS ...) needs a name: "),
+                    format!("write `CAST({column} AS ...) AS {column}`"),
                 ));
             }
             let name = self.name("a property name")?;
@@ -607,10 +629,13 @@ impl Parser {
             column.clone()
         };
         if self.peek() == Some(&Tok::Open) {
-            return Err(format!(
-                "a property of {column} is an expression: only a column, `column AS name`, and \
-                 `CAST(column AS type) AS name` are supported; add a view that computes it and \
-                 map the view"
+            return Err(Message::with_fix(
+                format!(
+                    "a property of {column} is an expression: only a column, `column AS name`, and \
+                 `CAST(column AS type) AS name` are supported; "
+                ),
+                "add a view that computes it and \
+                 map the view",
             ));
         }
         Ok(PropertyDef {
@@ -649,11 +674,11 @@ impl Parser {
             }
         }
         value_type(&words.join(" ")).ok_or_else(|| {
-            format!(
-                "CAST to `{}` is not a property type: use INTEGER, DOUBLE, VARCHAR, BOOLEAN, \
+            Message::with_fix(
+                format!("CAST to `{}` is not a property type: ", words.join(" ")),
+                "use INTEGER, DOUBLE, VARCHAR, BOOLEAN, \
                  BLOB, JSON, DATE, TIMESTAMP (a datetime without an offset), or TIMESTAMP WITH \
                  TIME ZONE (a datetime in UTC)",
-                words.join(" ")
             )
         })
     }
@@ -719,7 +744,7 @@ pub(crate) fn type_name(t: ValueType) -> Option<&'static str> {
 /// Parse the elements of the tables that `CREATE NODE TABLE` and `CREATE REL TABLE` declared
 /// (#511), kept as `VERTEX TABLES (...) EDGE TABLES (...)` without the statement around them (an
 /// edge may end at a table that inference maps, so the vertex list may be missing).
-pub fn parse_declared(text: &str) -> Result<GraphDef, String> {
+pub fn parse_declared(text: &str) -> Result<GraphDef, Message> {
     let toks = tokens(text)?;
     let mut p = Parser { toks, at: 0 };
     let mut def = GraphDef {
@@ -777,7 +802,7 @@ pub fn element_text(el: &Element) -> String {
 }
 
 /// Parse one statement. The error names what is wrong and the fix.
-pub fn parse(sql: &str) -> Result<Statement, String> {
+pub fn parse(sql: &str) -> Result<Statement, Message> {
     let toks = tokens(sql)?;
     let mut p = Parser { toks, at: 0 };
     p.statement()
@@ -789,7 +814,7 @@ fn eq(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-fn find_table<'a>(catalog: &'a Catalog, name: &str) -> Result<&'a Table, String> {
+fn find_table<'a>(catalog: &'a Catalog, name: &str) -> Result<&'a Table, Message> {
     catalog
         .tables
         .iter()
@@ -801,14 +826,17 @@ fn find_table<'a>(catalog: &'a Catalog, name: &str) -> Result<&'a Table, String>
                 .filter(|t| !t.name.starts_with("humemdb_"))
                 .map(|t| t.name.as_str())
                 .collect();
-            format!(
-                "the table {name} does not exist: create it first, or fix the name (tables: {})",
-                known.join(", ")
+            Message::with_fix(
+                format!("the table {name} does not exist: "),
+                format!(
+                    "create it first, or fix the name (tables: {})",
+                    known.join(", ")
+                ),
             )
         })
 }
 
-fn find_column(t: &Table, name: &str) -> Result<String, String> {
+fn find_column(t: &Table, name: &str) -> Result<String, Message> {
     t.columns
         .iter()
         .find(|c| eq(&c.name, name))
@@ -823,10 +851,11 @@ fn find_column(t: &Table, name: &str) -> Result<String, String> {
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+            .into()
         })
 }
 
-fn columns_of(t: &Table, names: &[String]) -> Result<Vec<String>, String> {
+fn columns_of(t: &Table, names: &[String]) -> Result<Vec<String>, Message> {
     names.iter().map(|n| find_column(t, n)).collect()
 }
 
@@ -835,7 +864,7 @@ fn same_set(a: &[String], b: &[String]) -> bool {
 }
 
 /// The columns of `el` that `DYNAMIC LABEL` and `DYNAMIC PROPERTIES` name, checked against `t`.
-fn dynamic_columns(t: &Table, el: &Element) -> Result<DynamicColumns, String> {
+fn dynamic_columns(t: &Table, el: &Element) -> Result<DynamicColumns, Message> {
     let mut d = DynamicColumns::default();
     if let Some(c) = &el.dynamic_label {
         d.label = Some(find_column(t, c)?);
@@ -844,11 +873,14 @@ fn dynamic_columns(t: &Table, el: &Element) -> Result<DynamicColumns, String> {
         d.properties = Some(find_column(t, c)?);
     }
     if d.label.is_some() && d.label == d.properties {
-        return Err(format!(
-            "{} uses the column {} for DYNAMIC LABEL and DYNAMIC PROPERTIES: the label is a text \
-             column and the properties a JSON column, so name two columns",
-            el.name(),
-            d.label.unwrap_or_default()
+        return Err(Message::with_fix(
+            format!(
+                "{} uses the column {} for DYNAMIC LABEL and DYNAMIC PROPERTIES: the label is a text \
+             column and the properties a JSON column, so ",
+                el.name(),
+                d.label.unwrap_or_default()
+            ),
+            "name two columns",
         ));
     }
     Ok(d)
@@ -859,7 +891,7 @@ fn properties(
     t: &Table,
     el: &Element,
     spec: Option<&PropertyList>,
-) -> Result<Vec<Property>, String> {
+) -> Result<Vec<Property>, Message> {
     let typed = |column: &str, name: String, cast: Option<ValueType>| -> Property {
         let declared = t
             .columns
@@ -896,10 +928,9 @@ fn properties(
             for item in items {
                 let column = find_column(t, &item.column)?;
                 if out.iter().any(|p| p.name == item.name) {
-                    return Err(format!(
-                        "{} lists the property {} twice: rename one with `AS name`",
-                        el.name(),
-                        item.name
+                    return Err(Message::with_fix(
+                        format!("{} lists the property {} twice: ", el.name(), item.name),
+                        "rename one with `AS name`",
                     ));
                 }
                 out.push(typed(&column, item.name.clone(), item.cast));
@@ -911,7 +942,7 @@ fn properties(
 
 /// The labels of an element, with the properties they share. A node source carries one list of
 /// properties for all its labels, so labels with different lists are refused.
-fn labelled(t: &Table, el: &Element) -> Result<(Vec<String>, Vec<Property>), String> {
+fn labelled(t: &Table, el: &Element) -> Result<(Vec<String>, Vec<Property>), Message> {
     let default = [LabelDef {
         name: None,
         properties: None,
@@ -934,18 +965,23 @@ fn labelled(t: &Table, el: &Element) -> Result<(Vec<String>, Vec<Property>), Str
                 a.sort_by(|x, y| x.name.cmp(&y.name));
                 b.sort_by(|x, y| x.name.cmp(&y.name));
                 if a != b {
-                    return Err(format!(
-                        "{} has labels with different PROPERTIES: a row has one set of \
-                         properties whatever its labels, so give every LABEL of {} the same \
+                    return Err(Message::with_fix(
+                        format!(
+                            "{} has labels with different PROPERTIES: a row has one set of \
+                         properties whatever its labels, so ",
+                            el.name()
+                        ),
+                        format!(
+                            "give every LABEL of {} the same \
                          PROPERTIES (per-label properties are not supported yet)",
-                        el.name(),
-                        el.name()
+                            el.name()
+                        ),
                     ));
                 }
             }
         }
         if labels.contains(&name) {
-            return Err(format!("{} names the label {name} twice", el.name()));
+            return Err(format!("{} names the label {name} twice", el.name()).into());
         }
         labels.push(name);
     }
@@ -953,23 +989,27 @@ fn labelled(t: &Table, el: &Element) -> Result<(Vec<String>, Vec<Property>), Str
 }
 
 /// Explain a validation failure of the resolved mapping, with the fix.
-pub fn explain(e: &MappingError) -> String {
+pub fn explain(e: &MappingError) -> Message {
     match e {
-        MappingError::UnknownTable(t) => format!(
-            "the table {t} is not a node table of the graph: add it under VERTEX TABLES, or end the edge at another vertex table"
+        MappingError::UnknownTable(t) => Message::with_fix(
+            format!("the table {t} is not a node table of the graph: "),
+            "add it under VERTEX TABLES, or end the edge at another vertex table",
         ),
         MappingError::UnknownColumn { table, column } => {
-            format!("the table {table} has no column {column}")
+            format!("the table {table} has no column {column}").into()
         }
-        MappingError::DuplicateTable(t) => format!(
-            "the table {t} is a vertex table twice: list it once, and give it several LABEL clauses for several labels"
+        MappingError::DuplicateTable(t) => Message::with_fix(
+            format!("the table {t} is a vertex table twice: "),
+            "list it once, and give it several LABEL clauses for several labels",
         ),
-        MappingError::NoLabel(t) => format!("the vertex table {t} has no label"),
-        MappingError::EmptyKey(t) => {
-            format!("the vertex table {t} has no key: add KEY (column, ...)")
-        }
-        MappingError::ColumnCount(r) => format!(
-            "a reference of {r} has a different number of columns on its two sides: list as many REFERENCES columns as KEY columns"
+        MappingError::NoLabel(t) => format!("the vertex table {t} has no label").into(),
+        MappingError::EmptyKey(t) => Message::with_fix(
+            format!("the vertex table {t} has no key: "),
+            "add KEY (column, ...)",
+        ),
+        MappingError::ColumnCount(r) => Message::with_fix(
+            format!("a reference of {r} has a different number of columns on its two sides: "),
+            "list as many REFERENCES columns as KEY columns",
         ),
     }
 }
@@ -977,16 +1017,15 @@ pub fn explain(e: &MappingError) -> String {
 /// Apply `def` to `mapping` (the inferred one, or one built in code): the tables the graph names
 /// are mapped as it says, and every other table keeps its mapping. The result is checked against
 /// the catalog.
-pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<Mapping, String> {
+pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<Mapping, Message> {
     let mut m = mapping.clone();
     // the names that SOURCE and DESTINATION may use must be unique across both lists
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for el in def.vertex_tables.iter().chain(&def.edge_tables) {
         if !seen.insert(el.name().to_ascii_lowercase()) {
-            return Err(format!(
-                "{} is the name of two entries: give one of them an alias (`{} AS other_name`)",
-                el.name(),
-                el.table
+            return Err(Message::with_fix(
+                format!("{} is the name of two entries: ", el.name()),
+                format!("give one of them an alias (`{} AS other_name`)", el.table),
             ));
         }
     }
@@ -998,9 +1037,12 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
         let key = match &el.key {
             Some(k) => columns_of(t, k)?,
             None => key_of(t).ok_or_else(|| {
-                format!(
-                    "the vertex table {} has no primary key or unique constraint: add KEY (column, ...) to say which columns identify a row",
-                    t.name
+                Message::with_fix(
+                    format!(
+                        "the vertex table {} has no primary key or unique constraint: ",
+                        t.name
+                    ),
+                    "add KEY (column, ...) to say which columns identify a row",
                 )
             })?,
         };
@@ -1025,13 +1067,16 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
         let t = find_table(catalog, &el.table)?;
         let (labels, properties) = labelled(t, el)?;
         let [rel_type] = labels.as_slice() else {
-            return Err(format!(
-                "the edge table {} has {} labels: an edge has one type, so give it one LABEL (several labels on an edge are not supported yet)",
-                el.name(),
-                labels.len()
+            return Err(Message::with_fix(
+                format!(
+                    "the edge table {} has {} labels: an edge has one type, so ",
+                    el.name(),
+                    labels.len()
+                ),
+                "give it one LABEL (several labels on an edge are not supported yet)",
             ));
         };
-        let end = |r: &EndRef, which: &str| -> Result<End, String> {
+        let end = |r: &EndRef, which: &str| -> Result<End, Message> {
             // a vertex table of this graph, or one that inference already maps
             let node = nodes
                 .iter()
@@ -1044,16 +1089,21 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
                     })
                 })
                 .ok_or_else(|| {
-                    format!(
-                        "{which} of the edge table {} names {}, which is not a vertex table: add it under VERTEX TABLES, or fix the name (vertex tables: {})",
-                        el.name(),
-                        r.element,
-                        nodes
-                            .iter()
-                            .map(|(_, n)| n.as_str())
-                            .chain(mapping.nodes.iter().map(|n| n.table.as_str()))
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                    Message::with_fix(
+                        format!(
+                            "{which} of the edge table {} names {}, which is not a vertex table: ",
+                            el.name(),
+                            r.element
+                        ),
+                        format!(
+                            "add it under VERTEX TABLES, or fix the name (vertex tables: {})",
+                            nodes
+                                .iter()
+                                .map(|(_, n)| n.as_str())
+                                .chain(mapping.nodes.iter().map(|n| n.table.as_str()))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
                     )
                 })?;
             let target = find_table(catalog, &node.table)?;
@@ -1075,23 +1125,31 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
                     match fks.as_slice() {
                         [one] => one.columns.clone(),
                         _ => {
-                            return Err(format!(
-                                "{which} of the edge table {} does not say which columns reference {}: write {which} KEY (column) REFERENCES {} ({})",
-                                el.name(),
-                                r.element,
-                                r.element,
-                                referenced.join(", ")
+                            return Err(Message::with_fix(
+                                format!(
+                                    "{which} of the edge table {} does not say which columns reference {}: ",
+                                    el.name(),
+                                    r.element
+                                ),
+                                format!(
+                                    "write {which} KEY (column) REFERENCES {} ({})",
+                                    r.element,
+                                    referenced.join(", ")
+                                ),
                             ));
                         }
                     }
                 }
             };
             if columns.len() != referenced.len() {
-                return Err(format!(
-                    "{which} of the edge table {} has {} KEY columns for {} REFERENCES columns: list as many of each",
-                    el.name(),
-                    columns.len(),
-                    referenced.len()
+                return Err(Message::with_fix(
+                    format!(
+                        "{which} of the edge table {} has {} KEY columns for {} REFERENCES columns: ",
+                        el.name(),
+                        columns.len(),
+                        referenced.len()
+                    ),
+                    "list as many of each",
                 ));
             }
             Ok(End {
@@ -1119,9 +1177,12 @@ pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<M
                 let key = match &el.key {
                     Some(k) => columns_of(t, k)?,
                     None => key_of(t).ok_or_else(|| {
-                        format!(
-                            "the edge table {} has no primary key or unique constraint: add KEY (column, ...) to say which columns identify a row",
-                            el.name()
+                        Message::with_fix(
+                            format!(
+                                "the edge table {} has no primary key or unique constraint: ",
+                                el.name()
+                            ),
+                            "add KEY (column, ...) to say which columns identify a row",
                         )
                     })?,
                 };

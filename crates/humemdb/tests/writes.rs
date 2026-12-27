@@ -101,7 +101,7 @@ fn response(r: &Result<Rows, Error>) -> Response {
         },
         Err(Error::Cypher(humemdb_cypher::Error::Semantic(e))) => Response::Error {
             class: e.code.into(),
-            message: e.message.clone(),
+            message: e.message.to_string(),
         },
         Err(e) => Response::Error {
             class: "Other".into(),

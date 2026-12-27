@@ -15,7 +15,7 @@ use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchK
 use crate::render::quote;
 use crate::syntax::{self, Span, ast};
 use crate::temporal::Form;
-use crate::{Error, Semantic, VectorType};
+use crate::{Error, Message, Semantic, VectorType};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
@@ -1486,11 +1486,11 @@ struct Resolver<'a> {
 type Labels = BTreeMap<VarId, Option<BTreeSet<usize>>>;
 
 impl Resolver<'_> {
-    fn semantic(&self, code: &'static str, message: String, span: Span) -> Error {
+    fn semantic(&self, code: &'static str, message: impl Into<Message>, span: Span) -> Error {
         let (line, column) = span.line_column(self.text);
         Error::Semantic(Semantic {
             code,
-            message,
+            message: message.into(),
             span,
             line,
             column,
@@ -2600,9 +2600,7 @@ impl Resolver<'_> {
             };
             return Err(self.semantic(
                 code,
-                format!(
-                    "{message}. Declare it in the mapping's search list, with the FTS5 table or the vector index that holds it"
-                ),
+                Message::with_fix(format!("{message}. "), "Declare it in the mapping's search list, with the FTS5 table or the vector index that holds it"),
                 c.arguments[0].span,
             ));
         };
@@ -2639,7 +2637,7 @@ impl Resolver<'_> {
         if c.yields.is_empty() {
             return Err(self.semantic(
                 "SyntaxError",
-                "Procedure call inside a query does not support naming results implicitly (name explicitly using `YIELD` instead)".into(),
+                "Procedure call inside a query does not support naming results implicitly (name explicitly using `YIELD` instead)",
                 c.span,
             ));
         }
@@ -2755,9 +2753,9 @@ impl Resolver<'_> {
         }) else {
             return Err(self.semantic(
                 "IndexNotFound",
-                format!(
-                    "No such index '{}'. Declare it in the mapping's search list, with the vector index that holds it",
-                    name.text
+                Message::with_fix(
+                    format!("No such index '{}'. ", name.text),
+                    "Declare it in the mapping's search list, with the vector index that holds it",
                 ),
                 name.span,
             ));
@@ -3066,7 +3064,7 @@ impl Resolver<'_> {
         if predicate {
             return Err(self.semantic(
                 "SyntaxError",
-                "a pattern predicate cannot introduce a variable".into(),
+                "a pattern predicate cannot introduce a variable",
                 n.span,
             ));
         }
@@ -3141,7 +3139,7 @@ impl Resolver<'_> {
                 if predicate && np.variable.is_some() {
                     return Err(self.semantic(
                         "SyntaxError",
-                        "a pattern predicate cannot introduce a variable".into(),
+                        "a pattern predicate cannot introduce a variable",
                         np.span,
                     ));
                 }
@@ -3186,7 +3184,7 @@ impl Resolver<'_> {
         if predicate {
             return Err(self.semantic(
                 "SyntaxError",
-                "a pattern predicate cannot introduce a variable".into(),
+                "a pattern predicate cannot introduce a variable",
                 n.span,
             ));
         }
@@ -3450,7 +3448,7 @@ impl Resolver<'_> {
             else {
                 return Err(self.semantic(
                     "SyntaxError",
-                    "every part of a UNION ends with a RETURN".into(),
+                    "every part of a UNION ends with a RETURN",
                     span,
                 ));
             };
@@ -3712,7 +3710,7 @@ impl Resolver<'_> {
                 {
                     return Err(self.semantic(
                         "SyntaxError",
-                        "UndefinedVariable: after DISTINCT or an aggregation, ORDER BY reads only the projected columns".into(),
+                        "UndefinedVariable: after DISTINCT or an aggregation, ORDER BY reads only the projected columns",
                         s.expression.span,
                     ));
                 }
@@ -3743,7 +3741,7 @@ impl Resolver<'_> {
             if reads_variable(written) {
                 return Err(self.semantic(
                     "SyntaxError",
-                    "SKIP and LIMIT cannot read a variable: the value is fixed before any row is read".into(),
+                    "SKIP and LIMIT cannot read a variable: the value is fixed before any row is read",
                     written.span,
                 ));
             }
@@ -3875,9 +3873,7 @@ impl Resolver<'_> {
     fn ambiguous(&self, what: &str, span: Span) -> Error {
         self.semantic(
             "SyntaxError",
-            format!(
-                "AmbiguousAggregationExpression: {what} reads a value next to an aggregation that is not a grouping key; project it as a variable or property"
-            ),
+            Message::with_fix(format!("AmbiguousAggregationExpression: {what} reads a value next to an aggregation that is not a grouping key; "), "project it as a variable or property"),
             span,
         )
     }
@@ -4038,7 +4034,7 @@ impl Resolver<'_> {
             } => {
                 let list = self.expr(list, false).map_err(|err| match err {
                     // the list is read inside a subquery of its own, where SQL has no aggregate
-                    Error::Semantic(s) if s.message == NO_AGGREGATE => self.refuse(
+                    Error::Semantic(s) if *s.message == *NO_AGGREGATE => self.refuse(
                         "read.list_comprehension",
                         e.span,
                         "collect in a WITH first, as in WITH collect(n) AS ns RETURN [x IN ns | x.name]",
@@ -4311,11 +4307,12 @@ impl Resolver<'_> {
     /// as 0 and a number as text; it is raised when compiling, since every value of that type
     /// would raise it, so the message names the conversion that makes the statement run.
     fn type_error(&self, what: &str, t: &Type, fix: &str, span: Span) -> Error {
-        self.semantic("TypeError", format!("{what}, not a {t:?}: {fix}"), span)
+        let why = format!("{what}, not a {t:?}: ");
+        self.semantic("TypeError", Message::with_fix(why, fix), span)
     }
 
     fn no_aggregate(&self, span: Span) -> Error {
-        self.semantic("SyntaxError", NO_AGGREGATE.into(), span)
+        self.semantic("SyntaxError", NO_AGGREGATE, span)
     }
 
     /// The variable of the elements of `list`, a hidden value variable that is not yet in scope.
@@ -4466,7 +4463,7 @@ impl Resolver<'_> {
             {
                 Err(self.semantic(
                     "ArithmeticError",
-                    "/ by zero".into(),
+                    "/ by zero",
                     span,
                 ))
             }
@@ -4499,7 +4496,7 @@ impl Resolver<'_> {
             {
                 Err(self.semantic(
                     "SyntaxError",
-                    "Type mismatch: a boolean is added only to a string or a list: write it as text with toString()".into(),
+                    Message::with_fix("Type mismatch: a boolean is added only to a string or a list: ", "write it as text with toString()"),
                     span,
                 ))
             }
@@ -4826,7 +4823,7 @@ impl Resolver<'_> {
                 if units.iter().all(|u| *u == Expr::Null) {
                     return Err(self.semantic(
                         "ArgumentError",
-                        "a duration takes at least one unit that is not null".into(),
+                        "a duration takes at least one unit that is not null",
                         written.span,
                     ));
                 }
@@ -4853,7 +4850,7 @@ impl Resolver<'_> {
         if value == Expr::Null {
             return Err(self.semantic(
                 "ArgumentError",
-                "datetime() takes an integer of epochMillis or epochSeconds, not null".into(),
+                "datetime() takes an integer of epochMillis or epochSeconds, not null",
                 x.span,
             ));
         }

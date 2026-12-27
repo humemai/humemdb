@@ -36,10 +36,12 @@ pub struct Answer {
     pub truncated: bool,
 }
 
-/// The options of the server's database. `stop` stops the statements that run, so that they are
+/// The options of the server's database: no statement reaches another file, loads an extension, or
+/// changes a setting that the other callers see ([`Options::restricted`]). `stop` stops the statements that run, so that they are
 /// rolled back.
 pub fn options(durability: Durability, stop: Arc<AtomicBool>) -> Options {
     let mut options = Options::default().with_durability(durability);
+    options.restricted = true;
     options.progress = Some(Progress {
         every: 1_000,
         check: Arc::new(move || stop.load(Ordering::Relaxed)),
@@ -88,14 +90,10 @@ pub fn read<T>(
 }
 
 pub fn writes(e: &Error) -> bool {
-    matches!(e, Error::Misuse(m) if m.contains("read-only"))
+    matches!(e, Error::ReadOnly(_))
 }
 
 /// The stable code, the message, and the advice of an error.
 pub fn error_parts(e: &Error) -> (&'static str, String, Option<String>) {
-    let code = match e {
-        Error::Busy(_) => "busy",
-        _ => "error",
-    };
-    (code, e.to_string(), None)
+    (e.code(), e.to_string(), e.fix().map(str::to_owned))
 }

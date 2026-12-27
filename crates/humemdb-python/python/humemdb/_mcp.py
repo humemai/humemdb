@@ -103,6 +103,15 @@ def _failure(request_id: str | int | None, status: int) -> dict:
     )
 
 
+def _diagnostic(message: str) -> None:
+    # A missing stderr makes print fall back to stdout, which belongs to the protocol.
+    if sys.stderr is not None:
+        try:
+            print(message, file=sys.stderr)
+        except (OSError, ValueError):
+            pass
+
+
 def _forward(client: httpx2.Client, line: bytes) -> dict | None:
     try:
         request = json.loads(line.decode("utf-8"), parse_int=_parse_int, parse_constant=_reject_constant)
@@ -127,7 +136,7 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         or not isinstance(params.get("_meta", {}), dict)
     ):
         if request_id is None and isinstance(method, str):
-            print("humemdb mcp: invalid notification", file=sys.stderr)
+            _diagnostic("humemdb mcp: invalid notification")
             return None
         return _error(request_id, -32600, "Invalid request")
     try:
@@ -136,11 +145,11 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
         headers = _headers(client, method, params)
     except ValueError:
         if request_id is None and isinstance(method, str):
-            print("humemdb mcp: invalid notification", file=sys.stderr)
+            _diagnostic("humemdb mcp: invalid notification")
             return None
         return _error(request_id, -32600, "Invalid request")
     try:
-        response = client.post("/mcp", content=line, headers=headers)
+        response = client.post("/mcp", content=line.rstrip(b"\r\n"), headers=headers)
     except (httpx2.ConnectError, httpx2.ConnectTimeout):
         failure = _error(request_id, -32000, "Cannot reach HumemDB. Start humemdb serve FILE or check the port.")
     except httpx2.RequestError:
@@ -162,7 +171,7 @@ def _forward(client: httpx2.Client, line: bytes) -> dict | None:
             except (ValueError, KeyError, TypeError, RecursionError):
                 return failure
     if request_id is None:
-        print(f"humemdb mcp: {failure['error']['message']}", file=sys.stderr)
+        _diagnostic(f"humemdb mcp: {failure['error']['message']}")
         return None
     return failure
 
@@ -216,7 +225,7 @@ def main(argv: list[str]) -> int:
                 if answer is not None:
                     _write(answer)
     except httpx2.HTTPStatusError as error:
-        print(f"humemdb mcp: server returned HTTP {error.response.status_code}", file=sys.stderr)
+        _diagnostic(f"humemdb mcp: server returned HTTP {error.response.status_code}")
         return 1
     except KeyboardInterrupt:
         return 130

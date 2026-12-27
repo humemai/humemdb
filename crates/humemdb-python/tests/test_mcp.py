@@ -239,3 +239,17 @@ def test_notifications_and_new_handshake(tmp_path):
         done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, calls[0], notice, calls[1])
         assert done.returncode == 0, done.stderr
         assert [json.loads(line)["result"]["protocolVersion"] for line in done.stdout.splitlines()] == versions
+
+
+def test_stdio_framing(monkeypatch, capsys):
+    ping = b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+    def reply(request):
+        assert request.content == ping
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(reply)) as client:
+        monkeypatch.setattr(sys, "stderr", None)
+        assert _forward(client, b'{"jsonrpc":"2.0","method":"notifications/initialized","params":[]}') is None
+        assert _forward(client, ping + b"\r\n")["result"] == {}
+        assert not capsys.readouterr().out

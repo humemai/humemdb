@@ -140,6 +140,17 @@ fn a_second_server_on_the_file_names_the_first() {
         assert!(said.contains(&server.address), "{said}");
         assert!(!said.contains("new token"), "{said}");
     }
+    #[cfg(unix)]
+    {
+        let link = folder.0.join("hard.db");
+        std::fs::hard_link(folder.file(), &link).unwrap();
+        let second = program(&["serve", link.to_str().unwrap(), "--listen", "127.0.0.1:0"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&second.stderr);
+        assert_eq!(second.status.code(), Some(1), "{said}");
+        assert!(said.contains("hard link"), "{said}");
+    }
 }
 
 #[test]

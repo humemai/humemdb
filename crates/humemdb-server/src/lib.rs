@@ -125,6 +125,15 @@ impl Alone {
     fn take(file: &Path) -> Result<Alone, String> {
         // one name for the file, also through a symlink
         let real = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        // through a second name (a hard link) the file would have other lock and log files
+        #[cfg(unix)]
+        if std::fs::metadata(&real).is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1) {
+            return Err(format!(
+                "{} has more than one name (a hard link), and SQLite would keep a log for each: \
+                 serve a copy, or remove the other names",
+                file.display()
+            ));
+        }
         let beside = |end: &str| {
             let mut name = real.clone().into_os_string();
             name.push(end);

@@ -465,14 +465,15 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
     .of(s.limits)?;
     let only_read = one.read;
     let query = params_of(cypher, one.query, one.params, None)?;
-    let (query, read) = s
+    let (query, read, left) = s
         .job(move |s| {
+            let start = Instant::now();
             let read = match engine::read(&s.db, &query, &limits) {
                 Ok(a) => Some(answer(&a)),
                 Err(e) if engine::writes(&e) => None,
                 Err(e) => return Err(s.failure(&e)),
             };
-            Ok((query, read))
+            Ok((query, read, limits.after(start)))
         })
         .await?;
     let out = match read {
@@ -481,7 +482,7 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
         None if only_read => return Err(Failure::only_read()),
         None => {
             s.write(move |s| {
-                engine::write(&s.db, &query, &limits)
+                engine::write(&s.db, &query, &left)
                     .map(|a| answer(&a))
                     .map_err(|e| s.failure(&e))
             })
@@ -518,6 +519,17 @@ fn step_value(done: &[Rows], n: u64, column: &str) -> Result<Value, String> {
     Ok(match (value, rows.types().get(i)) {
         (Value::Text(t), Some(Type::Date)) => Value::Date(t),
         (Value::Text(t), Some(Type::DateTime | Type::LocalDateTime)) => Value::DateTime(t),
+        // a stored vector as a `$vector` parameter gives it
+        (Value::List(items), Some(Type::Vector)) => Value::Blob(
+            items
+                .iter()
+                .flat_map(|x| match x {
+                    Value::Real(f) => (*f as f32).to_le_bytes(),
+                    Value::Integer(i) => (*i as f32).to_le_bytes(),
+                    _ => f32::NAN.to_le_bytes(),
+                })
+                .collect(),
+        ),
         (value, _) => value,
     })
 }
@@ -599,14 +611,15 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
     let results = |done: Vec<Rows>| json!({"results": done.iter().map(answer).collect::<Vec<_>>()});
     let only_read = batch.read;
     let steps = batch.statements;
-    let (steps, read, spent) = s
+    let (steps, read, left) = s
         .job(move |s| {
             let start = Instant::now();
             let read = match statements(s, &steps, &limits, false)? {
                 Ran::Done(done) => Some(results(done)),
                 Ran::Writes => None,
             };
-            Ok((steps, read, start.elapsed()))
+            // the reads before the first write have run once by now
+            Ok((steps, read, limits.after(start)))
         })
         .await?;
     let out = match read {
@@ -614,12 +627,7 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
         None if access == Access::Read => return Err(Failure::read_token()),
         None if only_read => return Err(Failure::only_read()),
         None => {
-            // the reads before the first write have run once already
-            let limits = Limits {
-                time: limits.time.saturating_sub(spent),
-                ..limits
-            };
-            s.write(move |s| match statements(s, &steps, &limits, true)? {
+            s.write(move |s| match statements(s, &steps, &left, true)? {
                 Ran::Done(done) => Ok(results(done)),
                 Ran::Writes => Err(Failure::new("internal", "a write was taken for a read")),
             })
@@ -640,7 +648,7 @@ fn access(request: &Request) -> Result<Access, Failure> {
 
 async fn schema_of(State(s): State<Arc<Server>>) -> Result<Response, Failure> {
     let out = s
-        .job(|s| schema::read(&s.db).map_err(|e| s.failure(&e)))
+        .job(|s| schema::read(&s.db, s.limits.time).map_err(|e| s.failure(&e)))
         .await?;
     Ok(json_response(StatusCode::OK, &out))
 }
@@ -657,7 +665,7 @@ async fn health(State(s): State<Arc<Server>>) -> Result<Response, Failure> {
         let turn = s.probe.clone().acquire_owned().await;
         s.job(move |s| {
             let _turn = turn;
-            engine::snapshot(&s.db, |tx| {
+            engine::snapshot(&s.db, HEALTH_WAIT, |tx| {
                 tx.query(
                     "SELECT count(*) FROM (SELECT 1 FROM sqlite_schema LIMIT 1)",
                     &[],

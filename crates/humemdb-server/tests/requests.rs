@@ -187,6 +187,22 @@ fn vectors_nodes_and_relationships() {
         json!({}),
     );
     assert_eq!(got[0][0], json!({"$vector": [0.1, 0.2]}));
+    // a batch passes it on, to SQL and to Cypher
+    server.ok(
+        "/v1/batch",
+        json!({"statements": [
+            {"cypher": "MATCH (d:doc {id: 1}) RETURN d.embedding AS e"},
+            {"sql": "INSERT INTO doc VALUES (2, ?)", "params": [{"$step": 0, "column": "e"}]},
+            {"cypher": "CREATE (:doc {id: 3, embedding: $e})", "params": {"e": {"$step": 0, "column": "e"}}},
+        ]}),
+    );
+    let same = rows(
+        &server,
+        "/v1/sql",
+        "SELECT count(DISTINCT embedding), count(*) FROM doc",
+        json!([]),
+    );
+    assert_eq!(same, json!([[1, 3]]));
     let got = rows(&server, "/v1/sql", "SELECT embedding FROM doc", json!([]));
     assert!(
         got[0][0]["$bytes"].is_string(),

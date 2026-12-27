@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use humemdb::{
     Database, Durability, Error, LimitsScope, Options, Progress, Rows, Transaction, Value,
@@ -35,6 +35,14 @@ impl Limits {
         limits.rows = Some(self.rows);
         limits.bytes = Some(self.bytes);
         limits.enter()
+    }
+
+    /// What is left of them for a second run, after a first one that began at `start`.
+    pub fn after(self, start: Instant) -> Limits {
+        Limits {
+            time: self.time.saturating_sub(start.elapsed()),
+            ..self
+        }
     }
 }
 
@@ -84,13 +92,16 @@ pub fn read(db: &Database, query: &Query, limits: &Limits) -> Result<Rows, Error
     }
 }
 
-/// Several reads that see one state of the data and can never write, without the limits of a
-/// request: what the server asks for itself.
+/// Several reads that see one state of the data and can never write, stopped after `time`: what
+/// the server asks for itself.
 pub fn snapshot<T>(
     db: &Database,
+    time: Duration,
     f: impl FnOnce(&Transaction<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    db.read_transaction(f)
+    let mut limits = humemdb::Limits::default();
+    limits.time = Some(time);
+    limits.run(|| db.read_transaction(f))
 }
 
 fn by_name(params: &[(String, Value)]) -> Vec<(&str, Value)> {

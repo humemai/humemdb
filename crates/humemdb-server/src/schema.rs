@@ -1,5 +1,7 @@
 //! `GET /v1/schema`: the tables, labels, relationship types, and indexes, all of one state.
 
+use std::time::Duration;
+
 use humemdb::{Database, Error, Rows, Transaction, Value};
 use humemdb_cypher::graph_ddl::{self, Element, Statement};
 use serde_json::{Value as Json, json};
@@ -21,8 +23,8 @@ const SEARCH: &str = "\
 SELECT DISTINCT name, kind, entity, columns FROM humemdb_objects \
 WHERE kind IN ('FULLTEXT', 'VECTOR') ORDER BY name";
 
-pub fn read(db: &Database) -> Result<Json, Error> {
-    engine::snapshot(db, |tx| {
+pub fn read(db: &Database, time: Duration) -> Result<Json, Error> {
+    engine::snapshot(db, time, |tx| {
         let mut tables: Vec<Json> = Vec::new();
         for row in rows(tx, TABLES)? {
             let name = text(&row[0]);

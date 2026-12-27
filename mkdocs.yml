@@ -112,4 +112,5 @@ nav:
       - Errors: errors.md
       - Limits for one call: call-limits.md
       - Server: server.md
+      - LangGraph: langgraph.md
   - Limits: limits.md

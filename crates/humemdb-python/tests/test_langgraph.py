@@ -330,9 +330,14 @@ def test_filter_operands_and_decimal_context():
 
     ns = ("notes",)
     with HumemDBStore(":memory:") as store, localcontext(ExtendedContext):
-        store.put(ns, "a", {"date": "2024-05-01", "name": "Nan", "price": "5", "count": 2})
+        store.put(
+            ns, "a", {"date": "2024-05-01", "name": "Nan", "price": "5", "count": 2, "code": "2024_05", "city": "Inf"}
+        )
         for condition in (
             {"name": {"$gte": "Nan"}},
+            {"city": {"$lt": "Infinity"}},
+            {"code": {"$gte": "2023_12_31"}},
+            {"price": {"$lt": 10**5000}},
             {"price": {"$lt": float("inf")}},
             {"date": {"$gte": "2024-01-01"}},
             {"count": {"$gt": Decimal("1")}},

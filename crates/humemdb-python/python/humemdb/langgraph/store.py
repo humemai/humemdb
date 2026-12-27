@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import operator
+import re
 import time
 from array import array
 from datetime import UTC, datetime
@@ -70,13 +71,23 @@ def _condition(value, *, literal=False):
     return value
 
 
+def _number(value):
+    if isinstance(value, (int, Decimal)):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, str) and re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
+        return Decimal(value)
+    return None
+
+
 def _compare(key, actual, expected):
     if key not in ("$eq", "$ne") and (isinstance(actual, str) or isinstance(expected, str)):
         # Failed conversions produce NaN locally. Keep dates and names such as "Nan" as text.
         with localcontext() as context:
             context.traps[InvalidOperation] = False
-            left, right = Decimal(str(actual)), Decimal(str(expected))
-            if not left.is_nan() and not right.is_nan():
+            left, right = _number(actual), _number(expected)
+            if left is not None and right is not None and not left.is_nan() and not right.is_nan():
                 return _COMPARISONS[key](left, right)
     try:
         return _COMPARISONS[key](actual, expected)

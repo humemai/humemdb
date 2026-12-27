@@ -76,7 +76,10 @@ async fn receive(body: Body, limit: usize) -> Result<File, Failure> {
     if body.size_hint().lower() > limit as u64 {
         return Err(too_large());
     }
-    let io = || Failure::new("io", "cannot keep the upload on the server");
+    let io = || {
+        Failure::new("io", "cannot keep the upload on the server")
+            .fix("check free space and write access in the server's temporary directory")
+    };
     let file = tokio::task::spawn_blocking(tempfile::tempfile)
         .await
         .map_err(|_| io())?

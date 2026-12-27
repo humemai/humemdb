@@ -913,3 +913,18 @@ def test_a_file_held_by_another_process_names_serve(path):
     finally:
         holder.communicate("")
         conn.close()
+
+
+def test_upload_without_a_reported_size(tmp_path):
+    from humemdb._client import _upload
+
+    source = tmp_path / "source.csv"
+    source.write_bytes(b"id,name\n1,Ada\n")
+    with source.open("rb") as file:
+        before = os.fstat(file.fileno())
+        # Simulate a filesystem that reports zero on stat and fstat.
+        from unittest.mock import patch
+
+        info = os.stat_result((*before[:6], 0, *before[7:]))
+        with patch("os.fstat", return_value=info), patch("os.stat", return_value=info):
+            assert b"".join(_upload(source, file, info)) == b"id,name\n1,Ada\n"

@@ -183,6 +183,8 @@ POST /v1/batch
 
 ## Import a file
 
+Server imports require the development branch for 0.10.0 on both ends.
+
 `conn.import_file("people.csv", table="person", key="id")` reads the file on the client and sends its bytes to the server. The server runs the [same importer](data-models.md#load-a-csv-or-json-file) as an embedded connection and returns the same `ImportResult`. The client infers the format from the extension unless you pass `format=`. A duplicate key fails the import by default. Use `on_conflict="ignore"` to skip it or `on_conflict="replace"` to update the columns in the file.
 
 Send the raw file as the body of `POST /v1/import` with a write token. Put the options in the URL query string, percent-encoded as needed. Set `format` to `csv`, `jsonl`, or `json`, and name exactly one target with `table`, `documents`, `node`, or `relationship`. The other options are `key`, `source`, `target`, `source_key`, `target_key`, and `on_conflict`. The server receives no path.
@@ -193,7 +195,7 @@ $ curl 'http://127.0.0.1:8080/v1/import?format=csv&table=person&key=id' \
   --data-binary @people.csv
 ```
 
-The answer has `name`, `rows`, `created`, `skipped`, `columns` (pairs of names and types), and `statement` (the statement that created the table, or `null`). The server streams the body into a private temporary file and joins the write queue only after the upload is complete. A failed import rolls back the whole transaction.
+The answer has `name`, `rows`, `created`, `skipped`, `columns` (pairs of names and types), and `statement` (the statement that created the table, or `null`). The server needs free space and write access in the system temporary directory. It streams the body into a private temporary file and joins the write queue only after the upload is complete. A failed import rolls back the whole transaction.
 
 The [request limit](#limits) applies to the file, including a chunked upload. The upload and import share the time limit. Up to four imports can be in progress, including uploads and those waiting for the writer. A fifth receives `busy`.
 

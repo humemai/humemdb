@@ -263,14 +263,15 @@ def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
     try:
         while chunk := file.read(65536):
             sent += len(chunk)
-            if sent > before.st_size:
+            if before.st_size and sent > before.st_size:
                 break
             yield chunk
         after = os.fstat(file.fileno())
         named = os.stat(path)
     except (OSError, ValueError) as e:
         raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
-    if sent != before.st_size or stamp(before) != stamp(after) or stamp(before) != stamp(named):
+    # Some virtual filesystems report zero even for a nonempty regular file.
+    if (before.st_size and sent != before.st_size) or stamp(before) != stamp(after) or stamp(before) != stamp(named):
         raise refusal(
             embedded.DataError,
             f"{path} changed while it was imported: nothing was imported",

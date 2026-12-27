@@ -133,6 +133,8 @@ pub struct Rows {
     pub truncated: bool,
     /// The bytes of the rows, counted where [`crate::Limits::bytes`] limits them.
     size: u64,
+    /// The row being built has a text or blob that alone would pass that limit: it was not copied.
+    oversized: bool,
     /// The values, row after row, `width` of each.
     cells: Vec<Cell>,
     /// Every text, date, and datetime of the result, one after the other; `None` until the
@@ -169,6 +171,7 @@ impl Rows {
             last_insert_rowid: None,
             truncated: false,
             size: 0,
+            oversized: false,
             // room for the first row, so that a result of one row (an agent's usual) allocates
             // once for its values
             cells: Vec::with_capacity(width),
@@ -286,14 +289,31 @@ impl Rows {
             ValueRef::Null => Cell::Null,
             ValueRef::Integer(i) => Cell::Integer(i),
             ValueRef::Real(f) => Cell::Real(f),
-            ValueRef::Text(t) => {
+            ValueRef::Text(t) if self.fits(t.len()) => {
                 let (o, l) = self.push_sql_text(t)?;
                 Cell::Text(o, l)
             }
-            ValueRef::Blob(b) => Cell::Boxed(Box::new(Value::Blob(b.to_vec()))),
+            ValueRef::Blob(b) if self.fits(b.len()) => {
+                Cell::Boxed(Box::new(Value::Blob(b.to_vec())))
+            }
+            // the row is cut at its end
+            ValueRef::Text(_) | ValueRef::Blob(_) => Cell::Null,
         };
         self.cells.push(cell);
         Ok(())
+    }
+
+    /// Whether a text or blob of `len` bytes can still be part of the result, before it is
+    /// copied. Where not, the row being built is cut.
+    #[inline]
+    fn fits(&mut self, len: usize) -> bool {
+        let bytes = crate::limits::active().bytes;
+        if bytes != usize::MAX
+            && (self.truncated || len as u64 > (bytes as u64).saturating_sub(self.size))
+        {
+            self.oversized = true;
+        }
+        !self.oversized
     }
 
     fn push_sql_text(&mut self, t: &[u8]) -> Result<(u32, u32)> {
@@ -358,7 +378,7 @@ impl Rows {
     /// Whether the row just built is within the limits; its bytes are counted where there is a
     /// limit of them.
     fn within(&mut self, rows: usize, bytes: usize) -> bool {
-        if self.truncated || self.len() >= rows {
+        if self.truncated || self.oversized || self.len() >= rows {
             return false;
         }
         if bytes == usize::MAX {
@@ -402,7 +422,15 @@ fn value_size(v: &Value) -> usize {
         Value::Blob(b) => b.len(),
         Value::List(items) => items.iter().map(value_size).sum(),
         Value::Map(map) => map_size(map),
-        Value::Entity(e) => map_size(&e.to_map()),
+        // as the map it stands for, `Entity::to_map`, without making one
+        Value::Entity(e) => {
+            let properties: usize = e.properties().map(|(k, v)| k.len() + value_size(v)).sum();
+            let tag = match e.rel_type() {
+                Some(t) => "_type".len() + t.len(),
+                None => "_labels".len() + e.labels().iter().map(String::len).sum::<usize>(),
+            };
+            properties + tag
+        }
         _ => 8,
     }
 }
@@ -493,6 +521,25 @@ impl fmt::Debug for Row<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text or blob that alone would pass the byte limit is not copied (#998).
+    #[test]
+    fn a_value_over_the_byte_limit_is_not_copied() {
+        let limits = crate::Limits {
+            bytes: Some(100),
+            ..Default::default()
+        };
+        let _scope = limits.enter();
+        let big = vec![b'x'; 1 << 20];
+        let mut r = Rows::with_columns(vec!["a".into(), "b".into()].into());
+        for value in [ValueRef::Text(&big), ValueRef::Blob(&big)] {
+            r.push_sql(ValueRef::Text(b"kept until the cut")).unwrap();
+            r.push_sql(value).unwrap();
+            assert!(!r.end_row().unwrap());
+            assert!(r.truncated && r.is_empty());
+            assert!(r.text.as_ref().is_none_or(|t| t.capacity() < 1000));
+        }
+    }
 
     fn filled() -> Rows {
         let mut r = Rows::with_columns(vec!["a".into(), "b".into(), "c".into()].into());

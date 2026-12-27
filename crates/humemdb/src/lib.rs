@@ -1671,7 +1671,8 @@ impl Transaction<'_> {
         } else {
             "ROLLBACK TO humemdb_call; RELEASE humemdb_call"
         };
-        self.conn.execute_batch(sql)?;
+        // on SQLite's connection: the undo of a call that the time limit stopped is not stopped
+        self.conn.conn.execute_batch(sql)?;
         if !keep {
             // a rollback can bring back or remove a temp table or an attached database
             self.conn.seen.recheck.store(true, Ordering::Relaxed);
@@ -1699,7 +1700,7 @@ impl Transaction<'_> {
     /// back: a failed statement leaves the transaction and its earlier writes in place.
     pub fn cypher(&self, query: &str, params: &[(&str, Value)]) -> Result<Rows> {
         let query = without_mark(query);
-        self.statement(query, || {
+        self.statement(None, query, || {
             let read_only = !self.conn.writer;
             match self
                 .conn
@@ -1727,7 +1728,7 @@ impl Transaction<'_> {
     /// `BEGIN`, `COMMIT`, and `ROLLBACK`, and the savepoints of its Cypher, are prepared
     /// outside this.
     fn sql<T>(&self, sql: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.statement(sql, || {
+        self.statement(Some(sql), sql, || {
             let _caller = CallerSql::mark(&self.conn.seen.caller_in_block);
             run()
         })
@@ -1738,9 +1739,16 @@ impl Transaction<'_> {
     /// rolled it back by itself (a conflict clause such as `INSERT OR ROLLBACK`, or an error
     /// such as a full disk), the block is over from here on, and nothing after it runs outside
     /// the transaction.
-    fn statement<T>(&self, text: &str, run: impl FnOnce() -> Result<T>) -> Result<T> {
+    ///
+    /// `sql` is the SQL that it runs, `None` for Cypher, which `text` then is.
+    fn statement<T>(
+        &self,
+        sql: Option<&str>,
+        text: &str,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         self.conn.block_open()?;
-        let changes = self.conn.conn.total_changes();
+        limits::begin_call();
         let out = limits::check().and_then(|()| {
             failpoints::hit("tx.statement")?;
             run()
@@ -1751,8 +1759,7 @@ impl Transaction<'_> {
         if matches!(&out, Err(e) if e.code() == "timeout")
             && self.conn.writer
             && self.conn.in_transaction()
-            && (sql_kind(after_comments(text)) != Kind::Read
-                || self.conn.conn.total_changes() != changes)
+            && !sql.is_some_and(|sql| self.conn.only_reads(sql))
         {
             let _ = self.conn.rollback();
         }
@@ -2128,12 +2135,21 @@ impl Pool {
         held: Option<&Mutex<Option<Hold>>>,
         turn: Option<Turn<'_>>,
     ) -> Result<Lease<'_>> {
+        limits::begin_call();
         let mut idle = lock(&self.idle);
         // the block that held the writer when this began to wait for it, and since when
         let mut waited: Option<(u64, Instant)> = None;
         loop {
             // and ends the wait when the call's time is up ([`Limits::time`])
-            limits::check()?;
+            if let Err(e) = limits::check() {
+                // the wake-up that ended this wait may be the only one for a free connection
+                let waiting = idle.waiting > 0;
+                drop(idle);
+                if waiting {
+                    self.freed.notify_all();
+                }
+                return Err(e);
+            }
             let left_of_call = limits::left().unwrap_or(Duration::MAX);
             if (turn.is_some() || idle.next == 0)
                 && let Some(conn) = idle.conns.pop()
@@ -3726,6 +3742,11 @@ impl Connection {
             }
             _ => conn.progress_handler(limits::LIMIT_EVERY, Some(time_is_up))?,
         }
+        // from the commit of a write on, no time limit stops the call (#998)
+        conn.commit_hook(Some(|| {
+            limits::committed();
+            false
+        }))?;
         Ok(Connection {
             statements: statements::Statements::new(STATEMENTS),
             control: statements::Statements::new(CONTROL_STATEMENTS),
@@ -4890,6 +4911,7 @@ impl Connection {
 
     /// Ask the caller's check whether to stop, and stop the way SQLite stops a statement.
     fn poll_progress(&self) -> Result<()> {
+        limits::check()?;
         match &self.progress {
             Some(p) if (p.check)() => Err(interrupted()),
             _ => Ok(()),
@@ -4985,6 +5007,15 @@ impl Connection {
         // not a read after all: this statement is not kept
         st.discard();
         Ok(None)
+    }
+
+    /// Whether SQLite says of every statement of `sql` that it does not write. `false` where it
+    /// cannot say: a text that does not prepare, and a PRAGMA, which preparing can already set.
+    fn only_reads(&self, sql: &str) -> bool {
+        statements_of(sql).iter().all(|part| {
+            first_word(part).as_deref() != Some("PRAGMA")
+                && self.conn.prepare(part).is_ok_and(|st| st.readonly())
+        })
     }
 
     /// Record that SQLite rolled the block's transaction back at this statement.
@@ -6670,6 +6701,64 @@ fn notice(n: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
+
+    /// A waiter for a connection that is woken as its time is up passes the wake-up on (#998).
+    #[test]
+    fn a_waiter_whose_time_is_up_wakes_the_next() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("humemdb-wake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let options = super::Options {
+            readers: 1,
+            duckdb: false,
+            ..Default::default()
+        };
+        let db = Database::open_with(dir.join("a.db"), options).unwrap();
+        let pool = &db.shared.readers;
+        let held = db.reader().unwrap().unwrap();
+        let waiting = |n: usize| {
+            while lock(&pool.idle).waiting < n {
+                std::thread::yield_now();
+            }
+        };
+        let (got, woke) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let time = Duration::from_millis(500);
+            let limits = crate::Limits {
+                time: Some(time),
+                ..Default::default()
+            };
+            let db = &db;
+            let first = s.spawn(move || limits.run(|| db.reader().map(drop)));
+            // the first to wait is the first that is woken
+            waiting(1);
+            let by = Instant::now() + time;
+            s.spawn(move || {
+                let lease = db.reader();
+                let _ = got.send(lease.is_ok());
+            });
+            waiting(2);
+            {
+                // the connection comes back before the first one's time is up, and the lock is
+                // kept until after it: the woken thread finds both
+                let mut held = held;
+                let mut idle = lock(&pool.idle);
+                idle.conns.extend(held.slot.take());
+                pool.freed.notify_one();
+                std::thread::sleep(by.saturating_duration_since(Instant::now()) + time / 10);
+                drop(idle);
+                // its connection is back already, and dropping it would wake a second thread
+                std::mem::forget(held);
+            }
+            assert_eq!(first.join().unwrap().unwrap_err().code(), "timeout");
+            let second = woke.recv_timeout(Duration::from_secs(10));
+            // so that a waiter left asleep ends, and the test with it
+            pool.freed.notify_all();
+            assert_eq!(second, Ok(true), "the second waiter was not woken");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_text_is_cut_into_its_statements_where_sqlite_says_they_end() {

@@ -349,15 +349,6 @@ pub struct CopyWork {
     pub build_ns: u64,
 }
 
-/// Hold the DuckDB database of the copy in `slot` to `memory` bytes, 0 for DuckDB's own limit.
-fn hold_memory(duck: &duckdb::Connection, memory: u64) -> Result<()> {
-    if memory == 0 {
-        return Ok(());
-    }
-    duck.execute_batch(&format!("SET memory_limit = '{memory}B'"))
-        .map_err(duck_error)
-}
-
 impl State {
     /// The state of a database whose copy takes at most `memory` bytes.
     pub(crate) fn with_memory(memory: Option<u64>) -> State {
@@ -367,8 +358,9 @@ impl State {
         state
     }
 
-    fn memory(&self) -> u64 {
-        self.13.load(std::sync::atomic::Ordering::Relaxed)
+    /// [`Options::duckdb_memory`](crate::Options::duckdb_memory).
+    fn memory(&self) -> Option<u64> {
+        Some(self.13.load(std::sync::atomic::Ordering::Relaxed)).filter(|&m| m > 0)
     }
 
     pub(crate) fn keeps_log(&self) -> bool {
@@ -774,11 +766,11 @@ fn copy_files(path: &Path) -> Vec<PathBuf> {
 /// Remove the files of the copy at `path`, under its lock ([`Error::Busy`] when another process holds it). As
 /// everywhere, a file that is not shown to be of this code stays; the others go, and then the call says so. All stay
 /// while another process has the copy open, whose queries may have temporary files.
-fn discard_copy(path: &Path) -> Result<()> {
+fn discard_copy(path: &Path, memory: Option<u64>) -> Result<()> {
     let _lock = lock_file(path)?;
     let mut stays = Ok(());
     for p in [path.to_owned(), with_suffix(path, ".building")] {
-        match open_existing(&p, true) {
+        match open_existing(&p, true, memory) {
             Ok(Some(old)) => {
                 drop(old);
                 remove_copy(&p);
@@ -817,8 +809,8 @@ fn remove_copy(path: &Path) {
 }
 
 /// The copy's file, opened for writing, with the exact aggregates of #678 registered.
-fn open_duck(path: &Path) -> std::result::Result<Duck, duckdb::Error> {
-    Duck::open(Some(path), false)
+fn open_duck(path: &Path, memory: Option<u64>) -> std::result::Result<Duck, duckdb::Error> {
+    Duck::open(Some(path), false, memory)
 }
 
 /// Whether `sql` is one statement by its text alone: only `;` ends a statement, and DuckDB splits only a `PIVOT` by
@@ -1030,9 +1022,9 @@ impl Database {
                     if refused.is_some() {
                         // the read stays off the copy whatever becomes of its files: the refusal is its answer
                         let _ = self.drop_capture(&path, &mut slot);
-                        let _ = discard_copy(&path);
+                        let _ = discard_copy(&path, self.shared.analytics.memory());
                     } else {
-                        discard_copy(&path)?;
+                        discard_copy(&path, self.shared.analytics.memory())?;
                     }
                 }
             }
@@ -1939,7 +1931,7 @@ impl Database {
         // only a file that shows itself to be a copy of this code: any other is left where it is, as is one that
         // DuckDB would not open under this name
         if self.copy_home().is_ok()
-            && let Ok(Some(old)) = open_existing(path, true)
+            && let Ok(Some(old)) = open_existing(path, true, self.shared.analytics.memory())
         {
             drop(old);
             remove_copy(path);
@@ -2142,11 +2134,7 @@ impl Database {
                 return rebuild();
             }
             if slot.is_none() {
-                let found = open_existing(path, false)?;
-                if let Some(s) = found.as_ref() {
-                    hold_memory(&s.duck, self.shared.analytics.memory())?;
-                }
-                *slot = found;
+                *slot = open_existing(path, false, self.shared.analytics.memory())?;
             }
             // so far behind that a rebuild costs less: the router starts the background build
             if let Some(s) = slot.as_ref()
@@ -2194,7 +2182,7 @@ impl Database {
             }
             if crate::copy_mode::any_wider(file, &copy_files(path)) {
                 *slot = None;
-                discard_copy(path)?;
+                discard_copy(path, self.shared.analytics.memory())?;
             }
         }
         for _ in 0..4 {
@@ -2328,6 +2316,16 @@ impl Database {
         wait: std::time::Duration,
         between: &dyn Fn() -> bool,
     ) -> Result<()> {
+        // the writer's turns that it takes are not a new call of the caller's
+        crate::limits::aside(|| self.trim_batches(watermark, wait, between))
+    }
+
+    fn trim_batches(
+        &self,
+        watermark: i64,
+        wait: std::time::Duration,
+        between: &dyn Fn() -> bool,
+    ) -> Result<()> {
         crate::failpoints::hit("log.mid_truncate")?;
         // not the writer's connection: `changes()` and `total_changes()` are counted per connection, and the caller
         // reads them on the writer's
@@ -2448,6 +2446,14 @@ impl Database {
     /// prefix are left out of it), so the programs compiled for the schema before are the programs of the schema after
     /// (#780): they are kept for the new version before the commit, so that no call sees it without them.
     fn in_schema_change<T>(
+        &self,
+        c: &Connection,
+        body: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        crate::limits::aside(|| self.schema_change(c, body))
+    }
+
+    fn schema_change<T>(
         &self,
         c: &Connection,
         body: impl FnOnce(&Connection) -> Result<T>,
@@ -2941,11 +2947,7 @@ fn step(
         *slot = None;
     }
     if slot.is_none() {
-        let found = open_existing(path, false)?;
-        if let Some(s) = found.as_ref() {
-            hold_memory(&s.duck, state.memory())?;
-        }
-        *slot = found;
+        *slot = open_existing(path, false, state.memory())?;
     }
     let usable = slot.as_ref().is_some_and(|s| {
         s.epoch == epoch
@@ -3128,11 +3130,11 @@ fn not_ours(path: &Path, why: &str) -> Error {
 /// removed only under that lock, and its format is read again under it: another process may have
 /// published the new copy between the first look and the removal, and that file must stay. Without
 /// the lock, the call takes it without waiting ([`Error::Busy`] when another process holds it).
-fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
+fn open_existing(path: &Path, locked: bool, memory: Option<u64>) -> Result<Option<Sidecar>> {
     if !path.exists() {
         return Ok(None);
     }
-    let open = |read_only: bool| match Duck::open(Some(path), read_only) {
+    let open = |read_only: bool| match Duck::open(Some(path), read_only, memory) {
         Ok(d) => Ok(d),
         Err(e) => {
             let text = e.to_string();
@@ -3194,7 +3196,7 @@ fn open_existing(path: &Path, locked: bool) -> Result<Option<Sidecar>> {
                 return Ok(None);
             }
             let _lock = lock_file(path)?;
-            open_existing(path, true)
+            open_existing(path, true, memory)
         }
     }
 }
@@ -3516,7 +3518,7 @@ fn rebuild(
     high: i64,
     go_on: &dyn Fn() -> Result<()>,
     mark: &dyn Fn(&str) -> Result<String>,
-    memory: u64,
+    memory: Option<u64>,
 ) -> Result<()> {
     // close and drop what is open, so that nothing of this process holds the old file
     *slot = None;
@@ -3525,7 +3527,7 @@ fn rebuild(
     // under the lock a staging file is left over from a build that died: it goes if it is a copy of
     // this code, and anything else stops the call
     let staged_wal = duck_beside(&new, ".wal");
-    if open_existing(&new, true)?.is_none() && staged_wal.exists() {
+    if open_existing(&new, true, memory)?.is_none() && staged_wal.exists() {
         // a log beside a staging file that is not there is not shown to be ours
         return Err(not_ours(
             &staged_wal,
@@ -3543,7 +3545,7 @@ fn rebuild(
         // process that died between creating it and writing the mark, is ours by that name and goes here (#787).
         remove_copy(&making);
         {
-            let first = open_duck(&making).map_err(duck_error)?;
+            let first = open_duck(&making, memory).map_err(duck_error)?;
             crate::failpoints::hit("rebuild.after_create")?;
             first
                 .execute_batch(&format!(
@@ -3554,8 +3556,7 @@ fn rebuild(
         }
         std::fs::rename(&making, &new)
             .map_err(|e| Error::Open(format!("the analytical copy: {e}").into()))?;
-        let duck = open_duck(&new).map_err(duck_error)?;
-        hold_memory(&duck, memory)?;
+        let duck = open_duck(&new, memory).map_err(duck_error)?;
         for t in tables {
             let defs: Vec<String> = t
                 .columns
@@ -3598,7 +3599,7 @@ fn rebuild(
     };
     crate::failpoints::hit("rebuild.before_publish")?;
     // an old copy of this code goes; a file that is not ours stops the call
-    if let Some(old) = open_existing(path, true)? {
+    if let Some(old) = open_existing(path, true, memory)? {
         drop(old);
         remove_copy(path);
     }
@@ -3609,8 +3610,7 @@ fn rebuild(
         .map_err(|e| Error::Open(format!("the analytical copy: {e}").into()))?;
     crate::failpoints::hit("rebuild.after_swap")?;
     remove_logs(&new);
-    let duck = open_duck(path).map_err(duck_error)?;
-    hold_memory(&duck, memory)?;
+    let duck = open_duck(path, memory).map_err(duck_error)?;
     *slot = Some(Sidecar {
         epoch: epoch.to_owned(),
         schema_version,
@@ -4201,7 +4201,7 @@ mod tests {
             let e = error(&plain, sql);
             assert!(e.contains("127.0.0.1:1"), "{sql}: {e}");
         }
-        let copy = super::open_duck(&dir.join("copy.duckdb")).unwrap();
+        let copy = super::open_duck(&dir.join("copy.duckdb"), None).unwrap();
         copy.execute_batch(&away("copy")).unwrap();
         let refused = |sql: &str| {
             let e = error(&copy, sql);
@@ -4269,7 +4269,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = |name: &str| dir.join(name).display().to_string();
         std::fs::write(file("in.json"), "{\"x\":1}\n").unwrap();
-        let copy = super::open_duck(&dir.join("copy.duckdb")).unwrap();
+        let copy = super::open_duck(&dir.join("copy.duckdb"), None).unwrap();
         let none = |c: &duckdb::Connection| {
             c.execute_batch(&format!(
                 "SET extension_directory = '{}'; CREATE TEMP TABLE t (x BIGINT)",
@@ -4369,7 +4369,7 @@ mod tests {
         assert!(sum(&db).contains("Integer(29)"));
         drop(db);
         // and the access to other files is off there too
-        let copy = super::open_duck(&dir.join("c?d.duckdb")).unwrap();
+        let copy = super::open_duck(&dir.join("c?d.duckdb"), None).unwrap();
         let open: bool = copy
             .query_row(
                 "SELECT current_setting('enable_external_access')",
@@ -4417,7 +4417,7 @@ mod tests {
         // the copy loses a row that the log does not know of: its catch-up applies the pending
         // change, and then it has two rows where SQLite has three
         {
-            let duck = super::open_duck(&super::sidecar_path(&dir.join("g.db"))).unwrap();
+            let duck = super::open_duck(&super::sidecar_path(&dir.join("g.db")), None).unwrap();
             duck.execute_batch("DELETE FROM hdb.t WHERE id = 1; CHECKPOINT")
                 .unwrap();
         }
@@ -4464,7 +4464,7 @@ mod tests {
         std::fs::copy(&copy, &published).unwrap();
         {
             // a mark that only this file has: a copy that is built again does not carry it
-            let duck = super::open_duck(&published).unwrap();
+            let duck = super::open_duck(&published, None).unwrap();
             duck.execute_batch(&format!(
                 "INSERT INTO {} VALUES ('marker', 'published'); CHECKPOINT",
                 super::META
@@ -4472,7 +4472,7 @@ mod tests {
             .unwrap();
         }
         {
-            let duck = super::open_duck(&copy).unwrap();
+            let duck = super::open_duck(&copy, None).unwrap();
             duck.execute_batch(&format!(
                 "UPDATE {} SET v = '2' WHERE k = 'format'",
                 super::META
@@ -4492,7 +4492,7 @@ mod tests {
         let (rows, _) = db.analytical_at(sql, &[]).unwrap();
         assert_eq!(rows.len(), 1);
         drop(db);
-        let duck = super::open_duck(&copy).unwrap();
+        let duck = super::open_duck(&copy, None).unwrap();
         let marker: String = duck
             .query_row(
                 &format!("SELECT v FROM {} WHERE k = 'marker'", super::META),

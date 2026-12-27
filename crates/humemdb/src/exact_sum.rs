@@ -866,7 +866,13 @@ impl std::ops::Deref for Duck {
 impl Duck {
     /// Opens (or creates) the file, or a database in memory for `None`, and registers the functions
     /// (not in a read only database, which takes no new function and whose reads do not use them).
-    pub fn open(path: Option<&std::path::Path>, read_only: bool) -> Result<Duck, duckdb::Error> {
+    /// `memory` is the most bytes that the database takes, `None` for DuckDB's own limit. It holds
+    /// from the open on, the replay of the log included.
+    pub fn open(
+        path: Option<&std::path::Path>,
+        read_only: bool,
+        memory: Option<u64>,
+    ) -> Result<Duck, duckdb::Error> {
         use std::ffi::CString;
         let fail = |text: String| {
             duckdb::Error::DuckDBFailure(ffi::Error::new(ffi::DuckDBError), Some(text))
@@ -901,6 +907,10 @@ impl Duck {
             let mut ok = true;
             if read_only {
                 ok = ok && set(c"access_mode", c"READ_ONLY") == ffi::DuckDBSuccess;
+            }
+            if let Some(memory) = memory {
+                let memory = CString::new(format!("{memory}B")).expect("digits and a B");
+                ok = ok && set(c"memory_limit", &memory) == ffi::DuckDBSuccess;
             }
             let mut db: ffi::duckdb_database = std::ptr::null_mut();
             let mut c_err: *mut std::os::raw::c_char = std::ptr::null_mut();
@@ -968,13 +978,23 @@ mod tests {
         super::warm_up().unwrap();
     }
 
+    /// The memory limit holds from the open on, so that the replay of a log is inside it (#998).
+    #[test]
+    fn an_open_takes_the_memory_limit() {
+        let duck = super::Duck::open(None, false, Some(500_000_000)).unwrap();
+        let limit: String = duck
+            .query_row("SELECT current_setting('memory_limit')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(limit, "476.8 MiB");
+    }
+
     /// A fork holds the lock that every open of DuckDB takes (#885): an open waits until the fork is over.
     #[test]
     fn an_open_of_duckdb_waits_for_a_fork() {
         // warmed up before the locks are taken, so that only the lock explains the wait below
-        drop(super::Duck::open(None, false).unwrap());
+        drop(super::Duck::open(None, false, None).unwrap());
         let locks = crate::lock_for_fork();
-        let open = std::thread::spawn(|| drop(super::Duck::open(None, false).unwrap()));
+        let open = std::thread::spawn(|| drop(super::Duck::open(None, false, None).unwrap()));
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(!open.is_finished(), "the open did not wait");
         drop(locks);
@@ -1175,7 +1195,7 @@ mod tests {
     }
 
     fn duck() -> Duck {
-        Duck::open(None, false).unwrap()
+        Duck::open(None, false, None).unwrap()
     }
 
     /// `threads`, `async_threads`, and whether DuckDB may install, load, or fetch an extension, or reach a file of

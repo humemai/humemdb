@@ -30,9 +30,11 @@ In Rust, `limits.run(|| db.query(sql, &[]))`, or `let _scope = limits.enter();`.
 |---|---|---|
 | `timeout` (seconds) | `Limits::time` | Stops the call with the code `timeout` when the time is up. |
 | `max_rows` | `Limits::rows` | Cuts each result after that many rows. |
-| `max_bytes` | `Limits::bytes` | Cuts each result before the row that would pass that size: texts and blobs count their length, every other value 8 bytes. |
+| `max_bytes` | `Limits::bytes` | Cuts each result before the row that would pass that size, counted as below. |
 
-The time is counted from entering the block, so put one call in it for a limit per call. It covers the wait for the writer and for a free reader connection, and it stops SQLite and DuckDB. A write that it stops is rolled back whole; in a transaction block, the block's transaction is rolled back. SQLite looks at the clock between instructions, and one instruction, such as a large sort, can run past the time.
+The size of a result counts the bytes of its texts and blobs, and 8 for each other value. A date or a datetime is a text. A list, a map, a node, or a relationship counts what is in it, its keys and labels as texts.
+
+The time is counted from entering the block, so put one call in it for a limit per call. It covers the wait for the writer and for a free reader connection, and it stops SQLite and DuckDB. A call that reports `timeout` has stored nothing of its write. Once a call has committed, the time limit no longer stops it: it reports success, and in a script that commits part of the way, the statements after the commit run without a limit. In a transaction block, a time limit that stops a SQL statement that only reads leaves the block open; one that stops any other statement, a Cypher statement included, rolls the block's transaction back. SQLite looks at the clock between instructions, and one instruction, such as a large sort, can run past the time.
 
 A cut result says so: `truncated` is `True` on the cursor or the Cypher result (Rust: `Rows::truncated`). A read stops at the limit. A statement that writes is never cut: it runs to its end, its counters are complete, and only the rows it returns are cut.
 

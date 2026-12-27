@@ -4,16 +4,20 @@ tests that make Arrow data need pyarrow (`uv run --with pyarrow pytest`); withou
 skipped."""
 
 import array
+import contextlib
 import datetime
 import decimal
+import enum
 import struct
 import subprocess
 import sys
 import textwrap
 
+import httpx2
 import pytest
 
 import humemdb
+from humemdb.testing import server
 
 
 @pytest.fixture
@@ -22,10 +26,16 @@ def pa():
 
 
 @pytest.fixture
-def conn(path):
-    c = humemdb.connect(str(path))
-    yield c
-    c.close()
+def conn(path, request):
+    if getattr(request, "param", "file") == "url":
+        with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
+            yield c
+    else:
+        with contextlib.closing(humemdb.connect(str(path))) as c:
+            yield c
+
+
+both = pytest.mark.parametrize("conn", ["file", "url"], indirect=True)
 
 
 def count(c, table):
@@ -40,6 +50,15 @@ def floats(*xs):
     return struct.pack(f"{len(xs)}f", *xs)
 
 
+@both
+def test_arrow_uses_the_string_value_of_an_enum(conn, pa):
+    class Label(str, enum.Enum):
+        PERSON = "person"
+
+    assert conn.import_arrow(pa.table({"id": [1]}), node=Label.PERSON, key="id").name == "person"
+
+
+@both
 def test_every_type_and_its_null_is_stored(conn, pa):
     utc = datetime.timezone.utc
     seoul = datetime.timezone(datetime.timedelta(hours=9))
@@ -96,6 +115,7 @@ def test_every_type_and_its_null_is_stored(conn, pa):
     assert empty == (None,) * len(cases)
 
 
+@both
 def test_dates_and_datetimes_of_a_node_label_are_cypher_dates(conn, pa):
     utc = datetime.timezone.utc
     day = datetime.date(2026, 1, 31)
@@ -116,6 +136,7 @@ def test_dates_and_datetimes_of_a_node_label_are_cypher_dates(conn, pa):
     assert row == [{"day": day, "at": at, "local": local, "raw": b"\x01"}]
 
 
+@both
 def test_a_stream_of_several_batches_and_a_sliced_batch(conn, pa):
     schema = pa.schema([("id", pa.int64()), ("name", pa.string()), ("v", pa.list_(pa.float32(), 2))])
 
@@ -138,6 +159,7 @@ def test_a_stream_of_several_batches_and_a_sliced_batch(conn, pa):
     assert got == [(i, f"n{i}", floats(i, i)) for i in (100_005, 100_006, 100_007, 300_009)]
 
 
+@both
 def test_an_error_in_a_late_batch_rolls_everything_back(conn, pa):
     schema = pa.schema([("id", pa.int64())])
     good = [pa.record_batch([list(range(i, i + 8000))], schema=schema) for i in (0, 8000, 16000)]
@@ -146,6 +168,8 @@ def test_an_error_in_a_late_batch_rolls_everything_back(conn, pa):
     with pytest.raises(humemdb.DataError, match="row 24002: .*UNIQUE"):
         conn.import_arrow(reader, table="t", key="id")
     assert "t" not in tables(conn)
+    if hasattr(conn, "url"):
+        return
 
     conn.execute("CREATE TABLE u(id INTEGER PRIMARY KEY)")
     with conn.transaction():
@@ -156,6 +180,7 @@ def test_an_error_in_a_late_batch_rolls_everything_back(conn, pa):
     assert conn.execute("SELECT id FROM u ORDER BY id").fetchall() == [(-2,), (-1,)]
 
 
+@both
 def test_a_stream_that_raises_keeps_nothing(conn, pa):
     schema = pa.schema([("id", pa.int64())])
 
@@ -169,6 +194,7 @@ def test_a_stream_that_raises_keeps_nothing(conn, pa):
     assert not conn.in_transaction
 
 
+@both
 def test_a_ctrl_c_in_the_stream_is_a_keyboard_interrupt(conn, pa):
     schema = pa.schema([("id", pa.int64())])
 
@@ -223,6 +249,7 @@ def test_a_stream_cannot_use_the_connection_inside_its_block(conn, pa):
     ],
     ids=["decimal", "struct", "list", "float64-vector", "duration", "time", "dictionary-of-int"],
 )
+@both
 def test_another_type_is_refused_with_the_column_name(conn, pa, make):
     data = pa.table({"id": [1], "odd": make(pa)})
     with pytest.raises(humemdb.ProgrammingError, match="column odd: import_arrow does not take"):
@@ -240,12 +267,14 @@ def test_another_type_is_refused_with_the_column_name(conn, pa, make):
         (lambda pa: pa.array([2**30], pa.date32()), "out of range|outside 0 to 9999"),
     ],
 )
+@both
 def test_a_value_that_cannot_be_stored_names_its_row_and_column(conn, pa, make, message):
     with pytest.raises(humemdb.DataError, match=f"row 1: column odd: .*({message})"):
         conn.import_arrow(pa.table({"odd": make(pa)}), table="t")
     assert "t" not in tables(conn)
 
 
+@both
 def test_an_existing_table_keeps_its_types_and_on_conflict(conn, pa):
     conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n REAL, s TEXT, note TEXT DEFAULT 'kept')")
     assert conn.import_arrow(pa.table({"id": [1], "n": [2], "s": [1.5]}), table="t").created is False
@@ -268,6 +297,7 @@ def test_an_existing_table_keeps_its_types_and_on_conflict(conn, pa):
         conn.import_arrow(pa.table({"id": [float("nan")]}), table="r")
 
 
+@both
 def test_a_document_may_have_more_keys_than_a_table_has_columns(conn, pa):
     wide = pa.table({f"k{i}": [i] for i in range(2001)})
     assert conn.import_arrow(wide, documents="d").rows == 1
@@ -275,6 +305,7 @@ def test_a_document_may_have_more_keys_than_a_table_has_columns(conn, pa):
         conn.import_arrow(wide, table="t")
 
 
+@both
 def test_documents_and_a_graph_with_vectors(conn, pa):
     docs = pa.table(
         {
@@ -316,6 +347,7 @@ def test_documents_and_a_graph_with_vectors(conn, pa):
     assert nearest.data() == [{"name": "Grace"}]
 
 
+@both
 def test_the_calls_that_are_wrong(conn, pa):
     data = pa.table({"id": [1]})
     with pytest.raises(humemdb.ProgrammingError, match="exactly one"):
@@ -326,6 +358,89 @@ def test_the_calls_that_are_wrong(conn, pa):
         conn.import_arrow(data, table="t", on_conflict="merge")
     with pytest.raises(humemdb.DataError, match="repeated column name `id`"):
         conn.import_arrow(pa.table([[1], [2]], names=["id", "id"]), table="t")
+
+
+def test_upload_slices_wide_and_large_arrow_batches(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    booleans = pa.record_batch([pa.nulls(1_000_000, pa.bool_())] * 9, names=[f"f{i}" for i in range(9)])
+    binary = pa.record_batch([pa.array([b"t" * 1024] * 34000)], names=["v"])
+    for batch in (booleans, binary):
+        parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+        assert len(parts) > 1
+        assert sum(part.num_rows for part in parts) == batch.num_rows
+        assert all(part.num_rows * part.num_columns <= 8 << 20 and part.nbytes <= 32 << 20 for part in parts)
+
+
+@pytest.mark.parametrize("kind", ["string_view", "binary_view"])
+def test_a_sliced_view_sends_only_its_own_bytes(pa, kind):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    value = "t" * 128
+    batch = pa.record_batch([pa.array([value] * 100, type=getattr(pa, kind)()).slice(0, 1)], names=["v"])
+    (part,) = _arrow_batches(pa, batch, _arrow_schema(pa, batch.schema))
+    assert part.nbytes < 200
+
+
+def test_large_first_rows_do_not_split_the_rest_into_single_rows(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    data = pa.array([b"a" * (16 << 20), b"b" * (16 << 20)] + [b"x"] * 500)
+    batch = pa.record_batch([data], names=["v"])
+    parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+    assert len(parts) < 10
+    assert sum(part.num_rows for part in parts) == batch.num_rows
+
+
+def test_arrow_batch_limits_include_tensor_storage_and_exclude_dictionary_messages(pa):
+    from humemdb._client import _arrow_batches, _arrow_schema
+
+    ty = pa.fixed_shape_tensor(pa.float32(), [2])
+    tensor = pa.ExtensionArray.from_storage(ty, pa.nulls(3_500_000, type=ty.storage_type))
+    batch = pa.record_batch([tensor], names=["v"])
+    parts = list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))
+    assert len(parts) > 1
+    assert all(part.num_rows * 3 <= 8 << 20 for part in parts)
+
+    words = pa.DictionaryArray.from_arrays(pa.array([0, 0]), pa.array(["x" * (16 << 20)]))
+    batch = pa.record_batch([words, words], names=["a", "b"])
+    assert len(list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))) == 1
+
+
+def test_the_server_imports_nulls_without_unused_schema_metadata(path, pa):
+    data = pa.table({"a": pa.nulls(3)}).replace_schema_metadata({"unused": "x" * (1 << 20)})
+    with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
+        assert c.import_arrow(data, table="t").rows == 3
+        assert c.execute("SELECT a FROM t").fetchall() == [(None,)] * 3
+
+
+def test_a_server_cursor_keeps_its_own_error(path, pa):
+    with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:
+        with pytest.raises(humemdb.NotSupportedError, match="fetchall"):
+            c.import_arrow(c.execute("SELECT 1 AS id"), table="t")
+
+
+def test_the_server_needs_a_complete_uncompressed_arrow_stream(path, pa):
+    data = pa.table({"id": [1, 2]})
+
+    def encode(compression):
+        sink = pa.BufferOutputStream()
+        options = pa.ipc.IpcWriteOptions(compression=compression)
+        with pa.ipc.new_stream(sink, data.schema, options=options) as stream:
+            stream.write_table(data)
+        return sink.getvalue().to_pybytes()
+
+    complete = encode(None)
+    with server(path) as running:
+        headers = {"Authorization": f"Bearer {running.token}"}
+        url = running.url + "/v1/import?format=arrow&table=t&key=id"
+        for body in (complete[:-8], complete + b"extra", encode("zstd")):
+            answer = httpx2.post(url, headers=headers, content=body)
+            assert answer.status_code == 400
+            assert answer.json()["error"]["code"] == "data"
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            assert "t" not in tables(conn)
+            assert conn.import_arrow(data, table="t", key="id").rows == 2
 
 
 def test_an_object_without_the_stream_is_refused(conn):

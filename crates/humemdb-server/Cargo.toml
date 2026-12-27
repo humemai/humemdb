@@ -16,19 +16,30 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+# Move these with the Arrow dependencies of the Python package. IPC only, without compression.
+arrow-array = { version = "=60.2.0", default-features = false }
+arrow-buffer = { version = "=60.2.0", default-features = false }
+arrow-ipc = { version = "=60.2.0", default-features = false }
+arrow-schema = { version = "=60.2.0", default-features = false }
+chrono = { version = "=0.4.46", default-features = false, features = ["alloc"] }
+flatbuffers = "25.12.19"
 # No default features: HTTP/1 only, and none of axum's JSON, form, or logging parts.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.23.1"
 getrandom = "0.4.4"
+http-body-util = "0.1.5"
 humemdb = { path = "../humemdb" }
 # Reads the labels and relationship types of /v1/schema from the graph that the engine writes out.
 humemdb-cypher = { path = "../humemdb-cypher" }
+percent-encoding = "2.3.2"
 rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # float_roundtrip: a float of a request is the one that was sent, to the last bit, as in a parameter
 # of the embedded library.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
-tokio = { version = "1.55.0", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
+serde_urlencoded = "0.7.1"
+tempfile = "3.27.0"
+tokio = { version = "1.55.0", features = ["fs", "io-util", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [features]
 analytics = ["humemdb/analytics"]

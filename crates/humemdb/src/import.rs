@@ -17,7 +17,7 @@ use std::cell::{Cell as StdCell, RefCell};
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::Hasher;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -51,6 +51,16 @@ pub enum Format {
 }
 
 impl Format {
+    /// The name used by the Python client and the server.
+    #[doc(hidden)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::JsonLines => "jsonl",
+            Self::JsonArray => "json",
+        }
+    }
+
     /// The format that a file name's extension says.
     pub fn from_path(path: &Path) -> Result<Format> {
         match path
@@ -114,6 +124,104 @@ pub struct ImportOptions {
     pub on_conflict: OnConflict,
 }
 
+/// The named arguments of the Python and HTTP imports.
+#[doc(hidden)]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportArgs {
+    pub table: Option<String>,
+    pub documents: Option<String>,
+    pub node: Option<String>,
+    pub relationship: Option<String>,
+    pub key: Option<String>,
+    pub source: Option<String>,
+    pub target: Option<String>,
+    pub source_key: Option<String>,
+    pub target_key: Option<String>,
+    pub format: Option<String>,
+    pub on_conflict: Option<String>,
+}
+
+impl ImportArgs {
+    pub fn options(self) -> std::result::Result<ImportOptions, String> {
+        let Self {
+            table,
+            documents,
+            node,
+            relationship,
+            key,
+            source,
+            target,
+            source_key,
+            target_key,
+            format,
+            on_conflict,
+        } = self;
+        let wrong = |m: &str| m.to_owned();
+        let named = [&table, &documents, &node, &relationship]
+            .iter()
+            .filter(|n| n.is_some())
+            .count();
+        if named != 1 {
+            return Err(wrong(
+                "name what is imported with exactly one of table=, documents=, node=, or relationship=",
+            ));
+        }
+        if key.is_some() && table.is_none() && node.is_none() {
+            return Err(wrong("key= is for table= and node="));
+        }
+        if (source.is_some() || target.is_some() || source_key.is_some() || target_key.is_some())
+            && relationship.is_none()
+        {
+            return Err(wrong(
+                "source=, target=, source_key=, and target_key= are for relationship=",
+            ));
+        }
+        let kind = if let Some(name) = table {
+            Kind::Table { name, key }
+        } else if let Some(name) = documents {
+            Kind::Documents { name }
+        } else if let Some(label) = node {
+            Kind::Node { label, key }
+        } else {
+            Kind::Relationship {
+                name: relationship.unwrap_or_default(),
+                source,
+                target,
+                source_key: source_key.unwrap_or_else(|| "src".to_owned()),
+                target_key: target_key.unwrap_or_else(|| "dst".to_owned()),
+            }
+        };
+
+        let format = match format.as_deref() {
+            None => None,
+            Some("csv") => Some(Format::Csv),
+            Some("jsonl") => Some(Format::JsonLines),
+            Some("json") => Some(Format::JsonArray),
+            Some(other) => {
+                return Err(wrong(&format!(
+                    "format= is 'csv', 'jsonl', or 'json', not '{other}'"
+                )));
+            }
+        };
+        let on_conflict = match on_conflict.as_deref() {
+            None | Some("fail") => OnConflict::Fail,
+            Some("ignore") => OnConflict::Ignore,
+            Some("replace") => OnConflict::Replace,
+            Some(other) => {
+                return Err(wrong(&format!(
+                    "on_conflict= is 'fail', 'ignore', or 'replace', not '{other}'"
+                )));
+            }
+        };
+        Ok(ImportOptions {
+            kind,
+            format,
+            on_conflict,
+        })
+    }
+}
+
 /// What an import did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Imported {
@@ -168,10 +276,41 @@ pub trait RowSource {
     fn next_row(&mut self) -> Result<Option<Vec<Value>>>;
 }
 
+/// Reopen a local path to check that it still names the same file. An upload has only
+/// a private handle, which is rewound for each pass.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Path(&'a Path),
+    Upload(&'a File),
+}
+
+impl<'a> Input<'a> {
+    fn open(self) -> Result<(File, Stamp)> {
+        let Self::Upload(upload) = self else {
+            return open(self.name());
+        };
+        let read = |e| data(format!("cannot read the upload: {e}"));
+        let mut file = upload.try_clone().map_err(read)?;
+        file.rewind().map_err(read)?;
+        let meta = file.metadata().map_err(read)?;
+        if !meta.is_file() {
+            return Err(not_regular(self.name()));
+        }
+        Ok((file, stamp_of(&meta)))
+    }
+
+    fn name(self) -> &'a Path {
+        match self {
+            Self::Path(path) => path,
+            Self::Upload(_) => Path::new("the upload"),
+        }
+    }
+}
+
 /// Where the rows of one import come from.
 enum Source<'a> {
     /// A file, and a call between its two passes (a test changes the file there).
-    File(&'a Path, &'a dyn Fn()),
+    File(Input<'a>, &'a dyn Fn()),
     Rows(&'a mut dyn RowSource),
 }
 
@@ -230,7 +369,21 @@ pub(crate) fn import_file<H: Host>(
     path: &Path,
     options: &ImportOptions,
 ) -> Result<Imported> {
-    run(h, Source::File(path, &|| {}), options)
+    run(h, Source::File(Input::Path(path), &|| {}), options)
+}
+
+/// An upload has no path from which to infer the format.
+pub(crate) fn import_upload<H: Host>(
+    h: &H,
+    file: &File,
+    options: &ImportOptions,
+) -> Result<Imported> {
+    if options.format.is_none() {
+        return Err(Error::Misuse(
+            "an upload needs format=csv, jsonl, or json".into(),
+        ));
+    }
+    run(h, Source::File(Input::Upload(file), &|| {}), options)
 }
 
 /// [`import_file`] of the rows of a [`RowSource`].
@@ -1079,13 +1232,14 @@ fn finish(line: u64, field: &mut Vec<u8>, quoted: bool) -> Result<Option<String>
 /// Read the file once, calling `f` with the header (CSV only) and then every row. Returns the
 /// identity of the file and a hash of the bytes read (not the whole file when `header_only`).
 fn scan(
-    path: &Path,
+    input: Input<'_>,
     format: Format,
     header_only: bool,
     documents: bool,
     f: &mut dyn FnMut(Event<'_>) -> Result<()>,
 ) -> Result<(Stamp, u64)> {
-    let (file, stamp) = open(path)?;
+    let path = input.name();
+    let (file, stamp) = input.open()?;
     let probe = file
         .try_clone()
         .map_err(|e| data(format!("cannot read {}: {e}", path.display())))?;
@@ -1433,7 +1587,7 @@ struct Shape {
 
 fn pass_one<H: Host>(
     h: &H,
-    path: &Path,
+    input: Input<'_>,
     format: Format,
     header_only: bool,
 ) -> Result<(Shape, Stamp)> {
@@ -1447,7 +1601,7 @@ fn pass_one<H: Host>(
     let mut index: HashMap<String, usize> = HashMap::new();
     // the objects that have each column's key, to tell a column that every object has
     let mut seen: Vec<u64> = Vec::new();
-    let (stamp, digest) = scan(path, format, header_only, false, &mut |ev| {
+    let (stamp, digest) = scan(input, format, header_only, false, &mut |ev| {
         // this pass runs no SQL, so a Ctrl-C is looked for here, every few thousand rows
         if shape.rows.is_multiple_of(2048) {
             h.poll()?;
@@ -1653,7 +1807,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
         Source::File(path, _) => {
             let format = match o.format {
                 Some(f) => f,
-                None => Format::from_path(path)?,
+                None => Format::from_path(path.name())?,
             };
             (Some(format), "file", "import_file(path")
         }
@@ -1684,14 +1838,14 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
     let (shape, stamp) = match (&source, format) {
         (Source::File(path, _), Some(format)) => {
             let (shape, stamp) = if documents {
-                (doc_shape(), open(path)?.1)
+                (doc_shape(), path.open()?.1)
             } else {
-                pass_one(h, path, format, exists && format == Format::Csv)?
+                pass_one(h, *path, format, exists && format == Format::Csv)?
             };
             if shape.columns.is_empty() {
                 return Err(data(format!(
                     "{} has no rows to take column names from",
-                    path.display()
+                    path.name().display()
                 )));
             }
             (shape, Some(stamp))
@@ -2000,6 +2154,9 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                 }
                 Err(first) => {
                     h.end_call(false)?;
+                    if matches!(first.code(), "interrupted" | "timeout") {
+                        return Err(first);
+                    }
                     // the rows one by one, to find the line (when SQLite ended the transaction
                     // itself, a trigger's RAISE(ROLLBACK), the first error is the one to give)
                     if h.begin_call().is_err() {
@@ -2008,6 +2165,9 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                     for (row, pos) in chunk.iter().zip(at.iter()) {
                         if let Err(e) = h.many(&sql, std::slice::from_ref(row)) {
                             h.end_call(false)?;
+                            if matches!(e.code(), "interrupted" | "timeout") {
+                                return Err(e);
+                            }
                             return Err(row_error(h, o, name, &dest, *pos, row, e));
                         }
                     }
@@ -2073,14 +2233,15 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
     };
     match &mut source {
         Source::File(path, between) => {
-            let path: &Path = path;
+            let input = *path;
+            let path = input.name();
             let format = format.expect("a file has a format");
             between();
-            let (_, stamp_before) = open(path)?;
+            let (_, stamp_before) = input.open()?;
             if Some(stamp_before) != stamp {
                 return Err(changed_error(path));
             }
-            let (stamp_after, digest_after) = scan(path, format, false, documents, &mut |ev| {
+            let (stamp_after, digest_after) = scan(input, format, false, documents, &mut |ev| {
                 let (pos, rec) = match ev {
                     // the file was replaced between the passes
                     Event::Header(h) if h != shape.columns.as_slice() => {
@@ -2461,9 +2622,13 @@ mod tests {
         let between = || {
             std::fs::write(&path, "a,b\n1,x\n2,y\n3,z\n").unwrap();
         };
-        let err = run(&tx, Source::File(&path, &between), &options("t"))
-            .unwrap_err()
-            .to_string();
+        let err = run(
+            &tx,
+            Source::File(Input::Path(&path), &between),
+            &options("t"),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("changed while it was imported"), "{err}");
         let n = tx
             .query("SELECT count(*) FROM sqlite_master WHERE name = 't'", &[])
@@ -2486,9 +2651,13 @@ mod tests {
             let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             f.set_modified(before.modified().unwrap()).unwrap();
         };
-        let err = run(&tx, Source::File(&path, &between), &options("t"))
-            .unwrap_err()
-            .to_string();
+        let err = run(
+            &tx,
+            Source::File(Input::Path(&path), &between),
+            &options("t"),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("changed while it was imported"), "{err}");
         let n = tx
             .query("SELECT count(*) FROM sqlite_master WHERE name = 't'", &[])
@@ -2555,9 +2724,13 @@ mod tests {
                 tx: &tx,
                 looks: StdCell::new(0),
             };
-            let err = run(&host, Source::File(&path, &|| {}), &options("t"))
-                .unwrap_err()
-                .to_string();
+            let err = run(
+                &host,
+                Source::File(Input::Path(&path), &|| {}),
+                &options("t"),
+            )
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("interrupted"), "{name}: {err}");
             // two looks: one at the start, one 2048 rows later
             assert_eq!(host.looks.get(), 2, "{name}");

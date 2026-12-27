@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
@@ -279,6 +279,70 @@ fn body(r: &mut Random, path: &str) -> Json {
         }
         _ => ask(r, path.trim_start_matches("/v1/"), "query"),
     }
+}
+
+#[test]
+fn an_import_with_bad_options_is_read_before_the_refusal() {
+    let folder = Folder::new("bad-options");
+    let server = Server::start(&folder.file(), &[]);
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /v1/import?format=csv&table=t&node=n HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        server.address,
+    )
+    .unwrap();
+    // The server only sends Continue once it starts reading the body.
+    let mut reply = BufReader::new(stream);
+    let mut line = String::new();
+    reply.read_line(&mut line).unwrap();
+    assert_eq!(line, "HTTP/1.1 100 Continue\r\n");
+    reply
+        .get_mut()
+        .write_all(b"5\r\nid\n1\n\r\n0\r\n\r\n")
+        .unwrap();
+    let mut answer = String::new();
+    reply.read_to_string(&mut answer).unwrap();
+    assert!(
+        answer.contains("HTTP/1.1 400") && answer.contains("exactly one"),
+        "{answer}"
+    );
+    assert_eq!(
+        server
+            .sql("SELECT name FROM sqlite_schema WHERE name='t'")
+            .1["rows"],
+        json!([])
+    );
+}
+
+#[test]
+fn an_incomplete_or_oversized_chunked_import_keeps_nothing() {
+    let folder = Folder::new("chunked-upload");
+    let server = Server::start(&folder.file(), &["--request-limit", "128"]);
+    let header = format!(
+        "POST /v1/import?format=csv&table=t HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        server.address,
+        common::TOKEN
+    );
+    // A valid CSV prefix does not make the upload complete.
+    let partial = format!("{header}5\r\nid\n1\n\r\n");
+    raw(&server.address, partial.as_bytes(), false);
+    let large = format!("{partial}80\r\n{}\r\n0\r\n\r\n", "2\n".repeat(64));
+    let answer = raw(&server.address, large.as_bytes(), true);
+    assert!(answer.starts_with(b"HTTP/1.1 413"));
+    assert_eq!(
+        server
+            .sql("SELECT name FROM sqlite_schema WHERE name='t'")
+            .1["rows"],
+        json!([])
+    );
+    let complete = format!("{partial}2\r\n2\n\r\n0\r\n\r\n");
+    let answer = raw(&server.address, complete.as_bytes(), true);
+    assert!(answer.starts_with(b"HTTP/1.1 200"));
+    assert_eq!(server.sql("SELECT * FROM t").1["rows"], json!([[1], [2]]));
 }
 
 /// Send the bytes and read what the server says until it closes. Where they may be too few, say that no more

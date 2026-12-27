@@ -7,12 +7,16 @@ write is never done twice.
 
 import base64
 import datetime
+import hashlib
 import json
 import math
 import os
 import re
+import stat
+import tempfile
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 import httpx2
@@ -27,7 +31,6 @@ _EXACT = 1 << 53
 _MAX_NESTING = 100
 
 _USE_BATCH = "send the statements together with conn.batch([...]), which is one transaction"
-_LOAD = "import before the server starts, or send the rows with executemany() or batch()"
 _USE_EMBEDDED = "run it embedded, with humemdb.connect(file) while no server has the file"
 
 
@@ -249,6 +252,129 @@ def _error(error: Mapping) -> embedded.Error:
     if plain.startswith("Neo."):
         out.neo4j_code = plain.split(":", 1)[0]
     return out
+
+
+def _import_params(
+    format,
+    *,
+    table=None,
+    documents=None,
+    node=None,
+    relationship=None,
+    key=None,
+    source=None,
+    target=None,
+    source_key=None,
+    target_key=None,
+    on_conflict="fail",
+):
+    options = {
+        "table": table,
+        "documents": documents,
+        "node": node,
+        "relationship": relationship,
+        "key": key,
+        "source": source,
+        "target": target,
+        "source_key": source_key,
+        "target_key": target_key,
+        "format": format,
+    }
+    params = {name: value for name, value in options.items() if value is not None}
+    params["on_conflict"] = on_conflict
+    if not all(isinstance(value, str) for value in params.values()):
+        raise TypeError("import options are strings")
+    # A str subclass can have its own __str__, as with a string-valued Enum.
+    return {name: str.__str__(value) for name, value in params.items()}
+
+
+def _arrow_schema(pa, schema):
+    """Keep only the storage types and names that the importer uses."""
+    fields = []
+    for field in schema:
+        ty = getattr(field.type, "storage_type", field.type)
+        # IPC can include all the backing buffers of sliced view arrays.
+        if hasattr(pa, "string_view"):
+            if pa.types.is_string_view(ty):
+                ty = pa.large_string()
+            elif pa.types.is_binary_view(ty):
+                ty = pa.large_binary()
+            elif pa.types.is_dictionary(ty) and pa.types.is_string_view(ty.value_type):
+                ty = pa.dictionary(ty.index_type, pa.large_string(), ordered=ty.ordered)
+        fields.append(pa.field(field.name, ty, nullable=field.nullable))
+    return pa.schema(fields)
+
+
+def _arrow_batches(pa, batch, schema):
+    # Each dictionary has its own IPC message. Only the indices take space in this batch.
+    def size(part):
+        return sum(
+            column.indices.nbytes if pa.types.is_dictionary(column.type) else column.nbytes for column in part.columns
+        )
+
+    # The server counts the list itself and each element. Leave space for IPC alignment.
+    width = sum(1 + field.type.list_size if pa.types.is_fixed_size_list(field.type) else 1 for field in schema)
+    limit = (8 << 20) // max(1, width)
+    # Estimate before casting so a large view is never copied in full for every slice.
+    limit = max(1, min(limit, (31 << 20) * batch.num_rows // max(1, size(batch))))
+    views = [
+        col
+        for col in batch.columns
+        if hasattr(pa, "string_view") and (pa.types.is_string_view(col.type) or pa.types.is_binary_view(col.type))
+    ]
+    offset = 0
+    while offset < batch.num_rows:
+        length = min(limit, batch.num_rows - offset)
+        # A view can reference the same bytes in many rows. Count those bytes before copying.
+        if views:
+            remaining = 31 << 20
+            for i in range(offset, offset + length):
+                for column in views:
+                    scalar = column[i]
+                    if scalar.is_valid:
+                        remaining -= scalar.as_buffer().size
+                if remaining < 0:
+                    length = max(1, i - offset)
+                    break
+        while True:
+            part = batch.slice(offset, length)
+            if part.schema != schema:
+                part = part.cast(schema)
+            if size(part) <= 31 << 20 or length == 1:
+                break
+            length //= 2
+        yield part
+        offset += length
+
+
+def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
+    """The last HTTP chunk goes only after checking the open file and the name again."""
+
+    def stamp(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    # A regular file can report an inaccurate size, and an edit can preserve its mtime.
+    # Check what actually went over the wire against a second read, in bounded chunks.
+    sent = hashlib.sha256()
+    checked = hashlib.sha256()
+    try:
+        while chunk := file.read(65536):
+            sent.update(chunk)
+            yield chunk
+        file.seek(0)
+        while chunk := file.read(65536):
+            checked.update(chunk)
+        after = os.fstat(file.fileno())
+        named = os.stat(path)
+    except (OSError, ValueError) as e:
+        raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
+    if sent.digest() != checked.digest() or stamp(before) != stamp(after) or stamp(before) != stamp(named):
+        raise refusal(
+            embedded.DataError,
+            f"{path} changed while it was imported: nothing was imported",
+            "data",
+            "run it again when the file is complete",
+        )
 
 
 def _whole(answer: dict) -> None:
@@ -540,14 +666,23 @@ class RemoteConnection:
     def _post(self, route: str, body: dict) -> dict:
         return self._request("POST", route, body)
 
-    def _request(self, method: str, route: str, body: dict | None = None) -> dict:
+    def _request(
+        self,
+        method: str,
+        route: str,
+        body: dict | None = None,
+        *,
+        upload: Iterator[bytes] | None = None,
+        params: dict | None = None,
+    ) -> dict:
         self._check_open()
-        content = None
+        content = upload
+        headers = {"Content-Type": "application/octet-stream"} if upload is not None else None
         if body is not None:
             content = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         saved = "a write may still have been saved: check before you send it again"
         try:
-            response = self._http.request(method, route, content=content)
+            response = self._http.request(method, route, content=content, headers=headers, params=params)
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
             raise refusal(
                 embedded.OperationalError,
@@ -572,13 +707,16 @@ class RemoteConnection:
         try:
             answer = response.json()
             if response.is_success:
+                if upload is not None:
+                    answer["columns"] = [tuple(c) for c in answer["columns"]]
+                    return embedded.ImportResult._from_server(**answer)
                 # another service may answer 200 as well
                 for one in answer["results"] if route == "v1/batch" else [answer]:
                     _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
                 return answer
             error = answer["error"]
             _ = error["code"], error["message"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError):
             raise refusal(
                 embedded.InterfaceError,
                 f"{self.url} answered {response.status_code} and not as a HumemDB server does",
@@ -655,11 +793,63 @@ class RemoteConnection:
     def explain(self, query, parameters=None, **kwparameters):
         raise _unsupported("explain()", _USE_EMBEDDED)
 
-    def import_file(self, path, **kwargs):
-        raise _unsupported("import_file()", _LOAD)
+    def import_file(self, path, *, format=None, **kwargs):
+        self._check_open()
+        path = os.fspath(path)
+        if format == "arrow":
+            raise refusal(embedded.ProgrammingError, "format= is 'csv', 'jsonl', or 'json', not 'arrow'", "misuse")
+        params = _import_params(embedded._import_format(path) if format is None else format, **kwargs)
+        try:
+            # Opening a named pipe can block even before reading its first byte.
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                raise refusal(embedded.DataError, f"{path} is not a regular file", "data", "write it to a file first")
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            file = os.fdopen(os.open(path, flags), "rb")
+        except (OSError, ValueError) as e:
+            raise refusal(embedded.DataError, f"cannot open {path}: {e}", "data") from e
+        with file:
+            try:
+                before = os.fstat(file.fileno())
+            except (OSError, ValueError) as e:
+                raise refusal(embedded.DataError, f"cannot read {path}: {e}", "data") from e
+            if not stat.S_ISREG(before.st_mode):
+                raise refusal(embedded.DataError, f"{path} is not a regular file", "data")
+            return self._request("POST", "v1/import", upload=_upload(path, file, before), params=params)
 
     def import_arrow(self, data, **kwargs):
-        raise _unsupported("import_arrow()", _LOAD)
+        self._check_open()
+        params = _import_params("arrow", **kwargs)
+        if not hasattr(data, "__arrow_c_stream__"):
+            raise refusal(embedded.ProgrammingError, "import_arrow takes an object with __arrow_c_stream__", "misuse")
+        try:
+            import pyarrow as pa
+        except ImportError:
+            raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
+        # A producer may fail after some batches. Finish the stream locally before sending any of it.
+        try:
+            file = tempfile.TemporaryFile(buffering=0)
+        except OSError as e:
+            raise refusal(embedded.DataError, f"cannot keep the Arrow stream: {e}", "data") from e
+        with file:
+            rows = 0
+            try:
+                with pa.RecordBatchReader.from_stream(data) as reader:
+                    schema = _arrow_schema(pa, reader.schema)
+                    options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
+                    with pa.ipc.new_stream(file, schema, options=options) as stream:
+                        for batch in reader:
+                            for part in _arrow_batches(pa, batch, schema):
+                                stream.write_batch(part)
+                                rows += part.num_rows
+                file.seek(0)
+            except embedded.Error:
+                raise
+            except Exception as e:
+                # The producer's Python exception crosses the Arrow C stream as text.
+                if str(e).rstrip().endswith("\nKeyboardInterrupt"):
+                    raise KeyboardInterrupt from None
+                raise refusal(embedded.DataError, f"the Arrow stream failed after row {rows}: {e}", "data") from e
+            return self._request("POST", "v1/import", upload=iter(lambda: file.read(65536), b""), params=params)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

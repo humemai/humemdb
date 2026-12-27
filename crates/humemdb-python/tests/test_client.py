@@ -4,14 +4,17 @@ the embedded connection, and what only a server connection does."""
 import asyncio
 import contextlib
 import datetime
+import enum
 import http.server
 import json
 import math
+import os
 import sqlite3
 import subprocess
 import sys
 import threading
 
+import httpx2
 import pytest
 
 import humemdb
@@ -328,13 +331,169 @@ def test_what_a_server_connection_refuses_names_what_to_use(remote):
         lambda: remote.advise("SELECT 1"),
         lambda: remote.executescript("SELECT 1"),
         lambda: remote.explain("RETURN 1"),
-        lambda: remote.import_file("a.csv", table="t"),
-        lambda: remote.import_arrow([], table="t"),
     ):
         with pytest.raises(humemdb.NotSupportedError) as e:
             call()
         assert e.value.code == "refused" and e.value.fix
     assert not remote.in_transaction
+
+
+def test_remote_arrow_needs_pyarrow_only_for_the_upload(remote, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    with pytest.raises(humemdb.NotSupportedError, match="import_arrow") as e:
+        remote.import_arrow(remote.execute("SELECT 1 AS id"), table="t")
+    assert e.value.code == "refused" and "pyarrow" in e.value.fix
+    with pytest.raises(humemdb.ProgrammingError, match="__arrow_c_stream__"):
+        remote.import_arrow([], table="t")
+
+
+def test_import_file_runs_the_same_importer(remote, tmp_path):
+    people = tmp_path / "people.CSV"
+    people.write_text("id,name,zip\n1,Ada,007\n2,Grace,12\n")
+    links = tmp_path / "links"
+    links.write_text("a,b\n1,2\n")
+    visits = tmp_path / "visits.ndjson"
+    visits.write_text('{"name":"Ada","day":1}\n')
+    orders = tmp_path / "orders.json"
+    orders.write_text('[{"id":1,"price":2.5},{"id":2}]')
+
+    def load(conn):
+        results = [
+            conn.import_file(people, node="old town", key="id"),
+            conn.import_file(
+                links,
+                format="csv",
+                relationship="visits",
+                source="old town",
+                target="old town",
+                source_key="a",
+                target_key="b",
+            ),
+            conn.import_file(visits, documents="visit"),
+            conn.import_file(orders, table="orders", key="id"),
+        ]
+        assert all(isinstance(r, humemdb.ImportResult) for r in results)
+        return (
+            [(r.name, r.rows, r.created, r.skipped, r.columns, r.statement) for r in results],
+            conn.cypher("MATCH (a:`old town`)-[:visits]->(b) RETURN a.zip AS zip, b.name AS name").data(),
+            conn.execute("SELECT doc FROM visit").fetchall(),
+            conn.execute("SELECT * FROM orders ORDER BY id").fetchall(),
+        )
+
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        assert load(remote) == load(own)
+
+
+def test_import_file_keeps_vector_types(remote, tmp_path):
+    source = tmp_path / "vectors.jsonl"
+    source.write_text('{"id":1,"v":[0.5,-1]}\n')
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            table(conn)
+            assert conn.import_file(source, table="t").rows == 1
+        assert remote.execute("SELECT id,v FROM t").fetchall() == own.execute("SELECT id,v FROM t").fetchall()
+
+
+def test_import_conflicts_and_rollback(remote, tmp_path):
+    source = tmp_path / "t.csv"
+    source.write_text("id,n\n2,8\n1,9\n")
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            conn.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n REAL, note TEXT DEFAULT 'new')")
+            conn.execute("INSERT INTO t VALUES (1, 3, 'kept')")
+            with pytest.raises(humemdb.DataError, match="line 3: .*UNIQUE"):
+                conn.import_file(source, table="t", key="id")
+            assert conn.execute("SELECT * FROM t").fetchall() == [(1, 3.0, "kept")]
+            done = conn.import_file(source, table="t", on_conflict="ignore")
+            assert (done.rows, done.skipped, done.created, done.statement) == (2, 1, False, None)
+            assert conn.execute("SELECT * FROM t ORDER BY id").fetchall() == [(1, 3.0, "kept"), (2, 8.0, "new")]
+            done = conn.import_file(source, table="t", on_conflict="replace")
+            assert (done.rows, done.skipped) == (2, 0)
+            assert conn.execute("SELECT * FROM t ORDER BY id").fetchall() == [(1, 9.0, "kept"), (2, 8.0, "new")]
+
+
+def test_import_file_errors_and_atomicity(remote, tmp_path):
+    source = tmp_path / "t.csv"
+    source.write_text("id,n\n1,2\n2,3\n1,4\n")
+    with pytest.raises(humemdb.DataError, match="line 4: .*UNIQUE"):
+        remote.import_file(source, table="t", key="id")
+    assert remote.execute("SELECT name FROM sqlite_schema WHERE name='t'").fetchall() == []
+    with pytest.raises(humemdb.ProgrammingError, match="exactly one"):
+        remote.import_file(source, table="t", node="n")
+    with pytest.raises(humemdb.ProgrammingError, match="on_conflict"):
+        remote.import_file(source, table="t", on_conflict="merge")
+    with pytest.raises(humemdb.ProgrammingError, match="format="):
+        remote.import_file(source, table="t", format="xml")
+    with pytest.raises(humemdb.DataError, match="not a regular file"):
+        remote.import_file(tmp_path, table="t", format="csv")
+    with pytest.raises(humemdb.DataError, match="cannot open"):
+        remote.import_file(tmp_path / "missing.csv", table="t")
+
+
+def test_import_file_rejects_a_nul_path(remote, tmp_path):
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            with pytest.raises(humemdb.DataError, match="cannot open") as e:
+                conn.import_file("bad\x00.csv", table="t")
+            assert e.value.code == "data"
+
+
+@pytest.mark.parametrize("restore_time", [False, True])
+def test_an_edit_during_upload_keeps_nothing(remote, tmp_path, monkeypatch, restore_time):
+    source = tmp_path / "t.csv"
+    source.write_bytes(b"id,name\n" + b"1,Ada\n" * 20000)
+    before = source.stat()
+    send = remote._http.send
+
+    def change_file(request, **kwargs):
+        if request.url.path == "/v1/import":
+            assert request.headers["Transfer-Encoding"] == "chunked"
+            assert "Content-Length" not in request.headers
+            stream = request.stream
+
+            class Edited(httpx2.SyncByteStream):
+                def __iter__(self):
+                    chunks = iter(stream)
+                    yield next(chunks)
+                    with source.open("r+b") as f:
+                        # Change a byte which has already gone to the server.
+                        f.seek(len(b"id,name\n"))
+                        f.write(b"2")
+                    modified = before.st_mtime_ns if restore_time else before.st_mtime_ns - 2_000_000_000
+                    os.utime(source, ns=(before.st_atime_ns, modified))
+                    yield from chunks
+
+            request.stream = Edited()
+        return send(request, **kwargs)
+
+    monkeypatch.setattr(remote._http, "send", change_file)
+    with pytest.raises(humemdb.DataError, match="changed while it was imported"):
+        remote.import_file(source, table="t")
+    assert remote.execute("SELECT name FROM sqlite_schema WHERE name='t'").fetchall() == []
+
+
+def test_an_upload_over_the_request_limit_keeps_nothing(tmp_path):
+    source = tmp_path / "t.csv"
+    source.write_text("id,name\n" + "1,Ada\n" * 100)
+    with server(tmp_path / "m.db", "--request-limit", "128") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            with pytest.raises(humemdb.DataError) as e:
+                conn.import_file(source, table="t")
+            assert e.value.code == "too_large" and "--request-limit" in e.value.fix
+            assert conn.execute("SELECT name FROM sqlite_schema WHERE name='t'").fetchall() == []
+
+
+def test_async_import_file(running, tmp_path):
+    source = tmp_path / "t.csv"
+    source.write_text("id,name\n1,Ada\n")
+
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            done = await conn.import_file(source, table="t", key="id")
+            assert done.rows == 1
+            assert (await conn.execute("SELECT * FROM t")).fetchall() == [(1, "Ada")]
+
+    asyncio.run(run())
 
 
 def test_read_never_writes(remote):
@@ -766,3 +925,30 @@ def test_a_file_held_by_another_process_names_serve(path):
     finally:
         holder.communicate("")
         conn.close()
+
+
+def test_import_uses_the_string_value_of_an_enum(remote, tmp_path):
+    class Label(str, enum.Enum):
+        PERSON = "person"
+
+    source = tmp_path / "people.csv"
+    source.write_bytes(b"id,name\n1,Ada\n")
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            assert conn.import_file(source, node=Label.PERSON, key="id").name == "person"
+
+
+@pytest.mark.parametrize("reported_size", [0, 1, 100])
+def test_upload_with_an_inaccurate_reported_size(tmp_path, reported_size):
+    from humemdb._client import _upload
+
+    source = tmp_path / "source.csv"
+    source.write_bytes(b"id,name\n1,Ada\n")
+    with source.open("rb") as file:
+        before = os.fstat(file.fileno())
+        # Simulate a filesystem that reports a stable but incorrect size.
+        from unittest.mock import patch
+
+        info = os.stat_result((*before[:6], reported_size, *before[7:]))
+        with patch("os.fstat", return_value=info), patch("os.stat", return_value=info):
+            assert b"".join(_upload(source, file, info)) == b"id,name\n1,Ada\n"

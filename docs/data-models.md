@@ -537,7 +537,7 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 ## Load a CSV or JSON file
 
-`conn.import_file(path, ...)` reads a CSV, JSON Lines (`.jsonl`), or JSON array (`.json`) file into any model, in one transaction: all rows or none. Name what the file holds with exactly one of `table=`, `documents=`, `node=`, or `relationship=`. It reads the file in chunks, so memory does not grow with its size, and it is not slower than `executemany` over the same rows. SQL and Cypher never read a file (`LOAD CSV` is refused and names this function), so a path never reaches a statement an agent wrote.
+`conn.import_file(path, ...)` reads a CSV, JSON Lines (`.jsonl`), or JSON array (`.json`) file into any model, in one transaction: all rows or none. Name what the file holds with exactly one of `table=`, `documents=`, `node=`, or `relationship=`. A [server connection](server.md#import-a-file) sends the local file to the server, subject to the server's request limit. It reads the file in chunks, so memory does not grow with its size, and it is not slower than `executemany` over the same rows. SQL and Cypher never read a file (`LOAD CSV` is refused and names this function), so a path never reaches a statement an agent wrote.
 
 | The file holds | Call | If the table is missing |
 |---|---|---|
@@ -665,7 +665,7 @@ What it leaves out: no Parquet or XML reader (read a Parquet file with a library
 
 ## Load Arrow data (pyarrow, Polars, pandas, Parquet)
 
-`conn.import_arrow(data, ...)` (from 0.7.0) takes any object that gives an Arrow stream (`__arrow_c_stream__`): a pyarrow `Table` or `RecordBatchReader`, a Polars or pandas `DataFrame`, a DuckDB result, or a HumemDB cursor or result. It reads the rows in Rust, a batch of the stream at a time, so no Python object is made per value and the import's memory does not grow with the rows (the batches that your library holds are its own). None of these libraries is a dependency of HumemDB. It takes the same `table=`, `documents=`, `node=`, or `relationship=` (with `key=`, `source=`, `target=`, `source_key=`, and `target_key=`) and `on_conflict=` as `import_file`, and keeps the same rules: one transaction, all rows or none, a savepoint inside `with conn.transaction():`, and an error that names the row.
+`conn.import_arrow(data, ...)` (from 0.7.0) takes any object that gives an Arrow stream (`__arrow_c_stream__`): a pyarrow `Table` or `RecordBatchReader`, a Polars or pandas `DataFrame`, a DuckDB result, or a HumemDB cursor or result. It reads the rows in Rust, a batch of the stream at a time, so no Python object is made per value and the import's memory does not grow with the rows (the batches that your library holds are its own). The embedded importer needs none of these libraries. A [server connection](server.md#import-arrow-data) uses pyarrow to send the stream. It takes the same `table=`, `documents=`, `node=`, or `relationship=` (with `key=`, `source=`, `target=`, `source_key=`, and `target_key=`) and `on_conflict=` as `import_file`, and keeps the same rules: one transaction, all rows or none, a savepoint inside `with conn.transaction():`, and an error that names the row.
 
 | Your data | Call |
 |---|---|

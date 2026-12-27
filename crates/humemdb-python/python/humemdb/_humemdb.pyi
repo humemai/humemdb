@@ -149,7 +149,8 @@ class Connection:
         from the file: names from the header, and a column is a number only if every value in the
         file is one. An existing one keeps its declared types, and a column it lacks is an error
         that names the fix. `on_conflict` is what a duplicate key does. A bad row raises DataError
-        with its line. Inside `with conn.transaction():` it runs under a savepoint."""
+        with its line. Inside `with conn.transaction():` it runs under a savepoint. A server
+        connection uploads the client file and imports it as one transaction."""
     def import_arrow(
         self,
         data: object,
@@ -169,7 +170,8 @@ class Connection:
         or RecordBatchReader, a Polars or pandas DataFrame, a DuckDB result). The rows are read in
         Rust, a batch at a time, with the same targets, `on_conflict`, and transaction as
         `import_file`. A new table takes its types from the Arrow schema, and a fixed-size list of
-        float32 is a vector. A column of another type raises ProgrammingError with its name."""
+        float32 is a vector. A column of another type raises ProgrammingError with its name.
+        A server connection needs pyarrow on the client to send the Arrow IPC stream."""
     def property_graph(self) -> str:
         """The graph mapping now in force as one `CREATE PROPERTY GRAPH` statement: inferred from
         the tables, with the graph that `CREATE PROPERTY GRAPH` stored on top. Run the text back

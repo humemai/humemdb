@@ -2,9 +2,12 @@
 //! It is a process of its own. The design is `docs/research/server-design.md`.
 
 mod api;
+mod arrow;
 mod auth;
 mod cli;
 mod engine;
+mod import;
+mod ipc;
 mod mcp;
 mod schema;
 mod signals;
@@ -19,6 +22,8 @@ use std::time::Duration;
 use humemdb::Database;
 use tokio::net::{TcpListener, TcpSocket};
 
+#[doc(hidden)]
+pub use arrow::ArrowRows;
 pub use cli::USAGE;
 
 /// How long a stop waits for the answers to leave, once no call runs.

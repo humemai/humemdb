@@ -24,7 +24,12 @@ pub(crate) async fn import(
     if access(&request)? == Access::Read {
         return Err(Failure::read_token());
     }
-    let args: ImportArgs = serde_urlencoded::from_str(request.uri().query().unwrap_or_default())
+    let query = request.uri().query().unwrap_or_default();
+    // Form decoding replaces invalid UTF-8. Never import under a different label.
+    percent_encoding::percent_decode_str(query)
+        .decode_utf8()
+        .map_err(|_| Failure::invalid("import options must be UTF-8"))?;
+    let args: ImportArgs = serde_urlencoded::from_str(query)
         .map_err(|e| Failure::invalid(format!("the import options: {e}")))?;
     let options = args.options().map_err(|e| Failure::new("misuse", e))?;
     if options.format.is_none() {

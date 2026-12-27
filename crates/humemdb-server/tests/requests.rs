@@ -24,6 +24,7 @@ fn import_needs_a_write_token_and_one_set_of_options() {
         "format=csv&table=t&documents=d",
         "table=t",
         "format=arrow&table=t",
+        "format=csv&node=caf%E9&key=id",
     ] {
         let (status, error) = server.send(
             "POST",

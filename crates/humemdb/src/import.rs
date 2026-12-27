@@ -2154,6 +2154,9 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                 }
                 Err(first) => {
                     h.end_call(false)?;
+                    if matches!(first.code(), "interrupted" | "timeout") {
+                        return Err(first);
+                    }
                     // the rows one by one, to find the line (when SQLite ended the transaction
                     // itself, a trigger's RAISE(ROLLBACK), the first error is the one to give)
                     if h.begin_call().is_err() {
@@ -2162,6 +2165,9 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
                     for (row, pos) in chunk.iter().zip(at.iter()) {
                         if let Err(e) = h.many(&sql, std::slice::from_ref(row)) {
                             h.end_call(false)?;
+                            if matches!(e.code(), "interrupted" | "timeout") {
+                                return Err(e);
+                            }
                             return Err(row_error(h, o, name, &dest, *pos, row, e));
                         }
                     }

@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use humemdb::{Database, Value};
+use humemdb::{Database, Options, Value};
 use serde_json::{Value as Json, json};
 
 const TOKEN: &str = "load";
@@ -185,11 +185,6 @@ impl Server {
         std::thread::spawn(move || lines.for_each(drop));
         Server { child, address }
     }
-
-    /// CPU seconds and MB in memory (Linux).
-    fn used(&self) -> (f64, f64) {
-        used(&self.child.id().to_string())
-    }
 }
 
 impl Drop for Server {
@@ -199,6 +194,7 @@ impl Drop for Server {
     }
 }
 
+/// CPU seconds and MB in memory (Linux).
 fn used(process: &str) -> (f64, f64) {
     let read =
         |name: &str| std::fs::read_to_string(format!("/proc/{process}/{name}")).unwrap_or_default();
@@ -225,15 +221,26 @@ fn used(process: &str) -> (f64, f64) {
     (ticks / 100.0, memory / 1024.0)
 }
 
-/// Run `callers` threads for `time`. `one` makes a caller, which runs statement `i`.
+/// Sets it when it goes, also when a caller has panicked, so that the threads beside it end too.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Run `callers` threads for `time`. `one` makes a caller, which runs statement `i`. Gives the
+/// statements per second, the time of each, sorted, and the CPU seconds of `process`.
 fn load<C: FnMut(u64)>(
+    process: &str,
     callers: usize,
     time: Duration,
     one: impl Fn() -> C + Sync,
-) -> (f64, Vec<f64>) {
+) -> (f64, Vec<f64>, f64) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
-    let start = Instant::now();
+    let (start, before) = (Instant::now(), used(process).0);
     let mut times: Vec<f64> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..callers)
             .map(|_| {
@@ -257,9 +264,9 @@ fn load<C: FnMut(u64)>(
             .flat_map(|t| t.join().unwrap())
             .collect()
     });
-    let seconds = start.elapsed().as_secs_f64();
+    let (seconds, cpu) = (start.elapsed().as_secs_f64(), used(process).0 - before);
     times.sort_by(f64::total_cmp);
-    (times.len() as f64 / seconds, times)
+    (times.len() as f64 / seconds, times, cpu)
 }
 
 fn at(times: &[f64], part: f64) -> f64 {
@@ -281,6 +288,7 @@ fn main() {
         panic!("load SERVER_PROGRAM FOLDER [SECONDS]");
     };
     let time = Duration::from_secs(rest.first().map_or(5, |s| s.parse().unwrap()));
+    let readers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16));
     let folder = Path::new(folder);
     std::fs::create_dir_all(folder).unwrap();
     let file = folder.join("load.db");
@@ -299,18 +307,20 @@ fn main() {
     for (work, name) in WORKS {
         for callers in [1, 4, 16, 64] {
             let server = Server::start(program, &file);
-            let (before, _) = server.used();
-            let (rate, times) = load(callers, time, || client(&server.address, work));
-            let (after, memory) = server.used();
+            let process = server.child.id().to_string();
+            let (rate, times, cpu) =
+                load(&process, callers, time, || client(&server.address, work));
             let more = json!({
-                "cpu_ms_each": ((after - before) * 1e6 / times.len() as f64).round() / 1e3,
-                "memory_mb": memory.round(),
+                "cpu_ms_each": (cpu * 1e6 / times.len() as f64).round() / 1e3,
+                "memory_mb": used(&process).1.round(),
             });
             say("server", name, callers, more, &times, rate);
             drop(server);
-            let db = Database::open(&file).unwrap();
-            let (before, _) = used("self");
-            let (rate, times) = load(callers, time, || {
+            // as many readers as the server has
+            let mut options = Options::default();
+            options.readers = readers;
+            let db = Database::open_with(&file, options).unwrap();
+            let (rate, times, cpu) = load("self", callers, time, || {
                 let db = &db;
                 move |i| {
                     let (sql, params) = statement(work, i);
@@ -318,10 +328,9 @@ fn main() {
                     std::hint::black_box(rows.len());
                 }
             });
-            let (after, memory) = used("self");
+            // no memory: this process also holds the times
             let more = json!({
-                "cpu_ms_each": ((after - before) * 1e6 / times.len() as f64).round() / 1e3,
-                "memory_mb": memory.round(),
+                "cpu_ms_each": (cpu * 1e6 / times.len() as f64).round() / 1e3,
             });
             say("embedded", name, callers, more, &times, rate);
         }
@@ -329,13 +338,11 @@ fn main() {
     trouble(program, &file, time, &say);
 }
 
+/// Prints a line: side, work, callers, more fields, the times, and how many per second.
+type Say = dyn Fn(&str, &str, usize, Json, &[f64], f64);
+
 /// Four callers read by key and one writes, while others misbehave.
-fn trouble(
-    program: &str,
-    file: &Path,
-    time: Duration,
-    say: &dyn Fn(&str, &str, usize, Json, &[f64], f64),
-) {
+fn trouble(program: &str, file: &Path, time: Duration, say: &Say) {
     type Bad = fn(&str, &AtomicBool);
     let troubles: [(&str, usize, Bad); 5] = [
         ("nothing", 0, |_, _| {}),
@@ -373,6 +380,7 @@ fn trouble(
         let stop = AtomicBool::new(false);
         let (refused, writes) = (AtomicU64::new(0), AtomicU64::new(0));
         std::thread::scope(|scope| {
+            let stopping = Stop(&stop);
             for _ in 0..how_many {
                 scope.spawn(|| bad(&server.address, &stop));
             }
@@ -386,12 +394,13 @@ fn trouble(
                     };
                 }
             });
-            let (rate, times) = load(4, time, || client(&server.address, Work::Key));
-            stop.store(true, Ordering::Relaxed);
+            let process = server.child.id().to_string();
+            let (rate, times, _) = load(&process, 4, time, || client(&server.address, Work::Key));
+            drop(stopping);
             let more = json!({
                 "beside": name, "writes": writes.load(Ordering::Relaxed),
                 "writes_refused": refused.load(Ordering::Relaxed),
-                "memory_mb": server.used().1.round(),
+                "memory_mb": used(&process).1.round(),
             });
             say("server", "read by key, one writer", 4, more, &times, rate);
         });

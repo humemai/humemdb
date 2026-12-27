@@ -186,6 +186,17 @@ jobs:
             pytest --asyncio-mode=auto crates/humemdb-python/tests/test_langchain.py
           "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[langchain]' \
             python docs-site/run_snippets.py langchain
+      - name: CrewAI storage, LanceDB comparison, and documentation example
+        env:
+          CREWAI_DISABLE_TELEMETRY: "true"
+          OTEL_SDK_DISABLED: "true"
+        run: |
+          wheel=$(ls dist/humemdb-*-cp311-abi3-*.whl)
+          uv="$RUNNER_TEMP/uv/uv"
+          "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[crewai]' \
+            --with pytest==9.2.0 pytest crates/humemdb-python/tests/test_crewai.py
+          "$uv" run --no-project --python 3.11 --with "$wheel" --with 'humemdb[crewai]' \
+            python docs-site/run_snippets.py crewai
       # every action of the speed test (#945) runs and gives the same answer on both sides; no time is read
       - name: The speed test at smoke scale, for errors and answers
         run: |

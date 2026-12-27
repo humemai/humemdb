@@ -3,6 +3,7 @@ shows code or output that was not run.
 
     python docs-site/run_snippets.py python   # with the humemdb wheel installed (ci.yml)
     python docs-site/run_snippets.py langgraph   # with the langgraph extra
+    python docs-site/run_snippets.py crewai   # with the crewai extra
     python docs-site/run_snippets.py bash     # needs git, uv, and cargo (build-docs.yml)
 
 Python blocks of a page run in order in one namespace, in an empty directory of the page. Bash
@@ -77,7 +78,7 @@ def run_bash(source: str, cwd: str) -> str:
     return done.stdout
 
 
-OPTIONAL_PAGES = ("langgraph", "langchain")
+OPTIONAL_PAGES = ("langgraph", "langchain", "crewai")
 
 
 def main(wanted: str) -> None:

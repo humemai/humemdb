@@ -114,4 +114,5 @@ nav:
       - Server: server.md
       - LangGraph: langgraph.md
       - LangChain: langchain.md
+      - CrewAI: crewai.md
   - Limits: limits.md

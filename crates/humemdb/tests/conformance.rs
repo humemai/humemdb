@@ -79,7 +79,7 @@ fn response(r: Result<humemdb::Rows, Error>) -> Response {
         },
         Err(Error::Cypher(humemdb_cypher::Error::Semantic(e))) => Response::Error {
             class: e.code.into(),
-            message: e.message,
+            message: e.message.to_string(),
         },
         Err(Error::Cypher(e)) => Response::Error {
             class: "Mapping".into(),

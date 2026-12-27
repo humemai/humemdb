@@ -219,7 +219,7 @@ fn tpch() -> Catalog {
 }
 
 /// What `CREATE PROPERTY GRAPH` makes of the inferred mapping of `catalog`.
-fn declared(catalog: &Catalog, ddl: &str) -> Result<Mapping, String> {
+fn declared(catalog: &Catalog, ddl: &str) -> Result<Mapping, humemdb_cypher::Message> {
     let Statement::Create { graph, .. } = graph_ddl::parse(ddl)? else {
         panic!("not a CREATE PROPERTY GRAPH: {ddl}");
     };

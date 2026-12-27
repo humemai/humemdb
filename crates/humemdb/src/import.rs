@@ -409,6 +409,9 @@ fn want_of(decl: &str) -> Want {
     }
 }
 
+/// The advice for a cell that a column with a vector index does not take.
+const VECTOR_CELL_FIX: &str = "give a JSON array of numbers, or bytes";
+
 fn coerce(cell: Cell, want: Want) -> std::result::Result<Value, String> {
     // the common cases move the text and do not copy it
     match (cell, want) {
@@ -494,9 +497,7 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
             Value::Text(numbers(s).unwrap_or_else(|| s.clone()))
         }
         (_, Want::Vector(_)) => {
-            return Err(
-                "the column has a vector index: give a JSON array of numbers, or bytes".to_owned(),
-            );
+            return Err(format!("the column has a vector index: {VECTOR_CELL_FIX}"));
         }
         (_, Want::Blob) => {
             return Err(
@@ -2026,7 +2027,13 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             }
             cell => coerce(cell, wants[i]),
         }
-        .map_err(|m| data(format!("{pos}: column {}: {m}", shape.columns[i])))
+        .map_err(|m| {
+            let at = format!("{pos}: column {}: ", shape.columns[i]);
+            data(match m.strip_suffix(VECTOR_CELL_FIX) {
+                Some(why) => crate::Message::with_fix(at + why, VECTOR_CELL_FIX),
+                None => (at + &m).into(),
+            })
+        })
     };
     // `lacking` marks the columns that an object of a file has no key for
     let mut push = |pos: Pos, mut row: Vec<Value>, lacking: &[bool]| -> Result<()> {

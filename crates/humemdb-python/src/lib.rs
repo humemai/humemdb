@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use humemdb::{
     CellRef, Database, Durability, FileId, Options, OwnedTransaction, Row, Rows, Type, Value,
 };
+use pyo3::PyTypeInfo;
 use pyo3::exceptions::{
     PyException, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError, PyUserWarning,
     PyValueError,
@@ -173,7 +174,10 @@ enum ConnectError {
 }
 
 /// What `connect` says of a file that was open when the process was forked.
-const FORKED_FILE: &str = "{} was open when this process was forked from its parent: close \
+const FORKED_FILE: &str = "{} was open when this process was forked from its parent: ";
+
+/// The advice that ends [`FORKED_FILE`].
+const FORKED_FIX: &str = "close \
     every connection before os.fork() and let the statements and transactions on the file end, \
     or start the child with the `spawn` start method \
     (multiprocessing.set_start_method(\"spawn\")); a child can open another file, or :memory:";
@@ -307,9 +311,10 @@ fn limits(
     limits.time = timeout
         .map(|s| {
             std::time::Duration::try_from_secs_f64(s).map_err(|_| {
-                ProgrammingError::new_err(format!(
-                    "timeout={s}: pass a number of seconds, 0 or more"
-                ))
+                advised::<ProgrammingError>(
+                    format!("timeout={s}: "),
+                    "pass a number of seconds, 0 or more",
+                )
             })
         })
         .transpose()?;
@@ -321,6 +326,17 @@ fn limits(
     })
 }
 
+/// An exception of the package's own: `before`, followed by its advice `fix`.
+fn advised<E: PyTypeInfo>(before: impl Into<String>, fix: &str) -> PyErr {
+    let message = humemdb::Message::with_fix(before, fix);
+    let err = PyErr::new::<E, _>(message.to_string());
+    // best effort, as in `error`
+    Python::attach(|py| {
+        let _ = err.value(py).setattr("fix", fix);
+    });
+    err
+}
+
 /// The refusal of a call that a transaction block does not take.
 fn run_outside(call: &str) -> humemdb::Error {
     humemdb::Error::Misuse(humemdb::Message::with_fix(
@@ -328,6 +344,10 @@ fn run_outside(call: &str) -> humemdb::Error {
         "run it outside",
     ))
 }
+
+/// The advice that ends the refusal of other options.
+const OPTIONS_FIX: &str = "leave the options out, pass the same ones, \
+                     or close its connections first";
 
 /// What to do about several statements in one call.
 const SCRIPT_FIX: &str = "run a script with executescript()";
@@ -442,11 +462,10 @@ fn key(path: &Path) -> PathBuf {
 
 /// The refusal of a read that never writes in a block that can.
 fn read_in_write_block() -> humemdb::Error {
-    humemdb::Error::Misuse(
-        "read() and read_cypher() are not taken in a transaction that can write: use execute() \
-         or cypher() there, or end it, or use `conn.transaction(read_only=True)`"
-            .into(),
-    )
+    humemdb::Error::Misuse(humemdb::Message::with_fix(
+        "read() and read_cypher() are not taken in a transaction that can write: ",
+        "use execute() or cypher() there, or end it, or use `conn.transaction(read_only=True)`",
+    ))
 }
 
 /// What a statement runs on: the shared `Database` (each call its own transaction), or the
@@ -513,8 +532,9 @@ impl Refusal {
     fn into_err(self) -> PyErr {
         match self {
             Refusal::Closed => closed(),
-            Refusal::Nested => ProgrammingError::new_err(
-                "a transaction is already open on this connection: end it first, with COMMIT or \
+            Refusal::Nested => advised::<ProgrammingError>(
+                "a transaction is already open on this connection: ",
+                "end it first, with COMMIT or \
                  ROLLBACK or at the end of its `with` block, since transactions do not nest",
             ),
             Refusal::NoBlock => {
@@ -603,14 +623,16 @@ impl Connection {
     /// What every use of the connection checks first.
     fn check_fork(&self) -> PyResult<()> {
         if self.importing() {
-            return Err(ProgrammingError::new_err(
+            return Err(advised::<ProgrammingError>(
                 "the stream that import_arrow reads cannot use the connection inside its \
-                 transaction block: read what it needs before the import",
+                 transaction block: ",
+                "read what it needs before the import",
             ));
         }
         if self.forks != FORKS.load(Ordering::Relaxed) {
-            return Err(InterfaceError::new_err(
-                "this connection was opened before os.fork() and cannot be used in the child: close \
+            return Err(advised::<InterfaceError>(
+                "this connection was opened before os.fork() and cannot be used in the child: ",
+                "close \
                  every connection before os.fork(), or start the child with the `spawn` start \
                  method (multiprocessing.set_start_method(\"spawn\")); a child can open \
                  another file, or :memory:",
@@ -633,16 +655,18 @@ impl Connection {
             "list" => false,
             "numpy" => {
                 PyModule::import(py, "numpy").map_err(|_| {
-                    ProgrammingError::new_err(
-                        "vectors=\"numpy\" needs NumPy, which is not installed: run `uv add numpy`, or read the vectors as lists with vectors=\"list\"",
+                    advised::<ProgrammingError>(
+                        "vectors=\"numpy\" needs NumPy, which is not installed: ",
+                        "run `uv add numpy`, or read the vectors as lists with vectors=\"list\"",
                     )
                 })?;
                 true
             }
             other => {
-                return Err(ProgrammingError::new_err(format!(
-                    "vectors is \"list\" or \"numpy\", not {other:?}: write vectors=\"numpy\" for float32 arrays, or leave it out for lists"
-                )));
+                return Err(advised::<ProgrammingError>(
+                    format!("vectors is \"list\" or \"numpy\", not {other:?}: "),
+                    "write vectors=\"numpy\" for float32 arrays, or leave it out for lists",
+                ));
             }
         };
         let mut pairs = named_parameters(parameters, kwparameters)?;
@@ -991,9 +1015,10 @@ impl Connection {
             )));
         }
         if !commit {
-            return Err(ProgrammingError::new_err(
+            return Err(advised::<ProgrammingError>(
                 "rollback() with no transaction open, so there is nothing to undo: each statement \
-                 is saved when it runs. Open a transaction first with execute(\"BEGIN\") or \
+                 is saved when it runs. ",
+                "Open a transaction first with execute(\"BEGIN\") or \
                  `with conn.transaction():`",
             ));
         }
@@ -1174,10 +1199,11 @@ fn value(ob: &Bound<'_, PyAny>) -> PyResult<Value> {
 fn value_at(ob: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     let py = ob.py();
     let too_deep = || {
-        DataError::new_err(format!(
-            "a parameter is nested more than {MAX_NESTING} levels deep: flatten it, or pass it as \
-             JSON text"
-        ))
+        advised::<DataError>(
+            format!("a parameter is nested more than {MAX_NESTING} levels deep: "),
+            "flatten it, or pass it as \
+             JSON text",
+        )
     };
     if ob.is_none() {
         Ok(Value::Null)
@@ -1234,11 +1260,14 @@ fn value_at(ob: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     } else if let Some(blob) = float32_buffer(ob)? {
         Ok(Value::Blob(blob))
     } else {
-        Err(ProgrammingError::new_err(format!(
-            "a parameter of type {} is not supported: pass None, bool, int, float, str, bytes, \
+        Err(advised::<ProgrammingError>(
+            format!(
+                "a parameter of type {} is not supported: ",
+                ob.get_type().name()?
+            ),
+            "pass None, bool, int, float, str, bytes, \
              a date, a datetime, a list, a dict, or a one-dimensional float32 array",
-            ob.get_type().name()?
-        )))
+        ))
     }
 }
 
@@ -1267,11 +1296,14 @@ fn scalar_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     }
     // `__float__` of a complex number drops its imaginary part: never a conversion
     if format.contains('Z') {
-        return Err(ProgrammingError::new_err(format!(
-            "a complex number ({}) cannot be a parameter: pass its real and imaginary parts as \
+        return Err(advised::<ProgrammingError>(
+            format!(
+                "a complex number ({}) cannot be a parameter: ",
+                ob.get_type().name()?
+            ),
+            "pass its real and imaginary parts as \
              two floats",
-            ob.get_type().name()?
-        )));
+        ));
     }
     if ob.hasattr("__index__")? {
         let n = ob.call_method0("__index__")?;
@@ -1306,21 +1338,28 @@ fn float32_buffer(ob: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u8>>> {
     let format: String = view.getattr("format")?.extract()?;
     // `@f` is native float32 written out, which the typed PyO3 buffer accepted before #505
     if !matches!(format.as_str(), "f" | "@f" | "=f") {
-        return Err(ProgrammingError::new_err(format!(
-            "a vector parameter is a float32 buffer (format 'f'), this buffer has format \
-             '{format}': pass `array.astype(\"float32\")`, or bytes for a blob"
-        )));
+        return Err(advised::<ProgrammingError>(
+            format!(
+                "a vector parameter is a float32 buffer (format 'f'), this buffer has format \
+             '{format}': "
+            ),
+            "pass `array.astype(\"float32\")`, or bytes for a blob",
+        ));
     }
     let dimensions: usize = view.getattr("ndim")?.extract()?;
     if dimensions != 1 {
-        return Err(ProgrammingError::new_err(format!(
-            "a vector parameter is one-dimensional, this buffer has {dimensions} dimensions: pass \
-             one row, for example `array[i]`, or `array.ravel()`"
-        )));
+        return Err(advised::<ProgrammingError>(
+            format!(
+                "a vector parameter is one-dimensional, this buffer has {dimensions} dimensions: "
+            ),
+            "pass \
+             one row, for example `array[i]`, or `array.ravel()`",
+        ));
     }
     if !view.getattr("c_contiguous")?.extract::<bool>()? {
-        return Err(ProgrammingError::new_err(
-            "a vector parameter is C-contiguous, this buffer is strided: pass \
+        return Err(advised::<ProgrammingError>(
+            "a vector parameter is C-contiguous, this buffer is strided: ",
+            "pass \
              `np.ascontiguousarray(array)`",
         ));
     }
@@ -1645,10 +1684,10 @@ fn connect(
         .map(|d| match d {
             "strict" => Ok(Durability::Strict),
             "relaxed" => Ok(Durability::Relaxed),
-            other => Err(ProgrammingError::new_err(format!(
-                "durability={other:?}: write \"relaxed\" (the default: a power cut may lose the newest commits) or \"strict\" (a \
-                 commit returns after the log is on the device)"
-            ))),
+            other => Err(advised::<ProgrammingError>(format!(
+                "durability={other:?}: "
+            ), "write \"relaxed\" (the default: a power cut may lose the newest commits) or \"strict\" (a \
+                 commit returns after the log is on the device)")),
         })
         .transpose()?;
     let mut options = Options::default();
@@ -1759,8 +1798,7 @@ fn connect(
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}, duckdb_memory={}): leave the options out, pass the same ones, \
-                     or close its connections first",
+                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}, duckdb_memory={}): ",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
@@ -1787,8 +1825,12 @@ fn connect(
     let opened = match out {
         Ok(o) => o,
         Err(ConnectError::Db(e)) => return Err(error(py, e)),
-        Err(ConnectError::Options(m)) => return Err(ProgrammingError::new_err(m)),
-        Err(ConnectError::Forked(m)) => return Err(InterfaceError::new_err(m)),
+        Err(ConnectError::Options(m)) => {
+            return Err(advised::<ProgrammingError>(m, OPTIONS_FIX));
+        }
+        Err(ConnectError::Forked(m)) => {
+            return Err(advised::<InterfaceError>(m, FORKED_FIX));
+        }
     };
     Ok(Connection {
         state: Mutex::new(State {
@@ -2268,9 +2310,10 @@ impl Cursor {
 
     fn open(&self) -> PyResult<()> {
         if self.reading {
-            return Err(ProgrammingError::new_err(
+            return Err(advised::<ProgrammingError>(
                 "this cursor is reading the parameters of its own execute() or executemany() call, \
-                 so it cannot run another statement or fetch from inside them: use a second cursor \
+                 so it cannot run another statement or fetch from inside them: ",
+                "use a second cursor \
                  (`conn.cursor()`) in the generator",
             ));
         }
@@ -2658,8 +2701,9 @@ fn named_parameters<'py>(
             Ok(d) => Some(d.clone()),
             Err(_) => {
                 let given = p.cast::<PyMapping>().map_err(|_| {
-                    ProgrammingError::new_err(
-                        "parameters are given by name, for the $name placeholders: write name=\"Ada\", or a dict such as {\"name\": \"Ada\"}",
+                    advised::<ProgrammingError>(
+                        "parameters are given by name, for the $name placeholders: ",
+                        "write name=\"Ada\", or a dict such as {\"name\": \"Ada\"}",
                     )
                 })?;
                 let d = PyDict::new(p.py());

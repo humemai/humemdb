@@ -148,3 +148,65 @@ fn a_value_the_vector_index_refuses_gives_its_advice_apart() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The advice that stood only in the message before (#1134).
+#[test]
+fn every_advice_after_a_colon_is_in_fix() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, n TEXT)", &[])
+        .unwrap();
+    db.execute("CREATE TABLE nokey(a INTEGER)", &[]).unwrap();
+    db.execute("CREATE TABLE person(id INTEGER PRIMARY KEY)", &[])
+        .unwrap();
+    db.execute(
+        "CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(id), \
+         dst INTEGER NOT NULL REFERENCES person(id))",
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO person VALUES (1), (2)", &[])
+        .unwrap();
+    db.execute("INSERT INTO knows VALUES (1, 1, 2)", &[])
+        .unwrap();
+    let check = |e: Error, advice: &str| {
+        assert_eq!(e.fix(), Some(advice), "{e}");
+        assert!(e.to_string().ends_with(advice), "{e}");
+    };
+    let cypher = |q: &str| db.cypher(q, &[]).unwrap_err();
+    check(
+        cypher("RETURN abs('x')"),
+        "convert it, as in abs(toInteger(x))",
+    );
+    check(
+        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (nokey)", &[])
+            .unwrap_err(),
+        "add KEY (column, ...) to say which columns identify a row",
+    );
+    check(
+        db.execute("CREATE PROPERTY GRAPH g VERTEX TABLES (gone)", &[])
+            .unwrap_err(),
+        "create it first, or fix the name (tables: t, nokey, person, knows)",
+    );
+    check(
+        db.cypher("MATCH (p:person {id: 1}) DELETE p", &[])
+            .unwrap_err(),
+        "delete them in the statement, or use DETACH DELETE",
+    );
+    check(
+        fails(&db, "SELECT vector_distance('[1]', '[1]', 'bad')"),
+        "use 'cosine', 'l2' or 'ip'",
+    );
+    // a value with the words of another advice is not taken for it
+    check(
+        fails(&db, "SELECT vector_distance('[1]', '[1]', 'a: pass bytes')"),
+        "use 'cosine', 'l2' or 'ip'",
+    );
+    // and neither is a name of the user's
+    db.execute(
+        "CREATE TABLE c(a, CONSTRAINT \"update item\" CHECK (a > 0))",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(fails(&db, "INSERT INTO c VALUES (0)").fix(), None);
+    assert_eq!(fails(&db, "SELECT * FROM \"update items\"").fix(), None);
+}

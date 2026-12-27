@@ -4576,7 +4576,7 @@ impl Connection {
     /// connection compiles against is the inferred one with the graph on top. One graph per
     /// database, since a Cypher statement names no graph.
     fn property_graph(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let stmt = graph_ddl::parse(sql).map_err(|why| Error::Misuse(why.into()))?;
+        let stmt = graph_ddl::parse(sql).map_err(Error::Misuse)?;
         let own = self.conn.is_autocommit();
         if own {
             self.conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -4657,8 +4657,7 @@ impl Connection {
                     &tables,
                     catalog::base_mapping(&tables, sh.declared.as_ref())?,
                 )?;
-                let resolved = graph_ddl::resolve(&graph, &tables, &base)
-                    .map_err(|why| Error::Misuse(why.into()))?;
+                let resolved = graph_ddl::resolve(&graph, &tables, &base).map_err(Error::Misuse)?;
                 self.conn
                     .execute_batch(mapping::RECORD_DDL)
                     .map_err(sqlite)?;

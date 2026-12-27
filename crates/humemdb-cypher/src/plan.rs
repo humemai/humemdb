@@ -1566,7 +1566,7 @@ impl Planner<'_> {
             let (line, column) = Span::default().line_column(self.text);
             Error::Semantic(crate::Semantic {
                 code: "InternalError",
-                message: format!("the planner has no columns for variable {v}"),
+                message: format!("the planner has no columns for variable {v}").into(),
                 span: Span::default(),
                 line,
                 column,
@@ -6605,7 +6605,7 @@ impl Planner<'_> {
                 let (line, column) = Span::default().line_column(self.text);
                 return Err(Error::Semantic(crate::Semantic {
                     code: "InternalError",
-                    message: format!("the search has no columns for variable {}", s.var),
+                    message: format!("the search has no columns for variable {}", s.var).into(),
                     span: Span::default(),
                     line,
                     column,

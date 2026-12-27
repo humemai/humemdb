@@ -121,9 +121,11 @@ impl RowSource for ArrowRows {
                 let mut row = Vec::with_capacity(self.columns.len());
                 for (array, (name, _)) in batch.columns().iter().zip(&self.columns) {
                     row.push(value(array.as_ref(), self.at).map_err(|why| {
-                        humemdb::Error::Data(
-                            format!("row {}: column {name}: {why}", self.read + 1).into(),
-                        )
+                        let at = format!("row {}: column {name}: ", self.read + 1);
+                        humemdb::Error::Data(match why.strip_suffix(NANOSECONDS_FIX) {
+                            Some(why) => humemdb::Message::with_fix(at + why, NANOSECONDS_FIX),
+                            None => (at + &why).into(),
+                        })
                     })?);
                 }
                 self.at += 1;
@@ -257,6 +259,9 @@ fn date(days: i64) -> Result<Value, String> {
     Ok(Value::Date(d.format("%Y-%m-%d").to_string()))
 }
 
+/// The advice for a timestamp that a datetime cannot hold.
+const NANOSECONDS_FIX: &str = "cast the column to microseconds";
+
 /// A datetime, `n` units after 1970-01-01, in the stored form: in UTC with `+00:00` for a
 /// timestamp with a time zone, whose values are instants, and with no offset for one without.
 fn datetime(n: i64, per_second: i64, zoned: bool) -> Result<Value, String> {
@@ -266,11 +271,9 @@ fn datetime(n: i64, per_second: i64, zoned: bool) -> Result<Value, String> {
         .and_then(|nanos| DateTime::from_timestamp(n.div_euclid(per_second), nanos))
         .ok_or("the timestamp is out of range")?;
     if !t.nanosecond().is_multiple_of(1000) {
-        return Err(
-            "a timestamp has nanoseconds, and a datetime holds microseconds: cast the column \
-             to microseconds"
-                .to_owned(),
-        );
+        return Err(format!(
+            "a timestamp has nanoseconds, and a datetime holds microseconds: {NANOSECONDS_FIX}"
+        ));
     }
     four_digits(t.year())?;
     let mut text = t.format("%Y-%m-%dT%H:%M:%S").to_string();

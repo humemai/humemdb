@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.humemai/humemdb",
+  "title": "HumemDB",
+  "description": "Read and write shared agent memory through a local HumemDB server using SQL and Cypher.",
+  "repository": {
+    "url": "https://github.com/humemai/humemdb",
+    "source": "github"
+  },
+  "version": "0.10.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "humemdb",
+      "version": "0.10.0",
+      "runtimeHint": "uvx",
+      "transport": {"type": "stdio"},
+      "packageArguments": [
+        {"type": "positional", "value": "mcp"}
+      ],
+      "environmentVariables": [
+        {
+          "name": "HUMEMDB_TOKEN",
+          "description": "Token for the running humemdb serve on 127.0.0.1:8080. Use the read token for read-only access.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

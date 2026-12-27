@@ -18,7 +18,7 @@ import humemdb
 from humemdb.testing import server
 
 FORMS = ["file", "url", "async-file", "async-url"]
-_METHODS = {"execute", "executemany", "cypher", "batch", "import_file", "import_arrow"}
+_METHODS = {"execute", "executemany", "cypher", "batch"}
 
 
 class Blocking:
@@ -237,50 +237,6 @@ def batches(conn, folder):
     return out
 
 
-def imports(conn, folder):
-    csv = folder / "p.csv"
-    csv.write_text("name,age\nada,36\nbob,\n")
-    documents = folder / "d.jsonl"
-    documents.write_text('{"a": [1]}\n{"a": null}\n')
-    conn.execute("CREATE TABLE kept(name TEXT PRIMARY KEY, age INTEGER)")
-
-    def run(c, **kwargs):
-        def case(c, f):
-            done = c.import_file(kwargs.pop("path", csv), **kwargs)
-            return done.name, done.created, done.rows, done.skipped, done.columns
-
-        return outcome(case, c, folder)
-
-    return [
-        run(conn, table="kept"),
-        run(conn, table="kept"),
-        run(conn, table="kept", on_conflict="ignore"),
-        run(conn, table="made", key="name"),
-        run(conn, node="person", key="name"),
-        run(conn, documents="docs", path=documents),
-        run(conn, table="made", path=documents),
-        cursor(conn.execute("SELECT * FROM kept")),
-        cursor(conn.execute("SELECT * FROM made")),
-        cursor(conn.execute("SELECT * FROM docs")),
-        result(conn.cypher("MATCH (p:person) RETURN p ORDER BY p.name")),
-    ]
-
-
-def arrow(conn, folder):
-    pa = pytest.importorskip("pyarrow")
-    data = pa.table(
-        {
-            "k": [1, 2],
-            "v": pa.array([[1, 2], [3, 4]], pa.list_(pa.float32(), 2)),
-            "d": [datetime.date(2026, 1, 1), None],
-            "b": [True, False],
-            "x": [b"ab", b""],
-        }
-    )
-    done = conn.import_arrow(data, table="a")
-    return (done.rows, done.created, done.columns), cursor(conn.execute("SELECT * FROM a"))
-
-
 CASES = [
     sql_values,
     sql_writes,
@@ -291,8 +247,6 @@ CASES = [
     sql_errors,
     many,
     batches,
-    imports,
-    arrow,
 ]
 
 
@@ -373,6 +327,8 @@ def test_what_a_server_connection_refuses_names_what_to_use(remote):
         lambda: remote.advise("SELECT 1"),
         lambda: remote.executescript("SELECT 1"),
         lambda: remote.explain("RETURN 1"),
+        lambda: remote.import_file("a.csv", table="t"),
+        lambda: remote.import_arrow([], table="t"),
     ):
         with pytest.raises(humemdb.NotSupportedError) as e:
             call()
@@ -401,7 +357,7 @@ def test_the_limits_of_a_real_server(tmp_path):
             conn.execute("CREATE TABLE t(a)")
             with pytest.raises(humemdb.DataError) as e:
                 conn.execute("INSERT INTO t VALUES (1), (2), (3) RETURNING a")
-            assert e.value.code == "too_large" and "do not send it again" in e.value.fix
+            assert e.value.code == "too_large" and "do not send a write again" in e.value.fix
             assert conn.execute("SELECT count(*) FROM t").fetchone() == (3,)
             with pytest.raises(humemdb.DataError) as e:
                 conn.execute("SELECT a FROM t")
@@ -435,14 +391,14 @@ def test_a_closed_connection_and_cursor(remote):
 
 
 @contextlib.contextmanager
-def answering(answer: dict):
+def answering(answer: dict, first: dict | None = None):
     """Something that answers like a server: `SELECT 1` of connect, then `answer`."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            first = json.loads(body).get("query") == "SELECT 1"
-            out = json.dumps({"columns": ["1"], "rows": [[1]], "truncated": False} if first else answer).encode()
+            opening = {"columns": ["1"], "rows": [[1]], "truncated": False} if first is None else first
+            out = json.dumps(opening if json.loads(body).get("query") == "SELECT 1" else answer).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
@@ -469,28 +425,7 @@ def test_a_cut_answer_is_never_taken_for_the_whole(written):
             with pytest.raises(humemdb.DataError) as e:
                 call()
             assert e.value.code == "too_large"
-            assert ("do not send it again" in e.value.fix) == written
-
-
-def test_an_import_in_several_requests_says_what_is_saved(remote, tmp_path, monkeypatch):
-    from humemdb import _client_import
-
-    monkeypatch.setattr(_client_import, "_IMPORT_ROWS", 2)
-    remote.execute("CREATE TABLE t(a INTEGER PRIMARY KEY)")
-    path = tmp_path / "a.csv"
-    path.write_text("a\n1\n2\n3\n4\n5\n")
-    assert remote.import_file(path, table="t").rows == 5
-    path.write_text("a\n6\n7\n8\n1\n")
-    with pytest.raises(humemdb.DataError, match=r"the first 2 rows are saved.*row 4:"):
-        remote.import_file(path, table="t")
-    assert remote.execute("SELECT count(*) FROM t").fetchone() == (7,)
-
-
-@pytest.mark.parametrize("kwargs", [{"relationship": "r"}, {"table": "t", "on_conflict": "replace"}])
-def test_an_import_that_a_server_connection_refuses(remote, tmp_path, kwargs):
-    with pytest.raises(humemdb.NotSupportedError) as e:
-        remote.import_file(tmp_path / "none.csv", **kwargs)
-    assert "before the server starts" in e.value.fix
+            assert "is saved" in str(e.value) and "do not send a write again" in e.value.fix
 
 
 def test_tasks_share_one_async_connection(tmp_path):
@@ -593,7 +528,7 @@ def test_the_helper_stops_the_server_also_after_an_error(tmp_path):
         assert process.returncode is not None
 
     asyncio.run(run())
-    assert not (tmp_path / "m.db-server").exists()
+    assert not (tmp_path / "m.db-server-lock-owner").exists()
 
 
 def test_the_helper_says_why_the_server_did_not_start(running, tmp_path):
@@ -611,6 +546,97 @@ def test_a_file_imports_no_http_library(tmp_path):
         [sys.executable, "-c", code, str(tmp_path / "m.db")], capture_output=True, text=True, timeout=60
     )
     assert done.stdout == "[]\n", done.stderr
+
+
+def test_an_async_file_imports_no_http_library(tmp_path):
+    code = (
+        "import asyncio, sys, humemdb\n"
+        "async def main():\n"
+        "    async with humemdb.connect_async(sys.argv[1]) as c:\n"
+        "        await c.execute('SELECT 1')\n"
+        "asyncio.run(main())\n"
+        "print([m for m in sys.modules if m.startswith(('httpx', 'humemdb._client'))])"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "m.db")], capture_output=True, text=True, timeout=60
+    )
+    assert done.stdout == "[]\n", done.stderr
+
+
+def test_a_byte_order_mark_hides_no_begin(tmp_path):
+    async def main():
+        async with humemdb.connect_async(tmp_path / "m.db") as conn:
+            with pytest.raises(humemdb.NotSupportedError):
+                await conn.execute("\ufeffBEGIN")
+
+    asyncio.run(main())
+
+
+def test_cypher_parameters_of_any_name(tmp_path):
+    async def main():
+        async with humemdb.connect_async(tmp_path / "m.db") as conn:
+            result = await conn.cypher("RETURN $method AS a, $function AS b", method="GET", function="f")
+            assert result.data() == [{"a": "GET", "b": "f"}]
+
+    asyncio.run(main())
+
+
+def test_close_waits_for_the_transaction_of_another_task(tmp_path):
+    async def main():
+        conn = await humemdb.connect_async(tmp_path / "m.db")
+        await conn.execute("CREATE TABLE t(a)")
+        inside = asyncio.Event()
+
+        async def write():
+            async with conn.transaction():
+                inside.set()
+                await conn.execute("INSERT INTO t VALUES (1)")
+                await asyncio.sleep(0.1)
+                await conn.execute("INSERT INTO t VALUES (2)")
+
+        task = asyncio.create_task(write())
+        await inside.wait()
+        await conn.close()
+        await task
+
+    asyncio.run(main())
+    conn = humemdb.connect(tmp_path / "m.db")
+    assert conn.execute("SELECT count(*) FROM t").fetchone() == (2,)
+    conn.close()
+
+
+def test_a_cancelled_start_leaves_no_server(tmp_path):
+    async def main():
+        starting = server(tmp_path / "m.db")
+        task = asyncio.create_task(starting.__aenter__())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert starting._process is None
+
+    asyncio.run(main())
+    # the file is free
+    with server(tmp_path / "m.db"):
+        pass
+
+
+def test_nan_and_complex_parameters(remote, tmp_path):
+    np = pytest.importorskip("numpy")
+    with contextlib.closing(humemdb.connect(tmp_path / "own.db")) as own:
+        for conn in (own, remote):
+            for value in ([math.nan], {"a": [math.nan]}, np.float32("nan")):
+                with pytest.raises(humemdb.NotSupportedError, match=r"\$x"):
+                    conn.cypher("RETURN $x", x=value)
+            with pytest.raises(humemdb.ProgrammingError):
+                conn.execute("SELECT ?", [np.complex64(1 + 2j)])
+
+
+@pytest.mark.parametrize("answer", [{}, {"ok": True}, {"error": "x"}])
+def test_a_service_that_is_no_humemdb(answer):
+    with answering({}, first=answer) as url:
+        with pytest.raises(humemdb.InterfaceError, match="not as a HumemDB server"):
+            humemdb.connect(url, token="t")
 
 
 def test_options_belong_to_one_kind_of_connect(tmp_path):

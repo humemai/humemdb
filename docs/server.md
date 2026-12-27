@@ -39,7 +39,7 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 
 ## Python
 
-`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, `batch`, `import_file`, and `import_arrow` stay as they are, with the same cursors, records, and exceptions.
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, and `batch` stay as they are, with the same cursors, records, and exceptions.
 
 ```python
 import humemdb
@@ -98,9 +98,9 @@ What differs on a server:
 | `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
 | Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
-| `import_file`, `import_arrow` | the client reads the data and sends the rows. A large file takes several requests, each a transaction of its own, and the error of a later one says how many rows are saved. `relationship=` and `on_conflict="replace"` raise |
+| `import_file`, `import_arrow` | raise: import before the server starts, or send the rows with `executemany` |
 
-- **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`, and says whether a write was saved.
+- **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
 - **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
 - A cancelled task stops waiting, but a call that has started runs to its end.
 

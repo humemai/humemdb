@@ -1,8 +1,18 @@
 """Several statements as one transaction: ``Connection.batch`` on a file, and what both forms check."""
 
+import re
 from collections.abc import Mapping
 
 from ._humemdb import Error, ProgrammingError
+
+# a block comment ends at its first */, and one that never does runs to the end
+BLANKS = re.compile(r"\ufeff?(?:\s|--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))*")
+_TRANSACTION_WORDS = {"begin", "commit", "end", "rollback", "savepoint", "release"}
+
+
+def is_transaction_statement(sql: str) -> bool:
+    word = re.match(r"[A-Za-z]*", sql[BLANKS.match(sql).end() :]).group()
+    return word.lower() in _TRANSACTION_WORDS
 
 
 def refusal(cls, message: str, code: str, fix: str | None = None) -> Error:

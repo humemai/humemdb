@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import contextlib
 import os
 import re
 import secrets
@@ -66,7 +67,15 @@ class server:
         self.stop()
 
     async def __aenter__(self) -> "server":
-        return await asyncio.to_thread(self.start)
+        starting = asyncio.ensure_future(asyncio.to_thread(self.start))
+        try:
+            return await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            # it may start all the same, and no one would stop it
+            with contextlib.suppress(RuntimeError):
+                await starting
+            await asyncio.to_thread(self.stop)
+            raise
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
         await asyncio.to_thread(self.stop)

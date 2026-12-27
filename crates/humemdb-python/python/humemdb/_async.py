@@ -15,7 +15,7 @@ from functools import partial
 
 import humemdb
 
-from ._batch import refusal
+from ._batch import is_transaction_statement, refusal
 
 # the requests of one connection to a server that run at once
 _REQUESTS = 8
@@ -83,20 +83,18 @@ class AsyncConnection:
             return contextlib.nullcontext()
         return self._lock
 
-    async def _run(self, function, *args, **kwargs):
+    async def _run(self, function, /, *args, **kwargs):
         self._check_open()
         call = partial(function, *args, **kwargs)
         return await asyncio.get_running_loop().run_in_executor(self._threads, call)
 
-    async def _call(self, method: str, *args, **kwargs):
+    async def _call(self, method: str, /, *args, **kwargs):
         self._check_open()
         async with self._turn():
             return await self._run(getattr(self._connection, method), *args, **kwargs)
 
     async def execute(self, sql: str, parameters=None):
         """As `Connection.execute`. The cursor has its rows: fetch from it without await."""
-        from ._client import is_transaction_statement
-
         # a transaction of one task would take in the writes of the others
         if isinstance(sql, str) and is_transaction_statement(sql):
             raise _no_statement()
@@ -165,7 +163,8 @@ class AsyncConnection:
             return
         if self._in_transaction():
             raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
-        self._closed = True
-        # the calls that run end first
+        # the transaction of another task, and the calls that run, end first
+        async with self._turn():
+            self._closed = True
         await asyncio.to_thread(self._threads.shutdown)
         self._connection.close()

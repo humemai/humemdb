@@ -13,31 +13,21 @@ import os
 import re
 import warnings
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx2
 
 from . import _humemdb as embedded
-from ._batch import checked, refusal, step_parts
-
-if TYPE_CHECKING:
-    from ._client_import import ImportResult
+from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts
 
 DEFAULT_TIMEOUT = 60.0
 # the largest integer that every JSON reader holds exactly
 _EXACT = 1 << 53
 # the most levels of lists and maps in one parameter, as embedded
 _MAX_NESTING = 100
-# the most rows and bytes of one request of an import, under the server's request limit of 10 MiB
-_IMPORT_ROWS = 10_000
-_IMPORT_BYTES = 4 << 20
-
-# a block comment ends at its first */, and one that never does runs to the end
-_BLANKS = re.compile(r"(?:\s|--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))*")
-_TRANSACTION_WORDS = {"begin", "commit", "end", "rollback", "savepoint", "release"}
 
 _USE_BATCH = "send the statements together with conn.batch([...]), which is one transaction"
+_LOAD = "import before the server starts, or send the rows with executemany() or batch()"
 _USE_EMBEDDED = "run it embedded, with humemdb.connect(file) while no server has the file"
 
 
@@ -49,16 +39,12 @@ def no_transaction(what: str):
     return _unsupported(what, f"a transaction does not stay open across requests: {_USE_BATCH}")
 
 
-def is_transaction_statement(sql: str) -> bool:
-    word = re.match(r"[A-Za-z]*", sql[_BLANKS.match(sql).end() :]).group()
-    return word.lower() in _TRANSACTION_WORDS
-
-
 # values
 
 
-def _encode(value, step: bool = False, depth: int = 0):
-    """A parameter in JSON. `step` lets ``{"$step": ...}`` through, for a batch."""
+def _encode(value, step: bool = False, depth: int = 0, name: str | None = None):
+    """A parameter in JSON. `step` lets ``{"$step": ...}`` through, for a batch. `name` is that of a
+    Cypher parameter, which takes no NaN."""
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
@@ -68,8 +54,17 @@ def _encode(value, step: bool = False, depth: int = 0):
     if isinstance(value, float):
         if math.isfinite(value):
             return float(value)
-        # SQLite stores NaN as null
-        return None if math.isnan(value) else {"$float": "Infinity" if value > 0 else "-Infinity"}
+        if math.isnan(value):
+            if name is not None:
+                raise refusal(
+                    embedded.NotSupportedError,
+                    f"not supported yet (read.params): ${name} holds NaN, which SQLite stores as null",
+                    "refused",
+                    f"pass null or a number as ${name}",
+                )
+            # SQLite stores NaN as null
+            return None
+        return {"$float": "Infinity" if value > 0 else "-Infinity"}
     if isinstance(value, (bytes, bytearray)):
         return {"$bytes": base64.b64encode(value).decode("ascii")}
     if isinstance(value, (list, tuple, dict)):
@@ -81,20 +76,20 @@ def _encode(value, step: bool = False, depth: int = 0):
                 "flatten it, or pass it as JSON text",
             )
         if not isinstance(value, dict):
-            return [_encode(v, step, depth + 1) for v in value]
+            return [_encode(v, step, depth + 1, name) for v in value]
         if step and "$step" in value:
             n, column = step_parts(value)
             return {"$step": n, "column": column}
         if not all(isinstance(k, str) for k in value):
             raise refusal(embedded.ProgrammingError, "a map parameter has keys that are strings", "misuse")
-        out = {k: _encode(v, step, depth + 1) for k, v in value.items()}
+        out = {k: _encode(v, step, depth + 1, name) for k, v in value.items()}
         return {"$map": out} if any(k.startswith("$") for k in out) else out
     # datetime first: it is a date too
     if isinstance(value, datetime.datetime):
         return {"$datetime": value.isoformat()}
     if isinstance(value, datetime.date):
         return {"$date": value.isoformat()}
-    return _buffer(value)
+    return _buffer(value, name)
 
 
 def _integer(n: int):
@@ -105,7 +100,7 @@ def _integer(n: int):
     return {"$int": str(n)}
 
 
-def _buffer(value):
+def _buffer(value, name: str | None):
     """A NumPy scalar, or a vector: a one-dimensional float32 buffer."""
     try:
         view = memoryview(value)
@@ -118,12 +113,13 @@ def _buffer(value):
             "str, bytes, a date, a datetime, a list, a dict, or a one-dimensional float32 array",
             "misuse",
         )
-    if view.ndim == 0:
+    # a complex number has no float that it could be sent as
+    if view.ndim == 0 and "Z" not in view.format:
         if view.format == "?":
             return bool(value)
         if hasattr(value, "__index__"):
             return _integer(value.__index__())
-        return _encode(float(value))
+        return _encode(float(value), name=name)
     if view.format not in ("f", "@f", "=f") or view.ndim != 1 or not view.c_contiguous:
         raise refusal(
             embedded.ProgrammingError,
@@ -197,15 +193,7 @@ def _named_params(parameters, kwparameters=None) -> dict:
 
 
 def _cypher_params(params: dict, step: bool = False) -> dict:
-    for name, value in params.items():
-        if isinstance(value, float) and math.isnan(value):
-            raise refusal(
-                embedded.NotSupportedError,
-                f"not supported yet (read.params): ${name} holds NaN, which SQLite stores as null",
-                "refused",
-                f"pass null or a number as ${name}",
-            )
-    return {name: _encode(value, step, 1) for name, value in params.items()}
+    return {name: _encode(value, step, 1, name) for name, value in params.items()}
 
 
 # errors
@@ -258,27 +246,17 @@ def _error(error: Mapping) -> embedded.Error:
     return out
 
 
-def _whole(answer: dict, written: bool) -> None:
+def _whole(answer: dict) -> None:
     """Refuse an answer that the server cut, so that a part is never taken for the whole."""
-    if not answer.get("truncated"):
+    if not answer["truncated"]:
         return
-    if written:
-        raise refusal(
-            embedded.DataError,
-            "the write is saved, but the server cut the rows of its answer",
-            "too_large",
-            "do not send it again; read what you need with a query that returns fewer rows",
-        )
     raise refusal(
         embedded.DataError,
-        "the server cut the answer, which is over its limit of rows or size",
+        "the server cut the answer, which is over its limit of rows or size; what the call wrote is saved",
         "too_large",
-        "return fewer rows (LIMIT and OFFSET), or start the server with a larger --row-limit or --answer-limit",
+        "do not send a write again. Return fewer rows (LIMIT and OFFSET), or start the server with a larger "
+        "--row-limit or --answer-limit",
     )
-
-
-def _wrote(answer: dict) -> bool:
-    return "changes" in answer or "counters" in answer
 
 
 # results
@@ -355,9 +333,11 @@ class Record:
 
 
 class Result:
-    """The answer to a Cypher statement. `engine` is None: the server does not say."""
+    """The answer to a Cypher statement. `engine` is None: the server does not say. It is always
+    whole: a call whose answer the server cuts raises."""
 
     engine = None
+    truncated = False
 
     def __init__(self, answer: dict, numpy: bool = False):
         self._keys = answer["columns"]
@@ -406,9 +386,11 @@ class Result:
 
 
 class Cursor:
-    """A PEP 249 cursor of a server connection. `engine` is None: the server does not say."""
+    """A PEP 249 cursor of a server connection. `engine` is None: the server does not say. Its rows
+    are always all of them: a call whose answer the server cuts raises."""
 
     engine = None
+    truncated = False
 
     def __init__(self, connection: "RemoteConnection"):
         self.connection = connection
@@ -440,12 +422,12 @@ class Cursor:
     def _run(self, sql: str, parameters, more: dict) -> "Cursor":
         self._open()
         self.connection._check_open()
-        if _BLANKS.fullmatch(sql.removeprefix("\ufeff")):
+        if BLANKS.fullmatch(sql):
             return self._set({})
-        if is_transaction_statement(sql.removeprefix("\ufeff")):
+        if is_transaction_statement(sql):
             raise no_transaction("BEGIN, COMMIT, ROLLBACK, or SAVEPOINT")
         answer = self.connection._post("v1/sql", {"query": sql, "params": _encode(_sql_params(parameters)), **more})
-        _whole(answer, _wrote(answer))
+        _whole(answer)
         return self._set(answer)
 
     def executemany(self, sql: str, seq_of_parameters) -> "Cursor":
@@ -582,7 +564,10 @@ class RemoteConnection:
             ) from e
         try:
             answer = response.json()
-            if response.is_success and isinstance(answer, dict):
+            if response.is_success:
+                # another service may answer 200 as well
+                for one in answer["results"] if route == "v1/batch" else [answer]:
+                    _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
                 return answer
             error = answer["error"]
         except (ValueError, KeyError, TypeError):
@@ -635,7 +620,7 @@ class RemoteConnection:
             )
         params = _cypher_params(_named_params(parameters, kwparameters))
         answer = self._post("v1/cypher", {"query": query, "params": params, **more})
-        _whole(answer, _wrote(answer))
+        _whole(answer)
         return Result(answer, vectors == "numpy")
 
     def batch(self, statements) -> list:
@@ -653,27 +638,20 @@ class RemoteConnection:
         if not sent:
             return []
         answers = self._post("v1/batch", {"statements": sent})["results"]
-        written = any(map(_wrote, answers))
         for answer in answers:
-            _whole(answer, written)
+            _whole(answer)
         return [
             Cursor(self)._set(a) if kind == "sql" else Result(a) for (kind, _, _), a in zip(steps, answers, strict=True)
         ]
 
-    def import_file(self, path, **kwargs) -> "ImportResult":
-        """`Connection.import_file`: the file is read here, and its rows are sent."""
-        from ._client_import import import_over
-
-        return import_over(self, "import_file", path, kwargs)
-
-    def import_arrow(self, data, **kwargs) -> "ImportResult":
-        """`Connection.import_arrow`: the stream is read here, and its rows are sent."""
-        from ._client_import import import_over
-
-        return import_over(self, "import_arrow", data, kwargs)
-
     def explain(self, query, parameters=None, **kwparameters):
         raise _unsupported("explain()", _USE_EMBEDDED)
+
+    def import_file(self, path, **kwargs):
+        raise _unsupported("import_file()", _LOAD)
+
+    def import_arrow(self, data, **kwargs):
+        raise _unsupported("import_arrow()", _LOAD)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

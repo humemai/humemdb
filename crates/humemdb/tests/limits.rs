@@ -127,6 +127,20 @@ fn a_size_limit_keeps_the_rows_that_fit() {
 }
 
 #[test]
+fn a_size_limit_counts_the_whole_row() {
+    let db = Database::open_in_memory().unwrap();
+    let mut limits = Limits::default();
+    limits.bytes = Some(1_000);
+    // each value fits alone, and two rows of two values fit
+    let sql = "SELECT zeroblob(240), printf('%.240c', 'x') UNION ALL SELECT zeroblob(240), 'y'";
+    let both = limits.run(|| db.query(sql, &[])).unwrap();
+    assert_eq!((both.len(), both.truncated), (2, false));
+    let wide = "SELECT zeroblob(400), printf('%.400c', 'x'), zeroblob(400)";
+    let wide = limits.run(|| db.query(wide, &[])).unwrap();
+    assert_eq!((wide.len(), wide.truncated), (0, true));
+}
+
+#[test]
 fn a_write_runs_to_its_end_and_only_its_rows_are_cut() {
     let db = filled(Database::open_in_memory().unwrap());
     let result = rows(1)

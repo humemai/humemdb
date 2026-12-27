@@ -22,6 +22,9 @@ use crate::{Counters, Error, Result, Type};
 /// (a cell stays 16 bytes). SQLite's own limit for one value is 1 GB by default.
 const ARENA_LIMIT: usize = u32::MAX as usize;
 
+/// [`Rows::copied`] of a row that is cut at its end; with a size limit, a row of 4 GiB always is.
+const TOO_LARGE: u32 = u32::MAX;
+
 /// One value of a result: a number or a null in the cell itself, text as a range of the result's
 /// string, and a value that has parts (list, map, entity) or bytes boxed.
 #[derive(Debug, Clone)]
@@ -133,8 +136,9 @@ pub struct Rows {
     pub truncated: bool,
     /// The bytes of the rows, counted where [`crate::Limits::bytes`] limits them.
     size: u64,
-    /// The row being built has a text or blob that alone would pass that limit: it was not copied.
-    oversized: bool,
+    /// The bytes of text and blobs copied for the row being built, or [`TOO_LARGE`] once they pass
+    /// that limit: no more are copied.
+    copied: u32,
     /// The values, row after row, `width` of each.
     cells: Vec<Cell>,
     /// Every text, date, and datetime of the result, one after the other; `None` until the
@@ -171,7 +175,7 @@ impl Rows {
             last_insert_rowid: None,
             truncated: false,
             size: 0,
-            oversized: false,
+            copied: 0,
             // room for the first row, so that a result of one row (an agent's usual) allocates
             // once for its values
             cells: Vec::with_capacity(width),
@@ -308,12 +312,14 @@ impl Rows {
     #[inline]
     fn fits(&mut self, len: usize) -> bool {
         let bytes = crate::limits::active().bytes;
-        if bytes != usize::MAX
-            && (self.truncated || len as u64 > (bytes as u64).saturating_sub(self.size))
-        {
-            self.oversized = true;
+        if bytes != usize::MAX {
+            let len = u32::try_from(len).unwrap_or(u32::MAX);
+            self.copied = self.copied.saturating_add(len);
+            if self.truncated || u64::from(self.copied) > (bytes as u64).saturating_sub(self.size) {
+                self.copied = TOO_LARGE;
+            }
         }
-        !self.oversized
+        self.copied != TOO_LARGE
     }
 
     fn push_sql_text(&mut self, t: &[u8]) -> Result<(u32, u32)> {
@@ -378,7 +384,7 @@ impl Rows {
     /// Whether the row just built is within the limits; its bytes are counted where there is a
     /// limit of them.
     fn within(&mut self, rows: usize, bytes: usize) -> bool {
-        if self.truncated || self.oversized || self.len() >= rows {
+        if self.truncated || self.copied == TOO_LARGE || self.len() >= rows {
             return false;
         }
         if bytes == usize::MAX {
@@ -395,6 +401,7 @@ impl Rows {
             return false;
         }
         self.size = size;
+        self.copied = 0;
         true
     }
 

@@ -5,6 +5,9 @@ import os
 import subprocess
 import sys
 
+import httpx2
+
+from humemdb._mcp import _forward
 from humemdb.testing import server
 
 
@@ -13,7 +16,10 @@ def forward(tmp_path, port, token, *messages):
         [sys.executable, "-m", "humemdb", "mcp", "--port", port],
         cwd=tmp_path,
         env={**os.environ, "HUMEMDB_TOKEN": token},
-        input=b"".join(json.dumps(message, ensure_ascii=False).encode() + b"\n" for message in messages),
+        input=b"".join(
+            (message if isinstance(message, bytes) else json.dumps(message, ensure_ascii=False).encode()) + b"\n"
+            for message in messages
+        ),
         capture_output=True,
         timeout=60,
     )
@@ -68,3 +74,71 @@ def test_missing_token_and_invalid_port(tmp_path):
         assert done.returncode == 2
         assert not done.stdout
         assert b"test-token" not in done.stderr
+
+
+def test_bad_requests_leave_the_next_request_usable(tmp_path):
+    with server(tmp_path / "memory.db", "--request-limit", "512") as running:
+        port = running.url.rsplit(":", 1)[1]
+        call = {"jsonrpc": "2.0", "method": "tools/call"}
+        invalid = {**call, "id": 1, "params": {"name": "read", "arguments": {"sql": "SELECT ?", "params": [10**40]}}}
+        large = {**call, "id": "large", "params": {"name": "read", "arguments": {"sql": "x" * 512}}}
+        ping = {"jsonrpc": "2.0", "method": "ping", "id": 3}
+        done = forward(tmp_path, port, running.token, b"{", {"id": 0}, invalid, large, ping)
+        assert done.returncode == 0, done.stderr
+        assert str(10**40).encode() not in done.stdout
+        malformed, wrong, refused, too_large, ok = map(json.loads, done.stdout.splitlines())
+        assert malformed["id"] is None and malformed["error"]["code"] == -32700
+        assert wrong["id"] == 0 and wrong["error"]["code"] == -32600
+        assert refused["id"] == 1 and "HTTP 400" in refused["error"]["message"]
+        assert too_large["id"] == "large" and "HTTP 413" in too_large["error"]["message"]
+        assert ok == {"jsonrpc": "2.0", "id": 3, "result": {}}
+
+
+def test_per_request_metadata_without_initialize(tmp_path):
+    version = "2026-07-28"
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    discover = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}
+    tools = {**discover, "id": 2, "method": "tools/list"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"_meta": meta, "name": "read", "arguments": {"sql": "SELECT 1"}},
+    }
+    with server(tmp_path / "memory.db") as running:
+        done = forward(tmp_path, running.url.rsplit(":", 1)[1], running.token, discover, tools, call)
+        assert done.returncode == 0, done.stderr
+        info, listed, result = map(json.loads, done.stdout.splitlines())
+        assert version in info["result"]["supportedVersions"]
+        assert [tool["name"] for tool in listed["result"]["tools"]] == ["schema", "read", "write"]
+        assert json.loads(result["result"]["content"][0]["text"])["rows"] == [[1]]
+
+
+def test_a_lost_reply_never_retries_the_write():
+    calls = []
+
+    def lose_reply(request):
+        calls.append(request)
+        raise httpx2.ReadError("details that must stay private")
+
+    line = (
+        b'{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"write","arguments":{"sql":"DELETE FROM t"}}}'
+    )
+    with httpx2.Client(base_url="http://127.0.0.1", transport=httpx2.MockTransport(lose_reply)) as client:
+        failure = _forward(client, line)
+    assert len(calls) == 1
+    assert failure["id"] == 9
+    assert "may have been saved" in failure["error"]["message"]
+    assert "private" not in failure["error"]["message"]
+
+
+def test_a_file_named_mcp(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "humemdb", "mcp", "SELECT 1"], cwd=tmp_path, capture_output=True, timeout=60
+    )
+    assert done.returncode == 2 and b"./mcp" in done.stderr
+    assert not list(tmp_path.iterdir())

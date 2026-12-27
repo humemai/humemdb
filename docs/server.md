@@ -224,7 +224,7 @@ The Python package's `humemdb mcp` passes MCP messages from stdin to `POST /mcp`
 
 Use the full path to the Python package's command and replace `secret` with the server token. This puts the token in the settings file. To give Claude read access only, use the server's read token as `HUMEMDB_TOKEN`. Restart Claude Desktop and ask it to list the tables with `schema`.
 
-The forwarder uses `127.0.0.1:8080`. For a server started with `--listen 127.0.0.1:9000`, use `"args": ["mcp", "--port", "9000"]`. It sends one message at a time and stops at end of input. To run a statement on a file named `mcp`, write `./mcp`.
+The forwarder uses `127.0.0.1:8080`. For a server started with `--listen 127.0.0.1:9000`, use `"args": ["mcp", "--port", "9000"]`. It sends one message at a time, waits for the server's reply, and stops at end of input. If the connection breaks, a write may already have been saved. Check before sending it again. To run a statement on a file named `mcp`, write `./mcp`.
 
 ### Claude Code
 

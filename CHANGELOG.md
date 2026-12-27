@@ -5,6 +5,7 @@
 - The first vector search after opening a database reads the index into memory in about 60% of the time, measured with 1 million vectors of 128 numbers ([#1110](https://github.com/humemai/humemdb/issues/1110)).
 - Cypher: `n.embedding IN $lists` and `CASE n.embedding WHEN $list` find the vectors that `n.embedding = $list` finds. They missed a vector whose numbers were rounded when it was stored ([#1129](https://github.com/humemai/humemdb/issues/1129)).
 - SQL: `DROP INDEX name` drops a vector or a full-text index. Only Cypher's `DROP INDEX` did, and `DROP INDEX IF EXISTS` in SQL left the index there without a word ([#1131](https://github.com/humemai/humemdb/issues/1131)).
+- On x86-64, a warm vector search does about 1.3 to 1.4 times as many searches per second, with the same answers, because the CPU is asked for the codes before they are compared (one machine, one thread, 1 million vectors of 128 numbers and 250,000 of 768) ([#1110](https://github.com/humemai/humemdb/issues/1110)).
 - Rust, in the crate `humemdb-cypher`: `NewVectorIndex` has a field `vector_type`, and so has the record of an index in a `Mapping`.
 
 # Changes in 0.8.1

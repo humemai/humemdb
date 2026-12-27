@@ -390,6 +390,30 @@ impl provider::Delete for Provider {
     }
 }
 
+/// One byte of each cache line that `code` lies on, wherever it starts.
+fn lines(code: &[u8]) -> impl Iterator<Item = &u8> {
+    code.iter().step_by(64).chain(code.last())
+}
+
+/// Asks the CPU for a code that a walk compares soon: the codes of a large index are far more than its caches hold, and a walk
+/// goes to them in no order that the CPU could guess.
+fn fetch(code: &[u8]) {
+    for byte in lines(code) {
+        let at = std::ptr::from_ref(byte).cast::<i8>();
+        // not the library's on x86-64: that does nothing in a program that is compiled for any x86-64, which a wheel is
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: every x86-64 has SSE, and the hint reads nothing
+        unsafe {
+            std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(at);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        // SAFETY: `at` points to a byte of `code`
+        unsafe {
+            diskann_vector::prefetch_cache_line(at);
+        }
+    }
+}
+
 /// Walks the graph for one query, or for one row that is being inserted: both as a code.
 struct Search<'a> {
     p: &'a Provider,
@@ -452,6 +476,9 @@ impl glue::SearchAccessor for Search<'_> {
             self.p.links(i, &mut list);
             // an empty slot is skipped before the library marks it as visited
             list.retain(|x| self.p.view().code(*x).is_some() && pred.eval_mut(x));
+            // all of them before the first is compared: the CPU fetches many at once
+            let view = self.p.view();
+            list.iter().filter_map(|&x| view.code(x)).for_each(fetch);
             for &x in &list {
                 if let Some(d) = self.distance(x) {
                     found(x, d);
@@ -1203,6 +1230,22 @@ mod tests {
                     let library: distances::Result<f32> = MinMaxL2Squared::evaluate(of(x), of(y));
                     assert_eq!(coder.distance(x, y), library.ok(), "{dim}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn every_cache_line_of_a_code_is_asked_for() {
+        let bytes = [0u8; 1024];
+        let line = |b: &u8| std::ptr::from_ref(b).addr() / 64;
+        for start in 0..64 {
+            for len in (0..=200).chain([788, 900]) {
+                let code = &bytes[start..start + len];
+                let mut asked: Vec<usize> = lines(code).map(line).collect();
+                asked.dedup();
+                let mut all: Vec<usize> = code.iter().map(line).collect();
+                all.dedup();
+                assert_eq!(asked, all, "{start} {len}");
             }
         }
     }

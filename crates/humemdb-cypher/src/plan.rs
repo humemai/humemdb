@@ -1464,6 +1464,15 @@ struct Alt {
     picks: Vec<Vec<RelChoice>>,
 }
 
+/// One fixed hop from a walk end to a node looked up by a unique key.
+struct Neighbour {
+    other: VarId,
+    label: usize,
+    choice: RelChoice,
+    from_left: bool,
+    tests: Vec<Expr>,
+}
+
 /// Where a relationship of an alternative lives: its source, the alias of the row that holds it,
 /// its key, and the node variables at its `from` and `to` ends.
 type RelAt = (usize, String, Vec<SExpr>, VarId, VarId);
@@ -2791,13 +2800,13 @@ impl Planner<'_> {
 
     /// For each walk end, one fixed hop to a node looked up by a unique key (#1094).
     /// The original join remains responsible for multiplicity and relationship reuse.
-    fn neighbours(&mut self, paths: &[Path], alt: &Alt) -> Result<BTreeMap<VarId, Plan>, Error> {
+    fn neighbours(&self, paths: &[Path], alt: &Alt) -> BTreeMap<VarId, Neighbour> {
         let mut out = BTreeMap::new();
         let Some(filter) = self.pushdown.as_ref() else {
-            return Ok(out);
+            return out;
         };
         if self.strict {
-            return Ok(out);
+            return out;
         }
         let mut ends = BTreeSet::new();
         let mut hops = Vec::new();
@@ -2818,18 +2827,25 @@ impl Planner<'_> {
             }
         }
         if ends.is_empty() {
-            return Ok(out);
+            return out;
         }
         let mut tests = Vec::new();
         conjuncts(filter, &mut tests);
-        let mut equalities: BTreeMap<VarId, Vec<Expr>> = BTreeMap::new();
+        let mut equalities: BTreeMap<VarId, (Vec<Expr>, BTreeSet<String>)> = BTreeMap::new();
         for test in tests {
             if let Expr::Binary(BinaryOp::Eq, a, b) = test {
                 for (x, y) in [(a, b), (b, a)] {
-                    if let Expr::Prop(v, _) = x.as_ref()
+                    if let Expr::Prop(v, name) = x.as_ref()
                         && matches!(y.as_ref(), Expr::Param(..) | Expr::Int(_) | Expr::Str(_))
+                        && let Some(&label) = alt.labels.get(v)
+                        && let Some(prop) = self.m.nodes[label]
+                            .properties
+                            .iter()
+                            .find(|p| p.name == *name)
                     {
-                        equalities.entry(*v).or_default().push(test.clone());
+                        let (tests, columns) = equalities.entry(*v).or_default();
+                        tests.push(test.clone());
+                        columns.insert(prop.column.clone());
                     }
                 }
             }
@@ -2839,66 +2855,57 @@ impl Planner<'_> {
                 if !ends.contains(&start) || out.contains_key(&start) || start == other {
                     continue;
                 }
-                let Some(tests) = equalities.get(&other) else {
+                let Some((tests, columns)) = equalities.get(&other) else {
                     continue;
                 };
-                if let Some(lookup) =
-                    self.neighbour_lookup(alt, start, other, c, start == left, tests)?
-                {
-                    out.insert(start, lookup);
+                let label = alt.labels[&start];
+                if self.m.nodes[label].key.len() != 1 || !crate::seed::seeds_by(self.m, label) {
+                    continue;
+                }
+                let target = &self.m.nodes[alt.labels[&other]];
+                if crate::seed::unique_key(self.m, &target.table, columns) {
+                    out.insert(
+                        start,
+                        Neighbour {
+                            other,
+                            label: alt.labels[&other],
+                            choice: c,
+                            from_left: start == left,
+                            tests: tests.clone(),
+                        },
+                    );
                 }
             }
         }
-        Ok(out)
+        out
     }
 
-    fn neighbour_lookup(
-        &mut self,
-        alt: &Alt,
-        start: VarId,
-        other: VarId,
-        c: RelChoice,
-        from_left: bool,
-        tests: &[Expr],
-    ) -> Result<Option<Plan>, Error> {
-        let label = alt.labels[&start];
+    /// Each walk gets fresh aliases so that join pruning sees every table just once.
+    fn neighbour_lookup(&mut self, label: usize, neighbour: &Neighbour) -> Result<Plan, Error> {
         let n = &self.m.nodes[label];
-        if n.key.len() != 1 || !crate::seed::seeds_by(self.m, label) {
-            return Ok(None);
-        }
-        let target = (self.name("n"), alt.labels[&other]);
+        let target = (self.name("n"), neighbour.label);
         let table = self.m.nodes[target.1].table.clone();
-        let tests: Vec<_> = tests.iter().collect();
-        let mut preds = self.node_tests(other, &target.0, target.1, &tests)?;
-        let scan = Plan::Filter {
-            input: Box::new(Plan::Scan {
-                table: table.clone(),
-                alias: target.0.clone(),
-            }),
-            predicate: and(preds.clone()),
-        };
-        if !crate::seed::few(&scan, self.m) {
-            return Ok(None);
-        }
+        let tests: Vec<_> = neighbour.tests.iter().collect();
+        let mut preds = self.node_tests(neighbour.other, &target.0, target.1, &tests)?;
         let source = (self.name("n"), label);
         let mut tables = vec![
             (n.table.clone(), source.0.clone()),
             (table, target.0.clone()),
         ];
-        let (l, r) = if from_left {
+        let (l, r) = if neighbour.from_left {
             (&source, &target)
         } else {
             (&target, &source)
         };
-        self.hop(c, l, r, false, &mut tables, &mut preds);
-        Ok(Some(Plan::Project {
+        self.hop(neighbour.choice, l, r, false, &mut tables, &mut preds);
+        Ok(Plan::Project {
             input: Box::new(Plan::Filter {
                 input: Box::new(scan_tables(tables)),
                 predicate: and(preds),
             }),
             items: vec![(col(&source.0, &n.key[0]), "id".into())],
             distinct: false,
-        }))
+        })
     }
 
     /// The walk of a step without an upper bound from the node `left` (on table `ls`) to the node
@@ -2908,7 +2915,7 @@ impl Planner<'_> {
     /// property maps that read that end alone: from the right end, following the relationships
     /// back, when its tests are narrower. An end that an earlier clause matched starts from the
     /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
-    /// than an end with no `=` test. A lookup through a fixed hop has the same rank.
+    /// than an end with no `=` test. A lookup through a fixed hop breaks a tie between unfiltered ends.
     /// The statement applies every test again, so this only leaves
     /// out paths that could not be returned.
     fn walk(
@@ -2917,7 +2924,7 @@ impl Planner<'_> {
         left: VarId,
         l: &(String, usize),
         r: &(String, usize),
-        neighbours: &BTreeMap<VarId, Plan>,
+        neighbours: &BTreeMap<VarId, Neighbour>,
         lo: u32,
     ) -> Result<(Plan, String, Vec<SExpr>), Error> {
         let pushed = self.pushdown.clone();
@@ -2937,13 +2944,15 @@ impl Planner<'_> {
             // below any `=` test, which may name one node by a unique column
             let seeds =
                 self.carried && self.cols.contains_key(&v) && crate::seed::seeds_by(self.m, label);
-            if seeds || neighbours.contains_key(&v) {
-                own.max(3)
-            } else {
-                own
-            }
+            if seeds { own.max(3) } else { own }
         };
-        let back = rank(step.node, r.1, &rt) > rank(left, l.1, &lt);
+        let (left_rank, right_rank) = (rank(left, l.1, &lt), rank(step.node, r.1, &rt));
+        // A unique neighbour can still have many edges. Keep an existing selective start.
+        let use_neighbour = left_rank == 0 && right_rank == 0;
+        let back = right_rank > left_rank
+            || (use_neighbour
+                && !neighbours.contains_key(&left)
+                && neighbours.contains_key(&step.node));
         let (from, to, tests) = if back {
             ((r, step.node), l, rt)
         } else {
@@ -2984,10 +2993,10 @@ impl Planner<'_> {
         let n = &self.m.nodes[from.1];
         let (table, key) = (n.table.clone(), n.key.clone());
         let mut seed_where = self.node_tests(from_var, &sa, from.1, &tests)?;
-        if let Some(lookup) = neighbours.get(&from_var) {
+        if use_neighbour && let Some(neighbour) = neighbours.get(&from_var) {
             seed_where.push(SExpr::InRows(
                 Box::new(col(&sa, &key[0])),
-                Box::new(lookup.clone()),
+                Box::new(self.neighbour_lookup(from.1, neighbour)?),
             ));
         }
         let padded = |j: usize| key.get(j).map_or(SExpr::Null, |k| col(&sa, k));
@@ -3523,7 +3532,7 @@ impl Planner<'_> {
             .flat_map(|p| &p.steps)
             .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded))
         {
-            self.neighbours(paths, alt)?
+            self.neighbours(paths, alt)
         } else {
             BTreeMap::new()
         };

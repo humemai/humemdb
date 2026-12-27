@@ -195,6 +195,56 @@ fn the_neighbour_can_be_at_either_end_and_the_join_keeps_duplicates() {
     }
 }
 
+#[test]
+fn the_walk_prefers_a_carried_or_filtered_end_to_a_neighbour() {
+    let d = forums(10);
+    d.db.execute_batch(
+        "DELETE FROM has_tag; UPDATE tag SET name = 'popular' WHERE id = 1;
+        INSERT INTO has_tag SELECT id, 1 FROM comment;
+        CREATE UNIQUE INDEX tag_name ON tag(name);",
+    )
+    .unwrap();
+    for query in [
+        "MATCH (p:post {id: 1}) WITH p MATCH (c:comment)-[:reply_of*]->(p), (c)-[:has_tag]->(:tag {name: 'popular'}) RETURN count(*) AS n",
+        "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {name: 'popular'}) WHERE p.id < 2 RETURN count(*) AS n",
+        "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {name: 'popular'}) WHERE p.id IN [1] RETURN count(*) AS n",
+    ] {
+        let statement = sql(&d.db, query, false);
+        let seed = statement
+            .split("WITH RECURSIVE")
+            .last()
+            .unwrap()
+            .split("UNION ALL")
+            .next()
+            .unwrap();
+        assert!(seed.contains("FROM \"post\""), "{seed}");
+        let count = if query.contains(" < 2") { 6 } else { 3 };
+        assert_eq!(
+            run(&d, &statement, NO_END).unwrap().0,
+            [format!("[Integer({count})]")]
+        );
+    }
+}
+
+#[test]
+fn two_walks_can_share_a_neighbour_without_disabling_join_pruning() {
+    let d = forums(10);
+    let query = "MATCH (c:comment)-[:has_tag]->(:tag {id: 1}), (c)-[:reply_of*0..]->(x:comment), (c)-[:reply_of*0..]->(y:comment) RETURN count(*) AS n";
+    let statement = sql(&d.db, query, false);
+    assert_eq!(statement.matches(" IN (SELECT ").count(), 2);
+    assert!(!statement.contains(" JOIN \"post\" AS"), "{statement}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(17)]"]);
+}
+
+#[test]
+fn a_foreign_key_is_not_a_unique_lookup() {
+    let d = forums(10);
+    let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (p)-[:inside]->(:forum {owner: 0}) RETURN count(*) AS n";
+    let statement = sql(&d.db, query, false);
+    assert!(!statement.contains(" IN (SELECT "), "{statement}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(30)]"]);
+}
+
 const THREADS: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY);
 CREATE TABLE post(id INTEGER PRIMARY KEY, author INTEGER NOT NULL REFERENCES person(id));

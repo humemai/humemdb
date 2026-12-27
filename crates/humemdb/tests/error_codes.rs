@@ -67,6 +67,14 @@ fn errors_of_real_calls() {
         "invalid"
     );
     assert_eq!(fails(&db, "SELECT 'a").code(), "syntax");
+    db.execute("CREATE VIRTUAL TABLE f USING fts5(x)", &[])
+        .unwrap();
+    for text in ["\"open", "a AND"] {
+        let e = db
+            .query("SELECT x FROM f WHERE f MATCH ?", &[text.into()])
+            .unwrap_err();
+        assert_eq!(e.code(), "syntax", "{e}");
+    }
     assert_eq!(
         fails(&db, "INSERT INTO t VALUES (1, 'b')").code(),
         "constraint"

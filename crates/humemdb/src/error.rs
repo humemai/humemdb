@@ -203,6 +203,7 @@ fn is_syntax(m: &str) -> bool {
             "fts5: syntax error near",
             "incomplete input",
             "unrecognized token",
+            "unterminated string",
         ]
         .iter()
         .any(|start| m.starts_with(start))

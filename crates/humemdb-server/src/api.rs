@@ -220,7 +220,8 @@ impl IntoResponse for Failure {
             "method" => StatusCode::METHOD_NOT_ALLOWED,
             "timeout" => StatusCode::REQUEST_TIMEOUT,
             "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
-            "busy" => StatusCode::SERVICE_UNAVAILABLE,
+            // a statement is interrupted when the server stops
+            "busy" | "interrupted" => StatusCode::SERVICE_UNAVAILABLE,
             "internal" | "corrupt" | "io" | "open" => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_REQUEST,
         };

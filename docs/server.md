@@ -95,12 +95,12 @@ Every route answers an error in one shape, and the status says what kind it is:
 {"error":{"code":"unauthorized","message":"a token is needed","fix":"send the header Authorization: Bearer <token>"}}
 ```
 
-`fix` is there when HumemDB has advice. The codes of the library apply, and the server adds these:
+`fix` is there when HumemDB has advice. The [codes of the library](errors.md) apply, and the server adds these:
 
 | Code | Status | What happened |
 |---|---|---|
 | `unauthorized` | 401 | no token, or a wrong one |
-| `forbidden` | 403 | a `Host` or an `Origin` that the server does not answer to |
+| `forbidden` | 403 | a `Host` or an `Origin` that the server does not answer to, or a statement that a [restricted database](transactions.md) refuses |
 | `read_only` | 403 | the read token was used for something that writes |
 | `not_found`, `method` | 404, 405 | no such route, or not with this method |
 | `too_large` | 413 | the request is over the size limit |
@@ -115,5 +115,6 @@ A request is at most 10 MiB (`--request-limit BYTES`).
 ## Safety
 
 - The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a proxy with TLS in front.
+- A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
 - It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
 - Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.

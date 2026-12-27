@@ -97,6 +97,33 @@ fn the_read_token_only_reads() {
     }
 }
 
+/// The full token does not reach other files of the machine, nor the settings of the engine.
+#[test]
+fn no_token_reaches_another_file_or_a_setting() {
+    let folder = Folder::new("restricted");
+    let server = Server::start(&folder.file(), &[]);
+    let other = folder.file().with_file_name("other.db");
+    for sql in [
+        format!("ATTACH '{}' AS other", other.display()),
+        format!("VACUUM INTO '{}'", other.display()),
+        "PRAGMA foreign_keys = OFF".into(),
+        "PRAGMA journal_mode = DELETE".into(),
+        "SELECT load_extension('x')".into(),
+        "CREATE TEMP TABLE t(a)".into(),
+    ] {
+        let (status, answer) = server.sql(&sql);
+        assert_eq!(status, 403, "{sql}: {answer}");
+        assert_eq!(answer["error"]["code"], "forbidden", "{sql}: {answer}");
+    }
+    assert!(!other.exists());
+    // the code and the advice of the library
+    let (status, answer) = server.sql("PRAGMA query_only = ON");
+    assert_ne!(status, 200, "{answer}");
+    assert!(answer["error"]["fix"].is_string(), "{answer}");
+    let (status, answer) = server.sql("SELEC 1");
+    assert_eq!((status, &answer["error"]["code"]), (400, &json!("syntax")));
+}
+
 #[test]
 fn host_and_origin_are_checked() {
     let folder = Folder::new("host");

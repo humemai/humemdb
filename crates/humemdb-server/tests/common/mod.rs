@@ -52,7 +52,8 @@ pub struct Server {
     pub child: Child,
     pub address: String,
     /// What the server printed after its first line.
-    pub log: Arc<Mutex<String>>,
+    log: Arc<Mutex<String>>,
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -60,6 +61,8 @@ impl Server {
         let mut command = program(&["serve", file.to_str().unwrap(), "--listen", "127.0.0.1:0"]);
         command
             .args(args)
+            // a relative path in a statement is one in the folder of the test
+            .current_dir(file.parent().unwrap())
             .env("HUMEMDB_TOKEN", TOKEN)
             .env("HUMEMDB_READ_TOKEN", READ)
             .stderr(Stdio::piped());
@@ -74,7 +77,7 @@ impl Server {
         // the pipe stays open and empty for the rest of the server's life
         let log = Arc::new(Mutex::new(String::new()));
         let kept = log.clone();
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
                 let mut kept = kept.lock().unwrap();
                 kept.push_str(&line);
@@ -85,6 +88,7 @@ impl Server {
             child,
             address,
             log,
+            reader: Some(reader),
         }
     }
 
@@ -126,6 +130,14 @@ impl Server {
             .status()
             .unwrap();
         assert!(done.success());
+    }
+
+    /// End the server at once, and give all that it printed after its first line.
+    pub fn end(&mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.reader.take().unwrap().join().unwrap();
+        self.log.lock().unwrap().clone()
     }
 
     pub fn wait(&mut self) -> ExitStatus {

@@ -9,7 +9,7 @@ mod common;
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{Folder, READ, Server, TOKEN, try_send};
 use serde_json::{Value as Json, json};
@@ -179,7 +179,10 @@ fn any_json(r: &mut Random, deep: usize) -> Json {
         3 => json!(f64::from_bits(r.next())),
         4 => (r.below(5) as i64 - 1).into(),
         5 => (*r.one(&NAMES)).into(),
-        6 => statement(r).into(),
+        6 => {
+            let language = *r.one(&["sql", "cypher"]);
+            statement(r, language).into()
+        }
         7 => (0..r.below(4)).map(|_| any_json(r, deep - 1)).collect(),
         _ => Json::Object(
             (0..r.below(4))
@@ -189,23 +192,35 @@ fn any_json(r: &mut Random, deep: usize) -> Json {
     }
 }
 
-/// Words of SQL and Cypher in any order: now and then a statement that runs.
-fn statement(r: &mut Random) -> String {
-    const WHOLE: [&str; 14] = [
+/// A statement that runs or is refused for what it does, or words of SQL and Cypher in any order.
+fn statement(r: &mut Random, language: &str) -> String {
+    const SQL: [&str; 16] = [
         "SELECT * FROM t",
+        "SELECT ?, a FROM t WHERE a > 1",
+        "SELECT b, count(*) FROM t GROUP BY b",
         "INSERT INTO t(b) VALUES (1)",
-        "MATCH (n:t) RETURN n",
-        "MATCH (n:t) SET n.b = 1",
-        "CREATE (:t {b: 'c'})",
-        "DELETE FROM t",
+        "INSERT INTO t(b) VALUES (?) RETURNING a, b",
+        "UPDATE t SET b = ? WHERE a = 2 RETURNING *",
+        "DELETE FROM t WHERE a > 100",
         "PRAGMA user_version = 3",
         "ATTACH 'other.db' AS o",
         "VACUUM INTO 'other.db'",
         "SELECT * FROM missing",
-        "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM t; END",
+        "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM t WHERE a = 5; END",
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c",
-        "SELECT zeroblob(1000000000)",
+        "SELECT zeroblob(20000000)",
         "SELECT a FROM t; DELETE FROM t",
+        "EXPLAIN QUERY PLAN DELETE FROM t",
+    ];
+    const CYPHER: [&str; 8] = [
+        "MATCH (n:t) RETURN n",
+        "MATCH (n:t) WHERE n.a = $a RETURN n.b",
+        "RETURN $a AS x",
+        "UNWIND [1, 2] AS x RETURN x, $a",
+        "MATCH (n:t) SET n.b = $a RETURN n",
+        "CREATE (n:t {b: 'c'}) RETURN n",
+        "MATCH (n:t) WHERE n.a > 100 DELETE n",
+        "MATCH (n:missing) RETURN n",
     ];
     const WORDS: [&str; 40] = [
         "SELECT", "FROM", "t", "WHERE", "a", "b", "=", "1", "'x'", "(", ")", "INSERT", "INTO",
@@ -213,8 +228,9 @@ fn statement(r: &mut Random) -> String {
         "WITH", "AS", "UNION", "NOT", "NULL", "CREATE", "SET", "MERGE", "UNWIND", "[1, 2]", "x",
         ";", "--", "/*", "'",
     ];
-    if r.below(2) == 0 {
-        return (*r.one(&WHOLE)).into();
+    if r.below(3) > 0 {
+        let whole = if language == "sql" { &SQL[..] } else { &CYPHER };
+        return (*r.one(whole)).into();
     }
     (0..1 + r.below(12))
         .map(|_| *r.one(&WORDS))
@@ -226,7 +242,7 @@ fn statement(r: &mut Random) -> String {
 fn body(r: &mut Random, path: &str) -> Json {
     // mostly what the statement takes, so that it runs
     let ask = |r: &mut Random, language: &str, name: &str| {
-        let text = statement(r);
+        let text = statement(r, language);
         let right = match language {
             "sql" => text.matches('?').map(|_| any_json(r, 1)).collect(),
             _ => json!({"a": any_json(r, 1)}),
@@ -308,8 +324,8 @@ fn tells_nothing(folder: &Folder, text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Whether the request was done.
-fn check(folder: &Folder, server: &Server, request: &[u8], whole: bool) -> bool {
+/// The answer, when nothing is wrong with it.
+fn check(folder: &Folder, server: &Server, request: &[u8], whole: bool) -> String {
     let answer = raw(&server.address, request, whole);
     let text = String::from_utf8_lossy(&answer);
     let wrong = tells_nothing(folder, &text).err().or_else(|| {
@@ -328,7 +344,13 @@ fn check(folder: &Folder, server: &Server, request: &[u8], whole: bool) -> bool 
             String::from_utf8_lossy(request)
         );
     }
-    text.get(9..12) == Some("200") && !text.contains("isError\":true")
+    text.into_owned()
+}
+
+/// Whether a statement ran and gave its rows; in an answer of MCP the JSON is text inside JSON.
+fn ran(answer: &str) -> bool {
+    answer.get(9..12) == Some("200")
+        && (answer.contains("\"rows\":[") || answer.contains("\\\"rows\\\":["))
 }
 
 fn state(server: &Server) -> Json {
@@ -338,6 +360,7 @@ fn state(server: &Server) -> Json {
             .sql("SELECT count(*), sum(a), group_concat(b) FROM t")
             .1["rows"],
         server.sql(tables).1["rows"],
+        server.sql("PRAGMA user_version").1["rows"],
     ])
 }
 
@@ -346,7 +369,10 @@ fn a_broken_request_breaks_nothing() {
     let rounds = number("HUMEMDB_BROKEN_ROUNDS", 1_000);
     let mut r = Random(number("HUMEMDB_BROKEN_SEED", 1));
     let folder = Folder::new("broken");
-    let mut server = Server::start(&folder.file(), &["--time-limit", "2"]);
+    let mut server = Server::start(
+        &folder.file(),
+        &["--time-limit", "2", "--answer-limit", "1000000"],
+    );
     assert_eq!(
         server.sql("CREATE TABLE t(a INTEGER PRIMARY KEY, b)").0,
         200
@@ -357,12 +383,9 @@ fn a_broken_request_breaks_nothing() {
     for token in [READ, TOKEN] {
         let good = good(&server.address, token);
         for request in &good {
-            let done = check(&folder, &server, request, true);
-            assert!(
-                done || token == READ,
-                "{}",
-                String::from_utf8_lossy(request)
-            );
+            let answer = check(&folder, &server, request, true);
+            let good = answer.get(9..12) == Some("200") && !answer.contains("\"isError\":true");
+            assert!(good || token == READ, "{answer}");
         }
         for _ in 0..rounds {
             let request = r.one(&good).clone();
@@ -380,7 +403,7 @@ fn a_broken_request_breaks_nothing() {
                 server.address,
                 body.len()
             );
-            done += u64::from(check(&folder, &server, request.as_bytes(), true));
+            done += u64::from(ran(&check(&folder, &server, request.as_bytes(), true)));
         }
         // else the statements would not reach the engine
         assert!(done > rounds / 20, "{done} of {rounds} were done");
@@ -394,7 +417,7 @@ fn a_broken_request_breaks_nothing() {
     );
     assert!(!folder.file().with_file_name("other.db").exists());
     assert!(server.child.try_wait().unwrap().is_none(), "it still runs");
-    let log = server.log.lock().unwrap();
+    let log = server.end();
     assert_eq!(tells_nothing(&folder, &log), Ok(()), "{log}");
     assert!(!log.contains("panicked"), "{log}");
 }
@@ -442,17 +465,13 @@ fn slow_and_greedy_clients_do_not_hold_the_others() {
                 scope.spawn(|| write(&json!({"query": "INSERT INTO t VALUES (NULL)"}).to_string()))
             })
             .collect();
-        let start = Instant::now();
-        let mut reads = 0;
-        while !first.is_finished() || reads == 0 {
+        let mut beside = 0;
+        while !first.is_finished() {
             assert_eq!(server.sql("SELECT 1").0, 200);
             assert_eq!(server.get("/health").0, 200);
-            reads += 1;
+            beside += usize::from(!first.is_finished());
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "the reads waited for the writes"
-        );
+        assert!(beside > 0, "the reads waited for the write");
         assert_eq!(first.join().unwrap().0, 200);
         let answers: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
         let written = answers.iter().filter(|a| a.0 == 200).count();
@@ -464,6 +483,7 @@ fn slow_and_greedy_clients_do_not_hold_the_others() {
             );
         }
         assert!(written >= 64, "{written} of a line of 64");
+        assert!(written < 100, "the line took more than its 64 places");
         // each answered write is there, and no refused one
         assert_eq!(
             server.sql("SELECT count(*) FROM t").1["rows"],

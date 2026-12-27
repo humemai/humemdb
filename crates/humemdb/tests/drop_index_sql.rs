@@ -35,6 +35,7 @@ fn sql_drops_a_vector_index_that_sql_made() {
         "DROP INDEX main.\"doc_v\"",
         "DROP INDEX IF EXISTS 'doc_v'",
         "/* the index */ DROP INDEX [doc_v] -- goes",
+        "; DROP INDEX IF EXISTS doc_v;; -- goes\n;",
     ] {
         let db = db();
         assert_ne!(objects(&db), Value::from(0));

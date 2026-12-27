@@ -331,12 +331,20 @@ def test_what_a_server_connection_refuses_names_what_to_use(remote):
         lambda: remote.advise("SELECT 1"),
         lambda: remote.executescript("SELECT 1"),
         lambda: remote.explain("RETURN 1"),
-        lambda: remote.import_arrow([], table="t"),
     ):
         with pytest.raises(humemdb.NotSupportedError) as e:
             call()
         assert e.value.code == "refused" and e.value.fix
     assert not remote.in_transaction
+
+
+def test_remote_arrow_needs_pyarrow_only_for_the_upload(remote, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    with pytest.raises(humemdb.NotSupportedError, match="import_arrow") as e:
+        remote.import_arrow(remote.execute("SELECT 1 AS id"), table="t")
+    assert e.value.code == "refused" and "pyarrow" in e.value.fix
+    with pytest.raises(humemdb.ProgrammingError, match="__arrow_c_stream__"):
+        remote.import_arrow([], table="t")
 
 
 def test_import_file_runs_the_same_importer(remote, tmp_path):

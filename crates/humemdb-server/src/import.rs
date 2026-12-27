@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::api::{Failure, Server, access, json_response};
 use crate::auth::Access;
+use crate::{ArrowRows, ipc::Ipc};
 
 pub(crate) async fn import(
     State(server): State<Arc<Server>>,
@@ -29,12 +30,16 @@ pub(crate) async fn import(
     percent_encoding::percent_decode_str(query)
         .decode_utf8()
         .map_err(|_| Failure::invalid("import options must be UTF-8"))?;
-    let args: ImportArgs = serde_urlencoded::from_str(query)
+    let mut args: ImportArgs = serde_urlencoded::from_str(query)
         .map_err(|e| Failure::invalid(format!("the import options: {e}")))?;
+    let arrow = args.format.as_deref() == Some("arrow");
+    if arrow {
+        args.format = None;
+    }
     let options = args.options().map_err(|e| Failure::new("misuse", e))?;
-    if options.format.is_none() {
+    if !arrow && options.format.is_none() {
         return Err(Failure::invalid(
-            "an import needs format=csv, jsonl, or json",
+            "an import needs format=csv, jsonl, json, or arrow",
         ));
     }
     // Bound the space taken by files in transit and those waiting for the writer together.
@@ -54,8 +59,16 @@ pub(crate) async fn import(
         .write(move |s| {
             let _upload = upload;
             let _limits = limits.enter();
-            s.db.import_upload(&file, &options)
-                .map_err(|e| s.failure(&e))
+            if arrow {
+                let reader = Ipc::new(file).map_err(|e| Failure::new("data", e.to_string()))?;
+                let mut rows = ArrowRows::new(reader)
+                    .map_err(|e| Failure::new("misuse", e))?
+                    .with_row_limit(32 << 20);
+                s.db.import_rows(&mut rows, &options)
+            } else {
+                s.db.import_upload(&file, &options)
+            }
+            .map_err(|e| s.failure(&e))
         })
         .await?;
     Ok(json_response(

@@ -78,7 +78,7 @@ $ curl http://127.0.0.1:8080/v1/sql -H "Authorization: Bearer secret" \
 
 ## Python
 
-`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, `import_file`, and `batch` stay as they are, with the same cursors, records, and exceptions.
+`humemdb.connect` takes the server's URL where it took a file. `execute`, `executemany`, `cypher`, `read`, `read_cypher`, `import_file`, `import_arrow`, and `batch` stay as they are, with the same cursors, records, and exceptions.
 
 ```python
 import humemdb
@@ -140,7 +140,7 @@ What differs on a server:
 | `engine` of a cursor or result | None |
 | Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
 | `import_file` | sends the local file to the server for [one import](#import-a-file) |
-| `import_arrow` | raises. Use the embedded connection before starting the server, or send rows with `executemany` |
+| `import_arrow` | sends an [Arrow IPC stream](#import-arrow-data) using `pyarrow` on the client |
 
 - **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
 - **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
@@ -153,7 +153,7 @@ What differs on a server:
 | `POST /v1/sql` | one SQL statement: `{"query": ..., "params": [...]}` |
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
-| `POST /v1/import` | [a file](#import-a-file) as one transaction |
+| `POST /v1/import` | [a file](#import-a-file) or [Arrow data](#import-arrow-data) as one transaction |
 | `GET /v1/schema` | tables, labels, relationship types, and indexes |
 | `POST /mcp` | [tools for agents](#agents-mcp) |
 | `GET /health` | `{"ok": true}` when reads work and writes move; no token, no data |
@@ -198,6 +198,14 @@ $ curl 'http://127.0.0.1:8080/v1/import?format=csv&table=person&key=id' \
 The answer has `name`, `rows`, `created`, `skipped`, `columns` (pairs of names and types), and `statement` (the statement that created the table, or `null`). The server needs free space and write access in the system temporary directory. It streams the body into a private temporary file and joins the write queue only after the upload is complete. A failed import rolls back the whole transaction.
 
 The [request limit](#limits) applies to the file, including a chunked upload. The upload and import share the time limit. Up to four imports can be in progress, including uploads and those waiting for the writer. A fifth receives `busy`.
+
+## Import Arrow data
+
+For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. It reads any object with `__arrow_c_stream__` and writes the batches to a temporary file before sending them. If the producer fails, nothing reaches the server. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
+
+For HTTP, send `POST /v1/import?format=arrow&table=person&key=id` with a write token and an uncompressed Arrow IPC stream (metadata version 5, with its end marker) in the body. The stream can replace a dictionary with a new one. Dictionary deltas are refused. The request size and time limits apply as for a file.
+
+Each message can hold up to 1 MiB of metadata and 32 MiB of data. A batch can have up to 8,388,608 values, including the elements of a vector. The schema can have up to 4,096 columns, and the decoded text and bytes of one row can take up to 32 MiB.
 
 ## Values
 

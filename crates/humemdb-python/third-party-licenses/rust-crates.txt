@@ -22,6 +22,7 @@ Crates and the licences they declare:
   arrow-cast: Apache-2.0
   arrow-cmp: Apache-2.0
   arrow-data: Apache-2.0
+  arrow-ipc: Apache-2.0
   arrow-ord: Apache-2.0
   arrow-row: Apache-2.0
   arrow-schema: Apache-2.0
@@ -57,6 +58,7 @@ Crates and the licences they declare:
   fallible-iterator: MIT/Apache-2.0
   fallible-streaming-iterator: MIT/Apache-2.0
   fastrand: Apache-2.0 OR MIT
+  flatbuffers: Apache-2.0
   foldhash: Zlib
   form_urlencoded: MIT OR Apache-2.0
   futures: MIT OR Apache-2.0
@@ -182,6 +184,7 @@ decypher (LICENSE-APACHE)
 equivalent (LICENSE-APACHE)
 errno (LICENSE-APACHE)
 fastrand (LICENSE-APACHE)
+flatbuffers (LICENSE)
 form_urlencoded (LICENSE-APACHE)
 hashbrown (LICENSE-APACHE)
 hashlink (LICENSE-APACHE)
@@ -787,6 +790,7 @@ arrow-buffer (LICENSE.txt)
 arrow-cast (LICENSE.txt)
 arrow-cmp (LICENSE.txt)
 arrow-data (LICENSE.txt)
+arrow-ipc (LICENSE.txt)
 arrow-ord (LICENSE.txt)
 arrow-row (LICENSE.txt)
 arrow-schema (LICENSE.txt)
@@ -1011,6 +1015,7 @@ arrow-buffer (NOTICE.txt)
 arrow-cast (NOTICE.txt)
 arrow-cmp (NOTICE.txt)
 arrow-data (NOTICE.txt)
+arrow-ipc (NOTICE.txt)
 arrow-ord (NOTICE.txt)
 arrow-row (NOTICE.txt)
 arrow-schema (NOTICE.txt)
@@ -2696,6 +2701,60 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+====================================================================================================
+flatbuffers (notice in its sources)
+====================================================================================================
+
+Copyright 2018 Google Inc. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+====================================================================================================
+flatbuffers (notice in its sources)
+====================================================================================================
+
+Copyright 2020 Google Inc. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+====================================================================================================
+flatbuffers (notice in its sources)
+====================================================================================================
+
+Copyright 2021 Google Inc. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
 
 ====================================================================================================
 foldhash (LICENSE)

@@ -13,6 +13,7 @@ import math
 import os
 import re
 import stat
+import tempfile
 import warnings
 from collections.abc import Iterator, Mapping
 from typing import BinaryIO
@@ -30,7 +31,6 @@ _EXACT = 1 << 53
 _MAX_NESTING = 100
 
 _USE_BATCH = "send the statements together with conn.batch([...]), which is one transaction"
-_LOAD = "import before the server starts, or send the rows with executemany() or batch()"
 _USE_EMBEDDED = "run it embedded, with humemdb.connect(file) while no server has the file"
 
 
@@ -252,6 +252,40 @@ def _error(error: Mapping) -> embedded.Error:
     if plain.startswith("Neo."):
         out.neo4j_code = plain.split(":", 1)[0]
     return out
+
+
+def _import_params(
+    format,
+    *,
+    table=None,
+    documents=None,
+    node=None,
+    relationship=None,
+    key=None,
+    source=None,
+    target=None,
+    source_key=None,
+    target_key=None,
+    on_conflict="fail",
+):
+    options = {
+        "table": table,
+        "documents": documents,
+        "node": node,
+        "relationship": relationship,
+        "key": key,
+        "source": source,
+        "target": target,
+        "source_key": source_key,
+        "target_key": target_key,
+        "format": format,
+    }
+    params = {name: value for name, value in options.items() if value is not None}
+    params["on_conflict"] = on_conflict
+    if not all(isinstance(value, str) for value in params.values()):
+        raise TypeError("import options are strings")
+    # A str subclass can have its own __str__, as with a string-valued Enum.
+    return {name: str.__str__(value) for name, value in params.items()}
 
 
 def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
@@ -700,42 +734,12 @@ class RemoteConnection:
     def explain(self, query, parameters=None, **kwparameters):
         raise _unsupported("explain()", _USE_EMBEDDED)
 
-    def import_file(
-        self,
-        path,
-        *,
-        table=None,
-        documents=None,
-        node=None,
-        relationship=None,
-        key=None,
-        source=None,
-        target=None,
-        source_key=None,
-        target_key=None,
-        format=None,
-        on_conflict="fail",
-    ):
+    def import_file(self, path, *, format=None, **kwargs):
         self._check_open()
         path = os.fspath(path)
-        options = {
-            "table": table,
-            "documents": documents,
-            "node": node,
-            "relationship": relationship,
-            "key": key,
-            "source": source,
-            "target": target,
-            "source_key": source_key,
-            "target_key": target_key,
-            "format": embedded._import_format(path) if format is None else format,
-        }
-        params = {name: value for name, value in options.items() if value is not None}
-        params["on_conflict"] = on_conflict
-        if not all(isinstance(value, str) for value in params.values()):
-            raise TypeError("import options are strings")
-        # A str subclass can have its own __str__, as with a string-valued Enum.
-        params = {name: str.__str__(value) for name, value in params.items()}
+        if format == "arrow":
+            raise refusal(embedded.ProgrammingError, "format= is 'csv', 'jsonl', or 'json', not 'arrow'", "misuse")
+        params = _import_params(embedded._import_format(path) if format is None else format, **kwargs)
         try:
             # Opening a named pipe can block even before reading its first byte.
             if not stat.S_ISREG(os.stat(path).st_mode):
@@ -754,7 +758,31 @@ class RemoteConnection:
             return self._request("POST", "v1/import", upload=_upload(path, file, before), params=params)
 
     def import_arrow(self, data, **kwargs):
-        raise _unsupported("import_arrow()", _LOAD)
+        self._check_open()
+        params = _import_params("arrow", **kwargs)
+        if not hasattr(data, "__arrow_c_stream__"):
+            raise refusal(embedded.ProgrammingError, "import_arrow takes an object with __arrow_c_stream__", "misuse")
+        try:
+            import pyarrow as pa
+        except ImportError:
+            raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
+        # A producer may fail after some batches. Finish the stream locally before sending any of it.
+        with tempfile.TemporaryFile() as file:
+            rows = 0
+            try:
+                reader = pa.RecordBatchReader.from_stream(data)
+                options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
+                with pa.ipc.new_stream(file, reader.schema, options=options) as stream:
+                    for batch in reader:
+                        stream.write_batch(batch)
+                        rows += batch.num_rows
+                file.seek(0)
+            except Exception as e:
+                # The producer's Python exception crosses the Arrow C stream as text.
+                if str(e).rstrip().endswith("\nKeyboardInterrupt"):
+                    raise KeyboardInterrupt from None
+                raise refusal(embedded.DataError, f"the Arrow stream failed after row {rows}: {e}", "data") from e
+            return self._request("POST", "v1/import", upload=iter(lambda: file.read(65536), b""), params=params)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

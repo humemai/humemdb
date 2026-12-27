@@ -3469,6 +3469,18 @@ fn forbidden(seen: &Seen, ctx: &AuthContext<'_>) -> Option<Message> {
         A::Function { function_name } if function_name.eq_ignore_ascii_case("load_extension") => {
             Some("a restricted database loads no extension".into())
         }
+        // outside a transaction it would hold for the next one, which may be another caller's
+        A::Pragma {
+            pragma_name,
+            pragma_value: Some(_),
+        } if pragma_name.eq_ignore_ascii_case("defer_foreign_keys")
+            && !seen.caller_in_block.load(Ordering::Relaxed) =>
+        {
+            Some(Message::with_fix(
+                "PRAGMA defer_foreign_keys holds until a transaction ends: ",
+                "set it as a statement of the transaction that it is for",
+            ))
+        }
         A::Pragma {
             pragma_name,
             pragma_value,

@@ -490,3 +490,34 @@ fn a_read_of_a_setting_is_the_writers() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn deferred_foreign_keys_hold_for_one_transaction_only() {
+    let dir = std::env::temp_dir().join(format!("humemdb-defer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut options = Options::default();
+    options.restricted = true;
+    let db = Database::open_with(dir.join("a.db"), options).unwrap();
+    db.execute_batch(
+        "CREATE TABLE a(id INTEGER PRIMARY KEY); CREATE TABLE b(a INTEGER REFERENCES a)",
+    )
+    .unwrap();
+    let defer = "PRAGMA defer_foreign_keys = ON";
+    let refused = db.query(defer, &[]);
+    assert!(matches!(refused, Err(Error::Forbidden(_))), "{refused:?}");
+    // the row that the key names comes later in the same transaction
+    db.transaction(|tx| {
+        tx.query(defer, &[])?;
+        tx.query("INSERT INTO b VALUES (1)", &[])?;
+        tx.query("INSERT INTO a VALUES (1)", &[])
+    })
+    .unwrap();
+    let late = db.transaction(|tx| {
+        tx.query("INSERT INTO b VALUES (2)", &[])?;
+        tx.query("INSERT INTO a VALUES (2)", &[])
+    });
+    assert!(late.is_err());
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

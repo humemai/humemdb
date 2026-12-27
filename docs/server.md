@@ -23,6 +23,45 @@ The command comes with the `humemdb` package and runs as a process of its own. O
 
 Ctrl-C and SIGTERM start no new write, let the running one finish, and close the file. A second signal stops the running write, which is rolled back. A container runtime kills a process some seconds after it asks it to stop (Docker after 10), and a write that is cut there is rolled back too: give it more time (`docker stop --timeout`, or `--stop-timeout` at `docker run`) if your writes are longer.
 
+## Container and program file
+
+The server also comes without Python: as a container image and as a program in one file. Both have `humemdb serve` only, not `humemdb FILE STATEMENT`, with the same engine. Added in 0.9.0.
+
+### Container
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ docker run -p 127.0.0.1:8080:8080 -e HUMEMDB_TOKEN -v humemdb:/data ghcr.io/humemai/humemdb
+```
+
+The image `ghcr.io/humemai/humemdb` is for `linux/amd64` and `linux/arm64`, with a tag for each version and `latest`. The file is `/data/memory.db`, here in the volume `humemdb`. The server runs as the user 65532, not as root, and the image has no shell.
+
+- **Port.** Inside the container the server listens on `0.0.0.0:8080`, so `-p` decides who reaches it. Keep `127.0.0.1:` in front: without it, other machines reach the port, and there is [no TLS](#https-with-a-proxy).
+- **Docker before 28.0.0.** There, `127.0.0.1:` is not enough: [hosts within the same L2 segment (for example, hosts connected to the same network switch) can reach ports published to localhost](https://docs.docker.com/engine/network/port-publishing/). Use Docker 28.0.0 or later.
+- **Options** follow the file, and the file must then be named: `... ghcr.io/humemai/humemdb /data/memory.db --time-limit 60`.
+- **A folder of yours** in place of the volume: make it first, and run as yourself, `-v "$PWD/data:/data" --user "$(id -u):$(id -g)"`.
+- **Stop.** `docker stop` sends SIGTERM, and the server closes the file. For long writes, see [Start](#start).
+
+### Program file
+
+Each [release on GitHub](https://github.com/humemai/humemdb/releases) has the program for these platforms, the file `SHA256SUMS`, and in each archive the license texts of what the program contains.
+
+| Platform | File |
+|---|---|
+| Linux x86-64, glibc 2.28 or later | `humemdb-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux Arm64, glibc 2.28 or later | `humemdb-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86-64 with musl, such as Alpine | `humemdb-VERSION-x86_64-unknown-linux-musl.tar.gz` |
+| macOS on Apple silicon | `humemdb-VERSION-aarch64-apple-darwin.tar.gz` |
+| Windows x86-64 | `humemdb-VERSION-x86_64-pc-windows-msvc.zip` |
+
+With the archive and `SHA256SUMS` in one folder (on macOS, `shasum -a 256` in place of `sha256sum`):
+
+```console
+$ sha256sum --check --ignore-missing SHA256SUMS
+$ tar -xzf humemdb-0.9.0-x86_64-unknown-linux-gnu.tar.gz
+$ ./humemdb-0.9.0-x86_64-unknown-linux-gnu/humemdb serve memory.db
+```
+
 ## Connect
 
 Every route but `/health` needs the header `Authorization: Bearer <token>`. The token comes from `--token-file`, else from `HUMEMDB_TOKEN`, else the server makes a new one and prints it. A second, optional token from `HUMEMDB_READ_TOKEN` or `--read-token-file` can only read. A token is never a command-line argument, which other users of the machine can read.
@@ -285,7 +324,30 @@ With `"read": true` a request that would write fails with `read_only`, also with
 
 ## Safety
 
-- The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a proxy with TLS in front.
+- The server listens on the local machine unless `--listen` says otherwise. It has no TLS: for other machines, put a [proxy with TLS](#https-with-a-proxy) in front.
 - A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
 - It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
 - Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.
+
+## HTTPS with a proxy
+
+For other machines, a proxy takes HTTPS and passes each request on to the server, which stays on the local machine. With [Caddy](https://caddyserver.com/), this is the whole `Caddyfile`:
+
+```console
+$ cat Caddyfile
+memory.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+The proxy passes the `Host` name of the request on, so tell the server to accept it:
+
+```console
+$ export HUMEMDB_TOKEN=secret
+$ humemdb serve memory.db --allow-host memory.example.com
+$ caddy run
+```
+
+For a container, give the name as `-e HUMEMDB_ALLOW_HOST=memory.example.com` to `docker run`. Clients then use `https://memory.example.com`, such as `humemdb.connect("https://memory.example.com", token=...)`.
+
+Caddy gets the certificate by itself when the name is public and reaches this machine. For a name that only your network knows, add the line `tls internal` inside the braces: Caddy then signs with its own root certificate, which each client has to trust ([how](https://caddyserver.com/docs/automatic-https#local-https)). The Python client reads the system's certificates, or the file that `SSL_CERT_FILE` names.

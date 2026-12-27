@@ -108,6 +108,33 @@ fn a_batch_has_one_size_limit() {
 }
 
 #[test]
+fn the_values_of_steps_have_a_limit_together() {
+    let folder = Folder::new("limit-steps");
+    let server = started(&folder, &[]);
+    let many = |n: usize| {
+        json!({"max_bytes": 1_000_000, "statements": [
+            {"sql": "SELECT zeroblob(100000) AS b"},
+            {"cypher": "RETURN size($l) AS n", "params": {"l": vec![json!({"$step": 0, "column": "b"}); n]}},
+        ]})
+    };
+    let (status, body) = server.post("/v1/batch", &many(5));
+    assert_eq!(
+        (status, &body["results"][1]["rows"]),
+        (200, &json!([[5]])),
+        "{body}"
+    );
+    let (status, body) = server.post("/v1/batch", &many(5000));
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("max_bytes"),
+        "{body}"
+    );
+}
+
+#[test]
 fn a_step_whose_row_the_limits_cut_says_so() {
     let folder = Folder::new("limit-step");
     let server = started(&folder, &[]);

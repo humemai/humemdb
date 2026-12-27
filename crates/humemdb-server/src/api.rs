@@ -1,5 +1,6 @@
 //! The routes, the line of writes, and the one shape of an error.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -554,7 +555,17 @@ fn statements(
         // the size limit is one for all answers together
         let mut bytes = limits.bytes;
         for (i, step) in steps.iter().enumerate() {
-            let value = |n, column: &str| step_value(&done, n, column);
+            // one value may stand in a list a million times: what one statement takes has the limit of
+            // an answer
+            let taken = Cell::new(0usize);
+            let value = |n, column: &str| {
+                let value = step_value(&done, n, column)?;
+                taken.set(taken.get().saturating_add(values::size(&value)));
+                if taken.get() > limits.bytes {
+                    return Err("the $step values of one statement are over max_bytes".to_owned());
+                }
+                Ok(value)
+            };
             let query = match (&step.sql, &step.cypher) {
                 (Some(text), None) => {
                     params_of(false, text.clone(), step.params.clone(), Some(&value))

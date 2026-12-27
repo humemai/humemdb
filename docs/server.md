@@ -86,7 +86,7 @@ A value that JSON holds exactly is plain JSON. Any other is an object with one k
 | node, relationship | a map with `_labels` or `_type` |
 | a map of yours with a key that starts with `$` | `{"$map": {...}}` |
 
-JavaScript writes the float `1.0` as `1`, so send `$float` where the difference matters. SQL has no booleans, dates, lists, or vectors of its own: it stores a boolean as 0 or 1, a date as its text, and a vector as bytes, and gives them back so, as the library does. A list or a map is a parameter of Cypher only. Cypher gives a datetime with `Z` back as `+00:00`.
+JavaScript writes the float `1.0` as `1`, so send `$float` where the difference matters. SQL has no booleans, dates, lists, or vectors of its own: it stores a boolean as 0 or 1, a date as its text, and a vector as bytes, and gives them back so, as the library does. A list or a map is a parameter of Cypher only. Cypher gives a datetime with `Z` back as `+00:00`. A stored map whose only key is `$date` or `$datetime`, with a date as its text, comes back as that date.
 
 ## Errors
 

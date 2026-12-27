@@ -10,6 +10,19 @@ use serde_json::{Map, Number, Value as Json};
 /// The largest integer that every JSON reader holds exactly.
 const EXACT: u64 = 1 << 53;
 
+/// About how many bytes a value takes in memory.
+pub fn size(value: &Value) -> usize {
+    size_of::<Value>()
+        + match value {
+            Value::Text(t) | Value::Date(t) | Value::DateTime(t) => t.len(),
+            Value::Blob(b) => b.len(),
+            Value::List(items) => items.iter().map(size).sum(),
+            Value::Map(m) => m.iter().map(|(k, v)| k.len() + size(v)).sum(),
+            Value::Entity(e) => e.to_map().iter().map(|(k, v)| k.len() + size(v)).sum(),
+            _ => 0,
+        }
+}
+
 /// What stands for `{"$step": n, "column": name}` in a batch.
 pub type Step<'a> = &'a dyn Fn(u64, &str) -> Result<Value, String>;
 

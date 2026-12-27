@@ -61,13 +61,13 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
     // from here on a signal waits for the file to be closed
     let mut signals = signals::Signals::new().map_err(|e| format!("signals: {e}"))?;
     let force = Arc::new(AtomicBool::new(false));
+    // before the database is opened, so that a second server has changed nothing in it
+    let alone = Alone::take(&config.file)?;
     let db = Database::open_with(
         &config.file,
         engine::options(config.durability, force.clone()),
     )
     .map_err(|e| e.to_string())?;
-    // after the open, which made the file: it has one name then, also through a symlink
-    let alone = Alone::take(&config.file)?;
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
@@ -123,7 +123,13 @@ struct Alone {
 
 impl Alone {
     fn take(file: &Path) -> Result<Alone, String> {
-        // one name for the file, also through a symlink
+        // the file has to be there to have one name, also through a symlink
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(file)
+            .map_err(|e| format!("{}: {e}", file.display()))?;
         let real = std::fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
         // through a second name (a hard link) the file would have other lock and log files
         #[cfg(unix)]

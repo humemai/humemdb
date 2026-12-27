@@ -153,6 +153,34 @@ fn a_second_server_on_the_file_names_the_first() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_that_is_not_there_yet_is_that_file() {
+    let folder = Folder::new("dangling");
+    let link = folder.0.join("link.db");
+    std::os::unix::fs::symlink(folder.file(), &link).unwrap();
+    let serve = |file: &std::path::Path| {
+        let mut p = program(&["serve", file.to_str().unwrap(), "--listen", "127.0.0.1:0"]);
+        p.stderr(std::process::Stdio::piped());
+        p
+    };
+    let mut first = serve(&link).spawn().unwrap();
+    let owner = folder.0.join(format!(
+        "{}-server-lock-owner",
+        folder.file().file_name().unwrap().to_str().unwrap()
+    ));
+    let start = std::time::Instant::now();
+    while !owner.exists() && start.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let second = serve(&folder.file()).output().unwrap();
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let said = String::from_utf8_lossy(&second.stderr);
+    assert_eq!(second.status.code(), Some(1), "{said}");
+    assert!(said.contains("has a server already"), "{said}");
+}
+
 #[test]
 fn a_statement_on_a_file_named_serve_starts_no_server() {
     let folder = Folder::new("named");

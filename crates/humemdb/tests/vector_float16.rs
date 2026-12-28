@@ -655,6 +655,707 @@ fn a_read_beside_the_copy_has_the_same_vectors() {
     }
 }
 
+fn mixed_vectors() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE TABLE note(id INTEGER PRIMARY KEY, embedding BLOB);
+         CREATE TABLE p(id INTEGER PRIMARY KEY);
+         CREATE TABLE pd(src INTEGER REFERENCES p(id), dst INTEGER REFERENCES doc(id), PRIMARY KEY(src, dst));
+         CREATE TABLE pn(src INTEGER REFERENCES p(id), dst INTEGER REFERENCES note(id), PRIMARY KEY(src, dst));",
+    )
+    .unwrap();
+    for sql in [
+        "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
+        "CREATE VECTOR INDEX nv ON note(embedding) WITH (dimensions = 1, type = 'float16')",
+    ] {
+        db.execute(sql, &[]).unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO doc VALUES (1, vector_from_json('[0.1]'));
+         INSERT INTO note VALUES (2, vector16('[0.1]'));
+         INSERT INTO p VALUES (9);
+         INSERT INTO pd VALUES (9, 1);
+         INSERT INTO pn VALUES (9, 2);",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn unwinding_collected_nodes_preserves_the_precision_of_each_group() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "UPDATE doc SET embedding=vector_from_json('[1]');
+         UPDATE note SET embedding=vector16('[1]');",
+    )
+    .unwrap();
+    for distinct in ["", "DISTINCT "] {
+        for chain in ["", "MATCH (b:p)-[]->(x)"] {
+            for key in ["", "n.id AS k, "] {
+                let q = format!(
+                    "MATCH (a:p)-[]->(n)
+                     WITH n.embedding AS e, {key}collect({distinct}n) AS l
+                     UNWIND l AS x {chain}
+                     RETURN x.id AS id, e = [1.0001] AS b ORDER BY id"
+                );
+                assert_eq!(
+                    cypher(&db, &q, &[]),
+                    vec![
+                        vec![Value::from(1), Value::from(false)],
+                        vec![Value::from(2), Value::from(!key.is_empty())],
+                    ],
+                    "{q}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_vectors_do_not_block_the_ordered_union_merge() {
+    let db = mixed_vectors();
+    let q = "MATCH (a:p)-[]->(n) RETURN n.id AS id, n.embedding AS e ORDER BY id LIMIT 10";
+    let plan = db.explain(q, &[]).unwrap();
+    let sql = plan.steps[0].sql.as_ref().unwrap();
+    let steps = db
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+        .unwrap()
+        .to_values();
+    assert!(
+        steps
+            .iter()
+            .any(|row| row[3] == Value::from("MERGE (UNION ALL)")),
+        "{sql}: {steps:?}"
+    );
+}
+
+/// A variable may read vectors of either type. Each comparison uses the type of the row (#1135).
+#[test]
+fn mixed_vector_types_round_per_row() {
+    let db = mixed_vectors();
+    for test in [
+        "n.embedding = [0.1]",
+        "n.embedding IN [[0.1]]",
+        "CASE n.embedding WHEN [0.1] THEN true ELSE false END",
+        "[0.1] IN [n.embedding]",
+        "CASE [0.1] WHEN n.embedding THEN true ELSE false END",
+        "n.embedding IN $vs",
+        "NOT n.embedding <> [0.1]",
+    ] {
+        let query = format!("MATCH (a:p)-[]->(n) WHERE {test} RETURN n.id AS id ORDER BY id");
+        let vs = [("vs", Value::List(vec![list(&[0.1])]))];
+        let params = if test.contains("$vs") { &vs[..] } else { &[] };
+        assert_eq!(
+            cypher(&db, &query, params),
+            vec![vec![Value::from(1)], vec![Value::from(2)]],
+            "{test}"
+        );
+    }
+    // Aggregates in ORDER BY read the input expressions of the aliases.
+    for key in ["max(id)", "count(CASE WHEN e = [0.100001] THEN 1 END)"] {
+        let query = format!(
+            "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, n.id AS id, count(*) AS c ORDER BY {key}"
+        );
+        let rows = cypher(&db, &query, &[]);
+        assert_eq!(rows[0][1], Value::from(1), "{key}");
+        assert_eq!(rows[1][1], Value::from(2), "{key}");
+    }
+    // Close enough for float16 only, even after the vector passes through WITH.
+    let rows = cypher(
+        &db,
+        "MATCH (a:p)-[]->(n) WITH n.id AS id, n.embedding AS e
+         RETURN id, e = [0.100001] AS found ORDER BY id",
+        &[],
+    );
+    assert_eq!(
+        rows,
+        vec![
+            vec![Value::from(1), Value::from(false)],
+            vec![Value::from(2), Value::from(true)],
+        ]
+    );
+    for query in [
+        "MATCH (a:p)-[]->(n) RETURN n.embedding AS e ORDER BY e = [0.100001] DESC",
+        "MATCH (a:p)-[]->(n) RETURN DISTINCT n.embedding AS e ORDER BY e = [0.100001] DESC",
+        "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, count(*) AS c ORDER BY e = [0.100001] DESC",
+    ] {
+        let rows = cypher(&db, query, &[]);
+        assert_eq!(rows.len(), 2, "{query}");
+        assert_eq!(rows[0][0], list(&[0.099975586]), "{query}");
+        assert_eq!(rows[1][0], list(&[0.1]), "{query}");
+    }
+    db.execute_batch(
+        "UPDATE doc SET embedding = vector_from_json('[1]');
+         UPDATE note SET embedding = vector16('[1]');",
+    )
+    .unwrap();
+    for query in [
+        "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, n.embedding = [1.0001] AS b, count(*) AS c ORDER BY b",
+        "MATCH (a:p)-[]->(n) WITH n.embedding AS e RETURN e, e = [1.0001] AS b, count(*) AS c ORDER BY b",
+        "MATCH (a:p)-[]->(n) WITH DISTINCT n.embedding AS e, n.embedding = [1.0001] AS b
+         RETURN e, b, count(*) AS c ORDER BY b",
+    ] {
+        assert_eq!(
+            cypher(&db, query, &[]),
+            vec![
+                vec![list(&[1.0]), Value::from(false), Value::from(1)],
+                vec![list(&[1.0]), Value::from(true), Value::from(1)],
+            ],
+            "{query}"
+        );
+    }
+    let rows = cypher(
+        &db,
+        "MATCH (a:p)-[]->(n) WITH DISTINCT n.embedding AS e RETURN e = [1.0001]",
+        &[],
+    );
+    assert_eq!(rows, vec![vec![Value::from(false)]]);
+    for order in ["ASC", "DESC"] {
+        let query = format!(
+            "MATCH (a:p)-[]->(n) WITH n ORDER BY n.id {order} LIMIT 2
+             RETURN n.embedding AS e, CASE WHEN n.embedding = [1.0001] THEN count(*) ELSE 0 END AS c"
+        );
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![vec![list(&[1.0]), Value::from(0)]]
+        );
+    }
+    for (query, expected) in [
+        (
+            "MATCH (a:p)-[]->(n) RETURN n.embedding AS e ORDER BY e = [0.1]",
+            vec![vec![list(&[1.0])]; 2],
+        ),
+        (
+            "MATCH (a:p)-[]->(n) RETURN DISTINCT n.embedding AS e ORDER BY e = [0.1]",
+            vec![vec![list(&[1.0])]],
+        ),
+        (
+            "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, count(*) AS c ORDER BY e = [0.1]",
+            vec![vec![list(&[1.0]), Value::from(2)]],
+        ),
+    ] {
+        assert_eq!(cypher(&db, query, &[]), expected, "{query}");
+    }
+}
+
+#[test]
+fn mixed_vectors_on_foreign_key_relationships() {
+    for ty in ["BLOB", "TEXT"] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE p(id INTEGER PRIMARY KEY);
+         CREATE TABLE doc(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES p(id), embedding {ty});
+         CREATE TABLE note(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES p(id), embedding {ty});
+         INSERT INTO p VALUES (9);
+         INSERT INTO doc VALUES (1, 9, vector_from_json('[0.1]'));
+         INSERT INTO note VALUES (2, 9, vector16('[0.1]'));"
+        ))
+        .unwrap();
+        for sql in [
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (p, doc, note) EDGE TABLES (
+          doc AS d_by SOURCE KEY (id) REFERENCES doc (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_D,
+          note AS n_by SOURCE KEY (id) REFERENCES note (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_N)",
+        "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
+        "CREATE VECTOR INDEX nv ON note(embedding) WITH (dimensions = 1, type = 'float16')",
+    ] {
+        db.execute(sql, &[]).unwrap();
+    }
+        let rows = cypher(
+            &db,
+            "MATCH (x)-[r]->(o:p) WHERE r.embedding = [0.1] RETURN x.id AS id ORDER BY id",
+            &[],
+        );
+        assert_eq!(rows, vec![vec![Value::from(1)], vec![Value::from(2)]]);
+        let rows = cypher(
+            &db,
+            "MATCH (x)-[r]->(o:p) RETURN r.embedding AS e ORDER BY x.id",
+            &[],
+        );
+        assert_eq!(rows, vec![vec![list(&[0.1])], vec![list(&[0.099975586])]]);
+    }
+}
+
+#[test]
+fn grouped_exists_and_count_read_the_inner_rows() {
+    let db = mixed_vectors();
+    for test in [
+        "EXISTS { MATCH (a)-[]->(n) WHERE n.embedding = [0.1] }",
+        "COUNT { MATCH (a)-[]->(n) WHERE n.embedding = [0.1] } = 2",
+    ] {
+        let query = format!("MATCH (a:p) RETURN a, CASE WHEN {test} THEN count(*) ELSE 0 END AS c");
+        assert_eq!(cypher(&db, &query, &[])[0][1], Value::from(1), "{query}");
+    }
+}
+
+#[test]
+fn grouped_vector_membership() {
+    let db = mixed_vectors();
+    let query = "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, CASE WHEN n.embedding IN $vs THEN count(*) ELSE 0 END AS c";
+    let vs = [("vs", Value::List(vec![list(&[0.1])]))];
+    let rows = cypher(&db, query, &vs);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[1] == Value::from(1)));
+    db.execute_batch(
+        "UPDATE doc SET embedding = vector_from_json('[1]');
+         UPDATE note SET embedding = vector16('[1]');",
+    )
+    .unwrap();
+    let vs = [("vs", Value::List(vec![list(&[1.0001])]))];
+    assert_eq!(
+        cypher(&db, query, &vs),
+        vec![vec![list(&[1.0]), Value::from(0)]]
+    );
+    // Inside count() each row still uses its own precision.
+    let query = "MATCH (a:p)-[]->(n) RETURN n.embedding AS e,
+         count(CASE WHEN n.embedding IN $vs THEN 1 END) AS c";
+    assert_eq!(
+        cypher(&db, query, &vs),
+        vec![vec![list(&[1.0]), Value::from(1)]]
+    );
+}
+
+#[test]
+fn grouped_vector_quantifiers_and_comprehensions() {
+    let db = mixed_vectors();
+    for test in [
+        "any(x IN [[0.1]] WHERE x = n.embedding)",
+        "size([x IN [[0.1]] WHERE x = n.embedding | x]) = 1",
+    ] {
+        let query =
+            format!("MATCH (a:p)-[]->(n) RETURN n.embedding AS e, count(*) > 0 AND {test} AS b");
+        let rows = cypher(&db, &query, &[]);
+        assert_eq!(rows.len(), 2, "{query}");
+        assert!(
+            rows.iter().all(|row| row[1] == Value::from(true)),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn grouped_vector_order_by_property() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "INSERT INTO doc VALUES (4, vector_from_json('[1]'));
+         UPDATE pd SET dst = 4;
+         UPDATE note SET embedding = vector16('[1]');
+         INSERT INTO note VALUES (3, vector16('[1.0009765625]'));
+         INSERT INTO pn VALUES (9, 3);",
+    )
+    .unwrap();
+    let rows = cypher(
+        &db,
+        "MATCH (a:p)-[]->(n) RETURN n.embedding AS e, count(*) AS c
+         ORDER BY count(CASE WHEN e = [1.0001] THEN 1 END) DESC, c ASC",
+        &[],
+    );
+    assert_eq!(rows[0][1], Value::from(2));
+    for order in ["ASC", "DESC"] {
+        let query = |key| {
+            format!(
+                "MATCH (a:p)-[]->(n) WITH n ORDER BY n.id {order} LIMIT 3
+             RETURN n.embedding AS e, min(n.id) AS m ORDER BY {key} = [1.0001] DESC, m DESC"
+            )
+        };
+        let expected = vec![
+            vec![list(&[1.0009766]), Value::from(3)],
+            vec![list(&[1.0]), Value::from(2)],
+        ];
+        assert_eq!(cypher(&db, &query("e"), &[]), expected);
+        assert_eq!(cypher(&db, &query("n.embedding"), &[]), expected, "{order}");
+    }
+}
+
+/// A nested subject is compared separately with each WHEN, even when one is a vector (#1135).
+#[test]
+fn nested_case_rounds_only_beside_a_vector() {
+    let db = mixed_vectors();
+    let query = "MATCH (d:note)
+        RETURN CASE CASE WHEN true THEN [1.0001] ELSE [2.0] END
+          WHEN [1.0002] THEN 1
+          WHEN d.embedding THEN 2
+          ELSE 3 END AS c";
+    assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(3)]]);
+    db.execute("UPDATE note SET embedding = vector16('[1]')", &[])
+        .unwrap();
+    let query = "MATCH (d:note)
+        RETURN CASE CASE WHEN true THEN [1.0001] ELSE [2.0] END
+          WHEN [1.0002] THEN 1
+          WHEN d.embedding THEN 2
+          ELSE 3 END AS c";
+    assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(2)]]);
+    for (subject, when, expected) in [
+        (
+            "CASE WHEN d.id > 0 THEN d.embedding ELSE [5] END",
+            "[1]",
+            "list",
+        ),
+        (
+            "CASE WHEN true THEN [1] ELSE [5] END",
+            "coalesce(d.embedding, [5])",
+            "list",
+        ),
+        (
+            "CASE WHEN true THEN 'text' ELSE d.embedding END",
+            "[1]",
+            "none",
+        ),
+    ] {
+        let query = format!(
+            "MATCH (d:note) RETURN CASE {subject}
+               WHEN {when} THEN 'list' WHEN d.embedding THEN 'vector' ELSE 'none' END AS r"
+        );
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![vec![Value::from(expected)]],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn nested_case_uses_list_precision_for_a_case_result() {
+    let db = mixed_vectors();
+    let query = "MATCH (d:note) RETURN CASE CASE WHEN d.id > 0 THEN d.embedding ELSE [5] END
+          WHEN [0.1] THEN 'list' WHEN d.embedding THEN 'vector' ELSE 'none' END AS r";
+    assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from("vector")]]);
+}
+
+#[test]
+fn nested_case_preserves_the_sql_type_of_stored_text() {
+    let db = mixed_vectors();
+    db.execute("ALTER TABLE note ADD COLUMN name TEXT", &[])
+        .unwrap();
+    for (name, when, expected) in [
+        ("'123'", "'123'", 1),
+        ("'123'", "123", 0),
+        ("'ada'", "null", 0),
+        ("'true'", "'true'", 1),
+        ("x'01'", "'x'", 0),
+    ] {
+        db.execute(&format!("UPDATE note SET name = {name}"), &[])
+            .unwrap();
+        let query = format!(
+            "MATCH (d:note) RETURN CASE coalesce(d.name, d.embedding)
+                    WHEN {when} THEN 1 ELSE 0 END AS r"
+        );
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![vec![Value::from(expected)]],
+            "{name}: {query}"
+        );
+    }
+}
+
+#[test]
+fn nested_case_keeps_the_kind_of_a_mixed_subject_against_columns() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE note ADD COLUMN name TEXT;
+         ALTER TABLE note ADD COLUMN num INTEGER;
+         ALTER TABLE note ADD COLUMN meta JSON;
+         UPDATE note SET embedding=vector16('[1]'), name='[1.0]', num=1, meta='[1.0 ]';",
+    )
+    .unwrap();
+    let query = "MATCH (d:note) RETURN
+        CASE coalesce(CASE WHEN d.id < 0 THEN d.embedding END, true)
+             WHEN d.num THEN 1 ELSE 0 END AS a,
+        CASE coalesce(CASE WHEN d.id > 0 THEN d.embedding END, 'x')
+             WHEN d.name THEN 1 ELSE 0 END AS b,
+        CASE [1] WHEN d.meta THEN 1 WHEN coalesce(d.embedding, 'x') THEN 2
+             WHEN d.embedding THEN 3 ELSE 0 END AS c,
+        CASE coalesce(CASE WHEN d.id > 0 THEN d.embedding END, 'x')
+             WHEN d.meta THEN 1 ELSE 0 END AS e";
+    assert_eq!(
+        cypher(&db, query, &[]),
+        vec![vec![0.into(), 0.into(), 1.into(), 1.into()]]
+    );
+}
+
+#[test]
+fn nested_case_checks_a_mixed_when_against_the_subject_kind() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE note ADD COLUMN name TEXT;
+         ALTER TABLE note ADD COLUMN num INTEGER;
+         ALTER TABLE note ADD COLUMN meta JSON;
+         UPDATE note SET embedding=vector16('[1]'), name='[1.0]', num=1, meta='[1.0 ]';",
+    )
+    .unwrap();
+    let query = "MATCH (d:note) RETURN
+        CASE d.num WHEN coalesce(CASE WHEN d.id < 0 THEN d.embedding END, true)
+             THEN 1 ELSE 0 END AS a,
+        CASE d.name WHEN coalesce(CASE WHEN d.id > 0 THEN d.embedding END, 'x')
+             THEN 1 ELSE 0 END AS b,
+        CASE d.meta WHEN coalesce(CASE WHEN d.id > 0 THEN d.embedding END, 'x')
+             THEN 1 ELSE 0 END AS c,
+        CASE CASE WHEN d.id > 0 THEN d.embedding ELSE d.name END
+             WHEN [1] THEN 1 WHEN d.embedding THEN 2 ELSE 0 END AS e,
+        CASE d.embedding WHEN coalesce(CASE WHEN d.id < 0 THEN d.embedding END, '[1.0]')
+             THEN 1 ELSE 0 END AS f";
+    assert_eq!(
+        cypher(&db, query, &[]),
+        vec![vec![0.into(), 0.into(), 1.into(), 1.into(), 0.into()]]
+    );
+}
+
+#[test]
+fn nested_case_preserves_jsonb_for_membership() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE note ADD COLUMN meta JSON;
+         UPDATE note SET embedding=vector16('[1]'), meta=jsonb('[1]');",
+    )
+    .unwrap();
+    let q = "MATCH (d:note) RETURN CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN [9] THEN d.meta WHEN d.embedding THEN d.meta END IN [[1]] AS r";
+    assert_eq!(cypher(&db, q, &[]), vec![vec![Value::from(true)]]);
+}
+
+#[test]
+fn grouped_vector_case_checks_only_the_selected_aggregate() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE doc ADD COLUMN w REAL;
+         ALTER TABLE note ADD COLUMN w REAL;
+         UPDATE note SET embedding=vector16('[1]'), w=1e308;
+         INSERT INTO note SELECT 3, embedding, w FROM note;
+         INSERT INTO pn VALUES (9,3);",
+    )
+    .unwrap();
+    let q = "MATCH (a:p)-[]->(n) RETURN n.embedding AS e,
+             CASE WHEN n.embedding = [5] THEN avg(n.w) ELSE 0.0 END AS v";
+    let rows = cypher(&db, q, &[]);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[1] == Value::from(0.0)));
+}
+
+#[test]
+fn nested_case_leaves_an_unrelated_blob_alone() {
+    let db = mixed_vectors();
+    db.execute_batch("ALTER TABLE note ADD COLUMN meta JSON;")
+        .unwrap();
+    for stored in ["x'01'", "jsonb('[1]')", "CAST(x'ff' AS TEXT)"] {
+        db.execute(&format!("UPDATE note SET meta={stored}"), &[])
+            .unwrap();
+        let query = "MATCH (d:note) RETURN
+            CASE [1] WHEN d.meta THEN 1 WHEN coalesce(d.embedding, 'x') THEN 2 ELSE 0 END AS a,
+            CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN d.meta THEN 1 WHEN d.embedding THEN 2 ELSE 0 END AS b,
+            CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN d.meta THEN 1 WHEN coalesce(d.embedding, 'x') THEN 2 ELSE 0 END AS c,
+            CASE CASE WHEN d.id > 0 THEN d.meta END
+                WHEN [1] THEN 1 WHEN d.embedding THEN 2 ELSE 0 END AS e";
+        assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(0); 4]]);
+    }
+}
+
+#[test]
+fn nested_case_does_not_infer_the_storage_class_from_column_affinity() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE note ADD COLUMN name TEXT;
+        ALTER TABLE note ADD COLUMN num INTEGER;
+        ALTER TABLE note ADD COLUMN flag BOOLEAN;
+        ALTER TABLE note ADD COLUMN meta JSON;
+        UPDATE note SET embedding=NULL, name='abc', num='abc', flag='true', meta=x'01';",
+    )
+    .unwrap();
+    let check = |subject: &str, when: &str, expected| {
+        let query =
+            format!("MATCH (d:note) RETURN CASE {subject} WHEN {when} THEN 1 ELSE 0 END AS r");
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![vec![Value::from(expected)]],
+            "{query}"
+        );
+    };
+    check("coalesce(d.embedding, d.num)", "d.name", 1);
+    check("coalesce(d.embedding, d.flag)", "false", 0);
+    check("coalesce(d.embedding, 'x')", "d.meta", 0);
+    db.execute("UPDATE note SET meta=jsonb('[1]')", &[])
+        .unwrap();
+    check("coalesce(d.embedding, 'x')", "d.meta", 0);
+    db.execute("UPDATE note SET num=x'01', name=x'01'", &[])
+        .unwrap();
+    check("coalesce(d.embedding, d.num)", "1", 0);
+    check("substring(d.name, 0)", "coalesce(d.embedding, 'x')", 0);
+}
+
+#[test]
+fn nested_case_boolean_size() {
+    let db = mixed_vectors();
+    let mut e = "true".to_owned();
+    for _ in 0..8 {
+        e = format!("CASE {e} WHEN coalesce(d.embedding, true) THEN true ELSE false END");
+    }
+    let query = format!("MATCH (d:note) RETURN {e} AS r");
+    let plan = db.explain(&query, &[]).unwrap();
+    let len = plan.steps[0].sql.as_ref().unwrap().len();
+    assert!(
+        len < 32 * query.len(),
+        "SQL grew to {len} for {} bytes",
+        query.len()
+    );
+}
+
+#[test]
+fn nested_case_keeps_aggregate_scope_with_a_mixed_subject() {
+    let db = mixed_vectors();
+    db.execute("INSERT INTO note SELECT 3, embedding FROM note", &[])
+        .unwrap();
+    let query = "MATCH (d:note) RETURN d.embedding AS e,
+        CASE coalesce(d.embedding, [5]) WHEN [9.0] THEN 0 ELSE count(*) END AS c";
+    let rows = cypher(&db, query, &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][1], Value::from(2));
+}
+
+#[test]
+fn nested_case_matches_a_mixed_when() {
+    let db = mixed_vectors();
+    let query = "MATCH (d:note) RETURN CASE CASE WHEN d.id > 0 THEN 'abc' ELSE 'x' END
+        WHEN d.embedding THEN 1
+        WHEN CASE WHEN d.id < 0 THEN d.embedding ELSE 'abc' END THEN 2
+        ELSE 3 END AS r";
+    assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(2)]]);
+}
+
+#[test]
+fn nested_case_matches_a_mixed_alias() {
+    let db = mixed_vectors();
+    db.execute("UPDATE note SET embedding = NULL", &[]).unwrap();
+    let query = "MATCH (d:note) WITH d, coalesce(d.embedding, 'abc') AS k
+        RETURN CASE coalesce(d.embedding, 'abc') WHEN k THEN 1 ELSE 0 END AS r";
+    assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(1)]]);
+}
+
+#[test]
+fn nested_case_compares_the_vector_branch_of_a_mixed_result() {
+    let db = mixed_vectors();
+    db.execute("UPDATE note SET embedding = vector16('[1]')", &[])
+        .unwrap();
+    for (subject, expected) in [
+        ("CASE WHEN d.id > 0 THEN d.embedding ELSE 0 END", "list"),
+        ("CASE WHEN d.id > 0 THEN d.embedding ELSE true END", "list"),
+        (
+            "CASE WHEN d.id > 0 THEN d.embedding ELSE 'none' END",
+            "list",
+        ),
+        ("CASE WHEN d.id < 0 THEN d.embedding ELSE '[1]' END", "text"),
+        (
+            "CASE WHEN d.id < 0 THEN d.embedding ELSE '[1.0]' END",
+            "none",
+        ),
+        (
+            "coalesce(CASE WHEN d.id < 0 THEN d.embedding END, '[1]')",
+            "text",
+        ),
+        (
+            "coalesce(CASE WHEN d.id > 0 THEN d.embedding END, '[1]')",
+            "list",
+        ),
+    ] {
+        let query = format!(
+            "MATCH (d:note) RETURN CASE {subject}
+          WHEN [1] THEN 'list' WHEN d.embedding THEN 'vector'
+          WHEN '[1]' THEN 'text' ELSE 'none' END AS r"
+        );
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![vec![Value::from(expected)]],
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn mixed_vectors_foreign_key_order() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE p(id INTEGER PRIMARY KEY);
+         CREATE TABLE doc(id INTEGER PRIMARY KEY, owner INTEGER REFERENCES p(id), embedding BLOB);
+         INSERT INTO p VALUES (9);
+         INSERT INTO doc VALUES (1, 9, vector_from_json('[0.1]'));",
+    )
+    .unwrap();
+    for sql in [
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (p, doc) EDGE TABLES (
+          doc AS d_by SOURCE KEY (id) REFERENCES doc (id) DESTINATION KEY (owner) REFERENCES p (id) LABEL BY_D)",
+        "CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1)",
+    ] {
+        db.execute(sql, &[]).unwrap();
+    }
+    let query = "MATCH (x)-[r:BY_D]->(o:p) RETURN x.id AS id ORDER BY r.embedding";
+    let error = refused(db.cypher(query, &[]));
+    assert!(error.contains("sort by numbers"), "{error}");
+}
+
+/// Aggregates of a nested CASE belong to the outer group, even when WHENs use different precisions.
+#[test]
+fn nested_case_keeps_aggregation_in_the_outer_query() {
+    let db = db();
+    db.execute(
+        "INSERT INTO doc VALUES (1, 'ada', vector16('[1, 1, 2]')), (2, 'bob', vector16('[1, 1, 2]'))",
+        &[],
+    )
+    .unwrap();
+    for query in [
+        "MATCH (d:doc) RETURN d.embedding AS e,
+         CASE CASE WHEN true THEN [1,1,2] ELSE [2.0] END
+          WHEN [9.0] THEN 0 WHEN d.embedding THEN count(*) ELSE -1 END AS c",
+        "MATCH (d:doc) RETURN d.embedding AS e,
+         CASE CASE WHEN count(*) = 2 THEN [1,1,2] ELSE [2.0] END
+          WHEN [9.0] THEN 0 WHEN d.embedding THEN 2 ELSE -1 END AS c",
+        "MATCH (d:doc) RETURN d.embedding AS e,
+         CASE CASE WHEN true THEN [1.0,1.0,2.0] ELSE [2.0] END
+          WHEN [9.0] THEN 0 WHEN d.embedding THEN count(*) ELSE -1 END AS c",
+        "MATCH (d:doc) RETURN d.embedding AS e,
+         CASE CASE WHEN count(*) = 2 THEN [1.0,1.0,2.0] ELSE [2.0] END
+          WHEN [9.0] THEN 0 WHEN d.embedding THEN 2 ELSE -1 END AS c",
+    ] {
+        assert_eq!(
+            cypher(&db, query, &[]),
+            vec![vec![list(&[1.0, 1.0, 2.0]), Value::from(2)]],
+            "{query}"
+        );
+    }
+    let mut e = String::from("CASE WHEN count(*) = 2 THEN [1.0,1.0,2.0] ELSE [2.0] END");
+    for _ in 0..25 {
+        e = format!(
+            "CASE {e} WHEN d.embedding THEN [1.0,1.0,2.0] WHEN [2.0] THEN [3.0] ELSE [4.0] END"
+        );
+    }
+    let query = format!("MATCH (d:doc) RETURN d.embedding AS e, {e} AS c");
+    let v = list(&[1.0, 1.0, 2.0]);
+    assert_eq!(cypher(&db, &query, &[]), vec![vec![v.clone(), v]]);
+    db.execute(
+        "INSERT INTO doc VALUES (3, 'eve', vector16('[9, 0, 1]'))",
+        &[],
+    )
+    .unwrap();
+    for (subject, vector) in [
+        ("[1,1,2]", "d.embedding"),
+        ("[1.0,1.0,2.0]", "d.embedding"),
+        ("[1.0,1.0,2.0]", "e"),
+    ] {
+        let query = format!(
+            "MATCH (d:doc) RETURN d.embedding AS e, count(*) AS c
+            ORDER BY CASE CASE WHEN count(*) = 2 THEN {subject} ELSE [2.0] END
+              WHEN [9.0] THEN 0 WHEN {vector} THEN 1 ELSE 2 END, c ASC"
+        );
+        assert_eq!(
+            cypher(&db, &query, &[]),
+            vec![
+                vec![list(&[1.0, 1.0, 2.0]), Value::from(2)],
+                vec![list(&[9.0, 0.0, 1.0]), Value::from(1)],
+            ],
+            "{subject}"
+        );
+    }
+}
+
 /// `IN` and a simple `CASE` find what `=` finds, for vectors of both types (#1129).
 #[test]
 fn in_and_case_compare_a_vector_as_equals_does() {
@@ -771,6 +1472,14 @@ fn text_keeps_its_kind_and_nested_cases_stay_small_beside_a_vector() {
         ("WITH d, '[1,2]' AS s RETURN d.embedding IN [s] AS r", false),
         ("WITH d, d.tags AS s RETURN d.embedding IN [s] AS r", true),
         ("RETURN d.embedding IN [d.tags] AS r", true),
+        (
+            "RETURN CASE coalesce(d.tags, d.embedding) WHEN d.embedding THEN true ELSE false END AS r",
+            true,
+        ),
+        (
+            "RETURN CASE d.tags WHEN d.embedding THEN true WHEN coalesce(d.embedding, 'x') THEN false ELSE false END AS r",
+            true,
+        ),
     ] {
         let r = cypher(&db, &format!("MATCH (d:doc) {test}"), &[]);
         assert_eq!(r[0][0], Value::from(want), "{test}");
@@ -781,6 +1490,13 @@ fn text_keeps_its_kind_and_nested_cases_stay_small_beside_a_vector() {
     }
     let r = cypher(&db, &format!("MATCH (d:doc) RETURN {e} = [1, 2] AS r"), &[]);
     assert_eq!(r[0][0], Value::from(true));
+    db.execute("UPDATE doc SET tags=x'01'", &[]).unwrap();
+    let r = cypher(
+        &db,
+        "MATCH (d:doc) RETURN CASE d.tags WHEN coalesce(d.embedding, 'x') THEN 1 ELSE 0 END AS r",
+        &[],
+    );
+    assert_eq!(r[0][0], Value::from(0));
 }
 
 /// An `IN` in an `IN`, many times, stays as large as its text: what the outer ones test is a

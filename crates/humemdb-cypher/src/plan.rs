@@ -18,7 +18,7 @@ use crate::mapping::{
 };
 use crate::resolve::{
     Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
-    UnaryOp, VarId, VarKind,
+    UnaryOp, VarId, VarKind, VectorRead,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::Form;
@@ -447,6 +447,8 @@ pub enum SqlFn {
     ProxyKey,
     /// `json_quote(a)`: a value as JSON text.
     JsonQuote,
+    /// Quote a text for comparison but keep SQL NULL for coalesce.
+    JsonString,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
     JsonSub,
     JsonSet,
@@ -502,6 +504,10 @@ pub enum SqlFn {
     VectorText,
     /// A list read beside a vector column, as the column reads (`functions::VECTOR_LIST`).
     VectorList(VectorType),
+    /// A list beside a vector whose precision varies by row.
+    VectorListMixed,
+    /// Minimum half-precision flag over the keys of an unwound collect().
+    PartitionPrecision,
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
     VectorBlob(VectorType),
     /// Date maths (`functions::SHIFT`, `DURATION_PART`, and `DATE_PART`).
@@ -768,6 +774,7 @@ impl<'a> Planner<'a> {
             kinds: BTreeMap::new(),
             sure_numbers: BTreeSet::new(),
             grouped_kinds: BTreeSet::new(),
+            group_bindings: None,
             json_values: BTreeSet::new(),
             compared: BTreeSet::new(),
             node_columns: false,
@@ -787,8 +794,9 @@ impl<'a> Planner<'a> {
 
     /// The rewrites of a finished plan, and the limit of tables in one join.
     fn prune(&mut self, plan: &mut Plan) -> Result<(), Error> {
-        crate::prune::last(plan);
+        // An unused precision flag can hide that the last two projections agree.
         crate::prune::columns(plan);
+        crate::prune::last(plan);
         crate::prune::joins(plan, std::mem::take(&mut self.stand_ins));
         let keys: BTreeSet<(String, String)> = self
             .m
@@ -1374,6 +1382,7 @@ const OPEN_KIND: &str = "\0kind";
 /// The hidden column of a value that a `WITH` made from a key of a JSON column: its `json_type`,
 /// carried beside it, so that a later clause tells true from 1 as the `RETURN` of the key does.
 const OPEN_JSON_TYPE: &str = "\0jtype";
+const VECTOR_HALF: &str = "\0half";
 /// What the label member of a row of a table with a fixed label holds when another table of the
 /// same variable takes its label from a column (#752): such a row matches the label by being
 /// chosen. A label name cannot hold this control character in practice.
@@ -1463,6 +1472,8 @@ struct Planner<'a> {
     sure_numbers: BTreeSet<VarId>,
     /// the variables of a `WITH` whose JSON type, carried beside them, is already the one that rows are grouped by
     grouped_kinds: BTreeSet<VarId>,
+    /// Aggregates that must be computed before correlated expressions read the group.
+    group_bindings: Option<GroupBindings>,
     /// The variables of a `WITH` whose value comes from a column of JSON ([`Planner::reads_json_column`]).
     json_values: BTreeSet<VarId>,
     /// The temporal columns that a comparison, an order, or a grouping reads.
@@ -1539,12 +1550,76 @@ fn temporal_form(t: ValueType) -> Option<Form> {
     }
 }
 
+/// A separate SELECT for aggregate values that a scalar query or list expression reads.
+struct GroupBindings {
+    alias: String,
+    items: Vec<(SExpr, String)>,
+    /// Raw precision flag and its grouped column, only for the vectors that are grouping keys.
+    flags: Vec<(SExpr, SExpr)>,
+}
+
+/// The precision of a vector comparison, with the column supplying it where it varies by row.
+#[derive(Clone, PartialEq)]
+enum Precision {
+    Fixed(VectorType),
+    PerRow(SExpr),
+}
+
+/// Where equal vectors of both types form a group, keep the finer precision.
+fn first_precision(half: SExpr) -> SExpr {
+    SExpr::Agg {
+        func: SqlAgg::Min,
+        distinct: false,
+        arg: Some(Box::new(half)),
+        filter: None,
+    }
+}
+
+fn contains_case(e: &Expr) -> bool {
+    let mut left = vec![e];
+    while let Some(e) = left.pop() {
+        if matches!(e, Expr::Case(..)) {
+            return true;
+        }
+        left.extend(crate::resolve::children(e));
+    }
+    false
+}
+
 /// How the `WHEN`s of a `CASE` are written.
 enum CaseTests<'e> {
     /// Each one as `subject = when`.
     Equals(&'e Expr),
     /// Each one as its value, for SQL to compare with the subject: beside a stored vector of this type, if there is one.
-    Beside(Option<VectorType>),
+    Beside(Option<Precision>),
+    /// A nested subject used beside different kinds of WHEN. Bind it once in a scalar query.
+    PerWhen {
+        subject: &'e Expr,
+        value: SExpr,
+        encoded: bool,
+        alias: String,
+    },
+}
+
+impl CaseTests<'_> {
+    fn finish(self, case: SExpr) -> SExpr {
+        let Self::PerWhen { value, alias, .. } = self else {
+            return case;
+        };
+        let input = Plan::Project {
+            input: Box::new(Plan::Unit),
+            items: vec![(value, "value".into())],
+            distinct: false,
+        };
+        SExpr::Scalar(Box::new(Plan::Project {
+            input: Box::new(Plan::Derived {
+                input: Box::new(input),
+                alias,
+            }),
+            items: vec![(case, "result".into())],
+            distinct: false,
+        }))
+    }
 }
 
 impl Planner<'_> {
@@ -2329,6 +2404,10 @@ impl Planner<'_> {
                 .into_iter()
                 .map(|(n, _)| n)
                 .chain(self.open_names(v))
+                .chain(
+                    self.mixed_vectors(v)
+                        .map(|name| format!("{VECTOR_HALF}{name}")),
+                )
                 .collect();
             let (id, label) = (self.name("c"), self.name("c"));
             let props = props.into_iter().map(|n| (n, self.name("c"))).collect();
@@ -2940,6 +3019,42 @@ impl Planner<'_> {
         out
     }
 
+    /// Only a property with both precisions needs a hidden column in each MATCH branch.
+    fn mixed_vectors(&self, v: VarId) -> impl Iterator<Item = String> + '_ {
+        let multiple = match &self.b.vars[v].kind {
+            VarKind::Node { labels } => labels.len() > 1,
+            VarKind::Relationship { sources, .. } => sources.len() > 1,
+            VarKind::Value(_) => false,
+        };
+        multiple
+            .then(|| self.b.properties(self.m, v))
+            .into_iter()
+            .flatten()
+            .filter_map(move |(name, _)| {
+                // A foreign-key edge can expose an indexed node column under its declared type.
+                let prop = Expr::Prop(v, name.clone());
+                (self.b.vector_read(self.m, &prop) == Some(VectorRead::Mixed)).then_some(name)
+            })
+    }
+
+    fn vector_flags(
+        &self,
+        v: VarId,
+        table: &str,
+        properties: &[crate::mapping::Property],
+    ) -> Vec<(String, SExpr)> {
+        self.mixed_vectors(v)
+            .map(|name| {
+                let half = properties
+                    .iter()
+                    .find(|p| p.name == name)
+                    .and_then(|p| self.m.packed(table, &p.column))
+                    .is_some_and(|p| p.vector_type == VectorType::Float16);
+                (format!("{VECTOR_HALF}{name}"), SExpr::Bool(half))
+            })
+            .collect()
+    }
+
     fn node_layout(&self, v: VarId, alias: &str, label: usize) -> Layout {
         let n = &self.m.nodes[label];
         let dynamic = self.m.dynamic_of(label);
@@ -2992,6 +3107,7 @@ impl Planner<'_> {
             };
             props.push((name, column.map_or(none, |c| col(alias, c))));
         }
+        props.extend(self.vector_flags(v, &n.table, &n.properties));
         // the labels as JSON text, which `json()` turns back into a list; with a label column,
         // the labels of the mapping and the column's value
         let label = match dynamic.and_then(|d| d.label.as_ref()) {
@@ -3067,6 +3183,7 @@ impl Planner<'_> {
             // another source of the variable keeps them: every branch has the column
             props.push((OPEN_PROPS.to_owned(), SExpr::Null));
         }
+        props.extend(self.vector_flags(v, table, &s.properties));
         Layout {
             id,
             label: type_of_row(),
@@ -3462,12 +3579,83 @@ impl Planner<'_> {
         Layout { id, label, props }
     }
 
+    /// A nested CASE with unlike vector comparisons needs a scalar SELECT. An aggregate in
+    /// such a SELECT would count its one row instead of the rows of the surrounding group.
+    fn nested_vector_case(&self, e: &Expr) -> bool {
+        let mut left = vec![e];
+        while let Some(e) = left.pop() {
+            if let Expr::Case(Some(s), branches, _) = e
+                && (self.uses_case_keys(s, branches)
+                    || (branches.iter().any(|(w, _)| self.is_vector_prop(w)) && contains_case(s)))
+            {
+                return true;
+            }
+            left.extend(crate::resolve::children(e));
+        }
+        false
+    }
+
+    fn group_value(&mut self, mut value: SExpr) -> SExpr {
+        let Some(group) = &mut self.group_bindings else {
+            return value;
+        };
+        // Only the aggregate reads the group. Leave scalar checks on its
+        // result (such as a non-finite average) in the selected CASE arm.
+        let mut pending = vec![&mut value];
+        while let Some(expr) = pending.pop() {
+            if matches!(expr, SExpr::Agg { .. }) {
+                let name = format!("a{}", group.items.len());
+                let agg = std::mem::replace(expr, col(&group.alias, &name));
+                group.items.push((agg, name));
+            } else {
+                pending.extend(crate::prune::subexprs(expr));
+            }
+        }
+        value
+    }
+
     fn projection(&mut self, rel: Plan, p: &Projection) -> Result<Plan, Error> {
+        // DISTINCT groups by the visible values. A precision flag must not split a group.
+        let mut flags = Vec::new();
+        if p.aggregating || p.distinct && p.unwound_entity.is_none() {
+            for it in &p.items {
+                if let Some(Precision::PerRow(half)) = self.row_precision(&it.expr)?
+                    && !flags.contains(&half)
+                {
+                    flags.push(half);
+                }
+            }
+        }
+        let grouping = p.aggregating || !flags.is_empty();
+        let nested_case = p.aggregating
+            && (p
+                .items
+                .iter()
+                .any(|it| it.aggregate && self.nested_vector_case(&it.expr))
+                || p.order_by.iter().any(|(e, _)| self.nested_vector_case(e)));
+        if nested_case || !flags.is_empty() {
+            let alias = self.name("g");
+            let mut group = GroupBindings {
+                alias,
+                items: Vec::new(),
+                flags: Vec::new(),
+            };
+            for half in flags {
+                let name = self.name("h");
+                group
+                    .items
+                    .push((first_precision(half.clone()), name.clone()));
+                group.flags.push((half, col(&group.alias, &name)));
+            }
+            self.group_bindings = Some(group);
+        }
         let mut items = Vec::new();
         let mut group_by = Vec::new();
+        let mut partition_flags = Vec::new();
         let mut outs: Vec<(VarId, Layout)> = Vec::new();
         let mut json_out: BTreeMap<VarId, (String, String)> = BTreeMap::new();
         for it in &p.items {
+            let group_key = grouping || p.unwound_entity.is_some_and(|v| v != it.var);
             let mut from = Columns::new();
             self.origin(&it.expr, &mut from);
             // the rows are told apart by this value
@@ -3498,7 +3686,7 @@ impl Planner<'_> {
                     }
                     for (o, n) in pairs {
                         let lay = self.layout(o)?.clone();
-                        if p.aggregating {
+                        if group_key {
                             group_by.extend(lay.exprs());
                         }
                         let out = self.emit(&lay, &mut items);
@@ -3506,6 +3694,13 @@ impl Planner<'_> {
                     }
                 }
                 _ => {
+                    // A grouping key is evaluated on each input row, before the grouped
+                    // precision exists. Only aggregate items and later clauses can read it.
+                    let bindings = if it.aggregate {
+                        None
+                    } else {
+                        self.group_bindings.take()
+                    };
                     // a key of a JSON column, or a value that an earlier `WITH` made from one
                     let kind = if self.b.is_open_key(self.m, &it.expr) {
                         self.json_kind(&it.expr)?
@@ -3514,7 +3709,10 @@ impl Planner<'_> {
                     };
                     let mut carried = None;
                     let e = self.value(&it.expr)?;
-                    if p.aggregating && !it.aggregate {
+                    if !it.aggregate {
+                        self.group_bindings = bindings;
+                    }
+                    if group_key && !it.aggregate {
                         group_by.push(e.clone());
                     }
                     let name = self.name("c");
@@ -3542,7 +3740,7 @@ impl Planner<'_> {
                             }
                         };
                         self.grouped_kinds.insert(it.var);
-                        if p.aggregating && !it.aggregate {
+                        if group_key && !it.aggregate {
                             group_by.push(kind.clone());
                         }
                         items.push((kind, n.clone()));
@@ -3563,7 +3761,7 @@ impl Planner<'_> {
                             otherwise: None,
                         };
                         let n = self.name("j");
-                        if p.aggregating && !it.aggregate {
+                        if group_key && !it.aggregate {
                             group_by.push(class.clone());
                         }
                         items.push((class, n.clone()));
@@ -3584,9 +3782,26 @@ impl Planner<'_> {
                     }
                     let mut lay = Layout::value(SExpr::Out(name));
                     lay.props.extend(carried);
+                    if let Some(Precision::PerRow(half)) = self.precision(&it.expr)? {
+                        let n = self.name("h");
+                        if p.unwound_entity.is_some() {
+                            partition_flags.push(items.len());
+                        }
+                        items.push((half, n.clone()));
+                        lay.props.push((VECTOR_HALF.to_owned(), SExpr::Out(n)));
+                    }
                     outs.push((it.var, lay));
                 }
             }
+        }
+        // The collect/UNWIND rewrite emits each entity directly. All rows
+        // from the original group still share one precision, even when the
+        // collected entities are distinct.
+        for i in partition_flags {
+            let args = std::iter::once(items[i].0.clone())
+                .chain(group_by.iter().cloned())
+                .collect();
+            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
         let saved = self.cols.clone();
         for (v, l) in &outs {
@@ -3606,7 +3821,68 @@ impl Planner<'_> {
         let skip = p.skip.as_ref().map(|e| self.value(e)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.value(e)).transpose()?;
         self.cols = saved;
-        let mut plan = if p.aggregating {
+        let mut plan = if let Some(GroupBindings {
+            alias,
+            items: mut bindings,
+            flags,
+        }) = self.group_bindings.take()
+        {
+            // An aggregate in ORDER BY can use an output alias. Inside the aggregate
+            // SELECT it must read the original expression and its row precision.
+            for (binding, _) in &mut bindings {
+                crate::prune::expr_each(binding, &mut |e| {
+                    if let SExpr::Out(name) = e
+                        && let Some((value, _)) = items.iter().find(|(_, n)| n == name)
+                    {
+                        *e = flags
+                            .iter()
+                            .find(|(_, grouped)| grouped == value)
+                            .map_or_else(|| value.clone(), |(raw, _)| raw.clone());
+                    }
+                });
+            }
+            // The aggregate SELECT owns the count, sum, etc. Its columns are the only outer
+            // references the CASE and the other items can read in the second SELECT.
+            let mut columns = BTreeMap::new();
+            for mut e in self.cols.values().flat_map(Layout::exprs) {
+                crate::prune::expr_each(&mut e, &mut |e| {
+                    if let SExpr::Column { alias, name } = e {
+                        columns.insert((alias.clone(), name.clone()), String::new());
+                    }
+                });
+            }
+            for e in items
+                .iter_mut()
+                .map(|(e, _)| e)
+                .chain(keys.iter_mut().map(|(e, _)| e))
+            {
+                crate::prune::expr_each(e, &mut |e| {
+                    if let SExpr::Column { alias: table, name } = e
+                        && let Some(n) = columns.get_mut(&(table.clone(), name.clone()))
+                    {
+                        if n.is_empty() {
+                            *n = self.name("c");
+                            bindings.push((e.clone(), n.clone()));
+                        }
+                        *e = col(&alias, n);
+                    }
+                });
+            }
+            let input = Plan::Aggregate {
+                input: Box::new(rel),
+                items: bindings,
+                group_by,
+                distinct: false,
+            };
+            Plan::Project {
+                input: Box::new(Plan::Derived {
+                    input: Box::new(input),
+                    alias,
+                }),
+                items,
+                distinct: p.distinct,
+            }
+        } else if grouping {
             Plan::Aggregate {
                 input: Box::new(rel),
                 items,
@@ -3931,14 +4207,60 @@ impl Planner<'_> {
     /// `x`, the value of `e`, as it is compared with a stored vector of type `t`: the vector reads as floats, so a list is read
     /// the same way (1 equals 1.0), and so is each list in a list. A string that the query
     /// gives or computes is no list, whatever it holds; a column of text can hold a list.
-    fn beside_vector(&self, t: Option<VectorType>, e: &Expr, x: SExpr) -> SExpr {
+    fn beside_vector(&self, t: Option<&Precision>, e: &Expr, x: SExpr) -> SExpr {
         let string = !self.b.is_stored(e) && self.b.type_of(self.m, e) == Type::String;
         match t {
-            Some(t) if !string && !self.is_vector_prop(e) => {
-                SExpr::Call(SqlFn::VectorList(t), vec![x])
+            Some(Precision::Fixed(t)) if !string && !self.is_vector_prop(e) => {
+                SExpr::Call(SqlFn::VectorList(*t), vec![x])
+            }
+            Some(Precision::PerRow(half)) if !string && !self.is_vector_prop(e) => {
+                SExpr::Call(SqlFn::VectorListMixed, vec![x, half.clone()])
             }
             _ => x,
         }
+    }
+
+    fn precision(&self, e: &Expr) -> Result<Option<Precision>, Error> {
+        let mut precision = self.row_precision(e)?;
+        if let Some(group) = &self.group_bindings
+            && let Some(Precision::PerRow(half)) = &mut precision
+            && let Some((_, grouped)) = group.flags.iter().find(|(raw, _)| raw == half)
+        {
+            *half = grouped.clone();
+        }
+        Ok(precision)
+    }
+
+    fn row_precision(&self, e: &Expr) -> Result<Option<Precision>, Error> {
+        if let Expr::Var(v) = e
+            && self.b.vars[*v].vector.is_some()
+            && let Some((_, half)) = self
+                .layout(*v)?
+                .props
+                .iter()
+                .find(|(n, _)| n == VECTOR_HALF)
+        {
+            return Ok(Some(Precision::PerRow(half.clone())));
+        }
+        Ok(match self.b.vector_read(self.m, e) {
+            None => None,
+            Some(VectorRead::Fixed(t)) => Some(Precision::Fixed(t)),
+            Some(VectorRead::Mixed) => {
+                let (v, name) = match e {
+                    Expr::Prop(v, name) => (*v, format!("{VECTOR_HALF}{name}")),
+                    _ => unreachable!("only a vector property has mixed precision"),
+                };
+                let flag = self
+                    .layout(v)?
+                    .props
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .ok_or_else(|| {
+                        self.refuse("read.where", "name the label of the vector property")
+                    })?;
+                Some(Precision::PerRow(flag.1.clone()))
+            }
+        })
     }
 
     /// The list that `IN` searches: a stored value that is no list is a list of that one value.
@@ -4185,10 +4507,21 @@ impl Planner<'_> {
                 }
             }
             Expr::Call(f, args) => self.call(*f, args)?,
-            Expr::Agg(a, distinct, arg) => self.aggregate(*a, *distinct, arg.as_deref())?,
+            Expr::Agg(a, distinct, arg) => {
+                // Arguments of an aggregate still read the individual rows.
+                let bindings = self.group_bindings.take();
+                let value = self.aggregate(*a, *distinct, arg.as_deref())?;
+                self.group_bindings = bindings;
+                self.group_value(value)
+            }
             Expr::Case(subject, branches, otherwise) => {
                 let carried = self.b.is_open_key(self.m, e);
-                self.case_expr(carried, subject.as_deref(), branches, otherwise.as_deref())?
+                self.case_expr(
+                    |p, t| p.branch_value(t, carried),
+                    subject.as_deref(),
+                    branches,
+                    otherwise.as_deref(),
+                )?
             }
             _ => self.operand(e)?,
         })
@@ -4343,7 +4676,8 @@ impl Planner<'_> {
         keep: Option<&'static str>,
     ) -> Result<SExpr, Error> {
         let list = self.searched(b)?;
-        let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
+        let precision = self.precision(a)?;
+        let list = self.beside_vector(precision.as_ref(), b, list);
         // a null list reads as the list `[null]`, which gives null for every `x`, where the
         // empty set of `json_each` would give false; the form stays `x IN (SELECT ... json_each)`
         // so that an index on `x` is searched (a CASE around it makes it a scan)
@@ -4643,16 +4977,14 @@ impl Planner<'_> {
     /// expression, and this much code in its frame overflows the stack at the depth of #390.
     #[inline(never)]
     fn json_equality(
-        &mut self,
         op: BinaryOp,
-        (a, b): (&Expr, &Expr),
+        (ka, kb): (Option<SExpr>, Option<SExpr>),
         (ta, tb): (&Type, &Type),
         x: &SExpr,
         y: &SExpr,
-    ) -> Result<Option<SExpr>, Error> {
+    ) -> Option<SExpr> {
         let bin = |o: SqlOp, x: SExpr, y: SExpr| SExpr::Binary(o, Box::new(x), Box::new(y));
         {
-            let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
             let words = |k: &SExpr, w: &[&str]| {
                 SExpr::InValues(
                     Box::new(k.clone()),
@@ -4668,14 +5000,14 @@ impl Planner<'_> {
                 // two keys of JSON columns: a null stays null, a value of another kind differs
                 let null = bin(SqlOp::Or, is_null(x), is_null(y));
                 let differ = bin(SqlOp::Ne, class(ka), class(kb));
-                return Ok(Some(SExpr::Case {
+                return Some(SExpr::Case {
                     subject: None,
                     branches: vec![
                         (null, SExpr::Null),
                         (differ, SExpr::Bool(op == BinaryOp::Ne)),
                     ],
                     otherwise: Some(Box::new(bin(cmp, x.clone(), y.clone()))),
-                }));
+                });
             }
             for prop_first in [true, false] {
                 let other_type = if prop_first { &tb } else { &ta };
@@ -4693,11 +5025,11 @@ impl Planner<'_> {
                             ],
                             otherwise: Some(Box::new(SExpr::Str("false".into()))),
                         };
-                        return Ok(Some(SExpr::Case {
+                        return Some(SExpr::Case {
                             subject: None,
                             branches: vec![(bin(SqlOp::Or, is_null(px), is_null(ox)), SExpr::Null)],
                             otherwise: Some(Box::new(bin(cmp, kind, word))),
-                        }));
+                        });
                     }
                     // the test is a conjunct beside the comparison, so that an index on the key
                     // still serves it
@@ -4713,7 +5045,7 @@ impl Planner<'_> {
                             _ => &["integer", "real"],
                         };
                         let own = words(&kind, own);
-                        return Ok(Some(if op == BinaryOp::Eq {
+                        return Some(if op == BinaryOp::Eq {
                             bin(
                                 SqlOp::And,
                                 bin(SqlOp::Eq, px.clone(), ox.clone()),
@@ -4729,12 +5061,12 @@ impl Planner<'_> {
                                     bin(SqlOp::And, not_null(px), not_null(ox)),
                                 ),
                             )
-                        }));
+                        });
                     }
                     _ => {}
                 }
             }
-            Ok(None)
+            None
         }
     }
 
@@ -4762,7 +5094,7 @@ impl Planner<'_> {
     #[inline(never)]
     fn case_expr(
         &mut self,
-        carried: bool,
+        branch: impl Fn(&mut Self, &Expr) -> Result<SExpr, Error>,
         subject: Option<&Expr>,
         branches: &[(Expr, Expr)],
         otherwise: Option<&Expr>,
@@ -4776,17 +5108,17 @@ impl Planner<'_> {
         let (subject, tests) = self.case_subject(subject, branches)?;
         let mut bs = Vec::new();
         for (w, t) in branches {
-            bs.push((self.case_test(&tests, w)?, self.branch_value(t, carried)?));
+            bs.push((self.case_test(&tests, w)?, branch(self, t)?));
         }
         let otherwise = match otherwise {
-            Some(o) => Some(Box::new(self.branch_value(o, carried)?)),
+            Some(o) => Some(Box::new(branch(self, o)?)),
             None => None,
         };
-        Ok(SExpr::Case {
+        Ok(tests.finish(SExpr::Case {
             subject,
             branches: bs,
             otherwise,
-        })
+        }))
     }
 
     /// The subject of a `CASE`, if SQL compares it with each `WHEN`, and how [`Planner::case_test`] writes the `WHEN`s.
@@ -4798,15 +5130,43 @@ impl Planner<'_> {
         let Some(s) = subject else {
             return Ok((None, CaseTests::Beside(None)));
         };
-        if self.kinded_case(s, branches)? {
+        let encoded = self.uses_case_keys(s, branches);
+        if !encoded && self.json_kind(s)?.is_some() {
             return Ok((None, CaseTests::Equals(s)));
         }
-        let whens = branches.iter().map(|(w, _)| w);
-        let vector = std::iter::once(s)
-            .chain(whens)
-            .find_map(|e| self.b.vector_of(self.m, e));
+        let mut read = Vec::new();
+        for (w, _) in branches {
+            if !(encoded && self.mixed_case_key(w)) && self.json_kind(w)?.is_some() {
+                return Ok((None, CaseTests::Equals(s)));
+            }
+            read.push(self.precision(w)?);
+        }
+        let vector = self.precision(s)?;
+        // A mixed result with an opaque storage class has no JSON key. Keep
+        // its native comparison when a nested CASE can also return a blob.
+        let opaque = self.b.type_of(self.m, s) == Type::Any && contains_case(s);
+        if vector.is_none() && (encoded || !opaque && read.windows(2).any(|r| r[0] != r[1])) {
+            // Writing a nested subject once per WHEN would double the SQL at each level.
+            if encoded || contains_case(s) {
+                return Ok((
+                    None,
+                    CaseTests::PerWhen {
+                        subject: s,
+                        value: if encoded {
+                            self.case_key(s)?
+                        } else {
+                            self.value(s)?
+                        },
+                        encoded,
+                        alias: self.name("case"),
+                    },
+                ));
+            }
+            return Ok((None, CaseTests::Equals(s)));
+        }
+        let vector = vector.or_else(|| read.into_iter().flatten().next());
         let x = self.value(s)?;
-        let x = self.beside_vector(vector, s, x);
+        let x = self.beside_vector(vector.as_ref(), s, x);
         Ok((Some(Box::new(x)), CaseTests::Beside(vector)))
     }
 
@@ -4815,34 +5175,154 @@ impl Planner<'_> {
             CaseTests::Equals(s) => self.binary_plain(BinaryOp::Eq, s, w),
             CaseTests::Beside(t) => {
                 let x = self.value(w)?;
-                Ok(self.beside_vector(*t, w, x))
+                Ok(self.beside_vector(t.as_ref(), w, x))
+            }
+            CaseTests::PerWhen {
+                subject,
+                alias,
+                encoded,
+                ..
+            } => {
+                let precision = self.precision(w)?;
+                let x = self.beside_vector(precision.as_ref(), subject, col(alias, "value"));
+                let types = (self.b.type_of(self.m, subject), self.b.type_of(self.m, w));
+                // A JSON column can also contain opaque bytes. Compare against
+                // one candidate as in IN, retaining the native CASE distinction
+                // between a stored blob and JSON text on either side.
+                if precision.is_none()
+                    && (types.0 == Type::Json && is_json_value(&types.1)
+                        || types.1 == Type::Json
+                            && (is_json_value(&types.0)
+                                || *encoded && self.b.is_open_key(self.m, subject)))
+                {
+                    return Ok(SExpr::Call(
+                        SqlFn::JsonInValues,
+                        vec![x, SExpr::Null, SExpr::Int(1), self.value(w)?],
+                    ));
+                }
+                if *encoded {
+                    if precision.is_some() {
+                        // beside_vector has already normalized the key. As in
+                        // ordinary equality, compare it with the stored vector.
+                        return Ok(eq(x, self.value(w)?));
+                    }
+                    if self.mixed_case_key(w) || self.case_scalar(w) || types.1 == Type::Map {
+                        return Ok(SExpr::Call(SqlFn::JsonEqual, vec![x, self.case_key(w)?]));
+                    }
+                    // Reuse the bound key for both the kind and value checks of
+                    // ordinary equality. Replanning the subject here would double
+                    // the SQL at every level of a nested CASE.
+                    let y = self.value(w)?;
+                    let root = SExpr::Str("$".into());
+                    let raw = SExpr::Call(SqlFn::JsonGet, vec![x.clone(), root.clone()]);
+                    if self.b.is_open_key(self.m, subject) {
+                        let kind = SExpr::Call(SqlFn::JsonType, vec![x, root]);
+                        return Ok(Self::json_equality(
+                            BinaryOp::Eq,
+                            (Some(kind), None),
+                            (&types.0, &types.1),
+                            &raw,
+                            &y,
+                        )
+                        .unwrap_or_else(|| eq(raw, y)));
+                    }
+                    return self.operator(BinaryOp::Eq, (subject, w), types, raw, y);
+                }
+                let y = self.value(w)?;
+                self.operator(BinaryOp::Eq, (subject, w), types, x, y)
             }
         }
     }
 
-    /// Whether each `WHEN` of a simple `CASE` is written as `=`. The subject or a `WHEN` carries its JSON type (SQLite would
-    /// compare '3' with a column of integers as the number), or the subject is read in a different way beside some of the
-    /// `WHEN`s: a list beside a stored vector and beside another list. (That writes the subject once for each `WHEN`, so not for
-    /// one that holds a `CASE`, which would double with each level.)
-    fn kinded_case(&mut self, subject: &Expr, branches: &[(Expr, Expr)]) -> Result<bool, Error> {
-        if self.json_kind(subject)?.is_some() {
-            return Ok(true);
+    fn uses_case_keys(&self, subject: &Expr, branches: &[(Expr, Expr)]) -> bool {
+        self.mixed_case_key(subject)
+            || (self.case_scalar(subject)
+                && (contains_case(subject) || branches.iter().any(|(w, _)| self.is_vector_prop(w)))
+                && branches.iter().any(|(w, _)| self.mixed_case_key(w)))
+    }
+
+    fn case_scalar(&self, e: &Expr) -> bool {
+        // SQLite affinity does not guarantee a storage class, even through
+        // expressions such as substring(blob, ...). Only encode known values.
+        if matches!(self.b.type_of(self.m, e), Type::Any) {
+            return false;
         }
-        let mut read = Vec::new();
-        for (w, _) in branches {
-            if self.json_kind(w)?.is_some() {
-                return Ok(true);
+        let mut pending = vec![e];
+        while let Some(value) = pending.pop() {
+            if matches!(
+                value,
+                Expr::Str(_) | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_)
+            ) || matches!(self.b.type_of(self.m, value), Type::List(_))
+            {
+                continue;
             }
-            read.push(self.b.vector_of(self.m, w));
-        }
-        let mut left = vec![subject];
-        while let Some(e) = left.pop() {
-            if matches!(e, Expr::Case(..)) {
-                return Ok(false);
+            let choices = crate::resolve::picked(value);
+            if choices.is_empty() {
+                return false;
             }
-            left.extend(crate::resolve::children(e));
+            pending.extend(choices);
         }
-        Ok(!self.is_vector_prop(subject) && read.windows(2).any(|r| r[0] != r[1]))
+        true
+    }
+
+    // Keep the selected branch's kind inside the single value bound by PerWhen.
+    // A computed text such as '[1]' must never become the list [1].
+    fn case_key(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        match (self.b.type_of(self.m, e), e) {
+            (Type::String, _) if !self.b.is_stored(e) => {
+                Ok(SExpr::Call(SqlFn::JsonString, vec![self.value(e)?]))
+            }
+            // JsonBool renders its argument twice. Bind the subject once even
+            // when the boolean is another nested CASE.
+            (Type::Boolean, _) => Ok(SExpr::Case {
+                subject: Some(Box::new(SExpr::Not(Box::new(self.value(e)?)))),
+                branches: vec![
+                    (SExpr::Int(0), SExpr::Str("true".into())),
+                    (SExpr::Int(1), SExpr::Str("false".into())),
+                ],
+                otherwise: None,
+            }),
+            (Type::Any, Expr::Case(s, bs, o)) => {
+                self.case_expr(Self::case_key, s.as_deref(), bs, o.as_deref())
+            }
+            (Type::Any, Expr::Call(Func::Coalesce, args)) => {
+                let values = args
+                    .iter()
+                    .map(|a| self.case_key(a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if values.len() == 1 {
+                    Ok(values.into_iter().next().unwrap())
+                } else {
+                    Ok(SExpr::Call(SqlFn::Coalesce, values))
+                }
+            }
+            _ => self.value(e),
+        }
+    }
+
+    // Only use the vector path when a branch is an indexed vector. Leave
+    // unrelated combinations of open JSON, lists and scalars to json_kind.
+    fn mixed_case_key(&self, e: &Expr) -> bool {
+        if self.b.type_of(self.m, e) != Type::Any {
+            return false;
+        }
+        let mut pending = vec![e];
+        let mut vector = false;
+        while let Some(branch) = pending.pop() {
+            if self.is_vector_prop(branch) {
+                vector = true;
+                continue;
+            }
+            if self.case_scalar(branch) {
+                continue;
+            }
+            let choices = crate::resolve::picked(branch);
+            if choices.is_empty() {
+                return false;
+            }
+            pending.extend(choices);
+        }
+        vector
     }
 
     /// `size()` of a value that carries its JSON type: the characters of a text, the elements of
@@ -5104,11 +5584,11 @@ impl Planner<'_> {
                     Some(o) => self.branch_kind(o)?,
                     None => SExpr::Str("null".into()),
                 };
-                return Ok(Some(SExpr::Case {
+                return Ok(Some(tests.finish(SExpr::Case {
                     subject,
                     branches: bs,
                     otherwise: Some(Box::new(otherwise)),
-                }));
+                })));
             }
             Expr::Call(Func::Coalesce, args) if self.b.is_open_key(self.m, e) => {
                 let mut bs = Vec::new();
@@ -5183,8 +5663,11 @@ impl Planner<'_> {
                 left || right
             };
         let (x, y) = if matches!(op, B::Eq | B::Ne) {
-            let (va, vb) = (self.b.vector_of(self.m, a), self.b.vector_of(self.m, b));
-            (self.beside_vector(vb, a, x), self.beside_vector(va, b, y))
+            let (va, vb) = (self.precision(a)?, self.precision(b)?);
+            (
+                self.beside_vector(vb.as_ref(), a, x),
+                self.beside_vector(va.as_ref(), b, y),
+            )
         } else {
             (x, y)
         };
@@ -5238,20 +5721,20 @@ impl Planner<'_> {
                 // 30 for an INTEGER column or read true as 1 (#171). Where it is null, `=`
                 // answers null, so that much of it stays
                 // (x is read as each stored vector is that it is compared with: one IN for each type of them)
-                let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
+                let mut groups: Vec<(Option<Precision>, Vec<SExpr>)> = Vec::new();
                 let mut json = Vec::new();
                 let mut stored = false;
                 let mut plain = Vec::new();
                 let mut left_out = false;
                 let mut nulls: Vec<SExpr> = Vec::new();
-                let vector = self.b.vector_of(self.m, a);
+                let vector = self.precision(a)?;
                 // a stored vector is a list, which no text, number, or boolean equals
                 let no_list = ta.disjoint(&Type::List(Box::new(Type::Any)));
                 let has_json = items
                     .iter()
                     .any(|i| is_json_value(&self.b.type_of(self.m, i)));
                 for i in items {
-                    let of = self.b.vector_of(self.m, i);
+                    let of = self.precision(i)?;
                     let ti = self.b.type_of(self.m, i);
                     if ta.disjoint(&ti) || no_list && of.is_some() {
                         left_out = true;
@@ -5292,7 +5775,7 @@ impl Planner<'_> {
                             continue;
                         }
                     }
-                    let y = self.beside_vector(vector, i, y);
+                    let y = self.beside_vector(vector.as_ref(), i, y);
                     let of = of.filter(|_| vector.is_none());
                     match groups.iter_mut().find(|(t, _)| *t == of) {
                         Some((_, vs)) => vs.push(y),
@@ -5322,7 +5805,7 @@ impl Planner<'_> {
                     groups
                         .into_iter()
                         .map(|(t, vs)| {
-                            let x = self.beside_vector(t, a, x.clone());
+                            let x = self.beside_vector(t.as_ref(), a, x.clone());
                             SExpr::InValues(Box::new(x), vs)
                         })
                         .chain((!plain.is_empty() || !json.is_empty()).then(|| {
@@ -5384,7 +5867,8 @@ impl Planner<'_> {
                 && !crate::resolve::has_aggregate(b) =>
             {
                 let list = self.searched(b)?;
-                let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
+                let precision = self.precision(a)?;
+                let list = self.beside_vector(precision.as_ref(), b, list);
                 self.quantifiers += 1;
                 let alias = format!("q{}", self.quantifiers);
                 let element = col(&alias, "value");
@@ -5494,7 +5978,13 @@ impl Planner<'_> {
         // the comparison, so that an index on the key still serves it, and a null on either
         // side stays null.
         if matches!(op, B::Eq | B::Ne)
-            && let Some(e) = self.json_equality(op, (a, b), (&ta, &tb), &x, &y)?
+            && let Some(e) = Self::json_equality(
+                op,
+                (self.json_kind(a)?, self.json_kind(b)?),
+                (&ta, &tb),
+                &x,
+                &y,
+            )
         {
             return Ok(e);
         }
@@ -6843,12 +7333,23 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 
 /// SQLite may keep a JSON column as JSONB. Decode only that storage form,
 /// leaving ordinary SQL numbers and text intact.
-fn json_operand(value: SExpr, t: &Type, mixed: bool) -> SExpr {
+fn json_operand(mut value: SExpr, t: &Type, mixed: bool) -> SExpr {
     // Normalize only value branches. Repeating a CASE condition would
     // duplicate any membership test nested in it.
     if *t == Type::Json {
         match value {
             SExpr::Null => return value,
+            SExpr::Scalar(ref mut plan) => {
+                // A nested CASE can bind its subject in a scalar SELECT.
+                // Normalize the result branches without touching that subject.
+                if let Plan::Project { items, .. } = plan.as_mut()
+                    && let [(result @ SExpr::Case { .. }, _)] = items.as_mut_slice()
+                {
+                    let case = std::mem::replace(result, SExpr::Null);
+                    *result = json_operand(case, t, mixed);
+                    return value;
+                }
+            }
             SExpr::Case {
                 subject,
                 branches,

@@ -210,6 +210,8 @@ pub const VECTOR_TEXT: &str = "humemdb_vector_text";
 pub const VECTOR_LIST: &str = "humemdb_vector_list";
 /// [`VECTOR_LIST`] beside a column of float16 vectors.
 pub const VECTOR_LIST16: &str = "humemdb_vector_list16";
+/// A list beside a vector whose row supplies a flag for float16.
+pub const VECTOR_LIST_MIXED: &str = "humemdb_vector_list_mixed";
 
 /// A value that a sum or an average reads from a column of numbers: it passes when it is a number
 /// or null, and raises Neo4j's `TypeError` when SQLite holds text or bytes there (#316).
@@ -499,6 +501,20 @@ pub const FUNCTIONS: &[Function] = &[
         name: VECTOR_LIST16,
         arity: 1,
         call: |a| Ok(vector_list(a[0], VectorType::Float16)),
+    },
+    Function {
+        name: VECTOR_LIST_MIXED,
+        arity: 2,
+        call: |a| {
+            Ok(vector_list(
+                a[0],
+                if matches!(a[1], Arg::Integer(1)) {
+                    VectorType::Float16
+                } else {
+                    VectorType::Float32
+                },
+            ))
+        },
     },
     Function {
         name: JSON_EQUAL,

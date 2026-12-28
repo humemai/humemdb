@@ -531,6 +531,8 @@ pub enum SqlFn {
     JsonEqual,
     /// `functions::JSON_IN`.
     JsonIn,
+    /// `functions::JSON_IN_ITEM`.
+    JsonInItem,
     /// `json_valid`.
     JsonValid,
     /// Beside a `sum()` that is null: refuses a sum that is NaN (`functions::SUM_NAN`).
@@ -5202,7 +5204,7 @@ impl Planner<'_> {
                 // (x is read as each stored vector is that it is compared with: one IN for each type of them)
                 let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
                 let mut json = Vec::new();
-                let mut ids = Vec::new();
+                let mut plain = Vec::new();
                 let mut left_out = false;
                 let mut nulls: Vec<SExpr> = Vec::new();
                 let vector = self.b.vector_of(self.m, a);
@@ -5232,19 +5234,13 @@ impl Planner<'_> {
                     let y = self.value(i)?;
                     if vector.is_none() && of.is_none() && is_json_value(ta) {
                         if is_json_value(&ti) || ti == Type::Null {
-                            json.push(json_operand(y, &ti));
+                            json.push(SExpr::Call(SqlFn::JsonInItem, vec![json_operand(y, &ti)]));
                             continue;
                         }
-                        // A nested list subject can contain another IN. Keep id(d)
-                        // inside that one test, but compare its exact text.
-                        if matches!(ta, Type::List(_) | Type::Map)
-                            && matches!(i, Expr::Call(Func::Id, ..))
-                        {
-                            ids.push(SExpr::Binary(
-                                SqlOp::Concat,
-                                Box::new(y),
-                                Box::new(SExpr::Str(String::new())),
-                            ));
+                        // A nested list subject can contain another IN. Keep an
+                        // untyped candidate, such as a bound ID, in the same test.
+                        if matches!(ta, Type::List(_) | Type::Map) && ti == Type::Any {
+                            plain.push(y);
                             continue;
                         }
                     }
@@ -5260,7 +5256,7 @@ impl Planner<'_> {
                     branches: nulls.into_iter().map(|n| (n, SExpr::Null)).collect(),
                     otherwise: Some(Box::new(SExpr::Bool(false))),
                 };
-                if groups.is_empty() && ids.is_empty() && json.is_empty() && left_out {
+                if groups.is_empty() && plain.is_empty() && json.is_empty() && left_out {
                     // no element can be x: null when x or one of them is null, else false
                     nulls.insert(0, SExpr::IsNull(false, Box::new(x)));
                     any_null(nulls)
@@ -5272,11 +5268,11 @@ impl Planner<'_> {
                             let x = self.beside_vector(t, a, x.clone());
                             SExpr::InValues(Box::new(x), vs)
                         })
-                        .chain((!ids.is_empty() || !json.is_empty()).then(|| {
+                        .chain((!plain.is_empty() || !json.is_empty()).then(|| {
                             if json.is_empty() {
-                                SExpr::InValues(Box::new(x.clone()), ids)
+                                SExpr::InValues(Box::new(x.clone()), plain)
                             } else {
-                                json_in_values(json_operand(x.clone(), ta), json, ids)
+                                json_in_values(json_operand(x.clone(), ta), json, plain)
                             }
                         }))
                         .chain(nulls)
@@ -6717,7 +6713,8 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 /// SQLite may keep a JSON column as JSONB. Decode only that storage form,
 /// leaving ordinary SQL numbers and text intact.
 fn json_operand(value: SExpr, t: &Type) -> SExpr {
-    if *t != Type::Json {
+    // Only a stored column can be JSONB. Avoid copying a computed subject.
+    if *t != Type::Json || !matches!(value, SExpr::Column { .. } | SExpr::Exact(..)) {
         return value;
     }
     let jsonb = SExpr::Call(SqlFn::JsonValid, vec![value.clone(), SExpr::Int(8)]);
@@ -6730,7 +6727,7 @@ fn json_operand(value: SExpr, t: &Type) -> SExpr {
 
 /// A written list gets one scalar call, so its subject and any aggregates stay in
 /// the enclosing query. Split the arguments below SQLite's limit of 1,000 per call.
-fn json_in_values(x: SExpr, items: Vec<SExpr>, ids: Vec<SExpr>) -> SExpr {
+fn json_in_values(x: SExpr, items: Vec<SExpr>, plain: Vec<SExpr>) -> SExpr {
     let chunks = |items: Vec<SExpr>| {
         let mut chunks = Vec::new();
         let mut items = items.into_iter();
@@ -6742,12 +6739,17 @@ fn json_in_values(x: SExpr, items: Vec<SExpr>, ids: Vec<SExpr>) -> SExpr {
         }
         SExpr::Call(SqlFn::JsonArray, chunks)
     };
-    let ids = if ids.is_empty() {
+    let plain = if plain.is_empty() {
         SExpr::Bool(true)
     } else {
-        chunks(ids)
+        chunks(
+            plain
+                .into_iter()
+                .map(|item| SExpr::Call(SqlFn::JsonInItem, vec![item]))
+                .collect(),
+        )
     };
-    SExpr::Call(SqlFn::JsonIn, vec![x, chunks(items), ids])
+    SExpr::Call(SqlFn::JsonIn, vec![x, chunks(items), plain])
 }
 
 /// The types whose values are compared as JSON when both operands have one.

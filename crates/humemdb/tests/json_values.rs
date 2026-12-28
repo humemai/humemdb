@@ -242,12 +242,12 @@ fn membership_preserves_aggregate_scope() {
 fn nested_membership_plans_the_subject_once() {
     let db = db("[1, 2]");
     let items = Value::List(vec![Value::List(vec![Value::Integer(1)])]);
-    for list in ["$items", "[[1], null]", "[[1], id(d)]"] {
+    for list in ["$items", "[[1], null]", "[[1], id(d)]", "[[1], i]"] {
         let mut test = "d.id = 1".to_owned();
         for _ in 0..4 {
             test = format!("[CASE WHEN {test} THEN 1 ELSE 0 END] IN {list}");
         }
-        let q = format!("MATCH (d:doc) RETURN {test}");
+        let q = format!("MATCH (d:doc) WITH d, id(d) AS i RETURN {test}");
         let params = if list == "$items" {
             vec![("items", items.clone())]
         } else {
@@ -261,6 +261,19 @@ fn nested_membership_plans_the_subject_once() {
         let rows = db.cypher(&q, &params).unwrap();
         assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
     }
+}
+
+#[test]
+fn computed_json_subjects_stay_single() {
+    let db = db("[1, 2]");
+    let mut test = "d.id = 1".to_owned();
+    for _ in 0..4 {
+        test = format!("(CASE WHEN {test} THEN d.meta ELSE d.meta END) IN [[1, 2]]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 4, "{sql}");
+    assert_eq!(one(&db, &q), Value::Boolean(true));
 }
 
 #[test]
@@ -622,4 +635,69 @@ fn a_parameter_of_another_type_in_the_list_keeps_the_index() {
     // a null one makes the answer null where no element matches
     let rows = db.cypher("RETURN 1 IN [2, $text] AS v", &[("text", Value::Null)]);
     assert_eq!(rows.unwrap().to_values()[0][0], Value::Null);
+}
+
+#[test]
+fn numbers_in_text_mapped_as_json_keep_their_spelling() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta TEXT);
+        INSERT INTO doc VALUES (1, '007'), (2, '[7]'), (3, '7');
+        CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta))",
+    )
+    .unwrap();
+    for (id, test) in [(2, "a.meta IN b.meta"), (3, "a.meta IN [b.meta]")] {
+        let q = format!("MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = {id} RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(false), "{q}");
+    }
+}
+
+#[test]
+fn written_lists_handle_opaque_values_and_jsonb_strings() {
+    let db = db("[1, 2]");
+    db.execute_batch("UPDATE doc SET meta=CAST(x'5b22ff222c5b312c325d5d' AS TEXT)")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN [1,2] IN d.meta";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+    let mut wrong = Vec::new();
+    for (stored, test, want) in [
+        (
+            r#"jsonb('"5"')"#,
+            "d.meta IN [d.meta]",
+            Value::Boolean(true),
+        ),
+        (
+            r#"jsonb('"[1,2]"')"#,
+            "[1,2] IN [d.meta]",
+            Value::Boolean(false),
+        ),
+        ("x'ff00'", "d.meta IN [[1]]", Value::Boolean(false)),
+        ("x'ff00'", "[1] IN [d.meta]", Value::Boolean(false)),
+        ("x'ff00'", "d.meta IN ['5', null]", Value::Null),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "[1,2] IN [d.meta, [1,2]]",
+            Value::Boolean(true),
+        ),
+        (r#"'"\ud800"'"#, "d.meta IN [d.meta]", Value::Boolean(true)),
+        (r#"'"\ud800"'"#, "d.meta IN [[1]]", Value::Boolean(false)),
+    ] {
+        db.execute_batch(&format!("UPDATE doc SET meta={stored}"))
+            .unwrap();
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
+        }
+    }
+    db.execute_batch(
+        r#"UPDATE doc SET meta='"abc"'; INSERT INTO doc VALUES (2, '["\ud800", "abc"]')"#,
+    )
+    .unwrap();
+    let q = "MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = 2 RETURN a.meta IN b.meta";
+    let got = db.cypher(q, &[]).map(|r| r.to_values()[0][0].clone());
+    if !matches!(got, Ok(Value::Boolean(true))) {
+        wrong.push(format!("{q} {got:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

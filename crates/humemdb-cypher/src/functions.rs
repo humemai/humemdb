@@ -197,8 +197,10 @@ pub const NUMBER_ONLY: &str = "humemdb_number_only";
 pub const JSON_EQUAL: &str = "humemdb_json_equal";
 /// `IN` over JSON values. A null third argument means the list has its own JSON
 /// types. A written list passes chunks of SQL values and either 1 or chunks of
-/// IDs to compare by their exact text.
+/// untyped candidates to compare by their exact SQL values.
 pub const JSON_IN: &str = "humemdb_json_in";
+/// Preserve SQL text (including JSON subtypes) and blobs inside a written list.
+pub const JSON_IN_ITEM: &str = "humemdb_json_item";
 
 /// The number of characters of a text, a NUL character counted (SQLite's `length()` stops at one).
 pub const TEXT_LENGTH: &str = "humemdb_text_length";
@@ -422,23 +424,55 @@ pub const FUNCTIONS: &[Function] = &[
         },
     },
     Function {
+        name: JSON_IN_ITEM,
+        arity: 1,
+        call: |a| {
+            Ok(match a[0] {
+                Arg::Text(t) => Out::Text(format!("t{t}")),
+                Arg::Blob(b) => Out::Text(format!(
+                    "b{}",
+                    b.iter().copied().map(char::from).collect::<String>()
+                )),
+                other => other.into(),
+            })
+        },
+    },
+    Function {
         name: JSON_IN,
         arity: 3,
         call: |a| {
-            let x = json::side(a[0])?;
-            let Arg::Text(list) = a[1] else {
-                return Ok(Out::Null);
+            let x = match a[0] {
+                Arg::Blob(b) => json::Value::Blob(b.to_vec()),
+                Arg::Text(t) => json::candidate(t).map_err(refused)?,
+                other => json::side(other)?,
+            };
+            let mut invalid;
+            let list = match a[1] {
+                Arg::Text(t) => t,
+                // SQLite can emit a JSON array with invalid UTF-8 in a string.
+                // Mark that string as undecodable, so a later valid item can match.
+                Arg::Blob(bytes) => {
+                    invalid = String::new();
+                    for chunk in bytes.utf8_chunks() {
+                        invalid.push_str(chunk.valid());
+                        if !chunk.invalid().is_empty() {
+                            invalid.push_str("\\ud800");
+                        }
+                    }
+                    invalid.as_str()
+                }
+                _ => return Ok(Out::Null),
             };
             let written = !matches!(a[2], Arg::Null);
             let mut found = json::member(&x, list, written, true).map_err(refused)?;
-            if let Arg::Text(ids) = a[2]
+            if let Arg::Text(plain) = a[2]
                 && found != Some(true)
             {
                 let x = match a[0] {
                     Arg::Text(t) => json::Value::Text(t.to_owned()),
                     _ => x,
                 };
-                let other = json::member(&x, ids, true, false).map_err(refused)?;
+                let other = json::member(&x, plain, true, false).map_err(refused)?;
                 if other != Some(false) {
                     found = other;
                 }
@@ -1063,6 +1097,7 @@ mod json {
         Int(i64),
         Real(f64),
         Text(String),
+        Blob(Vec<u8>),
         List(Vec<Value>),
         /// A map with each key once. A repeated key keeps its first value, which is what SQLite's
         /// `json_extract` reads for the same text (the other paths of a property see that value),
@@ -1186,6 +1221,18 @@ mod json {
                 self.i += 1;
             }
             let t = &self.s[start..self.i];
+            // Rust's number parsers also accept spellings that are plain text
+            // in a JSON column, such as 007, +1, .5, or 1.
+            let unsigned = t.strip_prefix('-').unwrap_or(t);
+            if !unsigned.starts_with(|c: char| c.is_ascii_digit())
+                || unsigned.starts_with('0')
+                    && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                || unsigned
+                    .split_once('.')
+                    .is_some_and(|(_, digits)| !digits.starts_with(|c: char| c.is_ascii_digit()))
+            {
+                return Err(SYNTAX);
+            }
             match t.parse::<i64>() {
                 Ok(i) => Ok(Value::Int(i)),
                 Err(_) => t.parse::<f64>().map(Value::Real).map_err(|_| SYNTAX),
@@ -1286,6 +1333,15 @@ mod json {
         }
     }
 
+    /// A string SQLite can store but cannot decode as Unicode can still be
+    /// compared as the original text, as in ordinary SQL membership.
+    pub fn candidate(t: &str) -> Result<Value, Bad> {
+        match stored(t) {
+            Err(SURROGATE | DEEP) => Ok(Value::Text(t.to_owned())),
+            other => other,
+        }
+    }
+
     /// True wins over null, and null wins over false. A written list nests chunks of
     /// SQL values, so text there is the stored value, as on either side of equality.
     pub fn member(
@@ -1318,10 +1374,22 @@ mod json {
             loop {
                 // A scalar string cannot match a container. As with json_each,
                 // its contents (including a lone surrogate) need not be decoded.
+                let start = p.i;
                 if matches!(x, Value::List(_) | Value::Map(_)) && p.eat(b'"') {
                     p.skip_string()?;
-                } else if matches(&p.value(0)?)? {
-                    return Ok(Some(true));
+                } else {
+                    match p.value(0) {
+                        Ok(y) if matches(&y)? => return Ok(Some(true)),
+                        Err(SURROGATE) => {
+                            p.i = start;
+                            if !p.eat(b'"') {
+                                return Err(SURROGATE);
+                            }
+                            p.skip_string()?;
+                        }
+                        Err(e) => return Err(e),
+                        _ => {}
+                    }
                 }
                 if p.eat(b']') {
                     break;
@@ -1339,10 +1407,26 @@ mod json {
                     return Err(SYNTAX);
                 };
                 for y in chunk {
-                    let found = match y {
-                        Value::Text(t) if decode_text => matches(&stored(&t)?)?,
-                        _ => matches(&y)?,
+                    let y = match y {
+                        Value::Text(t) => {
+                            if let Some(b) = t.strip_prefix('b') {
+                                Value::Blob(
+                                    b.chars()
+                                        .map(|c| u8::try_from(c).map_err(|_| SYNTAX))
+                                        .collect::<Result<_, _>>()?,
+                                )
+                            } else {
+                                let t = t.strip_prefix('t').ok_or(SYNTAX)?;
+                                if decode_text {
+                                    candidate(t)?
+                                } else {
+                                    Value::Text(t.to_owned())
+                                }
+                            }
+                        }
+                        other => other,
                     };
+                    let found = matches(&y)?;
                     if found {
                         return Ok(Some(true));
                     }
@@ -1369,6 +1453,7 @@ mod json {
             (Int(x), Real(y)) | (Real(y), Int(x)) => Some(super::int_equals_real(*x, *y)),
             (Real(x), Real(y)) => Some(x == y),
             (Text(x), Text(y)) => Some(x == y),
+            (Blob(x), Blob(y)) => Some(x == y),
             (List(x), List(y)) => {
                 if x.len() != y.len() {
                     return Ok(Some(false));
@@ -1816,6 +1901,11 @@ mod tests {
             "[",
             "[1,]",
             "{\"a\"}",
+            "007",
+            "+1",
+            ".5",
+            "1.",
+            "1.e2",
             "{\"a\":}",
             "\"\\x\"",
             "\"\\u12\"",

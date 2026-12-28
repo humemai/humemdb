@@ -358,6 +358,8 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Projection {
     pub items: Vec<Item>,
+    /// The entity emitted directly for an immediately unwound collect().
+    pub unwound_entity: Option<VarId>,
     pub distinct: bool,
     pub aggregating: bool,
     /// Sort keys may name the new variables or, without aggregation, the old ones.
@@ -3844,6 +3846,7 @@ impl Resolver<'_> {
             }
         };
         let projection = Projection {
+            unwound_entity: unwound_to.map(|at| items[at].var),
             items,
             distinct,
             aggregating,

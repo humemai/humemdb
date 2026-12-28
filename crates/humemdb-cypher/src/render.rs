@@ -1160,6 +1160,13 @@ impl Renderer {
             SqlFn::VectorList(VectorType::Float32) => named(functions::VECTOR_LIST),
             SqlFn::VectorList(VectorType::Float16) => named(functions::VECTOR_LIST16),
             SqlFn::VectorListMixed => named(functions::VECTOR_LIST_MIXED),
+            SqlFn::PartitionPrecision => {
+                format!(
+                    "min({}) OVER (PARTITION BY {})",
+                    a(0),
+                    self.list(&args[1..])
+                )
+            }
             SqlFn::VectorBlob(VectorType::Float32) => named(functions::VECTOR_BLOB),
             SqlFn::VectorBlob(VectorType::Float16) => named(functions::VECTOR_BLOB16),
             SqlFn::BytesBlob => named(functions::BYTES_BLOB),

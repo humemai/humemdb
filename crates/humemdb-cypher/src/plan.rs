@@ -506,6 +506,8 @@ pub enum SqlFn {
     VectorList(VectorType),
     /// A list beside a vector whose precision varies by row.
     VectorListMixed,
+    /// Minimum half-precision flag over the keys of an unwound collect().
+    PartitionPrecision,
     /// A list as the blob a vector column stores, checked (`functions::VECTOR_BLOB`).
     VectorBlob(VectorType),
     /// Date maths (`functions::SHIFT`, `DURATION_PART`, and `DATE_PART`).
@@ -3615,7 +3617,7 @@ impl Planner<'_> {
     fn projection(&mut self, rel: Plan, p: &Projection) -> Result<Plan, Error> {
         // DISTINCT groups by the visible values. A precision flag must not split a group.
         let mut flags = Vec::new();
-        if p.aggregating || p.distinct {
+        if p.aggregating || p.distinct && p.unwound_entity.is_none() {
             for it in &p.items {
                 if let Some(Precision::PerRow(half)) = self.row_precision(&it.expr)?
                     && !flags.contains(&half)
@@ -3649,9 +3651,11 @@ impl Planner<'_> {
         }
         let mut items = Vec::new();
         let mut group_by = Vec::new();
+        let mut partition_flags = Vec::new();
         let mut outs: Vec<(VarId, Layout)> = Vec::new();
         let mut json_out: BTreeMap<VarId, (String, String)> = BTreeMap::new();
         for it in &p.items {
+            let group_key = grouping || p.unwound_entity.is_some_and(|v| v != it.var);
             let mut from = Columns::new();
             self.origin(&it.expr, &mut from);
             // the rows are told apart by this value
@@ -3682,7 +3686,7 @@ impl Planner<'_> {
                     }
                     for (o, n) in pairs {
                         let lay = self.layout(o)?.clone();
-                        if grouping {
+                        if group_key {
                             group_by.extend(lay.exprs());
                         }
                         let out = self.emit(&lay, &mut items);
@@ -3708,7 +3712,7 @@ impl Planner<'_> {
                     if !it.aggregate {
                         self.group_bindings = bindings;
                     }
-                    if grouping && !it.aggregate {
+                    if group_key && !it.aggregate {
                         group_by.push(e.clone());
                     }
                     let name = self.name("c");
@@ -3736,7 +3740,7 @@ impl Planner<'_> {
                             }
                         };
                         self.grouped_kinds.insert(it.var);
-                        if grouping && !it.aggregate {
+                        if group_key && !it.aggregate {
                             group_by.push(kind.clone());
                         }
                         items.push((kind, n.clone()));
@@ -3757,7 +3761,7 @@ impl Planner<'_> {
                             otherwise: None,
                         };
                         let n = self.name("j");
-                        if grouping && !it.aggregate {
+                        if group_key && !it.aggregate {
                             group_by.push(class.clone());
                         }
                         items.push((class, n.clone()));
@@ -3780,12 +3784,24 @@ impl Planner<'_> {
                     lay.props.extend(carried);
                     if let Some(Precision::PerRow(half)) = self.precision(&it.expr)? {
                         let n = self.name("h");
+                        if p.unwound_entity.is_some() {
+                            partition_flags.push(items.len());
+                        }
                         items.push((half, n.clone()));
                         lay.props.push((VECTOR_HALF.to_owned(), SExpr::Out(n)));
                     }
                     outs.push((it.var, lay));
                 }
             }
+        }
+        // The collect/UNWIND rewrite emits each entity directly. All rows
+        // from the original group still share one precision, even when the
+        // collected entities are distinct.
+        for i in partition_flags {
+            let args = std::iter::once(items[i].0.clone())
+                .chain(group_by.iter().cloned())
+                .collect();
+            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
         let saved = self.cols.clone();
         for (v, l) in &outs {

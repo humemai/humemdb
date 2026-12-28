@@ -683,6 +683,36 @@ fn mixed_vectors() -> Database {
 }
 
 #[test]
+fn unwinding_collected_nodes_preserves_the_precision_of_each_group() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "UPDATE doc SET embedding=vector_from_json('[1]');
+         UPDATE note SET embedding=vector16('[1]');",
+    )
+    .unwrap();
+    for distinct in ["", "DISTINCT "] {
+        for chain in ["", "MATCH (b:p)-[]->(x)"] {
+            for key in ["", "n.id AS k, "] {
+                let q = format!(
+                    "MATCH (a:p)-[]->(n)
+                     WITH n.embedding AS e, {key}collect({distinct}n) AS l
+                     UNWIND l AS x {chain}
+                     RETURN x.id AS id, e = [1.0001] AS b ORDER BY id"
+                );
+                assert_eq!(
+                    cypher(&db, &q, &[]),
+                    vec![
+                        vec![Value::from(1), Value::from(false)],
+                        vec![Value::from(2), Value::from(!key.is_empty())],
+                    ],
+                    "{q}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn mixed_vectors_do_not_block_the_ordered_union_merge() {
     let db = mixed_vectors();
     let q = "MATCH (a:p)-[]->(n) RETURN n.id AS id, n.embedding AS e ORDER BY id LIMIT 10";

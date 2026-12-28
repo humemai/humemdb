@@ -3593,13 +3593,23 @@ impl Planner<'_> {
         false
     }
 
-    fn group_value(&mut self, value: SExpr) -> SExpr {
+    fn group_value(&mut self, mut value: SExpr) -> SExpr {
         let Some(group) = &mut self.group_bindings else {
             return value;
         };
-        let name = format!("a{}", group.items.len());
-        group.items.push((value, name.clone()));
-        col(&group.alias, &name)
+        // Only the aggregate reads the group. Leave scalar checks on its
+        // result (such as a non-finite average) in the selected CASE arm.
+        let mut pending = vec![&mut value];
+        while let Some(expr) = pending.pop() {
+            if matches!(expr, SExpr::Agg { .. }) {
+                let name = format!("a{}", group.items.len());
+                let agg = std::mem::replace(expr, col(&group.alias, &name));
+                group.items.push((agg, name));
+            } else {
+                pending.extend(crate::prune::subexprs(expr));
+            }
+        }
+        value
     }
 
     fn projection(&mut self, rel: Plan, p: &Projection) -> Result<Plan, Error> {
@@ -7307,12 +7317,23 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 
 /// SQLite may keep a JSON column as JSONB. Decode only that storage form,
 /// leaving ordinary SQL numbers and text intact.
-fn json_operand(value: SExpr, t: &Type, mixed: bool) -> SExpr {
+fn json_operand(mut value: SExpr, t: &Type, mixed: bool) -> SExpr {
     // Normalize only value branches. Repeating a CASE condition would
     // duplicate any membership test nested in it.
     if *t == Type::Json {
         match value {
             SExpr::Null => return value,
+            SExpr::Scalar(ref mut plan) => {
+                // A nested CASE can bind its subject in a scalar SELECT.
+                // Normalize the result branches without touching that subject.
+                if let Plan::Project { items, .. } = plan.as_mut()
+                    && let [(result @ SExpr::Case { .. }, _)] = items.as_mut_slice()
+                {
+                    let case = std::mem::replace(result, SExpr::Null);
+                    *result = json_operand(case, t, mixed);
+                    return value;
+                }
+            }
             SExpr::Case {
                 subject,
                 branches,

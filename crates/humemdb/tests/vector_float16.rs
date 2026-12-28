@@ -1071,6 +1071,37 @@ fn nested_case_checks_a_mixed_when_against_the_subject_kind() {
 }
 
 #[test]
+fn nested_case_preserves_jsonb_for_membership() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE note ADD COLUMN meta JSON;
+         UPDATE note SET embedding=vector16('[1]'), meta=jsonb('[1]');",
+    )
+    .unwrap();
+    let q = "MATCH (d:note) RETURN CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN [9] THEN d.meta WHEN d.embedding THEN d.meta END IN [[1]] AS r";
+    assert_eq!(cypher(&db, q, &[]), vec![vec![Value::from(true)]]);
+}
+
+#[test]
+fn grouped_vector_case_checks_only_the_selected_aggregate() {
+    let db = mixed_vectors();
+    db.execute_batch(
+        "ALTER TABLE doc ADD COLUMN w REAL;
+         ALTER TABLE note ADD COLUMN w REAL;
+         UPDATE note SET embedding=vector16('[1]'), w=1e308;
+         INSERT INTO note SELECT 3, embedding, w FROM note;
+         INSERT INTO pn VALUES (9,3);",
+    )
+    .unwrap();
+    let q = "MATCH (a:p)-[]->(n) RETURN n.embedding AS e,
+             CASE WHEN n.embedding = [5] THEN avg(n.w) ELSE 0.0 END AS v";
+    let rows = cypher(&db, q, &[]);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[1] == Value::from(0.0)));
+}
+
+#[test]
 fn nested_case_leaves_an_unrelated_blob_alone() {
     let db = mixed_vectors();
     db.execute_batch("ALTER TABLE note ADD COLUMN meta JSON;")

@@ -763,6 +763,17 @@ fn scalar_membership_with_null_stays_in_sql() {
 }
 
 #[test]
+fn ordering_by_membership_keeps_the_aggregate_alias_in_scope() {
+    let db = db("[1]");
+    db.execute_batch("INSERT INTO doc VALUES (2, '[2]'), (3, '[1]');")
+        .unwrap();
+    let rows = db.cypher("MATCH (d:doc) RETURN d.meta AS m, count(*) AS c ORDER BY (CASE WHEN c > 0 THEN m END) IN ['x', [1]]", &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][1], Value::from(1));
+    assert_eq!(rows[1][1], Value::from(2));
+}
+
+#[test]
 fn ordering_by_projected_json_membership() {
     let db = db("[1, 2]");
     db.execute_batch("UPDATE doc SET meta=jsonb('[1,2]'); INSERT INTO doc VALUES (2, '5')")

@@ -5191,6 +5191,27 @@ impl Planner<'_> {
         self.operator(op, (a, b), (ta, tb), x, y)
     }
 
+    /// Aggregates and ORDER BY references to the projection must stay in
+    /// their SELECT. Moving either inside the subject binding changes scope.
+    fn can_bind_membership(&self, a: &Expr, b: &Expr) -> bool {
+        let mut pending = vec![a, b];
+        while let Some(e) = pending.pop() {
+            match e {
+                Expr::Agg(..) => return false,
+                Expr::Var(v)
+                    if self
+                        .cols
+                        .get(v)
+                        .is_some_and(|l| matches!(l.id, SExpr::Out(_))) =>
+                {
+                    return false;
+                }
+                _ => pending.extend(crate::resolve::children(e)),
+            }
+        }
+        true
+    }
+
     /// `a IN b`.
     fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
         // a whole column of JSON looked for in a stored list is read as the value it holds
@@ -5311,8 +5332,7 @@ impl Planner<'_> {
                                 && json.len() + plain.len() + 3 <= JSON_IN_CHUNK
                                 && (plain.is_empty()
                                     || *ta != Type::Json
-                                    || !(crate::resolve::has_aggregate(a)
-                                        || crate::resolve::has_aggregate(b)))
+                                    || self.can_bind_membership(a, b))
                             {
                                 // SQLite limits each value separately. Combining large
                                 // stored columns into one escaped array can exceed that limit.

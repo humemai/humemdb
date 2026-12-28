@@ -2579,7 +2579,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
                     ValueRef::Null => Arg::Null,
                     ValueRef::Integer(i) => Arg::Integer(i),
                     ValueRef::Real(r) => Arg::Real(r),
-                    ValueRef::Text(t) => std::str::from_utf8(t).map_or(Arg::Blob(t), Arg::Text),
+                    ValueRef::Text(t) => Arg::sql_text(f.name, t),
                     ValueRef::Blob(b) => Arg::Blob(b),
                 })
                 .collect();

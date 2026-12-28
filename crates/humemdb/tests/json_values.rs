@@ -268,7 +268,7 @@ fn computed_json_subjects_stay_single() {
     let db = db("[1, 2]");
     let mut test = "d.id = 1".to_owned();
     for _ in 0..4 {
-        test = format!("(CASE WHEN {test} THEN d.meta ELSE d.meta END) IN [[1, 2]]");
+        test = format!("(CASE WHEN {test} THEN d.meta ELSE d.meta END) IN [1, [1, 2]]");
     }
     let q = format!("MATCH (d:doc) RETURN {test}");
     let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
@@ -690,14 +690,62 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
             wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
         }
     }
-    db.execute_batch(
-        r#"UPDATE doc SET meta='"abc"'; INSERT INTO doc VALUES (2, '["\ud800", "abc"]')"#,
-    )
-    .unwrap();
-    let q = "MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = 2 RETURN a.meta IN b.meta";
-    let got = db.cypher(q, &[]).map(|r| r.to_values()[0][0].clone());
-    if !matches!(got, Ok(Value::Boolean(true))) {
-        wrong.push(format!("{q} {got:?}"));
+    db.execute_batch("INSERT INTO doc VALUES (2, NULL)")
+        .unwrap();
+    for (a, b, test, want) in [
+        (
+            r#"'"abc"'"#,
+            r#"'["\ud800", "abc"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"abc"'"#,
+            r#"'[["\ud800"], "abc"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800"'"#,
+            r#"'["\ud800"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        ("NULL", r#"'["\ud800"]'"#, "a.meta IN b.meta", Value::Null),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "x'ff'",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "CAST(x'22ff22' AS TEXT)",
+            "CAST(x'5b22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\udc00"'"#,
+            "CAST(x'5b22ff5c7564633030225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(false),
+        ),
+        (
+            r#"'"a' || char(9) || 'b"'"#,
+            r#"'["a\tb"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(false),
+        ),
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE doc SET meta={a} WHERE id=1; UPDATE doc SET meta={b} WHERE id=2"
+        ))
+        .unwrap();
+        let q = format!("MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = 2 RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{a} {b}: {q} {got:?}, expected {want:?}"));
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -30,6 +30,18 @@ pub enum Arg<'a> {
     Real(f64),
     Text(&'a str),
     Blob(&'a [u8]),
+    /// SQLite TEXT that is not UTF-8, distinct from a BLOB in membership.
+    InvalidText(&'a [u8]),
+}
+
+impl<'a> Arg<'a> {
+    pub fn sql_text(function: &str, bytes: &'a [u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(t) => Self::Text(t),
+            Err(_) if matches!(function, JSON_IN | JSON_IN_ITEM) => Self::InvalidText(bytes),
+            Err(_) => Self::Blob(bytes),
+        }
+    }
 }
 
 /// A result, as SQLite takes it.
@@ -49,7 +61,7 @@ impl From<Arg<'_>> for Out {
             Arg::Integer(i) => Out::Integer(i),
             Arg::Real(f) => Out::Real(f),
             Arg::Text(s) => Out::Text(s.into()),
-            Arg::Blob(b) => Out::Blob(b.into()),
+            Arg::Blob(b) | Arg::InvalidText(b) => Out::Blob(b.into()),
         }
     }
 }
@@ -429,6 +441,7 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| {
             Ok(match a[0] {
                 Arg::Text(t) => Out::Text(format!("t{t}")),
+                Arg::InvalidText(b) => Out::Text(format!("o{}", json::opaque_text(b))),
                 Arg::Blob(b) => Out::Text(format!(
                     "b{}",
                     b.iter().copied().map(char::from).collect::<String>()
@@ -443,22 +456,17 @@ pub const FUNCTIONS: &[Function] = &[
         call: |a| {
             let x = match a[0] {
                 Arg::Blob(b) => json::Value::Blob(b.to_vec()),
+                Arg::InvalidText(b) => json::Value::Opaque(json::opaque_text(b)),
                 Arg::Text(t) => json::candidate(t).map_err(refused)?,
                 other => json::side(other)?,
             };
-            let mut invalid;
+            let invalid;
             let list = match a[1] {
                 Arg::Text(t) => t,
                 // SQLite can emit a JSON array with invalid UTF-8 in a string.
                 // Mark that string as undecodable, so a later valid item can match.
-                Arg::Blob(bytes) => {
-                    invalid = String::new();
-                    for chunk in bytes.utf8_chunks() {
-                        invalid.push_str(chunk.valid());
-                        if !chunk.invalid().is_empty() {
-                            invalid.push_str("\\ud800");
-                        }
-                    }
+                Arg::InvalidText(bytes) => {
+                    invalid = json::opaque_text(bytes);
                     invalid.as_str()
                 }
                 _ => return Ok(Out::Null),
@@ -489,7 +497,7 @@ pub const FUNCTIONS: &[Function] = &[
             // a real is cut towards zero and stays inside the integers, as Neo4j gives
             Arg::Real(f) => Ok(Out::Integer(f as i64)),
             Arg::Text(t) => Ok(text_to_integer(t)?.map_or(Out::Null, Out::Integer)),
-            Arg::Blob(_) => Err(type_error(
+            Arg::Blob(_) | Arg::InvalidText(_) => Err(type_error(
                 "toInteger() takes a number, a boolean, or a string",
             )),
         },
@@ -502,7 +510,9 @@ pub const FUNCTIONS: &[Function] = &[
             Arg::Integer(i) => Ok(Out::Real(i as f64)),
             Arg::Real(f) => Ok(Out::Real(f)),
             Arg::Text(t) => Ok(text_to_float(t)?.map_or(Out::Null, Out::Real)),
-            Arg::Blob(_) => Err(type_error("toFloat() takes a number or a string")),
+            Arg::Blob(_) | Arg::InvalidText(_) => {
+                Err(type_error("toFloat() takes a number or a string"))
+            }
         },
     },
     Function {
@@ -1098,6 +1108,7 @@ mod json {
         Real(f64),
         Text(String),
         Blob(Vec<u8>),
+        Opaque(String),
         List(Vec<Value>),
         /// A map with each key once. A repeated key keeps its first value, which is what SQLite's
         /// `json_extract` reads for the same text (the other paths of a property see that value),
@@ -1261,6 +1272,27 @@ mod json {
             }
         }
 
+        /// Skip a string or container that SQLite accepted but cannot be
+        /// decoded. A quote inside a nested value still shields its brackets.
+        fn skip_opaque(&mut self) -> Result<(), Bad> {
+            self.skip();
+            let mut depth = 0;
+            loop {
+                let b = *self.b.get(self.i).ok_or(SYNTAX)?;
+                self.i += 1;
+                match b {
+                    b'"' => self.skip_string()?,
+                    b'[' | b'{' => depth += 1,
+                    b']' | b'}' if depth > 0 => depth -= 1,
+                    _ if depth == 0 => return Err(SYNTAX),
+                    _ => {}
+                }
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
+        }
+
         /// A text: runs between a quote and a backslash are copied as slices of the input.
         fn text(&mut self) -> Result<String, Bad> {
             if self.b.get(self.i) != Some(&b'"') {
@@ -1274,6 +1306,9 @@ mod json {
                     self.i += 1;
                 }
                 // a quote and a backslash are ASCII: both ends of the run are on a boundary
+                if self.b[run..self.i].iter().any(|b| *b < 0x20) {
+                    return Err(SYNTAX);
+                }
                 out.push_str(&self.s[run..self.i]);
                 match self.b.get(self.i).ok_or(SYNTAX)? {
                     b'"' => {
@@ -1329,7 +1364,7 @@ mod json {
             Arg::Text(t) => stored(t).map_err(super::refused),
             Arg::Integer(i) => Ok(Value::Int(i)),
             Arg::Real(f) => Ok(Value::Real(f)),
-            Arg::Blob(_) => Err(super::refused(SYNTAX)),
+            Arg::Blob(_) | Arg::InvalidText(_) => Err(super::refused(SYNTAX)),
         }
     }
 
@@ -1337,9 +1372,23 @@ mod json {
     /// compared as the original text, as in ordinary SQL membership.
     pub fn candidate(t: &str) -> Result<Value, Bad> {
         match stored(t) {
-            Err(SURROGATE | DEEP) => Ok(Value::Text(t.to_owned())),
+            Err(SURROGATE | DEEP) => Ok(Value::Opaque(t.to_owned())),
             other => other,
         }
+    }
+
+    /// Keep invalid bytes distinct while scanning a stored array. Each byte
+    /// leaves an unpaired low surrogate even beside a high surrogate.
+    pub fn opaque_text(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for chunk in bytes.utf8_chunks() {
+            text.push_str(chunk.valid());
+            for b in chunk.invalid() {
+                write!(text, "\\udc00\\udc{b:02x}").expect("writing to a string");
+            }
+        }
+        text
     }
 
     /// True wins over null, and null wins over false. A written list nests chunks of
@@ -1380,12 +1429,12 @@ mod json {
                 } else {
                     match p.value(0) {
                         Ok(y) if matches(&y)? => return Ok(Some(true)),
-                        Err(SURROGATE) => {
+                        Err(SURROGATE | DEEP) => {
                             p.i = start;
-                            if !p.eat(b'"') {
-                                return Err(SURROGATE);
+                            p.skip_opaque()?;
+                            if matches(&Value::Opaque(list[start..p.i].trim_start().to_owned()))? {
+                                return Ok(Some(true));
                             }
-                            p.skip_string()?;
                         }
                         Err(e) => return Err(e),
                         _ => {}
@@ -1409,7 +1458,9 @@ mod json {
                 for y in chunk {
                     let y = match y {
                         Value::Text(t) => {
-                            if let Some(b) = t.strip_prefix('b') {
+                            if let Some(raw) = t.strip_prefix('o') {
+                                Value::Opaque(raw.to_owned())
+                            } else if let Some(b) = t.strip_prefix('b') {
                                 Value::Blob(
                                     b.chars()
                                         .map(|c| u8::try_from(c).map_err(|_| SYNTAX))
@@ -1454,6 +1505,7 @@ mod json {
             (Real(x), Real(y)) => Some(x == y),
             (Text(x), Text(y)) => Some(x == y),
             (Blob(x), Blob(y)) => Some(x == y),
+            (Opaque(x), Opaque(y)) => Some(x == y),
             (List(x), List(y)) => {
                 if x.len() != y.len() {
                     return Ok(Some(false));

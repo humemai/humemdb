@@ -5238,8 +5238,11 @@ impl Planner<'_> {
                             continue;
                         }
                         // A nested list subject can contain another IN. Keep an
-                        // untyped candidate, such as a bound ID, in the same test.
-                        if matches!(ta, Type::List(_) | Type::Map) && ti == Type::Any {
+                        // bound ID or a scalar beside a computed JSON subject in the same test.
+                        if matches!(ta, Type::List(_) | Type::Map) && ti == Type::Any
+                            || *ta == Type::Json
+                                && !matches!(x, SExpr::Column { .. } | SExpr::Exact(..))
+                        {
                             plain.push(y);
                             continue;
                         }

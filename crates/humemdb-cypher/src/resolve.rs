@@ -159,6 +159,13 @@ pub enum VarKind {
     Value(Type),
 }
 
+/// A vector property either has a single storage type or takes its type from the matched row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VectorRead {
+    Fixed(VectorType),
+    Mixed,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Var {
     pub name: String,
@@ -607,6 +614,10 @@ impl Bound {
     pub fn vector_of(&self, m: &Mapping, e: &Expr) -> Option<VectorType> {
         vector(&self.vars, m, e)
     }
+
+    pub(crate) fn vector_read(&self, m: &Mapping, e: &Expr) -> Option<VectorRead> {
+        vector_read(&self.vars, m, e)
+    }
 }
 
 const NO_AGGREGATE: &str = "aggregation is not allowed here";
@@ -679,7 +690,7 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
 }
 
 /// What a `CASE` or a `coalesce()` picks from, nulls aside; nothing for another expression.
-fn picked(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn picked(e: &Expr) -> Vec<&Expr> {
     let mut from: Vec<&Expr> = match e {
         Expr::Case(_, bs, o) => bs.iter().map(|(_, v)| v).chain(o.as_deref()).collect(),
         Expr::Call(Func::Coalesce, args) => args.iter().collect(),
@@ -690,8 +701,15 @@ fn picked(e: &Expr) -> Vec<&Expr> {
 }
 
 /// Whether `e` is a whole vector, which is a blob and not the JSON text of its type: a property that is a vector column in every
-/// table the variable may stand for (`Mapping::is_vector`), or a variable that holds one. It is of float16 where every table's is.
+/// table the variable may stand for (`Mapping::is_vector`), or a variable that holds one.
 fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorType> {
+    vector_read(vars, m, e).map(|read| match read {
+        VectorRead::Fixed(t) => t,
+        VectorRead::Mixed => VectorType::Float32,
+    })
+}
+
+fn vector_read(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorRead> {
     match e {
         Expr::Prop(v, name) => {
             let every = |test: &dyn Fn(&str, &str) -> bool| every_column(vars, m, *v, name, test);
@@ -701,13 +719,15 @@ fn vector(vars: &[Var], m: &Mapping, e: &Expr) -> Option<VectorType> {
             };
             every(&|table, column| m.is_vector(table, column)).then(|| {
                 if every(&float16) {
-                    VectorType::Float16
+                    VectorRead::Fixed(VectorType::Float16)
+                } else if every(&|table, column| !float16(table, column)) {
+                    VectorRead::Fixed(VectorType::Float32)
                 } else {
-                    VectorType::Float32
+                    VectorRead::Mixed
                 }
             })
         }
-        Expr::Var(v) => vars[*v].vector,
+        Expr::Var(v) => vars[*v].vector.map(VectorRead::Fixed),
         _ => None,
     }
 }
@@ -952,6 +972,13 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             VarKind::Relationship { .. } => Type::Relationship,
             VarKind::Value(t) => t.clone(),
         },
+        // A foreign-key edge can read a node's indexed BLOB as a vector.
+        Expr::Prop(v, _)
+            if matches!(vars[*v].kind, VarKind::Relationship { .. })
+                && vector(vars, m, e).is_some() =>
+        {
+            Type::Json
+        }
         Expr::Prop(v, name) => properties(m, vars, *v)
             .into_iter()
             .find(|(n, _)| n == name)

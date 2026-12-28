@@ -2162,7 +2162,7 @@ mod tests {
         let arg = [crate::Value::from("[1,2]")];
         for sql in [
             "INSERT INTO plain VALUES (?1)",
-            "INSERT INTO typed VALUES (?1)",
+            "INSERT INTO typed VALUES (vector16(?1))",
         ] {
             db.execute(sql, &arg).unwrap();
             db.execute(sql, &arg).unwrap();

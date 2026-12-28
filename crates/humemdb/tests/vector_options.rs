@@ -26,8 +26,16 @@ fn each_index_spelling_inherits_an_empty_columns_precision_and_dimensions() {
                         db.cypher(&format!("CREATE VECTOR INDEX docs_v IF NOT EXISTS FOR (d:docs) ON d.embedding OPTIONS {{indexConfig: {{`vector.quantization.bits`: {bits}}}}}"), &[]).unwrap();
                     }
                 }
-                db.execute("INSERT INTO docs VALUES (1, '[0.1, 0.9, 0.0]')", &[])
-                    .unwrap();
+                let pack = if ty == "halfvec" {
+                    "vector16"
+                } else {
+                    "vector_from_json"
+                };
+                db.execute(
+                    &format!("INSERT INTO docs VALUES (1, {pack}('[0.1, 0.9, 0.0]'))"),
+                    &[],
+                )
+                .unwrap();
                 let stored = db
                     .query("SELECT typeof(embedding), length(embedding) FROM docs", &[])
                     .unwrap()
@@ -43,8 +51,11 @@ fn each_index_spelling_inherits_an_empty_columns_precision_and_dimensions() {
                 let different = if bits == 8 { 4 } else { 8 };
                 let err = db.execute(&format!("CREATE VECTOR INDEX IF NOT EXISTS docs_v ON docs(embedding) WITH (quantization_bits = {different})"), &[]).unwrap_err();
                 assert!(err.to_string().contains("bits"), "{err}");
-                db.execute("UPDATE docs SET embedding = '[0,1,0]' WHERE id = 1", &[])
-                    .unwrap();
+                db.execute(
+                    &format!("UPDATE docs SET embedding = {pack}('[0,1,0]') WHERE id = 1"),
+                    &[],
+                )
+                .unwrap();
                 let hit = db
                     .query(
                         "SELECT id FROM docs ORDER BY embedding <=> '[0,1,0]' LIMIT 1",

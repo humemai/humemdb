@@ -873,11 +873,11 @@ On the development branch, a SQL column can declare its precision and dimensions
 CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3));
 CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops)
     WITH (quantization_bits = 4);
-INSERT INTO docs VALUES (1, '[0.1, 0.9, 0.0]');
+INSERT INTO docs VALUES (1, vector16('[0.1, 0.9, 0.0]'));
 SELECT typeof(embedding), length(embedding) FROM docs;
 ```
 
-The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. An ordinary `INSERT ... VALUES` or single-column assignment in `UPDATE` accepts a JSON array as text. For `INSERT ... SELECT`, row assignments, and writes inside triggers, supply a packed blob with `vector_from_json(x)` for float32 or `vector16(x)` for float16. Existing tables are never converted on open. The plain `BLOB` form below remains available.
+The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
 
 The index has a separate setting for the MinMax codes used during search. It defaults to 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
 

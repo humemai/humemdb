@@ -4707,7 +4707,7 @@ impl Connection {
                 // picked where the statement runs, in the transaction that holds the write
                 self.schema_statement(sh, part).map(|_| ())
             } else {
-                let (prepared, _) = vector_column::rewrite(&self.conn, part)?;
+                let prepared = vector_column::rewrite(part)?;
                 self.conn
                     .execute_batch(&prepared)
                     .map_err(|e| self.sql_error_of(part, e))
@@ -4980,30 +4980,14 @@ impl Connection {
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
         self.seen.touched.store(false, Ordering::Relaxed);
-        // Only statements whose input conversion depends on the target columns
-        // need a schema guard. Reuse prepared PRAGMAs from the control cache.
-        let schema = || {
-            let version = |text| {
-                self.control
-                    .take(&self.conn, text)?
-                    .query_row([], |row| row.get(0))
-            };
-            let temp = if self.seen.local.load(Ordering::Relaxed) {
-                version("PRAGMA temp.schema_version")?
-            } else {
-                -1
-            };
-            Ok((version("PRAGMA main.schema_version")?, temp))
+        let prepared = if kind == Kind::Other {
+            vector_column::rewrite(sql)?
+        } else {
+            std::borrow::Cow::Borrowed(sql)
         };
         let mut st = self
             .statements
-            .take_with(&self.conn, sql, schema, || {
-                // Only actions while preparing the user's statement determine
-                // its cacheability. Internal column metadata can use PRAGMAs.
-                let text = vector_column::rewrite(&self.conn, sql)?;
-                self.seen.touched.store(false, Ordering::Relaxed);
-                Ok(text)
-            })
+            .take(&self.conn, &prepared)
             .map_err(|e| self.sql_error_of(sql, e))?;
         if self.seen.touched.load(Ordering::Relaxed) || kind == Kind::Other {
             st.discard();

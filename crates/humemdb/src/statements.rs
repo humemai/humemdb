@@ -78,7 +78,6 @@ pub(crate) struct Checked {
 
 /// One text and its statement. The statement is `None` while it is lent.
 struct Slot {
-    vector_schema: Option<(i64, i64)>,
     key: Box<str>,
     st: Option<Statement<'static>>,
     /// The names of the columns of the statement, as an `Arc` that every result shares, and the
@@ -174,7 +173,7 @@ pub(crate) struct Held<'c> {
 
 enum Origin {
     Slot(usize, u64),
-    New(Box<str>, Option<(i64, i64)>),
+    New(Box<str>),
 }
 
 impl Statements {
@@ -196,23 +195,6 @@ impl Statements {
         conn: &'c Connection,
         sql: &str,
     ) -> rusqlite::Result<Held<'c>> {
-        self.take_with(
-            conn,
-            sql,
-            || Ok((0, 0)),
-            || Ok((std::borrow::Cow::Borrowed(sql), false)),
-        )
-    }
-
-    /// Apply schema-dependent SQL extensions only on a cache miss. A changed
-    /// statement must be compiled again if a table is replaced or shadowed.
-    pub(crate) fn take_with<'c, 's>(
-        &'c self,
-        conn: &'c Connection,
-        sql: &'s str,
-        schema: impl Fn() -> rusqlite::Result<(i64, i64)>,
-        rewrite: impl FnOnce() -> rusqlite::Result<(std::borrow::Cow<'s, str>, bool)>,
-    ) -> rusqlite::Result<Held<'c>> {
         let here: *const Connection = conn;
         let mut inner = self.inner.borrow_mut();
         if self.anchor.get() != here {
@@ -221,14 +203,7 @@ impl Statements {
             self.anchor.set(here);
         }
         let epoch = inner.epoch;
-        let hit = inner.index.get(sql).copied();
-        if let Some(i) = hit
-            && let Some(old) = inner.slots[i].as_ref().and_then(|slot| slot.vector_schema)
-            && old != schema()?
-        {
-            inner.remove(i);
-        }
-        if let Some(i) = hit
+        if let Some(&i) = inner.index.get(sql)
             && let Some(slot) = &mut inner.slots[i]
             && let Some(st) = slot.st.take()
         {
@@ -248,20 +223,14 @@ impl Statements {
         }
         drop(inner);
         crate::one_statement(sql)?;
-        let (text, depends_on_columns) = rewrite()?;
-        let vector_schema = if depends_on_columns {
-            Some(schema()?)
-        } else {
-            None
-        };
-        let st = conn.prepare(&text)?;
+        let st = conn.prepare(sql)?;
         // SAFETY: the statement is kept only in `self.inner` and in a `Held` that borrows `self`;
         // by the rules in the module documentation, `conn` is alive and in place whenever one of
         // them is run, and the slots are dropped before `conn` is closed.
         let st: Statement<'static> = unsafe { std::mem::transmute::<Statement<'c>, _>(st) };
         Ok(Held {
             cache: self,
-            from: Origin::New(Box::from(sql), vector_schema),
+            from: Origin::New(Box::from(sql)),
             st: Some(st),
             keep: true,
             columns: None,
@@ -391,7 +360,7 @@ impl Drop for Held<'_> {
             }
             // the cache was emptied while it was lent: it is dropped, never kept
             Origin::Slot(..) => {}
-            Origin::New(key, vector_schema) => {
+            Origin::New(key) => {
                 if !self.keep {
                     return;
                 }
@@ -404,7 +373,6 @@ impl Drop for Held<'_> {
                     return;
                 }
                 let slot = Some(Slot {
-                    vector_schema,
                     key: key.clone(),
                     st: Some(st),
                     columns: self.columns.take(),

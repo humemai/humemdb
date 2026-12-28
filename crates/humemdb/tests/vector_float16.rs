@@ -491,7 +491,9 @@ fn a_second_handle_can_replace_a_plain_column_with_halfvec() {
     let b = Database::open(&file).unwrap();
     b.execute_batch("DROP TABLE t; CREATE TABLE t(v halfvec(2))")
         .unwrap();
-    a.execute(insert, &params).unwrap();
+    assert!(a.execute(insert, &params).is_err());
+    a.execute("INSERT INTO t VALUES (vector16(?1))", &params)
+        .unwrap();
     assert_eq!(q(&a, "SELECT length(v) FROM t", &[])[0][0], Value::from(5));
 }
 

@@ -1,15 +1,13 @@
-//! Sized vector columns in SQLite. A column CHECK persists in the table definition and applies
-//! even to writes that bypass the SQL rewrite (including triggers). For VALUES and scalar SET
-//! assignments, wrap only the vector expressions so that SQLite stores a blob from the start.
-//! In particular, RETURNING, indexes, and triggers see the same value as a later SELECT.
+//! Sized vector declarations are compiled to SQLite BLOB columns and CHECKs at DDL time.
+//! SQLite enforces the same rule for every writer, including triggers and bulk imports.
 
 use std::borrow::Cow;
 use std::fmt::Write;
 
 use humemdb_vector_form::{self as form, VectorType};
 use rusqlite::functions::{Context, FunctionFlags};
-use rusqlite::types::{Assign, ValueRef};
-use rusqlite::{Connection, Error, Result, ToSql};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, Error, Result};
 
 use crate::vector_sql::{K, Tok, closing, is_word, name_of, quote_ident, tokens};
 
@@ -32,24 +30,8 @@ fn precision(ctx: &Context<'_>, at: usize) -> Result<VectorType> {
     }
 }
 
-/// A blob already packed by a client or an explicit SQL function passes through SQLite as
-/// the original argument. No decoding, precision change, or copy on the common blob path.
-enum Input {
-    Original,
-    Encoded(Vec<u8>),
-}
-
-impl ToSql for Input {
-    fn to_sql(&self, out: Assign<'_>) -> Result<()> {
-        match self {
-            Self::Original => out.assign_arg(0),
-            Self::Encoded(bytes) => bytes.to_sql(out),
-        }
-    }
-}
-
 fn encode(text: &[u8], ty: VectorType) -> Result<Vec<u8>> {
-    // Bound the allocation even for an oversized array supplied to the SQL helper directly.
+    // Bound allocation for a literal default in the table definition.
     if text
         .iter()
         .filter(|&&b| b == b',')
@@ -71,13 +53,6 @@ fn encode(text: &[u8], ty: VectorType) -> Result<Vec<u8>> {
     }
     ty.encode(&values)
         .map_err(|e| Error::UserFunctionError(e.into()))
-}
-
-fn input(ctx: &Context<'_>) -> Result<Input> {
-    let ValueRef::Text(text) = ctx.get_raw(0) else {
-        return Ok(Input::Original);
-    };
-    Ok(Input::Encoded(encode(text, precision(ctx, 1)?)?))
 }
 
 /// Validate in place. The float16 exponent is the five bits under the sign bit of the high
@@ -110,8 +85,7 @@ pub(crate) fn register(conn: &Connection) -> Result<()> {
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;
-    conn.create_scalar_function("humemdb_vector_valid", 3, flags, |ctx| valid(ctx))?;
-    conn.create_scalar_function("humemdb_vector_input", 2, flags, |ctx| input(ctx))
+    conn.create_scalar_function("humemdb_vector_valid", 3, flags, |ctx| valid(ctx))
 }
 
 /// Make ordered edits at original byte offsets, keeping comments and parameter numbers intact.
@@ -126,15 +100,6 @@ impl Edits {
         self.text.push_str(&sql[self.from..from]);
         self.text.push_str(text);
         self.from = to;
-    }
-
-    fn wrap(&mut self, sql: &str, expr: &[Tok], ty: VectorType) {
-        if let (Some(first), Some(last)) = (expr.first(), expr.last())
-            && first.s >= self.from
-        {
-            self.replace(sql, first.s, first.s, "humemdb_vector_input(");
-            self.replace(sql, last.e, last.e, &format!(", {})", width(ty)));
-        }
     }
 
     fn finish(mut self, sql: &str) -> Cow<'_, str> {
@@ -250,172 +215,25 @@ fn schema(sql: &str, toks: &[Tok], edits: &mut Edits) -> Result<()> {
     Ok(())
 }
 
-struct Column {
-    name: String,
-    ty: Option<VectorType>,
-}
-
-/// Resolve the write targets once at prepare time, excluding generated columns.
-fn columns(conn: &Connection, db: Option<&str>, table: &str) -> Result<Vec<Column>> {
-    let mut statement = conn.prepare_cached(
-        "SELECT name, type FROM pragma_table_xinfo(?1, ?2) WHERE hidden = 0 ORDER BY cid",
-    )?;
-    let rows = statement.query_map((table, db), |row| {
-        let name: String = row.get(0)?;
-        let ty = form::stored_declaration(row.get_ref(1)?.as_str()?).map(|(ty, _)| ty);
-        Ok(Column { name, ty })
-    })?;
-    rows.collect()
-}
-
-fn lookup(cols: &[Column], sql: &str, name: &Tok) -> Option<VectorType> {
-    let name = name_of(sql, name)?;
-    cols.iter().find(|c| c.name.eq_ignore_ascii_case(&name))?.ty
-}
-
-fn assignments(sql: &str, toks: &[Tok], cols: &[Column], edits: &mut Edits) {
-    // The target of a scalar SET is a single column. Stop before UPDATE FROM, WHERE,
-    // RETURNING, and the next ON CONFLICT arm of an upsert.
-    let stop = toks
-        .iter()
-        .enumerate()
-        .position(|(i, t)| {
-            t.depth == 0
-                && (t.kind == K::Punct(b';')
-                    || ["WHERE", "RETURNING", "LIMIT", "ORDER", "ON"]
-                        .iter()
-                        .any(|w| is_word(sql, t, w))
-                    || (is_word(sql, t, "FROM")
-                        && (i == 0 || !is_word(sql, &toks[i - 1], "DISTINCT"))))
-        })
-        .unwrap_or(toks.len());
-    for set in toks[..stop].split(|t| comma(t, 0)) {
-        if let [name, equals, expr @ ..] = set
-            && equals.kind == K::Punct(b'=')
-            && let Some(ty) = lookup(cols, sql, name)
-        {
-            edits.wrap(sql, expr, ty);
-        }
+/// Only DDL enters this path. Queries and writes keep SQLite's own statement cache.
+pub(crate) fn rewrite(sql: &str) -> Result<Cow<'_, str>> {
+    let start = crate::past_blanks(sql);
+    if !start
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("CREATE"))
+        && !start
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ALTER"))
+    {
+        return Ok(Cow::Borrowed(sql));
     }
-}
-
-fn values(sql: &str, mut toks: &[Tok], cols: &[Column], edits: &mut Edits) {
-    let types: Vec<_> = if toks.first().is_some_and(|t| t.kind == K::Punct(b'(')) {
-        let Some(close) = closing(toks, 0) else {
-            return;
-        };
-        let names = &toks[1..close];
-        toks = &toks[close + 1..];
-        names
-            .split(|t| comma(t, 1))
-            .map(|name| name.first().and_then(|n| lookup(cols, sql, n)))
-            .collect()
-    } else {
-        cols.iter().map(|col| col.ty).collect()
-    };
-    if !toks.first().is_some_and(|t| is_word(sql, t, "VALUES")) {
-        return;
-    }
-    toks = &toks[1..];
-    while toks.first().is_some_and(|t| t.kind == K::Punct(b'(')) {
-        let Some(end) = closing(toks, 0) else { return };
-        for (expr, ty) in toks[1..end].split(|t| comma(t, 1)).zip(&types) {
-            if let Some(ty) = ty {
-                edits.wrap(sql, expr, *ty);
-            }
-        }
-        toks = &toks[end + 1..];
-        if !toks.first().is_some_and(|t| comma(t, 0)) {
-            break;
-        }
-        toks = &toks[1..];
-    }
-    for (i, pair) in toks.windows(2).enumerate() {
-        if pair[0].depth == 0 && is_word(sql, &pair[0], "UPDATE") && is_word(sql, &pair[1], "SET") {
-            assignments(sql, &toks[i + 2..], cols, edits);
-        }
-    }
-}
-
-fn write_statement(conn: &Connection, sql: &str, toks: &[Tok], edits: &mut Edits) -> Result<()> {
-    let Some(start) = toks.iter().position(|t| {
-        t.depth == 0
-            && ["INSERT", "REPLACE", "UPDATE"]
-                .iter()
-                .any(|w| is_word(sql, t, w))
-    }) else {
-        return Ok(());
-    };
-    let update = is_word(sql, &toks[start], "UPDATE");
-    let mut target = &toks[start + 1..];
-    if target.first().is_some_and(|t| is_word(sql, t, "OR")) {
-        let Some(rest) = target.get(2..) else {
-            return Ok(());
-        };
-        target = rest;
-    }
-    if !update && target.first().is_some_and(|t| is_word(sql, t, "INTO")) {
-        target = &target[1..];
-    }
-    let [first, rest @ ..] = target else {
-        return Ok(());
-    };
-    let (db, table, rest) = match rest {
-        [dot, name, rest @ ..] if dot.kind == K::Punct(b'.') => (name_of(sql, first), name, rest),
-        _ => (None, first, rest),
-    };
-    let Some(table) = name_of(sql, table) else {
-        return Ok(());
-    };
-    let cols = columns(conn, db.as_deref(), &table)?;
-    if !cols.iter().any(|c| c.ty.is_some()) {
-        return Ok(());
-    }
-    if update {
-        if let Some(set) = rest.iter().position(|t| is_word(sql, t, "SET")) {
-            assignments(sql, &rest[set + 1..], &cols, edits);
-        }
-    } else {
-        let rest = if rest.first().is_some_and(|t| is_word(sql, t, "AS")) {
-            rest.get(2..).unwrap_or_default()
-        } else {
-            rest
-        };
-        values(sql, rest, &cols, edits);
-    }
-    Ok(())
-}
-
-/// Even an unchanged INSERT or UPDATE depends on the column declarations.
-/// Another connection or a rollback can replace its target under the same name.
-pub(crate) fn rewrite<'s>(conn: &Connection, sql: &'s str) -> Result<(Cow<'s, str>, bool)> {
-    let Some(word) = crate::writing_word(sql) else {
-        return Ok((Cow::Borrowed(sql), false));
-    };
-    let ddl = matches!(word.as_str(), "CREATE" | "ALTER");
-    if ddl {
-        if !sql
-            .as_bytes()
-            .windows(6)
-            .any(|w| w.eq_ignore_ascii_case(b"vector"))
-            && !sql
-                .as_bytes()
-                .windows(7)
-                .any(|w| w.eq_ignore_ascii_case(b"halfvec"))
-        {
-            return Ok((Cow::Borrowed(sql), false));
-        }
-    } else if !matches!(word.as_str(), "INSERT" | "REPLACE" | "UPDATE") {
-        return Ok((Cow::Borrowed(sql), false));
-    }
-    let Some(toks) = tokens(sql) else {
-        return Ok((Cow::Borrowed(sql), false));
+    let Some(toks) = tokens(start) else {
+        return Ok(Cow::Borrowed(sql));
     };
     let mut edits = Edits::default();
-    if ddl {
-        schema(sql, &toks, &mut edits)?;
-    } else {
-        write_statement(conn, sql, &toks, &mut edits)?;
+    schema(start, &toks, &mut edits)?;
+    if edits.text.is_empty() {
+        return Ok(Cow::Borrowed(sql));
     }
-    Ok((edits.finish(sql), !ddl))
+    Ok(edits.finish(start))
 }

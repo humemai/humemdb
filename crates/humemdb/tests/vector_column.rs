@@ -17,7 +17,7 @@ fn values_are_packed_before_returning_and_triggers() {
     .unwrap();
     let rows = db
         .query(
-            r#"INSERT INTO t VALUES (1, ?1, json_array(1, 2), ?1)
+            r#"INSERT INTO t VALUES (1, vector_from_json(?1), vector16(json_array(1, 2)), ?1)
            RETURNING "v x", h, note, size"#,
             &[Value::from("[3,4]")],
         )
@@ -40,7 +40,7 @@ fn values_are_packed_before_returning_and_triggers() {
     );
     db.execute_batch(
         r#"INSERT INTO t (h, id, "v x") VALUES
-                     ('[2,3]', 2, NULL), ('[4,5]', 3, '[1,2]');"#,
+                     (vector16('[2,3]'), 2, NULL), (vector16('[4,5]'), 3, vector_from_json('[1,2]'));"#,
     )
     .unwrap();
     assert_eq!(
@@ -95,11 +95,11 @@ fn updates_and_upserts_preserve_nonvector_values_and_parameter_order() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE t(id INTEGER PRIMARY KEY, v vector(2), note TEXT);
-                      INSERT INTO t VALUES (1, '[1,2]', 'original');",
+                      INSERT INTO t VALUES (1, vector_from_json('[1,2]'), 'original');",
     )
     .unwrap();
     db.execute(
-        "UPDATE t SET note = ?, v = CASE WHEN id = ? THEN ? ELSE v END WHERE id = ?",
+        "UPDATE t SET note = ?, v = CASE WHEN id = ? THEN vector_from_json(?) ELSE v END WHERE id = ?",
         &[
             Value::from("[5,6]"),
             Value::from(1i64),
@@ -113,8 +113,8 @@ fn updates_and_upserts_preserve_nonvector_values_and_parameter_order() {
         vec![vec![Value::Blob(float32(&[3., 4.])), Value::from("[5,6]")]]
     );
     db.execute(
-        "INSERT INTO t(id, v) VALUES (1, '[2,3]')
-                ON CONFLICT(id) DO UPDATE SET v = json_array(8, 9)",
+        "INSERT INTO t(id, v) VALUES (1, vector_from_json('[2,3]'))
+                ON CONFLICT(id) DO UPDATE SET v = vector_from_json(json_array(8, 9))",
         &[],
     )
     .unwrap();
@@ -128,7 +128,11 @@ fn updates_and_upserts_preserve_nonvector_values_and_parameter_order() {
 fn malformed_script_parts_still_reach_sqlite_and_undo_the_batch() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE t(v vector(2))").unwrap();
-    for sql in ["123", "(SELECT 1)", "INSERT INTO t VALUES ('[1,2]'); )"] {
+    for sql in [
+        "123",
+        "(SELECT 1)",
+        "INSERT INTO t VALUES (vector_from_json('[1,2]')); )",
+    ] {
         assert!(db.execute_batch(sql).is_err(), "{sql}");
     }
     assert!(
@@ -140,7 +144,7 @@ fn malformed_script_parts_still_reach_sqlite_and_undo_the_batch() {
 }
 
 #[test]
-fn rolling_back_an_ordinary_replacement_restores_vector_input_conversion() {
+fn cached_insert_uses_the_current_column_constraint_after_rollback() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE t(v vector(2))").unwrap();
     let insert = "INSERT INTO t VALUES (?1)";
@@ -150,34 +154,16 @@ fn rolling_back_an_ordinary_replacement_restores_vector_input_conversion() {
         .unwrap();
     tx.execute(insert, &value).unwrap();
     tx.rollback().unwrap();
+    assert!(db.execute(insert, &value).is_err());
+    db.execute(insert, &[Value::Blob(float32(&[1., 2.]))])
+        .unwrap();
+    db.execute_batch("DROP TABLE t; CREATE TABLE t(v TEXT)")
+        .unwrap();
     db.execute(insert, &value).unwrap();
     assert_eq!(
-        db.query("SELECT length(v) FROM t", &[])
-            .unwrap()
-            .to_values(),
-        vec![vec![Value::from(8)]]
+        db.query("SELECT v FROM t", &[]).unwrap().to_values(),
+        vec![value.to_vec()]
     );
-}
-
-#[test]
-fn declared_precision_follows_schema_changes_even_for_the_same_sql() {
-    let db = Database::open_in_memory().unwrap();
-    let insert = "INSERT INTO t VALUES (?1)";
-    let value = [Value::from("[1,2]")];
-    for (ty, expected) in [
-        ("vector(2)", Value::Blob(float32(&[1., 2.]))),
-        ("halfvec(2)", Value::Blob(float16(&[1., 2.]).unwrap())),
-        ("TEXT", value[0].clone()),
-        ("vector(2)", Value::Blob(float32(&[1., 2.]))),
-    ] {
-        db.execute_batch(&format!("DROP TABLE IF EXISTS t; CREATE TABLE t(v {ty})"))
-            .unwrap();
-        db.execute(insert, &value).unwrap();
-        assert_eq!(
-            db.query("SELECT v FROM t", &[]).unwrap().to_values(),
-            vec![vec![expected]]
-        );
-    }
 }
 
 #[test]

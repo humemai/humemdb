@@ -653,7 +653,7 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
             Value::Text(numbers(s).unwrap_or_else(|| s.clone()))
         }
         (_, Want::Vector(_)) => {
-            return Err(format!("the column has a vector index: {VECTOR_CELL_FIX}"));
+            return Err(format!("the column stores vectors: {VECTOR_CELL_FIX}"));
         }
         (_, Want::Blob) => {
             return Err(

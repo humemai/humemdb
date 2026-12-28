@@ -200,7 +200,7 @@ fn vector_precision_and_codes_survive_server_restart() {
         for ddl in [
             "CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3))",
             "CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops) WITH (quantization_bits = 4)",
-            "INSERT INTO docs VALUES (1, '[0.1, 0.9, 0.0]')",
+            "INSERT INTO docs VALUES (1, vector16('[0.1, 0.9, 0.0]'))",
         ] {
             server.ok("/v1/sql", json!({"query": ddl}));
         }

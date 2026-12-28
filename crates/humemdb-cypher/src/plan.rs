@@ -7302,10 +7302,32 @@ fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet
         .filter(|p| !p.steps.is_empty())
         .flat_map(|p| std::iter::once(p.start).chain(p.steps.iter().map(|s| s.node)))
         .collect();
+    // nodes(p) expands to a list containing the anonymous node. Naming
+    // the path or reading only its length still leaves the node unread.
+    let read = |v| {
+        let uses = |e: &Expr| crate::resolve::mentions(e, v);
+        b.clauses.iter().any(|c| match c {
+            Clause::Match { filter, .. } => filter.as_ref().is_some_and(uses),
+            Clause::Unwind { list, .. } => uses(list),
+            Clause::Project(p) => {
+                p.items.iter().any(|i| uses(&i.expr))
+                    || p.order_by.iter().any(|(e, _)| uses(e))
+                    || p.filter.iter().chain(&p.skip).chain(&p.limit).any(uses)
+            }
+            Clause::Search(s) => {
+                uses(&s.query)
+                    || s.limit
+                        .iter()
+                        .chain(&s.filter)
+                        .chain(&s.prefilter)
+                        .any(uses)
+            }
+            _ => false,
+        })
+    };
     paths
         .iter()
-        // Even an anonymous node can be read through nodes(p).
-        .filter(|p| p.steps.is_empty() && p.var.is_none())
+        .filter(|p| p.steps.is_empty() && (p.var.is_none() || !read(p.start)))
         .map(|p| p.start)
         .filter(|v| {
             b.vars[*v].hidden

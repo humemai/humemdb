@@ -77,6 +77,18 @@ fn under_distinct_the_patterns_are_tests_for_a_row_and_no_product_is_built() {
 }
 
 #[test]
+fn naming_an_unread_node_keeps_the_product_guard() {
+    let db = database();
+    let q = "MATCH (g:Genre), p = (:Genre), q = (:Genre) RETURN DISTINCT g.name AS name, size(nodes(p)) AS n";
+    assert_eq!(sql(&db, q).matches("EXISTS").count(), 1);
+    let names = (0..13)
+        .map(|i| format!("p{i} = (:Genre)"))
+        .collect::<Vec<_>>();
+    let q = format!("MATCH {} RETURN count(*)", names.join(", "));
+    assert_eq!(refusal(&db, &q).0, "read.match.unread_product");
+}
+
+#[test]
 fn a_pattern_over_an_empty_table_leaves_no_row_as_before() {
     let db = database();
     for q in [

@@ -2763,7 +2763,14 @@ impl Resolver<'_> {
             _ => false,
         };
         // SEARCH binds the ranked entity and score, but no path length.
-        if !shape || pattern.variable.is_some() {
+        if let Some(path) = &pattern.variable {
+            return Err(refuse(
+                self,
+                path.span,
+                "remove the path name before the SEARCH pattern and return the ranked node or relationship directly",
+            ));
+        }
+        if !shape {
             return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
         }
         if !s.vector {

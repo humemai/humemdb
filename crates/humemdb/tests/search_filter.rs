@@ -261,7 +261,7 @@ fn a_shape_that_is_not_built_is_refused_with_its_fix() {
     for (query, fix) in [
         (
             "MATCH p = (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $e LIMIT 3) RETURN nodes(p)",
-            "one node pattern with one label",
+            "remove the path name",
         ),
         (
             "OPTIONAL MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $e LIMIT 3) RETURN m.id",

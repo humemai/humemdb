@@ -130,6 +130,24 @@ fn path_membership_compares_entities_and_preserves_a_missing_list() {
 }
 
 #[test]
+fn path_membership_distinguishes_tables_with_the_same_key() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE NODE TABLE City(id INT64, PRIMARY KEY (id));
+         CREATE REL TABLE LIKES(FROM Person TO Person);
+         INSERT INTO City(id) VALUES (1);
+         INSERT INTO LIKES(src, dst) VALUES (1, 2);",
+    )
+    .unwrap();
+    let nodes = "MATCH p = (a:Person {id: 1}) MATCH (x:City)
+                 WHERE x IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, nodes), vec![vec![0]]);
+    let rels = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})
+                MATCH (a)-[r]->(b) WHERE NOT r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, rels), vec![vec![1]]);
+}
+
+#[test]
 fn fixed_path_can_have_only_a_node() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";

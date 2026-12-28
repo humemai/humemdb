@@ -4734,6 +4734,21 @@ impl Planner<'_> {
                 }));
             }
             if let Expr::List(items) = b {
+                // A path may cross several tables with overlapping keys. A
+                // multi-table binding already carries the table in its id.
+                if let Some(vars) = items
+                    .iter()
+                    .map(|i| self.matched(i))
+                    .collect::<Option<Vec<_>>>()
+                    && vars.iter().any(|&v| self.sources(q) != self.sources(v))
+                    && items.iter().all(|i| self.b.type_of(self.m, i) == ta)
+                {
+                    let id = |v| Ok(self.canonical_id(v, self.layout(v)?));
+                    return Ok(Some(SExpr::InValues(
+                        Box::new(id(q)?),
+                        vars.into_iter().map(id).collect::<Result<_, Error>>()?,
+                    )));
+                }
                 // a list written out holds the variables themselves, compared by key
                 if items
                     .iter()

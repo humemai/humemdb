@@ -1,4 +1,4 @@
-"""Synthetic audit rows for the paired release report (#1167)."""
+"""Speed kit generation and synthetic audit rows for the paired release report (#1167)."""
 
 import json
 import subprocess
@@ -9,6 +9,41 @@ import pytest
 
 SCRIPT = Path(__file__).with_name("summary.py")
 A, B = "a" * 40, "b" * 40
+
+
+def make_kit(target, *args):
+    return subprocess.run(["bash", SCRIPT.with_name("make_kit.sh"), *args, target], capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_kit_operations(tmp_path, paired):
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SCRIPT.parent, text=True).strip()
+    commits = [commit, commit] if paired else [commit]
+    for selection in ([], ["--only", "writes,vec"]):
+        target = tmp_path / ("subset" if selection else "all")
+        result = make_kit(target, *selection, *commits)
+        assert result.returncode == 0, result.stderr
+        subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=target, check=True)
+        config = (target / "config.env").read_text().splitlines()
+        assert f"K_COMMIT_A={commit if paired else ''}" in config
+        assert f"K_COMMIT_B={commit}" in config
+        if selection:
+            assert "K_ONLY=writes,vec" in config
+        else:
+            ops = (target / "audit.py").read_text().split("OPS = {", 1)[1].split("}", 1)[0]
+            names = [line.split('"')[1] for line in ops.splitlines() if ": op_" in line]
+            assert f"K_ONLY={','.join(names)}" in config
+
+
+@pytest.mark.parametrize(
+    "names", ["", ",vec", "vec,", "vec,,writes", "vec,vec", "vec,writes,vec", "v", "unknown", "writes, vec"]
+)
+def test_invalid_kit_operations(tmp_path, names):
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SCRIPT.parent, text=True).strip()
+    target = tmp_path / "kit"
+    result = make_kit(target, "--only", names, commit)
+    assert result.returncode == 2
+    assert not target.exists()
 
 
 def report(*runs):

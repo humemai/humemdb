@@ -2,7 +2,7 @@
 
 A checkpointer saves a graph's state for one thread. A store saves memories that other threads can use. Give both the same file name to keep them with your application's tables. The database runs in your process.
 
-The adapters are on the development branch for 0.10.0. In a checkout, run `uv run --extra langgraph python` from `crates/humemdb-python` to try the example. For a release that includes the adapters, use `uv add "humemdb[langgraph]"`. The base package imports no LangGraph code.
+Use `uv add "humemdb[langgraph]"`. The base package imports no LangGraph code.
 
 ## Remember a preference
 

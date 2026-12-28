@@ -710,7 +710,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "humemdb"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "cc",
  "duckdb",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
@@ -736,14 +736,14 @@ dependencies = [
 
 [[package]]
 name = "humemdb-route-cost"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "humemdb",
 ]
 
 [[package]]
 name = "humemdb-vector"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "diskann",
  "diskann-quantization",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector-form"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "half",
 ]

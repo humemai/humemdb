@@ -2,7 +2,7 @@
 
 Use `HumemDBStorage` to keep a crew's memories in the same file as your application's tables. It runs in your process and uses the embeddings CrewAI supplies.
 
-The adapter is on the development branch for 0.10.0. In a checkout, run `uv run --python 3.11 --extra crewai python` from `crates/humemdb-python`. For a release that includes the adapter, use `uv add "humemdb[crewai]"` with Python 3.11 through 3.13. The base package imports no CrewAI code.
+Use `uv add "humemdb[crewai]"` with Python 3.11 through 3.13. The base package imports no CrewAI code.
 
 ## Recall an order
 

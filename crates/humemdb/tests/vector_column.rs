@@ -125,6 +125,41 @@ fn updates_and_upserts_preserve_nonvector_values_and_parameter_order() {
 }
 
 #[test]
+fn malformed_script_parts_still_reach_sqlite_and_undo_the_batch() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(v vector(2))").unwrap();
+    for sql in ["123", "(SELECT 1)", "INSERT INTO t VALUES ('[1,2]'); )"] {
+        assert!(db.execute_batch(sql).is_err(), "{sql}");
+    }
+    assert!(
+        db.query("SELECT * FROM t", &[])
+            .unwrap()
+            .to_values()
+            .is_empty()
+    );
+}
+
+#[test]
+fn rolling_back_an_ordinary_replacement_restores_vector_input_conversion() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t(v vector(2))").unwrap();
+    let insert = "INSERT INTO t VALUES (?1)";
+    let value = [Value::from("[1,2]")];
+    let tx = db.begin().unwrap();
+    tx.execute_batch("DROP TABLE t; CREATE TABLE t(v TEXT)")
+        .unwrap();
+    tx.execute(insert, &value).unwrap();
+    tx.rollback().unwrap();
+    db.execute(insert, &value).unwrap();
+    assert_eq!(
+        db.query("SELECT length(v) FROM t", &[])
+            .unwrap()
+            .to_values(),
+        vec![vec![Value::from(8)]]
+    );
+}
+
+#[test]
 fn declared_precision_follows_schema_changes_even_for_the_same_sql() {
     let db = Database::open_in_memory().unwrap();
     let insert = "INSERT INTO t VALUES (?1)";

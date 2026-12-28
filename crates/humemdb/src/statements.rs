@@ -196,18 +196,12 @@ impl Statements {
         conn: &'c Connection,
         sql: &str,
     ) -> rusqlite::Result<Held<'c>> {
-        self.take_with(conn, sql, || Ok(std::borrow::Cow::Borrowed(sql)))
-    }
-
-    // Schema changes can make a previously ordinary column a vector. Invalidate
-    // on DDL, rather than looking up the schema on every ordinary write.
-    pub(crate) fn before_schema_change(&self, sql: &str) {
-        if matches!(
-            crate::writing_word(sql).as_deref(),
-            Some("CREATE" | "DROP" | "ALTER" | "ATTACH" | "DETACH" | "ROLLBACK")
-        ) {
-            self.inner.borrow_mut().clear();
-        }
+        self.take_with(
+            conn,
+            sql,
+            || Ok((0, 0)),
+            || Ok((std::borrow::Cow::Borrowed(sql), false)),
+        )
     }
 
     /// Apply schema-dependent SQL extensions only on a cache miss. A changed
@@ -216,15 +210,9 @@ impl Statements {
         &'c self,
         conn: &'c Connection,
         sql: &'s str,
-        rewrite: impl FnOnce() -> rusqlite::Result<std::borrow::Cow<'s, str>>,
+        schema: impl Fn() -> rusqlite::Result<(i64, i64)>,
+        rewrite: impl FnOnce() -> rusqlite::Result<(std::borrow::Cow<'s, str>, bool)>,
     ) -> rusqlite::Result<Held<'c>> {
-        let schema = || -> rusqlite::Result<(i64, i64)> {
-            let version = |sql| conn.prepare_cached(sql)?.query_row([], |r| r.get(0));
-            Ok((
-                version("PRAGMA main.schema_version")?,
-                version("PRAGMA temp.schema_version")?,
-            ))
-        };
         let here: *const Connection = conn;
         let mut inner = self.inner.borrow_mut();
         if self.anchor.get() != here {
@@ -260,8 +248,8 @@ impl Statements {
         }
         drop(inner);
         crate::one_statement(sql)?;
-        let text = rewrite()?;
-        let vector_schema = if matches!(text, std::borrow::Cow::Owned(_)) {
+        let (text, depends_on_columns) = rewrite()?;
+        let vector_schema = if depends_on_columns {
             Some(schema()?)
         } else {
             None

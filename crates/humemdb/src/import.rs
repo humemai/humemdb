@@ -546,6 +546,9 @@ fn bytes_decl(d: &str) -> bool {
 }
 
 fn want_of(decl: &str) -> Want {
+    if let Some((ty, _)) = humemdb_vector_form::stored_declaration(decl) {
+        return Want::Vector(ty);
+    }
     let d = decl.to_ascii_uppercase();
     if d.contains("BOOL") {
         Want::Bool

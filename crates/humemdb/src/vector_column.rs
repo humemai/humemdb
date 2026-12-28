@@ -386,9 +386,11 @@ fn write_statement(conn: &Connection, sql: &str, toks: &[Tok], edits: &mut Edits
     Ok(())
 }
 
-pub(crate) fn rewrite<'s>(conn: &Connection, sql: &'s str) -> Result<Cow<'s, str>> {
+/// Even an unchanged INSERT or UPDATE depends on the column declarations.
+/// Another connection or a rollback can replace its target under the same name.
+pub(crate) fn rewrite<'s>(conn: &Connection, sql: &'s str) -> Result<(Cow<'s, str>, bool)> {
     let Some(word) = crate::writing_word(sql) else {
-        return Ok(Cow::Borrowed(sql));
+        return Ok((Cow::Borrowed(sql), false));
     };
     let ddl = matches!(word.as_str(), "CREATE" | "ALTER");
     if ddl {
@@ -401,13 +403,13 @@ pub(crate) fn rewrite<'s>(conn: &Connection, sql: &'s str) -> Result<Cow<'s, str
                 .windows(7)
                 .any(|w| w.eq_ignore_ascii_case(b"halfvec"))
         {
-            return Ok(Cow::Borrowed(sql));
+            return Ok((Cow::Borrowed(sql), false));
         }
     } else if !matches!(word.as_str(), "INSERT" | "REPLACE" | "UPDATE") {
-        return Ok(Cow::Borrowed(sql));
+        return Ok((Cow::Borrowed(sql), false));
     }
     let Some(toks) = tokens(sql) else {
-        return Ok(Cow::Borrowed(sql));
+        return Ok((Cow::Borrowed(sql), false));
     };
     let mut edits = Edits::default();
     if ddl {
@@ -415,5 +417,5 @@ pub(crate) fn rewrite<'s>(conn: &Connection, sql: &'s str) -> Result<Cow<'s, str
     } else {
         write_statement(conn, sql, &toks, &mut edits)?;
     }
-    Ok(edits.finish(sql))
+    Ok((edits.finish(sql), !ddl))
 }

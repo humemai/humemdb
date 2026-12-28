@@ -4695,7 +4695,9 @@ impl Connection {
     /// HumemDB, since SQLite refuses them. A text that has one runs as one transaction, as a text
     /// of several statements always does.
     fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let parts = statements_of(sql);
+        let mut parts = cut_statements(sql);
+        // Keep malformed parts for SQLite to diagnose, even after a valid write.
+        parts.retain(|p| !past_blanks(p).is_empty());
         // Resolve each statement against the schema left by the preceding one.
         let run = |part: &str| {
             if graph_ddl::is_graph_statement(part) {
@@ -4705,8 +4707,7 @@ impl Connection {
                 // picked where the statement runs, in the transaction that holds the write
                 self.schema_statement(sh, part).map(|_| ())
             } else {
-                self.statements.before_schema_change(part);
-                let prepared = vector_column::rewrite(&self.conn, part)?;
+                let (prepared, _) = vector_column::rewrite(&self.conn, part)?;
                 self.conn
                     .execute_batch(&prepared)
                     .map_err(|e| self.sql_error_of(part, e))
@@ -4979,12 +4980,24 @@ impl Connection {
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
         self.seen.touched.store(false, Ordering::Relaxed);
-        if kind == Kind::Other {
-            self.statements.before_schema_change(sql);
-        }
+        // Only statements whose input conversion depends on the target columns
+        // need a schema guard. Reuse prepared PRAGMAs from the control cache.
+        let schema = || {
+            let version = |text| {
+                self.control
+                    .take(&self.conn, text)?
+                    .query_row([], |row| row.get(0))
+            };
+            let temp = if self.seen.local.load(Ordering::Relaxed) {
+                version("PRAGMA temp.schema_version")?
+            } else {
+                -1
+            };
+            Ok((version("PRAGMA main.schema_version")?, temp))
+        };
         let mut st = self
             .statements
-            .take_with(&self.conn, sql, || {
+            .take_with(&self.conn, sql, schema, || {
                 // Only actions while preparing the user's statement determine
                 // its cacheability. Internal column metadata can use PRAGMAs.
                 let text = vector_column::rewrite(&self.conn, sql)?;

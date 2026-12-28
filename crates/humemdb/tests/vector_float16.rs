@@ -480,6 +480,48 @@ impl RowSource for Rows {
 }
 
 #[test]
+fn a_second_handle_can_replace_a_plain_column_with_halfvec() {
+    let dir = Dir::new("declaration");
+    let file = dir.0.join("db");
+    let a = Database::open(&file).unwrap();
+    a.execute_batch("CREATE TABLE t(v TEXT)").unwrap();
+    let insert = "INSERT INTO t VALUES (?1)";
+    let params = [Value::from("[1,2]")];
+    a.execute(insert, &params).unwrap();
+    let b = Database::open(&file).unwrap();
+    b.execute_batch("DROP TABLE t; CREATE TABLE t(v halfvec(2))")
+        .unwrap();
+    a.execute(insert, &params).unwrap();
+    assert_eq!(q(&a, "SELECT length(v) FROM t", &[])[0][0], Value::from(5));
+}
+
+#[test]
+fn a_json_import_uses_declared_half_precision_before_indexing() {
+    let dir = Dir::new("import-unindexed");
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding halfvec(3))")
+        .unwrap();
+    let lines = dir.0.join("vectors.jsonl");
+    std::fs::write(&lines, r#"{"id": 1, "embedding": [0.1, 0.9, 0.0]}"#).unwrap();
+    db.import_file(
+        &lines,
+        &ImportOptions {
+            kind: ImportKind::Table {
+                name: "doc".into(),
+                key: None,
+            },
+            format: Some(Format::JsonLines),
+            on_conflict: OnConflict::Fail,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        q(&db, "SELECT length(embedding) FROM doc", &[])[0][0],
+        Value::from(7)
+    );
+}
+
+#[test]
 fn an_import_stores_the_type_of_the_index() {
     let dir = Dir::new("import");
     let db = db();

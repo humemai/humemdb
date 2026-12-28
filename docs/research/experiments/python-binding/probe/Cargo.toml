@@ -18,8 +18,8 @@ abi3 = ["pyo3/abi3-py312"]
 [dependencies]
 pyo3 = "=0.30.1"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
-arrow-array = "=60.2.0"
-arrow-schema = "=60.2.0"
+arrow-array = "=60.3.0"
+arrow-schema = "=60.3.0"
 pyo3-arrow = "=0.21.0"
 
 [profile.release]

@@ -17,12 +17,13 @@ doc = false
 
 [dependencies]
 # Move these with the Arrow dependencies of the Python package. IPC only, without compression.
-arrow-array = { version = "=60.2.0", default-features = false }
-arrow-buffer = { version = "=60.2.0", default-features = false }
-arrow-ipc = { version = "=60.2.0", default-features = false }
-arrow-schema = { version = "=60.2.0", default-features = false }
+arrow-array = { version = "=60.3.0", default-features = false }
+arrow-buffer = { version = "=60.3.0", default-features = false }
+arrow-ipc = { version = "=60.3.0", default-features = false }
+arrow-schema = { version = "=60.3.0", default-features = false }
 chrono = { version = "=0.4.46", default-features = false, features = ["alloc"] }
-flatbuffers = "25.12.19"
+# The verifier options in ipc.rs must use the same major version as arrow-ipc.
+flatbuffers = "26.12.11"
 # No default features: HTTP/1 only, and none of axum's JSON, form, or logging parts.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 base64 = "0.23.1"

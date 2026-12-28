@@ -28,6 +28,11 @@ updates:
       diskann:
         patterns:
           - "diskann*"
+      # arrow-ipc and the server share the FlatBuffers verifier type.
+      arrow:
+        patterns:
+          - "arrow-*"
+          - flatbuffers
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:

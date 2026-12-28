@@ -473,15 +473,21 @@ pub const FUNCTIONS: &[Function] = &[
                 other => json::side(other)?,
             };
             let list = match a[1] {
-                Arg::Text(t) => t,
+                Arg::Text(t) => t.as_bytes(),
+                Arg::InvalidText(bytes) if !written => bytes,
                 _ => return Ok(Out::Null),
             };
             let mut found = json::member(&x, list, written, true).map_err(refused)?;
             if let Arg::Text(plain) = a[2]
                 && found != Some(true)
             {
-                let other = json::member(plain_subject.as_ref().unwrap_or(&x), plain, true, false)
-                    .map_err(refused)?;
+                let other = json::member(
+                    plain_subject.as_ref().unwrap_or(&x),
+                    plain.as_bytes(),
+                    true,
+                    false,
+                )
+                .map_err(refused)?;
                 if other != Some(false) {
                     found = other;
                 }
@@ -1364,16 +1370,18 @@ mod json {
     /// A mixed comparison packs the subject once, retaining the original
     /// SQL value beside the decoded value when a JSONB column was read.
     pub fn mixed_subject(text: &str) -> Result<(Value, Value), Bad> {
-        let Value::List(mut pair) = parse(text)? else {
-            return Err(SYNTAX);
-        };
-        let raw = unpack(pair.pop().ok_or(SYNTAX)?, false)?;
-        let value = match pair.pop() {
-            Some(decoded) => unpack(decoded, true)?,
-            None => match &raw {
-                Value::Text(t) => candidate(t)?,
-                _ => raw.clone(),
-            },
+        if text.starts_with('[') {
+            let Value::List(mut pair) = parse(text)? else {
+                return Err(SYNTAX);
+            };
+            let raw = unpack(pair.pop().ok_or(SYNTAX)?, false)?;
+            let value = unpack(pair.pop().ok_or(SYNTAX)?, true)?;
+            return Ok((value, raw));
+        }
+        let raw = unpack(Value::Text(text.to_owned()), false)?;
+        let value = match &raw {
+            Value::Text(t) => candidate(t)?,
+            _ => raw.clone(),
         };
         Ok((value, raw))
     }
@@ -1401,11 +1409,49 @@ mod json {
         }
     }
 
+    /// A stored list compares the contents of a string even when those
+    /// contents cannot be decoded as UTF-8.
+    pub fn invalid_string(bytes: &[u8]) -> Value {
+        let text = bytes
+            .strip_prefix(b"\"")
+            .and_then(|s| s.strip_suffix(b"\""))
+            .unwrap_or(bytes);
+        Value::InvalidText(text.to_vec())
+    }
+
+    /// Find one array element without interpreting string bytes. SQLite can
+    /// return invalid UTF-8, and a bad string must not hide a later match.
+    fn element_end(bytes: &[u8]) -> Result<usize, Bad> {
+        let mut depth = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        for (i, &b) in bytes.iter().enumerate() {
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quoted = false;
+                }
+            } else {
+                match b {
+                    b'"' => quoted = true,
+                    b'[' | b'{' => depth += 1,
+                    b',' | b']' if depth == 0 => return Ok(i),
+                    b']' | b'}' if depth > 0 => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+        Err(SYNTAX)
+    }
+
     /// True wins over null, and null wins over false. A written list nests chunks of
     /// SQL values, so text there is the stored value, as on either side of equality.
     pub fn member(
         x: &Value,
-        list: &str,
+        list: &[u8],
         written: bool,
         decode_text: bool,
     ) -> Result<Option<bool>, Bad> {
@@ -1418,16 +1464,35 @@ mod json {
             }
             Ok(false)
         };
-        let Value::List(items) = parse(list)? else {
-            return Ok(None);
-        };
         if !written {
-            for y in items {
-                if matches(&y)? {
-                    return Ok(Some(true));
+            let Some(mut items) = list.trim_ascii().strip_prefix(b"[") else {
+                return Ok(None);
+            };
+            if items.trim_ascii() == b"]" {
+                return Ok(Some(false));
+            }
+            loop {
+                let end = element_end(items)?;
+                let item = items[..end].trim_ascii();
+                if !(matches!(x, Value::List(_) | Value::Map(_)) && item.starts_with(b"\"")) {
+                    let y = match std::str::from_utf8(item) {
+                        Ok(t) => candidate(t)?,
+                        Err(_) => invalid_string(item),
+                    };
+                    if matches(&y)? {
+                        return Ok(Some(true));
+                    }
                 }
+                if items[end] == b']' {
+                    break;
+                }
+                items = &items[end + 1..];
             }
         } else {
+            let list = std::str::from_utf8(list).map_err(|_| SYNTAX)?;
+            let Value::List(items) = parse(list)? else {
+                return Ok(None);
+            };
             for item in items {
                 let Value::List(chunk) = item else {
                     return Err(SYNTAX);

@@ -247,6 +247,32 @@ fn written_lists_compare_expressions_and_aggregates() {
 }
 
 #[test]
+fn collected_membership_skips_unreadable_strings() {
+    let db = db("[1]");
+    for value in [r#"'"\ud800"'"#, "CAST(x'22ff22' AS TEXT)"] {
+        db.execute_batch(&format!(
+            "DELETE FROM doc WHERE id=2; INSERT INTO doc VALUES (2, {value})"
+        ))
+        .unwrap();
+        let q = "MATCH (d:doc) WITH collect(d.meta) AS items RETURN [1] IN items";
+        assert_eq!(one(&db, q), Value::Boolean(true), "{value}");
+    }
+}
+
+#[test]
+fn mixed_membership_keeps_coalesce_lazy() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON, embedding BLOB);
+        CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1);
+        INSERT INTO doc VALUES (1, '[1]', NULL)",
+    )
+    .unwrap();
+    let q = "MATCH (d:doc) RETURN coalesce(d.embedding, d.meta) IN ['x', [1]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
 fn membership_preserves_aggregate_scope() {
     let db = db("[1, 2]");
     let items = Value::List(vec![

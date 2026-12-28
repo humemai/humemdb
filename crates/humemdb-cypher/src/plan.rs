@@ -6808,7 +6808,7 @@ fn json_operand(value: SExpr, t: &Type, mixed: bool) -> SExpr {
     }
     let item = |v| SExpr::Call(SqlFn::JsonInItem, vec![v]);
     let raw = if mixed {
-        SExpr::Call(SqlFn::JsonArray, vec![item(value.clone())])
+        item(value.clone())
     } else {
         value.clone()
     };

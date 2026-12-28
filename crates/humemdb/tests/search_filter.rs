@@ -256,6 +256,14 @@ fn refused(db: &Database, query: &str) -> (String, String) {
 }
 
 #[test]
+fn an_unused_path_name_does_not_change_the_hits() {
+    let db = open(1000, false);
+    let q = "MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $q LIMIT $k) SCORE AS s RETURN m.id, s ORDER BY s DESC, m.id";
+    let named = q.replacen("MATCH ", "MATCH p = ", 1);
+    assert_eq!(run(&db, &named, "many", 3), run(&db, q, "many", 3));
+}
+
+#[test]
 fn a_shape_that_is_not_built_is_refused_with_its_fix() {
     let db = open(1000, false);
     for (query, fix) in [

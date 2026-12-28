@@ -1150,6 +1150,7 @@ fn resolve_clauses(
         m: mapping,
         vars: Vec::new(),
         fixed_paths: BTreeMap::new(),
+        search_paths: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         param_types,
@@ -1244,6 +1245,13 @@ fn resolve_clauses(
                 .any(|c| matches!(c, Clause::Union { all: false }))
         {
             return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    // SEARCH yields a ranked entity and score, but no path length. An
+    // unused path name is harmless and was accepted before path lists.
+    for &(v, span) in &r.search_paths {
+        if clauses.iter().any(|c| clause_reads(c, v)) {
+            return Err(r.refuse("read.search_clause", span, "remove the path name before the SEARCH pattern and return the ranked node directly"));
         }
     }
     let bound = Bound {
@@ -1487,6 +1495,7 @@ struct Resolver<'a> {
     vars: Vec<Var>,
     /// Node and relationship bindings in traversal order, including anonymous steps.
     fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
+    search_paths: Vec<(VarId, Span)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     /// The types of the parameters' values, when the caller knows them.
@@ -2762,14 +2771,6 @@ impl Resolver<'_> {
             }
             _ => false,
         };
-        // SEARCH binds the ranked entity and score, but no path length.
-        if let Some(path) = &pattern.variable {
-            return Err(refuse(
-                self,
-                path.span,
-                "remove the path name before the SEARCH pattern and return the ranked node or relationship directly",
-            ));
-        }
         if !shape {
             return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
         }
@@ -2834,6 +2835,9 @@ impl Resolver<'_> {
             id
         } else {
             let (paths, _) = self.bind_paths(&mc.patterns, false)?;
+            if let Some(v) = paths[0].var {
+                self.search_paths.push((v, pattern.span));
+            }
             let node = paths[0].start;
             if self.vars[node].kind != ranked {
                 return Err(refuse(self, start.span, SEARCH_LABEL_FIX));

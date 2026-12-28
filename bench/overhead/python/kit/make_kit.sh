@@ -1,28 +1,51 @@
 #!/usr/bin/env bash
-# Write the kit folder of the speed test (humemai/humemdb#945): every operation of audit.py for one commit, or for two commits side by side.
-# Usage: bash make_kit.sh <40-hex commit> <target folder>
-#        bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>     (A = before, B = after)
+# Write the kit folder of the speed test (humemai/humemdb#945): selected operations of audit.py for one commit, or for two commits side by side.
+# Usage: bash make_kit.sh [--only writes,vec] <40-hex commit A> [<40-hex commit B>] <target folder>
 # The audit.py is the one of the (last) commit and runs against every wheel. The folder gets run_ab.sh, summary.py, the audit of THAT
 # commit, config.env (the pin) and SHA256SUMS over all of them. Nothing is built here: the `build` label builds the wheels.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$HERE" rev-parse --show-toplevel)"
-usage='usage: make_kit.sh <commit> [<commit B>] <target folder>'
+usage='usage: make_kit.sh [--only op,op,...] <commit> [<commit B>] <target folder>'
+requested=
+if [[ ${1:-} == --only ]]; then
+    [[ -n ${2:-} ]] || { echo "$usage" >&2; exit 2; }
+    requested=$2
+    shift 2
+elif [[ $# -ge 2 && ${*: -2:1} == --only ]]; then
+    [[ -n ${!#} ]] || { echo "$usage" >&2; exit 2; }
+    requested=${!#}
+    set -- "${@:1:$#-2}"
+fi
+[[ $# == 2 || $# == 3 ]] || { echo "$usage" >&2; exit 2; }
 if [ "$#" = 3 ]; then commitA="${1:?$usage}"; shift; else commitA=""; fi
 commit="${1:?$usage}"
 target="${2:?$usage}"
+[[ $target != --only ]] || { echo "$usage" >&2; exit 2; }
 [[ ! "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "the target folder is missing: $usage" >&2; exit 2; }
 for c in ${commitA:+"$commitA"} "$commit"; do
     [[ "$c" =~ ^[0-9a-f]{40}$ ]] || { echo "not a 40-hex commit: $c" >&2; exit 2; }
     git -C "$repo" cat-file -e "${c}^{commit}" || { echo "unknown commit $c (fetch first)" >&2; exit 2; }
 done
 [ ! -e "$target/SHA256SUMS" ] || { echo "refused: $target already holds a kit; use a new folder" >&2; exit 2; }
+# Check exact OPS names from the pinned audit before creating any files.
+audit="$commit:bench/overhead/python/audit.py"
+operations=$(git -C "$repo" show "$audit" | sed -n '/^OPS = {/,/^}/s/^ *"\([a-z0-9]*\)": op_.*/\1/p' | paste -sd, -)
+[ -n "$operations" ] || { echo "no operations found in audit.py of $commit" >&2; exit 2; }
+only=${requested:-$operations}
+if [[ -n $requested ]]; then
+    [[ $only =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "--only needs a comma-separated list of names" >&2; exit 2; }
+    IFS=, read -r -a names <<<"$only"
+    seen=
+    for op in "${names[@]}"; do
+        [[ ,$operations, == *",$op,"* ]] || { echo "unknown operation $op (known: $operations)" >&2; exit 2; }
+        [[ ,$seen, != *",$op,"* ]] || { echo "duplicate operation $op" >&2; exit 2; }
+        seen+=",$op"
+    done
+fi
 mkdir -p "$target"
 cp "$HERE/run_ab.sh" "$HERE/summary.py" "$target/"
-git -C "$repo" show "$commit:bench/overhead/python/audit.py" >"$target/audit.py"
-# every operation of that audit.py: the names in its OPS table
-only="$(sed -n '/^OPS = {/,/^}/s/^ *"\([a-z0-9]*\)": op_.*/\1/p' "$target/audit.py" | paste -sd, -)"
-[ -n "$only" ] || { echo "no operations found in audit.py of $commit" >&2; exit 2; }
+git -C "$repo" show "$audit" >"$target/audit.py"
 {
     printf '# the pin of this kit (written by make_kit.sh, not by hand)\n'
     printf 'K_COMMIT_A=%s\nK_COMMIT_B=%s\n' "$commitA" "$commit"

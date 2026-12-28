@@ -1,15 +1,20 @@
 # Kit: the speed test on a bench host (#945)
 
-One run of every operation of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vector_distance`, the SQL on the SQLite inside HumemDB) in the same process. The SQLite table is sorted by ratio, with every action above 3 times plain SQLite marked. With two commits a second table compares the time spent in HumemDB before and after.
+One run of the selected operations of `../audit.py` at `--scale full` on one host, against the standard library `sqlite3` (and, for the rows that need `vector_distance`, the SQL on the SQLite inside HumemDB) in the same process. The SQLite table is sorted by ratio, with every action above 3 times plain SQLite marked. With two commits a second table compares the time spent in HumemDB before and after.
 
 ## Make the kit
 
 ```
 bash make_kit.sh <40-hex commit> <target folder>
 bash make_kit.sh <40-hex commit A> <40-hex commit B> <target folder>
+bash make_kit.sh --only writes,vec <40-hex commit A> <40-hex commit B> <target folder>
 ```
 
-Both wheels run every operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row gets a direct latency verdict only, since its plain side runs on each wheel's own SQLite.
+By default the kit runs every operation. Use `--only` for a comma-separated list of distinct, exact names from the `OPS` table in the last commit's `audit.py`. For example, `vec` selects just `vec`, and `v` is invalid. The kit records the list in order in `K_ONLY` and checksums it with the other pins.
+
+For a feature PR, test answers and a bound on work as inputs grow in CI. For affected operations, use the base commit as A and the feature commit as B. Run the labels below on the same mini host through Tower. Report both commits, median and p95 changes, repeat spread, and validity checks. For a new operation with no comparable baseline, use the single-commit form and record the initial measurements. For a release, omit `--only`.
+
+Both wheels run each selected operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row gets a direct latency verdict only, since its plain side runs on each wheel's own SQLite.
 
 Writes `run_ab.sh`, `summary.py`, the `audit.py` of the (last) commit, `config.env` (the commits and the operations) and `SHA256SUMS`. `run_ab.sh` refuses to start when a file differs from the sums, and every label needs a fresh results folder.
 

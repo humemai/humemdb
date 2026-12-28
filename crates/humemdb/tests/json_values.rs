@@ -671,6 +671,21 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
             "[1,2] IN [d.meta]",
             Value::Boolean(false),
         ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN [d.meta]",
+            Value::Boolean(true),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "d.meta IN [coalesce(d.meta, d.meta)]",
+            Value::Boolean(true),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "(CASE WHEN d.id = 1 THEN d.meta END) IN [d.meta]",
+            Value::Boolean(true),
+        ),
         ("x'ff00'", "d.meta IN [[1]]", Value::Boolean(false)),
         ("x'ff00'", "[1] IN [d.meta]", Value::Boolean(false)),
         ("x'ff00'", "d.meta IN ['5', null]", Value::Null),
@@ -712,6 +727,24 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
             Value::Boolean(true),
         ),
         ("NULL", r#"'["\ud800"]'"#, "a.meta IN b.meta", Value::Null),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "CAST(x'5b22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800"'"#,
+            r#"'["\uD800"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\udc00\udcff"'"#,
+            "CAST(x'22ff22' AS TEXT)",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
         (
             "CAST(x'ff' AS TEXT)",
             "x'ff'",

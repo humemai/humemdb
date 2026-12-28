@@ -6716,9 +6716,34 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 /// SQLite may keep a JSON column as JSONB. Decode only that storage form,
 /// leaving ordinary SQL numbers and text intact.
 fn json_operand(value: SExpr, t: &Type) -> SExpr {
-    // Only a stored column can be JSONB. Avoid copying a computed subject.
-    if *t != Type::Json || !matches!(value, SExpr::Column { .. } | SExpr::Exact(..)) {
+    if *t != Type::Json {
         return value;
+    }
+    // Normalize only value branches. Repeating a CASE condition would
+    // duplicate any membership test nested in it.
+    match value {
+        SExpr::Case {
+            subject,
+            branches,
+            otherwise,
+        } => {
+            return SExpr::Case {
+                subject,
+                branches: branches
+                    .into_iter()
+                    .map(|(when, then)| (when, json_operand(then, t)))
+                    .collect(),
+                otherwise: otherwise.map(|e| Box::new(json_operand(*e, t))),
+            };
+        }
+        SExpr::Call(SqlFn::Coalesce, args) => {
+            return SExpr::Call(
+                SqlFn::Coalesce,
+                args.into_iter().map(|e| json_operand(e, t)).collect(),
+            );
+        }
+        SExpr::Column { .. } | SExpr::Exact(..) => {}
+        _ => return value,
     }
     let jsonb = SExpr::Call(SqlFn::JsonValid, vec![value.clone(), SExpr::Int(8)]);
     SExpr::Case {

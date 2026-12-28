@@ -145,6 +145,31 @@ fn path_membership_distinguishes_tables_with_the_same_key() {
     let rels = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})
                 MATCH (a)-[r]->(b) WHERE NOT r IN relationships(p) RETURN count(*)";
     assert_eq!(ints(&db, rels), vec![vec![1]]);
+    let typed = "MATCH p = (a:Person {id: 1})-[r]->(b:Person {id: 2})
+                 MATCH (a)-[k:KNOWS]->(b) WHERE k IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, typed), vec![vec![1]]);
+    let missing = "MATCH (a:Person {id: 1}) OPTIONAL MATCH (x:City {id: 8})
+                   RETURN a IN [x], x IN [a], a IN [x, a]";
+    assert_eq!(
+        db.cypher(missing, &[]).unwrap().to_values(),
+        vec![vec![Value::Null, Value::Null, Value::Boolean(true)]]
+    );
+}
+
+#[test]
+fn path_membership_keeps_binary_keys_out_of_json() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE NODE TABLE Doc(hash BLOB, PRIMARY KEY (hash));
+         CREATE REL TABLE HAS(FROM Person TO Doc);
+         INSERT INTO Doc(hash) VALUES (x'FF00');
+         INSERT INTO HAS(src, dst) VALUES (1, x'FF00');",
+    )
+    .unwrap();
+    for list in ["[a, d]", "nodes(p)"] {
+        let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
+        assert_eq!(ints(&db, &q), vec![vec![1]]);
+    }
 }
 
 #[test]

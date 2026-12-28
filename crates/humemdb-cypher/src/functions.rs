@@ -224,7 +224,7 @@ pub const JSON_EQUAL: &str = "humemdb_json_equal";
 /// types. A written list passes chunks of SQL values and either 1 or chunks of
 /// untyped candidates to compare by their exact SQL values.
 pub const JSON_IN: &str = "humemdb_json_in";
-/// A subject, the JSON candidate count, the JSON candidates, then ordinary SQL candidates.
+/// The decoded and raw subject, the JSON candidate count, JSON candidates, then SQL candidates.
 pub const JSON_IN_VALUES: &str = "humemdb_json_in_values";
 /// Preserve SQL text (including JSON subtypes) and blobs inside a written list.
 pub const JSON_IN_ITEM: &str = "humemdb_json_item";
@@ -534,7 +534,7 @@ pub const FUNCTIONS: &[Function] = &[
         name: JSON_IN_VALUES,
         arity: 0,
         call: |a| {
-            let [first, Arg::Integer(count), rest @ ..] = a else {
+            let [first, raw, Arg::Integer(count), rest @ ..] = a else {
                 return Ok(Out::Null);
             };
             let Some((items, plain)) = usize::try_from(*count)
@@ -543,13 +543,7 @@ pub const FUNCTIONS: &[Function] = &[
             else {
                 return Ok(Out::Null);
             };
-            let (x, raw) = match first {
-                Arg::Text(t) if !plain.is_empty() => {
-                    let (x, raw) = json::mixed_subject(t).map_err(refused)?;
-                    (x, Some(raw))
-                }
-                _ => (json_subject(*first)?, None),
-            };
+            let x = json_subject(*first)?;
             let mut answer = Out::Integer(0);
             for item in items {
                 match json::equal(&x, &json_subject(*item)?).map_err(refused)? {
@@ -558,15 +552,18 @@ pub const FUNCTIONS: &[Function] = &[
                     Some(false) => {}
                 }
             }
-            for item in plain {
-                let y = match item {
-                    Arg::Text(t) => json::Value::Text((*t).to_owned()),
-                    _ => json_subject(*item)?,
+            if !plain.is_empty() {
+                let sql = |v| match v {
+                    Arg::Text(t) => Ok(json::Value::Text(t.to_owned())),
+                    _ => json_subject(v),
                 };
-                match json::equal(raw.as_ref().unwrap_or(&x), &y).map_err(refused)? {
-                    Some(true) => return Ok(Out::Integer(1)),
-                    None => answer = Out::Null,
-                    Some(false) => {}
+                let raw = sql(if *raw == Arg::Null { *first } else { *raw })?;
+                for item in plain {
+                    match json::equal(&raw, &sql(*item)?).map_err(refused)? {
+                        Some(true) => return Ok(Out::Integer(1)),
+                        None => answer = Out::Null,
+                        Some(false) => {}
+                    }
                 }
             }
             Ok(answer)

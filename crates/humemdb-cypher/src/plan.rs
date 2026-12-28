@@ -5296,6 +5296,8 @@ impl Planner<'_> {
                     any_null(nulls)
                 } else {
                     let nulls = (!nulls.is_empty()).then(|| any_null(nulls));
+                    let binding = (*ta == Type::Json && !plain.is_empty() && !json.is_empty())
+                        .then(|| self.name("membership"));
                     groups
                         .into_iter()
                         .map(|(t, vs)| {
@@ -5306,17 +5308,43 @@ impl Planner<'_> {
                             if json.is_empty() {
                                 SExpr::InValues(Box::new(x.clone()), plain)
                             } else if (stored || !plain.is_empty())
-                                && json.len() + plain.len() + 2 <= JSON_IN_CHUNK
+                                && json.len() + plain.len() + 3 <= JSON_IN_CHUNK
+                                && (plain.is_empty()
+                                    || *ta != Type::Json
+                                    || !(crate::resolve::has_aggregate(a)
+                                        || crate::resolve::has_aggregate(b)))
                             {
                                 // SQLite limits each value separately. Combining large
                                 // stored columns into one escaped array can exceed that limit.
-                                let mut args = vec![
-                                    json_operand(x.clone(), ta, !plain.is_empty()),
-                                    SExpr::Int(json.len() as i64),
-                                ];
-                                args.extend(json);
-                                args.extend(plain);
-                                SExpr::Call(SqlFn::JsonInValues, args)
+                                let direct = |value: SExpr, raw: SExpr| {
+                                    let mut args = vec![
+                                        json_operand(value, ta, false),
+                                        raw,
+                                        SExpr::Int(json.len() as i64),
+                                    ];
+                                    args.extend(json);
+                                    args.extend(plain);
+                                    SExpr::Call(SqlFn::JsonInValues, args)
+                                };
+                                if let Some(alias) = binding {
+                                    // Bind a computed subject once. A JSONB column needs
+                                    // decoded text for JSON and its original bytes for SQL.
+                                    let key = col(&alias, "value");
+                                    SExpr::Scalar(Box::new(Plan::Project {
+                                        input: Box::new(Plan::Derived {
+                                            input: Box::new(Plan::Project {
+                                                input: Box::new(Plan::Unit),
+                                                items: vec![(x.clone(), "value".into())],
+                                                distinct: false,
+                                            }),
+                                            alias,
+                                        }),
+                                        items: vec![(direct(key.clone(), key), "result".into())],
+                                        distinct: false,
+                                    }))
+                                } else {
+                                    direct(x.clone(), SExpr::Null)
+                                }
                             } else {
                                 json_in_values(
                                     json_operand(x.clone(), ta, !plain.is_empty()),

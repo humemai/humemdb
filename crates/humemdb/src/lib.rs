@@ -6836,6 +6836,28 @@ mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
 
     #[test]
+    fn computed_jsonb_membership_does_not_duplicate_a_large_subject() {
+        let schema = "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON)";
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&conn).unwrap();
+        conn.execute_batch(schema).unwrap();
+        let text = format!("[{}0]", "1,".repeat(1_200));
+        conn.execute("INSERT INTO doc VALUES (1, jsonb(?1))", [&text])
+            .unwrap();
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 4096)
+            .unwrap();
+        let query = "MATCH (d:doc) RETURN coalesce(d.meta, d.meta) IN ['x', [1]] AS found";
+        let plan = db.explain(query, &[]).unwrap();
+        let sql = plan.steps[0].sql.as_ref().unwrap();
+        assert_eq!(
+            conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn stored_membership_values_need_no_combined_sqlite_string() {
         let schema = "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON)";
         let db = Database::open_in_memory().unwrap();

@@ -7305,24 +7305,12 @@ fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet
     // nodes(p) expands to a list containing the anonymous node. Naming
     // the path or reading only its length still leaves the node unread.
     let read = |v| {
-        let uses = |e: &Expr| crate::resolve::mentions(e, v);
         b.clauses.iter().any(|c| match c {
-            Clause::Match { filter, .. } => filter.as_ref().is_some_and(uses),
-            Clause::Unwind { list, .. } => uses(list),
-            Clause::Project(p) => {
-                p.items.iter().any(|i| uses(&i.expr))
-                    || p.order_by.iter().any(|(e, _)| uses(e))
-                    || p.filter.iter().chain(&p.skip).chain(&p.limit).any(uses)
-            }
-            Clause::Search(s) => {
-                uses(&s.query)
-                    || s.limit
-                        .iter()
-                        .chain(&s.filter)
-                        .chain(&s.prefilter)
-                        .any(uses)
-            }
-            _ => false,
+            // The pattern itself binds the node. Only its filter can read it here.
+            Clause::Match { filter, .. } => filter
+                .as_ref()
+                .is_some_and(|e| crate::resolve::mentions(e, v)),
+            _ => crate::resolve::clause_reads(c, v),
         })
     };
     paths

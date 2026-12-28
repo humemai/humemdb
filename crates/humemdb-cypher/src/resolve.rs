@@ -5587,6 +5587,72 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
     }
 }
 
+/// Whether the clause reads or writes the variable `v`.
+pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
+    let m = |e: &Expr| mentions(e, v);
+    let set = |ops: &[SetOp]| {
+        ops.iter().any(|op| {
+            op.target == v
+                || match &op.change {
+                    Change::Property { value, .. } | Change::Map { value, .. } => m(value),
+                }
+        })
+    };
+    match c {
+        Clause::Match { paths, filter, .. } => {
+            filter.as_ref().is_some_and(m)
+                || paths
+                    .iter()
+                    .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
+        }
+        Clause::Unwind { list, .. } => m(list),
+        Clause::Project(p) => {
+            p.items.iter().any(|i| m(&i.expr))
+                || p.order_by.iter().any(|(e, _)| m(e))
+                || [&p.skip, &p.limit, &p.filter].into_iter().flatten().any(m)
+        }
+        Clause::Search(s) => {
+            s.node == v
+                || m(&s.query)
+                || [&s.limit, &s.filter, &s.prefilter]
+                    .into_iter()
+                    .flatten()
+                    .any(m)
+        }
+        Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
+        Clause::Create {
+            nodes,
+            relationships,
+        } => {
+            nodes.iter().any(|n| {
+                n.var == v
+                    || n.properties.iter().any(|(_, e)| m(e))
+                    || n.open.iter().any(|(_, e)| m(e))
+            }) || relationships.iter().any(|r| {
+                r.from == v
+                    || r.to == v
+                    || r.properties.iter().any(|(_, e)| m(e))
+                    || r.open.iter().any(|(_, e)| m(e))
+            })
+        }
+        Clause::Merge { node, on_match, .. } => {
+            node.var == v
+                || node.properties.iter().any(|(_, e)| m(e))
+                || node.open.iter().any(|(_, e)| m(e))
+                || set(on_match)
+        }
+        Clause::MergeRelationship { rel, on_match, .. } => {
+            rel.from == v
+                || rel.to == v
+                || rel.properties.iter().any(|(_, e)| m(e))
+                || rel.open.iter().any(|(_, e)| m(e))
+                || set(on_match)
+        }
+        Clause::Set(ops) => set(ops),
+        Clause::Union { .. } => false,
+    }
+}
+
 /// Whether `e` reads the variable `v`.
 pub(crate) fn mentions(e: &Expr, v: VarId) -> bool {
     match e {

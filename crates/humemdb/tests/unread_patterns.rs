@@ -77,6 +77,20 @@ fn under_distinct_the_patterns_are_tests_for_a_row_and_no_product_is_built() {
 }
 
 #[test]
+fn a_write_can_read_anonymous_nodes_through_paths() {
+    let db = database();
+    let q = "MATCH p = (:Genre), q = (:Genre)
+             CREATE (:Nobody {name: CASE WHEN nodes(p)[0].name = nodes(q)[0].name THEN 'same' ELSE 'other' END})";
+    let plan = sql(&db, q);
+    assert!(!plan.contains("MAX_UNREAD_PRODUCT"), "{plan}");
+    db.cypher(q, &[]).unwrap();
+    assert_eq!(
+        names(&db, "MATCH (n:Nobody) RETURN n.name AS name").len(),
+        9
+    );
+}
+
+#[test]
 fn naming_an_unread_node_keeps_the_product_guard() {
     let db = database();
     let q = "MATCH (g:Genre), p = (:Genre), q = (:Genre) RETURN DISTINCT g.name AS name, size(nodes(p)) AS n";

@@ -398,6 +398,8 @@ def op_writes(rec, sc):
 
 def op_http(rec, sc):
     """One warm loopback connection, with embedded sqlite3 as local context."""
+    from unittest.mock import patch
+
     from humemdb.testing import server
 
     n = 1000
@@ -419,7 +421,12 @@ def op_http(rec, sc):
         with a.txn():
             return [a.conn.execute(sql, (k,)).fetchone() for k in keys]
 
-    with server(os.path.join(DATA, "server.db")) as running:
+    # The helper starts a new Python process without the audit's -I. Keep
+    # a checkout or another installation from shadowing the wheel there.
+    with (
+        patch.dict(os.environ, PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONPATH=""),
+        server(os.path.join(DATA, "server.db")) as running,
+    ):
         remote = humemdb.connect(running.url, token=running.token)
         with closing(remote), closing(Arm("sqlite3", "http")) as base:
             arms = [Arm("hdb", "http", conn=remote), base]

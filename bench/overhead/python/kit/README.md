@@ -12,7 +12,7 @@ bash make_kit.sh --only writes,vec <40-hex commit A> <40-hex commit B> <target f
 
 By default the kit runs every operation. Use `--only` for a comma-separated list of distinct, exact names from the `OPS` table in the last commit's `audit.py`. For example, `vec` selects just `vec`, and `v` is invalid. The kit records the list in order in `K_ONLY` and checksums it with the other pins.
 
-For a feature PR, test answers and a bound on work as inputs grow in CI. For affected operations, use the base commit as A and the feature commit as B. Run the labels below on the same mini host through Tower. Report both commits, median and p95 changes, repeat spread, and validity checks. For a new operation with no comparable baseline, use the single-commit form and record the initial measurements. For a release, omit `--only`.
+For a feature PR, test answers and a bound on work as inputs grow in CI. For affected operations, use the base commit as A and the feature commit as B. Run the labels below on the same benchmark host. Report both commits, median and p95 changes, repeat spread, and validity checks. For a new operation with no comparable baseline, use the single-commit form and record the initial measurements. For a release, omit `--only`.
 
 Both wheels run each selected operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row gets a direct latency verdict only, since its plain side runs on each wheel's own SQLite.
 

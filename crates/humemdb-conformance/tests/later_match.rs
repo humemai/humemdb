@@ -204,6 +204,9 @@ const RESTRICTED: &[&str] = &[
     // after WITH ... LIMIT and collect()
     "MATCH (a:Person {id: 2}) WITH a LIMIT 1 MATCH (a)-[:KNOWS*1..2]-(f)<-[:HAS_CREATOR]-(x) RETURN count(x)",
     "MATCH (a:Person {id: 2})-[:KNOWS]-(o) WITH a, collect(o.id) AS os MATCH (a)-[:KNOWS]-(f) RETURN DISTINCT size(os), f.id",
+    // A lookup on a shared Message still lets KNOWS start from the creator.
+    "MATCH (m:Message) MATCH (m)-[:HAS_CREATOR]->(p:Person) MATCH (m)-[:IS_LOCATED_IN]->(c:Country) WHERE m.id = 4 MATCH (p)-[:KNOWS]-(q:Person) RETURN count(q)",
+    "MATCH (m:Message) MATCH (m)-[:HAS_CREATOR]->(p:Person) WHERE m.id = 4 MATCH (p)-[:KNOWS]-(q:Person) RETURN count(q)",
     // two earlier rows per key, and several per pattern: bags
     "MATCH (a:Person)-[:KNOWS]->(b) WHERE a.id IN [0, 1, 2, 3] WITH a, b LIMIT 100 OPTIONAL MATCH (b)-[:KNOWS]->(c)-[:KNOWS]->(d) RETURN a.id, b.id, c.id, d.id",
     // one relationship, two tables
@@ -288,7 +291,24 @@ fn the_filter_is_where_it_helps_and_nowhere_else() {
 fn the_work_does_not_grow_with_the_graph() {
     let (small, a) = graph(100, None);
     let (large, b) = graph(1000, None);
-    for query in RESTRICTED[..5].iter().chain(SNB) {
+    // Two lookups by ID, or relationship IDs used only in the result, should still
+    // let the last match use both indexes on KNOWS.
+    let lookups = [
+        "MATCH (a:Person)<-[:HAS_CREATOR]-(m:Message) MATCH (a)-[:KNOWS]->(b:Person) WHERE b.id = 2 MATCH (m)-[:HAS_CREATOR]->(c:Person) WHERE c.id IN [1, 2] MATCH (m)-[:HAS_CREATOR]->(d:Person) WHERE d.id = 1 MATCH (d)-[:KNOWS]-(e:Person) RETURN count(e)",
+        "MATCH (m:Message) WHERE m.id < 5 MATCH (m)-[:HAS_CREATOR]->(a:Person) WHERE a.id IN [1, 2] MATCH (m)-[:HAS_CREATOR]->(b:Person) WHERE b.id = 2 MATCH (b)-[:KNOWS]-(q:Person) RETURN count(q)",
+        "MATCH (m:Message {id: 4}) MATCH (m)-[:HAS_CREATOR]->(p:Person)-[:KNOWS]->(q:Person) WHERE p.id = 2 MATCH (q)-[:KNOWS]-(f:Person) RETURN count(f)",
+        "MATCH (a:Person {id: 1})<-[r:HAS_CREATOR]-(b:Message) MATCH (a)<-[s:HAS_CREATOR]-(c:Message) WHERE c.id = 2 MATCH (a)-[:KNOWS]-(d:Person) RETURN count(r), count(s), count(d)",
+        "MATCH (m:Message {id: 4}) OPTIONAL MATCH (m)-[:HAS_CREATOR]->(p:Person)-[:KNOWS]->(q:Person) WHERE p.id = 2 MATCH (q)-[:KNOWS]-(f:Person) RETURN count(f)",
+    ];
+    // Two undirected patterns also give two unions, but their plain integer keys still
+    // let the last pattern use the indexes on both ends of KNOWS (#1095).
+    let undirected = "MATCH (a:Person {id: 1})-[:KNOWS]-(b:Person) MATCH (a)-[:KNOWS]-(c:Person) WHERE c.id = 2 MATCH (b)-[:KNOWS]-(d:Person) RETURN count(d)";
+    for query in RESTRICTED[..5]
+        .iter()
+        .chain(SNB)
+        .chain([&undirected])
+        .chain(&lookups)
+    {
         let text = sql(&b, query, false);
         assert_eq!(
             table_scans(&large, &text),

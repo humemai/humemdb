@@ -148,10 +148,99 @@ fn restrict_join(
             table: name.clone(),
             alias: name.clone(),
         };
+        keep_shared_union(left);
         let earlier_rows = std::mem::replace(left.as_mut(), scan);
         rows.push((name, earlier_rows));
         return;
     }
+}
+
+/// Keep the first union together when several later unions join to the same tagged key.
+/// Otherwise SQLite can flatten the prefix into a join per branch combination, repeating
+/// the scans. OFFSET 0 prevents flattening without dropping rows (#1095).
+fn keep_shared_union(mut p: &mut Plan) {
+    let mut keys = BTreeMap::new();
+    let mut filtered = BTreeSet::new();
+    let mut joined = BTreeSet::new();
+    loop {
+        match p {
+            Plan::Join {
+                left,
+                right,
+                on,
+                outer: false,
+                ..
+            } => {
+                let columns = read_by(on);
+                joined.extend(columns.iter().cloned());
+                if crate::plan::over_union(right) {
+                    for key in columns {
+                        *keys.entry(key).or_insert(0) += 1;
+                    }
+                }
+                p = left;
+            }
+            Plan::Filter { input, predicate } => {
+                filtered.extend(read_by(predicate).into_iter().map(|(alias, _)| alias));
+                p = input;
+            }
+            _ => break,
+        }
+    }
+    let Plan::Derived { input, alias } = p else {
+        return;
+    };
+    let Plan::Union { inputs, .. } = input.as_ref() else {
+        return;
+    };
+    // OFFSET also blocks SQLite from pushing a filter into the union, even a range.
+    if filtered.contains(alias) {
+        return;
+    }
+    let Some(Plan::Project { items, .. }) = inputs.first() else {
+        return;
+    };
+    let repeated = items.iter().any(|(item, column)| {
+        matches!(item, SExpr::Call(SqlFn::JsonArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
+            && keys.get(&(alias.clone(), column.clone())).is_some_and(|n| *n >= 2)
+    });
+    // A join on a plain key can still use an index inside a branch.
+    let plain = items.iter().any(|(item, column)| {
+        !matches!(item, SExpr::Call(SqlFn::JsonArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
+            && joined.contains(&(alias.clone(), column.clone()))
+    });
+    // A multi-hop pattern could expand every path before a later lookup narrows it.
+    let nodes = inputs.iter().all(|branch| {
+        matches!(branch, Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
+    });
+    if !repeated || plain || !nodes {
+        return;
+    }
+    let inner = format!("{alias}_shared");
+    let items = items
+        .iter()
+        .map(|(_, name)| {
+            let column = SExpr::Column {
+                alias: inner.clone(),
+                name: name.clone(),
+            };
+            (column, name.clone())
+        })
+        .collect();
+    let union = std::mem::replace(input.as_mut(), Plan::Unit);
+    let source = Plan::Derived {
+        input: Box::new(union),
+        alias: inner,
+    };
+    **input = Plan::Limit {
+        input: Box::new(Plan::Project {
+            input: Box::new(source),
+            items,
+            distinct: false,
+        }),
+        skip: Some(SExpr::Int(0)),
+        limit: None,
+    };
 }
 
 /// What the join `on` compares of the earlier rows with the columns of the pattern `alias` that

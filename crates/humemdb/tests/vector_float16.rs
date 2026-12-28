@@ -1055,11 +1055,21 @@ fn nested_case_checks_a_mixed_when_against_the_subject_kind() {
 #[test]
 fn nested_case_leaves_an_unrelated_blob_alone() {
     let db = mixed_vectors();
-    db.execute_batch("ALTER TABLE note ADD COLUMN meta JSON; UPDATE note SET meta=x'01';")
+    db.execute_batch("ALTER TABLE note ADD COLUMN meta JSON;")
         .unwrap();
-    let query = "MATCH (d:note) RETURN CASE [1] WHEN d.meta THEN 1
-                 WHEN coalesce(d.embedding, 'x') THEN 2 ELSE 0 END AS r";
-    assert_eq!(cypher(&db, query, &[]), vec![vec![0.into()]]);
+    for stored in ["x'01'", "jsonb('[1]')", "CAST(x'ff' AS TEXT)"] {
+        db.execute(&format!("UPDATE note SET meta={stored}"), &[])
+            .unwrap();
+        let query = "MATCH (d:note) RETURN
+            CASE [1] WHEN d.meta THEN 1 WHEN coalesce(d.embedding, 'x') THEN 2 ELSE 0 END AS a,
+            CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN d.meta THEN 1 WHEN d.embedding THEN 2 ELSE 0 END AS b,
+            CASE CASE WHEN true THEN [1] ELSE [2] END
+                WHEN d.meta THEN 1 WHEN coalesce(d.embedding, 'x') THEN 2 ELSE 0 END AS c,
+            CASE CASE WHEN d.id > 0 THEN d.meta END
+                WHEN [1] THEN 1 WHEN d.embedding THEN 2 ELSE 0 END AS e";
+        assert_eq!(cypher(&db, query, &[]), vec![vec![Value::from(0); 4]]);
+    }
 }
 
 #[test]

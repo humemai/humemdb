@@ -5159,6 +5159,20 @@ impl Planner<'_> {
                 let precision = self.precision(w)?;
                 let x = self.beside_vector(precision.as_ref(), subject, col(alias, "value"));
                 let types = (self.b.type_of(self.m, subject), self.b.type_of(self.m, w));
+                // A JSON column can also contain opaque bytes. Compare against
+                // one candidate as in IN, retaining the native CASE distinction
+                // between a stored blob and JSON text on either side.
+                if precision.is_none()
+                    && (types.0 == Type::Json && is_json_value(&types.1)
+                        || types.1 == Type::Json
+                            && (is_json_value(&types.0)
+                                || *encoded && self.b.is_open_key(self.m, subject)))
+                {
+                    return Ok(SExpr::Call(
+                        SqlFn::JsonInValues,
+                        vec![x, SExpr::Null, SExpr::Int(1), self.value(w)?],
+                    ));
+                }
                 if *encoded {
                     if precision.is_some() {
                         // beside_vector has already normalized the key. As in
@@ -5175,9 +5189,6 @@ impl Planner<'_> {
                     let root = SExpr::Str("$".into());
                     let raw = SExpr::Call(SqlFn::JsonGet, vec![x.clone(), root.clone()]);
                     if self.b.is_open_key(self.m, subject) {
-                        if types.1 == Type::Json {
-                            return Ok(SExpr::Call(SqlFn::JsonEqual, vec![x, y]));
-                        }
                         let kind = SExpr::Call(SqlFn::JsonType, vec![x, root]);
                         return Ok(Self::json_equality(
                             BinaryOp::Eq,

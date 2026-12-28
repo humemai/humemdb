@@ -653,6 +653,33 @@ fn numbers_in_text_mapped_as_json_keep_their_spelling() {
 }
 
 #[test]
+fn scalar_membership_with_null_stays_in_sql() {
+    let db = db("5");
+    db.execute_batch("CREATE INDEX by_meta ON doc(meta)")
+        .unwrap();
+    let q = "MATCH (d:doc) WHERE d.meta IN [5, null] RETURN d.id";
+    let sql = db.explain(q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert!(
+        sql.contains("IN (5, NULL)") && !sql.contains("humemdb_json_in"),
+        "{sql}"
+    );
+    assert_eq!(one(&db, q), Value::Integer(1));
+}
+
+#[test]
+fn ordering_by_projected_json_membership() {
+    let db = db("[1, 2]");
+    db.execute_batch("UPDATE doc SET meta=jsonb('[1,2]'); INSERT INTO doc VALUES (2, '5')")
+        .unwrap();
+    for test in ["m IN ['5', [2]]", "m IN [[1,2]]"] {
+        let q = format!("MATCH (d:doc) RETURN d.id, d.meta AS m ORDER BY {test}, d.id");
+        let rows = db.cypher(&q, &[]).unwrap().to_values();
+        let wanted = if test.starts_with("m IN ['5'") { 1 } else { 2 };
+        assert_eq!(rows[0][0], Value::Integer(wanted), "{q}");
+    }
+}
+
+#[test]
 fn written_lists_handle_opaque_values_and_jsonb_strings() {
     let db = db("[1, 2]");
     db.execute_batch("UPDATE doc SET meta=CAST(x'5b22ff222c5b312c325d5d' AS TEXT)")
@@ -727,6 +754,24 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
             Value::Boolean(true),
         ),
         ("NULL", r#"'["\ud800"]'"#, "a.meta IN b.meta", Value::Null),
+        (
+            "CAST('[1,2]' AS BLOB)",
+            "'[[1,2]]'",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\u0061"'"#,
+            r#"'["\ud800a"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST(x'6122ff' AS TEXT)",
+            "CAST(x'5b22615c22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
         (
             "CAST(x'ff' AS TEXT)",
             "CAST(x'5b22ff225d' AS TEXT)",

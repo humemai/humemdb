@@ -5196,6 +5196,19 @@ impl Planner<'_> {
             return Ok(e);
         }
         Ok(match b {
+            // A whole stored column has a JSON class that SQLite can extract
+            // directly, including text that is not valid UTF-8. Keep the
+            // existing typed comparison when neither operand is computed.
+            b if *ta == Type::Json
+                && !self.is_vector_prop(a)
+                && self.holds_stored(b)
+                && matches!(a, Expr::Prop(..) | Expr::Var(..))
+                && matches!(b, Expr::Prop(..) | Expr::Var(..)) =>
+            {
+                let kind = self.branch_kind(a)?;
+                let value = self.branch_value(a, true)?;
+                self.kinded_member(kind, &value, b)?
+            }
             Expr::List(items) => {
                 // IN is = on each element: an element of a type that x never equals is
                 // left out, as `=` answers false for it, where SQLite would convert '30' to
@@ -5210,6 +5223,9 @@ impl Planner<'_> {
                 let vector = self.b.vector_of(self.m, a);
                 // a stored vector is a list, which no text, number, or boolean equals
                 let no_list = ta.disjoint(&Type::List(Box::new(Type::Any)));
+                let has_json = items
+                    .iter()
+                    .any(|i| is_json_value(&self.b.type_of(self.m, i)));
                 for i in items {
                     let of = self.b.vector_of(self.m, i);
                     let ti = self.b.type_of(self.m, i);
@@ -5233,7 +5249,7 @@ impl Planner<'_> {
                     }
                     let y = self.value(i)?;
                     if vector.is_none() && of.is_none() && is_json_value(ta) {
-                        if is_json_value(&ti) || ti == Type::Null {
+                        if is_json_value(&ti) || ti == Type::Null && has_json {
                             json.push(SExpr::Call(SqlFn::JsonInItem, vec![json_operand(y, &ti)]));
                             continue;
                         }
@@ -5241,7 +5257,10 @@ impl Planner<'_> {
                         // bound ID or a scalar beside a computed JSON subject in the same test.
                         if matches!(ta, Type::List(_) | Type::Map) && ti == Type::Any
                             || *ta == Type::Json
-                                && !matches!(x, SExpr::Column { .. } | SExpr::Exact(..))
+                                && !matches!(
+                                    x,
+                                    SExpr::Column { .. } | SExpr::Exact(..) | SExpr::Out(_)
+                                )
                         {
                             plain.push(y);
                             continue;
@@ -6742,7 +6761,7 @@ fn json_operand(value: SExpr, t: &Type) -> SExpr {
                 args.into_iter().map(|e| json_operand(e, t)).collect(),
             );
         }
-        SExpr::Column { .. } | SExpr::Exact(..) => {}
+        SExpr::Column { .. } | SExpr::Exact(..) | SExpr::Out(_) => {}
         _ => return value,
     }
     let jsonb = SExpr::Call(SqlFn::JsonValid, vec![value.clone(), SExpr::Int(8)]);

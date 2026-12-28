@@ -18,7 +18,7 @@ doc = false
 [dependencies]
 # Move these with the Arrow dependencies of the Python package. IPC only, without compression.
 arrow-array = { version = "=60.2.0", default-features = false }
-arrow-buffer = { version = "=60.2.0", default-features = false }
+arrow-buffer = { version = "=60.3.0", default-features = false }
 arrow-ipc = { version = "=60.2.0", default-features = false }
 arrow-schema = { version = "=60.2.0", default-features = false }
 chrono = { version = "=0.4.46", default-features = false, features = ["alloc"] }

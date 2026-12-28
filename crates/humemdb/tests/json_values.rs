@@ -91,6 +91,307 @@ fn a_value_keeps_its_type_however_it_is_reached() {
 }
 
 #[test]
+fn written_lists_compare_json_by_value_in_both_directions() {
+    for (stored, value) in [
+        ("[1, 2]", "[1, 2]"),
+        ("[1, 2]", "[1, 2.0]"),
+        (r#"{"a": 1, "b": 2}"#, "{b: 2, a: 1}"),
+    ] {
+        let db = db(stored);
+        for test in [
+            format!("d.meta = {value}"),
+            format!("d.meta IN [{value}]"),
+            format!("{value} IN [d.meta]"),
+        ] {
+            let q = format!("MATCH (d:doc) RETURN {test}");
+            assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+        }
+    }
+}
+
+#[test]
+fn bound_and_collected_lists_keep_sqlite_blob_text() {
+    let db = db("[1, 2]");
+    db.execute_batch(
+        "UPDATE doc SET meta=CAST('[1,2]' AS BLOB); INSERT INTO doc VALUES (2, '[1, 2]')",
+    )
+    .unwrap();
+    let items = Value::List(vec![
+        Value::List(vec![Value::Integer(1), Value::Integer(2)]),
+        Value::Text("x".into()),
+    ]);
+    let q = "MATCH (d:doc) WHERE d.id = 1 RETURN d.meta IN $items";
+    let rows = db.cypher(q, &[("items", items)]).unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    let q = "MATCH (a:doc), (c:doc) WHERE a.id = 1 AND c.id = 2 WITH a, collect(c.meta) AS items RETURN a.meta IN items";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
+fn lists_of_lists_keep_value_equality_when_bound() {
+    let db = db("[1, 2]");
+    let q = "MATCH (d:doc) WITH d, [[1, 2.0]] AS items RETURN d.meta IN items";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+    let items = Value::List(vec![Value::List(vec![Value::Integer(1), Value::Real(2.0)])]);
+    for q in [
+        "MATCH (d:doc) RETURN d.meta IN $items",
+        "RETURN [1, 2] IN $items",
+    ] {
+        let rows = db.cypher(q, &[("items", items.clone())]).unwrap();
+        assert_eq!(rows.to_values()[0][0], Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn stored_lists_accept_sqlite_json_formats() {
+    let db = db("[1, 2]");
+    for stored in ["'[[1,2,],]'", "jsonb('[[1,2]]')"] {
+        db.execute_batch(&format!("UPDATE doc SET meta = {stored}"))
+            .unwrap();
+        let q = "MATCH (d:doc) RETURN [1, 2] IN d.meta";
+        assert_eq!(one(&db, q), Value::Boolean(true), "{stored}");
+    }
+}
+
+#[test]
+fn mixed_candidates_keep_sql_comparisons() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON, raw BLOB, t TEXT);
+        INSERT INTO doc VALUES (1, '[1,2]', x'ff00', CAST(x'ff' AS TEXT))",
+    )
+    .unwrap();
+    let mut wrong = Vec::new();
+    for (stored, test, want) in [
+        (
+            "'[{\"a\":1}]'",
+            "d.meta IN [d.raw, [1]]",
+            Value::Boolean(false),
+        ),
+        (
+            "'hello'",
+            "d.meta IN [d.t, 'hello', [1]]",
+            Value::Boolean(true),
+        ),
+        ("'5'", "d.meta IN ['5', null]", Value::Boolean(true)),
+        ("'5'", "d.meta IN ['5', [2]]", Value::Boolean(true)),
+        ("0.1+0.2", "d.meta IN [0.1+0.2, [1]]", Value::Boolean(true)),
+        ("0.1+0.2", "d.meta IN [d.meta]", Value::Boolean(true)),
+        (
+            "0.1+0.2",
+            "coalesce(d.meta, d.meta) IN [0.1+0.2, [1]]",
+            Value::Boolean(true),
+        ),
+        ("0.1+0.2", "d.meta IN [0.3, [1]]", Value::Boolean(false)),
+        (
+            r#"'["doc",1]'"#,
+            "d.meta IN [coalesce(id(d), 'x'), [3]]",
+            Value::Boolean(true),
+        ),
+        ("jsonb('[1,2]')", "d.meta IN [[1,2]]", Value::Boolean(true)),
+        ("jsonb('[1,2]')", "d.meta IN [d.meta]", Value::Boolean(true)),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN [d.raw, [3]]",
+            Value::Boolean(false),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(null, d.meta) IN ['[1,2]', [1,2]]",
+            Value::Boolean(true),
+        ),
+        (r#"'["\ud800",[1]]'"#, "[1] IN d.meta", Value::Boolean(true)),
+    ] {
+        db.execute_batch(&format!("UPDATE doc SET meta={stored}"))
+            .unwrap();
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
+        }
+    }
+    db.execute_batch("UPDATE doc SET meta=jsonb('[1,2]'), raw=jsonb('[1,2]')")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN coalesce(d.meta, d.meta) IN [d.raw, [3]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+    db.execute_batch(r#"UPDATE doc SET meta='["doc",1]'"#)
+        .unwrap();
+    let q = "MATCH (d:doc) WITH d, id(d) AS i RETURN d.meta IN [i, [3]]";
+    let got = db.cypher(q, &[]).map(|r| r.to_values()[0][0].clone());
+    if !matches!(got, Ok(Value::Boolean(true))) {
+        wrong.push(format!("{q} {got:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn mixed_candidates_keep_sql_scalar_types() {
+    let db = db("1");
+    for test in [
+        "d.meta IN [1, [2]]",
+        "d.meta IN [1.0, [2]]",
+        "d.meta IN [1, null]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn written_lists_compare_expressions_and_aggregates() {
+    let db = db("[1, 2]");
+    for test in [
+        "[1, 2] IN [d.meta, [3]]",
+        "d.meta IN [d.meta, [3]]",
+        "collect(d.id) IN [[1], [3]]",
+        "[1] IN [collect(d.id), [3]]",
+        "['doc', 1] = id(d)",
+        "['doc', 1] IN [[3], id(d)]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+}
+
+#[test]
+fn collected_membership_skips_unreadable_strings() {
+    let db = db("[1]");
+    for value in [r#"'"\ud800"'"#, "CAST(x'22ff22' AS TEXT)"] {
+        db.execute_batch(&format!(
+            "DELETE FROM doc WHERE id=2; INSERT INTO doc VALUES (2, {value})"
+        ))
+        .unwrap();
+        let q = "MATCH (d:doc) WITH collect(d.meta) AS items RETURN [1] IN items";
+        assert_eq!(one(&db, q), Value::Boolean(true), "{value}");
+    }
+}
+
+#[test]
+fn mixed_membership_keeps_coalesce_lazy() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON, embedding BLOB);
+        CREATE VECTOR INDEX dv ON doc(embedding) WITH (dimensions = 1);
+        INSERT INTO doc VALUES (1, '[1]', NULL)",
+    )
+    .unwrap();
+    let q = "MATCH (d:doc) RETURN coalesce(d.embedding, d.meta) IN ['x', [1]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
+fn membership_preserves_aggregate_scope() {
+    let db = db("[1, 2]");
+    let items = Value::List(vec![
+        Value::List(vec![Value::Integer(1)]),
+        Value::List(vec![Value::Integer(3)]),
+    ]);
+    let q = "MATCH (d:doc) RETURN collect(d.id) IN $items";
+    let rows = db.cypher(q, &[("items", items)]).unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    for test in [
+        "collect(1) IN [[1], [3]]",
+        "[count(*)] IN [[1], [3]]",
+        "{n: count(*)} IN [{n: 1}, {n: 3}]",
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(true), "{q}");
+    }
+    db.execute_batch("INSERT INTO doc VALUES (2, '[1, 2]')")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN [2] IN [[count(*)], [3]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
+fn nested_membership_plans_the_subject_once() {
+    let db = db("[1, 2]");
+    let items = Value::List(vec![Value::List(vec![Value::Integer(1)])]);
+    for list in ["$items", "[[1], null]", "[[1], id(d)]", "[[1], i]"] {
+        let mut test = "d.id = 1".to_owned();
+        for _ in 0..4 {
+            test = format!("[CASE WHEN {test} THEN 1 ELSE 0 END] IN {list}");
+        }
+        let q = format!("MATCH (d:doc) WITH d, id(d) AS i RETURN {test}");
+        let params = if list == "$items" {
+            vec![("items", items.clone())]
+        } else {
+            vec![]
+        };
+        let sql = db.explain(&q, &params).unwrap().steps[0]
+            .sql
+            .clone()
+            .unwrap();
+        assert_eq!(sql.matches("humemdb_json_in").count(), 4, "{list}: {sql}");
+        let rows = db.cypher(&q, &params).unwrap();
+        assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    }
+}
+
+#[test]
+fn nested_membership_with_null_and_unknown_type_stays_single() {
+    let db = db("[1, 2]");
+    let mut test = "d.id = 1".to_owned();
+    for _ in 0..4 {
+        test = format!("[CASE WHEN {test} THEN 1 ELSE 0 END] IN [null, id(d)]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches(" IN (").count(), 4, "{sql}");
+    assert_eq!(one(&db, &q), Value::Null);
+}
+
+#[test]
+fn computed_json_subjects_stay_single() {
+    let db = db("[1, 2]");
+    let mut test = "d.id = 1".to_owned();
+    for _ in 0..4 {
+        test = format!("(CASE WHEN {test} THEN d.meta ELSE d.meta END) IN [1, [1, 2]]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 4, "{sql}");
+    assert_eq!(one(&db, &q), Value::Boolean(true));
+}
+
+#[test]
+fn a_long_written_list_of_lists_stays_flat() {
+    let db = db("[1, 2]");
+    let mut items = vec!["[0]"; 1_500];
+    items.push("[1, 2]");
+    let q = format!("MATCH (d:doc) RETURN d.meta IN [{}]", items.join(", "));
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 1);
+    assert_eq!(one(&db, &q), Value::Boolean(true));
+}
+
+#[test]
+fn nested_membership_does_not_repeat_the_inner_test() {
+    let db = db("[1, 2]");
+    let mut test = "d.meta IN [[1, 2], [3]]".to_owned();
+    for _ in 0..40 {
+        test = format!("({test}) IN [true, d.meta]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches("humemdb_json_in").count(), 1);
+    assert_eq!(one(&db, &q), Value::Boolean(true));
+}
+
+#[test]
+fn written_lists_keep_unknown_comparisons_until_a_match() {
+    let db = db("[1, 2]");
+    for (test, want) in [
+        ("d.meta IN [[1, null], [2, 3]]", Value::Null),
+        ("d.meta IN [[1, null], [1, 2]]", Value::Boolean(true)),
+        ("d.meta IN [[2, null], [2, 3]]", Value::Boolean(false)),
+    ] {
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        assert_eq!(one(&db, &q), want, "{q}");
+    }
+}
+
+#[test]
 fn in_takes_a_map_as_one_value_and_a_list_as_it_is() {
     let map = db("{\"k\": 1}");
     for v in DIRECT {
@@ -412,4 +713,270 @@ fn a_parameter_of_another_type_in_the_list_keeps_the_index() {
     // a null one makes the answer null where no element matches
     let rows = db.cypher("RETURN 1 IN [2, $text] AS v", &[("text", Value::Null)]);
     assert_eq!(rows.unwrap().to_values()[0][0], Value::Null);
+}
+
+#[test]
+fn membership_preserves_spellings_already_compared_inside_containers() {
+    for (stored, value) in [
+        ("[+1]", "[1]"),
+        ("[1.]", "[1]"),
+        ("[.5]", "[0.5]"),
+        (r#"{"a": +1}"#, "{a: 1}"),
+        ("[\"a\tb\"]", r"['a\tb']"),
+        ("{\"k\":\"a\tb\"}", r"{k: 'a\tb'}"),
+    ] {
+        let db = db(stored);
+        for test in [format!("d.meta = {value}"), format!("d.meta IN [{value}]")] {
+            let q = format!("MATCH (d:doc) RETURN {test}");
+            assert_eq!(one(&db, &q), Value::Boolean(true), "{stored}: {q}");
+        }
+    }
+}
+
+#[test]
+fn numbers_in_text_mapped_as_json_keep_their_spelling() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta TEXT);
+        INSERT INTO doc VALUES (1, '007'), (2, '[7]'), (3, '7');
+        CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta))",
+    )
+    .unwrap();
+    for (id, test) in [(2, "a.meta IN b.meta"), (3, "a.meta IN [b.meta]")] {
+        let q = format!("MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = {id} RETURN {test}");
+        assert_eq!(one(&db, &q), Value::Boolean(false), "{q}");
+    }
+}
+
+#[test]
+fn scalar_membership_with_null_stays_in_sql() {
+    let db = db("5");
+    db.execute_batch("CREATE INDEX by_meta ON doc(meta)")
+        .unwrap();
+    let q = "MATCH (d:doc) WHERE d.meta IN [5, null] RETURN d.id";
+    let sql = db.explain(q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert!(
+        sql.contains("IN (5, NULL)") && !sql.contains("humemdb_json_in"),
+        "{sql}"
+    );
+    assert_eq!(one(&db, q), Value::Integer(1));
+}
+
+#[test]
+fn ordering_by_membership_keeps_the_aggregate_alias_in_scope() {
+    let db = db("[1]");
+    db.execute_batch("INSERT INTO doc VALUES (2, '[2]'), (3, '[1]');")
+        .unwrap();
+    let rows = db.cypher("MATCH (d:doc) RETURN d.meta AS m, count(*) AS c ORDER BY (CASE WHEN c > 0 THEN m END) IN ['x', [1]]", &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][1], Value::from(1));
+    assert_eq!(rows[1][1], Value::from(2));
+}
+
+#[test]
+fn ordering_by_projected_json_membership() {
+    let db = db("[1, 2]");
+    db.execute_batch("UPDATE doc SET meta=jsonb('[1,2]'); INSERT INTO doc VALUES (2, '5')")
+        .unwrap();
+    for test in ["m IN ['5', [2]]", "m IN [[1,2]]"] {
+        let q = format!("MATCH (d:doc) RETURN d.id, d.meta AS m ORDER BY {test}, d.id");
+        let rows = db.cypher(&q, &[]).unwrap().to_values();
+        let wanted = if test.starts_with("m IN ['5'") { 1 } else { 2 };
+        assert_eq!(rows[0][0], Value::Integer(wanted), "{q}");
+    }
+}
+
+#[test]
+fn written_lists_handle_opaque_values_and_jsonb_strings() {
+    let db = db("[1, 2]");
+    db.execute_batch("UPDATE doc SET meta=CAST(x'5b22ff222c5b312c325d5d' AS TEXT)")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN [1,2] IN d.meta";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+    let mut wrong = Vec::new();
+    for (stored, test, want) in [
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN ['[1,2]', [3]]",
+            Value::Boolean(false),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN ['[1,2]', [1,2]]",
+            Value::Boolean(true),
+        ),
+        (
+            r#"jsonb('"5"')"#,
+            "d.meta IN [d.meta]",
+            Value::Boolean(true),
+        ),
+        (
+            r#"jsonb('"[1,2]"')"#,
+            "[1,2] IN [d.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN [d.meta]",
+            Value::Boolean(true),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "d.meta IN [coalesce(d.meta, d.meta)]",
+            Value::Boolean(true),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "(CASE WHEN d.id = 1 THEN d.meta END) IN [d.meta]",
+            Value::Boolean(true),
+        ),
+        ("x'ff00'", "d.meta IN [[1]]", Value::Boolean(false)),
+        ("x'ff00'", "[1] IN [d.meta]", Value::Boolean(false)),
+        ("x'ff00'", "d.meta IN ['5', null]", Value::Null),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "[1,2] IN [d.meta, [1,2]]",
+            Value::Boolean(true),
+        ),
+        (r#"'"\ud800"'"#, "d.meta IN [d.meta]", Value::Boolean(true)),
+        (r#"'"\ud800"'"#, "d.meta IN [[1]]", Value::Boolean(false)),
+    ] {
+        db.execute_batch(&format!("UPDATE doc SET meta={stored}"))
+            .unwrap();
+        let q = format!("MATCH (d:doc) RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
+        }
+    }
+    db.execute_batch("INSERT INTO doc VALUES (2, NULL)")
+        .unwrap();
+    for (a, b, test, want) in [
+        (
+            r#"'"\uD800" x'"#,
+            r#"'"\ud800" x'"#,
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "printf('%.*c', 1001, '[') || 'x'",
+            "printf('%.*c', 1001, '[') || 'x '",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            r#"'"\uD800"'"#,
+            r#"'"\ud800"'"#,
+            "a.meta IN [b.meta]",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST('[1,2]' AS BLOB)",
+            "'[[1,2]]'",
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\u0061"'"#,
+            r#"'["\ud800a"]'"#,
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST(x'6122ff' AS TEXT)",
+            "CAST(x'5b22615c22ff225d' AS TEXT)",
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"abc"'"#,
+            r#"'["\ud800", "abc"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"abc"'"#,
+            r#"'[["\ud800"], "abc"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800"'"#,
+            r#"'["\ud800"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        ("NULL", r#"'["\ud800"]'"#, "a.meta IN b.meta", Value::Null),
+        (
+            "CAST('[1,2]' AS BLOB)",
+            "'[[1,2]]'",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\u0061"'"#,
+            r#"'["\ud800a"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST(x'6122ff' AS TEXT)",
+            "CAST(x'5b22615c22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "CAST(x'5b22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800"'"#,
+            r#"'["\uD800"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\udc00\udcff"'"#,
+            "CAST(x'22ff22' AS TEXT)",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "CAST(x'ff' AS TEXT)",
+            "x'ff'",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "CAST(x'22ff22' AS TEXT)",
+            "CAST(x'5b22ff225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\udc00"'"#,
+            "CAST(x'5b22ff5c7564633030225d' AS TEXT)",
+            "a.meta IN b.meta",
+            Value::Boolean(false),
+        ),
+        (
+            r#"'"a' || char(9) || 'b"'"#,
+            r#"'["a\tb"]'"#,
+            "a.meta IN b.meta",
+            Value::Boolean(false),
+        ),
+    ] {
+        db.execute_batch(&format!(
+            "UPDATE doc SET meta={a} WHERE id=1; UPDATE doc SET meta={b} WHERE id=2"
+        ))
+        .unwrap();
+        let q = format!("MATCH (a:doc), (b:doc) WHERE a.id = 1 AND b.id = 2 RETURN {test}");
+        let got = db.cypher(&q, &[]).map(|r| r.to_values()[0][0].clone());
+        if !matches!(&got, Ok(value) if value == &want) {
+            wrong.push(format!("{a} {b}: {q} {got:?}, expected {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

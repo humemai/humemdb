@@ -2562,9 +2562,14 @@ fn refuse_uri(name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIST_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Register the functions that the SQL of a Cypher program calls (`humemdb_cypher::functions`).
 fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
-    use humemdb_cypher::functions::{Arg, FUNCTIONS, Out};
+    use humemdb_cypher::functions::{Arg, FUNCTIONS, JSON_IN, JsonInList, Out};
     use rusqlite::functions::FunctionFlags;
     use rusqlite::types::{Value as S, ValueRef};
 
@@ -2573,17 +2578,41 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
         | FunctionFlags::SQLITE_INNOCUOUS;
     for f in FUNCTIONS {
         let call = f.call;
-        conn.create_scalar_function(f.name, i32::from(f.arity), flags, move |ctx| {
+        conn.create_scalar_function(f.name, f.sqlite_arity(), flags, move |ctx| {
             let args: Vec<Arg<'_>> = (0..ctx.len())
                 .map(|i| match ctx.get_raw(i) {
                     ValueRef::Null => Arg::Null,
                     ValueRef::Integer(i) => Arg::Integer(i),
                     ValueRef::Real(r) => Arg::Real(r),
-                    ValueRef::Text(t) => std::str::from_utf8(t).map_or(Arg::Blob(t), Arg::Text),
+                    ValueRef::Text(t) => Arg::sql_text(f.name, t),
                     ValueRef::Blob(b) => Arg::Blob(b),
                 })
                 .collect();
-            match call(&args) {
+            let result = if f.name == JSON_IN
+                && let [
+                    subject,
+                    Arg::Text(list),
+                    mode @ (Arg::Integer(_) | Arg::Null),
+                ] = args.as_slice()
+            {
+                let written = !matches!(mode, Arg::Null);
+                let cached = ctx.get_or_create_aux(1, |_| {
+                    #[cfg(test)]
+                    LIST_DECODES.set(LIST_DECODES.get() + 1);
+                    Ok::<_, rusqlite::Error>(JsonInList::prepare(list, written))
+                })?;
+                match cached.as_ref() {
+                    Some(items) if items.matches_encoding(written) => items.contains(*subject),
+                    _ => {
+                        #[cfg(test)]
+                        LIST_DECODES.set(LIST_DECODES.get() + 1);
+                        call(&args)
+                    }
+                }
+            } else {
+                call(&args)
+            };
+            match result {
                 Ok(Out::Null) => Ok(S::Null),
                 Ok(Out::Integer(i)) => Ok(S::Integer(i)),
                 Ok(Out::Real(r)) => Ok(S::Real(r)),
@@ -6805,6 +6834,98 @@ fn notice(n: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
+
+    #[test]
+    fn computed_jsonb_membership_does_not_duplicate_a_large_subject() {
+        let schema = "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON)";
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&conn).unwrap();
+        conn.execute_batch(schema).unwrap();
+        let text = format!("[{}0]", "1,".repeat(1_200));
+        conn.execute("INSERT INTO doc VALUES (1, jsonb(?1))", [&text])
+            .unwrap();
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 4096)
+            .unwrap();
+        let query = "MATCH (d:doc) RETURN coalesce(d.meta, d.meta) IN ['x', [1]] AS found";
+        let plan = db.explain(query, &[]).unwrap();
+        let sql = plan.steps[0].sql.as_ref().unwrap();
+        assert_eq!(
+            conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn stored_membership_values_need_no_combined_sqlite_string() {
+        let schema = "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON)";
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&conn).unwrap();
+        conn.execute_batch(schema).unwrap();
+        let text = format!("[{}0]", "\"\" ,".repeat(900));
+        conn.execute("INSERT INTO doc VALUES (1, ?1)", [&text])
+            .unwrap();
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 4096)
+            .unwrap();
+        for values in ["d.meta", "d.meta, d.meta", "d.meta, id(d)"] {
+            let query = format!("MATCH (d:doc) RETURN [1] IN [{values}] AS found");
+            let plan = db.explain(&query, &[]).unwrap();
+            let sql = plan.steps[0].sql.as_ref().unwrap();
+            assert_eq!(
+                conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn json_membership_reuses_only_constant_lists() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t(x, items);
+            INSERT INTO t VALUES ('[1]', '[[1]]'), ('[2]', '[[3]]'), ('[3]', '[[3]]');",
+        )
+        .unwrap();
+        for (expr, hit, miss) in [
+            ("humemdb_json_in(x, ?1, NULL)", "[[1]]", "[[4]]"),
+            (
+                "humemdb_json_in(x, json_array(json_array(humemdb_json_item(?1))), 1)",
+                "[1]",
+                "[4]",
+            ),
+        ] {
+            let mut query = db.prepare(&format!("SELECT sum({expr}) FROM t")).unwrap();
+            for (input, expected) in [(hit, 1), (miss, 0)] {
+                super::LIST_DECODES.set(0);
+                let count = query.query_row([input], |r| r.get::<_, i64>(0)).unwrap();
+                assert_eq!(count, expected);
+                assert_eq!(super::LIST_DECODES.get(), 1, "{expr}");
+            }
+        }
+        let count = db
+            .query_row(
+                "SELECT sum(humemdb_json_in(x, items, NULL)) FROM t",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        let large = format!("[{}[2]]", "[0],".repeat(17_000));
+        super::LIST_DECODES.set(0);
+        let count = db
+            .query_row(
+                "SELECT sum(humemdb_json_in(x, ?1, NULL)) FROM t",
+                [large],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(super::LIST_DECODES.get(), 1);
+    }
 
     /// A waiter for a connection that is woken as its time is up passes the wake-up on (#998).
     #[test]

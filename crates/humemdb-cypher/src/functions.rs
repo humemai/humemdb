@@ -30,6 +30,20 @@ pub enum Arg<'a> {
     Real(f64),
     Text(&'a str),
     Blob(&'a [u8]),
+    /// SQLite TEXT that is not UTF-8, distinct from a BLOB in membership.
+    InvalidText(&'a [u8]),
+}
+
+impl<'a> Arg<'a> {
+    pub fn sql_text(function: &str, bytes: &'a [u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(t) => Self::Text(t),
+            Err(_) if matches!(function, JSON_IN | JSON_IN_ITEM | JSON_IN_VALUES) => {
+                Self::InvalidText(bytes)
+            }
+            Err(_) => Self::Blob(bytes),
+        }
+    }
 }
 
 /// A result, as SQLite takes it.
@@ -49,7 +63,7 @@ impl From<Arg<'_>> for Out {
             Arg::Integer(i) => Out::Integer(i),
             Arg::Real(f) => Out::Real(f),
             Arg::Text(s) => Out::Text(s.into()),
-            Arg::Blob(b) => Out::Blob(b.into()),
+            Arg::Blob(b) | Arg::InvalidText(b) => Out::Blob(b.into()),
         }
     }
 }
@@ -110,6 +124,17 @@ pub struct Function {
     pub name: &'static str,
     pub arity: u8,
     pub call: fn(&[Arg<'_>]) -> Result<Out, Raised>,
+}
+
+impl Function {
+    /// SQLite takes -1 for a variable number of arguments.
+    pub fn sqlite_arity(&self) -> i32 {
+        if self.name == JSON_IN_VALUES {
+            -1
+        } else {
+            i32::from(self.arity)
+        }
+    }
 }
 
 /// `toLower()`.
@@ -195,6 +220,14 @@ pub const NUMBER_ONLY: &str = "humemdb_number_only";
 /// answer null unless another element already differs, and lists of other lengths, or maps of
 /// other keys, differ (#821).
 pub const JSON_EQUAL: &str = "humemdb_json_equal";
+/// `IN` over JSON values. A null third argument means the list has its own JSON
+/// types. A written list passes chunks of SQL values and either 1 or chunks of
+/// untyped candidates to compare by their exact SQL values.
+pub const JSON_IN: &str = "humemdb_json_in";
+/// The decoded and raw subject, the JSON candidate count, JSON candidates, then SQL candidates.
+pub const JSON_IN_VALUES: &str = "humemdb_json_in_values";
+/// Preserve SQL text (including JSON subtypes) and blobs inside a written list.
+pub const JSON_IN_ITEM: &str = "humemdb_json_item";
 
 /// The number of characters of a text, a NUL character counted (SQLite's `length()` stops at one).
 pub const TEXT_LENGTH: &str = "humemdb_text_length";
@@ -329,6 +362,66 @@ fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
         .ok_or_else(|| type_error(NOT_TEMPORAL))
 }
 
+/// A decoded second argument of [`JSON_IN`]. SQLite can retain it for the
+/// current statement while the argument stays constant.
+pub struct JsonInList {
+    written: bool,
+    items: Vec<json::Value>,
+}
+
+impl JsonInList {
+    /// A malformed or unusual value falls back to the ordinary
+    /// short-circuiting comparison.
+    pub fn prepare(list: &str, written: bool) -> Option<Self> {
+        let json::Value::List(mut items) = json::parse(list).ok()? else {
+            return None;
+        };
+        if written {
+            let mut values = Vec::new();
+            for item in items {
+                let json::Value::List(chunk) = item else {
+                    return None;
+                };
+                for y in chunk {
+                    values.push(json::unpack(y, true).ok()?);
+                }
+            }
+            items = values;
+        }
+        Some(Self { written, items })
+    }
+
+    /// An argument can keep its bytes while a direct SQL caller switches
+    /// between the written and bound encodings. Only reuse the same format.
+    pub fn matches_encoding(&self, written: bool) -> bool {
+        self.written == written
+    }
+
+    /// Compare a subject against this list. Mixed SQL and JSON lists have
+    /// an additional argument and use the ordinary function instead.
+    pub fn contains(&self, subject: Arg<'_>) -> Result<Out, Raised> {
+        let x = json_subject(subject)?;
+        let mut found = Some(false);
+        for item in &self.items {
+            match json::equal(&x, item).map_err(refused)? {
+                Some(true) => return Ok(Out::Integer(1)),
+                None => found = None,
+                Some(false) => {}
+            }
+        }
+        Ok(found.map_or(Out::Null, |v| Out::Integer(v.into())))
+    }
+}
+
+fn json_subject(a: Arg<'_>) -> Result<json::Value, Raised> {
+    match a {
+        Arg::Blob(b) => Ok(json::Value::Blob(b.to_vec())),
+        Arg::InvalidText(b) => Ok(json::Value::InvalidText(b.to_vec())),
+        Arg::Text(t) => json::candidate(t).map_err(refused),
+        other => json::side(other),
+    }
+}
+
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
     Function {
@@ -411,22 +504,106 @@ pub const FUNCTIONS: &[Function] = &[
         name: JSON_EQUAL,
         arity: 2,
         call: |a| {
-            // a column declared JSON holds what SQL wrote: a number, or text that is not JSON,
-            // is the value that a read gives, so it is unequal to every list and map (#1026)
-            let side = |v| match v {
-                Arg::Null => Ok(None),
-                Arg::Text(t) => json::stored(t).map(Some).map_err(refused),
-                Arg::Integer(i) => Ok(Some(json::Value::Int(i))),
-                Arg::Real(f) => Ok(Some(json::Value::Real(f))),
-                Arg::Blob(_) => Err(refused("compare lists and maps that are JSON text")),
-            };
-            let (Some(x), Some(y)) = (side(a[0])?, side(a[1])?) else {
+            let (x, y) = (json::side(a[0])?, json::side(a[1])?);
+            Ok(json::equal(&x, &y)
+                .map_err(refused)?
+                .map_or(Out::Null, |v| Out::Integer(v.into())))
+        },
+    },
+    Function {
+        name: JSON_IN_ITEM,
+        arity: 1,
+        call: |a| {
+            Ok(match a[0] {
+                Arg::Text(t) => Out::Text(format!("t{t}")),
+                Arg::InvalidText(b) | Arg::Blob(b) => {
+                    let mut text = String::new();
+                    text.push(if matches!(a[0], Arg::Blob(_)) {
+                        'b'
+                    } else {
+                        'o'
+                    });
+                    text.extend(b.iter().copied().map(char::from));
+                    Out::Text(text)
+                }
+                other => other.into(),
+            })
+        },
+    },
+    Function {
+        name: JSON_IN_VALUES,
+        arity: 0,
+        call: |a| {
+            let [first, raw, Arg::Integer(count), rest @ ..] = a else {
                 return Ok(Out::Null);
             };
-            Ok(match json::equal(&x, &y).map_err(refused)? {
-                Some(b) => Out::Integer(i64::from(b)),
-                None => Out::Null,
-            })
+            let Some((items, plain)) = usize::try_from(*count)
+                .ok()
+                .and_then(|n| rest.split_at_checked(n))
+            else {
+                return Ok(Out::Null);
+            };
+            let x = json_subject(*first)?;
+            let mut answer = Out::Integer(0);
+            for item in items {
+                match json::equal(&x, &json_subject(*item)?).map_err(refused)? {
+                    Some(true) => return Ok(Out::Integer(1)),
+                    None => answer = Out::Null,
+                    Some(false) => {}
+                }
+            }
+            if !plain.is_empty() {
+                let sql = |v| match v {
+                    Arg::Text(t) => Ok(json::Value::Text(t.to_owned())),
+                    _ => json_subject(v),
+                };
+                let raw = sql(if *raw == Arg::Null { *first } else { *raw })?;
+                for item in plain {
+                    match json::equal(&raw, &sql(*item)?).map_err(refused)? {
+                        Some(true) => return Ok(Out::Integer(1)),
+                        None => answer = Out::Null,
+                        Some(false) => {}
+                    }
+                }
+            }
+            Ok(answer)
+        },
+    },
+    Function {
+        name: JSON_IN,
+        arity: 3,
+        call: |a| {
+            let written = !matches!(a[2], Arg::Null);
+            let mut plain_subject = None;
+            let x = match a[0] {
+                Arg::Text(t) if matches!(a[2], Arg::Text(_)) => {
+                    let (value, raw) = json::mixed_subject(t).map_err(refused)?;
+                    plain_subject = Some(raw);
+                    value
+                }
+                other => json_subject(other)?,
+            };
+            let list = match a[1] {
+                Arg::Text(t) => t.as_bytes(),
+                Arg::InvalidText(bytes) if !written => bytes,
+                _ => return Ok(Out::Null),
+            };
+            let mut found = json::member(&x, list, written, true).map_err(refused)?;
+            if let Arg::Text(plain) = a[2]
+                && found != Some(true)
+            {
+                let other = json::member(
+                    plain_subject.as_ref().unwrap_or(&x),
+                    plain.as_bytes(),
+                    true,
+                    false,
+                )
+                .map_err(refused)?;
+                if other != Some(false) {
+                    found = other;
+                }
+            }
+            Ok(found.map_or(Out::Null, |v| Out::Integer(v.into())))
         },
     },
     Function {
@@ -438,7 +615,7 @@ pub const FUNCTIONS: &[Function] = &[
             // a real is cut towards zero and stays inside the integers, as Neo4j gives
             Arg::Real(f) => Ok(Out::Integer(f as i64)),
             Arg::Text(t) => Ok(text_to_integer(t)?.map_or(Out::Null, Out::Integer)),
-            Arg::Blob(_) => Err(type_error(
+            Arg::Blob(_) | Arg::InvalidText(_) => Err(type_error(
                 "toInteger() takes a number, a boolean, or a string",
             )),
         },
@@ -451,7 +628,9 @@ pub const FUNCTIONS: &[Function] = &[
             Arg::Integer(i) => Ok(Out::Real(i as f64)),
             Arg::Real(f) => Ok(Out::Real(f)),
             Arg::Text(t) => Ok(text_to_float(t)?.map_or(Out::Null, Out::Real)),
-            Arg::Blob(_) => Err(type_error("toFloat() takes a number or a string")),
+            Arg::Blob(_) | Arg::InvalidText(_) => {
+                Err(type_error("toFloat() takes a number or a string"))
+            }
         },
     },
     Function {
@@ -1046,6 +1225,9 @@ mod json {
         Int(i64),
         Real(f64),
         Text(String),
+        Blob(Vec<u8>),
+        Opaque(String),
+        InvalidText(Vec<u8>),
         List(Vec<Value>),
         /// A map with each key once. A repeated key keeps its first value, which is what SQLite's
         /// `json_extract` reads for the same text (the other paths of a property see that value),
@@ -1073,16 +1255,26 @@ mod json {
             s: text,
             b: text.as_bytes(),
             i: 0,
+            lone_surrogate: false,
         };
         let v = p.value(0)?;
         p.skip();
-        if p.i == p.b.len() { Ok(v) } else { Err(SYNTAX) }
+        if p.i != p.b.len() {
+            return Err(SYNTAX);
+        }
+        if p.lone_surrogate {
+            return Err(SURROGATE);
+        }
+        Ok(v)
     }
 
     struct Parser<'a> {
         s: &'a str,
         b: &'a [u8],
         i: usize,
+        // A bad escape only makes an otherwise valid document opaque.
+        // Keep checking the syntax so a plain string retains its spelling.
+        lone_surrogate: bool,
     }
 
     impl Parser<'_> {
@@ -1120,7 +1312,7 @@ mod json {
                 b'n' if self.word("null") => Ok(Value::Null),
                 b't' if self.word("true") => Ok(Value::Bool(true)),
                 b'f' if self.word("false") => Ok(Value::Bool(false)),
-                b'"' => self.text().map(Value::Text),
+                b'"' => self.text(depth == 0).map(Value::Text),
                 b'[' => {
                     self.i += 1;
                     let mut out = Vec::new();
@@ -1145,7 +1337,7 @@ mod json {
                     }
                     loop {
                         self.skip();
-                        let k = self.text()?;
+                        let k = self.text(false)?;
                         if !self.eat(b':') {
                             return Err(SYNTAX);
                         }
@@ -1159,16 +1351,30 @@ mod json {
                         }
                     }
                 }
-                _ => self.number(),
+                _ => self.number(depth == 0),
             }
         }
 
-        fn number(&mut self) -> Result<Value, Bad> {
+        fn number(&mut self, standalone: bool) -> Result<Value, Bad> {
             let start = self.i;
             while self.i < self.b.len() && b"+-.eE0123456789".contains(&self.b[self.i]) {
                 self.i += 1;
             }
             let t = &self.s[start..self.i];
+            // A standalone spelling such as 007 is plain text. Inside a
+            // container keep the number spellings that = already accepts.
+            if standalone {
+                let unsigned = t.strip_prefix('-').unwrap_or(t);
+                if !unsigned.starts_with(|c: char| c.is_ascii_digit())
+                    || unsigned.starts_with('0')
+                        && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                    || unsigned.split_once('.').is_some_and(|(_, digits)| {
+                        !digits.starts_with(|c: char| c.is_ascii_digit())
+                    })
+                {
+                    return Err(SYNTAX);
+                }
+            }
             match t.parse::<i64>() {
                 Ok(i) => Ok(Value::Int(i)),
                 Err(_) => t.parse::<f64>().map(Value::Real).map_err(|_| SYNTAX),
@@ -1185,7 +1391,7 @@ mod json {
         }
 
         /// A text: runs between a quote and a backslash are copied as slices of the input.
-        fn text(&mut self) -> Result<String, Bad> {
+        fn text(&mut self, standalone: bool) -> Result<String, Bad> {
             if self.b.get(self.i) != Some(&b'"') {
                 return Err(SYNTAX);
             }
@@ -1197,6 +1403,9 @@ mod json {
                     self.i += 1;
                 }
                 // a quote and a backslash are ASCII: both ends of the run are on a boundary
+                if standalone && self.b[run..self.i].iter().any(|b| *b < 0x20) {
+                    return Err(SYNTAX);
+                }
                 out.push_str(&self.s[run..self.i]);
                 match self.b.get(self.i).ok_or(SYNTAX)? {
                     b'"' => {
@@ -1219,19 +1428,20 @@ mod json {
                             b'u' => {
                                 let u = self.hex4()?;
                                 let c = match u {
-                                    0xD800..=0xDBFF => {
-                                        // a high surrogate needs its low one
-                                        if !self.b[self.i..].starts_with(b"\\u") {
-                                            return Err(SURROGATE);
-                                        }
+                                    0xD800..=0xDBFF if self.b[self.i..].starts_with(b"\\u") => {
                                         self.i += 2;
                                         let lo = self.hex4()?;
                                         if !(0xDC00..=0xDFFF).contains(&lo) {
-                                            return Err(SURROGATE);
+                                            self.i -= 6;
+                                            self.lone_surrogate = true;
+                                            continue;
                                         }
                                         0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
                                     }
-                                    0xDC00..=0xDFFF => return Err(SURROGATE),
+                                    0xD800..=0xDFFF => {
+                                        self.lone_surrogate = true;
+                                        continue;
+                                    }
                                     u => u,
                                 };
                                 out.push(char::from_u32(c).ok_or(SYNTAX)?);
@@ -1242,6 +1452,187 @@ mod json {
                 }
             }
         }
+    }
+
+    /// A column declared JSON can also hold a number or text that is not JSON (#1026).
+    pub fn side(v: super::Arg<'_>) -> Result<Value, super::Raised> {
+        use super::Arg;
+        match v {
+            Arg::Null => Ok(Value::Null),
+            Arg::Text(t) => stored(t).map_err(super::refused),
+            Arg::Integer(i) => Ok(Value::Int(i)),
+            Arg::Real(f) => Ok(Value::Real(f)),
+            Arg::Blob(_) | Arg::InvalidText(_) => Err(super::refused(SYNTAX)),
+        }
+    }
+
+    /// A string SQLite can store but cannot decode as Unicode can still be
+    /// compared as the original text, as in ordinary SQL membership.
+    pub fn candidate(t: &str) -> Result<Value, Bad> {
+        match stored(t) {
+            // Beyond the depth limit even the syntax is unknown.
+            Err(DEEP) => Ok(Value::Opaque(t.to_owned())),
+            Err(SURROGATE) => {
+                let mut s = t.trim().as_bytes().to_vec();
+                let mut i = 0;
+                while i + 1 < s.len() {
+                    if s[i] == b'\\' {
+                        if s[i + 1] == b'u' && i + 6 <= s.len() {
+                            s[i + 2..i + 6].make_ascii_lowercase();
+                            i += 6;
+                        } else {
+                            i += 2;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                Ok(Value::Opaque(String::from_utf8(s).map_err(|_| SYNTAX)?))
+            }
+            other => other,
+        }
+    }
+
+    /// A mixed comparison packs the subject once, retaining the original
+    /// SQL value beside the decoded value when a JSONB column was read.
+    pub fn mixed_subject(text: &str) -> Result<(Value, Value), Bad> {
+        if text.starts_with('[') {
+            let Value::List(mut pair) = parse(text)? else {
+                return Err(SYNTAX);
+            };
+            let raw = unpack(pair.pop().ok_or(SYNTAX)?, false)?;
+            let value = unpack(pair.pop().ok_or(SYNTAX)?, true)?;
+            return Ok((value, raw));
+        }
+        let raw = unpack(Value::Text(text.to_owned()), false)?;
+        let value = match &raw {
+            Value::Text(t) => candidate(t)?,
+            _ => raw.clone(),
+        };
+        Ok((value, raw))
+    }
+
+    pub(super) fn unpack(y: Value, decode_text: bool) -> Result<Value, Bad> {
+        let Value::Text(t) = y else {
+            return Ok(y);
+        };
+        if let Some(b) = t.strip_prefix(['o', 'b']) {
+            let bytes = b
+                .chars()
+                .map(|c| u8::try_from(c).map_err(|_| SYNTAX))
+                .collect::<Result<_, _>>()?;
+            return Ok(if t.starts_with('o') {
+                Value::InvalidText(bytes)
+            } else {
+                Value::Blob(bytes)
+            });
+        }
+        let t = t.strip_prefix('t').ok_or(SYNTAX)?;
+        if decode_text {
+            candidate(t)
+        } else {
+            Ok(Value::Text(t.to_owned()))
+        }
+    }
+
+    /// A stored list compares the contents of a string even when those
+    /// contents cannot be decoded as UTF-8.
+    pub fn invalid_string(bytes: &[u8]) -> Value {
+        let text = bytes
+            .strip_prefix(b"\"")
+            .and_then(|s| s.strip_suffix(b"\""))
+            .unwrap_or(bytes);
+        Value::InvalidText(text.to_vec())
+    }
+
+    /// Find one array element without interpreting string bytes. SQLite can
+    /// return invalid UTF-8, and a bad string must not hide a later match.
+    fn element_end(bytes: &[u8]) -> Result<usize, Bad> {
+        let mut depth = 0;
+        let mut quoted = false;
+        let mut escaped = false;
+        for (i, &b) in bytes.iter().enumerate() {
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quoted = false;
+                }
+            } else {
+                match b {
+                    b'"' => quoted = true,
+                    b'[' | b'{' => depth += 1,
+                    b',' | b']' if depth == 0 => return Ok(i),
+                    b']' | b'}' if depth > 0 => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+        Err(SYNTAX)
+    }
+
+    /// True wins over null, and null wins over false. A written list nests chunks of
+    /// SQL values, so text there is the stored value, as on either side of equality.
+    pub fn member(
+        x: &Value,
+        list: &[u8],
+        written: bool,
+        decode_text: bool,
+    ) -> Result<Option<bool>, Bad> {
+        let mut result = Some(false);
+        let mut matches = |y: &Value| -> Result<bool, Bad> {
+            match equal(x, y)? {
+                Some(true) => return Ok(true),
+                None => result = None,
+                Some(false) => {}
+            }
+            Ok(false)
+        };
+        if !written {
+            let Some(mut items) = list.trim_ascii().strip_prefix(b"[") else {
+                return Ok(None);
+            };
+            if items.trim_ascii() == b"]" {
+                return Ok(Some(false));
+            }
+            loop {
+                let end = element_end(items)?;
+                let item = items[..end].trim_ascii();
+                if !(matches!(x, Value::List(_) | Value::Map(_)) && item.starts_with(b"\"")) {
+                    let y = match std::str::from_utf8(item) {
+                        Ok(t) => candidate(t)?,
+                        Err(_) => invalid_string(item),
+                    };
+                    if matches(&y)? {
+                        return Ok(Some(true));
+                    }
+                }
+                if items[end] == b']' {
+                    break;
+                }
+                items = &items[end + 1..];
+            }
+        } else {
+            let list = std::str::from_utf8(list).map_err(|_| SYNTAX)?;
+            let Value::List(items) = parse(list)? else {
+                return Ok(None);
+            };
+            for item in items {
+                let Value::List(chunk) = item else {
+                    return Err(SYNTAX);
+                };
+                for y in chunk {
+                    let y = unpack(y, decode_text)?;
+                    let found = matches(&y)?;
+                    if found {
+                        return Ok(Some(true));
+                    }
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Cypher's `=`: `Ok(None)` is null.
@@ -1261,6 +1652,9 @@ mod json {
             (Int(x), Real(y)) | (Real(y), Int(x)) => Some(super::int_equals_real(*x, *y)),
             (Real(x), Real(y)) => Some(x == y),
             (Text(x), Text(y)) => Some(x == y),
+            (Blob(x), Blob(y)) => Some(x == y),
+            (Opaque(x), Opaque(y)) => Some(x == y),
+            (InvalidText(x), InvalidText(y)) => Some(x == y),
             (List(x), List(y)) => {
                 if x.len() != y.len() {
                     return Ok(Some(false));
@@ -1708,6 +2102,11 @@ mod tests {
             "[",
             "[1,]",
             "{\"a\"}",
+            "007",
+            "+1",
+            ".5",
+            "1.",
+            "1.e2",
             "{\"a\":}",
             "\"\\x\"",
             "\"\\u12\"",

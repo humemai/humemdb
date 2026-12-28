@@ -32,7 +32,8 @@ done
 audit="$commit:bench/overhead/python/audit.py"
 operations=$(git -C "$repo" show "$audit" | sed -n '/^OPS = {/,/^}/s/^ *"\([a-z0-9]*\)": op_.*/\1/p' | paste -sd, -)
 [ -n "$operations" ] || { echo "no operations found in audit.py of $commit" >&2; exit 2; }
-only=${requested:-$operations}
+# HTTP needs the server on both wheels, so it is opt-in.
+only=${requested:-${operations%,http}}
 if [[ -n $requested ]]; then
     [[ $only =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "--only needs a comma-separated list of names" >&2; exit 2; }
     IFS=, read -r -a names <<<"$only"

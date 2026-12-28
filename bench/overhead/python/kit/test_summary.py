@@ -19,8 +19,8 @@ def make_kit(target, *args):
 def test_kit_operations(tmp_path, paired):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SCRIPT.parent, text=True).strip()
     commits = [commit, commit] if paired else [commit]
-    for selection in ([], ["--only", "writes,vec"]):
-        target = tmp_path / ("subset" if selection else "all")
+    for selection in ([], ["--only", "writes,vec"], ["--only", "http"]):
+        target = tmp_path / (selection[-1] if selection else "all")
         result = make_kit(target, *selection, *commits)
         assert result.returncode == 0, result.stderr
         subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=target, check=True)
@@ -28,10 +28,12 @@ def test_kit_operations(tmp_path, paired):
         assert f"K_COMMIT_A={commit if paired else ''}" in config
         assert f"K_COMMIT_B={commit}" in config
         if selection:
-            assert "K_ONLY=writes,vec" in config
+            assert f"K_ONLY={selection[-1]}" in config
         else:
             ops = (target / "audit.py").read_text().split("OPS = {", 1)[1].split("}", 1)[0]
             names = [line.split('"')[1] for line in ops.splitlines() if ": op_" in line]
+            assert "http" in names
+            names.remove("http")
             assert f"K_ONLY={','.join(names)}" in config
 
 
@@ -81,6 +83,14 @@ def test_both_slow_down(tmp_path):
     assert "| 2.00 | 1.000 | unreadable |" in result.stdout
     assert "| median | 10.0 µs | 20.0 µs | 2.000 | 2.000 | 2.000 | 0.00% | higher |" in result.stdout
     assert "| p95 | 20.0 µs | 40.0 µs | 2.000 | 2.000 | 2.000 | 0.00% | higher |" in result.stdout
+
+
+def test_http_sqlite_is_context_only(tmp_path):
+    runs = [paired(tmp_path / str(i), row(10, 1, group="http"), row(20, 1, group="http")) for i in range(2)]
+    out = report(*runs).stdout
+    assert "0 above 3 times" in out
+    assert "| 20.00 | context only | 10.00 | 2.000 | context only |" in out
+    assert out.count("| higher |") == 2
 
 
 def test_only_sqlite_changes(tmp_path):

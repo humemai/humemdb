@@ -222,6 +222,11 @@ jobs:
             --with numpy==2.5.5 --with sqlite-vec==0.1.9 --with pyarrow==26.0.1 \
             python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/speed" --scale smoke
           "$RUNNER_TEMP/uv/uv" run --no-project python bench/overhead/python/kit/summary.py "$RUNNER_TEMP/speed"
+          AUDIT_DATA="$RUNNER_TEMP/speed-data" "$RUNNER_TEMP/uv/uv" run --no-project --python 3.14 --with "$wheel" \
+            python -I bench/overhead/python/audit.py --out "$RUNNER_TEMP/http" --scale smoke --only http
+          for action in http_point http_blob_length http_batch16; do
+            grep -q "\"op\": \"$action\"" "$RUNNER_TEMP/http/results.jsonl"
+          done
       # The runner of the agent memory task set (bench/agent-tasks, #226) on this wheel, with the
       # reference statements in place of model replies. It tests the runner and scores nothing.
       - name: The agent task runner, with the reference statements as replies

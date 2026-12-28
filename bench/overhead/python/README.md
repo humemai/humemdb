@@ -11,6 +11,22 @@ uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 
 `--scale smoke` runs every operation at a few hundred rows (about a minute); CI runs it for errors and answers only, no time is read. Every result line needs a check that both sides gave the same answer (the rows a read returned, or the rows the writes left), and a difference ends the run. The arms alternate in blocks (per-call operations) or per repetition (bulk operations), the setup of a bulk operation is outside the clock, and every result line holds the median and the 95th percentile of the repetitions or calls. `schema_scan.py`, `vector_cache.py` and `explain_writes.py` are the small experiments behind the issues named below.
 
+## HTTP round trips (#1167)
+
+Use a wheel with the server and Python client (0.9.0 or later).
+
+```
+uv run --no-project -p 3.14 --with <wheel> python -I audit.py --out results/http-NAME --scale smoke --only http
+```
+
+The opt-in group starts `humemdb.testing.server` on loopback. The server start, connection validation, and loading 1,000 rows are outside the clock. Each action warms the same connection before timing 200 calls at smoke scale or 2,000 at full scale. CI checks the three actions and their answers at smoke scale.
+
+- `http_point` reads an ID by primary key.
+- `http_blob_length` reads the ID and the SQL length of a 3,072-byte blob.
+- `http_batch16` reads 16 IDs in one atomic batch. One sample covers the whole batch, including fetching its answers.
+
+The embedded `sqlite3` side executes the same statements, wrapping the 16 lookups in one transaction. Its ratio includes the cost of the network round trip and gives context only. For HTTP changes, compare the two wheels directly with the [kit](kit/README.md).
+
 ## The speed test of every common action (#945)
 
 The operations of `audit.py` cover every data model; [`kit/`](kit/README.md) runs them on a bench host and `kit/summary.py` prints one table sorted by ratio, with the actions above 3 times plain SQLite marked. The same script reads a local run: `uv run python kit/summary.py results/audit-NAME`.

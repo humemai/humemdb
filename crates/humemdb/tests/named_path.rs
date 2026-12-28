@@ -35,6 +35,72 @@ fn refusal(db: &Database, q: &str) -> String {
 }
 
 #[test]
+fn fixed_path_lists_follow_the_written_order() {
+    let db = graph();
+    let direct = "MATCH p = (a:Person)-[:KNOWS]->(b:Person) RETURN nodes(p), relationships(p)";
+    let rows = db.cypher(direct, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert!(matches!(&row[0], Value::List(nodes) if nodes.len() == 2));
+        assert!(matches!(&row[1], Value::List(rels) if rels.len() == 1));
+    }
+    let query = "MATCH p = (a:Person {id: 4})<-[r:KNOWS]-(b)<-[s:KNOWS]-(c)
+                 RETURN nodes(p), relationships(p), [a,b,c], [r,s], c.id ORDER BY c.id";
+    let rows = db.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row[0], row[2]);
+        assert_eq!(row[1], row[3]);
+    }
+}
+
+#[test]
+fn anonymous_steps_survive_with_and_repeated_nodes_keep_their_positions() {
+    let db = graph();
+    db.execute("INSERT INTO KNOWS(src, dst, w) VALUES (2,1,7)", &[])
+        .unwrap();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->()-[:KNOWS]->(a)
+             WITH nodes(p) AS ns, relationships(p) AS rs
+             RETURN ns[0].id, ns[1].id, ns[2].id, rs[0].w, rs[1].w";
+    assert_eq!(ints(&db, q), vec![vec![1, 2, 1, 1, 7]]);
+}
+
+#[test]
+fn fixed_path_can_have_only_a_node() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], rows[0][1]);
+    assert_eq!(rows[0][2], Value::List(vec![]));
+}
+
+#[test]
+fn fixed_path_optional_miss_has_null_lists() {
+    let db = graph();
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN nodes(p), relationships(p), size(nodes(p))";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Null; 3]]
+    );
+}
+
+#[test]
+fn a_node_count_needs_only_the_length() {
+    let db = graph();
+    let shortest = "MATCH p = shortestPath((a:Person {id: 1})-[:KNOWS*]->(b:Person {id: 4}))
+                    RETURN size(nodes(p))";
+    assert_eq!(ints(&db, shortest), vec![vec![3]]);
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*0..2]->(b)
+             RETURN size(nodes(p)) AS n ORDER BY n";
+    assert_eq!(
+        ints(&db, q),
+        vec![vec![1], vec![2], vec![2], vec![3], vec![3]]
+    );
+}
+
+#[test]
 fn the_length_of_each_trail_is_listed() {
     let db = graph();
     let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, length(path) AS n ORDER BY b.id, n";

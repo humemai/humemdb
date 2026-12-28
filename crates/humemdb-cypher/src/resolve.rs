@@ -182,7 +182,7 @@ pub struct Var {
     /// number or a boolean out of it is 0, where one that is not stored raises.
     pub stored: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
-    /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
+    /// the path, as an integer. A missing optional path has a null length.
     pub path: bool,
 }
 
@@ -1149,6 +1149,7 @@ fn resolve_clauses(
         text,
         m: mapping,
         vars: Vec::new(),
+        fixed_paths: BTreeMap::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         param_types,
@@ -1484,6 +1485,8 @@ struct Resolver<'a> {
     text: &'a str,
     m: &'a Mapping,
     vars: Vec<Var>,
+    /// Node and relationship bindings in traversal order, including anonymous steps.
+    fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     /// The types of the parameters' values, when the caller knows them.
@@ -2976,6 +2979,15 @@ impl Resolver<'_> {
                 }
                 None => None,
             };
+            if let Some(v) = var
+                && !p.shortest
+                && steps.iter().all(|s| s.length.is_none())
+            {
+                let nodes = std::iter::once(start).chain(steps.iter().map(|s| s.node));
+                let rels = steps.iter().map(|s| s.rel);
+                self.fixed_paths
+                    .insert(v, (nodes.collect(), rels.collect()));
+            }
             paths.push(Path {
                 start,
                 steps,
@@ -4944,10 +4956,9 @@ impl Resolver<'_> {
         Ok(Expr::Param(parameter, ty))
     }
 
-    /// The variable that holds the length of a named path, for `length(path)` and
-    /// `size(relationships(path))`. Any other use of a path (`nodes(path)`, `relationships(path)`,
-    /// `length()` of anything else) is refused here, with the fix.
-    fn path_length(&mut self, lower: &str, args: &[ast::Expr]) -> Result<Option<VarId>, Error> {
+    /// Counts need only the path length. Fixed patterns also bind each element,
+    /// so the usual list expressions can read them without another traversal.
+    fn path_function(&self, lower: &str, args: &[ast::Expr]) -> Result<Option<Expr>, Error> {
         use ast::ExprKind as K;
         let named = |this: &Self, e: &ast::Expr| -> Option<VarId> {
             match &e.kind {
@@ -4957,25 +4968,41 @@ impl Resolver<'_> {
         };
         let [arg] = args else { return Ok(None) };
         match lower {
-            "length" => match named(self, arg) {
-                Some(v) => Ok(Some(v)),
-                None => Ok(None),
-            },
+            "length" => Ok(named(self, arg).map(Expr::Var)),
             "size" => match &arg.kind {
                 K::Function {
                     name,
                     arguments,
                     distinct: false,
                     ..
-                } if name.text.eq_ignore_ascii_case("relationships") && arguments.len() == 1 => {
-                    Ok(named(self, &arguments[0]))
+                } if arguments.len() == 1 => {
+                    let Some(v) = named(self, &arguments[0]) else {
+                        return Ok(None);
+                    };
+                    match name.text.to_ascii_lowercase().as_str() {
+                        "relationships" => Ok(Some(Expr::Var(v))),
+                        "nodes" => Ok(Some(Expr::Binary(
+                            BinaryOp::Add,
+                            Box::new(Expr::Var(v)),
+                            Box::new(Expr::Int(1)),
+                        ))),
+                        _ => Ok(None),
+                    }
                 }
                 _ => Ok(None),
             },
-            "nodes" | "relationships" => match named(self, arg) {
-                Some(_) => Err(self.refuse("read.named_path", arg.span, PATH_FIX)),
-                None => Ok(None),
-            },
+            "nodes" | "relationships" => {
+                let Some(v) = named(self, arg) else {
+                    return Ok(None);
+                };
+                let Some((nodes, rels)) = self.fixed_paths.get(&v) else {
+                    return Err(self.refuse("read.named_path", arg.span, PATH_FIX));
+                };
+                let ids = if lower == "nodes" { nodes } else { rels };
+                let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
+                let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
+                Ok(Some(Expr::Case(None, vec![(present, list)], None)))
+            }
             _ => Ok(None),
         }
     }
@@ -5195,8 +5222,8 @@ impl Resolver<'_> {
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
         }
-        if let Some(v) = self.path_length(&lower, args)? {
-            return Ok(Expr::Var(v));
+        if let Some(value) = self.path_function(&lower, args)? {
+            return Ok(value);
         }
         let simple = match lower.as_str() {
             "coalesce" => Some(Func::Coalesce),

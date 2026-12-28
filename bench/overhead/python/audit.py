@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import closing
 
 import humemdb
 
@@ -154,13 +155,13 @@ def rows(n, start=0):
 class Arm:
     """One database file of one arm, opened the way a user opens it."""
 
-    def __init__(self, kind, name, durability="relaxed"):
+    def __init__(self, kind, name, durability="relaxed", conn=None):
         self.kind, self.durability = kind, durability
         self.path = os.path.join(DATA, "%s-%s.db" % (name, kind))
         for ext in ("", "-wal", "-shm"):
             if os.path.exists(self.path + ext):
                 os.remove(self.path + ext)
-        self.conn = self.open()
+        self.conn = self.open() if conn is None else conn
 
     def open(self):
         if self.kind == "hdb":
@@ -393,6 +394,55 @@ def op_writes(rec, sc):
 
         h, b = bulk(make, run_del, 3, check=rows_of("select * from m order by id"))
         rec.add(result("delete_half", n, h, b, "DELETE of about half of the rows"))
+
+
+def op_http(rec, sc):
+    """One warm loopback connection, with embedded sqlite3 as local context."""
+    from unittest.mock import patch
+
+    from humemdb.testing import server
+
+    n = 1000
+    sql = "select id from m where id=?"
+    blob = "select id, length(?) from m where id=?"
+    payload = bytes(range(256)) * 12
+
+    def point(a, i):
+        return a.conn.execute(sql, (i * 7919 % n,)).fetchone()
+
+    def length(a, i):
+        return a.conn.execute(blob, (payload, i * 7919 % n)).fetchone()
+
+    def batch(a, i):
+        keys = [(i * 7919 + j) % n for j in range(16)]
+        if a.kind == "hdb":
+            cursors = a.conn.batch([{"sql": sql, "params": [k]} for k in keys])
+            return [c.fetchone() for c in cursors]
+        with a.txn():
+            return [a.conn.execute(sql, (k,)).fetchone() for k in keys]
+
+    # The helper starts a new Python process without the audit's -I. Keep
+    # a checkout or another installation from shadowing the wheel there.
+    with (
+        patch.dict(os.environ, PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONPATH=""),
+        server(os.path.join(DATA, "server.db")) as running,
+    ):
+        remote = humemdb.connect(running.url, token=running.token)
+        with closing(remote), closing(Arm("sqlite3", "http")) as base:
+            arms = [Arm("hdb", "http", conn=remote), base]
+            for a in arms:
+                a.conn.execute("create table m(id integer primary key)")
+            insert = "insert into m values (?)"
+            params = [(k,) for k in range(n)]
+            remote.executemany(insert, params)
+            with base.txn():
+                base.conn.executemany(insert, params)
+            for op, fn, note in (
+                ("http_point", point, "point read"),
+                ("http_blob_length", length, "length of a 3072-byte argument"),
+                ("http_batch16", batch, "one atomic batch of 16 point reads"),
+            ):
+                timed_calls(rec, op, n, arms, fn, sc["calls"], note, ordered=True)
 
 
 def op_reads(rec, sc):
@@ -2312,6 +2362,7 @@ OPS = {
     "kv": op_kv,
     "timeseries": op_timeseries,
     "import": op_import,
+    "http": op_http,
 }
 
 
@@ -2319,7 +2370,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", default="smoke", choices=SCALES)
-    ap.add_argument("--only", default=",".join(OPS))
+    ap.add_argument("--only", default=",".join(op for op in OPS if op != "http"))
     args = ap.parse_args()
     # validate before anything is written: an exact op name, else every op name that starts with the token
     names = []

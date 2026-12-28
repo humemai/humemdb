@@ -355,12 +355,9 @@ pub struct JsonInList {
 }
 
 impl JsonInList {
-    /// Keep large parameters on the streaming path. A malformed or unusual
-    /// value also falls back to the ordinary short-circuiting comparison.
+    /// A malformed or unusual value falls back to the ordinary
+    /// short-circuiting comparison.
     pub fn prepare(list: &str, written: bool) -> Option<Self> {
-        if list.len() > 65_536 {
-            return None;
-        }
         let json::Value::List(mut items) = json::parse(list).ok()? else {
             return None;
         };
@@ -1261,7 +1258,7 @@ mod json {
                 b'n' if self.word("null") => Ok(Value::Null),
                 b't' if self.word("true") => Ok(Value::Bool(true)),
                 b'f' if self.word("false") => Ok(Value::Bool(false)),
-                b'"' => self.text().map(Value::Text),
+                b'"' => self.text(depth == 0).map(Value::Text),
                 b'[' => {
                     self.i += 1;
                     let mut out = Vec::new();
@@ -1286,7 +1283,7 @@ mod json {
                     }
                     loop {
                         self.skip();
-                        let k = self.text()?;
+                        let k = self.text(false)?;
                         if !self.eat(b':') {
                             return Err(SYNTAX);
                         }
@@ -1340,7 +1337,7 @@ mod json {
         }
 
         /// A text: runs between a quote and a backslash are copied as slices of the input.
-        fn text(&mut self) -> Result<String, Bad> {
+        fn text(&mut self, standalone: bool) -> Result<String, Bad> {
             if self.b.get(self.i) != Some(&b'"') {
                 return Err(SYNTAX);
             }
@@ -1352,7 +1349,7 @@ mod json {
                     self.i += 1;
                 }
                 // a quote and a backslash are ASCII: both ends of the run are on a boundary
-                if self.b[run..self.i].iter().any(|b| *b < 0x20) {
+                if standalone && self.b[run..self.i].iter().any(|b| *b < 0x20) {
                     return Err(SYNTAX);
                 }
                 out.push_str(&self.s[run..self.i]);

@@ -2603,7 +2603,11 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
                 })?;
                 match cached.as_ref() {
                     Some(items) if items.matches_encoding(written) => items.contains(*subject),
-                    _ => call(&args),
+                    _ => {
+                        #[cfg(test)]
+                        LIST_DECODES.set(LIST_DECODES.get() + 1);
+                        call(&args)
+                    }
                 }
             } else {
                 call(&args)
@@ -6864,6 +6868,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
+        let large = format!("[{}[2]]", "[0],".repeat(17_000));
+        super::LIST_DECODES.set(0);
+        let count = db
+            .query_row(
+                "SELECT sum(humemdb_json_in(x, ?1, NULL)) FROM t",
+                [large],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(super::LIST_DECODES.get(), 1);
     }
 
     /// A waiter for a connection that is woken as its time is up passes the wake-up on (#998).

@@ -709,12 +709,14 @@ fn a_parameter_of_another_type_in_the_list_keeps_the_index() {
 }
 
 #[test]
-fn membership_preserves_number_spellings_already_compared_inside_containers() {
+fn membership_preserves_spellings_already_compared_inside_containers() {
     for (stored, value) in [
         ("[+1]", "[1]"),
         ("[1.]", "[1]"),
         ("[.5]", "[0.5]"),
         (r#"{"a": +1}"#, "{a: 1}"),
+        ("[\"a\tb\"]", r"['a\tb']"),
+        ("{\"k\":\"a\tb\"}", r"{k: 'a\tb'}"),
     ] {
         let db = db(stored);
         for test in [format!("d.meta = {value}"), format!("d.meta IN [{value}]")] {

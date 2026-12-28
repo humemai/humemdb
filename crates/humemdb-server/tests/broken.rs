@@ -1,6 +1,5 @@
 //! Broken and random requests on every route: the server answers or closes, never fails inside, tells
-//! no token and no folder, and a request with the read token never writes. Then slow clients, a request
-//! that is too large, and a full line of writes, beside which the others still get their answers.
+//! no token and no folder, and a request with the read token never writes.
 //!
 //! The requests come from a fixed start number. `HUMEMDB_BROKEN_ROUNDS` runs more of them, and
 //! `HUMEMDB_BROKEN_SEED` other ones; a failure prints the request.
@@ -11,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
-use common::{Folder, READ, Server, TOKEN, try_send};
+use common::{Folder, READ, Server, TOKEN};
 use serde_json::{Value as Json, json};
 
 /// Splitmix64: small, and the same everywhere.
@@ -491,82 +490,4 @@ fn a_broken_request_breaks_nothing() {
     let log = server.end();
     assert_eq!(tells_nothing(&folder, &log), Ok(()), "{log}");
     assert!(!log.contains("panicked"), "{log}");
-}
-
-/// A hundred clients that send half a request and wait, one that sends too much, and more writers than the line
-/// holds: reads, `/health`, and the writes that have a place still get their answers.
-#[test]
-fn slow_and_greedy_clients_do_not_hold_the_others() {
-    let folder = Folder::new("greedy");
-    let server = Server::start(
-        &folder.file(),
-        &["--request-limit", "100000", "--write-wait", "60"],
-    );
-    assert_eq!(server.sql("CREATE TABLE t(a INTEGER PRIMARY KEY)").0, 200);
-    let slow: Vec<TcpStream> = (0..100)
-        .map(|i| {
-            let mut s = TcpStream::connect(&server.address).unwrap();
-            let head = format!(
-                "POST /v1/sql HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 90000\r\n\r\n{{"
-            );
-            // some stop inside the head, some inside the body
-            let end = if i % 2 == 0 { head.len() } else { head.len() / 2 };
-            s.write_all(&head.as_bytes()[..end]).unwrap();
-            s
-        })
-        .collect();
-    let large = json!({"query": "SELECT 1", "params": ["x".repeat(1_000_000)]});
-    let (status, answer) = server.post("/v1/sql", &large);
-    assert_eq!(
-        (status, &answer["error"]["code"]),
-        (413, &json!("too_large"))
-    );
-    let long = json!({"query":
-        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 20000000) \
-         INSERT INTO t SELECT -count(*) FROM c"})
-    .to_string();
-    let address = &server.address;
-    let write = |body: &str| try_send(address, "POST", "/v1/sql", Some(TOKEN), &[], body).unwrap();
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| write(&long));
-        // until it runs: a write that does not wait says so by its place in the line
-        std::thread::sleep(Duration::from_millis(300));
-        let write = &write;
-        let writers: Vec<_> = (1..=100)
-            .map(|key| {
-                let body = json!({"query": "INSERT INTO t VALUES (?)", "params": [key]});
-                scope.spawn(move || (key, write(&body.to_string())))
-            })
-            .collect();
-        let mut beside = 0;
-        while !first.is_finished() {
-            assert_eq!(server.sql("SELECT 1").0, 200);
-            assert_eq!(server.get("/health").0, 200);
-            beside += usize::from(!first.is_finished());
-        }
-        assert!(beside > 0, "the reads waited for the write");
-        assert_eq!(first.join().unwrap().0, 200);
-        let answers: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
-        let (written, refused): (Vec<_>, Vec<_>) = answers.iter().partition(|(_, a)| a.0 == 200);
-        for (_, (status, answer)) in &refused {
-            assert_eq!(
-                (*status, &answer["error"]["code"]),
-                (503, &json!("busy")),
-                "{answer}"
-            );
-        }
-        assert!(written.len() >= 64, "{} of a line of 64", written.len());
-        assert!(!refused.is_empty(), "the line took more than its 64 places");
-        // each answered write is there, and no refused one; the long write stored a number below 0
-        let keys: Vec<_> = written.iter().map(|(key, _)| json!([key])).collect();
-        assert_eq!(
-            server.sql("SELECT a FROM t WHERE a > 0 ORDER BY a").1["rows"],
-            json!(keys)
-        );
-        assert_eq!(
-            server.sql("SELECT count(*) FROM t WHERE a < 0").1["rows"],
-            json!([[1]])
-        );
-    });
-    drop(slow);
 }

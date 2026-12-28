@@ -682,6 +682,24 @@ fn mixed_vectors() -> Database {
     db
 }
 
+#[test]
+fn mixed_vectors_do_not_block_the_ordered_union_merge() {
+    let db = mixed_vectors();
+    let q = "MATCH (a:p)-[]->(n) RETURN n.id AS id, n.embedding AS e ORDER BY id LIMIT 10";
+    let plan = db.explain(q, &[]).unwrap();
+    let sql = plan.steps[0].sql.as_ref().unwrap();
+    let steps = db
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+        .unwrap()
+        .to_values();
+    assert!(
+        steps
+            .iter()
+            .any(|row| row[3] == Value::from("MERGE (UNION ALL)")),
+        "{sql}: {steps:?}"
+    );
+}
+
 /// A variable may read vectors of either type. Each comparison uses the type of the row (#1135).
 #[test]
 fn mixed_vector_types_round_per_row() {

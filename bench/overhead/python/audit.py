@@ -402,13 +402,14 @@ def op_http(rec, sc):
 
     n = 1000
     sql = "select id from m where id=?"
-    blob = "select id, length(payload) from m where id=?"
+    blob = "select id, length(?) from m where id=?"
+    payload = bytes(range(256)) * 12
 
     def point(a, i):
         return a.conn.execute(sql, (i * 7919 % n,)).fetchone()
 
     def length(a, i):
-        return a.conn.execute(blob, (i * 7919 % n,)).fetchone()
+        return a.conn.execute(blob, (payload, i * 7919 % n)).fetchone()
 
     def batch(a, i):
         keys = [(i * 7919 + j) % n for j in range(16)]
@@ -423,15 +424,15 @@ def op_http(rec, sc):
         with closing(remote), closing(Arm("sqlite3", "http")) as base:
             arms = [Arm("hdb", "http", conn=remote), base]
             for a in arms:
-                a.conn.execute("create table m(id integer primary key, payload blob not null)")
-            insert = "insert into m values (?,zeroblob(3072))"
+                a.conn.execute("create table m(id integer primary key)")
+            insert = "insert into m values (?)"
             params = [(k,) for k in range(n)]
             remote.executemany(insert, params)
             with base.txn():
                 base.conn.executemany(insert, params)
             for op, fn, note in (
                 ("http_point", point, "point read"),
-                ("http_blob_length", length, "length of a 3072-byte blob"),
+                ("http_blob_length", length, "length of a 3072-byte argument"),
                 ("http_batch16", batch, "one atomic batch of 16 point reads"),
             ):
                 timed_calls(rec, op, n, arms, fn, sc["calls"], note, ordered=True)

@@ -22,7 +22,7 @@ uv run --no-project -p 3.14 --with <wheel> python -I audit.py --out results/http
 The opt-in group starts `humemdb.testing.server` on loopback. The server start, connection validation, and loading 1,000 rows are outside the clock. Each action warms the same connection before timing 200 calls at smoke scale or 2,000 at full scale. CI checks the three actions and their answers at smoke scale.
 
 - `http_point` reads an ID by primary key.
-- `http_blob_length` reads the ID and the SQL length of a 3,072-byte blob.
+- `http_blob_length` sends a 3,072-byte blob with each lookup and reads the ID and the length of the argument.
 - `http_batch16` reads 16 IDs in one atomic batch. One sample covers the whole batch, including fetching its answers.
 
 The embedded `sqlite3` side executes the same statements, wrapping the 16 lookups in one transaction. Its ratio includes the cost of the network round trip and gives context only. For HTTP changes, compare the two wheels directly with the [kit](kit/README.md).

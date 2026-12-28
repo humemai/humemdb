@@ -347,6 +347,69 @@ fn date_part(a: &[Arg<'_>]) -> Result<Out, Raised> {
         .ok_or_else(|| type_error(NOT_TEMPORAL))
 }
 
+/// A decoded second argument of [`JSON_IN`]. SQLite can retain it for the
+/// current statement while the argument stays constant.
+pub struct JsonInList {
+    written: bool,
+    items: Vec<json::Value>,
+}
+
+impl JsonInList {
+    /// Keep large parameters on the streaming path. A malformed or unusual
+    /// value also falls back to the ordinary short-circuiting comparison.
+    pub fn prepare(list: &str, written: bool) -> Option<Self> {
+        if list.len() > 65_536 {
+            return None;
+        }
+        let json::Value::List(mut items) = json::parse(list).ok()? else {
+            return None;
+        };
+        if written {
+            let mut values = Vec::new();
+            for item in items {
+                let json::Value::List(chunk) = item else {
+                    return None;
+                };
+                for y in chunk {
+                    values.push(json::unpack(y, true).ok()?);
+                }
+            }
+            items = values;
+        }
+        Some(Self { written, items })
+    }
+
+    /// An argument can keep its bytes while a direct SQL caller switches
+    /// between the written and bound encodings. Only reuse the same format.
+    pub fn matches_encoding(&self, written: bool) -> bool {
+        self.written == written
+    }
+
+    /// Compare a subject against this list. Mixed SQL and JSON lists have
+    /// an additional argument and use the ordinary function instead.
+    pub fn contains(&self, subject: Arg<'_>) -> Result<Out, Raised> {
+        let x = json_subject(subject)?;
+        let mut found = Some(false);
+        for item in &self.items {
+            match json::equal(&x, item).map_err(refused)? {
+                Some(true) => return Ok(Out::Integer(1)),
+                None => found = None,
+                Some(false) => {}
+            }
+        }
+        Ok(found.map_or(Out::Null, |v| Out::Integer(v.into())))
+    }
+}
+
+fn json_subject(a: Arg<'_>) -> Result<json::Value, Raised> {
+    match a {
+        Arg::Blob(b) => Ok(json::Value::Blob(b.to_vec())),
+        Arg::InvalidText(b) => Ok(json::Value::InvalidText(b.to_vec())),
+        Arg::Text(t) => json::candidate(t).map_err(refused),
+        other => json::side(other),
+    }
+}
+
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
     Function {
@@ -462,15 +525,12 @@ pub const FUNCTIONS: &[Function] = &[
             let written = !matches!(a[2], Arg::Null);
             let mut plain_subject = None;
             let x = match a[0] {
-                Arg::Blob(b) => json::Value::Blob(b.to_vec()),
-                Arg::InvalidText(b) => json::Value::InvalidText(b.to_vec()),
                 Arg::Text(t) if matches!(a[2], Arg::Text(_)) => {
                     let (value, raw) = json::mixed_subject(t).map_err(refused)?;
                     plain_subject = Some(raw);
                     value
                 }
-                Arg::Text(t) => json::candidate(t).map_err(refused)?,
-                other => json::side(other)?,
+                other => json_subject(other)?,
             };
             let list = match a[1] {
                 Arg::Text(t) => t.as_bytes(),
@@ -1401,7 +1461,7 @@ mod json {
         Ok((value, raw))
     }
 
-    fn unpack(y: Value, decode_text: bool) -> Result<Value, Bad> {
+    pub(super) fn unpack(y: Value, decode_text: bool) -> Result<Value, Bad> {
         let Value::Text(t) = y else {
             return Ok(y);
         };

@@ -161,6 +161,8 @@ A value stored in a property of an open node or relationship, or in a JSON colum
 
 An empty list parameter is no values: `UNWIND $l AS x` then writes nothing, and `[x IN $l | x * 2]` is `[]`.
 
+For lists and maps, `IN` compares values just as `=` does. For example, `n.meta IN [[1, 2]]` matches both `[1,2]` and `[1, 2]` in a JSON column. A text index distinguishes those spellings, so HumemDB may scan the rows for this comparison. Scalar membership such as `n.id IN [1, 2]` can still use an index.
+
 | Refused | Write instead |
 |---|---|
 | `collect()` or another aggregation inside the brackets, as in `[x IN collect(n) \| x.name]` | `WITH collect(n) AS ns RETURN [x IN ns \| x.name]` |

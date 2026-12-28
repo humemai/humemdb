@@ -2562,9 +2562,14 @@ fn refuse_uri(name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIST_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Register the functions that the SQL of a Cypher program calls (`humemdb_cypher::functions`).
 fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
-    use humemdb_cypher::functions::{Arg, FUNCTIONS, Out};
+    use humemdb_cypher::functions::{Arg, FUNCTIONS, JSON_IN, JsonInList, Out};
     use rusqlite::functions::FunctionFlags;
     use rusqlite::types::{Value as S, ValueRef};
 
@@ -2583,7 +2588,27 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
                     ValueRef::Blob(b) => Arg::Blob(b),
                 })
                 .collect();
-            match call(&args) {
+            let result = if f.name == JSON_IN
+                && let [
+                    subject,
+                    Arg::Text(list),
+                    mode @ (Arg::Integer(_) | Arg::Null),
+                ] = args.as_slice()
+            {
+                let written = !matches!(mode, Arg::Null);
+                let cached = ctx.get_or_create_aux(1, |_| {
+                    #[cfg(test)]
+                    LIST_DECODES.set(LIST_DECODES.get() + 1);
+                    Ok::<_, rusqlite::Error>(JsonInList::prepare(list, written))
+                })?;
+                match cached.as_ref() {
+                    Some(items) if items.matches_encoding(written) => items.contains(*subject),
+                    _ => call(&args),
+                }
+            } else {
+                call(&args)
+            };
+            match result {
                 Ok(Out::Null) => Ok(S::Null),
                 Ok(Out::Integer(i)) => Ok(S::Integer(i)),
                 Ok(Out::Real(r)) => Ok(S::Real(r)),
@@ -6805,6 +6830,41 @@ fn notice(n: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
+
+    #[test]
+    fn json_membership_reuses_only_constant_lists() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE t(x, items);
+            INSERT INTO t VALUES ('[1]', '[[1]]'), ('[2]', '[[3]]'), ('[3]', '[[3]]');",
+        )
+        .unwrap();
+        for (expr, hit, miss) in [
+            ("humemdb_json_in(x, ?1, NULL)", "[[1]]", "[[4]]"),
+            (
+                "humemdb_json_in(x, json_array(json_array(humemdb_json_item(?1))), 1)",
+                "[1]",
+                "[4]",
+            ),
+        ] {
+            let mut query = db.prepare(&format!("SELECT sum({expr}) FROM t")).unwrap();
+            for (input, expected) in [(hit, 1), (miss, 0)] {
+                super::LIST_DECODES.set(0);
+                let count = query.query_row([input], |r| r.get::<_, i64>(0)).unwrap();
+                assert_eq!(count, expected);
+                assert_eq!(super::LIST_DECODES.get(), 1, "{expr}");
+            }
+        }
+        let count = db
+            .query_row(
+                "SELECT sum(humemdb_json_in(x, items, NULL)) FROM t",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 
     /// A waiter for a connection that is woken as its time is up passes the wake-up on (#998).
     #[test]

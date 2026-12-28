@@ -869,12 +869,22 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 On the development branch, a SQL column can declare its precision and dimensions before it has an index. `vector(N)` holds float32 values and `halfvec(N)` holds float16 values. Both accept 1 to 4096 dimensions. On a new table, the index inherits the column's shape, even when the table is empty.
 
-```sql
-CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3));
-CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops)
-    WITH (quantization_bits = 4);
-INSERT INTO docs VALUES (1, vector16('[0.1, 0.9, 0.0]'));
-SELECT typeof(embedding), length(embedding) FROM docs;
+```python
+sized = humemdb.connect(":memory:")
+sized.executescript(
+    """
+    CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3));
+    CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops)
+        WITH (quantization_bits = 4);
+    INSERT INTO docs VALUES (1, vector16('[0.1, 0.9, 0.0]'));
+    """
+)
+print(sized.execute("SELECT typeof(embedding), length(embedding) FROM docs").fetchall())
+sized.close()
+```
+
+```text
+[('blob', 7)]
 ```
 
 The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.

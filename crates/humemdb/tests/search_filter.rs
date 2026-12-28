@@ -260,6 +260,10 @@ fn a_shape_that_is_not_built_is_refused_with_its_fix() {
     let db = open(1000, false);
     for (query, fix) in [
         (
+            "MATCH p = (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $e LIMIT 3) RETURN nodes(p)",
+            "one node pattern with one label",
+        ),
+        (
             "OPTIONAL MATCH (m:memory) SEARCH m IN (VECTOR INDEX mem_vec FOR $e LIMIT 3) RETURN m.id",
             "one node pattern with one label",
         ),

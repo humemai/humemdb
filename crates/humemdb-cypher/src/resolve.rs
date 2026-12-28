@@ -2762,7 +2762,8 @@ impl Resolver<'_> {
             }
             _ => false,
         };
-        if !shape {
+        // SEARCH binds the ranked entity and score, but no path length.
+        if !shape || pattern.variable.is_some() {
             return Err(refuse(self, pattern.span, SEARCH_SHAPE_FIX));
         }
         if !s.vector {
@@ -3744,6 +3745,9 @@ impl Resolver<'_> {
                 e = Expr::Var(it.var);
             } else if aggregating || distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
+                if !self.fixed_paths.is_empty() && !scoped(&e, &items, &new) {
+                    self.sort_path_sizes(&mut e, &items);
+                }
                 if !scoped(&e, &items, &new)
                     || !reads
                         .iter()
@@ -4956,6 +4960,40 @@ impl Resolver<'_> {
         Ok(Expr::Param(parameter, ty))
     }
 
+    fn path_list(&self, v: VarId, nodes: bool) -> Option<Expr> {
+        let (ns, rs) = self.fixed_paths.get(&v)?;
+        let ids = if nodes { ns } else { rs };
+        let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
+        let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
+        Some(Expr::Case(None, vec![(present, list)], None))
+    }
+
+    /// A sort after DISTINCT can see the projected list but no longer the
+    /// path length that size(nodes(p)) or size(relationships(p)) usually reads.
+    fn sort_path_sizes(&self, e: &mut Expr, items: &[Item]) {
+        if items.iter().any(|i| i.expr == *e) {
+            return;
+        }
+        let count = match e {
+            Expr::Var(v) => Some((*v, false)),
+            Expr::Binary(BinaryOp::Add, a, b) if **b == Expr::Int(1) => match **a {
+                Expr::Var(v) => Some((v, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((v, nodes)) = count
+            && let Some(list) = self.path_list(v, nodes)
+            && let Some(item) = items.iter().find(|i| i.expr == list)
+        {
+            *e = Expr::Call(Func::Size, vec![Expr::Var(item.var)]);
+            return;
+        }
+        for child in children_mut(e) {
+            self.sort_path_sizes(child, items);
+        }
+    }
+
     /// Counts need only the path length. Fixed patterns also bind each element,
     /// so the usual list expressions can read them without another traversal.
     fn path_function(&self, lower: &str, args: &[ast::Expr]) -> Result<Option<Expr>, Error> {
@@ -4995,13 +5033,9 @@ impl Resolver<'_> {
                 let Some(v) = named(self, arg) else {
                     return Ok(None);
                 };
-                let Some((nodes, rels)) = self.fixed_paths.get(&v) else {
-                    return Err(self.refuse("read.named_path", arg.span, PATH_FIX));
-                };
-                let ids = if lower == "nodes" { nodes } else { rels };
-                let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
-                let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
-                Ok(Some(Expr::Case(None, vec![(present, list)], None)))
+                self.path_list(v, lower == "nodes")
+                    .map(Some)
+                    .ok_or_else(|| self.refuse("read.named_path", arg.span, PATH_FIX))
             }
             _ => Ok(None),
         }

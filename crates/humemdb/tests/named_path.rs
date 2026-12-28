@@ -66,6 +66,39 @@ fn anonymous_steps_survive_with_and_repeated_nodes_keep_their_positions() {
 }
 
 #[test]
+fn named_paths_survive_writes() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'
+             RETURN nodes(p), relationships(p), size(nodes(p))";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(matches!(&row[0], Value::List(ns) if ns.len() == 2));
+        assert!(matches!(&row[1], Value::List(rs) if rs.len() == 1));
+        assert_eq!(row[2], Value::Integer(2));
+    }
+}
+
+#[test]
+fn distinct_keeps_anonymous_nodes_read_through_the_path() {
+    let db = graph();
+    let q = "MATCH p = (:Person) UNWIND nodes(p) AS n RETURN DISTINCT n.id ORDER BY n.id";
+    assert_eq!(ints(&db, q), vec![vec![1], vec![2], vec![3], vec![4]]);
+}
+
+#[test]
+fn a_projected_path_list_can_be_sorted_by_its_size() {
+    let db = graph();
+    db.execute("UPDATE KNOWS SET w = rowid", &[]).unwrap();
+    for f in ["nodes", "relationships"] {
+        let q = format!(
+            "MATCH p = (a:Person)-[:KNOWS]->(b) RETURN DISTINCT {f}(p) ORDER BY size({f}(p))"
+        );
+        assert_eq!(db.cypher(&q, &[]).unwrap().to_values().len(), 4, "{q}");
+    }
+}
+
+#[test]
 fn fixed_path_can_have_only_a_node() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";

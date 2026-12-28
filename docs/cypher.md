@@ -227,6 +227,8 @@ print(result.data())
 
 On the development branch, `nodes(p)` and `relationships(p)` return lists for a path with each step written out. In `MATCH p = (a:person)-[:knows]->(b:person) RETURN nodes(p), relationships(p)`, the first list contains the two nodes and the second contains the relationship. Elements have the same form as in an explicit list such as `[a, b]`. The order follows the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. Both lists are null when an `OPTIONAL MATCH` finds no path.
 
+As with an explicit list, `DISTINCT` compares the returned values. Two relationships with identical properties can therefore give the same list. Include a unique property when you need to distinguish them.
+
 Use `size(nodes(p))` to count the nodes on any supported path, including a variable-length path or a shortest path. It reads the path length and adds one, without building a list.
 
 Name a path to read how many relationships it has. `length(path)` and `size(relationships(path))` are the same number, and they work in `RETURN`, `WITH`, `WHERE`, `ORDER BY`, and inside aggregates. A variable-length path gives one row for each path, and no relationship is used twice in one path, as in Neo4j. `shortestPath()` finds the shortest path between two nodes, with or without an upper bound, any relationship types, and either direction or both.

@@ -7304,7 +7304,8 @@ fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet
         .collect();
     paths
         .iter()
-        .filter(|p| p.steps.is_empty())
+        // Even an anonymous node can be read through nodes(p).
+        .filter(|p| p.steps.is_empty() && p.var.is_none())
         .map(|p| p.start)
         .filter(|v| {
             b.vars[*v].hidden

@@ -2757,6 +2757,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             Clause::Match { paths, .. } => {
                 for p in paths {
                     out.insert(p.start);
+                    out.extend(p.var);
                     for s in &p.steps {
                         out.extend([s.rel, s.node]);
                     }

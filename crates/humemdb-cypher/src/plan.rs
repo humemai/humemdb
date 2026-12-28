@@ -4720,6 +4720,19 @@ impl Planner<'_> {
             let Some(q) = self.matched(a) else {
                 return Ok(None);
             };
+            // A fixed path's list is guarded for OPTIONAL MATCH. Compare
+            // the bound entities before converting them to property maps.
+            if let Expr::Case(None, branches, None) = b
+                && let [(present, list @ Expr::List(_))] = branches.as_slice()
+                && let Expr::IsNull(true, length) = present
+                && matches!(length.as_ref(), Expr::Var(v) if self.b.vars[*v].path)
+            {
+                return Ok(Some(SExpr::Case {
+                    subject: None,
+                    branches: vec![(self.value(present)?, self.binary_plain(op, a, list)?)],
+                    otherwise: None,
+                }));
+            }
             if let Expr::List(items) = b {
                 // a list written out holds the variables themselves, compared by key
                 if items

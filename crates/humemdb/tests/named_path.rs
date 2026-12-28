@@ -113,6 +113,23 @@ fn grouping_by_length_does_not_group_the_anonymous_steps() {
 }
 
 #[test]
+fn path_membership_compares_entities_and_preserves_a_missing_list() {
+    let db = graph();
+    let empty = "MATCH p = (a:Person {id: 1}) MATCH ()-[r:KNOWS]->()
+                 WHERE NOT r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, empty), vec![vec![4]]);
+    let found = "MATCH p = (a:Person)-[r:KNOWS]->(b)-[:KNOWS]->(c)
+                 WHERE r IN relationships(p) AND c IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, found), vec![vec![3]]);
+    let miss = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+                RETURN a IN nodes(p)";
+    assert_eq!(
+        db.cypher(miss, &[]).unwrap().to_values(),
+        vec![vec![Value::Null]]
+    );
+}
+
+#[test]
 fn fixed_path_can_have_only_a_node() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";

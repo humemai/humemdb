@@ -1,6 +1,6 @@
 //! pgvector's `CREATE INDEX ... USING hnsw|ivfflat (col vector_*_ops)` (#617) is read as HumemDB's
 //! own `CREATE VECTOR INDEX`: the method word is an alias, the operator class sets the metric, a
-//! `WITH (...)` list is refused with the fix, and the record names the real index.
+//! `WITH (...)` list accepts only the code width, and the record names the real index.
 
 use humemdb::{Database, Value};
 
@@ -142,7 +142,7 @@ fn the_catalog_and_explain_name_the_real_method_never_hnsw() {
 }
 
 #[test]
-fn a_with_list_is_refused_with_the_fix() {
+fn unsupported_build_options_are_refused_with_the_fix() {
     for with in ["WITH (m = 16, ef_construction = 64)", "WITH (lists = 100)"] {
         let db = db();
         let e = err(

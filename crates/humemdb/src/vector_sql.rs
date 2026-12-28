@@ -72,7 +72,7 @@ pub(crate) fn register(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
 // ---------------------------------------------------------------- tokens
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum K {
+pub(crate) enum K {
     Word,
     Quoted,
     Str,
@@ -82,11 +82,11 @@ enum K {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tok {
-    kind: K,
-    s: usize,
-    e: usize,
-    depth: i32,
+pub(crate) struct Tok {
+    pub(crate) kind: K,
+    pub(crate) s: usize,
+    pub(crate) e: usize,
+    pub(crate) depth: i32,
 }
 
 #[cfg(test)]
@@ -141,7 +141,7 @@ fn param_end(b: &[u8], i: usize, cast: bool) -> Option<usize> {
 }
 
 /// The tokens of `sql`, without its comments; `None` for a text that ends inside one of them.
-fn tokens(sql: &str) -> Option<Vec<Tok>> {
+pub(crate) fn tokens(sql: &str) -> Option<Vec<Tok>> {
     #[cfg(test)]
     TOKENIZED.with(|n| n.set(n.get() + sql.len()));
     let b = sql.as_bytes();
@@ -258,7 +258,7 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
     (depth == 0).then_some(out)
 }
 
-fn is_word(sql: &str, t: &Tok, w: &str) -> bool {
+pub(crate) fn is_word(sql: &str, t: &Tok, w: &str) -> bool {
     t.kind == K::Word && sql[t.s..t.e].eq_ignore_ascii_case(w)
 }
 
@@ -282,7 +282,7 @@ fn ident(sql: &str, t: &Tok) -> Option<String> {
 }
 
 /// An identifier token, or the text in single quotes that SQLite takes where it expects a name.
-fn name_of(sql: &str, t: &Tok) -> Option<String> {
+pub(crate) fn name_of(sql: &str, t: &Tok) -> Option<String> {
     match t.kind {
         K::Str if sql.as_bytes()[t.s] == b'\'' => Some(sql[t.s + 1..t.e - 1].replace("''", "'")),
         _ => ident(sql, t),
@@ -1425,7 +1425,7 @@ fn check_cast(name: &str) -> Result<(), Message> {
 }
 
 /// The `)` that closes the `(` at `open`.
-fn closing(toks: &[Tok], open: usize) -> Option<usize> {
+pub(crate) fn closing(toks: &[Tok], open: usize) -> Option<usize> {
     (open + 1..toks.len())
         .find(|&i| toks[i].kind == K::Punct(b')') && toks[i].depth == toks[open].depth)
 }
@@ -1839,7 +1839,8 @@ pub(crate) struct CreateIndex {
     pub if_not_exists: bool,
     pub cosine: bool,
     pub dimensions: Option<i64>,
-    pub vector_type: VectorType,
+    pub vector_type: Option<VectorType>,
+    pub quantization_bits: Option<u8>,
     /// The name was not written: PostgreSQL's `<table>_<column>_idx`, or the next free one
     /// (`..._idx1`, `..._idx2`), is picked inside the schema write (#630).
     pub generated_name: bool,
@@ -1851,12 +1852,19 @@ pub(crate) fn is_create_index(sql: &str) -> bool {
 }
 
 const CREATE_FIX: &str = "write CREATE VECTOR INDEX [IF NOT EXISTS] name ON table(column) WITH \
-    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16'), where each option \
+    (metric = 'cosine' or 'l2', dimensions = N, type = 'float32' or 'float16', quantization_bits = 8), where each option \
     may be left out (cosine; the dimensions of the first vector in the column; float32)";
 
 /// `None` when the statement is not `CREATE VECTOR INDEX name ON ...`; `Some(Err)` when it is but
 /// is malformed.
 pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, Message>> {
+    // Every execute passes here. Skip tokenization entirely for reads and writes.
+    if !crate::after_comments(sql)
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("create"))
+    {
+        return None;
+    }
     // comments are skipped: `CREATE INDEX ... USING hnsw (...) /* note */` is the same statement
     let toks = tokens(sql)?;
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
@@ -1882,7 +1890,7 @@ pub(crate) fn parse_create_index(sql: &str) -> Option<Result<CreateIndex, Messag
 }
 
 const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column \
-    vector_cosine_ops) with no WITH clause (HumemDB picks its own parameters; vector_l2_ops for \
+    vector_cosine_ops) optionally followed by WITH (quantization_bits = 8) (vector_l2_ops for \
     Euclidean, halfvec_cosine_ops and halfvec_l2_ops for float16 vectors), or \
     CREATE VECTOR INDEX name ON table(column) WITH (metric = 'cosine' or 'l2')";
 
@@ -1890,7 +1898,7 @@ const PGVECTOR_FIX: &str = "write CREATE INDEX name ON table USING hnsw (column 
 /// vector_cosine_ops|vector_l2_ops|halfvec_cosine_ops|halfvec_l2_ops)` (#617), read as
 /// `CREATE VECTOR INDEX name ON table(column) WITH (metric = ..., type = ...)`. SQLite's `CREATE INDEX` has no `USING`, so only a statement that SQLite
 /// cannot parse is read: the method word is an alias and chooses no algorithm, the operator class
-/// sets the metric and the type, and a `WITH (...)` list is refused, never ignored. `None` for a `CREATE INDEX`
+/// sets the metric and the type. Only HumemDB's code width is configurable. `None` for a `CREATE INDEX`
 /// without `USING` after the table name (SQLite's own statement).
 fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, Message>> {
     let w = |i: usize, want: &str| toks.get(i).is_some_and(|t| is_word(sql, t, want));
@@ -1962,14 +1970,6 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         return Some(bad("an index covers one column"));
     }
     i += 5;
-    if w(i, "with") {
-        return Some(bad(
-            "the WITH options (m, ef_construction, lists) are refused, not ignored: drop the WITH clause",
-        ));
-    }
-    if !(toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len())) {
-        return Some(bad("nothing may follow the column list"));
-    }
     let generated_name = name.is_none();
     let name = match name {
         Some(n) => n,
@@ -1978,16 +1978,23 @@ fn parse_pgvector_index(sql: &str, toks: &[Tok]) -> Option<Result<CreateIndex, M
         }
         None => format!("{table}_{column}_idx"),
     };
-    Some(Ok(CreateIndex {
-        name,
-        table,
-        column,
-        if_not_exists,
-        cosine,
-        dimensions: None,
-        vector_type,
-        generated_name,
-    }))
+    Some(parse_index_options(
+        sql,
+        toks,
+        i,
+        CreateIndex {
+            name,
+            table,
+            column,
+            if_not_exists,
+            cosine,
+            dimensions: None,
+            vector_type: Some(vector_type),
+            quantization_bits: None,
+            generated_name,
+        },
+        true,
+    ))
 }
 
 fn parse_create_rest(
@@ -2015,16 +2022,35 @@ fn parse_create_rest(
         return Err(bad("an index covers one column"));
     }
     i += 3;
-    let mut out = CreateIndex {
+    let out = CreateIndex {
         name,
         table,
         column,
         if_not_exists,
         cosine: true,
         dimensions: None,
-        vector_type: VectorType::Float32,
+        vector_type: None,
+        quantization_bits: None,
         generated_name: false,
     };
+    parse_index_options(sql, toks, i, out, false)
+}
+
+fn parse_index_options(
+    sql: &str,
+    toks: &[Tok],
+    mut i: usize,
+    mut out: CreateIndex,
+    pg: bool,
+) -> Result<CreateIndex, Message> {
+    let bad = |what: &str| {
+        if pg {
+            Message::with_fix(format!("CREATE INDEX ... USING: {what}: "), PGVECTOR_FIX)
+        } else {
+            Message::with_fix(format!("CREATE VECTOR INDEX: {what}: "), CREATE_FIX)
+        }
+    };
+    let p = |i: usize, c: u8| toks.get(i).is_some_and(|t| t.kind == K::Punct(c));
     if toks.get(i).is_none() || (p(i, b';') && i + 1 == toks.len()) {
         return Ok(out);
     }
@@ -2046,6 +2072,20 @@ fn parse_create_rest(
         let value = toks.get(i + 2).ok_or_else(|| bad("expected a value"))?;
         let text = &sql[value.s..value.e];
         match (key.as_str(), value.kind) {
+            ("quantization_bits", _) => {
+                if out.quantization_bits.is_some() {
+                    return Err(bad("quantization_bits was specified twice"));
+                }
+                out.quantization_bits = match text.parse::<u8>() {
+                    Ok(bits @ (1 | 2 | 4 | 8)) => Some(bits),
+                    _ => return Err(bad("quantization_bits must be 1, 2, 4 or 8")),
+                };
+            }
+            _ if pg => {
+                return Err(bad(
+                    "only quantization_bits is supported here: drop the WITH clause or specify only quantization_bits",
+                ));
+            }
             ("metric", K::Str) => {
                 match text[1..text.len() - 1].trim().to_ascii_lowercase().as_str() {
                     "cosine" => out.cosine = true,
@@ -2056,10 +2096,11 @@ fn parse_create_rest(
                 }
             }
             ("type", K::Str) => {
-                out.vector_type =
+                out.vector_type = Some(
                     VectorType::named(text[1..text.len() - 1].trim()).ok_or_else(|| {
                         bad(&format!("unknown type {text}: use 'float32' or 'float16'"))
-                    })?;
+                    })?,
+                );
             }
             ("dimensions", K::Num) => match text.parse::<i64>() {
                 Ok(d) if (1..=4096).contains(&d) => out.dimensions = Some(d),
@@ -2068,7 +2109,7 @@ fn parse_create_rest(
             _ => {
                 return Err(bad(&format!(
                     "unknown option {key} (or a value of the wrong type): the options are \
-                     metric = '...', dimensions = N, and type = '...'"
+                     metric = '...', dimensions = N, type = '...', and quantization_bits = N"
                 )));
             }
         }
@@ -2093,20 +2134,48 @@ fn parse_create_rest(
 /// n.column`), once the label and the dimensions are known.
 pub(crate) fn cypher_of(c: &CreateIndex, label: &str, property: &str, dimensions: i64) -> String {
     let q = |s: &str| format!("`{}`", s.replace('`', "``"));
+    let mut options = String::new();
+    if let Some(ty) = c.vector_type {
+        options.push_str(&format!(", `vector.type`: '{}'", ty.name()));
+    }
+    if let Some(bits) = c.quantization_bits {
+        options.push_str(&format!(", `vector.quantization.bits`: {bits}"));
+    }
     format!(
         "CREATE VECTOR INDEX {} {}FOR (n:{}) ON n.{} OPTIONS {{indexConfig: {{`vector.dimensions`: \
-         {dimensions}, `vector.similarity_function`: '{}', `vector.type`: '{}'}}}}",
+         {dimensions}, `vector.similarity_function`: '{}'{options}}}}}",
         q(&c.name),
         "IF NOT EXISTS ",
         q(label),
         q(property),
         if c.cosine { "cosine" } else { "euclidean" },
-        c.vector_type.name()
     )
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeated_parameterized_writes_and_plain_reads_skip_the_vector_tokenizer() {
+        let db = crate::Database::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE plain(v TEXT); CREATE TABLE typed(v halfvec(2))")
+            .unwrap();
+        let arg = [crate::Value::from("[1,2]")];
+        for sql in [
+            "INSERT INTO plain VALUES (?1)",
+            "INSERT INTO typed VALUES (vector16(?1))",
+        ] {
+            db.execute(sql, &arg).unwrap();
+            db.execute(sql, &arg).unwrap();
+            TOKENIZED.with(|n| n.set(0));
+            for _ in 0..10 {
+                db.execute(sql, &arg).unwrap();
+                db.query("SELECT v FROM plain WHERE rowid = 1", &[])
+                    .unwrap();
+            }
+            assert_eq!(TOKENIZED.with(|n| n.get()), 0, "{sql}");
+        }
+    }
+
     #[test]
     fn the_join_word_scan_reads_the_edges_of_a_text() {
         for sql in [

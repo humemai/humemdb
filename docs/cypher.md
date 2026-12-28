@@ -865,9 +865,42 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 `vectors` is a keyword-only argument of `cypher()`, so a query parameter of that name goes in the `parameters` dict.
 
+### Vector storage and index codes
+
+On the development branch, a SQL column can declare its precision and dimensions before it has an index. `vector(N)` holds float32 values and `halfvec(N)` holds float16 values. Both accept 1 to 4096 dimensions. On a new table, the index inherits the column's shape, even when the table is empty.
+
+```python
+sized = humemdb.connect(":memory:")
+sized.executescript(
+    """
+    CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3));
+    CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops)
+        WITH (quantization_bits = 4);
+    INSERT INTO docs VALUES (1, vector16('[0.1, 0.9, 0.0]'));
+    """
+)
+print(sized.execute("SELECT typeof(embedding), length(embedding) FROM docs").fetchall())
+sized.close()
+```
+
+```text
+[('blob', 7)]
+```
+
+The result is `blob` and `7`. HumemDB stores a sized column with SQLite BLOB affinity and a check on the packed values. For SQL writes, bind a packed blob or convert a JSON array with `vector_from_json(x)` for float32 or `vector16(x)` for float16. A plain string fails the check. JSON Lines imports use the declared precision automatically. Existing tables are never converted on open. The plain `BLOB` form below remains available.
+
+The index has a separate setting for the MinMax codes used during search. It defaults to 8 bits per dimension. The experimental widths 1, 2, and 4 can reduce code size and recall. Final ranking uses the stored vectors. Changing code width requires recreating the index and leaves stored values alone.
+
+| Index declaration | Example of the width option |
+|---|---|
+| SQL `CREATE VECTOR INDEX` or the pgvector spelling above | `WITH (quantization_bits = 4)` |
+| Cypher `CREATE VECTOR INDEX` | ``OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}`` |
+
+These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
+
 ### Half-size vectors: float16
 
-From 0.9.0 a vector index can hold 16-bit floats instead of 32-bit ones. A vector then takes `2 × dimensions + 1` bytes instead of `4 × dimensions`: for 768 numbers, 1,537 bytes instead of 3,072. Each number keeps about 3 digits instead of 7. You choose when you make the index: `type = 'float16'` in SQL, or `` `vector.type`: 'float16' `` in Cypher. Without it the type is `float32`.
+From 0.9.0 a vector index can hold 16-bit floats instead of 32-bit ones. A vector then takes `2 × dimensions + 1` bytes instead of `4 × dimensions`: for 768 numbers, 1,537 bytes instead of 3,072. Each number keeps about 3 digits instead of 7. For a plain `BLOB` column, choose `type = 'float16'` in SQL or `` `vector.type`: 'float16' `` in Cypher when creating the index. The default for a plain `BLOB` is `float32`.
 
 ```python
 half = humemdb.connect(":memory:")
@@ -986,7 +1019,7 @@ The form is `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector [WHERE f
 - The `MATCH` is one node pattern with one label and no properties, for the table that the index covers. A `SEARCH` after `OPTIONAL MATCH` or a longer pattern, `SKIP` inside it, a name that is not a literal, and the `FULLTEXT INDEX` form are refused with their fix.
 - The filter reads the searched node, parameters, and literals. Neo4j takes equality, ranges, and `IN` joined by `AND` on the properties that the index declares with `WITH [...]`; here any condition on a property of the node passes, since SQL selects the rows, and no declaration is needed.
 - When fewer than `k` rows pass the filter, you get those rows.
-- The filter selects the rows first, and the search ranks only those. Up to 200 rows, their vectors are compared, so the hits are exact. Up to 40,000 (in an index of more than a million rows, more: 126,000 of 10 million), the search compares the 8-bit codes that are in memory and reads the vectors of the best, which finds nearly every hit. With more, it walks the graph of the index and passes over the rows that the filter does not select, for longer the smaller the share that it selects, which can miss more of them ([exact or approximate](#exact-or-approximate)). The 40,000 is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust; Python has no setting for it). An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the filter reads the table, which then takes most of the time. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes.
+- The filter selects the rows first, and the search ranks only those. Up to 200 rows, their vectors are compared, so the hits are exact. Up to 40,000 (in an index of more than a million rows, more: 126,000 of 10 million), the search compares the in-memory codes (8 bits by default) and reads the vectors of the best, which finds nearly every hit. With more, it walks the graph of the index and passes over the rows that the filter does not select, for longer the smaller the share that it selects, which can miss more of them ([exact or approximate](#exact-or-approximate)). The 40,000 is `search_scan_up_to` of the options of the database (`Options::with_search_scan_up_to` in Rust; Python has no setting for it). An equality or a range on a column with an index (`CREATE INDEX`) selects the rows through it, as in `MATCH ... WHERE`; without one, the filter reads the table, which then takes most of the time. As in `MATCH ... WHERE`, a term of the filter that can raise, such as `10 / m.w > 1`, is not evaluated for the rows an index rules out, so whether it raises can depend on the indexes.
 
 How search differs from Neo4j:
 
@@ -1295,7 +1328,7 @@ misuse: `::halfvec` is not supported: drop the cast, or write `::vector`, since 
 - PostgreSQL's `::type` cast of a value that is not a vector (`created::date`, `id::text`) is not read: HumemDB's SQL is SQLite's, which has no such cast. A statement that fails on it is refused with the SQLite form: `date(x)`, `datetime(x)`, `CAST(x AS INTEGER)`, `CAST(x AS REAL)` or `CAST(x AS TEXT)` (#618).
 - The operators have no precedence of their own: the statement is rewritten before SQLite reads it, so each operand is one name, parameter, literal, function call, or parenthesised expression. An operand beside `+`, `-`, `*`, `/`, `||`, or beside another distance operator (`a <=> b <=> c`) is refused with the fix: wrap it in parentheses. A distance compares like a number: `WHERE a <=> ? < 0.5`.
 - One difference from pgvector: the cosine distance of a zero vector is 1 here (pgvector gives NaN), so a zero vector ranks as far from every query without breaking the sort. A vector of the wrong length is an error in both.
-- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own, a DiskANN graph in tables named `humemdb_vector_<name>_...`, never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
+- pgvector's index statement is read as `CREATE VECTOR INDEX` (#617): `CREATE INDEX [IF NOT EXISTS] name ON table USING hnsw (embedding vector_cosine_ops)`, or `USING ivfflat`, or `vector_l2_ops`. SQLite's `CREATE INDEX` has no `USING`, so no SQLite statement changes its answer. The method word is an alias: it chooses no algorithm, and the index is HumemDB's own, a DiskANN graph in tables named `humemdb_vector_<name>_...`, never `hnsw`. The operator class sets the metric: `vector_cosine_ops` is `'cosine'` and `vector_l2_ops` is `'l2'`. Use `halfvec_cosine_ops` and `halfvec_l2_ops` for float16. The [code width](#vector-storage-and-index-codes) is the only supported `WITH` option. A `WITH (m = 16, ef_construction = 64)` or `WITH (lists = 100)` list is refused with the fix (drop the `WITH` clause: HumemDB picks its own parameters), never ignored. `vector_ip_ops` is refused too, since no index ranks by the inner product (`<#>` runs as an exact scan), as is any other operator class or method word.
 
 What the index changes and what it does not:
 

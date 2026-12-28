@@ -429,7 +429,7 @@ fn a_json_array_of_numbers_goes_into_an_existing_vector_column() {
         .import_file(&x, &table("m", None))
         .unwrap_err()
         .to_string();
-    assert!(e.contains("line 2") && e.contains("vector index"), "{e}");
+    assert!(e.contains("line 2") && e.contains("stores vectors"), "{e}");
     let ok = put(&d, "ok.csv", "id,embedding\n4,\"[1, 1, 0]\"\n");
     db.import_file(&ok, &table("m", None)).unwrap();
     assert_eq!(

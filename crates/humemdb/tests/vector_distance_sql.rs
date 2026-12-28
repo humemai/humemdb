@@ -541,10 +541,15 @@ fn the_index_statement_is_idempotent_and_its_errors_name_the_fix() {
         )
         .unwrap_err()
         .to_string();
-    assert!(
-        bad.contains("metric = '...', dimensions = N, and type = '...'"),
-        "{bad}"
-    );
+    for hint in [
+        "unknown option lists",
+        "metric = '...'",
+        "dimensions = N",
+        "type = '...'",
+        "quantization_bits = N",
+    ] {
+        assert!(bad.contains(hint), "{bad}");
+    }
     // an empty column has no dimensions to read: say so, and let the statement give them
     let empty = Database::open_in_memory().unwrap();
     empty

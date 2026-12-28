@@ -89,6 +89,7 @@ mod rows;
 mod shared_ptr_locks;
 mod statements;
 mod value;
+mod vector_column;
 mod vector_sql;
 #[cfg(feature = "analytics")]
 mod worth;
@@ -2529,11 +2530,18 @@ fn make_vector_index(
         dimensions: new.dimensions.and_then(|d| usize::try_from(d).ok()),
         vector_type: new.vector_type,
     };
+    let bits = humemdb_vector::CodeBits::try_from(new.quantization_bits)?;
     match &new.keys {
-        None => {
-            humemdb_vector::create_index(conn, &new.index, &new.table, &new.column, vectors, metric)
-        }
-        Some((table, column)) => humemdb_vector::create_index_over_keys(
+        None => humemdb_vector::create_index_with_bits(
+            conn,
+            &new.index,
+            &new.table,
+            &new.column,
+            vectors,
+            metric,
+            bits,
+        ),
+        Some((table, column)) => humemdb_vector::create_index_over_keys_with_bits(
             conn,
             &new.index,
             &new.table,
@@ -2541,6 +2549,7 @@ fn make_vector_index(
             &new.column,
             vectors,
             metric,
+            bits,
         ),
     }
 }
@@ -2569,6 +2578,7 @@ thread_local! {
 
 /// Register the functions that the SQL of a Cypher program calls (`humemdb_cypher::functions`).
 fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
+    vector_column::register(conn)?;
     use humemdb_cypher::functions::{Arg, FUNCTIONS, JSON_IN, JsonInList, Out};
     use rusqlite::functions::FunctionFlags;
     use rusqlite::types::{Value as S, ValueRef};
@@ -4047,6 +4057,11 @@ impl Connection {
     /// TABLE` of a table that they declared.
     fn is_graph_schema(&self, sql: &str) -> bool {
         use humemdb_cypher::graph_schema::Route;
+        // DML cannot create or drop an index. In particular a repeated parameterized
+        // INSERT should get to the statement cache without tokenizing its values.
+        if sql_kind(after_comments(sql)) != Kind::Other {
+            return false;
+        }
         // (a lookup that fails is made again where the statement runs, which gives its error)
         if vector_sql::is_create_index(sql) || !matches!(self.dropped_search_index(sql), Ok(None)) {
             return true;
@@ -4333,6 +4348,20 @@ impl Connection {
             if let Some((why, fix)) = mapping.broken_index_parts(&c.name) {
                 return Err(Error::Misuse(Message::with_fix(why, fix)));
             }
+            if let Some(requested) = c.quantization_bits
+                && let Some(bits) = mapping
+                    .search_index(&c.name)
+                    .and_then(|s| mapping.search[s].quantization_bits)
+                && bits != requested
+            {
+                return Err(Error::Misuse(Message::with_fix(
+                    format!(
+                        "index {} uses {bits} bits per dimension, requested {requested}: ",
+                        c.name
+                    ),
+                    "choose another index name or drop the index before changing quantization_bits",
+                )));
+            }
             return Ok(None);
         }
         // Cypher's statement must say IF NOT EXISTS; SQL's, as in every database, fails when the
@@ -4391,7 +4420,12 @@ impl Connection {
             .cloned()
             .unwrap_or_else(|| node.table.clone());
         let (table, column) = (node.table.clone(), property.column.clone());
-        let dimensions = match c.dimensions {
+        let declared = mapping
+            .tables
+            .get(&table)
+            .and_then(|t| t.columns.iter().find(|f| f.name == column))
+            .and_then(|f| humemdb_vector_form::stored_declaration(&f.declared));
+        let dimensions = match c.dimensions.or_else(|| declared.map(|(_, n)| n as i64)) {
             Some(d) => d,
             None => {
                 let (t, col) = (
@@ -4661,18 +4695,11 @@ impl Connection {
     /// HumemDB, since SQLite refuses them. A text that has one runs as one transaction, as a text
     /// of several statements always does.
     fn execute_batch_with(&self, sh: &Shared, sql: &str) -> Result<()> {
-        let parts = statements_of(sql);
-        if !parts.iter().any(|p| {
-            // (what a DROP INDEX drops is known when it runs: a statement before it can change that)
-            graph_ddl::is_graph_statement(p)
-                || self.is_graph_schema(p)
-                || vector_sql::dropped_index(p).is_some()
-        }) {
-            return self.execute_batch(sql);
-        }
-        // the same rule as a text without graph statements: one transaction, ended by a
-        // statement that controls transactions or that SQLite refuses inside one (#819)
-        self.run_script(&parts, |part| {
+        let mut parts = cut_statements(sql);
+        // Keep malformed parts for SQLite to diagnose, even after a valid write.
+        parts.retain(|p| !past_blanks(p).is_empty());
+        // Resolve each statement against the schema left by the preceding one.
+        let run = |part: &str| {
             if graph_ddl::is_graph_statement(part) {
                 self.property_graph(sh, part)
             } else if self.is_graph_schema(part) {
@@ -4680,9 +4707,18 @@ impl Connection {
                 // picked where the statement runs, in the transaction that holds the write
                 self.schema_statement(sh, part).map(|_| ())
             } else {
-                self.execute_batch(part)
+                let prepared = vector_column::rewrite(part)?;
+                self.conn
+                    .execute_batch(&prepared)
+                    .map_err(|e| self.sql_error_of(part, e))
             }
-        })
+        };
+        // A single statement already has SQLite's implicit transaction.
+        match parts.as_slice() {
+            [] => Ok(()),
+            [part] => run(part),
+            _ => self.run_script(&parts, run),
+        }
     }
 
     /// Run `CREATE PROPERTY GRAPH` or `DROP PROPERTY GRAPH` (#444): the statement is checked
@@ -4944,9 +4980,14 @@ impl Connection {
     /// [`Connection::prepare`] for a text whose [`Kind`] is known.
     fn prepare_as(&self, sql: &str, kind: Kind) -> Result<statements::Held<'_>> {
         self.seen.touched.store(false, Ordering::Relaxed);
+        let prepared = if kind == Kind::Other {
+            vector_column::rewrite(sql)?
+        } else {
+            std::borrow::Cow::Borrowed(sql)
+        };
         let mut st = self
             .statements
-            .take(&self.conn, sql)
+            .take(&self.conn, &prepared)
             .map_err(|e| self.sql_error_of(sql, e))?;
         if self.seen.touched.load(Ordering::Relaxed) || kind == Kind::Other {
             st.discard();

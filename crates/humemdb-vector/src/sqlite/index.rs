@@ -28,7 +28,7 @@ use rusqlite::{
 
 use super::write::listen;
 use super::{Metric, Session, Tuning, Used, check_name, fail, quoted};
-use crate::graph::{self, Coder, MAX_DEGREE, code_bytes, prepare};
+use crate::graph::{self, CodeBits, Coder, MAX_DEGREE, prepare};
 use crate::store::{Changes, History, Node, SLOTS, START, Stamp, Store, View};
 
 /// The graph starts at this many vectors that are clearly apart, see [`apart_from_all`].
@@ -41,16 +41,29 @@ const THREADS: usize = 8;
 const KEPT: i64 = 10_000;
 
 const PREFIX: &str = "humemdb_vector_";
-/// The format of an index's tables, kept in its meta table. 1 was that of the first release. An index of float16 vectors has a higher
-/// one, so that a version that does not know them refuses to write its own float32 vectors there.
-pub(super) fn format_of(vectors: VectorType) -> i64 {
+/// Versions 2 and 3 use 8-bit codes for float32 and float16 respectively.
+/// Version 4 requires an explicit vector type and a narrower code width.
+pub(super) fn format_of(vectors: VectorType, bits: CodeBits) -> i64 {
+    if bits != CodeBits::Eight {
+        return NEWEST;
+    }
     match vectors {
         VectorType::Float32 => OLDEST,
-        VectorType::Float16 => NEWEST,
+        VectorType::Float16 => FLOAT16,
     }
 }
 const OLDEST: i64 = 2;
-const NEWEST: i64 = 3;
+const FLOAT16: i64 = 3;
+// Older readers must reject packed codes even where the byte count happens to match.
+const NEWEST: i64 = 4;
+
+fn bits_for(format: i64, bits: Option<u8>) -> Option<CodeBits> {
+    match (format, bits) {
+        (OLDEST | FLOAT16, None) => Some(CodeBits::Eight),
+        (NEWEST, Some(bits)) if bits != 8 => CodeBits::try_from(bits).ok(),
+        _ => None,
+    }
+}
 /// The slots that are looked at for each written row, for a row that the table no longer has, see [`sweep`].
 const SWEEP: u32 = 8;
 
@@ -70,8 +83,9 @@ pub(super) struct Meta {
     /// 0 until the first vector is there, where the index was made without them
     pub(super) dimensions: usize,
     pub(super) metric: Metric,
-    /// that of the vectors in the column; an index that says nothing is one of float32
+    /// that of the vectors in the column; a format 2 index that says nothing is one of float32
     vector_type: VectorType,
+    bits: CodeBits,
 }
 
 impl Meta {
@@ -87,25 +101,27 @@ impl Meta {
             }
         };
         let mut q = conn
-            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'type', 'format')"))
+            .prepare_cached(&format!("SELECT k, v FROM main.{p}_meta WHERE k IN ('table', 'column', 'key', 'keys', 'keyed', 'dimensions', 'metric', 'type', 'format', 'bits')"))
             .map_err(missing)?;
         let mut rows = q.query([])?;
         let (mut table, mut column, mut key, mut dimensions, mut metric) =
             (None, None, None, 0i64, None);
         let mut format = 0i64;
+        let mut bits = None;
         let (mut keys, mut keyed) = (None, None);
-        let mut vector_type = Some(VectorType::Float32);
+        let mut vector_type = None;
         // a statement that was prepared before the table went finds that out here
         while let Some(r) = rows.next().map_err(missing)? {
             match r.get::<_, String>(0)?.as_str() {
                 "format" => format = r.get(1)?,
+                "bits" => bits = Some(r.get(1)?),
                 "table" => table = Some(r.get::<_, String>(1)?),
                 "column" => column = Some(r.get::<_, String>(1)?),
                 "key" => key = Some(r.get::<_, String>(1)?),
                 "keys" => keys = Some(r.get::<_, String>(1)?),
                 "keyed" => keyed = Some(r.get::<_, String>(1)?),
                 "dimensions" => dimensions = r.get(1)?,
-                "type" => vector_type = VectorType::named(r.get_ref(1)?.as_str()?),
+                "type" => vector_type = Some(VectorType::named(r.get_ref(1)?.as_str()?)),
                 _ => metric = Some(r.get::<_, String>(1)?),
             }
         }
@@ -119,6 +135,8 @@ impl Meta {
                 "index '{name}' was made in format {format} by an older version: drop the index and create it again"
             )));
         }
+        let vector_type =
+            vector_type.unwrap_or_else(|| (format == OLDEST).then_some(VectorType::Float32));
         let metric = match metric.as_deref() {
             Some("cosine") => Some(Metric::Cosine),
             Some("l2") => Some(Metric::L2),
@@ -130,10 +148,16 @@ impl Meta {
             key,
             usize::try_from(dimensions),
             metric.zip(vector_type),
+            bits_for(format, bits),
         ) {
-            (Some(table), Some(column), Some(key), Ok(dimensions), Some((metric, vector_type)))
-                if format == format_of(vector_type) =>
-            {
+            (
+                Some(table),
+                Some(column),
+                Some(key),
+                Ok(dimensions),
+                Some((metric, vector_type)),
+                Some(bits),
+            ) if format == format_of(vector_type, bits) => {
                 let meta = Meta {
                     p,
                     table,
@@ -143,6 +167,7 @@ impl Meta {
                     dimensions,
                     metric,
                     vector_type,
+                    bits,
                 };
                 meta.follows(conn, name)?;
                 Ok(meta)
@@ -355,7 +380,7 @@ fn coder(conn: &Connection, meta: &Meta) -> Result<Option<Arc<Coder>>> {
         .zip(scale)
         .map(|(c, scale)| {
             let center = form::decode(&c).unwrap_or_default();
-            Coder::new(meta.dimensions, meta.cosine(), center, scale)
+            Coder::new(meta.dimensions, meta.cosine(), center, scale, meta.bits)
                 .map(Arc::new)
                 .map_err(fail)
         })
@@ -366,7 +391,7 @@ fn coder(conn: &Connection, meta: &Meta) -> Result<Option<Arc<Coder>>> {
 pub(super) fn load(conn: &Connection, meta: &Meta) -> Result<Store> {
     let p = &meta.p;
     let (stamp, _) = state(conn, p)?;
-    let n = code_bytes(meta.dimensions);
+    let n = meta.bits.code_bytes(meta.dimensions);
     let mut store = Store::new(n, MAX_DEGREE);
     let mut q = conn.prepare_cached(&format!(
         "SELECT c.slot, c.id, c.code, l.links FROM main.{p}_code AS c LEFT JOIN main.{p}_link AS l USING (slot) ORDER BY c.slot"
@@ -449,7 +474,7 @@ fn since(conn: &Connection, meta: &Meta, store: &Store, seq: i64) -> Result<Opti
             })
             .optional()?;
         match row {
-            Some((node, links)) if node.code.len() == code_bytes(meta.dimensions) => {
+            Some((node, links)) if node.code.len() == meta.bits.code_bytes(meta.dimensions) => {
                 changes.load(store, slot, Some(node), links);
             }
             Some(_) => return Err(fail("a saved code of another dimension")),
@@ -531,7 +556,7 @@ impl Shared {
         )?;
         reader.busy_timeout(Duration::ZERO)?;
         reader.execute_batch("PRAGMA query_only = ON")?;
-        let store = Store::new(code_bytes(meta.dimensions), MAX_DEGREE);
+        let store = Store::new(meta.bits.code_bytes(meta.dimensions), MAX_DEGREE);
         let s = Arc::new(Shared {
             store: Arc::new(RwLock::new(store)),
             reader: Mutex::new(reader),
@@ -1123,13 +1148,15 @@ fn start(
 
     let (middle, usual) = graph::middle(&sample, meta.dimensions, cosine).map_err(fail)?;
     let scale = 1.0 / usual;
-    let coder = Arc::new(Coder::new(meta.dimensions, cosine, middle.clone(), scale).map_err(fail)?);
+    let coder = Arc::new(
+        Coder::new(meta.dimensions, cosine, middle.clone(), scale, meta.bits).map_err(fail)?,
+    );
     let start = Node {
         id: 0,
         code: coder.encode(&middle).map_err(fail)?,
     };
     let store = Arc::new(RwLock::new(Store::new(
-        code_bytes(meta.dimensions),
+        meta.bits.code_bytes(meta.dimensions),
         MAX_DEGREE,
     )));
     let mut changes = Changes::default();

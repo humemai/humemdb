@@ -117,7 +117,9 @@ pub(crate) fn read_record(db: &Connection) -> Result<Vec<Recorded>> {
     let mut rows = read_record_rows(db)?;
     rows.retain(|r| r.kind != "PROPERTY GRAPH" && r.kind != graph_schema::KIND);
     for r in rows.iter_mut().filter(|r| r.kind == "VECTOR") {
-        r.vector_type = humemdb_vector::vector_type(db, &vector_index_name(&r.name))?;
+        let index = vector_index_name(&r.name);
+        r.vector_type = humemdb_vector::vector_type(db, &index)?;
+        r.quantization_bits = Some(humemdb_vector::quantization_bits(db, &index)?);
     }
     Ok(rows)
 }
@@ -181,6 +183,7 @@ fn read_record_rows(db: &Connection) -> Result<Vec<Recorded>> {
                 object: r.get(9)?,
                 sql: r.get(10)?,
                 vector_type: Default::default(),
+                quantization_bits: None,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

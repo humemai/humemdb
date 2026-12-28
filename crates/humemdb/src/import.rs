@@ -546,6 +546,9 @@ fn bytes_decl(d: &str) -> bool {
 }
 
 fn want_of(decl: &str) -> Want {
+    if let Some((ty, _)) = humemdb_vector_form::stored_declaration(decl) {
+        return Want::Vector(ty);
+    }
     let d = decl.to_ascii_uppercase();
     if d.contains("BOOL") {
         Want::Bool
@@ -650,7 +653,7 @@ fn coerce_other(cell: Cell, want: Want) -> std::result::Result<Value, String> {
             Value::Text(numbers(s).unwrap_or_else(|| s.clone()))
         }
         (_, Want::Vector(_)) => {
-            return Err(format!("the column has a vector index: {VECTOR_CELL_FIX}"));
+            return Err(format!("the column stores vectors: {VECTOR_CELL_FIX}"));
         }
         (_, Want::Blob) => {
             return Err(

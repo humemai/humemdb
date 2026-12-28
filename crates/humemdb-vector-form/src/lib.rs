@@ -19,6 +19,36 @@ const FLOAT16: u8 = 5;
 /// What a blob that is no vector is told.
 pub const FORMS: &str = "a vector blob is 4 bytes for each number (float32), or 2 bytes for each number and one last byte 5 (float16)";
 
+/// The largest dimension accepted by a vector index.
+pub const MAX_VECTOR_DIMENSIONS: usize = 4096;
+
+/// Read a SQL column declaration `vector(N)` or `halfvec(N)`, case-insensitively.
+/// Only decimal dimensions in 1..=4096 are valid. Other types and malformed
+/// declarations return `None`.
+pub fn declaration(ty: &str) -> Option<(VectorType, usize)> {
+    let (name, size) = ty.trim().strip_suffix(')')?.split_once('(')?;
+    let vector_type = match name.trim().to_ascii_lowercase().as_str() {
+        "vector" => VectorType::Float32,
+        "halfvec" => VectorType::Float16,
+        _ => return None,
+    };
+    let size = size.trim();
+    if !size.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = size.parse().ok()?;
+    (1..=MAX_VECTOR_DIMENSIONS)
+        .contains(&n)
+        .then_some((vector_type, n))
+}
+
+/// A sized vector column created by HumemDB. The BLOB prefix gives the column
+/// binary affinity in SQLite and in the analytical copy. A bare vector(N) in
+/// an existing SQLite file has no precision constraint.
+pub fn stored_declaration(ty: &str) -> Option<(VectorType, usize)> {
+    declaration(ty.strip_prefix("BLOB ")?)
+}
+
 /// The numbers that a vector index holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VectorType {
@@ -155,6 +185,32 @@ impl std::error::Error for NotFloat16 {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_vector_columns_have_a_precision_and_dimension() {
+        assert_eq!(
+            declaration("VECTOR(4096)"),
+            Some((VectorType::Float32, 4096))
+        );
+        assert_eq!(
+            declaration(" HalfVec ( 1 ) "),
+            Some((VectorType::Float16, 1))
+        );
+        for ty in [
+            "vector",
+            "vector()",
+            "vector(0)",
+            "vector(4097)",
+            "halfvec(-1)",
+            "halfvec(+1)",
+            "vector(1,2)",
+            "vector(1) extra",
+            "vector(1 2)",
+            "blob(3)",
+        ] {
+            assert_eq!(declaration(ty), None, "{ty}");
+        }
+    }
 
     fn half(v: &[f32]) -> Vec<u8> {
         float16(v).unwrap()

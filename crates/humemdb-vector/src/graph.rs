@@ -1,4 +1,4 @@
-//! The graph algorithms of the crate `diskann` over [`View`]: [`write`] and search, with 8-bit codes. And [`build`],
+//! The graph algorithms of the crate `diskann` over [`View`]: [`write`] and search, with MinMax codes. And [`build`],
 //! which puts the rows of a whole table into the graph on several threads.
 //!
 //! The shape of the accessors (which trait does what, the element wrapper of the prune view) follows `diskann-inmem` of DiskANN
@@ -25,6 +25,7 @@ use diskann::{ANNError, ANNResult};
 use diskann_quantization::CompressInto;
 use diskann_quantization::algorithms::Transform;
 use diskann_quantization::algorithms::transforms::NullTransform;
+use diskann_quantization::bits::{Representation, Unsigned};
 use diskann_quantization::distances;
 use diskann_quantization::minmax::{Data, DataMutRef, DataRef, MinMaxQuantizer};
 use diskann_quantization::num::Positive;
@@ -46,7 +47,6 @@ const ALPHA: f32 = 1.2;
 const GRID_SCALE: f32 = 1.0;
 /// The rows around the middle of the sample whose mean is the start point.
 const AROUND: usize = 8;
-const BITS: usize = 8;
 /// Replacements of the in-place delete (the value of `diskann-inmem`).
 const REPLACEMENTS: usize = 3;
 /// The rows that a build inserts one after another before its threads start, so that there is a graph for them to walk. Rows that
@@ -82,12 +82,33 @@ pub(crate) fn prepare(mut v: Vec<f32>, cosine: bool) -> Vec<f32> {
     v
 }
 
-/// The bytes of one code.
-pub(crate) fn code_bytes(dim: usize) -> usize {
-    Data::<BITS>::canonical_bytes(dim)
+/// Bits per dimension of the graph's MinMax codes. Each code also holds its own range and
+/// compensation terms. The original vectors still determine the reported distances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeBits {
+    One = 1,
+    Two = 2,
+    Four = 4,
+    #[default]
+    Eight = 8,
 }
 
-/// 8-bit codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
+impl CodeBits {
+    pub const fn get(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn code_bytes(self, dim: usize) -> usize {
+        match self {
+            Self::One => Data::<1>::canonical_bytes(dim),
+            Self::Two => Data::<2>::canonical_bytes(dim),
+            Self::Four => Data::<4>::canonical_bytes(dim),
+            Self::Eight => Data::<8>::canonical_bytes(dim),
+        }
+    }
+}
+
+/// MinMax codes, each with a range of its own, and the distance between them. Nothing is trained: a row of any size is coded as
 /// well as the first. The codes are of a row minus a `center`, one point of the data: the distances are sums of `f32`
 /// products, which keep little of the difference between rows that are far from zero and close to each other. And they are of it times
 /// `scale`, which makes the usual distance 1: the library tells no numbers apart that are within 1e-8, and its products must not
@@ -99,6 +120,7 @@ pub(crate) fn code_bytes(dim: usize) -> usize {
 /// opposite the center.
 pub(crate) struct Coder {
     quantizer: MinMaxQuantizer,
+    bits: CodeBits,
     dim: usize,
     cosine: bool,
     center: Vec<f32>,
@@ -108,7 +130,13 @@ pub(crate) struct Coder {
 }
 
 impl Coder {
-    pub(crate) fn new(dim: usize, cosine: bool, center: Vec<f32>, scale: f64) -> ANNResult<Self> {
+    pub(crate) fn new(
+        dim: usize,
+        cosine: bool,
+        center: Vec<f32>,
+        scale: f64,
+        bits: CodeBits,
+    ) -> ANNResult<Self> {
         if center.len() != dim {
             return Err(err("a center of other dimensions"));
         }
@@ -126,6 +154,7 @@ impl Coder {
             .for_each(|x| *x = (f64::from(*x) * NOWHERE) as f32);
         Ok(Self {
             quantizer,
+            bits,
             dim,
             cosine,
             center,
@@ -147,8 +176,6 @@ impl Coder {
         if v.len() != self.dim {
             return Err(ANNError::message("wrong dimension"));
         }
-        let mut out = vec![0u8; code_bytes(self.dim)];
-        let code = DataMutRef::<BITS>::from_canonical_front_mut(&mut out, self.dim).map_err(err)?;
         let v = if self.cosine && v.iter().all(|x| *x == 0.0) {
             &self.nowhere
         } else {
@@ -162,21 +189,43 @@ impl Coder {
                 x.clamp(-LARGEST, LARGEST) as f32
             })
             .collect();
-        self.quantizer
-            .compress_into(v.as_slice(), code)
-            .map_err(err)?;
+        match self.bits {
+            CodeBits::One => self.compress::<1>(&v),
+            CodeBits::Two => self.compress::<2>(&v),
+            CodeBits::Four => self.compress::<4>(&v),
+            CodeBits::Eight => self.compress::<8>(&v),
+        }
+    }
+
+    fn compress<const BITS: usize>(&self, v: &[f32]) -> ANNResult<Arc<[u8]>>
+    where
+        Unsigned: Representation<BITS>,
+    {
+        let mut out = vec![0u8; Data::<BITS>::canonical_bytes(self.dim)];
+        let code = DataMutRef::<BITS>::from_canonical_front_mut(&mut out, self.dim).map_err(err)?;
+        self.quantizer.compress_into(v, code).map_err(err)?;
         Ok(out.into())
     }
 
     /// The library's `MinMaxL2Squared`, but for one thing: that uses the instructions of the CPU that the program is compiled for,
     /// which is any x86-64 for a wheel, and this those of the CPU it runs on.
     fn distance(&self, x: &[u8], y: &[u8]) -> Option<f32> {
-        let x = DataRef::<BITS>::from_canonical_front(x, self.dim).ok()?;
-        let y = DataRef::<BITS>::from_canonical_front(y, self.dim).ok()?;
-        let product: distances::MathematicalResult<u32> =
-            diskann_wide::arch::dispatch2(distances::InnerProduct, x.vector(), y.vector());
-        let product = product.ok()?.into_inner() as f32;
-        let (x, y) = (x.meta(), y.meta());
+        // The SIMD targets are implemented for concrete widths.
+        macro_rules! product {
+            ($bits:literal) => {{
+                let x = DataRef::<$bits>::from_canonical_front(x, self.dim).ok()?;
+                let y = DataRef::<$bits>::from_canonical_front(y, self.dim).ok()?;
+                let dot: distances::MathematicalResult<u32> =
+                    diskann_wide::arch::dispatch2(distances::InnerProduct, x.vector(), y.vector());
+                (dot.ok()?.into_inner() as f32, x.meta(), y.meta())
+            }};
+        }
+        let (product, x, y) = match self.bits {
+            CodeBits::One => product!(1),
+            CodeBits::Two => product!(2),
+            CodeBits::Four => product!(4),
+            CodeBits::Eight => product!(8),
+        };
         let product = (x.a * y.a) * product + x.n * y.b + y.n * x.b + (x.b * y.b) * self.dim as f32;
         Some(-2.0 * product + x.norm_squared + y.norm_squared)
     }
@@ -1278,21 +1327,39 @@ mod tests {
     fn the_distance_of_two_codes_is_the_one_of_the_library() {
         use diskann_quantization::minmax::MinMaxL2Squared;
         use diskann_vector::PureDistanceFunction;
-        for dim in [1, 7, 31, 32, 33, 384, 1536] {
-            let coder = Coder::new(dim, false, vec![0.0; dim], 1.0).unwrap();
-            let codes: Vec<_> = (0..20)
-                .map(|r| {
-                    let v: Vec<f32> = (0..dim)
-                        .map(|d| ((r * 7919 + d * 104_729) % 1009) as f32 / 500.0 - 1.0)
-                        .collect();
-                    coder.encode(&v).unwrap()
-                })
-                .collect();
-            for x in &codes {
-                for y in &codes {
-                    let of = |c| DataRef::<BITS>::from_canonical_front(c, dim).unwrap();
-                    let library: distances::Result<f32> = MinMaxL2Squared::evaluate(of(x), of(y));
-                    assert_eq!(coder.distance(x, y), library.ok(), "{dim}");
+        for bits in [
+            CodeBits::One,
+            CodeBits::Two,
+            CodeBits::Four,
+            CodeBits::Eight,
+        ] {
+            for dim in [1, 7, 31, 32, 33, 384, 1536] {
+                let coder = Coder::new(dim, false, vec![0.0; dim], 1.0, bits).unwrap();
+                let codes: Vec<_> = (0..20)
+                    .map(|r| {
+                        let v: Vec<f32> = (0..dim)
+                            .map(|d| ((r * 7919 + d * 104_729) % 1009) as f32 / 500.0 - 1.0)
+                            .collect();
+                        coder.encode(&v).unwrap()
+                    })
+                    .collect();
+                for x in &codes {
+                    for y in &codes {
+                        macro_rules! evaluate {
+                            ($bits:literal) => {{
+                                let of =
+                                    |c| DataRef::<$bits>::from_canonical_front(c, dim).unwrap();
+                                MinMaxL2Squared::evaluate(of(x), of(y))
+                            }};
+                        }
+                        let library: distances::Result<f32> = match bits {
+                            CodeBits::One => evaluate!(1),
+                            CodeBits::Two => evaluate!(2),
+                            CodeBits::Four => evaluate!(4),
+                            CodeBits::Eight => evaluate!(8),
+                        };
+                        assert_eq!(coder.distance(x, y), library.ok(), "{bits:?}, {dim}");
+                    }
                 }
             }
         }
@@ -1323,14 +1390,21 @@ mod tests {
                     v[1] = -n * x;
                     v
                 };
-                let coder = Coder::new(dim, false, vec![1e-45; dim], 1.0 / f64::from(x)).unwrap();
+                let coder = Coder::new(
+                    dim,
+                    false,
+                    vec![1e-45; dim],
+                    1.0 / f64::from(x),
+                    CodeBits::Eight,
+                )
+                .unwrap();
                 let code = [0.0, 0.5, 1.0].map(|n| coder.encode(&v(n)).unwrap());
                 let d = [0, 1, 2].map(|i| coder.distance(&code[2], &code[i]).unwrap());
                 assert!(d[0] > d[1] && d[1] > d[2] && d[0] < 1.1, "{x} {dim}: {d:?}");
             }
         }
         // far beyond what is usual
-        let coder = Coder::new(1024, false, vec![0.0; 1024], 1e40).unwrap();
+        let coder = Coder::new(1024, false, vec![0.0; 1024], 1e40, CodeBits::Eight).unwrap();
         let mut v = vec![0.0; 1024];
         v[0] = -9e17;
         let code = coder.encode(&v).unwrap();
@@ -1339,8 +1413,11 @@ mod tests {
 
     #[test]
     fn a_graph_without_a_free_slot_takes_no_row() {
-        let coder = Arc::new(Coder::new(2, false, vec![0.0; 2], 1.0).unwrap());
-        let store = Arc::new(RwLock::new(Store::new(code_bytes(2), MAX_DEGREE)));
+        let coder = Arc::new(Coder::new(2, false, vec![0.0; 2], 1.0, CodeBits::Eight).unwrap());
+        let store = Arc::new(RwLock::new(Store::new(
+            CodeBits::Eight.code_bytes(2),
+            MAX_DEGREE,
+        )));
         let mut changes = Changes::default();
         let code = coder.encode(&[1.0, 2.0]).unwrap();
         changes.put(SLOTS - 1, Node { id: 1, code });

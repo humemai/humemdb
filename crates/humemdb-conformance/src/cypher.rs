@@ -166,6 +166,7 @@ pub fn adapt(m: &Value) -> Adapted {
             key_table: s["key_table"].as_str().map(str::to_owned),
             columns: strings(&s["columns"]),
             tokenizer: s["tokenizer"].as_str().map(str::to_owned),
+            quantization_bits: matches!(kind, SearchKind::Vector(_)).then_some(8),
         });
     }
     out
@@ -605,6 +606,11 @@ pub fn read_record(db: &Connection) -> rusqlite::Result<Vec<Recorded>> {
         let name: String = r.get(0)?;
         let index = humemdb_cypher::vector_index_name(&name);
         Ok(Recorded {
+            quantization_bits: if r.get_ref(1)?.as_str()? == "VECTOR" {
+                Some(humemdb_vector::quantization_bits(db, &index)?)
+            } else {
+                None
+            },
             vector_type: humemdb_vector::vector_type(db, &index)?,
             name,
             kind: r.get(1)?,
@@ -667,11 +673,18 @@ pub fn make_vector_index(
         dimensions: new.dimensions.and_then(|d| usize::try_from(d).ok()),
         vector_type: new.vector_type,
     };
+    let bits = humemdb_vector::CodeBits::try_from(new.quantization_bits)?;
     match &new.keys {
-        None => {
-            humemdb_vector::create_index(db, &new.index, &new.table, &new.column, vectors, metric)
-        }
-        Some((table, column)) => humemdb_vector::create_index_over_keys(
+        None => humemdb_vector::create_index_with_bits(
+            db,
+            &new.index,
+            &new.table,
+            &new.column,
+            vectors,
+            metric,
+            bits,
+        ),
+        Some((table, column)) => humemdb_vector::create_index_over_keys_with_bits(
             db,
             &new.index,
             &new.table,
@@ -679,6 +692,7 @@ pub fn make_vector_index(
             &new.column,
             vectors,
             metric,
+            bits,
         ),
     }
 }

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, nearest, open, open_with, search};
 use humemdb_vector::{
-    Metric, VectorType, Vectors, compared_all, create_index, drop_index, vector_type,
+    CodeBits, Metric, VectorType, Vectors, compared_all, create_index, create_index_with_bits,
+    drop_index, quantization_bits, vector_type,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
@@ -1324,11 +1325,103 @@ fn a_deleted_row_leaves_nothing_in_the_file() {
 }
 
 #[test]
+fn minmax_width_is_per_index_and_survives_reopen() {
+    let dir = Dir::new("widths");
+    let c = open_with(&dir.db(), 400, 400);
+    c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    assert_eq!(quantization_bits(&c, "missing").unwrap(), 8);
+    assert!(CodeBits::try_from(3).is_err());
+    let widths = [
+        CodeBits::One,
+        CodeBits::Two,
+        CodeBits::Four,
+        CodeBits::Eight,
+    ];
+    let mut r = Rng(8);
+    for id in 1..=300 {
+        insert(&c, id, &r.vector());
+    }
+    for bits in widths {
+        let name = format!("i{}", bits.get());
+        create_index_with_bits(&c, &name, "t", "v", DIM, Metric::L2, bits).unwrap();
+    }
+    let q = r.vector();
+    insert(&c, 301, &q);
+    let check = |c: &Connection, expected: i64| {
+        for bits in widths {
+            let name = format!("i{}", bits.get());
+            assert_eq!(quantization_bits(c, &name).unwrap(), bits.get());
+            let (min, max): (i64, i64) = c.query_row(
+                &format!("SELECT min(length(code)), max(length(code)) FROM humemdb_vector_{name}_code"),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(min, max);
+            assert_eq!(min, 20 + DIM as i64 * i64::from(bits.get()) / 8);
+            let actual: (i64, f64) = c
+                .query_row(
+                    "SELECT rowid, distance FROM humemdb_vector_search(?1, ?2, 1)",
+                    params![name, blob(&q)],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(actual, (expected, 0.0));
+        }
+    };
+    check(&c, 301);
+    drop(c);
+    let c = open_with(&dir.db(), 400, 400);
+    check(&c, 301);
+    c.execute("UPDATE t SET v = ?1 WHERE id = 301", [blob(&r.vector())])
+        .unwrap();
+    insert(&c, 302, &q);
+    check(&c, 302);
+    drop(c);
+    check(&open_with(&dir.db(), 400, 400), 302);
+}
+
+#[test]
+fn malformed_widths_are_refused_by_graph_operations() {
+    let dir = Dir::new("bad-widths");
+    let (c, mut r) = filled(&dir, 300);
+    for (format, bits) in [(2, 1), (4, 3), (4, 8)] {
+        c.execute(
+            "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
+            [format],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT OR REPLACE INTO humemdb_vector_i_meta VALUES('bits', ?1)",
+            [bits],
+        )
+        .unwrap();
+        assert!(search(&c, &r.vector(), 1).is_err());
+        assert!(
+            c.execute("INSERT INTO t(id, v) VALUES(999, ?1)", [blob(&r.vector())])
+                .is_err()
+        );
+    }
+    c.execute_batch("UPDATE humemdb_vector_i_meta SET v = 2 WHERE k = 'bits'; DELETE FROM humemdb_vector_i_meta WHERE k = 'type'")
+        .unwrap();
+    assert!(search(&c, &r.vector(), 1).is_err());
+    c.execute_batch("DELETE FROM humemdb_vector_i_meta WHERE k IN ('bits', 'format')")
+        .unwrap();
+    assert_eq!(quantization_bits(&c, "i").unwrap(), 8);
+    assert!(search(&c, &r.vector(), 1).is_err());
+}
+
+#[test]
 fn an_index_of_another_format_is_refused() {
     let dir = Dir::new("newer");
     let (c, mut r) = filled(&dir, 300);
     // 3 is that of an index of float16 vectors, and this one has float32
-    for (format, says) in [(4, "newer"), (3, "damaged"), (1, "create it again")] {
+    for (format, says) in [
+        (5, "newer"),
+        (4, "damaged"),
+        (3, "damaged"),
+        (1, "create it again"),
+    ] {
         c.execute(
             "UPDATE humemdb_vector_i_meta SET v = ?1 WHERE k = 'format'",
             [format],

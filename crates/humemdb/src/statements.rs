@@ -78,6 +78,7 @@ pub(crate) struct Checked {
 
 /// One text and its statement. The statement is `None` while it is lent.
 struct Slot {
+    vector_schema: Option<(i64, i64)>,
     key: Box<str>,
     st: Option<Statement<'static>>,
     /// The names of the columns of the statement, as an `Arc` that every result shares, and the
@@ -173,7 +174,7 @@ pub(crate) struct Held<'c> {
 
 enum Origin {
     Slot(usize, u64),
-    New(Box<str>),
+    New(Box<str>, Option<(i64, i64)>),
 }
 
 impl Statements {
@@ -195,6 +196,35 @@ impl Statements {
         conn: &'c Connection,
         sql: &str,
     ) -> rusqlite::Result<Held<'c>> {
+        self.take_with(conn, sql, || Ok(std::borrow::Cow::Borrowed(sql)))
+    }
+
+    // Schema changes can make a previously ordinary column a vector. Invalidate
+    // on DDL, rather than looking up the schema on every ordinary write.
+    pub(crate) fn before_schema_change(&self, sql: &str) {
+        if matches!(
+            crate::writing_word(sql).as_deref(),
+            Some("CREATE" | "DROP" | "ALTER" | "ATTACH" | "DETACH" | "ROLLBACK")
+        ) {
+            self.inner.borrow_mut().clear();
+        }
+    }
+
+    /// Apply schema-dependent SQL extensions only on a cache miss. A changed
+    /// statement must be compiled again if a table is replaced or shadowed.
+    pub(crate) fn take_with<'c, 's>(
+        &'c self,
+        conn: &'c Connection,
+        sql: &'s str,
+        rewrite: impl FnOnce() -> rusqlite::Result<std::borrow::Cow<'s, str>>,
+    ) -> rusqlite::Result<Held<'c>> {
+        let schema = || -> rusqlite::Result<(i64, i64)> {
+            let version = |sql| conn.prepare_cached(sql)?.query_row([], |r| r.get(0));
+            Ok((
+                version("PRAGMA main.schema_version")?,
+                version("PRAGMA temp.schema_version")?,
+            ))
+        };
         let here: *const Connection = conn;
         let mut inner = self.inner.borrow_mut();
         if self.anchor.get() != here {
@@ -203,7 +233,14 @@ impl Statements {
             self.anchor.set(here);
         }
         let epoch = inner.epoch;
-        if let Some(&i) = inner.index.get(sql)
+        let hit = inner.index.get(sql).copied();
+        if let Some(i) = hit
+            && let Some(old) = inner.slots[i].as_ref().and_then(|slot| slot.vector_schema)
+            && old != schema()?
+        {
+            inner.remove(i);
+        }
+        if let Some(i) = hit
             && let Some(slot) = &mut inner.slots[i]
             && let Some(st) = slot.st.take()
         {
@@ -223,14 +260,20 @@ impl Statements {
         }
         drop(inner);
         crate::one_statement(sql)?;
-        let st = conn.prepare(sql)?;
+        let text = rewrite()?;
+        let vector_schema = if matches!(text, std::borrow::Cow::Owned(_)) {
+            Some(schema()?)
+        } else {
+            None
+        };
+        let st = conn.prepare(&text)?;
         // SAFETY: the statement is kept only in `self.inner` and in a `Held` that borrows `self`;
         // by the rules in the module documentation, `conn` is alive and in place whenever one of
         // them is run, and the slots are dropped before `conn` is closed.
         let st: Statement<'static> = unsafe { std::mem::transmute::<Statement<'c>, _>(st) };
         Ok(Held {
             cache: self,
-            from: Origin::New(Box::from(sql)),
+            from: Origin::New(Box::from(sql), vector_schema),
             st: Some(st),
             keep: true,
             columns: None,
@@ -360,7 +403,7 @@ impl Drop for Held<'_> {
             }
             // the cache was emptied while it was lent: it is dropped, never kept
             Origin::Slot(..) => {}
-            Origin::New(key) => {
+            Origin::New(key, vector_schema) => {
                 if !self.keep {
                     return;
                 }
@@ -373,6 +416,7 @@ impl Drop for Held<'_> {
                     return;
                 }
                 let slot = Some(Slot {
+                    vector_schema,
                     key: key.clone(),
                     st: Some(st),
                     columns: self.columns.take(),

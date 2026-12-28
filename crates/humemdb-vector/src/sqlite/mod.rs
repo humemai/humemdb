@@ -16,7 +16,22 @@ use humemdb_vector_form::VectorType;
 use parking_lot::{Mutex, ReentrantMutex};
 use rusqlite::{Connection, Error, OptionalExtension, Result, ffi};
 
+use crate::graph::CodeBits;
 use index::{Open, Shared};
+
+impl TryFrom<u8> for CodeBits {
+    type Error = Error;
+
+    fn try_from(bits: u8) -> Result<Self> {
+        match bits {
+            1 => Ok(Self::One),
+            2 => Ok(Self::Two),
+            4 => Ok(Self::Four),
+            8 => Ok(Self::Eight),
+            _ => Err(fail("MinMax codes use 1, 2, 4, or 8 bits per dimension")),
+        }
+    }
+}
 
 /// The function that the triggers call, once for each row of theirs that changed.
 const ROW: &str = "humemdb_vector_row";
@@ -266,7 +281,30 @@ pub fn create_index(
     vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
-    make(conn, name, table, None, column, vectors.into(), metric)
+    create_index_with_bits(conn, name, table, column, vectors, metric, CodeBits::Eight)
+}
+
+/// Like [`create_index`], with an explicit width for the graph's MinMax codes.
+/// Fewer bits reduce storage at the cost of potentially lower recall.
+pub fn create_index_with_bits(
+    conn: &Connection,
+    name: &str,
+    table: &str,
+    column: &str,
+    vectors: impl Into<Vectors>,
+    metric: Metric,
+    bits: CodeBits,
+) -> Result<()> {
+    make(
+        conn,
+        name,
+        table,
+        None,
+        column,
+        vectors.into(),
+        metric,
+        bits,
+    )
 }
 
 /// The integers that stand for the rows of a table whose key is not an `INTEGER PRIMARY KEY`.
@@ -290,6 +328,30 @@ pub fn create_index_over_keys(
     vectors: impl Into<Vectors>,
     metric: Metric,
 ) -> Result<()> {
+    create_index_over_keys_with_bits(
+        conn,
+        name,
+        table,
+        keys,
+        column,
+        vectors,
+        metric,
+        CodeBits::Eight,
+    )
+}
+
+/// Like [`create_index_over_keys`], with an explicit width for the graph's MinMax codes.
+#[allow(clippy::too_many_arguments)]
+pub fn create_index_over_keys_with_bits(
+    conn: &Connection,
+    name: &str,
+    table: &str,
+    keys: Keys<'_>,
+    column: &str,
+    vectors: impl Into<Vectors>,
+    metric: Metric,
+    bits: CodeBits,
+) -> Result<()> {
     make(
         conn,
         name,
@@ -298,6 +360,7 @@ pub fn create_index_over_keys(
         column,
         vectors.into(),
         metric,
+        bits,
     )
 }
 
@@ -340,6 +403,7 @@ fn computed(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make(
     conn: &Connection,
     name: &str,
@@ -348,6 +412,7 @@ fn make(
     column: &str,
     vectors: Vectors,
     metric: Metric,
+    bits: CodeBits,
 ) -> Result<()> {
     let dimensions = vectors.dimensions;
     check_name(name)?;
@@ -406,7 +471,10 @@ fn make(
         }
         put.execute(("metric", metric.name()))?;
         put.execute(("type", vectors.vector_type.name()))?;
-        put.execute(("format", index::format_of(vectors.vector_type)))?;
+        put.execute(("format", index::format_of(vectors.vector_type, bits)))?;
+        if bits != CodeBits::Eight {
+            put.execute(("bits", bits.get()))?;
+        }
         // which index this is, for the copies in memory: one that is made anew has another
         let incarnation: i64 = conn.query_row("SELECT random() | 1", [], |r| r.get(0))?;
         put.execute(("incarnation", incarnation))?;
@@ -481,6 +549,29 @@ pub fn vector_type(conn: &Connection, name: &str) -> Result<VectorType> {
         )
         .optional()?;
     Ok(t.and_then(|t| VectorType::named(&t)).unwrap_or_default())
+}
+
+/// Bits per dimension of an index's MinMax codes. For catalog inspection, missing or
+/// unrecognized widths default to 8. Graph reads and writes validate the format separately.
+pub fn quantization_bits(conn: &Connection, name: &str) -> Result<u8> {
+    if !has_index(conn, name)? {
+        return Ok(CodeBits::Eight.get());
+    }
+    let bits = conn
+        .query_row(
+            &format!(
+                "SELECT v FROM main.{}_meta WHERE k = 'bits'",
+                index::prefix(name)
+            ),
+            [],
+            |r| {
+                Ok(r.get::<_, u8>(0)
+                    .ok()
+                    .and_then(|b| CodeBits::try_from(b).ok()))
+            },
+        )
+        .optional()?;
+    Ok(bits.flatten().unwrap_or_default().get())
 }
 
 /// Removes an index, its triggers, and its tables. An error where there is no such index: nothing is dropped by its name alone.

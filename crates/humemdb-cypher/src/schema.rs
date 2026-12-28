@@ -516,10 +516,13 @@ const FULLTEXT_OPTIONS_FIX: &str = "a full-text index reads `fulltext.analyzer` 
 const VECTOR_TYPE_FIX: &str = "`vector.type` is the type of the numbers that a vector index \
      holds: write 'float32', the default, or 'float16', which takes half the space";
 
+const QUANTIZATION_FIX: &str = "the only quantization option is `vector.quantization.bits`: \
+     write it once as the integer 1, 2, 4, or 8, or omit it for the default of 8 bits per dimension";
+
 const VECTOR_OPTIONS_FIX: &str = "a vector index reads `vector.dimensions` (1 to 4096), \
-     `vector.similarity_function` ('cosine' or 'euclidean'), and `vector.type` ('float32' or \
-     'float16'), and ignores the vector.hnsw and \
-     vector.quantization settings; send the command without the other options";
+     `vector.similarity_function` ('cosine' or 'euclidean'), `vector.type` ('float32' or \
+     'float16'), and `vector.quantization.bits` (1, 2, 4, or 8), and ignores vector.hnsw \
+     settings; send the command without the other options";
 
 /// The table a search index ranks: a node table, or the edge table of a relationship type, whose
 /// rows are relationships. Both have a key of one column and properties, which is all the
@@ -635,7 +638,8 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
     }
     let mut similarity = Similarity::Cosine;
     let mut dimensions = None;
-    let mut vector_type = VectorType::Float32;
+    let mut vector_type = None;
+    let mut quantization_bits = None;
     let mut tokenizer = "porter unicode61";
     for (k, v) in &s.options {
         let ok = match (fulltext, k.text.as_str(), v) {
@@ -662,14 +666,21 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             }
             (false, "vector.type", SchemaValue::String(t)) => match VectorType::named(t) {
                 Some(t) => {
-                    vector_type = t;
+                    vector_type = Some(t);
                     true
                 }
                 None => return Err(refuse(query, SEARCH_ROW, k.span, VECTOR_TYPE_FIX)),
             },
-            (false, key, _) => {
-                key.starts_with("vector.hnsw.") || key.starts_with("vector.quantization.")
+            (false, "vector.quantization.bits", SchemaValue::Integer(bits))
+                if quantization_bits.is_none() && matches!(bits, 1 | 2 | 4 | 8) =>
+            {
+                quantization_bits = u8::try_from(*bits).ok();
+                true
             }
+            (false, key, _) if key.starts_with("vector.quantization.") => {
+                return Err(refuse(query, SEARCH_ROW, k.span, QUANTIZATION_FIX));
+            }
+            (false, key, _) => key.starts_with("vector.hnsw."),
             _ => false,
         };
         if !ok {
@@ -707,7 +718,29 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 "a key of the command is not a property of the mapping; map its column first",
             ));
         };
+        let declared = mapping
+            .tables
+            .get(n.table)
+            .and_then(|facts| facts.columns.iter().find(|c| c.name == p.column))
+            .and_then(|c| humemdb_vector_form::stored_declaration(&c.declared));
+        if !fulltext && let Some((ty, size)) = declared {
+            let size = i64::try_from(size).expect("a vector dimension fits in i64");
+            if vector_type.is_some_and(|t| t != ty) || dimensions.is_some_and(|d| d != size) {
+                let fix = format!(
+                    "the column {} of {} declares {} vectors of {size} dimensions: \
+                     omit `vector.type` and `vector.dimensions` or use '{}' and {size}",
+                    p.column,
+                    n.table,
+                    ty.name(),
+                    ty.name()
+                );
+                return Err(syntax::refuse_with(query, SEARCH_ROW, k.span, fix).into());
+            }
+            vector_type = Some(ty);
+            dimensions = Some(size);
+        }
         if !fulltext
+            && declared.is_none()
             && !matches!(
                 p.value_type,
                 ValueType::Json
@@ -729,6 +762,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
             columns.push(p.column.clone());
         }
     }
+    let vector_type = vector_type.unwrap_or_default();
     let name = index_name(s.name.as_ref(), s.kind, n.table, &columns, false);
     let search_table = if fulltext {
         format!("{FTS_PREFIX}{name}")
@@ -748,6 +782,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         key_table: (!direct).then(|| key_table.clone()),
         columns: columns.clone(),
         tokenizer: fulltext.then(|| tokenizer.to_owned()),
+        quantization_bits: (!fulltext).then_some(quantization_bits.unwrap_or(8)),
     };
     // SQLite names compare without regard to ASCII case, so `i` and `I` would share one search
     // table
@@ -774,12 +809,20 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
         if let Some(fix) = mapping.broken_vector_index(n.table, &columns[0]) {
             return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix.to_owned()).into());
         }
-        // an index of the name is left as it is (IF NOT EXISTS), whatever this one is over
-        if mapping
+        // IF NOT EXISTS leaves the existing index in place. An explicit width must match it.
+        if let Some(other) = mapping
             .record
             .iter()
-            .any(|r| r.name == name && r.kind == "VECTOR")
+            .find(|r| r.name == name && r.kind == "VECTOR")
         {
+            let existing = other.quantization_bits.unwrap_or(8);
+            if quantization_bits.is_some_and(|bits| bits != existing) {
+                let fix = format!(
+                    "the vector index {name} already uses {existing} bits per dimension: \
+                     use `vector.quantization.bits`: {existing}, omit it, or choose another name"
+                );
+                return Err(syntax::refuse_with(query, SEARCH_ROW, label.span, fix).into());
+            }
             return Ok(steps);
         }
         // one column holds vectors of one type, which each of its indexes reads
@@ -860,6 +903,7 @@ fn search(query: &str, s: &Schema, mapping: &Mapping) -> Result<Vec<Step>, Error
                 vector_type,
             },
             similarity,
+            quantization_bits.unwrap_or(8),
         ));
         return Ok(steps);
     }
@@ -1061,6 +1105,7 @@ fn vector_steps(
     columns: &[String],
     packed: Packed,
     similarity: Similarity,
+    quantization_bits: u8,
 ) -> Vec<Step> {
     let dimensions = packed.dimensions;
     let index = vector_index_name(name);
@@ -1101,6 +1146,7 @@ fn vector_steps(
         dimensions,
         similarity,
         vector_type: packed.vector_type,
+        quantization_bits,
     })));
     let triggers = if direct {
         // those of `humemdb-vector`, on the table itself: the record names them, so that a table
@@ -1259,7 +1305,7 @@ mod tests {
         }
     }
 
-    use crate::mapping::{NodeSource, Property, ValueType};
+    use crate::mapping::{ColumnFacts, NodeSource, Property, Recorded, TableFacts, ValueType};
     use crate::resolve::tests::sample;
     use crate::{Access, Dialect, Error, Options, Step, compile};
 
@@ -1316,6 +1362,138 @@ mod tests {
                 (u.feature, u.fix.map(|f| f.into_owned()).unwrap_or_default())
             }
             other => panic!("{q}: expected a refusal, got {other:?}"),
+        }
+    }
+
+    const CREATE_VECTOR: &str = "CREATE VECTOR INDEX v IF NOT EXISTS FOR (p:Person) ON p.name";
+
+    fn vector_query(config: &str) -> String {
+        format!("{CREATE_VECTOR} OPTIONS {{indexConfig: {{{config}}}}}")
+    }
+
+    fn vector_steps(query: &str, m: &crate::mapping::Mapping) -> Vec<Step> {
+        compile(query, m, Dialect::Sqlite, &Options::default())
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .steps
+    }
+
+    #[test]
+    fn vector_code_width_is_independent_of_stored_precision() {
+        let m = sample();
+        for bits in [1, 2, 4, 8] {
+            let query = vector_query(&format!(
+                "`vector.type`: 'float16', `vector.quantization.bits`: {bits}"
+            ));
+            let steps = vector_steps(&query, &m);
+            assert!(steps.iter().any(|s| matches!(s,
+                Step::CreateVectorIndex(v) if v.quantization_bits == bits
+                    && v.vector_type == crate::VectorType::Float16
+            )));
+        }
+        let steps = vector_steps(CREATE_VECTOR, &m);
+        assert!(steps.iter().any(|s| matches!(s,
+            Step::CreateVectorIndex(v) if v.quantization_bits == 8
+                && v.vector_type == crate::VectorType::Float32
+        )));
+    }
+
+    #[test]
+    fn explicit_unsupported_or_repeated_quantization_is_refused() {
+        let m = sample();
+        for config in [
+            "`vector.quantization.bits`: 0",
+            "`vector.quantization.bits`: 3",
+            "`vector.quantization.bits`: 257",
+            "`vector.quantization.bits`: '4'",
+            "`vector.quantization.bits`: true",
+            "`vector.quantization.type`: 'binary'",
+            "`vector.quantization.enabled`: false",
+        ] {
+            let (_, fix) = refused(&vector_query(config), &m);
+            assert!(fix.contains("vector.quantization.bits"), "{config}: {fix}");
+        }
+        for config in [
+            "`vector.quantization.bits`: 4, `vector.quantization.bits`: 2",
+            "`vector.quantization.bits`: 4.0",
+            "`vector.quantization.bits`: -1",
+        ] {
+            let q = vector_query(config);
+            assert!(
+                compile(&q, &m, Dialect::Sqlite, &Options::default()).is_err(),
+                "{q}"
+            );
+        }
+    }
+
+    #[test]
+    fn vector_width_survives_mapping_reload_and_repair() {
+        for (stored, effective) in [(None, 8), (Some(2), 2)] {
+            let mut m = sample();
+            m.record(vec![Recorded {
+                name: "v".into(),
+                kind: "VECTOR".into(),
+                table: "Person".into(),
+                columns: r#"["name"]"#.into(),
+                object_type: "table".into(),
+                object: "humemdb_vector_v_meta".into(),
+                quantization_bits: stored,
+                ..Recorded::default()
+            }]);
+            assert_eq!(m.search[0].quantization_bits, Some(effective));
+            let matching = vector_query(&format!("`vector.quantization.bits`: {effective}"));
+            for q in [CREATE_VECTOR, &matching] {
+                assert!(
+                    !vector_steps(q, &m)
+                        .iter()
+                        .any(|s| matches!(s, Step::CreateVectorIndex(_)))
+                );
+            }
+            let (_, fix) = refused(&vector_query("`vector.quantization.bits`: 4"), &m);
+            assert!(
+                fix.contains(&format!("{effective} bits per dimension")),
+                "{fix}"
+            );
+            m.check_search(&[]);
+            let fix = m.broken_index("v").unwrap();
+            assert_eq!(
+                fix.contains("quantization_bits = 2"),
+                effective == 2,
+                "{fix}"
+            );
+        }
+    }
+
+    #[test]
+    fn vector_index_uses_declared_column_shape_and_refuses_conflicts() {
+        for (declared, ty) in [
+            ("BLOB vector(3)", crate::VectorType::Float32),
+            ("BLOB halfvec(3)", crate::VectorType::Float16),
+        ] {
+            let mut m = sample();
+            m.tables.insert(
+                "Person".into(),
+                TableFacts {
+                    columns: vec![ColumnFacts {
+                        name: "name".into(),
+                        declared: declared.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            let steps = vector_steps(CREATE_VECTOR, &m);
+            assert!(steps.iter().any(|s| matches!(s,
+                Step::CreateVectorIndex(v) if v.vector_type == ty && v.dimensions == Some(3)
+            )));
+            let (_, fix) = refused(&vector_query("`vector.dimensions`: 4"), &m);
+            assert!(fix.contains("3 dimensions"), "{fix}");
+            let other = if ty == crate::VectorType::Float16 {
+                "float32"
+            } else {
+                "float16"
+            };
+            let (_, fix) = refused(&vector_query(&format!("`vector.type`: '{other}'")), &m);
+            assert!(fix.contains(ty.name()), "{fix}");
         }
     }
 

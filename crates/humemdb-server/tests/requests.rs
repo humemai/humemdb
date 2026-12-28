@@ -193,6 +193,29 @@ fn a_view_of_a_dropped_table_leaves_the_schema_readable() {
 }
 
 #[test]
+fn vector_precision_and_codes_survive_server_restart() {
+    let folder = Folder::new("vector-options");
+    {
+        let server = Server::start(&folder.file(), &[]);
+        for ddl in [
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY, embedding halfvec(3))",
+            "CREATE INDEX docs_v ON docs USING hnsw (embedding halfvec_cosine_ops) WITH (quantization_bits = 4)",
+            "INSERT INTO docs VALUES (1, '[0.1, 0.9, 0.0]')",
+        ] {
+            server.ok("/v1/sql", json!({"query": ddl}));
+        }
+    }
+    let server = Server::start(&folder.file(), &[]);
+    let sql = "SELECT typeof(embedding), length(embedding) FROM docs";
+    assert_eq!(server.sql(sql).1["rows"], json!([["blob", 7]]));
+    let query = "CREATE VECTOR INDEX docs_v IF NOT EXISTS FOR (d:docs) ON d.embedding OPTIONS {indexConfig: {`vector.quantization.bits`: 4}}";
+    server.ok("/v1/cypher", json!({"query": query}));
+    let sql =
+        "CREATE VECTOR INDEX IF NOT EXISTS docs_v ON docs(embedding) WITH (quantization_bits = 8)";
+    assert_ne!(server.sql(sql).0, 200);
+}
+
+#[test]
 fn vectors_nodes_and_relationships() {
     let folder = Folder::new("graph");
     let server = Server::start(&folder.file(), &[]);

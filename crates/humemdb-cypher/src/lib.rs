@@ -190,6 +190,8 @@ pub struct NewVectorIndex {
     pub dimensions: Option<i64>,
     pub similarity: mapping::Similarity,
     pub vector_type: VectorType,
+    /// Bits per dimension of the index's search codes, independent of stored precision.
+    pub quantization_bits: u8,
 }
 
 /// The start of the code of a [`Step::Check`] row that refuses rather than fails:

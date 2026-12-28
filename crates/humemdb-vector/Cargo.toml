@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 humemdb-vector-form = { path = "../humemdb-vector-form" }
-# DiskANN3 of Microsoft (MIT): the graph algorithms and the 8-bit codes. The four crates are released together and pinned
+# DiskANN3 of Microsoft (MIT): the graph algorithms and the MinMax codes. The four crates are released together and pinned
 # exactly; they move together, after the random tests of this crate pass on the new release.
 diskann = "=0.64.0"
 diskann-quantization = { version = "=0.64.0", default-features = false }

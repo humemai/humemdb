@@ -538,6 +538,32 @@ def test_the_read_token_only_reads(tmp_path):
         conn.close()
 
 
+def test_repeated_requests_keep_the_prefix_and_refresh_the_body_and_cookies(monkeypatch):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx2.Response(
+            200,
+            headers={"Set-Cookie": f"step={len(requests)}; Path=/"},
+            json={"columns": ["1"], "rows": [[1]], "truncated": False},
+        )
+
+    client = httpx2.Client
+    monkeypatch.setattr(httpx2, "Client", lambda **kw: client(transport=httpx2.MockTransport(respond), **kw))
+    with contextlib.closing(humemdb.connect("https://example.org/a%2Fb/db/", token="test", timeout=7)) as conn:
+        for query in ("SELECT 1 /* short */", "SELECT 1 /* longer text */"):
+            assert conn.execute(query).fetchone() == (1,)
+            assert json.loads(requests[-1].content)["query"] == query
+    assert len(requests) == 3  # Includes the opening SELECT.
+    for i, request in enumerate(requests):
+        assert request.url.raw_path == b"/a%2Fb/db/v1/sql"
+        assert request.headers["authorization"] == "Bearer test"
+        assert request.headers["content-length"] == str(len(request.content))
+        assert request.headers.get("cookie") == (f"step={i}" if i else None)
+        assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": None}
+
+
 def test_a_closed_connection_and_cursor(remote):
     closed = remote.cursor()
     closed.close()

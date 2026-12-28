@@ -122,6 +122,8 @@ The index uses plain SQL, so other SQLite programs can keep writing the table; e
 
 ## Continuous integration
 
+The [server queue tests](crates/humemdb-server/src/write_queue_tests.rs) hold a transaction open while other clients read, check health, and fill the write queue. They check which writes committed without relying on the speed of a particular machine.
+
 Ordinary pull requests aim for ten minutes of active CI time, with fifteen as the upper target. Count overlapping jobs once and report time in the queue separately. An empty compiler cache can take longer. The engine, the rest of the Rust workspace, and the fault tests run in parallel. Each platform tests the same wheel on Python 3.11 and 3.15. Linux and macOS run the two suites in parallel. Windows runs them in sequence.
 
 For each feature PR, check answers and bound work as inputs grow, for example by counting SQLite instructions. Shared CI runners test the speed report on synthetic results without latency thresholds. Use [the speed kit](bench/overhead/python/kit/README.md) with `--only` for affected operations. Include [HTTP round trips](bench/overhead/python/README.md#http-round-trips-1167) with `--only http` when changing the server or its client. Compare the base and feature commits in three runs on the same benchmark host, or record a baseline for a new operation. The full cold and warm query comparison runs on harness changes and overnight on new revisions of main. A failed nightly check opens one issue until a run passes. For weekly checks after code changes and for each release, compare wheels on the same host and inspect median and p95 latency alongside the ratios to SQLite.

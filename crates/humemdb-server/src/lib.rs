@@ -12,6 +12,8 @@ mod mcp;
 mod schema;
 mod signals;
 mod values;
+#[cfg(test)]
+mod write_queue_tests;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};

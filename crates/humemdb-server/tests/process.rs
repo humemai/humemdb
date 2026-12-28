@@ -1,4 +1,4 @@
-//! Start and stop, the line of writes, the second server, the command line, and a kill.
+//! Start and stop, the second server, the command line, and a kill.
 
 mod common;
 
@@ -10,6 +10,7 @@ use humemdb::{Database, Value};
 use serde_json::json;
 
 /// A write that runs for as long as it takes SQLite to count to `n`.
+#[cfg(unix)]
 fn slow(n: u64) -> serde_json::Value {
     json!({"query": format!(
         "INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) \
@@ -17,6 +18,7 @@ fn slow(n: u64) -> serde_json::Value {
     )})
 }
 
+#[cfg(unix)]
 fn stored(folder: &Folder) -> usize {
     let db = Database::open(folder.file()).unwrap();
     db.query("SELECT a FROM t", &[]).unwrap().len()
@@ -96,29 +98,6 @@ fn a_half_sent_request_does_not_hold_the_stop() {
     std::thread::sleep(Duration::from_millis(100));
     server.signal("TERM");
     assert!(server.wait().success());
-}
-
-#[test]
-fn writes_wait_in_a_line_and_then_say_busy() {
-    let folder = Folder::new("busy");
-    // a slow machine needs more than the 30 seconds of the default limit for the first write
-    let server = with_table(&folder, &["--write-wait", "1", "--time-limit", "600"]);
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| server.post("/v1/sql", &slow(10_000_000)));
-        std::thread::sleep(Duration::from_millis(300));
-        let (status, answer) = server.sql("INSERT INTO t VALUES (2)");
-        assert_eq!(
-            (status, &answer["error"]["code"]),
-            (503, &json!("busy")),
-            "{answer}"
-        );
-        // reads and /health go on beside the write
-        assert_eq!(server.sql("SELECT 1").0, 200);
-        assert_eq!(server.get("/health").0, 200);
-        let (status, answer) = first.join().unwrap();
-        assert_eq!(status, 200, "{answer}");
-    });
-    assert_eq!(server.sql("SELECT count(*) FROM t").1["rows"], json!([[1]]));
 }
 
 /// Long reads of some callers leave a connection for the short read of another, also on a machine with few cores.

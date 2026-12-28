@@ -651,6 +651,7 @@ class RemoteConnection:
             # a proxy of the environment is not asked for this machine
             trust_env=not local,
         )
+        self._urls: dict[str, httpx2.URL] = {}
         self._closed = False
         try:
             # a wrong URL or token is told now, not at the first statement
@@ -682,7 +683,13 @@ class RemoteConnection:
             content = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         saved = "a write may still have been saved: check before you send it again"
         try:
-            response = self._http.request(method, route, content=content, headers=headers, params=params)
+            # Resolve each fixed route once, including any prefix on the server URL.
+            # Import options belong to one upload and must never carry over.
+            url = self._urls.get(route, route)
+            request = self._http.build_request(method, url, content=content, headers=headers, params=params)
+            if params is None and route not in self._urls:
+                self._urls[route] = request.url
+            response = self._http.send(request)
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
             raise refusal(
                 embedded.OperationalError,

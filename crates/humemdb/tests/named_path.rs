@@ -157,6 +157,23 @@ fn path_membership_distinguishes_tables_with_the_same_key() {
 }
 
 #[test]
+fn path_membership_refuses_to_identify_distinct_edges_by_equal_properties() {
+    let db = graph();
+    for expr in [
+        "RETURN any(r IN relationships(p) WHERE r IN relationships(q))",
+        "UNWIND relationships(p) AS r RETURN r IN relationships(q)",
+        "RETURN relationships(p) = relationships(q)",
+    ] {
+        let query = format!(
+            "MATCH p = (:Person {{id: 1}})-[:KNOWS]->(:Person {{id: 2}}),
+                   q = (:Person {{id: 3}})-[:KNOWS]->(:Person {{id: 4}}) {expr}"
+        );
+        let err = refusal(&db, &query);
+        assert!(err.contains("read.named_path"), "{err}");
+    }
+}
+
+#[test]
 fn path_membership_recognizes_the_same_open_edge() {
     let db =
         Database::open_in_memory_with(humemdb::Options::default().with_open_graph(true)).unwrap();

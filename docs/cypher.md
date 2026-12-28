@@ -227,7 +227,7 @@ print(result.data())
 
 On the development branch, `nodes(p)` and `relationships(p)` return lists for a path with each step written out. In `MATCH p = (a:person)-[:knows]->(b:person) RETURN nodes(p), relationships(p)`, the first list contains the two nodes and the second contains the relationship. Elements have the same form as in an explicit list such as `[a, b]`. The order follows the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. Both lists are null when an `OPTIONAL MATCH` finds no path.
 
-As with an explicit list, `DISTINCT` compares the returned values. Two relationships with identical properties can therefore give the same list. Include a unique property when you need to distinguish them.
+Use a pattern variable for membership, as in `r IN relationships(p)`. HumemDB refuses direct equality between path lists and membership of an element taken from another list in a path list. Once both sides are stored as lists of properties, equal properties can hide different relationships. As with explicit lists, `DISTINCT` compares the returned values. Project unique keys to distinguish them.
 
 Use `size(nodes(p))` to count the nodes on any supported path, including a variable-length path or a shortest path. It reads the path length and adds one, without building a list.
 

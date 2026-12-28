@@ -3667,7 +3667,18 @@ impl Resolver<'_> {
             .values()
             .flat_map(|&r| self.ends(r).map(move |v| (v, r)))
             .collect();
-        let visible: Vec<(VarId, VarId)> = old.values().map(|&v| (v, v)).chain(ends).collect();
+        // A correlated subquery can read anonymous steps through a path
+        // list. Grouping by the path length does not group those steps.
+        let steps = old
+            .values()
+            .filter_map(|v| self.fixed_paths.get(v))
+            .flat_map(|(nodes, rels)| nodes.iter().chain(rels));
+        let visible: Vec<(VarId, VarId)> = old
+            .values()
+            .chain(steps)
+            .map(|&v| (v, v))
+            .chain(ends)
+            .collect();
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {

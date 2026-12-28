@@ -99,6 +99,20 @@ fn a_projected_path_list_can_be_sorted_by_its_size() {
 }
 
 #[test]
+fn grouping_by_length_does_not_group_the_anonymous_steps() {
+    let db = graph();
+    for property in ["nodes(p)[1].id", "relationships(p)[0].w"] {
+        let q = format!(
+            "MATCH p = (:Person)-[:KNOWS]->(:Person)
+             RETURN length(p) AS l,
+             COUNT {{ MATCH (x:Person) WHERE x.id < {property} }} + count(*) AS n"
+        );
+        let error = refusal(&db, &q);
+        assert!(error.contains("AmbiguousAggregationExpression"), "{error}");
+    }
+}
+
+#[test]
 fn fixed_path_can_have_only_a_node() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";

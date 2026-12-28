@@ -176,6 +176,13 @@ fn mixed_candidates_keep_sql_comparisons() {
         ("'5'", "d.meta IN ['5', null]", Value::Boolean(true)),
         ("'5'", "d.meta IN ['5', [2]]", Value::Boolean(true)),
         ("0.1+0.2", "d.meta IN [0.1+0.2, [1]]", Value::Boolean(true)),
+        ("0.1+0.2", "d.meta IN [d.meta]", Value::Boolean(true)),
+        (
+            "0.1+0.2",
+            "coalesce(d.meta, d.meta) IN [0.1+0.2, [1]]",
+            Value::Boolean(true),
+        ),
+        ("0.1+0.2", "d.meta IN [0.3, [1]]", Value::Boolean(false)),
         (
             r#"'["doc",1]'"#,
             "d.meta IN [coalesce(id(d), 'x'), [3]]",

@@ -38,7 +38,9 @@ impl<'a> Arg<'a> {
     pub fn sql_text(function: &str, bytes: &'a [u8]) -> Self {
         match std::str::from_utf8(bytes) {
             Ok(t) => Self::Text(t),
-            Err(_) if matches!(function, JSON_IN | JSON_IN_ITEM) => Self::InvalidText(bytes),
+            Err(_) if matches!(function, JSON_IN | JSON_IN_ITEM | JSON_IN_VALUES) => {
+                Self::InvalidText(bytes)
+            }
             Err(_) => Self::Blob(bytes),
         }
     }
@@ -122,6 +124,17 @@ pub struct Function {
     pub name: &'static str,
     pub arity: u8,
     pub call: fn(&[Arg<'_>]) -> Result<Out, Raised>,
+}
+
+impl Function {
+    /// SQLite takes -1 for a variable number of arguments.
+    pub fn sqlite_arity(&self) -> i32 {
+        if self.name == JSON_IN_VALUES {
+            -1
+        } else {
+            i32::from(self.arity)
+        }
+    }
 }
 
 /// `toLower()`.
@@ -211,6 +224,8 @@ pub const JSON_EQUAL: &str = "humemdb_json_equal";
 /// types. A written list passes chunks of SQL values and either 1 or chunks of
 /// untyped candidates to compare by their exact SQL values.
 pub const JSON_IN: &str = "humemdb_json_in";
+/// A subject followed by individual candidates from the current row.
+pub const JSON_IN_VALUES: &str = "humemdb_json_in_values";
 /// Preserve SQL text (including JSON subtypes) and blobs inside a written list.
 pub const JSON_IN_ITEM: &str = "humemdb_json_item";
 
@@ -513,6 +528,25 @@ pub const FUNCTIONS: &[Function] = &[
                 }
                 other => other.into(),
             })
+        },
+    },
+    Function {
+        name: JSON_IN_VALUES,
+        arity: 0,
+        call: |a| {
+            let Some((first, rest)) = a.split_first() else {
+                return Ok(Out::Null);
+            };
+            let x = json_subject(*first)?;
+            let mut answer = Out::Integer(0);
+            for item in rest {
+                match json::equal(&x, &json_subject(*item)?).map_err(refused)? {
+                    Some(true) => return Ok(Out::Integer(1)),
+                    None => answer = Out::Null,
+                    Some(false) => {}
+                }
+            }
+            Ok(answer)
         },
     },
     Function {

@@ -96,7 +96,7 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
         | FunctionFlags::SQLITE_INNOCUOUS;
     for f in FUNCTIONS {
         let call = f.call;
-        conn.create_scalar_function(f.name, i32::from(f.arity), flags, move |ctx| {
+        conn.create_scalar_function(f.name, f.sqlite_arity(), flags, move |ctx| {
             let args: Vec<Arg<'_>> = (0..ctx.len())
                 .map(|i| match ctx.get_raw(i) {
                     ValueRef::Null => Arg::Null,

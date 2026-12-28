@@ -531,6 +531,8 @@ pub enum SqlFn {
     JsonEqual,
     /// `functions::JSON_IN`.
     JsonIn,
+    /// Compare arguments directly, without combining stored values as one SQL string.
+    JsonInValues,
     /// `functions::JSON_IN_ITEM`.
     JsonInItem,
     /// `json_valid`.
@@ -5217,6 +5219,7 @@ impl Planner<'_> {
                 // (x is read as each stored vector is that it is compared with: one IN for each type of them)
                 let mut groups: Vec<(Option<VectorType>, Vec<SExpr>)> = Vec::new();
                 let mut json = Vec::new();
+                let mut stored = false;
                 let mut plain = Vec::new();
                 let mut left_out = false;
                 let mut nulls: Vec<SExpr> = Vec::new();
@@ -5250,10 +5253,8 @@ impl Planner<'_> {
                     let y = self.value(i)?;
                     if vector.is_none() && of.is_none() && is_json_value(ta) {
                         if is_json_value(&ti) || ti == Type::Null && has_json {
-                            json.push(SExpr::Call(
-                                SqlFn::JsonInItem,
-                                vec![json_operand(y, &ti, false)],
-                            ));
+                            stored |= self.b.is_stored(i) || self.holds_stored(i);
+                            json.push(json_operand(y, &ti, false));
                             continue;
                         }
                         // A nested list subject can contain another IN. Keep an
@@ -5304,6 +5305,12 @@ impl Planner<'_> {
                         .chain((!plain.is_empty() || !json.is_empty()).then(|| {
                             if json.is_empty() {
                                 SExpr::InValues(Box::new(x.clone()), plain)
+                            } else if stored && plain.is_empty() && json.len() < JSON_IN_CHUNK {
+                                // SQLite limits each value separately. Combining large
+                                // stored columns into one escaped array can exceed that limit.
+                                let mut args = vec![json_operand(x.clone(), ta, false)];
+                                args.extend(json);
+                                SExpr::Call(SqlFn::JsonInValues, args)
                             } else {
                                 json_in_values(
                                     json_operand(x.clone(), ta, !plain.is_empty()),
@@ -6864,17 +6871,20 @@ fn json_in_values(x: SExpr, items: Vec<SExpr>, plain: Vec<SExpr>) -> SExpr {
         }
         SExpr::Call(SqlFn::JsonArray, chunks)
     };
-    let plain = if plain.is_empty() {
-        SExpr::Bool(true)
-    } else {
+    let packed = |items: Vec<SExpr>| {
         chunks(
-            plain
+            items
                 .into_iter()
                 .map(|item| SExpr::Call(SqlFn::JsonInItem, vec![item]))
                 .collect(),
         )
     };
-    SExpr::Call(SqlFn::JsonIn, vec![x, chunks(items), plain])
+    let plain = if plain.is_empty() {
+        SExpr::Bool(true)
+    } else {
+        packed(plain)
+    };
+    SExpr::Call(SqlFn::JsonIn, vec![x, packed(items), plain])
 }
 
 /// The types whose values are compared as JSON when both operands have one.

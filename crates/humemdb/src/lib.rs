@@ -2578,7 +2578,7 @@ fn register_functions(conn: &rusqlite::Connection) -> Result<()> {
         | FunctionFlags::SQLITE_INNOCUOUS;
     for f in FUNCTIONS {
         let call = f.call;
-        conn.create_scalar_function(f.name, i32::from(f.arity), flags, move |ctx| {
+        conn.create_scalar_function(f.name, f.sqlite_arity(), flags, move |ctx| {
             let args: Vec<Arg<'_>> = (0..ctx.len())
                 .map(|i| match ctx.get_raw(i) {
                     ValueRef::Null => Arg::Null,
@@ -6834,6 +6834,30 @@ fn notice(n: &Notice) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Database, Value, controls_transactions, first_word, lock, statements_of};
+
+    #[test]
+    fn stored_membership_values_need_no_combined_sqlite_string() {
+        let schema = "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON)";
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(schema).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::register_functions(&conn).unwrap();
+        conn.execute_batch(schema).unwrap();
+        let text = format!("[{}0]", "\"\" ,".repeat(900));
+        conn.execute("INSERT INTO doc VALUES (1, ?1)", [&text])
+            .unwrap();
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 4096)
+            .unwrap();
+        for values in ["d.meta", "d.meta, d.meta"] {
+            let query = format!("MATCH (d:doc) RETURN [1] IN [{values}] AS found");
+            let plan = db.explain(&query, &[]).unwrap();
+            let sql = plan.steps[0].sql.as_ref().unwrap();
+            assert_eq!(
+                conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+                0
+            );
+        }
+    }
 
     #[test]
     fn json_membership_reuses_only_constant_lists() {

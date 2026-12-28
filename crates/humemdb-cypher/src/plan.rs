@@ -4743,7 +4743,14 @@ impl Planner<'_> {
                     && vars.iter().any(|&v| self.sources(q) != self.sources(v))
                     && items.iter().all(|i| self.b.type_of(self.m, i) == ta)
                 {
-                    return self.entity_membership(q, &vars).map(Some);
+                    let keys = vars
+                        .into_iter()
+                        .map(|v| self.membership_id(v))
+                        .collect::<Result<_, _>>()?;
+                    return Ok(Some(SExpr::InValues(
+                        Box::new(self.membership_id(q)?),
+                        keys,
+                    )));
                 }
                 // a list written out holds the variables themselves, compared by key
                 if items
@@ -5719,58 +5726,26 @@ impl Planner<'_> {
         true
     }
 
-    /// Disjoint tables cannot match, but a missing binding still contributes
-    /// null. Keep raw single-table keys (including BLOBs) out of JSON.
-    fn entity_membership(&self, q: VarId, vars: &[VarId]) -> Result<SExpr, Error> {
-        let sources = self.sources(q);
-        let subject = self.layout(q)?;
-        let mut candidates = Vec::new();
-        let mut branches = Vec::new();
-        for &v in vars {
-            let tables = self.sources(v);
-            if sources.iter().all(|s| !tables.contains(s)) {
-                branches.push((
-                    SExpr::IsNull(false, Box::new(self.layout(v)?.id.clone())),
-                    SExpr::Null,
-                ));
-            } else {
-                candidates.push(v);
-            }
-        }
-        let mixed = candidates.iter().any(|&v| self.sources(v) != sources);
-        let key = |v| {
-            let lay = self.layout(v)?;
-            Ok(if mixed {
-                self.canonical_id(v, lay)
-            } else {
-                lay.id.clone()
-            })
+    /// Include the table when comparing different bindings. A raw binary
+    /// key cannot go in SQLite's JSON arrays. Its walk token includes the
+    /// physical source and cannot collide with a JSON array.
+    fn membership_id(&self, v: VarId) -> Result<SExpr, Error> {
+        let lay = self.layout(v)?;
+        let canonical = self.canonical_id(v, lay);
+        let [source] = self.sources(v) else {
+            return Ok(canonical);
         };
-        let keys = candidates
-            .into_iter()
-            .map(key)
-            .collect::<Result<Vec<_>, Error>>()?;
-        let mut matches = if keys.is_empty() {
-            None
-        } else {
-            Some(SExpr::InValues(Box::new(key(q)?), keys))
+        let source = match self.b.vars[v].kind {
+            VarKind::Relationship { .. } => self.m.rel_identity(*source),
+            _ => *source,
         };
-        if !branches.is_empty() {
-            branches.push((
-                SExpr::IsNull(false, Box::new(subject.id.clone())),
-                SExpr::Null,
-            ));
-            let absent = SExpr::Case {
-                subject: None,
-                branches,
-                otherwise: Some(Box::new(SExpr::Bool(false))),
-            };
-            matches = Some(match matches {
-                Some(found) => SExpr::Binary(SqlOp::Or, Box::new(found), Box::new(absent)),
-                None => absent,
-            });
-        }
-        Ok(matches.unwrap_or(SExpr::Bool(false)))
+        let kind = SExpr::Call(SqlFn::TypeOf, vec![lay.id.clone()]);
+        let blob = SExpr::Call(SqlFn::WalkToken(source), vec![lay.id.clone()]);
+        Ok(SExpr::Case {
+            subject: Some(Box::new(kind)),
+            branches: vec![(SExpr::Str("blob".into()), blob)],
+            otherwise: Some(Box::new(canonical)),
+        })
     }
 
     /// `a IN b`.

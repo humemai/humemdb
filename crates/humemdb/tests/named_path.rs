@@ -157,15 +157,30 @@ fn path_membership_distinguishes_tables_with_the_same_key() {
 }
 
 #[test]
+fn path_membership_recognizes_the_same_open_edge() {
+    let db =
+        Database::open_in_memory_with(humemdb::Options::default().with_open_graph(true)).unwrap();
+    db.cypher("CREATE (:A {id: 1})-[:R]->(:B {id: 2})", &[])
+        .unwrap();
+    let q = "MATCH p = (a:A)-[:R]->(b:B) MATCH (a)-[r]->(b)
+             WHERE r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![1]]);
+}
+
+#[test]
 fn path_membership_keeps_binary_keys_out_of_json() {
     let db = graph();
     db.execute_batch(
         "CREATE NODE TABLE Doc(hash BLOB, PRIMARY KEY (hash));
          CREATE REL TABLE HAS(FROM Person TO Doc);
-         INSERT INTO Doc(hash) VALUES (x'FF00');
-         INSERT INTO HAS(src, dst) VALUES (1, x'FF00');",
+         INSERT INTO Doc(hash) VALUES (x'FF00');",
     )
     .unwrap();
+    let mixed = "MATCH p = (a:Person)-[]->(m) MATCH (d:Doc)
+                 WHERE d IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, mixed), vec![vec![0]]);
+    db.execute_batch("INSERT INTO HAS(src, dst) VALUES (1, x'FF00');")
+        .unwrap();
     for list in ["[a, d]", "nodes(p)"] {
         let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
         assert_eq!(ints(&db, &q), vec![vec![1]]);

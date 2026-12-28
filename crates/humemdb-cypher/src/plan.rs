@@ -5191,24 +5191,24 @@ impl Planner<'_> {
 
     /// `a IN b`.
     fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
+        // a whole column of JSON looked for in a stored list is read as the value it holds
+        if !matches!(b, Expr::List(_))
+            && *ta == Type::Json
+            && !self.is_vector_prop(a)
+            && !self.b.is_open_key(self.m, a)
+            && !crate::resolve::has_aggregate(a)
+            && !crate::resolve::has_aggregate(b)
+            && (self.holds_stored(b) || tb.element() == Type::Json)
+        {
+            let kind = self.branch_kind(a)?;
+            let x = self.branch_value(a, true)?;
+            return self.kinded_member(kind, &x, b);
+        }
         let x = self.value(a)?;
         if let Some(e) = self.kinded_in(a, b, &x)? {
             return Ok(e);
         }
         Ok(match b {
-            // A whole stored column has a JSON class that SQLite can extract
-            // directly, including text that is not valid UTF-8. Keep the
-            // existing typed comparison when neither operand is computed.
-            b if *ta == Type::Json
-                && !self.is_vector_prop(a)
-                && self.holds_stored(b)
-                && matches!(a, Expr::Prop(..) | Expr::Var(..))
-                && matches!(b, Expr::Prop(..) | Expr::Var(..)) =>
-            {
-                let kind = self.branch_kind(a)?;
-                let value = self.branch_value(a, true)?;
-                self.kinded_member(kind, &value, b)?
-            }
             Expr::List(items) => {
                 // IN is = on each element: an element of a type that x never equals is
                 // left out, as `=` answers false for it, where SQLite would convert '30' to
@@ -5250,12 +5250,16 @@ impl Planner<'_> {
                     let y = self.value(i)?;
                     if vector.is_none() && of.is_none() && is_json_value(ta) {
                         if is_json_value(&ti) || ti == Type::Null && has_json {
-                            json.push(SExpr::Call(SqlFn::JsonInItem, vec![json_operand(y, &ti)]));
+                            json.push(SExpr::Call(
+                                SqlFn::JsonInItem,
+                                vec![json_operand(y, &ti, false)],
+                            ));
                             continue;
                         }
                         // A nested list subject can contain another IN. Keep an
                         // bound ID or a scalar beside a computed JSON subject in the same test.
-                        if matches!(ta, Type::List(_) | Type::Map) && ti == Type::Any
+                        if matches!(ta, Type::List(_) | Type::Map)
+                            && matches!(ti, Type::Any | Type::Null)
                             || *ta == Type::Json
                                 && !matches!(
                                     x,
@@ -5294,12 +5298,46 @@ impl Planner<'_> {
                             if json.is_empty() {
                                 SExpr::InValues(Box::new(x.clone()), plain)
                             } else {
-                                json_in_values(json_operand(x.clone(), ta), json, plain)
+                                json_in_values(
+                                    json_operand(x.clone(), ta, !plain.is_empty()),
+                                    json,
+                                    plain,
+                                )
                             }
                         }))
                         .chain(nulls)
                         .reduce(|o, one| SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)))
                         .unwrap_or_else(|| SExpr::InValues(Box::new(x), Vec::new()))
+                }
+            }
+            b if matches!(ta, Type::List(_) | Type::Map)
+                && self.holds_stored(b)
+                && !crate::resolve::has_aggregate(a)
+                && !crate::resolve::has_aggregate(b) =>
+            {
+                let list = self.searched(b)?;
+                let list = self.beside_vector(self.b.vector_of(self.m, a), b, list);
+                self.quantifiers += 1;
+                let alias = format!("q{}", self.quantifiers);
+                let element = col(&alias, "value");
+                let null = SExpr::Binary(
+                    SqlOp::Or,
+                    Box::new(SExpr::IsNull(false, Box::new(x.clone()))),
+                    Box::new(SExpr::IsNull(false, Box::new(element.clone()))),
+                );
+                SExpr::Quant {
+                    kind: crate::syntax::ast::QuantKind::Any,
+                    list: Box::new(list),
+                    pred: Box::new(SExpr::Case {
+                        subject: None,
+                        branches: vec![(null, SExpr::Null)],
+                        otherwise: Some(Box::new(Self::equals_element(
+                            &x,
+                            &alias,
+                            SExpr::Bool(false),
+                        ))),
+                    }),
+                    alias,
                 }
             }
             b if !self.is_vector_prop(a)
@@ -5313,7 +5351,10 @@ impl Planner<'_> {
                 } else {
                     list
                 };
-                SExpr::Call(SqlFn::JsonIn, vec![json_operand(x, ta), list, SExpr::Null])
+                SExpr::Call(
+                    SqlFn::JsonIn,
+                    vec![json_operand(x, ta, false), list, SExpr::Null],
+                )
             }
             b => {
                 // the elements of another type than x cannot equal it (#166); nulls stay
@@ -6734,41 +6775,68 @@ fn rules_out_nan(op: BinaryOp, e: &Expr) -> bool {
 
 /// SQLite may keep a JSON column as JSONB. Decode only that storage form,
 /// leaving ordinary SQL numbers and text intact.
-fn json_operand(value: SExpr, t: &Type) -> SExpr {
-    if *t != Type::Json {
-        return value;
-    }
+fn json_operand(value: SExpr, t: &Type, mixed: bool) -> SExpr {
     // Normalize only value branches. Repeating a CASE condition would
     // duplicate any membership test nested in it.
-    match value {
-        SExpr::Case {
-            subject,
-            branches,
-            otherwise,
-        } => {
-            return SExpr::Case {
+    if *t == Type::Json {
+        match value {
+            SExpr::Null => return value,
+            SExpr::Case {
                 subject,
-                branches: branches
-                    .into_iter()
-                    .map(|(when, then)| (when, json_operand(then, t)))
-                    .collect(),
-                otherwise: otherwise.map(|e| Box::new(json_operand(*e, t))),
-            };
+                branches,
+                otherwise,
+            } => {
+                return SExpr::Case {
+                    subject,
+                    branches: branches
+                        .into_iter()
+                        .map(|(when, then)| (when, json_operand(then, t, mixed)))
+                        .collect(),
+                    otherwise: otherwise.map(|e| Box::new(json_operand(*e, t, mixed))),
+                };
+            }
+            SExpr::Call(SqlFn::Coalesce, args) => {
+                return SExpr::Call(
+                    SqlFn::Coalesce,
+                    args.into_iter()
+                        .map(|e| json_operand(e, t, mixed))
+                        .collect(),
+                );
+            }
+            _ => {}
         }
-        SExpr::Call(SqlFn::Coalesce, args) => {
-            return SExpr::Call(
-                SqlFn::Coalesce,
-                args.into_iter().map(|e| json_operand(e, t)).collect(),
-            );
-        }
-        SExpr::Column { .. } | SExpr::Exact(..) | SExpr::Out(_) => {}
-        _ => return value,
+    }
+    let item = |v| SExpr::Call(SqlFn::JsonInItem, vec![v]);
+    let raw = if mixed {
+        SExpr::Call(SqlFn::JsonArray, vec![item(value.clone())])
+    } else {
+        value.clone()
+    };
+    if *t != Type::Json
+        || !matches!(
+            value,
+            SExpr::Column { .. } | SExpr::Exact(..) | SExpr::Out(_)
+        )
+    {
+        return raw;
     }
     let jsonb = SExpr::Call(SqlFn::JsonValid, vec![value.clone(), SExpr::Int(8)]);
+    let decoded = SExpr::Call(SqlFn::Json, vec![value.clone()]);
+    // A computed subject beside both a JSON and an ordinary SQL candidate
+    // needs both the decoded JSONB and the original bytes for equality.
+    let decoded = if mixed {
+        SExpr::Call(SqlFn::JsonArray, vec![item(decoded), item(value.clone())])
+    } else {
+        decoded
+    };
+    let mut branches = vec![(jsonb, decoded)];
+    if mixed {
+        branches.push((SExpr::IsNull(false, Box::new(value)), SExpr::Null));
+    }
     SExpr::Case {
         subject: None,
-        branches: vec![(jsonb, SExpr::Call(SqlFn::Json, vec![value.clone()]))],
-        otherwise: Some(Box::new(value)),
+        branches,
+        otherwise: Some(Box::new(raw)),
     }
 }
 

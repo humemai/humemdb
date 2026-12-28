@@ -5334,7 +5334,7 @@ impl Resolver<'_> {
     }
 }
 
-fn has_aggregate(e: &Expr) -> bool {
+pub(crate) fn has_aggregate(e: &Expr) -> bool {
     match e {
         Expr::Agg(..) => true,
         Expr::List(xs) | Expr::Call(_, xs) => xs.iter().any(has_aggregate),

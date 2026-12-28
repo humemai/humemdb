@@ -110,6 +110,24 @@ fn written_lists_compare_json_by_value_in_both_directions() {
 }
 
 #[test]
+fn bound_and_collected_lists_keep_sqlite_blob_text() {
+    let db = db("[1, 2]");
+    db.execute_batch(
+        "UPDATE doc SET meta=CAST('[1,2]' AS BLOB); INSERT INTO doc VALUES (2, '[1, 2]')",
+    )
+    .unwrap();
+    let items = Value::List(vec![
+        Value::List(vec![Value::Integer(1), Value::Integer(2)]),
+        Value::Text("x".into()),
+    ]);
+    let q = "MATCH (d:doc) WHERE d.id = 1 RETURN d.meta IN $items";
+    let rows = db.cypher(q, &[("items", items)]).unwrap();
+    assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
+    let q = "MATCH (a:doc), (c:doc) WHERE a.id = 1 AND c.id = 2 WITH a, collect(c.meta) AS items RETURN a.meta IN items";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
+}
+
+#[test]
 fn lists_of_lists_keep_value_equality_when_bound() {
     let db = db("[1, 2]");
     let q = "MATCH (d:doc) WITH d, [[1, 2.0]] AS items RETURN d.meta IN items";
@@ -165,6 +183,16 @@ fn mixed_candidates_keep_sql_comparisons() {
         ),
         ("jsonb('[1,2]')", "d.meta IN [[1,2]]", Value::Boolean(true)),
         ("jsonb('[1,2]')", "d.meta IN [d.meta]", Value::Boolean(true)),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN [d.raw, [3]]",
+            Value::Boolean(false),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(null, d.meta) IN ['[1,2]', [1,2]]",
+            Value::Boolean(true),
+        ),
         (r#"'["\ud800",[1]]'"#, "[1] IN d.meta", Value::Boolean(true)),
     ] {
         db.execute_batch(&format!("UPDATE doc SET meta={stored}"))
@@ -175,6 +203,10 @@ fn mixed_candidates_keep_sql_comparisons() {
             wrong.push(format!("{stored}: {q} {got:?}, expected {want:?}"));
         }
     }
+    db.execute_batch("UPDATE doc SET meta=jsonb('[1,2]'), raw=jsonb('[1,2]')")
+        .unwrap();
+    let q = "MATCH (d:doc) RETURN coalesce(d.meta, d.meta) IN [d.raw, [3]]";
+    assert_eq!(one(&db, q), Value::Boolean(true), "{q}");
     db.execute_batch(r#"UPDATE doc SET meta='["doc",1]'"#)
         .unwrap();
     let q = "MATCH (d:doc) WITH d, id(d) AS i RETURN d.meta IN [i, [3]]";
@@ -261,6 +293,19 @@ fn nested_membership_plans_the_subject_once() {
         let rows = db.cypher(&q, &params).unwrap();
         assert_eq!(rows.to_values(), vec![vec![Value::Boolean(true)]], "{q}");
     }
+}
+
+#[test]
+fn nested_membership_with_null_and_unknown_type_stays_single() {
+    let db = db("[1, 2]");
+    let mut test = "d.id = 1".to_owned();
+    for _ in 0..4 {
+        test = format!("[CASE WHEN {test} THEN 1 ELSE 0 END] IN [null, id(d)]");
+    }
+    let q = format!("MATCH (d:doc) RETURN {test}");
+    let sql = db.explain(&q, &[]).unwrap().steps[0].sql.clone().unwrap();
+    assert_eq!(sql.matches(" IN (").count(), 4, "{sql}");
+    assert_eq!(one(&db, &q), Value::Null);
 }
 
 #[test]
@@ -689,6 +734,16 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
     let mut wrong = Vec::new();
     for (stored, test, want) in [
         (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN ['[1,2]', [3]]",
+            Value::Boolean(false),
+        ),
+        (
+            "jsonb('[1,2]')",
+            "coalesce(d.meta, d.meta) IN ['[1,2]', [1,2]]",
+            Value::Boolean(true),
+        ),
+        (
             r#"jsonb('"5"')"#,
             "d.meta IN [d.meta]",
             Value::Boolean(true),
@@ -735,6 +790,24 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
     db.execute_batch("INSERT INTO doc VALUES (2, NULL)")
         .unwrap();
     for (a, b, test, want) in [
+        (
+            "CAST('[1,2]' AS BLOB)",
+            "'[[1,2]]'",
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            r#"'"\ud800\u0061"'"#,
+            r#"'["\ud800a"]'"#,
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
+        (
+            "CAST(x'6122ff' AS TEXT)",
+            "CAST(x'5b22615c22ff225d' AS TEXT)",
+            "coalesce(a.meta, a.meta) IN b.meta",
+            Value::Boolean(true),
+        ),
         (
             r#"'"abc"'"#,
             r#"'["\ud800", "abc"]'"#,

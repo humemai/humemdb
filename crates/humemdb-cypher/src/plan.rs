@@ -5253,7 +5253,7 @@ impl Planner<'_> {
                     let y = self.value(i)?;
                     if vector.is_none() && of.is_none() && is_json_value(ta) {
                         if is_json_value(&ti) || ti == Type::Null && has_json {
-                            stored |= self.b.is_stored(i) || self.holds_stored(i);
+                            stored |= !matches!(i, Expr::List(_) | Expr::Map(_) | Expr::Null);
                             json.push(json_operand(y, &ti, false));
                             continue;
                         }
@@ -5305,11 +5305,17 @@ impl Planner<'_> {
                         .chain((!plain.is_empty() || !json.is_empty()).then(|| {
                             if json.is_empty() {
                                 SExpr::InValues(Box::new(x.clone()), plain)
-                            } else if stored && plain.is_empty() && json.len() < JSON_IN_CHUNK {
+                            } else if (stored || !plain.is_empty())
+                                && json.len() + plain.len() + 2 <= JSON_IN_CHUNK
+                            {
                                 // SQLite limits each value separately. Combining large
                                 // stored columns into one escaped array can exceed that limit.
-                                let mut args = vec![json_operand(x.clone(), ta, false)];
+                                let mut args = vec![
+                                    json_operand(x.clone(), ta, !plain.is_empty()),
+                                    SExpr::Int(json.len() as i64),
+                                ];
                                 args.extend(json);
+                                args.extend(plain);
                                 SExpr::Call(SqlFn::JsonInValues, args)
                             } else {
                                 json_in_values(

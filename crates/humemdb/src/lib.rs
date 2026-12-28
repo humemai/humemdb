@@ -6848,7 +6848,7 @@ mod tests {
             .unwrap();
         conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 4096)
             .unwrap();
-        for values in ["d.meta", "d.meta, d.meta"] {
+        for values in ["d.meta", "d.meta, d.meta", "d.meta, id(d)"] {
             let query = format!("MATCH (d:doc) RETURN [1] IN [{values}] AS found");
             let plan = db.explain(&query, &[]).unwrap();
             let sql = plan.steps[0].sql.as_ref().unwrap();

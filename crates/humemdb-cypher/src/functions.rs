@@ -224,7 +224,7 @@ pub const JSON_EQUAL: &str = "humemdb_json_equal";
 /// types. A written list passes chunks of SQL values and either 1 or chunks of
 /// untyped candidates to compare by their exact SQL values.
 pub const JSON_IN: &str = "humemdb_json_in";
-/// A subject followed by individual candidates from the current row.
+/// A subject, the JSON candidate count, the JSON candidates, then ordinary SQL candidates.
 pub const JSON_IN_VALUES: &str = "humemdb_json_in_values";
 /// Preserve SQL text (including JSON subtypes) and blobs inside a written list.
 pub const JSON_IN_ITEM: &str = "humemdb_json_item";
@@ -534,13 +534,36 @@ pub const FUNCTIONS: &[Function] = &[
         name: JSON_IN_VALUES,
         arity: 0,
         call: |a| {
-            let Some((first, rest)) = a.split_first() else {
+            let [first, Arg::Integer(count), rest @ ..] = a else {
                 return Ok(Out::Null);
             };
-            let x = json_subject(*first)?;
+            let Some((items, plain)) = usize::try_from(*count)
+                .ok()
+                .and_then(|n| rest.split_at_checked(n))
+            else {
+                return Ok(Out::Null);
+            };
+            let (x, raw) = match first {
+                Arg::Text(t) if !plain.is_empty() => {
+                    let (x, raw) = json::mixed_subject(t).map_err(refused)?;
+                    (x, Some(raw))
+                }
+                _ => (json_subject(*first)?, None),
+            };
             let mut answer = Out::Integer(0);
-            for item in rest {
+            for item in items {
                 match json::equal(&x, &json_subject(*item)?).map_err(refused)? {
+                    Some(true) => return Ok(Out::Integer(1)),
+                    None => answer = Out::Null,
+                    Some(false) => {}
+                }
+            }
+            for item in plain {
+                let y = match item {
+                    Arg::Text(t) => json::Value::Text((*t).to_owned()),
+                    _ => json_subject(*item)?,
+                };
+                match json::equal(raw.as_ref().unwrap_or(&x), &y).map_err(refused)? {
                     Some(true) => return Ok(Out::Integer(1)),
                     None => answer = Out::Null,
                     Some(false) => {}

@@ -5277,6 +5277,13 @@ impl Planner<'_> {
                         None => groups.push((of, vec![y])),
                     }
                 }
+                // The outer array has one argument per chunk. Even a caller that
+                // raises the query byte limit must stay within SQLite's arity.
+                if !json.is_empty() && (json.len() > JSON_IN_LIMIT || plain.len() > JSON_IN_LIMIT) {
+                    return Err(
+                        self.refuse("read.where", "split the written list into smaller lists")
+                    );
+                }
                 let any_null = |nulls: Vec<SExpr>| SExpr::Case {
                     subject: None,
                     branches: nulls.into_iter().map(|n| (n, SExpr::Null)).collect(),
@@ -6840,6 +6847,9 @@ fn json_operand(value: SExpr, t: &Type, mixed: bool) -> SExpr {
     }
 }
 
+const JSON_IN_CHUNK: usize = 1_000;
+const JSON_IN_LIMIT: usize = JSON_IN_CHUNK * JSON_IN_CHUNK;
+
 /// A written list gets one scalar call, so its subject and any aggregates stay in
 /// the enclosing query. Split the arguments below SQLite's limit of 1,000 per call.
 fn json_in_values(x: SExpr, items: Vec<SExpr>, plain: Vec<SExpr>) -> SExpr {
@@ -6849,7 +6859,7 @@ fn json_in_values(x: SExpr, items: Vec<SExpr>, plain: Vec<SExpr>) -> SExpr {
         while !items.as_slice().is_empty() {
             chunks.push(SExpr::Call(
                 SqlFn::JsonArray,
-                items.by_ref().take(1000).collect(),
+                items.by_ref().take(JSON_IN_CHUNK).collect(),
             ));
         }
         SExpr::Call(SqlFn::JsonArray, chunks)

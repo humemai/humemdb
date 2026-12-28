@@ -1144,16 +1144,26 @@ mod json {
             s: text,
             b: text.as_bytes(),
             i: 0,
+            lone_surrogate: false,
         };
         let v = p.value(0)?;
         p.skip();
-        if p.i == p.b.len() { Ok(v) } else { Err(SYNTAX) }
+        if p.i != p.b.len() {
+            return Err(SYNTAX);
+        }
+        if p.lone_surrogate {
+            return Err(SURROGATE);
+        }
+        Ok(v)
     }
 
     struct Parser<'a> {
         s: &'a str,
         b: &'a [u8],
         i: usize,
+        // A bad escape only makes an otherwise valid document opaque.
+        // Keep checking the syntax so a plain string retains its spelling.
+        lone_surrogate: bool,
     }
 
     impl Parser<'_> {
@@ -1230,27 +1240,29 @@ mod json {
                         }
                     }
                 }
-                _ => self.number(),
+                _ => self.number(depth == 0),
             }
         }
 
-        fn number(&mut self) -> Result<Value, Bad> {
+        fn number(&mut self, standalone: bool) -> Result<Value, Bad> {
             let start = self.i;
             while self.i < self.b.len() && b"+-.eE0123456789".contains(&self.b[self.i]) {
                 self.i += 1;
             }
             let t = &self.s[start..self.i];
-            // Rust's number parsers also accept spellings that are plain text
-            // in a JSON column, such as 007, +1, .5, or 1.
-            let unsigned = t.strip_prefix('-').unwrap_or(t);
-            if !unsigned.starts_with(|c: char| c.is_ascii_digit())
-                || unsigned.starts_with('0')
-                    && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-                || unsigned
-                    .split_once('.')
-                    .is_some_and(|(_, digits)| !digits.starts_with(|c: char| c.is_ascii_digit()))
-            {
-                return Err(SYNTAX);
+            // A standalone spelling such as 007 is plain text. Inside a
+            // container keep the number spellings that = already accepts.
+            if standalone {
+                let unsigned = t.strip_prefix('-').unwrap_or(t);
+                if !unsigned.starts_with(|c: char| c.is_ascii_digit())
+                    || unsigned.starts_with('0')
+                        && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                    || unsigned.split_once('.').is_some_and(|(_, digits)| {
+                        !digits.starts_with(|c: char| c.is_ascii_digit())
+                    })
+                {
+                    return Err(SYNTAX);
+                }
             }
             match t.parse::<i64>() {
                 Ok(i) => Ok(Value::Int(i)),
@@ -1305,19 +1317,20 @@ mod json {
                             b'u' => {
                                 let u = self.hex4()?;
                                 let c = match u {
-                                    0xD800..=0xDBFF => {
-                                        // a high surrogate needs its low one
-                                        if !self.b[self.i..].starts_with(b"\\u") {
-                                            return Err(SURROGATE);
-                                        }
+                                    0xD800..=0xDBFF if self.b[self.i..].starts_with(b"\\u") => {
                                         self.i += 2;
                                         let lo = self.hex4()?;
                                         if !(0xDC00..=0xDFFF).contains(&lo) {
-                                            return Err(SURROGATE);
+                                            self.i -= 6;
+                                            self.lone_surrogate = true;
+                                            continue;
                                         }
                                         0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
                                     }
-                                    0xDC00..=0xDFFF => return Err(SURROGATE),
+                                    0xD800..=0xDFFF => {
+                                        self.lone_surrogate = true;
+                                        continue;
+                                    }
                                     u => u,
                                 };
                                 out.push(char::from_u32(c).ok_or(SYNTAX)?);
@@ -1346,7 +1359,9 @@ mod json {
     /// compared as the original text, as in ordinary SQL membership.
     pub fn candidate(t: &str) -> Result<Value, Bad> {
         match stored(t) {
-            Err(SURROGATE | DEEP) => {
+            // Beyond the depth limit even the syntax is unknown.
+            Err(DEEP) => Ok(Value::Opaque(t.to_owned())),
+            Err(SURROGATE) => {
                 let mut s = t.trim().as_bytes().to_vec();
                 let mut i = 0;
                 while i + 1 < s.len() {

@@ -709,6 +709,22 @@ fn a_parameter_of_another_type_in_the_list_keeps_the_index() {
 }
 
 #[test]
+fn membership_preserves_number_spellings_already_compared_inside_containers() {
+    for (stored, value) in [
+        ("[+1]", "[1]"),
+        ("[1.]", "[1]"),
+        ("[.5]", "[0.5]"),
+        (r#"{"a": +1}"#, "{a: 1}"),
+    ] {
+        let db = db(stored);
+        for test in [format!("d.meta = {value}"), format!("d.meta IN [{value}]")] {
+            let q = format!("MATCH (d:doc) RETURN {test}");
+            assert_eq!(one(&db, &q), Value::Boolean(true), "{stored}: {q}");
+        }
+    }
+}
+
+#[test]
 fn numbers_in_text_mapped_as_json_keep_their_spelling() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
@@ -816,6 +832,24 @@ fn written_lists_handle_opaque_values_and_jsonb_strings() {
     db.execute_batch("INSERT INTO doc VALUES (2, NULL)")
         .unwrap();
     for (a, b, test, want) in [
+        (
+            r#"'"\uD800" x'"#,
+            r#"'"\ud800" x'"#,
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            "printf('%.*c', 1001, '[') || 'x'",
+            "printf('%.*c', 1001, '[') || 'x '",
+            "a.meta IN [b.meta]",
+            Value::Boolean(false),
+        ),
+        (
+            r#"'"\uD800"'"#,
+            r#"'"\ud800"'"#,
+            "a.meta IN [b.meta]",
+            Value::Boolean(true),
+        ),
         (
             "CAST('[1,2]' AS BLOB)",
             "'[[1,2]]'",

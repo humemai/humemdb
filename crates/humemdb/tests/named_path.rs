@@ -254,6 +254,20 @@ fn fixed_path_optional_miss_has_null_lists() {
 }
 
 #[test]
+fn optional_path_defaults_can_be_ordered() {
+    let db = graph();
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN coalesce(nodes(p)[0].id, 0) < 5,
+                    coalesce(size(nodes(p)), 0) < 1,
+                    coalesce(length(p), 0) < 1,
+                    size([r IN coalesce(relationships(p), []) | r]) < 1";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Boolean(true); 4]]
+    );
+}
+
+#[test]
 fn a_node_count_needs_only_the_length() {
     let db = graph();
     let shortest = "MATCH p = shortestPath((a:Person {id: 1})-[:KNOWS*]->(b:Person {id: 4}))

@@ -6449,7 +6449,10 @@ impl Planner<'_> {
         if matches!(e, Expr::Exists(..)) {
             return;
         }
-        let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
+        // Path lengths are integer hop counts or NULL. A column guard on
+        // a missing path would also null out the caller's COALESCE default.
+        let value = matches!(e, Expr::Var(v) if !self.b.vars[*v].path
+            && matches!(self.b.vars[*v].kind, VarKind::Value(_)));
         // the variable of a list inside `e` has no columns outside its brackets
         let bound = !matches!(e, Expr::Var(v) if !self.cols.contains_key(v));
         if bound

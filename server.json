@@ -8,12 +8,12 @@
     "url": "https://github.com/humemai/humemdb",
     "source": "github"
   },
-  "version": "0.11.0",
+  "version": "0.10.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "humemdb",
-      "version": "0.11.0",
+      "version": "0.10.0",
       "runtimeHint": "uvx",
       "transport": {"type": "stdio"},
       "packageArguments": [

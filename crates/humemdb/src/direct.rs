@@ -193,6 +193,9 @@ impl Connection {
         if empty {
             return Ok(None);
         }
+        if b.empty_only {
+            return Ok(Some(false));
+        }
         self.statements
             .take(&self.conn, INDEXED)?
             .query_row([&b.holder, &b.column], |r| r.get(0))

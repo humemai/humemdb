@@ -642,7 +642,13 @@ impl Mapping {
     pub fn declare(&mut self, table: &str, column: &str, declared: Option<&str>) {
         let declared = declared.unwrap_or("").to_ascii_uppercase();
         let at = (table.to_owned(), column.to_owned());
-        self.affinities.insert(at.clone(), Affinity::of(&declared));
+        // All planners, including shortest paths, need the same affinity.
+        let affinity = if declared == "ANY" && self.tables.get(table).is_some_and(|t| t.strict) {
+            Affinity::Blob
+        } else {
+            Affinity::of(&declared)
+        };
+        self.affinities.insert(at.clone(), affinity);
         if ValueType::from_declared(&declared) == ValueType::Float
             && Affinity::of(&declared) == Affinity::Numeric
             && ["DATE", "TIME", "JSON"]
@@ -770,6 +776,11 @@ impl Mapping {
         }
         for c in &mut facts.columns {
             c.declared = declared.remove(&c.name).unwrap_or_default();
+            // A caller may have supplied the declarations before the table facts.
+            if facts.strict && c.declared.eq_ignore_ascii_case("ANY") {
+                self.affinities
+                    .insert((table.to_owned(), c.name.clone()), Affinity::Blob);
+            }
         }
         if !found {
             self.tables.remove(table);
@@ -815,14 +826,6 @@ impl Mapping {
     /// An untyped table column has BLOB affinity. Missing metadata for a view
     /// expression tells us nothing about its affinity.
     pub(crate) fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
-        // ANY is the only type accepted in a STRICT table that would
-        // normally have NUMERIC affinity. SQLite applies no conversion.
-        if self.tables.get(table).is_some_and(|t| t.strict)
-            && self.affinities.get(&(table.to_owned(), column.to_owned()))
-                == Some(&Affinity::Numeric)
-        {
-            return Some(Affinity::Blob);
-        }
         self.affinities
             .get(&(table.to_owned(), column.to_owned()))
             .copied()

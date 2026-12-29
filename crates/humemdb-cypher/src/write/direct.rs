@@ -330,6 +330,8 @@ pub struct Batch {
     /// column leads an index (or is the rowid) or the table is empty.
     pub holder: String,
     pub column: String,
+    /// The comparison strips the column's affinity, so no plain index can answer it.
+    pub empty_only: bool,
 }
 
 /// The batch check of every table that refers to `node`, for a key of one column and
@@ -358,11 +360,6 @@ pub(super) fn batches(
             let ([referenced], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
                 return None;
             };
-            // A plain index on the edge column cannot answer a comparison
-            // that needs its affinity stripped, even if batch_index finds one.
-            if m.bare_reference((holder, column), (&e.table, referenced)) {
-                return None;
-            }
             let Some(on) = super::names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
                 continue;
             };
@@ -381,6 +378,7 @@ pub(super) fn batches(
                 any: format!("SELECT 1 FROM main.{} LIMIT 1", quote(holder)),
                 holder: holder.clone(),
                 column: column.clone(),
+                empty_only: m.bare_reference((holder, column), (&e.table, referenced)),
             });
         }
     }

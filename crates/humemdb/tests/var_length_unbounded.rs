@@ -290,6 +290,35 @@ fn several_types_and_node_tables_and_text_and_composite_keys() {
 }
 
 #[test]
+fn strict_any_key_does_not_convert_a_text_start_into_a_number() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id ANY PRIMARY KEY, name TEXT) STRICT;
+         CREATE TABLE knows(src NUMERIC REFERENCES person(id),
+            dst NUMERIC REFERENCES person(id), PRIMARY KEY (src, dst));
+         INSERT INTO person VALUES (1,'int'), ('1','text'), (2,'b');
+         INSERT INTO knows VALUES (1, 2);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+           EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+              DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    let path = "(a:Person {name:'text'})-[:KNOWS*]->(b:Person {name:'b'})";
+    assert!(rows(&db, &format!("MATCH p = {path} RETURN length(p)")).is_empty());
+    assert_eq!(
+        rows(&db, &format!("MATCH p = {path} RETURN min(length(p))")),
+        vec![vec![-1]]
+    );
+    let q = format!("MATCH p = shortestPath({path}) RETURN length(p)");
+    assert!(
+        db.cypher(&q, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("read.shortest_path")
+    );
+}
+
+#[test]
 fn a_walk_keeps_the_node_affinity_when_edge_columns_are_untyped() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

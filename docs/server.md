@@ -229,7 +229,9 @@ JavaScript writes the float `1.0` as `1`, so send `$float` where the difference 
 
 ## Agents (MCP)
 
-Start one server for the database and leave it running. Each [MCP](https://modelcontextprotocol.io/) client can use the same server. Save two different random [tokens](#connect) in private files outside your project, one token per file. Reuse the files across restarts.
+You run [HumemDB](#connect) on your own machine or infrastructure. HumemAI does not host your database. Each [MCP](https://modelcontextprotocol.io/) client connects to the same running server for that file. A client may send query results to its model provider. Start with a read token and use a separate database for data the client must not see.
+
+Save two different random [tokens](#connect) in private files outside your project, one token per file. Reuse the files across restarts.
 
 ```console
 $ humemdb serve memory.db --token-file ~/write.token --read-token-file ~/read.token
@@ -244,7 +246,7 @@ In the agent's environment, set `HUMEMDB_TOKEN` to the **contents of the read to
 
 Ask the agent to call `schema`, then use `read` with `SELECT 1`. With a read token, only these two [tools](#tools) appear.
 
-The [MCP Registry manifest](https://github.com/humemai/humemdb/blob/main/server.json) describes the stdio forwarder. Installing it does not start the database server. A client running in the cloud cannot reach your computer at `127.0.0.1`. Use a local MCP client or a secure connection supported by your provider.
+The [MCP Registry manifest](https://github.com/humemai/humemdb/blob/main/server.json) for `ai.humem/humemdb` describes the stdio forwarder. Installing it does not start the database server. A client running in the cloud cannot reach your computer at `127.0.0.1`. Use a local MCP client or a secure connection supported by your provider.
 
 ### Claude Desktop
 
@@ -325,20 +327,7 @@ In `~/.cursor/mcp.json`, or `.cursor/mcp.json` in a project. Cursor needs `HUMEM
 
 An agent reads an answer whole, so it is short: at most 1,000 rows and 50,000 characters, cut between rows, with `"truncated": true` and a `note`. A write is never cut: it is saved whole, and only the rows of its answer are left out. A schema that is too long leaves out the graph's definition first, then what does not fit.
 
-The server tells each agent to search before a task, to save after it, and to find words with full-text search. In a new file it suggests this table, which you can also make yourself:
-
-```python
-import humemdb
-
-conn = humemdb.connect(":memory:")  # or the file, or the URL of the server
-conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS memory USING fts5(text, tokenize = 'porter unicode61')")
-conn.execute("INSERT INTO memory(text) VALUES (?)", ["Ada likes green tea"])
-print(conn.execute("SELECT text FROM memory WHERE memory MATCH ? ORDER BY rank LIMIT 10", ['"teas" OR "bob"']).fetchall())
-```
-
-```text
-[('Ada likes green tea',)]
-```
+Connecting does not create tables or save conversations. The client chooses which statements to run. The write token permits schema changes and deletes as well as inserts. Each successful change commits independently.
 
 ## Errors
 
@@ -383,7 +372,7 @@ With `"read": true` a request that would write fails with `read_only`, also with
 - A statement reaches this one file only, with either token: `ATTACH`, `VACUUM`, extensions, temporary tables, and settings that would change what other callers see are refused.
 - It sends no CORS headers and checks `Host` and `Origin`, so that a web page in your browser cannot use a server on your machine.
 - Either token can keep the server busy: a statement can use much memory and all of its time limit, one function call over megabytes of text can run past that limit, and the server does not limit how many connections a caller opens or how slowly it sends. Give a token to programs you trust with that, and let the container or the system limit the memory of the server where others share the machine.
-- Text that someone stored in the memory can mislead an agent that reads it. The server cannot prevent that. The read token limits what such an agent can do.
+- Text stored in the database can mislead an agent that reads it. The read token limits what such an agent can change.
 
 ## HTTPS with a proxy
 

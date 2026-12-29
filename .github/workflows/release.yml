@@ -40,6 +40,7 @@ on:
     branches: [main]
     paths: &paths
       - "crates/**"
+      - "server.json"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -119,8 +120,8 @@ jobs:
         run: |
           sdist=$(ls dist/humemdb-*.tar.gz)
           ls -l "$sdist"
-          python3 - "$sdist" <<'PY'
-          import pathlib, sys, tarfile, tomllib
+          uv run --no-project python - "$sdist" <<'PY'
+          import json, pathlib, sys, tarfile, tomllib
           t = tarfile.open(sys.argv[1])
           names = t.getnames()
           root = names[0].split("/")[0]
@@ -136,8 +137,14 @@ jobs:
           missing = [n for n in need if f"{root}/{n}" not in names]
           assert not missing, f"the source distribution lacks {missing}"
           info = t.extractfile(f"{root}/PKG-INFO").read().decode()
-          expression = tomllib.loads(pathlib.Path("crates/humemdb-python/pyproject.toml").read_text())["project"]["license"]
-          lines = ["Name: humemdb", f"License-Expression: {expression}", "License-File: LICENSE", "Requires-Python: >=3.11"]
+          project = tomllib.loads(pathlib.Path("crates/humemdb-python/pyproject.toml").read_text())["project"]
+          # The MCP Registry checks the name in the package description on PyPI.
+          manifest = json.loads(pathlib.Path("server.json").read_text())
+          package, = [p for p in manifest["packages"] if p["registryType"] == "pypi"]
+          assert package["identifier"] == project["name"], "wrong PyPI package in server.json"
+          assert manifest["version"] == package["version"] == project["version"], "update both versions in server.json"
+          lines = ["Name: humemdb", f"License-Expression: {project['license']}", "License-File: LICENSE", "Requires-Python: >=3.11",
+                   f"Version: {project['version']}", f"<!-- mcp-name: {manifest['name']} -->"]
           for line in lines + [f"License-File: {n}" for n in licences]:
               assert line in info.splitlines(), f"PKG-INFO lacks {line!r}"
           print(f"ok: {len(names)} files, {root}")

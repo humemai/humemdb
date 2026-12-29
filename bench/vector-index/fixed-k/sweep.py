@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 from contextlib import closing
@@ -93,6 +94,9 @@ def main():
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--smoke", action="store_true")
     a = parser.parse_args()
+    a.binary = a.binary.resolve()
+    if not a.binary.is_file() or not os.access(a.binary, os.X_OK):
+        parser.error(f"not an executable file: {a.binary}")
     if a.smoke:
         a.rows = 320
         with tempfile.TemporaryDirectory(dir=a.work) as tmp:

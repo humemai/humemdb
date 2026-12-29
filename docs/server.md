@@ -229,12 +229,22 @@ JavaScript writes the float `1.0` as `1`, so send `$float` where the difference 
 
 ## Agents (MCP)
 
-Agents such as Claude Code, Codex, and Cursor connect through `POST /mcp` (the [Model Context Protocol](https://modelcontextprotocol.io/) over streamable HTTP, without sessions). Several agents then share one memory. Start the server with a token of your own, so that it stays the same:
+Start one server for the database and leave it running. Each [MCP](https://modelcontextprotocol.io/) client can use the same server. In the server's environment, set `HUMEMDB_READ_TOKEN` to a private value for agents that only need to read. Keep the [write token](#connect) separate.
 
 ```console
-$ export HUMEMDB_TOKEN=secret
 $ humemdb serve memory.db
 ```
+
+In the agent's environment, set `HUMEMDB_TOKEN` to the **read token**. Give an agent the write token only if it should be able to change the database.
+
+| What the client supports | How to connect |
+|---|---|
+| Streamable HTTP | Use `http://127.0.0.1:8080/mcp` with `Authorization: Bearer <token>`. See [Codex](#codex), [Claude Code](#claude-code), and [Cursor](#cursor). |
+| Standard input and output (stdio) | Run `humemdb mcp` from the Python package or `uvx humemdb@0.10.0 mcp`. Pass `HUMEMDB_TOKEN` to that process. |
+
+Ask the agent to call `schema`, then use `read` with `SELECT 1`. With a read token, only these two [tools](#tools) appear.
+
+The [MCP Registry manifest](https://github.com/humemai/humemdb/blob/main/server.json) describes the stdio forwarder. Installing it does not start the database server. A client running in the cloud cannot reach your computer at `127.0.0.1`. Use a local MCP client or a secure connection supported by your provider.
 
 ### Claude Desktop
 
@@ -260,14 +270,7 @@ Cancellation is best effort. The forwarder reads a cancellation message only aft
 
 ### Claude Code
 
-For all your projects (the token is written into Claude Code's settings file):
-
-```console
-$ claude mcp add --transport http --scope user humemdb http://127.0.0.1:8080/mcp \
-  --header "Authorization: Bearer $HUMEMDB_TOKEN"
-```
-
-For one project, in `.mcp.json` at its root, which holds the name of the variable and not the token:
+In `.mcp.json` at the project root, let Claude Code read the token from its environment:
 
 ```json
 {

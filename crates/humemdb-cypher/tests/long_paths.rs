@@ -76,6 +76,29 @@ fn names(hops: u32) -> String {
 }
 
 #[test]
+fn a_named_range_shares_one_recursive_step_across_lengths() {
+    let m = mapping();
+    let size = |max| {
+        let query =
+            format!("MATCH p = (a:Person)-[:KNOWS*..{max}]->(b:Person) RETURN a.id, length(p)");
+        let program = compile(&query, &m, Dialect::Sqlite, &Options::default()).unwrap();
+        let humemdb_cypher::Step::Query { sql, .. } = &program.steps[0] else {
+            panic!("expected a query")
+        };
+        sql.len()
+    };
+    // Both bounds have two digits. Raising the bound must not expand the SQL (#832).
+    assert_eq!(size(32), size(64));
+    assert!(
+        refusal(
+            &m,
+            "MATCH p = (a:Person)-[:KNOWS*..65]->(b:Person) RETURN a.id"
+        )
+        .contains("read.var_length.too_many_branches")
+    );
+}
+
+#[test]
 fn the_limit_is_exact_for_a_node_that_is_read() {
     let m = mapping();
     // 63 links and the node `b` that is read: 64 tables

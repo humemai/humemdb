@@ -282,6 +282,25 @@ fn a_node_count_needs_only_the_length() {
 }
 
 #[test]
+fn long_named_ranges_stop_at_the_bound_and_keep_distinct_trails() {
+    let db = graph();
+    db.execute_batch(
+        "DELETE FROM KNOWS;
+         WITH RECURSIVE n(i) AS (SELECT 5 UNION ALL SELECT i+1 FROM n WHERE i < 36)
+         INSERT INTO Person(id) SELECT i FROM n;
+         INSERT INTO KNOWS(src,dst) SELECT id,id+1 FROM Person WHERE id < 36;
+         INSERT INTO KNOWS(src,dst) VALUES (1,2);",
+    )
+    .unwrap();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*..32]->(b:Person)
+             RETURN b.id, length(p) AS n ORDER BY n";
+    let expected: Vec<_> = (1..=32)
+        .flat_map(|n| [vec![n + 1, n], vec![n + 1, n]])
+        .collect();
+    assert_eq!(ints(&db, q), expected);
+}
+
+#[test]
 fn the_length_of_each_trail_is_listed() {
     let db = graph();
     let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, length(path) AS n ORDER BY b.id, n";

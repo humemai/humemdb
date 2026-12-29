@@ -502,7 +502,7 @@ impl Renderer {
         }
     }
 
-    /// The paths of a pattern without an upper bound as one recursive statement (see
+    /// The paths of a pattern as one recursive statement (see
     /// [`crate::plan::WalkPlan`]). The longest state leaves the queue first, so the queue holds
     /// the branches still to follow of the paths in hand, and not all the paths of one length.
     fn walk(&self, w: &crate::plan::WalkPlan) -> String {

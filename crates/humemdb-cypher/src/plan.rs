@@ -2440,6 +2440,24 @@ impl Planner<'_> {
         {
             return false;
         }
+        // A declared graph key need not be unique. Each lookup must recover just
+        // the row that supplied the key, under the column's own comparison.
+        let table = &rel.from.table;
+        let Some(facts) = self.m.tables.get(table) else {
+            return false;
+        };
+        if facts.view
+            || !facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
+                key == node_key
+                    && by.len() == key.len()
+                    && by.iter().all(|c| c.eq_ignore_ascii_case("BINARY"))
+                    && key
+                        .iter()
+                        .all(|c| self.m.collation(table, c) == Collation::Binary)
+            })
+        {
+            return false;
+        }
         // Walk tokens must distinguish every relationship. A REAL key can lose
         // precision on conversion to text. Only use a known integer row identity.
         let RelationshipOrigin::Table { table, key } = &rel.origin else {

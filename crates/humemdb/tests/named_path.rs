@@ -282,6 +282,30 @@ fn a_node_count_needs_only_the_length() {
 }
 
 #[test]
+fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(code TEXT COLLATE NOCASE, PRIMARY KEY(code COLLATE BINARY));
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
+         INSERT INTO person VALUES ('a'), ('A'), ('b');
+         INSERT INTO knows VALUES (1, 'a', 'b');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (code)
+                 DESTINATION KEY (dst) REFERENCES person (code) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.code, b.code, length(p)";
+    // The short expansion joins both 'a' and 'A'. A lookup through the column
+    // cannot identify which one supplied the key, so keep the old join limit.
+    let rows = db
+        .cypher(&query.replace("..32", "..31"), &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(rows.len(), 2);
+    assert!(refusal(&db, query).contains("read.match.too_many_tables"));
+}
+
+#[test]
 fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

@@ -79,6 +79,12 @@ fn names(hops: u32) -> String {
 fn a_named_range_shares_one_recursive_step_across_lengths() {
     let mut m = mapping();
     m.tables.entry("knows".into()).or_default().rowid = Some("id".into());
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN b.id";
+    // The mapping alone doesn't prove that a node lookup returns just one row.
+    assert_eq!(built(&m, query), 32);
+    let person = m.tables.entry("person".into()).or_default();
+    person.unique.push(vec!["id".into()]);
+    person.collations.push(vec!["BINARY".into()]);
     let size = |max| {
         let query =
             format!("MATCH p = (a:Person)-[:KNOWS*..{max}]->(b:Person) RETURN a.id, length(p)");
@@ -106,7 +112,7 @@ fn a_named_range_shares_one_recursive_step_across_lengths() {
         assert!(built(&m, query) >= 32);
     }
     // Without a known rowid the key might store arbitrary reals.
-    m.tables.clear();
+    m.tables.remove("knows");
     assert_eq!(
         built(
             &m,

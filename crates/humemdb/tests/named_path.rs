@@ -35,6 +35,20 @@ fn refusal(db: &Database, q: &str) -> String {
 }
 
 #[test]
+fn explicit_case_is_not_a_path_list_and_properties_are_still_comparable() {
+    let db = graph();
+    let q = "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN CASE WHEN p IS NOT NULL THEN [a,b] END = [a,b] ORDER BY a.id";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[4], vec![Value::Null]);
+    let q = "MATCH p = (:Person)-[:KNOWS]->()-[:KNOWS]->(:Person)
+             WHERE relationships(p)[0].w = last(relationships(p)).w
+             RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![3]]);
+}
+
+#[test]
 fn fixed_path_lists_follow_the_written_order() {
     let db = graph();
     let direct = "MATCH p = (a:Person)-[:KNOWS]->(b:Person) RETURN nodes(p), relationships(p)";
@@ -163,6 +177,14 @@ fn path_membership_refuses_to_identify_distinct_edges_by_equal_properties() {
         "RETURN any(r IN relationships(p) WHERE r IN relationships(q))",
         "UNWIND relationships(p) AS r RETURN r IN relationships(q)",
         "RETURN relationships(p) = relationships(q)",
+        "RETURN relationships(p)[0] = relationships(q)[0]",
+        "RETURN head(relationships(p)) <> last(relationships(q))",
+        "RETURN relationships(p) IN [relationships(q)]",
+        "RETURN CASE relationships(p) WHEN relationships(q) THEN 1 ELSE 0 END",
+        "WITH relationships(p) AS rs, relationships(q) AS ss RETURN rs = ss",
+        "WITH relationships(p) AS rs, relationships(q) AS ss UNWIND rs AS r RETURN r IN ss",
+        "RETURN [r IN relationships(p) | r] = relationships(q)",
+        "RETURN {path: relationships(p)} = {path: relationships(q)}",
     ] {
         let query = format!(
             "MATCH p = (:Person {{id: 1}})-[:KNOWS]->(:Person {{id: 2}}),

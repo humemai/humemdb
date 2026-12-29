@@ -1744,6 +1744,7 @@ impl<'a> Typer<'a> {
             Func::Type => is(Type::String),
             Func::Properties => is(Type::Map),
             Func::CountMatches => is(Type::Integer),
+            Func::PathList => self.certain(&args[1]),
             Func::Id | Func::HasLabel => None,
         }
     }

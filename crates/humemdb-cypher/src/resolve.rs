@@ -416,6 +416,8 @@ pub enum Func {
     HasLabel,
     /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
     CountMatches,
+    /// Internal only. The optional path's presence predicate and its ordered bindings.
+    PathList,
     Coalesce,
     ToLower,
     ToUpper,
@@ -675,6 +677,7 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
         Expr::Call(Func::Properties, args) => {
             matches!(args.as_slice(), [Expr::Var(v)] if entity(*v))
         }
+        Expr::Call(Func::PathList, args) => stored(vars, &args[1]),
         Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) => any(args),
         Expr::List(xs) => any(xs),
         Expr::Map(es) => es.iter().any(|(_, x)| stored(vars, x)),
@@ -1054,6 +1057,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
+            Func::PathList => t(&args[1]),
             Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
@@ -1163,6 +1167,7 @@ fn resolve_clauses(
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
+        path_values: BTreeSet::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -1517,6 +1522,8 @@ struct Resolver<'a> {
     dated_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
+    /// Variables that can still contain materialized path entities.
+    path_values: BTreeSet<VarId>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3704,6 +3711,9 @@ impl Resolver<'_> {
             }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
+                if self.carries_path_value(&expr) {
+                    self.path_values.insert(var);
+                }
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -3861,6 +3871,9 @@ impl Resolver<'_> {
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
+                                if self.path_values.contains(&v) {
+                                    self.path_values.insert(h);
+                                }
                             }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
@@ -3948,8 +3961,29 @@ impl Resolver<'_> {
 
     /// Whether the value of `e` is, or may hold, a node or a relationship.
     fn carries_entity(&self, e: &Expr) -> bool {
-        let inside = |e: &Expr| self.carries_entity(e);
+        self.contains_entity(e, false)
+    }
+
+    fn carries_path_value(&self, e: &Expr) -> bool {
+        !self.fixed_paths.is_empty() && self.contains_entity(e, true)
+    }
+
+    fn contains_entity(&self, e: &Expr, path_only: bool) -> bool {
+        let inside = |e: &Expr| self.contains_entity(e, path_only);
         match e {
+            Expr::Call(Func::PathList, _) => true,
+            Expr::Var(v) if path_only => self.path_values.contains(v),
+            // Extracting a property from a node or relationship yields its value,
+            // not the entity. Indexing the list itself still yields an entity.
+            Expr::Field(base, _) | Expr::Index(base, _)
+                if path_only
+                    && matches!(
+                        type_of(self.m, &self.vars, base),
+                        Type::Node | Type::Relationship
+                    ) =>
+            {
+                false
+            }
             Expr::Var(v) => {
                 matches!(
                     self.vars[*v].kind,
@@ -4277,6 +4311,9 @@ impl Resolver<'_> {
                     {
                         continue;
                     }
+                    if let Some(s) = &subject {
+                        self.path_comparison(BinaryOp::Eq, s, &w, e.span)?;
+                    }
                     bs.push((w, t));
                 }
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
@@ -4424,6 +4461,9 @@ impl Resolver<'_> {
         }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
+            if self.carries_path_value(list) {
+                self.path_values.insert(var);
+            }
         }
         var
     }
@@ -4456,11 +4496,32 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// Comparisons and arithmetic whose operand types are known to differ: ordering them is
+    /// Only direct membership has both the pattern binding and the original
+    /// path steps. Property maps alone cannot prove two entities are identical.
+    fn path_comparison(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
+        if self.fixed_paths.is_empty() || matches!(a, Expr::Null) || matches!(b, Expr::Null) {
+            return Ok(());
+        }
+        if op == BinaryOp::In
+            && matches!(b, Expr::Call(Func::PathList, _))
+            && matches!(a, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+        {
+            return Ok(());
+        }
+        if self.carries_path_value(a) || self.carries_path_value(b) {
+            return Err(self.refuse("read.named_path", span,
+                "compare unique key properties or test a pattern variable directly against nodes(p) or relationships(p)"));
+        }
+        Ok(())
+    }
+
     /// refused (the dialects order mixed types differently), and integer division by a literal
     /// zero is the error Neo4j raises.
     fn check_binary(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
         use BinaryOp as B;
+        if matches!(op, B::Eq | B::Ne | B::In | B::Lt | B::Le | B::Gt | B::Ge) {
+            self.path_comparison(op, a, b, span)?;
+        }
         let (ta, tb) = (
             type_of(self.m, &self.vars, a),
             type_of(self.m, &self.vars, b),
@@ -4987,7 +5048,7 @@ impl Resolver<'_> {
         let ids = if nodes { ns } else { rs };
         let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
         let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
-        Some(Expr::Case(None, vec![(present, list)], None))
+        Some(Expr::Call(Func::PathList, vec![present, list]))
     }
 
     /// A sort after DISTINCT can see the projected list but no longer the

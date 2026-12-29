@@ -4705,17 +4705,6 @@ impl Planner<'_> {
         }
     }
 
-    fn path_elements<'e>(&self, e: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
-        if let Expr::Case(None, branches, None) = e
-            && let [(present, list @ Expr::List(_))] = branches.as_slice()
-            && let Expr::IsNull(true, length) = present
-            && matches!(length.as_ref(), Expr::Var(v) if self.b.vars[*v].path)
-        {
-            return Some((present, list));
-        }
-        None
-    }
-
     /// `a = b`, `a <> b`, and `a IN b` where one side is a node or relationship that a pattern
     /// matched and the other is one that a list, a `collect()`, or a `CASE` holds as a map of its
     /// properties. Two entities are the same when their label (or type) and key are, so the
@@ -4727,28 +4716,14 @@ impl Planner<'_> {
         let is_entity = |t: &Type| matches!(t, Type::Node | Type::Relationship);
         let (ta, tb) = (self.b.type_of(self.m, a), self.b.type_of(self.m, b));
         let fix = "compare ids or keys, as in id(q) IN collect(id(p)) or x.id = q.id";
-        // Two materialized lists can have identical properties on different
-        // edges. Comparing their JSON would silently lose identity.
-        if op != BinaryOp::In
-            && is_entity(&ta.element())
-            && is_entity(&tb.element())
-            && (self.path_elements(a).is_some() || self.path_elements(b).is_some())
-        {
-            return Err(self.refuse("read.named_path", "compare lists of unique key properties"));
-        }
         if op == BinaryOp::In {
             let Some(q) = self.matched(a) else {
-                if is_entity(&ta) && self.path_elements(b).is_some() {
-                    return Err(self.refuse(
-                        "read.named_path",
-                        "compare a pattern variable or a unique key property",
-                    ));
-                }
                 return Ok(None);
             };
             // A fixed path's list is guarded for OPTIONAL MATCH. Compare
             // the bound entities before converting them to property maps.
-            if let Some((present, list)) = self.path_elements(b) {
+            if let Expr::Call(Func::PathList, args) = b {
+                let (present, list) = (&args[0], &args[1]);
                 return Ok(Some(SExpr::Case {
                     subject: None,
                     branches: vec![(self.value(present)?, self.binary_plain(op, a, list)?)],
@@ -6156,6 +6131,11 @@ impl Planner<'_> {
         };
         Ok(match f {
             Func::CountMatches => unreachable!("planned by `count_matches`"),
+            Func::PathList => SExpr::Case {
+                subject: None,
+                branches: vec![(self.value(&args[0])?, self.value(&args[1])?)],
+                otherwise: None,
+            },
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {

@@ -76,17 +76,13 @@ fn the_start_and_the_tools_of_each_token() {
     );
     let hello = &hello["result"];
     assert_eq!(hello["serverInfo"]["name"], "humemdb", "{hello}");
-    // some programs read no further than this
-    let start: String = hello["instructions"]
-        .as_str()
-        .unwrap()
-        .chars()
-        .take(512)
-        .collect();
-    for word in ["memory", "full-text search", "`schema`", "`write`"] {
-        assert!(start.contains(word), "{word}: {start}");
+    let instructions = hello["instructions"].as_str().unwrap();
+    // Some clients display only the first 512 characters.
+    assert!(instructions.chars().count() <= 512);
+    for word in ["SQL", "Cypher", "`schema`", "`read`"] {
+        assert!(instructions.contains(word), "{word}: {instructions}");
     }
-
+    assert!(!instructions.contains("CREATE VIRTUAL TABLE"));
     for (token, names) in [
         (TOKEN, vec!["schema", "read", "write"]),
         (READ, vec!["schema", "read"]),
@@ -109,7 +105,7 @@ fn the_start_and_the_tools_of_each_token() {
 #[test]
 fn write_then_read_in_sql_and_cypher() {
     let (_folder, server) = start("mcp-write");
-    // the statements of the instructions
+    // Exercise full-text search on an application-defined table.
     ok(
         &server,
         "write",

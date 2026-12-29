@@ -1,19 +1,19 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.humemai/humemdb",
+  "name": "ai.humem/humemdb",
   "title": "HumemDB",
   "websiteUrl": "https://docs.humem.ai/humemdb/latest/server/#agents-mcp",
-  "description": "Read and write shared agent memory through a local HumemDB server using SQL and Cypher.",
+  "description": "Inspect the schema and run SQL or Cypher on your own HumemDB server, with optional write access.",
   "repository": {
     "url": "https://github.com/humemai/humemdb",
     "source": "github"
   },
-  "version": "0.10.0",
+  "version": "0.11.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "humemdb",
-      "version": "0.10.0",
+      "version": "0.11.0",
       "runtimeHint": "uvx",
       "transport": {"type": "stdio"},
       "packageArguments": [

@@ -1,6 +1,6 @@
 # humemdb (Python)
 
-<!-- mcp-name: io.github.humemai/humemdb -->
+<!-- mcp-name: ai.humem/humemdb -->
 
 The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Early release: `0.10.0` is on PyPI, and the API will change.
 

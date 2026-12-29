@@ -704,8 +704,8 @@ impl<'a> Writer<'a> {
                         for (i, c) in id.iter().enumerate() {
                             let (i, c) = (i + tag.len(), quote(c));
                             same.push(format!(
-                                "json_type({held}, '$[{i}]') IN ('integer', 'text') AND w.{c} = {v} AND w.{c} = {v} COLLATE BINARY",
-                                v = part(i)
+                                "json_type({held}, '$[{i}]') IN ('integer', 'text', 'object') AND w.{c} = {v} AND w.{c} = {v} COLLATE BINARY",
+                                v = crate::render::key_part(&held, i)
                             ));
                         }
                         same.join(" AND ")

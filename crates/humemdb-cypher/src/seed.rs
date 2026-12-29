@@ -216,12 +216,12 @@ fn keep_shared_union(mut p: &mut Plan) {
         return;
     };
     let repeated = items.iter().any(|(item, column)| {
-        matches!(item, SExpr::Call(SqlFn::JsonArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
+        matches!(item, SExpr::Call(SqlFn::KeyArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
             && keys.get(&(alias.clone(), column.clone())).is_some_and(|n| *n >= 2)
     });
     // A join on a plain key can still use an index inside a branch.
     let plain = items.iter().any(|(item, column)| {
-        !matches!(item, SExpr::Call(SqlFn::JsonArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
+        !matches!(item, SExpr::Call(SqlFn::KeyArray, args) if matches!(args.first(), Some(SExpr::Str(_))))
             && joined.contains(&(alias.clone(), column.clone()))
     });
     // A multi-hop pattern could expand every path before a later lookup narrows it.
@@ -774,13 +774,7 @@ fn filter(branch: &Plan, column: &str, earlier: &SExpr, name: &str, m: &Mapping)
     match item {
         // an id over several tables, or of several columns, is a JSON array: the names that
         // tell the table, then the key. Its first key column is enough for the index.
-        SExpr::Call(SqlFn::JsonArray, args) => {
-            let part = |i: usize| {
-                SExpr::Call(
-                    SqlFn::JsonGet,
-                    vec![earlier.clone(), SExpr::Str(format!("$[{i}]"))],
-                )
-            };
+        SExpr::Call(SqlFn::KeyArray, args) => {
             let at = args.iter().position(|a| !matches!(a, SExpr::Str(_)))?;
             let (own, of) = key(&args[at])?;
             // JSON text holds an integer and a text as they are, and rounds a real
@@ -793,9 +787,16 @@ fn filter(branch: &Plan, column: &str, earlier: &SExpr, name: &str, m: &Mapping)
             let tests = args[..at]
                 .iter()
                 .enumerate()
-                .map(|(i, tag)| SExpr::Binary(SqlOp::Eq, Box::new(part(i)), Box::new(tag.clone())))
+                .map(|(i, tag)| {
+                    let name = SExpr::Call(
+                        SqlFn::JsonGet,
+                        vec![earlier.clone(), SExpr::Str(format!("$[{i}]"))],
+                    );
+                    SExpr::Binary(SqlOp::Eq, Box::new(name), Box::new(tag.clone()))
+                })
                 .collect();
-            Some(SExpr::InRows(Box::new(own), rows(part(at), tests)))
+            let value = SExpr::Call(SqlFn::KeyPart(at), vec![earlier.clone()]);
+            Some(SExpr::InRows(Box::new(own), rows(value, tests)))
         }
         e => Some(SExpr::InRows(
             Box::new(key(e)?.0),

@@ -6,6 +6,8 @@ Status: pre-alpha, restarted from scratch on 2026-11-15. `compile(query, &mappin
 
 The decisions on the mapping, the writes, the first subset, and the result types are on the state page, `docs/README.md` at the repository root. The DuckDB renderer is built, and `humemdb` uses it for reads that it sends to its DuckDB copy. A PostgreSQL renderer is not planned ([#49](https://github.com/humemai/humemdb/issues/49)).
 
+When a variable spans several node tables, the compiler preserves the type of each key component. A binary key stays distinct from a text key with the same hex spelling. See [Cypher identity](../../docs/cypher.md#values-of-unknown-type-lists-and-nodes-in-lists) and the [path tests](../humemdb/tests/named_path.rs).
+
 The crate lives in the HumemDB repository and does not depend on `humemdb`, so it can be published on its own. The research notes are in `docs/research` at the repository root; start with `docs/README.md` there.
 
 The earlier Python CypherGlot is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository, which is private. Nothing of it carries over unless the research reuses it on purpose.

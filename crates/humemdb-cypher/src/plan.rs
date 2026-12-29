@@ -433,6 +433,10 @@ pub enum SqlFn {
     Contains,
     /// A boolean as `true`, `false` or null, as text.
     BoolText,
+    /// An identity array. Only binary key components need a JSON tag.
+    KeyArray,
+    /// Decode one component of an identity array to its SQL storage class.
+    KeyPart(usize),
     JsonArray,
     JsonObject,
     /// Text that holds JSON, marked as JSON so that it nests.
@@ -1272,16 +1276,13 @@ fn col(alias: &str, name: &str) -> SExpr {
 /// Column `i` of the key that the id of a node with a key of several columns holds.
 fn key_column(id: &SExpr, i: usize) -> SExpr {
     match id {
-        SExpr::Call(SqlFn::JsonArray, columns) => columns[i].clone(),
+        SExpr::Call(SqlFn::KeyArray, columns) => columns[i].clone(),
         // the id of a node that may not be there: its columns are null then
         SExpr::Case {
             otherwise: Some(id),
             ..
         } => key_column(id, i),
-        id => SExpr::Call(
-            SqlFn::JsonGet,
-            vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
-        ),
+        id => SExpr::Call(SqlFn::KeyPart(i), vec![id.clone()]),
     }
 }
 
@@ -1755,13 +1756,10 @@ impl Planner<'_> {
             a.push(id.clone());
         } else {
             for i in 0..n {
-                a.push(SExpr::Call(
-                    SqlFn::JsonGet,
-                    vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
-                ));
+                a.push(key_column(&id, i));
             }
         }
-        null_if_absent(&id, SExpr::Call(SqlFn::JsonArray, a))
+        null_if_absent(&id, SExpr::Call(SqlFn::KeyArray, a))
     }
 
     /// The properties of every table a node or relationship variable may be on.
@@ -3371,7 +3369,7 @@ impl Planner<'_> {
                 a.push(SExpr::Str(n.table.clone()));
             }
             a.extend(key);
-            SExpr::Call(SqlFn::JsonArray, a)
+            SExpr::Call(SqlFn::KeyArray, a)
         };
         let open = dynamic.and_then(|d| d.properties.as_ref());
         let mut props: Vec<(String, SExpr)> = self
@@ -3442,7 +3440,7 @@ impl Planner<'_> {
         } else {
             let mut a = vec![type_of_row(), SExpr::Str(table.clone())];
             a.extend(key.iter().cloned());
-            SExpr::Call(SqlFn::JsonArray, a)
+            SExpr::Call(SqlFn::KeyArray, a)
         };
         let props = self
             .b
@@ -6053,26 +6051,9 @@ impl Planner<'_> {
         true
     }
 
-    /// Include the table when comparing different bindings. A raw binary
-    /// key cannot go in SQLite's JSON arrays. Its walk token includes the
-    /// physical source and cannot collide with a JSON array.
+    /// Compare different bindings in the same form that id() returns.
     fn membership_id(&self, v: VarId) -> Result<SExpr, Error> {
-        let lay = self.layout(v)?;
-        let canonical = self.canonical_id(v, lay);
-        let [source] = self.sources(v) else {
-            return Ok(canonical);
-        };
-        let source = match self.b.vars[v].kind {
-            VarKind::Relationship { .. } => self.m.rel_identity(*source),
-            _ => *source,
-        };
-        let kind = SExpr::Call(SqlFn::TypeOf, vec![lay.id.clone()]);
-        let blob = SExpr::Call(SqlFn::WalkToken(source), vec![lay.id.clone()]);
-        Ok(SExpr::Case {
-            subject: Some(Box::new(kind)),
-            branches: vec![(SExpr::Str("blob".into()), blob)],
-            otherwise: Some(Box::new(canonical)),
-        })
+        Ok(self.canonical_id(v, self.layout(v)?))
     }
 
     /// `a IN b`.
@@ -7423,16 +7404,13 @@ impl Planner<'_> {
         if !several && n.key.len() == 1 {
             return (vec![id], None);
         }
-        let at = |i: usize| {
-            SExpr::Call(
-                SqlFn::JsonGet,
-                vec![id.clone(), SExpr::Str(format!("$[{i}]"))],
-            )
-        };
         let keys = (0..n.key.len())
-            .map(|j| at(j + usize::from(several)))
+            .map(|j| key_column(&id, j + usize::from(several)))
             .collect();
-        let table = several.then(|| eq(at(0), SExpr::Str(n.table.clone())));
+        let table = several.then(|| {
+            let name = SExpr::Call(SqlFn::JsonGet, vec![id, SExpr::Str("$[0]".into())]);
+            eq(name, SExpr::Str(n.table.clone()))
+        });
         (keys, table)
     }
 

@@ -37,8 +37,7 @@ It writes its database into `DIRECTORY`, which needs about three times the size 
 
 Use the [code width study](quantization/README.md) inputs, wheel, and run order. From
 the repository root, build the Rust example and put the study module on the Python
-import path. For a checkout before #1201, use the directory containing its
-`study.py` from `c680a4d7` instead.
+import path. Use the same revision for the wheel and the example.
 
 ```sh
 export PYTHONPATH="$PWD/bench/vector-index/quantization"

@@ -78,6 +78,27 @@ fn a_read_only_transaction_keeps_one_state_while_others_commit() {
 }
 
 #[test]
+fn analyze_does_not_change_the_cache_version_of_an_open_snapshot() {
+    let dir = Dir::new("read-only-analysis");
+    let db = Database::open(dir.path().join("a.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT);
+                       CREATE INDEX by_body ON note(body); ANALYZE",
+    )
+    .unwrap();
+    let query = "MATCH (n:note) RETURN count(*) AS n";
+    let tx = db.begin_read().unwrap();
+    assert_eq!(count(tx.cypher(query, &[])), Value::Integer(0));
+    insert(&db);
+    db.execute_batch("ANALYZE").unwrap();
+    assert_eq!(count(db.cypher(query, &[])), Value::Integer(1));
+    let before = db.cache_stats();
+    assert_eq!(count(tx.cypher(query, &[])), Value::Integer(0));
+    assert_eq!(db.cache_stats().bypasses, before.bypasses);
+    assert_eq!(db.cache_stats().hits, before.hits + 1);
+}
+
+#[test]
 fn a_read_only_transaction_refuses_writes_and_leaves_the_handle_usable() {
     let dir = Dir::new("read-only-writes");
     let db = Database::open(dir.path().join("a.db")).unwrap();

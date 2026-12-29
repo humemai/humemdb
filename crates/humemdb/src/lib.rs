@@ -472,6 +472,8 @@ struct Shared {
     /// with them, so that a connection that has not read the mapping itself watches them too.
     watched: Mutex<Vec<(bool, String)>>,
     watched_gen: AtomicU64,
+    /// Version of the index estimates read into the shared Cypher mapping.
+    statistics_gen: AtomicU64,
     /// The single writer: a pool of at most one connection.
     writer: Pool,
     readers: Pool,
@@ -864,6 +866,7 @@ impl Database {
                 traversal_pending: AtomicBool::new(false),
                 watched: Mutex::new(Vec::new()),
                 watched_gen: AtomicU64::new(0),
+                statistics_gen: AtomicU64::new(0),
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
                 writer: Pool::new(
@@ -1078,8 +1081,11 @@ impl Database {
             && let Some(conn) = self.shared.writer.try_get()
         {
             conn.take_settings(&self.shared)?;
-            // a read only statement leaves nothing for the writer's after-statement steps
-            if let Some(found) = conn.read_checked(sql, kind, params)? {
+            // SQLite considers SELECT from pragma_optimize read-only even
+            // when the virtual table runs ANALYZE while stepping the query.
+            let result = conn.read_checked(sql, kind, params);
+            conn.publish_statistics(&self.shared);
+            if let Some(found) = result? {
                 return Ok(found);
             }
             return self.finish_on_writer(conn, |c| c.query_with(&self.shared, sql, kind, params));
@@ -1216,7 +1222,7 @@ impl Database {
             conn: &conn,
             shared: &self.shared,
         })?;
-        conn.commit_block()?;
+        conn.commit_block(&self.shared)?;
         #[cfg(feature = "analytics")]
         self.note_writes(&conn);
         Ok(value)
@@ -1518,7 +1524,12 @@ impl Database {
         let out = run(&conn);
         conn.after_write(&self.shared);
         if conn.in_transaction() {
+            // A script can commit ANALYZE before leaving a later BEGIN open.
+            let analyzed = conn.seen.analyzed.load(Ordering::Relaxed);
             let undone = conn.rollback();
+            if analyzed {
+                self.shared.statistics_gen.fetch_add(1, Ordering::Release);
+            }
             out?;
             undone?;
             return Err(Error::Misuse(crate::Message::with_fix(
@@ -1968,7 +1979,7 @@ impl OwnedTransaction {
     /// transaction back by itself (see [`Database::transaction`]), nothing is committed and
     /// this returns [`Error::Rollback`].
     pub fn commit(self) -> Result<()> {
-        self.conn().commit_block()?;
+        self.conn().commit_block(&self.db.shared)?;
         #[cfg(feature = "analytics")]
         self.db.note_writes(self.conn());
         Ok(())
@@ -3280,9 +3291,8 @@ struct Connection {
     short_wait: Cell<Option<Duration>>,
     /// The writer, not a reader.
     writer: bool,
-    /// A connection of the read-only transactions: its state may be older than the newest, so
-    /// what it reads of the mapping is not shared with other connections.
-    snapshot: Cell<bool>,
+    /// Read-only transactions pin the statistics version before their first read.
+    snapshot: Cell<Option<u64>>,
     /// The check that stops a statement ([`Options::progress`]), for work that runs none.
     progress: Option<Progress>,
     /// This connection's `foreign_keys` setting.
@@ -3342,6 +3352,8 @@ struct Seen {
     writing: AtomicBool,
     /// A statement set `foreign_keys`.
     foreign_keys: AtomicBool,
+    /// A statement may have refreshed the index estimates.
+    analyzed: AtomicBool,
     /// A statement set `case_sensitive_like`, which changes what `LIKE` means on this connection alone: reads
     /// with a `LIKE` then stay on SQLite (`routing.rs`).
     #[cfg(feature = "analytics")]
@@ -3514,6 +3526,20 @@ fn authorize(
             database_name: "temp",
             ..
         } => local(seen),
+        A::Analyze { .. }
+        | A::Insert {
+            table_name: "sqlite_stat1",
+        }
+        | A::Delete {
+            table_name: "sqlite_stat1",
+        }
+        | A::Update {
+            table_name: "sqlite_stat1",
+            ..
+        } if writer => {
+            seen.touched.store(true, Ordering::Relaxed);
+            seen.analyzed.store(true, Ordering::Relaxed);
+        }
         A::Function { function_name }
             if STATE_FUNCTIONS
                 .iter()
@@ -3899,7 +3925,7 @@ impl Connection {
             ended: RefCell::new(None),
             seen,
             writer,
-            snapshot: Cell::new(false),
+            snapshot: Cell::new(None),
             progress: progress.cloned(),
             short_wait: Cell::new(None),
             foreign_keys: Cell::new(true),
@@ -4006,6 +4032,19 @@ impl Connection {
         Ok(())
     }
 
+    /// ANALYZE writes the statistics inside the transaction. Readers must
+    /// keep the previous version until the new estimates are visible.
+    fn publish_statistics(&self, sh: &Shared) {
+        if self.seen.analyzed.load(Ordering::Relaxed) {
+            if self.in_transaction() {
+                self.txn_start.set(None);
+                return;
+            }
+            self.seen.analyzed.store(false, Ordering::Relaxed);
+            sh.statistics_gen.fetch_add(1, Ordering::Release);
+        }
+    }
+
     /// After a statement on the writer: the recheck of its temp objects and attached databases
     /// when a statement created or dropped one, and its `foreign_keys` setting, for every
     /// connection, when a statement set it.
@@ -4013,6 +4052,7 @@ impl Connection {
         if !self.writer {
             return;
         }
+        self.publish_statistics(sh);
         let ask = |sql: &str| -> rusqlite::Result<bool> {
             self.own(|| {
                 self.statements
@@ -5106,7 +5146,8 @@ impl Connection {
     /// alone reads nothing, so the state would be that of the first read.
     fn begin_read(&self, sh: &Shared) -> Result<()> {
         self.ended.replace(None);
-        self.snapshot.set(true);
+        self.snapshot
+            .set(Some(sh.statistics_gen.load(Ordering::Acquire)));
         self.conn.execute_batch("BEGIN")?;
         // the first read takes the snapshot, and everything below is read in it
         let schema: i64 = self
@@ -5219,7 +5260,7 @@ impl Connection {
     }
 
     /// Commit a block's transaction; [`Error::Rollback`] when it ended inside the block.
-    fn commit_block(&self) -> Result<()> {
+    fn commit_block(&self, sh: &Shared) -> Result<()> {
         self.block_open()?;
         if !self.in_transaction() {
             return Err(Error::Rollback(crate::Message::with_fix(
@@ -5228,7 +5269,9 @@ impl Connection {
                  the block again",
             )));
         }
-        self.commit()
+        self.commit()?;
+        self.publish_statistics(sh);
+        Ok(())
     }
 
     fn commit(&self) -> Result<()> {
@@ -5242,6 +5285,7 @@ impl Connection {
     fn rollback(&self) -> Result<()> {
         failpoints::hit("tx.before_rollback")?;
         self.run_control("ROLLBACK")?;
+        self.seen.analyzed.store(false, Ordering::Relaxed);
         self.txn_start.set(None);
         failpoints::hit("tx.after_rollback")?;
         Ok(())
@@ -5263,6 +5307,12 @@ impl Connection {
     }
 
     fn mapping_version(&self, sh: &Shared) -> Result<MappingVersion> {
+        // The schema read can fix the SQLite snapshot. Never tag estimates
+        // from that snapshot with a newer, concurrently committed ANALYZE.
+        let statistics = self
+            .snapshot
+            .get()
+            .unwrap_or_else(|| sh.statistics_gen.load(Ordering::Acquire));
         let schema: i64 = self
             .statements
             .take(&self.conn, "PRAGMA schema_version")?
@@ -5274,6 +5324,7 @@ impl Connection {
         let foreign_keys = self.foreign_keys.get();
         Ok(MappingVersion {
             schema,
+            statistics,
             foreign_keys,
             held: self.held_hash(sh, schema)?,
         })
@@ -5288,7 +5339,7 @@ impl Connection {
     /// back.
     fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
         let now = sh.watched_gen.load(Ordering::Acquire);
-        if now != self.watched_gen.get() && !self.snapshot.get() {
+        if now != self.watched_gen.get() && self.snapshot.get().is_none() {
             *self.watched.borrow_mut() = lock(&sh.watched).clone();
             self.watched_gen.set(now);
             self.held_seen.set((-1, -1, -1, 0));
@@ -5440,7 +5491,8 @@ impl Connection {
         let mut buf = self.key_buf.take();
         let key = cache_key(query, params, &mut buf);
         let counted = self.counts_hits();
-        let found = lock(&sh.programs).latest(key, counted);
+        let found =
+            lock(&sh.programs).latest(key, counted, sh.statistics_gen.load(Ordering::Acquire));
         self.key_buf.replace(buf);
         let Some((version, program)) = found else {
             return Ok(None);
@@ -5480,7 +5532,7 @@ impl Connection {
             // prepares it again, counting that, when they differ. The statement was checked
             // against this program's version (below) when it was marked, and the count has not
             // moved since, so this run had that cookie: the version of the program. The
-            // `foreign_keys` setting is the other part of the version, and is a cell.
+            // `foreign_keys` setting is a cell. The statistics version was checked above.
             if let Some((Some(checked), count)) = last
                 && checked.schema == version.schema
                 && checked.reprepares == count
@@ -5492,7 +5544,7 @@ impl Connection {
             // statement and the first after a change of schema do. The cookie never goes down
             // outside a transaction, and the program was compiled under `version`, so a cookie
             // that is `version` now is the one the run had; then the statement is marked.
-            if self.mapping_version(sh)? == version {
+            if self.mapping_version(sh)?.accepts_rows_from(version) {
                 if let (Some(Step::Query { sql, .. }), Some((_, count))) =
                     (program.steps.first(), last)
                 {
@@ -5591,7 +5643,10 @@ impl Connection {
     ) -> Result<Ran> {
         // read inside the savepoint, so that the mapping and the program see one snapshot
         let version = self.mapping_version(sh)?;
-        let clean = was_auto || self.txn_start.get() == Some(version);
+        // A graph DDL statement may be in the same SQL batch as an uncommitted
+        // ANALYZE, before after_write has had a chance to see it.
+        let clean = (was_auto || self.txn_start.get() == Some(version))
+            && !self.seen.analyzed.load(Ordering::Relaxed);
         // a program is compiled for the types of the values (#166), so the cache keeps one per
         // statement and set of types
         for (name, v) in params {
@@ -5616,7 +5671,7 @@ impl Connection {
                     None => self.compile(sh, query, &types(), version, true).map(|p| {
                         let p = Arc::new(p);
                         // a block of an older state than the shared one leaves the cache to others
-                        let older = self.snapshot.get()
+                        let older = self.snapshot.get().is_some()
                             && lock(&sh.mapping)
                                 .as_ref()
                                 .is_some_and(|(v, _)| *v != version);
@@ -5805,7 +5860,7 @@ impl Connection {
         clean: bool,
     ) -> Result<Program> {
         let load = || -> Result<Arc<Mapping>> {
-            if clean && !self.snapshot.get() {
+            if clean && self.snapshot.get().is_none() {
                 let held = lock(&sh.mapping)
                     .as_ref()
                     .filter(|(v, _)| *v == version)
@@ -5825,7 +5880,7 @@ impl Connection {
             } else {
                 // not the snapshot a later statement reads: it may be rolled back, so it neither
                 // tells nor clears the notice of the one that is held
-                if self.snapshot.get()
+                if self.snapshot.get().is_some()
                     && let Some((_, m)) = lock(&sh.mapping).as_ref().filter(|(v, _)| *v == version)
                 {
                     return Ok(m.clone());

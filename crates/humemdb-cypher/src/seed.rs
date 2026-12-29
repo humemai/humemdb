@@ -37,7 +37,15 @@ pub(crate) type Shared = BTreeSet<(String, String)>;
 /// rows it starts from in front of the statement.
 pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
     let mut rows = Vec::new();
-    walk(plan, shared, m, &mut rows);
+    // A materialized input counts as few in all subsequent joins. Check the
+    // whole statement before letting an estimate create one upstream of a walk.
+    let mut estimates = true;
+    each_plan(plan, &mut |p| {
+        if matches!(p, Plan::Walk { .. } | Plan::Reach { .. }) {
+            estimates = false;
+        }
+    });
+    walk(plan, shared, m, &mut rows, estimates);
     if rows.is_empty() {
         return;
     }
@@ -48,23 +56,29 @@ pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
 
 /// Innermost first, since the rows before a pattern may hold an earlier one that is restricted.
 /// Each entry of `rows` is still the relation as it was: [`project`] makes it a table.
-fn walk(p: &mut Plan, shared: &Shared, m: &Mapping, rows: &mut Vec<(String, Plan)>) {
+fn walk(
+    p: &mut Plan,
+    shared: &Shared,
+    m: &Mapping,
+    rows: &mut Vec<(String, Plan)>,
+    estimates: bool,
+) {
     // the `WHERE` of an inner join sits right above it
     if let Plan::Filter { input, predicate } = p
         && matches!(**input, Plan::Join { .. })
     {
         for child in parts(input).1 {
-            walk(child, shared, m, rows);
+            walk(child, shared, m, rows, estimates);
         }
         let mut above = Vec::new();
         conjuncts(predicate, &mut above);
-        restrict_join(input, &above, shared, m, rows);
+        restrict_join(input, &above, shared, m, rows, estimates);
         return;
     }
     for child in parts(p).1 {
-        walk(child, shared, m, rows);
+        walk(child, shared, m, rows, estimates);
     }
-    restrict_join(p, &[], shared, m, rows);
+    restrict_join(p, &[], shared, m, rows, estimates);
 }
 
 /// Restricts the right side of `p`, when it is a join that SQLite would build whole. `above` holds
@@ -75,6 +89,7 @@ fn restrict_join(
     shared: &Shared,
     m: &Mapping,
     rows: &mut Vec<(String, Plan)>,
+    estimates: bool,
 ) {
     let Plan::Join {
         left,
@@ -105,7 +120,7 @@ fn restrict_join(
     };
     // earlier rows that may be most of a table: searching from each costs more than one pass,
     // and SQLite may read the whole of a walk again for each
-    if !few(left, m) {
+    if !few(left, m, estimates) {
         return;
     }
     let keys = shared_keys(on, alias, shared);
@@ -370,19 +385,17 @@ fn seed_column<'t>(term: &'t SExpr, key: &SExpr, walk: &str) -> Option<&'t str> 
 /// The largest literal `LIMIT` that makes the rows before it few.
 const MAX_FEW: i64 = 100;
 
-/// Whether the rows of `p` are few however large the graph is: each part of them holds a node
-/// found by a whole unique key, or is what a `LIMIT` of at most [`MAX_FEW`] leaves, and everything
-/// else is reached from those. A range, an `IN` list, or any other equality may keep most of a
-/// table, and then the pattern is read whole.
-fn few(p: &Plan, m: &Mapping) -> bool {
+/// A later join can also start from a selective equality after ANALYZE.
+/// Keep recursive walks on the existing key and literal LIMIT rules.
+fn few(p: &Plan, m: &Mapping, estimates: bool) -> bool {
     let mut graph = Joined::default();
-    graph.read(p, m) && graph.all_found(m)
+    graph.read(p, m) && graph.all_found(m, estimates)
 }
 
 /// Whether a walk that starts at a node of the rows `p` gets its seed limited to them (see
 /// [`restrict_walks`]): the planner weighs such an end only then.
 pub(crate) fn seeds_walks(p: &Plan, m: &Mapping) -> bool {
-    few(p, m)
+    few(p, m, false)
         && !from_a_walk(&mut p.clone(), &[])
         && (!ordered(&mut p.clone(), &[]) || in_order(p, &[]))
 }
@@ -463,7 +476,7 @@ impl<'p> Joined<'p> {
                 // by themselves, or not at all
                 let before = if *outer {
                     let mut own = Joined::default();
-                    if !(own.read(left, m) && own.all_found(m)) {
+                    if !(own.read(left, m) && own.all_found(m, false)) {
                         return false;
                     }
                     self.few.extend(own.sources.keys());
@@ -543,7 +556,10 @@ impl<'p> Joined<'p> {
     }
 
     /// Whether every source is few, or joined to one that is.
-    fn all_found(&self, m: &Mapping) -> bool {
+    fn all_found(&self, m: &Mapping, estimates: bool) -> bool {
+        // An equality above a UNION refers to every branch. A selective
+        // index in just one of them cannot bound the whole relation.
+        let estimates = estimates && self.relations.values().all(|arms| arms.len() == 1);
         let mut links = Vec::new();
         let mut held: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
         for term in &self.terms {
@@ -568,7 +584,8 @@ impl<'p> Joined<'p> {
         let mut found = self.few.clone();
         for (alias, columns) in held {
             if let Some(Some(table)) = self.sources.get(alias)
-                && whole_key(m, table, &columns)
+                && (whole_key(m, table, &columns)
+                    || (estimates && selective_lookup(m, table, &columns)))
             {
                 found.extend(self.sources.get_key_value(alias).map(|(a, _)| *a));
             }
@@ -586,6 +603,25 @@ impl<'p> Joined<'p> {
         }
         self.sources.keys().all(|a| found.contains(a))
     }
+}
+
+/// A bounded average alone would include a lookup of nearly every row of a
+/// small table. Also require an average of at most one percent of its rows.
+fn selective_lookup(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
+    // Only physical node properties, never an implicit label or edge type.
+    let Some(node) = m.node_of(table).map(|i| &m.nodes[i]) else {
+        return false;
+    };
+    m.tables.get(table).is_some_and(|facts| {
+        columns.iter().any(|column| {
+            node.properties.iter().any(|p| p.column == *column)
+                && facts.lookup_sizes.get(column).is_some_and(|&(n, avg)| {
+                    avg <= MAX_FEW
+                        && avg <= n / 100
+                        && m.collation(table, column) == Collation::Binary
+                })
+        })
+    })
 }
 
 /// Whether these columns include a node key or a unique index of its table.

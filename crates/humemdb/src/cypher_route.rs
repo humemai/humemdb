@@ -210,7 +210,7 @@ impl Database {
                     if crate::routing::take_note() == Some(crate::routing::Note::Stopped) {
                         return Err(crate::interrupted());
                     }
-                    if self.mapping_now()? == version {
+                    if self.mapping_now()?.accepts_rows_from(version) {
                         match decode(&program, &rows) {
                             Some(rows) => {
                                 return Ok(Routed {

@@ -520,12 +520,21 @@ pub fn compile_with_types(
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
     let original = mapping;
-    // the open graph's relationships, a source for each type the statement names
-    let expanded = open_graph::expand(
+    // A new row can inherit a relationship left under its key, even if the
+    // statement names no relationship. Only tables in the registry can do so.
+    let check_new_keys = mapping.open.as_ref().is_some_and(|o| !o.proxied.is_empty())
+        && tree.clauses.iter().any(|c| {
+            matches!(
+                c,
+                syntax::ast::Clause::Create(_) | syntax::ast::Clause::Merge(_)
+            )
+        });
+    let expanded = open_graph::expand_for_statement(
         mapping,
         &open_graph::named_types(&tree),
         open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
         &open_graph::written_types(&tree),
+        check_new_keys,
     );
     let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;

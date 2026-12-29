@@ -197,6 +197,36 @@ fn slots(n: usize) -> String {
         .join(", ")
 }
 
+/// Compare an edge with a key after its node has gone. The temporary key
+/// column has no declared type or collation. Restore the parent's comparison
+/// for mixed types without converting blobs or non-numeric text to numbers.
+fn references_gone(
+    m: &crate::mapping::Mapping,
+    child: (&str, &str),
+    parent: (&str, &str),
+    slot: usize,
+) -> String {
+    use crate::mapping::Affinity::*;
+    let key = format!("g.\"k{slot}\"");
+    let reference = super::reference_sql(m, child, parent, "w");
+    let by = crate::render::collation_name(&m.collation(parent.0, parent.1));
+    let plain = format!("{key} COLLATE {by} = {reference}");
+    if !m.affinity_differs(child, parent) {
+        return plain;
+    }
+    match m.affinity(parent) {
+        Some(Text) => format!(
+            "CASE WHEN typeof({key}) = 'text' THEN CAST({key} AS TEXT) COLLATE {by} = {reference} ELSE {plain} END"
+        ),
+        Some(Integer | Real | Numeric) if matches!(m.affinity(child), Some(Text | Blob)) => {
+            format!(
+                "CASE WHEN typeof({key}) IN ('integer','real') THEN CAST({key} AS NUMERIC) = {reference} ELSE {plain} END"
+            )
+        }
+        _ => plain,
+    }
+}
+
 /// The row `alias` of a table is the entry `g` of [`GONE`], by the key columns `key`.
 fn is_entry(g: &str, alias: &str, key: &[String]) -> String {
     key.iter()
@@ -1012,7 +1042,12 @@ impl<'a> Writer<'a> {
                                     .referenced
                                     .iter()
                                     .position(|r| r.eq_ignore_ascii_case(k))?;
-                                Some(format!("w.{} = g.\"k{slot}\"", quote(&end.columns[i])))
+                                Some(references_gone(
+                                    m,
+                                    (edge.table, &end.columns[i]),
+                                    (&node.table, k),
+                                    slot,
+                                ))
                             })
                             .collect();
                         out.after.push(self.gone_refusal(

@@ -338,6 +338,12 @@ fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
                  DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
     )
     .unwrap();
+    for len in ["", "*1..1"] {
+        let query = format!("MATCH (a:Person)-[:KNOWS{len}]-(b:Person) RETURN a.uid, b.uid");
+        let mut both = ints(&db, &query);
+        both.sort();
+        assert_eq!(both, vec![vec![1, 2], vec![2, 1], vec![2, 3], vec![3, 2]]);
+    }
     let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.uid, b.uid, length(p)";
     // Alternate references need the intermediate node joins. The 32-hop branch
     // would need 65 tables, so it must still be refused instead of losing rows.

@@ -2416,3 +2416,57 @@ fn a_merge_that_would_add_a_second_relationship_to_a_table_that_holds_one_is_ref
     }
     assert_eq!(count(&db, "knows"), Value::from(1));
 }
+
+#[test]
+fn delete_keeps_the_node_type_when_checking_remaining_references() {
+    for verb in ["DELETE", "DETACH DELETE"] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT);
+             CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER);
+             INSERT INTO entity VALUES ('1','a'), ('01','x'), ('2','b');
+             INSERT INTO fact VALUES (1, 1, 2);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
+                 EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
+                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);",
+        )
+        .unwrap();
+        db.cypher(&format!("MATCH (n:Entity {{name:'x'}}) {verb} n"), &[])
+            .unwrap();
+        assert_eq!(
+            db.query("SELECT src, dst FROM fact", &[])
+                .unwrap()
+                .to_values(),
+            vec![vec![Value::Integer(1), Value::Integer(2)]]
+        );
+    }
+}
+
+#[test]
+fn a_trigger_cannot_restore_an_edge_by_spelling_a_deleted_key_differently() {
+    for (key, reference, value, spelling) in [
+        ("INTEGER", "TEXT", "1", "'01'"),
+        ("TEXT", "", "'1'", "1"),
+        ("TEXT COLLATE NOCASE", "TEXT", "'One'", "'one'"),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE entity(id {key} PRIMARY KEY, name TEXT);
+             CREATE TABLE fact(id INTEGER PRIMARY KEY, src {reference}, dst {reference});
+             INSERT INTO entity VALUES ({value}, 'x'), (2, 'b');
+             CREATE TRIGGER restore AFTER DELETE ON entity BEGIN
+                 INSERT INTO fact VALUES (1, {spelling}, 2);
+             END;
+             CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
+                 EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
+                     DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);"
+        ))
+        .unwrap();
+        let err = db
+            .cypher("MATCH (n:Entity {name:'x'}) DELETE n", &[])
+            .unwrap_err();
+        assert!(err.to_string().contains("refers to a node"), "{key}: {err}");
+        assert_eq!(count(&db, "entity"), Value::from(2));
+        assert_eq!(count(&db, "fact"), Value::from(0));
+    }
+}

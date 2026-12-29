@@ -3600,9 +3600,11 @@ impl Planner<'_> {
             preds.push(join(&s.to, c, r, ta));
         }
         if undirected && !c.forward && s.from.table == s.to.table {
-            // Compare the nodes: two references can spell the same key differently.
-            let same = m.nodes[left.1]
-                .key
+            // Compare the referenced values on the nodes. The edge can spell them
+            // differently, and an unrelated mapped key can be NULL or non-unique.
+            let same = s
+                .from
+                .referenced
                 .iter()
                 .map(|k| {
                     key_eq(
@@ -3613,7 +3615,11 @@ impl Planner<'_> {
                     )
                 })
                 .collect();
-            preds.push(SExpr::Not(Box::new(and(same))));
+            // The other node can have NULL in an alternate key.
+            preds.push(SExpr::Not(Box::new(SExpr::Call(
+                SqlFn::Coalesce,
+                vec![and(same), SExpr::Bool(false)],
+            ))));
         }
         // a source of the open graph is the rows of its table that hold its type
         if let Some(kind) = m.open_kind(c.source).filter(|_| !s.rel_type.is_empty()) {

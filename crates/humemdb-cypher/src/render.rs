@@ -42,6 +42,15 @@ pub fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+pub(crate) fn collation_name(collation: &Collation) -> String {
+    match collation {
+        Collation::NoCase => "NOCASE".to_owned(),
+        Collation::RTrim => "RTRIM".to_owned(),
+        Collation::Other(name) => quote(name),
+        Collation::Binary | Collation::Unknown => "BINARY".to_owned(),
+    }
+}
+
 fn string(s: &str) -> String {
     let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
     // SQLite ends a literal at a NUL character: the parts are joined around `char(0)`
@@ -820,12 +829,7 @@ impl Renderer {
             SExpr::Column { alias, name } => format!("{}.{}", quote(alias), quote(name)),
             SExpr::Exact(x, _) => format!("{} COLLATE BINARY", self.expr(x)),
             SExpr::Collate(x, collation) => {
-                let name = match collation {
-                    Collation::NoCase => "NOCASE".to_owned(),
-                    Collation::RTrim => "RTRIM".to_owned(),
-                    Collation::Other(name) => quote(name),
-                    Collation::Binary | Collation::Unknown => "BINARY".to_owned(),
-                };
+                let name = collation_name(collation);
                 format!("{} COLLATE {name}", self.expr(x))
             }
             SExpr::Out(n) => quote(n),

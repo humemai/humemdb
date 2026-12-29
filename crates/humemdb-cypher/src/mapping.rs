@@ -811,7 +811,7 @@ impl Mapping {
 
     /// An untyped table column has BLOB affinity. Missing metadata for a view
     /// expression tells us nothing about its affinity.
-    fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
+    pub(crate) fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
         self.affinities
             .get(&(table.to_owned(), column.to_owned()))
             .copied()

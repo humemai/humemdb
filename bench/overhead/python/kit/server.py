@@ -133,9 +133,18 @@ def run_client(index, connect, barrier, start, smoke):
     return results
 
 
-def usage(kind):
+def peak_kib(pid):
+    # VmHWM describes this executable's address space, without the
+    # parent's high-water mark that getrusage can carry across exec.
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1])
+    raise RuntimeError(f"No VmHWM for {pid}")
+
+
+def usage(kind, peak):
     r = resource.getrusage(kind)
-    return {"cpu_s": r.ru_utime + r.ru_stime, "peak_rss_kib": r.ru_maxrss}
+    return {"cpu_s": r.ru_utime + r.ru_stime, "peak_rss_kib": peak}
 
 
 def run(path, mode, clients, smoke):
@@ -176,6 +185,7 @@ def run(path, mode, clients, smoke):
             check(admin.execute("SELECT count(*) FROM d").fetchall(), [(count,)], "row count")
             if smoke and remote:
                 lost_reply(connect)
+        server_peak = peak_kib(running._process.pid) if remote else None
 
     for data in results:
         for op, row in data.items():
@@ -193,8 +203,8 @@ def run(path, mode, clients, smoke):
         "httpx2": httpx2.__version__,
         "started_unix_ns": started_ns,
         "finished_unix_ns": time.time_ns(),
-        "client": usage(resource.RUSAGE_SELF),
-        "server": usage(resource.RUSAGE_CHILDREN) if remote else None,
+        "client": usage(resource.RUSAGE_SELF, peak_kib("self")),
+        "server": usage(resource.RUSAGE_CHILDREN, server_peak) if remote else None,
         "disk_bytes": sum(file.stat().st_size for file in path.parent.iterdir()),
         "results": results,
     }

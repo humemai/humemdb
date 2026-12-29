@@ -228,7 +228,10 @@ def main():
     commits = info[0] if info else None
     setup = info is not None and any(info[2:])
     if any(any(d.glob("server-?-[AB]")) for d in dirs):
-        print(f"Wheel A: {commits[0]}\n\nWheel B: {commits[1]}\n" if commits else "")
+        if commits:
+            if commits[0]:
+                print(f"Wheel A: {commits[0]}\n")
+            print(f"Wheel B: {commits[1]}\n")
         return server_summary(dirs, commits, setup)
     runs = [load_run(d) for d in dirs]
     every = dict.fromkeys(k for r in runs for k in r)  # in the order first seen

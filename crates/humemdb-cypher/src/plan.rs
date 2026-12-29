@@ -2427,10 +2427,22 @@ impl Planner<'_> {
         {
             return false;
         }
+        // The walk re-joins each node by its mapped key. An edge that references
+        // another unique column can reach a row whose mapped key contains NULL.
+        let rel = &self.m.relationships[choice.source];
+        let Some(node) = self.m.node_of(&rel.from.table) else {
+            return false;
+        };
+        let node_key = &self.m.nodes[node].key;
+        if rel.from.table != rel.to.table
+            || &rel.from.referenced != node_key
+            || &rel.to.referenced != node_key
+        {
+            return false;
+        }
         // Walk tokens must distinguish every relationship. A REAL key can lose
         // precision on conversion to text. Only use a known integer row identity.
-        let RelationshipOrigin::Table { table, key } = &self.m.relationships[choice.source].origin
-        else {
+        let RelationshipOrigin::Table { table, key } = &rel.origin else {
             return false;
         };
         matches!(key.as_slice(), [id] if self.m.is_row_id(table, id) == Some(true))

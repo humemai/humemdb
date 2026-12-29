@@ -282,6 +282,30 @@ fn a_node_count_needs_only_the_length() {
 }
 
 #[test]
+fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(code TEXT PRIMARY KEY, uid INTEGER NOT NULL UNIQUE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY,
+             src INTEGER NOT NULL REFERENCES person(uid),
+             dst INTEGER NOT NULL REFERENCES person(uid));
+         INSERT INTO person VALUES ('a', 1), (NULL, 2), ('c', 3);
+         INSERT INTO knows VALUES (1, 1, 2), (2, 2, 3);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (uid)
+                 DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.uid, b.uid, length(p)";
+    // Alternate references need the intermediate node joins. The 32-hop branch
+    // would need 65 tables, so it must still be refused instead of losing rows.
+    assert!(refusal(&db, query).contains("read.match.too_many_tables"));
+    let mut actual = ints(&db, &query.replace("..32", "..31"));
+    actual.sort();
+    assert_eq!(actual, vec![vec![1, 2, 1], vec![1, 3, 2], vec![2, 3, 1]]);
+}
+
+#[test]
 fn long_named_ranges_stop_at_the_bound_and_keep_distinct_trails() {
     let db = graph();
     db.execute_batch(

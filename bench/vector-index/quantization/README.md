@@ -67,7 +67,9 @@ Keep actual recall beside each cost. A common minimum target can leave a recall 
   They exclude row, page, and allocator overhead. They are not estimates of graph RAM.
 - The first search starts after opening a fresh connection, with the OS cache intact.
   Search p50 and p99 include the SQL call and fetching all rows. Phase CPU and wall time
-  also include scoring. Peak RSS is the process high-water mark reset for the phase.
+  include validating all returned IDs and retaining only the first ten per query.
+  Recall scoring runs after the phase, so reading SIFT inputs for ties cannot inflate
+  search RSS. Peak RSS is the process high-water mark reset for the phase.
   End RSS and anonymous RSS include the interpreter and caches. These are process
   measurements, not the whole machine's memory use.
 - The lifecycle checks cover an edit under ID 0, three deleted IDs, rollback, commit, reopen,
@@ -75,4 +77,5 @@ Keep actual recall beside each cost. A common minimum target can leave a recall 
   run. Each stage reports ID 0's rank for the replacement query and recall against the
   current eligible rows for 10% and 1% filters. Larger filters can use approximate search.
   Never score changed rows against the initial answers. Write cost covers 100 individual
-  updates after reopening, excluding the lifecycle checks.
+  updates after reopening, each with its own commit and index maintenance. The lifecycle
+  checks run outside that measurement.

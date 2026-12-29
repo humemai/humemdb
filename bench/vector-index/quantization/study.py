@@ -7,6 +7,7 @@ import mmap
 import resource
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 import humemdb
@@ -138,13 +139,17 @@ def search(db, metric, q, limit, where=""):
     return [row[0] for row in db.execute(sql, (q,)).fetchall()]
 
 
-def score(hits, base, query, ids, cutoff, limit):
-    check(len(hits) == len(set(hits)) == limit and min(hits) >= 0 and max(hits) < len(base), hits)
+def top_ten(hits, limit, n):
+    check(len(hits) == len(set(hits)) == limit and min(hits) >= 0 and max(hits) < n, hits)
+    return hits[:K]
+
+
+def score(hits, base, query, ids, cutoff):
     if cutoff is not None:
         # All rows tied at the SIFT boundary count, even if they are absent from the cached ten.
-        distances = ((base[hits[:K]].astype("f8") - query) ** 2).sum(1)
+        distances = ((base[hits].astype("f8") - query) ** 2).sum(1)
         return int((distances <= cutoff).sum())
-    return len(set(hits[:K]).intersection(ids))
+    return len(set(hits).intersection(ids))
 
 
 def lifecycle(db, path, metric, base, queries, pack, smoke):
@@ -199,7 +204,7 @@ def lifecycle(db, path, metric, base, queries, pack, smoke):
         mutate()
     verify("commit", True)
     db.close()
-    with humemdb.connect(path, duckdb=False) as db:
+    with closing(humemdb.connect(path, duckdb=False)) as db:
         verify("reopen", True)
         clock = start(smoke)
         updates = 3 if smoke else 100
@@ -248,8 +253,8 @@ def run(a, base, queries, truth, cutoff):
     db.close()
 
     def query(i, limit):
-        hits = search(db, metric, blobs[i], limit)
-        return score(hits, base, queries[i], truth[i], None if cutoff is None else cutoff[i], limit)
+        hits = top_ten(search(db, metric, blobs[i], limit), limit, n)
+        return score(hits, base, queries[i], truth[i], None if cutoff is None else cutoff[i])
 
     blobs = [v.tobytes() for v in queries]
     split = 8 if a.smoke else TUNE
@@ -257,7 +262,7 @@ def run(a, base, queries, truth, cutoff):
     clock = start(a.smoke)
     first_hits = search(db, metric, blobs[0], K)
     first = finish(clock)
-    first["hits"] = score(first_hits, base, queries[0], truth[0], None if cutoff is None else cutoff[0], K)
+    first["hits"] = score(top_ten(first_hits, K, n), base, queries[0], truth[0], None if cutoff is None else cutoff[0])
     curve = {}
     selected = None
     for limit in LIMITS:
@@ -277,18 +282,22 @@ def run(a, base, queries, truth, cutoff):
             continue
         if not a.smoke:
             base._mmap.madvise(mmap.MADV_DONTNEED)
+        answers = np.empty((len(queries) - split, K), dtype="i8")
         clock = start(a.smoke)
         samples = []
-        hits = 0
         for i in range(split, len(queries)):
             if not a.smoke:
                 began = time.perf_counter_ns()
             answer = search(db, metric, blobs[i], limit)
             if not a.smoke:
                 samples.append(time.perf_counter_ns() - began)
-            hits += score(answer, base, queries[i], truth[i], None if cutoff is None else cutoff[i], limit)
+            answers[i - split] = top_ten(answer, limit, n)
         result = finish(clock)
-        result["recall"] = hits / (K * (len(queries) - split))
+        hits = sum(
+            score(answer, base, queries[i], truth[i], None if cutoff is None else cutoff[i])
+            for i, answer in enumerate(answers, split)
+        )
+        result["recall"] = hits / answers.size
         if samples:
             result["p50_ns"], result["p99_ns"] = np.percentile(samples, (50, 99)).tolist()
         results[limit] = result

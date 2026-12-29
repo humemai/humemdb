@@ -40,7 +40,9 @@ N rows and the first 1,500 queries. The first 500 tune the search and the next 1
 - BIGANN SIFT, 128 dimensions, squared L2. Use `bigann-128/{base_prefix10M,query.public.10K}.u8bin`.
   These prefixes differ from SIFT1M. The script computes exact distances in float64 in
   blocks and caches the result in `WORK` once per size. Let the first run finish before
-  reusing its cache. A hit at the tenth distance counts even when tied with another ID.
+  reusing its cache. The script publishes the completed archive with a hard link. An
+  interruption can leave a temporary file, which later runs ignore. A hit at the tenth
+  distance counts even when tied with another ID.
   The SQL L2 distance takes a square root, which preserves the ranking.
 - Cohere Wikipedia, 768 dimensions, cosine. Use
   `wiki-cohere-768/{wikipedia_base_prefix1M,wikipedia_query}.bin` and

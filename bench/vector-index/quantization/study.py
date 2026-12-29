@@ -93,8 +93,14 @@ def inputs(a):
     key = [HASHES["base_prefix10M.u8bin"], HASHES["query.public.10K.u8bin"], str(n), str(len(q)), str(K)]
     if not cache.exists():
         ids, cutoff = exact(base, q, "l2")
-        with cache.open("xb") as f:
-            np.savez(f, key=key, ids=ids, cutoff=cutoff)
+        f = tempfile.NamedTemporaryFile(dir=cache.parent, delete=False)
+        temporary = Path(f.name)
+        try:
+            with f:
+                np.savez(f, key=key, ids=ids, cutoff=cutoff)
+            cache.hardlink_to(temporary)
+        finally:
+            temporary.unlink()
     with np.load(cache) as ref:
         check(ref["key"].tolist() == key, cache)
         ids, cutoff = ref["ids"], ref["cutoff"]
@@ -206,6 +212,9 @@ def lifecycle(db, path, metric, base, queries, pack, smoke):
     db.close()
     with closing(humemdb.connect(path, duckdb=False)) as db:
         verify("reopen", True)
+        if not smoke:
+            # Drop input pages touched by scoring and lifecycle checks before resetting peak RSS.
+            base._mmap.madvise(mmap.MADV_DONTNEED)
         clock = start(smoke)
         updates = 3 if smoke else 100
         for i in range(200, 200 + updates):

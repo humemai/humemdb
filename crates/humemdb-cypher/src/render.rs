@@ -1036,6 +1036,7 @@ impl Renderer {
             matches!(
                 e,
                 SExpr::Column { .. }
+                    | SExpr::Unindexed(_)
                     | SExpr::Exact(..)
                     | SExpr::Param(_)
                     | SExpr::Int(_)

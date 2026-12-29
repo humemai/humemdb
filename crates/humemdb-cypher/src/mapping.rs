@@ -811,9 +811,14 @@ impl Mapping {
 
     /// An untyped reference can hold text even when the referenced key is an integer.
     /// Replacing the key with that text loses SQLite's conversion in later joins (#1211).
-    /// A mapping without either declaration still assumes matching types.
+    /// SQLite gives a column without a declared type BLOB affinity.
     pub(crate) fn affinity_differs(&self, a: (&str, &str), b: (&str, &str)) -> bool {
-        let at = |(t, c): (&str, &str)| self.affinities.get(&(t.to_owned(), c.to_owned()));
+        let at = |(t, c): (&str, &str)| {
+            self.affinities
+                .get(&(t.to_owned(), c.to_owned()))
+                .copied()
+                .unwrap_or(Affinity::Blob)
+        };
         at(a) != at(b)
     }
 

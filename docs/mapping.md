@@ -305,6 +305,8 @@ A column declared `list` or `json` holds a list of numbers, strings, or booleans
 
 ## Collations
 
+Give each edge column the same declared type as the node key it references. For example, an untyped column can store `'01'` for integer key `1`. HumemDB keeps the node join to apply SQLite's conversion. This can prevent an index lookup on the edge column and make a long [bounded path](cypher.md#path-length-and-shortestpath) exceed SQLite's join limit.
+
 Cypher compares strings exactly, as Neo4j does, whatever collation a column declares. A column declared `COLLATE NOCASE`, `RTRIM`, or one of your own is compared with `COLLATE BINARY` in `WHERE`, `IN`, `ORDER BY`, `DISTINCT`, grouping, and `min()` and `max()`. SQL on the same file still follows the column's collation.
 
 | What | How it behaves |

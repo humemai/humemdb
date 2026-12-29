@@ -320,6 +320,24 @@ fn a_walk_keeps_the_node_affinity_when_edge_columns_are_untyped() {
 }
 
 #[test]
+fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id BLOB PRIMARY KEY);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
+         INSERT INTO person VALUES (x'01');
+         INSERT INTO knows VALUES (1, x'01', x'01');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    // Retaining all the node joins would exceed SQLite's table limit.
+    let q = "MATCH (a:Person)-[:KNOWS*32..32]->(b:Person) RETURN count(*)";
+    assert_eq!(rows(&db, q), vec![vec![0]]);
+}
+
+#[test]
 fn a_walk_rejoins_the_exact_node_after_a_case_insensitive_edge_match() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
@@ -334,6 +352,17 @@ fn a_walk_rejoins_the_exact_node_after_a_case_insensitive_edge_match() {
     .unwrap();
     // Both spellings match the edge. Each stored node starts exactly one trail.
     let q = "MATCH p = (a:Person)-[:KNOWS*0..]->(b:Person) RETURN a.n, b.n, length(p)";
+    let sql = db
+        .explain(q, &[])
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|s| s.kind == "query")
+        .unwrap()
+        .sql
+        .unwrap();
+    // Keep an indexable comparison alongside the exact test, including inside the walk.
+    assert!(sql.matches("COLLATE NOCASE = (+").count() >= 3, "{sql}");
     assert_eq!(
         rows(&db, q),
         vec![

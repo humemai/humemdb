@@ -258,6 +258,35 @@ fn two_walks_can_share_a_neighbour_without_disabling_join_pruning() {
 }
 
 #[test]
+fn the_neighbour_lookup_needs_an_index_and_unique_edge_pairs() {
+    let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {id: 1}) RETURN count(*) AS n";
+    // Cover both ends so CREATE PROPERTY GRAPH does not add another reverse index.
+    let d = open(
+        "indexed",
+        &FORUMS.replace("has_tag(dst)", "has_tag(dst, src)"),
+    );
+    assert!(sql(&d.db, query, false).contains(" IN (SELECT "));
+    d.db.execute_batch("DROP INDEX has_tag_dst;").unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+    d.db.execute_batch("CREATE INDEX partial_tag ON has_tag(dst) WHERE dst > 5;")
+        .unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+
+    d.db.execute_batch("CREATE INDEX other_order ON has_tag(dst COLLATE NOCASE);")
+        .unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+
+    for schema in [
+        FORUMS.replace("PRIMARY KEY(src, dst)", "id INTEGER PRIMARY KEY"),
+        FORUMS.replace("dst INTEGER", "dst TEXT"),
+    ] {
+        let d = open("fallback", &schema);
+        let statement = sql(&d.db, query, false);
+        assert!(!statement.contains(" IN (SELECT "), "{statement}");
+    }
+}
+
+#[test]
 fn a_foreign_key_is_not_a_unique_lookup() {
     let d = forums(10);
     let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (p)-[:inside]->(:forum {owner: 0}) RETURN count(*) AS n";

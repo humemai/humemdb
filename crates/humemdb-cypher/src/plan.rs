@@ -2798,6 +2798,41 @@ impl Planner<'_> {
         out
     }
 
+    /// SQLite can materialize the entire seed before returning even one row. Require
+    /// a lookup from the neighbour and at most one edge per pair of endpoints.
+    fn indexed_hop(&self, source: usize, forward: bool) -> bool {
+        let rel = &self.m.relationships[source];
+        let RelationshipOrigin::Table { table, .. } = &rel.origin else {
+            return false;
+        };
+        let ([src], [dst]) = (rel.from.columns.as_slice(), rel.to.columns.as_slice()) else {
+            return false;
+        };
+        let Some(facts) = self.m.tables.get(table) else {
+            return false;
+        };
+        if !facts.lookup.contains(if forward { dst } else { src })
+            || !facts
+                .unique
+                .iter()
+                .any(|key| !key.is_empty() && key.iter().all(|c| c == src || c == dst))
+        {
+            return false;
+        }
+        // An implicit conversion or a different collation can defeat the lookup or
+        // make several distinct edge keys refer to the same node.
+        [&rel.from, &rel.to].iter().all(|end| {
+            let ([col], [key]) = (end.columns.as_slice(), end.referenced.as_slice()) else {
+                return false;
+            };
+            let own = self.m.affinities.get(&(table.clone(), col.clone()));
+            own.is_some()
+                && own == self.m.affinities.get(&(end.table.clone(), key.clone()))
+                && self.m.collation(table, col) == Collation::Binary
+                && self.m.collation(&end.table, key) == Collation::Binary
+        })
+    }
+
     /// For each walk end, one fixed hop to a node looked up by a unique key (#1094).
     /// The original join remains responsible for multiplicity and relationship reuse.
     fn neighbours(&self, paths: &[Path], alt: &Alt) -> BTreeMap<VarId, Neighbour> {
@@ -2863,7 +2898,9 @@ impl Planner<'_> {
                     continue;
                 }
                 let target = &self.m.nodes[alt.labels[&other]];
-                if crate::seed::unique_key(self.m, &target.table, columns) {
+                if crate::seed::unique_key(self.m, &target.table, columns)
+                    && self.indexed_hop(c.source, c.forward == (start == left))
+                {
                     out.insert(
                         start,
                         Neighbour {

@@ -3155,6 +3155,7 @@ impl Resolver<'_> {
                     for (k, e) in entries {
                         let value = self.expr(e, false)?;
                         let prop = self.property(v, &k.text);
+                        self.path_comparison(BinaryOp::Eq, &prop, &value, k.span)?;
                         filter.push(Expr::Binary(BinaryOp::Eq, Box::new(prop), Box::new(value)));
                     }
                 }

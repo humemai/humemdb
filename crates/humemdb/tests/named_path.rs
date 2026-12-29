@@ -185,6 +185,7 @@ fn path_membership_refuses_to_identify_distinct_edges_by_equal_properties() {
         "WITH relationships(p) AS rs, relationships(q) AS ss UNWIND rs AS r RETURN r IN ss",
         "RETURN [r IN relationships(p) | r] = relationships(q)",
         "RETURN {path: relationships(p)} = {path: relationships(q)}",
+        "MATCH (x:Person {name: relationships(p)}) RETURN x",
     ] {
         let query = format!(
             "MATCH p = (:Person {{id: 1}})-[:KNOWS]->(:Person {{id: 2}}),
@@ -220,6 +221,7 @@ fn path_membership_keeps_binary_keys_out_of_json() {
     assert_eq!(ints(&db, mixed), vec![vec![0]]);
     db.execute_batch("INSERT INTO HAS(src, dst) VALUES (1, x'FF00');")
         .unwrap();
+    assert_eq!(ints(&db, mixed), vec![vec![1]]);
     for list in ["[a, d]", "nodes(p)"] {
         let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
         assert_eq!(ints(&db, &q), vec![vec![1]]);

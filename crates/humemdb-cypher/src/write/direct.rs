@@ -373,12 +373,17 @@ pub(super) fn batches(
             if out.iter().any(|b| b.sql == sql) {
                 continue;
             }
+            let empty_only = m.bare_reference((holder, column), (&e.table, referenced));
+            // A self-reference cannot stay empty after this batch inserts its own rows.
+            if empty_only && holder.eq_ignore_ascii_case(&node.table) {
+                return None;
+            }
             out.push(Batch {
                 sql,
                 any: format!("SELECT 1 FROM main.{} LIMIT 1", quote(holder)),
                 holder: holder.clone(),
                 column: column.clone(),
-                empty_only: m.bare_reference((holder, column), (&e.table, referenced)),
+                empty_only,
             });
         }
     }

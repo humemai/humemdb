@@ -229,13 +229,13 @@ JavaScript writes the float `1.0` as `1`, so send `$float` where the difference 
 
 ## Agents (MCP)
 
-Start one server for the database and leave it running. Each [MCP](https://modelcontextprotocol.io/) client can use the same server. In the server's environment, set `HUMEMDB_READ_TOKEN` to a private value for agents that only need to read. Keep the [write token](#connect) separate.
+Start one server for the database and leave it running. Each [MCP](https://modelcontextprotocol.io/) client can use the same server. Save two different random [tokens](#connect) in private files outside your project, one token per file. Reuse the files across restarts.
 
 ```console
-$ humemdb serve memory.db
+$ humemdb serve memory.db --token-file ~/write.token --read-token-file ~/read.token
 ```
 
-In the agent's environment, set `HUMEMDB_TOKEN` to the **read token**. Give an agent the write token only if it should be able to change the database.
+In the agent's environment, set `HUMEMDB_TOKEN` to the **contents of the read token file**. Give an agent the write token only if it should be able to change the database. Keep using both file options on the server so it never takes the agent's `HUMEMDB_TOKEN` as its write token.
 
 | What the client supports | How to connect |
 |---|---|

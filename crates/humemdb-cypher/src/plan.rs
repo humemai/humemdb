@@ -584,7 +584,7 @@ pub struct Planned {
     /// Some node is fixed by an equality of its key with a constant or a parameter: a read from
     /// one node, which is not a scan ([`may_scan`]).
     pub key_seeded: bool,
-    /// A path without an upper bound is walked somewhere in the statement, an `EXISTS` or a
+    /// A recursive walk is used somewhere in the statement, an `EXISTS` or a
     /// `COUNT` included: its SQL is SQLite's, so the statement gets no copy form.
     pub walked: bool,
     /// Checks to run before the query, without binds: a row is the Neo4j code and the message
@@ -2391,6 +2391,73 @@ impl Planner<'_> {
         })
     }
 
+    // Sharing a prefix requires visiting every length. Keep the original plans when
+    // earlier matches, predicates or a limit could prune the work, including subqueries.
+    fn share_lengths(&self, paths: &[Path]) -> bool {
+        let [
+            Clause::Match {
+                optional: false,
+                paths: whole,
+                filter: None,
+            },
+            Clause::Project(last),
+        ] = self.b.clauses.as_slice()
+        else {
+            return false;
+        };
+        if paths != whole
+            || !last.last
+            || last.limit.is_some()
+            || last.skip.is_some()
+            || last.filter.is_some()
+            || !last.order_by.is_empty()
+        {
+            return false;
+        }
+        let [p] = paths else { return false };
+        let [s] = p.steps.as_slice() else {
+            return false;
+        };
+        let [choice] = s.choices.as_slice() else {
+            return false;
+        };
+        if p.var.is_none()
+            || p.shortest
+            || !s.length.is_some_and(|len| len.min > 0 && !len.unbounded())
+        {
+            return false;
+        }
+        // Walk tokens must distinguish every relationship. A REAL key can lose
+        // precision on conversion to text. Only use a known integer row identity.
+        let rel = &self.m.relationships[choice.source];
+        let RelationshipOrigin::Table { table: holder, key } = &rel.origin else {
+            return false;
+        };
+        // The walk re-joins nodes by their mapped key. Alternate references can
+        // reach NULL keys, and an untyped edge can lose the node's affinity.
+        let Some(node) = self.m.node_of(&rel.from.table) else {
+            return false;
+        };
+        if !matches!(key.as_slice(), [id] if self.m.is_row_id(holder, id) == Some(true))
+            || rel.from.table != rel.to.table
+            || self.end_columns(&rel.from, node, holder).is_none()
+            || self.end_columns(&rel.to, node, holder).is_none()
+        {
+            return false;
+        }
+        // A declared graph key need not be unique. Each lookup must recover just
+        // the row that supplied the key, under the column's own comparison.
+        let Some(facts) = self.m.tables.get(&rel.from.table) else {
+            return false;
+        };
+        !facts.view
+            && facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
+                key == &self.m.nodes[node].key
+                    && by.len() == key.len()
+                    && by.iter().all(|c| c.eq_ignore_ascii_case("BINARY"))
+            })
+    }
+
     /// The relation of a set of patterns, as a derived table, and the layout of each variable
     /// it exports.
     ///
@@ -2406,13 +2473,24 @@ impl Planner<'_> {
         set_only: bool,
     ) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
         let reach = self.reach_spec(paths)?;
-        let alts = if reach.is_some() {
+        let mut alts = if reach.is_some() {
             Vec::new()
         } else {
             self.alternatives(paths)?
         };
         if self.certainly_too_wide(paths, &alts) {
             return Err(self.too_many_tables());
+        }
+        // A single directed step with one choice and common endpoints differs only in
+        // length across alternatives. Share its prefix instead of rendering all pairs of
+        // distinct edges for every length (#832). Count branches before sharing them.
+        let bounded_walk = alts.len() >= 32
+            && self.share_lengths(paths)
+            && alts.iter().all(|a| a.labels == alts[0].labels);
+        if bounded_walk {
+            alts.truncate(1);
+            // The walk supplies the whole length, including the first hop.
+            alts[0].picks[0].clear();
         }
         let tests: BTreeSet<VarId> = if set_only {
             unread.clone()
@@ -2451,7 +2529,7 @@ impl Planner<'_> {
             selects = self.reach_selects(paths, spec, &shapes)?;
         }
         for (i, a) in alts.iter().enumerate() {
-            let mut select = self.alt_select(paths, a, &shapes, &tests)?;
+            let mut select = self.alt_select(paths, a, &shapes, &tests, bounded_walk)?;
             // the first way to match is a real one, so the rows of the clause are at least the
             // product of its tables
             if !set_only && i == 0 {
@@ -2945,7 +3023,7 @@ impl Planner<'_> {
         })
     }
 
-    /// The walk of a step without an upper bound from the node `left` (on table `ls`) to the node
+    /// The recursive walk of a step from the node `left` (on table `ls`) to the node
     /// of the step (on table `le`), and what joins it to the two node rows, `l` and `r`.
     ///
     /// The walk starts from the nodes of one end that pass the tests of the `WHERE` and the
@@ -3066,6 +3144,13 @@ impl Planner<'_> {
             let (at, next) = (self.name("n"), self.name("n"));
             let mut tables = vec![(self.m.nodes[leave].table.clone(), at.clone())];
             let mut preds = vec![eq(col(&w, "t"), SExpr::Int(leave as i64))];
+            if let Some(len) = step.length.filter(|len| !len.unbounded()) {
+                preds.push(SExpr::Binary(
+                    SqlOp::Lt,
+                    Box::new(col(&w, "d")),
+                    Box::new(SExpr::Int(i64::from(len.max))),
+                ));
+            }
             preds.extend(
                 self.m.nodes[leave]
                     .key
@@ -3534,6 +3619,7 @@ impl Planner<'_> {
         alt: &Alt,
         shapes: &[Shape],
         tests: &BTreeSet<VarId>,
+        bounded_walk: bool,
     ) -> Result<Plan, Error> {
         SELECTS_BUILT.with(|n| n.set(n.get() + 1));
         let mut tables: Vec<(String, String)> = Vec::new();
@@ -3599,7 +3685,7 @@ impl Planner<'_> {
                         (s.node, left)
                     };
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
-                } else if let Some(len) = s.length.filter(|len| len.unbounded()) {
+                } else if let Some(len) = s.length.filter(|len| bounded_walk || len.unbounded()) {
                     let (walk, alias, on) = self.walk(s, left, &l, &r, &neighbours, len.min)?;
                     preds.extend(on);
                     if let Some(v) = p.var {

@@ -282,6 +282,93 @@ fn a_node_count_needs_only_the_length() {
 }
 
 #[test]
+fn untyped_edge_values_keep_the_node_keys_affinity_on_long_paths() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
+         INSERT INTO person VALUES (1,'a'),(2,'b'),(3,'c');
+         INSERT INTO knows VALUES (1,'1','2'),(2,'2','3');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.name, b.name, length(p)";
+    let rows = db.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
+fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(code TEXT COLLATE NOCASE, PRIMARY KEY(code COLLATE BINARY));
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
+         INSERT INTO person VALUES ('a'), ('A'), ('b');
+         INSERT INTO knows VALUES (1, 'a', 'b');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (code)
+                 DESTINATION KEY (dst) REFERENCES person (code) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.code, b.code, length(p)";
+    // The short expansion joins both 'a' and 'A'. A lookup through the column
+    // cannot identify which one supplied the key, so keep the old join limit.
+    let rows = db
+        .cypher(&query.replace("..32", "..31"), &[])
+        .unwrap()
+        .to_values();
+    assert_eq!(rows.len(), 2);
+    assert!(refusal(&db, query).contains("read.match.too_many_tables"));
+}
+
+#[test]
+fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(code TEXT PRIMARY KEY, uid INTEGER NOT NULL UNIQUE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY,
+             src INTEGER NOT NULL REFERENCES person(uid),
+             dst INTEGER NOT NULL REFERENCES person(uid));
+         INSERT INTO person VALUES ('a', 1), (NULL, 2), ('c', 3);
+         INSERT INTO knows VALUES (1, 1, 2), (2, 2, 3);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (uid)
+                 DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.uid, b.uid, length(p)";
+    // Alternate references need the intermediate node joins. The 32-hop branch
+    // would need 65 tables, so it must still be refused instead of losing rows.
+    assert!(refusal(&db, query).contains("read.match.too_many_tables"));
+    let mut actual = ints(&db, &query.replace("..32", "..31"));
+    actual.sort();
+    assert_eq!(actual, vec![vec![1, 2, 1], vec![1, 3, 2], vec![2, 3, 1]]);
+}
+
+#[test]
+fn long_named_ranges_stop_at_the_bound_and_keep_distinct_trails() {
+    let db = graph();
+    db.execute_batch(
+        "DELETE FROM KNOWS;
+         WITH RECURSIVE n(i) AS (SELECT 5 UNION ALL SELECT i+1 FROM n WHERE i < 36)
+         INSERT INTO Person(id) SELECT i FROM n;
+         INSERT INTO KNOWS(src,dst) SELECT id,id+1 FROM Person WHERE id < 36;
+         INSERT INTO KNOWS(src,dst) VALUES (1,2);",
+    )
+    .unwrap();
+    let q = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person)
+             RETURN a.id, b.id, length(p) AS n";
+    let mut actual: Vec<_> = ints(&db, q).into_iter().filter(|r| r[0] == 1).collect();
+    actual.sort();
+    let expected: Vec<_> = (1..=32)
+        .flat_map(|n| [vec![1, n + 1, n], vec![1, n + 1, n]])
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn the_length_of_each_trail_is_listed() {
     let db = graph();
     let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, length(path) AS n ORDER BY b.id, n";

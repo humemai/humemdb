@@ -809,17 +809,39 @@ impl Mapping {
             .is_some_and(|t| t.numbers_only.contains(column))
     }
 
+    /// An untyped table column has BLOB affinity. Missing metadata for a view
+    /// expression tells us nothing about its affinity.
+    fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
+        self.affinities
+            .get(&(table.to_owned(), column.to_owned()))
+            .copied()
+            .or_else(|| {
+                let facts = self.tables.get(table)?;
+                (!facts.view
+                    && facts
+                        .columns
+                        .iter()
+                        .any(|c| c.name == column && c.declared.is_empty()))
+                .then_some(Affinity::Blob)
+            })
+    }
+
     /// An untyped reference can hold text even when the referenced key is an integer.
     /// Replacing the key with that text loses SQLite's conversion in later joins (#1211).
-    /// SQLite gives a column without a declared type BLOB affinity.
     pub(crate) fn affinity_differs(&self, a: (&str, &str), b: (&str, &str)) -> bool {
-        let at = |(t, c): (&str, &str)| {
-            self.affinities
-                .get(&(t.to_owned(), c.to_owned()))
-                .copied()
-                .unwrap_or(Affinity::Blob)
-        };
-        at(a) != at(b)
+        matches!((self.affinity(a), self.affinity(b)), (Some(x), Some(y)) if x != y)
+    }
+
+    /// Let the node key alone set the comparison type, as for a foreign key.
+    /// Strip the reference's affinity only when it would change that comparison:
+    /// a numeric key already wins, and unary + costs the edge index.
+    pub(crate) fn bare_reference(&self, child: (&str, &str), parent: (&str, &str)) -> bool {
+        use Affinity::*;
+        matches!(
+            (self.affinity(parent), self.affinity(child)),
+            (Some(Text), Some(Blob | Integer | Numeric | Real))
+                | (Some(Blob), Some(Integer | Numeric | Real))
+        )
     }
 
     pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {

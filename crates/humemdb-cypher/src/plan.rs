@@ -1339,6 +1339,20 @@ fn key_eq(left: SExpr, own: Collation, right: SExpr, target: Collation) -> SExpr
     }
 }
 
+fn reference_eq(m: &Mapping, holder: (&str, &str), node: (&str, &str), c: &str, k: &str) -> SExpr {
+    let reference = col(holder.1, c);
+    key_eq(
+        if m.bare_reference((holder.0, c), (node.0, k)) {
+            bare(reference)
+        } else {
+            reference
+        },
+        m.collation(holder.0, c),
+        col(node.1, k),
+        m.collation(node.0, k),
+    )
+}
+
 fn and(mut es: Vec<SExpr>) -> SExpr {
     if es.is_empty() {
         return SExpr::Bool(true);
@@ -2202,14 +2216,7 @@ impl Planner<'_> {
                 .columns
                 .iter()
                 .zip(&end.referenced)
-                .map(|(c, k)| {
-                    key_eq(
-                        col(alias, c),
-                        m.collation(table, c),
-                        col(&node, k),
-                        m.collation(&end.table, k),
-                    )
-                })
+                .map(|(c, k)| reference_eq(m, (table, alias), (&end.table, &node), c, k))
                 .collect();
             tests.push(SExpr::Exists(Box::new(Plan::Filter {
                 input: Box::new(Plan::Scan {
@@ -3572,19 +3579,7 @@ impl Planner<'_> {
                         ),
                     ]);
                 }
-                // SQLite applies the parent key's affinity to a foreign key.
-                // A plain column comparison can instead use the child's type.
-                let reference = col(&holder, c);
-                let same = key_eq(
-                    if m.affinity_differs((holder_table, c), (&end.table, r)) {
-                        bare(reference)
-                    } else {
-                        reference
-                    },
-                    m.collation(holder_table, c),
-                    col(node, r),
-                    m.collation(&end.table, r),
-                );
+                let same = reference_eq(m, (holder_table, &holder), (&end.table, node), c, r);
                 // an end in the open graph is a node, not the registry row that stands for a row of
                 // a table of the user's (it has no label); there are none before the registry
                 if mixed
@@ -3605,19 +3600,16 @@ impl Planner<'_> {
             preds.push(join(&s.to, c, r, ta));
         }
         if undirected && !c.forward && s.from.table == s.to.table {
-            // a relationship from a node to itself matches an undirected pattern once
-            let same = s
-                .from
-                .columns
+            // Compare the nodes: two references can spell the same key differently.
+            let same = m.nodes[left.1]
+                .key
                 .iter()
-                .zip(&s.to.columns)
-                .zip(&s.from.referenced)
-                .map(|((a, b), r)| {
+                .map(|k| {
                     key_eq(
-                        col(&holder, a),
-                        m.collation(holder_table, a),
-                        col(&holder, b),
-                        m.collation(&s.from.table, r),
+                        col(fa, k),
+                        m.collation(&s.from.table, k),
+                        col(ta, k),
+                        Collation::Binary,
                     )
                 })
                 .collect();

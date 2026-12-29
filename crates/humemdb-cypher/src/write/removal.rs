@@ -157,6 +157,7 @@ struct At {
 /// the key of an edge table, or the key of the node table of a foreign key.
 #[derive(Clone)]
 pub(super) struct Edge<'a> {
+    mapping: &'a crate::mapping::Mapping,
     pub index: usize,
     pub source: &'a RelationshipSource,
     pub table: &'a str,
@@ -246,7 +247,11 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
             .iter()
             .zip(&end.referenced)
             .filter(|(c, r)| !(alias == "w" && c == r))
-            .map(|(c, r)| format!("{alias}.{} = w.{}", quote(r), quote(c)))
+            .map(|(c, r)| {
+                let reference =
+                    super::reference_sql(edge.mapping, (edge.table, c), (&end.table, r), "w");
+                format!("{alias}.{} = {reference}", quote(r))
+            })
             .collect()
     };
     let mut from = format!("main.{} AS w", quote(edge.table));
@@ -347,6 +352,7 @@ impl<'a> Writer<'a> {
         let source = &m.relationships[j];
         match &source.origin {
             RelationshipOrigin::Table { table, key } => Ok(Edge {
+                mapping: m,
                 index: j,
                 source,
                 table,
@@ -370,6 +376,7 @@ impl<'a> Writer<'a> {
                     .into());
                 };
                 Ok(Edge {
+                    mapping: m,
                     index: j,
                     source,
                     table,

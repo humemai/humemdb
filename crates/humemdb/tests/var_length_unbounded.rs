@@ -345,6 +345,25 @@ fn a_reference_uses_the_node_type_in_both_directions() {
 }
 
 #[test]
+fn mixed_references_to_the_same_node_make_one_undirected_loop() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id TEXT PRIMARY KEY, n INTEGER);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src, dst);
+         INSERT INTO person VALUES ('1', 10);
+         INSERT INTO knows VALUES (1, 1, '1');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    for len in ["", "*1.."] {
+        let q = format!("MATCH (a:Person)-[:KNOWS{len}]-(b:Person) RETURN a.n, b.n");
+        assert_eq!(rows(&db, &q), pairs(&[(10, 10)]), "{q}");
+    }
+}
+
+#[test]
 fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

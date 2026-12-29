@@ -88,6 +88,42 @@ fn nearest(db: &Database, q: &[f64], k: i64) -> Vec<(String, f64)> {
     .collect()
 }
 
+#[test]
+fn match_vector_search_and_delete_agree_on_untyped_references() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id TEXT PRIMARY KEY, name TEXT);
+         INSERT INTO entity VALUES ('1', 'a'), ('2', 'b');
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src, dst, owner TEXT, embedding BLOB);
+         INSERT INTO fact VALUES (1, 1, 2, 'x', vector_from_json('[1, 0, 0]'));",
+    )
+    .unwrap();
+    db.execute(GRAPH, &[]).unwrap();
+    db.cypher(VECTOR, &[]).unwrap();
+    let q = "MATCH (a:Entity)-[r:FACT]->(b:Entity) RETURN r.id";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(1)]]
+    );
+    assert_eq!(nearest(&db, &[1., 0., 0.], 1), vec![("1".to_string(), 1.)]);
+    db.cypher(
+        "MATCH (a:Entity {name:'a'}), (b:Entity {name:'b'}) MERGE (a)-[:FACT]->(b)",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT id FROM fact", &[]).unwrap().to_values(),
+        vec![vec![Value::Integer(1)]]
+    );
+    let err = db
+        .cypher("MATCH (a:Entity {name:'a'}) DELETE a", &[])
+        .unwrap_err();
+    assert!(err.to_string().contains("still has relationships"), "{err}");
+    db.cypher("MATCH (a:Entity {name:'a'}) DETACH DELETE a", &[])
+        .unwrap();
+    assert!(table(&db).is_empty());
+}
+
 /// The cosine score of a node index: `(1 + cos) / 2`.
 fn cosine(a: &[f64], b: &[f64]) -> f64 {
     let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();

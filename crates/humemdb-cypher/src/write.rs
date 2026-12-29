@@ -1299,11 +1299,23 @@ fn names_node(
                 let registry = crate::open_graph::proxy_of(&e.table, &node);
                 format!("{row}.{} = {registry}", quote(column))
             } else {
-                format!("{node} = {row}.{}", quote(column))
+                let (RelationshipOrigin::Table { table, .. }
+                | RelationshipOrigin::ForeignKey { table }) = &m.relationships[source].origin;
+                let reference = reference_sql(m, (table, column), (&e.table, referenced), row);
+                format!("{node} = {reference}")
             }
         })
         .collect();
     Some(on.join(" AND "))
+}
+
+fn reference_sql(m: &Mapping, child: (&str, &str), parent: (&str, &str), row: &str) -> String {
+    let prefix = if m.bare_reference(child, parent) {
+        "+"
+    } else {
+        ""
+    };
+    format!("{prefix}{row}.{}", quote(child.1))
 }
 
 /// For each table that refers to the node table `node` by a foreign key or a relationship table,

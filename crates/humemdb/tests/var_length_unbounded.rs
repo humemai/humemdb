@@ -320,6 +320,31 @@ fn a_walk_keeps_the_node_affinity_when_edge_columns_are_untyped() {
 }
 
 #[test]
+fn a_reference_uses_the_node_type_in_both_directions() {
+    for (node, edge, people) in [
+        ("TEXT", "", "('1', 10), ('2', 20), ('3', 30)"),
+        ("", "INTEGER", "(1, 10), ('1', 11), (2, 20), (3, 30)"),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE person(id {node} PRIMARY KEY, n INTEGER);
+             CREATE TABLE knows(id INTEGER PRIMARY KEY, src {edge} REFERENCES person(id), dst {edge} REFERENCES person(id));
+             INSERT INTO person VALUES {people};
+             INSERT INTO knows VALUES (1, 1, 2), (2, 2, 3);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+                 EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                     DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        )).unwrap();
+        for (len, expected) in [("", 2), ("*2..2", 1), ("*1..", 3)] {
+            let q = format!("MATCH (:Person)-[:KNOWS{len}]->(:Person) RETURN count(*)");
+            assert_eq!(rows(&db, &q), vec![vec![expected]], "{node}/{edge}: {q}");
+        }
+        let q = "MATCH (a:Person)-[:KNOWS*]->(b:Person) RETURN a.n, b.n";
+        assert_eq!(rows(&db, q), pairs(&[(10, 20), (10, 30), (20, 30)]));
+    }
+}
+
+#[test]
 fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

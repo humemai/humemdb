@@ -3572,8 +3572,15 @@ impl Planner<'_> {
                         ),
                     ]);
                 }
+                // SQLite applies the parent key's affinity to a foreign key.
+                // A plain column comparison can instead use the child's type.
+                let reference = col(&holder, c);
                 let same = key_eq(
-                    col(&holder, c),
+                    if m.affinity_differs((holder_table, c), (&end.table, r)) {
+                        bare(reference)
+                    } else {
+                        reference
+                    },
                     m.collation(holder_table, c),
                     col(node, r),
                     m.collation(&end.table, r),

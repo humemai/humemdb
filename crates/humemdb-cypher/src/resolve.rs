@@ -1167,8 +1167,7 @@ fn resolve_clauses(
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
-        path_values: BTreeSet::new(),
-        path_fields: BTreeMap::new(),
+        path_values: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -1495,6 +1494,31 @@ const SPLIT_FIX: &str =
     "pass a string, and the delimiter as a literal that is not empty, as in split(n.tags, ',')";
 const KEYS_FIX: &str = "pass a node, a relationship, or a map";
 
+/// Where a value can contain a materialized node or edge from a named path.
+/// Shared children keep projected aliases cheap. A scalar has no entry.
+#[derive(Clone)]
+enum PathValue {
+    Entity,
+    List(std::rc::Rc<PathValue>),
+    Map(std::rc::Rc<BTreeMap<String, PathValue>>),
+    Mixed,
+}
+
+impl PathValue {
+    fn select(self, key: Option<&str>) -> Option<Self> {
+        match self {
+            Self::Entity => None, // A property of an entity is a value.
+            Self::List(item) => Some((*item).clone()),
+            Self::Map(fields) if key.is_some() => fields.get(key?).cloned(),
+            Self::Map(_) | Self::Mixed => Some(Self::Mixed),
+        }
+    }
+
+    fn list(self) -> Self {
+        Self::List(std::rc::Rc::new(self))
+    }
+}
+
 struct Resolver<'a> {
     text: &'a str,
     m: &'a Mapping,
@@ -1523,10 +1547,8 @@ struct Resolver<'a> {
     dated_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
-    /// Variables that can still contain materialized path entities.
-    path_values: BTreeSet<VarId>,
-    /// Only fields that carry path entities, keyed by projected map variable.
-    path_fields: BTreeMap<VarId, BTreeMap<String, Type>>,
+    /// Variables whose values may contain materialized path entities.
+    path_values: BTreeMap<VarId, PathValue>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3714,9 +3736,8 @@ impl Resolver<'_> {
             }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
-                if self.carries_path_value(&expr) {
-                    self.path_values.insert(var);
-                    self.remember_path_fields(var, &expr);
+                if let Some(value) = self.path_value(&expr) {
+                    self.path_values.insert(var, value);
                 }
             }
             if scope.insert(name.clone(), var).is_some() {
@@ -3875,9 +3896,8 @@ impl Resolver<'_> {
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
-                                if self.path_values.contains(&v) {
-                                    self.path_values.insert(h);
-                                    self.remember_path_fields(h, &Expr::Var(v));
+                                if let Some(value) = self.path_values.get(&v).cloned() {
+                                    self.path_values.insert(h, value);
                                 }
                             }
                             self.scope.insert(name.clone(), h);
@@ -3966,82 +3986,9 @@ impl Resolver<'_> {
 
     /// Whether the value of `e` is, or may hold, a node or a relationship.
     fn carries_entity(&self, e: &Expr) -> bool {
-        self.contains_entity(e, false)
-    }
-
-    fn carries_path_value(&self, e: &Expr) -> bool {
-        !self.fixed_paths.is_empty() && self.contains_entity(e, true)
-    }
-
-    fn remember_path_fields(&mut self, var: VarId, expr: &Expr) {
-        let fields = match expr {
-            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
-                let mut fields = BTreeMap::new();
-                for (key, value) in entries {
-                    if self.carries_path_value(value) {
-                        fields.insert(key.clone(), type_of(self.m, &self.vars, value));
-                    } else {
-                        fields.remove(key);
-                    }
-                }
-                fields
-            }
-            Expr::Var(v) if self.path_fields.contains_key(v) => self.path_fields[v].clone(),
-            _ => return,
-        };
-        self.path_fields.insert(var, fields);
-    }
-
-    /// A known map gives a more precise answer than examining all its values.
-    /// For an unknown container keep the conservative whole-value check.
-    fn path_field(&self, e: &Expr) -> Option<Type> {
-        let (base, key) = match e {
-            Expr::Field(base, key) => (base, key),
-            Expr::Index(base, i) => match &**i {
-                Expr::Str(key) => (base, key),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        match &**base {
-            Expr::Var(v) => Some(
-                self.path_fields
-                    .get(v)?
-                    .get(key)
-                    .cloned()
-                    .unwrap_or(Type::Null),
-            ),
-            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
-                let entry = entries.iter().rev().find(|(k, _)| k == key);
-                Some(match entry {
-                    Some((_, x)) if self.carries_path_value(x) => type_of(self.m, &self.vars, x),
-                    _ => Type::Null,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn contains_entity(&self, e: &Expr, path_only: bool) -> bool {
-        let inside = |e: &Expr| self.contains_entity(e, path_only);
-        if path_only && let Some(field) = self.path_field(e) {
-            return field != Type::Null;
-        }
+        let inside = |e: &Expr| self.carries_entity(e);
         match e {
             Expr::Call(Func::PathList, _) => true,
-            Expr::Var(v) if path_only => self.path_values.contains(v),
-            // Extracting a property from a node or relationship yields its value,
-            // not the entity. Indexing the list itself still yields an entity.
-            Expr::Field(base, _) | Expr::Index(base, _)
-                if path_only
-                    && matches!(
-                        self.path_field(base)
-                            .unwrap_or_else(|| type_of(self.m, &self.vars, base)),
-                        Type::Node | Type::Relationship
-                    ) =>
-            {
-                false
-            }
             Expr::Var(v) => {
                 matches!(
                     self.vars[*v].kind,
@@ -4061,6 +4008,62 @@ impl Resolver<'_> {
             Expr::Comprehension(_, _, _, item) => inside(item),
             Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
             _ => false,
+        }
+    }
+
+    /// Follow the selected field or element even through WITH and UNWIND.
+    /// Keep a conservative answer when several origins are possible.
+    fn path_value(&self, e: &Expr) -> Option<PathValue> {
+        use PathValue as P;
+        if self.fixed_paths.is_empty() {
+            return None;
+        }
+        let value = |x: &Expr| self.path_value(x);
+        match e {
+            Expr::Call(Func::PathList, _) => Some(P::Entity.list()),
+            Expr::Var(v) => self.path_values.get(v).cloned(),
+            Expr::Field(base, key) => value(base)?.select(Some(key)),
+            Expr::Index(base, i) => value(base)?.select(match &**i {
+                Expr::Str(k) => Some(k),
+                _ => None,
+            }),
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                let mut fields = BTreeMap::new();
+                for (key, x) in entries {
+                    if let Some(origin) = value(x) {
+                        fields.insert(key.clone(), origin);
+                    } else {
+                        fields.remove(key);
+                    }
+                }
+                (!fields.is_empty()).then(|| P::Map(std::rc::Rc::new(fields)))
+            }
+            Expr::Comprehension(_, _, _, x) | Expr::Agg(Agg::Collect, _, Some(x)) => {
+                Some(value(x)?.list())
+            }
+            Expr::List(xs) => {
+                let mut origins = xs.iter().filter_map(value);
+                let first = origins.next()?;
+                Some(
+                    if origins.next().is_some() {
+                        P::Mixed
+                    } else {
+                        first
+                    }
+                    .list(),
+                )
+            }
+            Expr::Call(Func::Head | Func::Last, args) => value(args.first()?)?.select(None),
+            Expr::Agg(Agg::Min | Agg::Max, _, Some(x)) => value(x),
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, x)| x)
+                .chain(otherwise.as_deref())
+                .find_map(value)
+                .map(|_| P::Mixed),
+            Expr::Call(Func::Coalesce, args) => args.iter().find_map(value).map(|_| P::Mixed),
+            Expr::Binary(BinaryOp::Add, a, b) => value(a).or_else(|| value(b)).map(|_| P::Mixed),
+            _ => None,
         }
     }
 
@@ -4519,8 +4522,8 @@ impl Resolver<'_> {
         }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
-            if self.carries_path_value(list) {
-                self.path_values.insert(var);
+            if let Some(item) = self.path_value(list).and_then(|v| v.select(None)) {
+                self.path_values.insert(var, item);
             }
         }
         var
@@ -4566,7 +4569,7 @@ impl Resolver<'_> {
         {
             return Ok(());
         }
-        if self.carries_path_value(a) || self.carries_path_value(b) {
+        if self.path_value(a).is_some() || self.path_value(b).is_some() {
             return Err(self.refuse("read.named_path", span,
                 "compare unique key properties or test a pattern variable directly against nodes(p) or relationships(p)"));
         }

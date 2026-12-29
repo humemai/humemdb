@@ -435,11 +435,19 @@ fn comparing_a_key_in_a_map_does_not_compare_the_path_list() {
         "WHERE {id: a.id, ns: nodes(p)}.id = 1",
         "WITH {first: nodes(p)[0]} AS m WHERE m.first.id = 1",
         "WITH {id: a.id, ns: nodes(p)} AS m WITH m AS x WHERE x.id = 1",
+        "WITH {ns: nodes(p)} AS m WHERE m.ns[0].id = 1",
+        "WITH {inner: {id: a.id, ns: nodes(p)}} AS m WHERE m.inner.id = 1",
+        "UNWIND [{id: a.id, ns: nodes(p)}] AS m WITH m WHERE m.id = 1",
+        "WITH collect({id: a.id, ns: nodes(p)}) AS ms UNWIND ms AS m WITH m WHERE m.id = 1",
+        "WITH {ns: nodes(p)} AS m WHERE any(n IN m.ns WHERE n.id = 1)",
     ] {
         let q = format!("MATCH p = (a:Person)-[:KNOWS]->(b) {clause} RETURN count(*)");
         assert_eq!(ints(&db, &q), vec![vec![2]]);
     }
     let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
              WITH {id:a.id, ns:nodes(p)} AS m WHERE m.ns = [] RETURN m.id";
+    assert!(refusal(&db, q).contains("read.named_path"));
+    let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
+             WITH {inner: {ns: nodes(p)}} AS m WHERE m.inner.ns[0] = m.inner.ns[1] RETURN 1";
     assert!(refusal(&db, q).contains("read.named_path"));
 }

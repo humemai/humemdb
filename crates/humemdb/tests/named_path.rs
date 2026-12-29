@@ -288,7 +288,7 @@ fn untyped_edge_values_keep_the_node_keys_affinity_on_long_paths() {
         "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
          INSERT INTO person VALUES (1,'a'),(2,'b'),(3,'c');
-         INSERT INTO knows VALUES (1,'1','2'),(2,'2','3');
+         INSERT INTO knows VALUES (1,'01','2'),(2,'02','3');
          CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
              EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
                  DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",

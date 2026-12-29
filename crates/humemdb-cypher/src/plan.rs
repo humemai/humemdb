@@ -2434,14 +2434,25 @@ impl Planner<'_> {
             return false;
         };
         // The walk re-joins nodes by their mapped key. Alternate references can
-        // reach NULL keys, and an untyped edge can lose the node's affinity.
+        // reach NULL keys. The edge need not share the node's type: hop keeps
+        // the node join when the reference would change the comparison.
         let Some(node) = self.m.node_of(&rel.from.table) else {
             return false;
         };
+        let n = &self.m.nodes[node];
         if !matches!(key.as_slice(), [id] if self.m.is_row_id(holder, id) == Some(true))
             || rel.from.table != rel.to.table
-            || self.end_columns(&rel.from, node, holder).is_none()
-            || self.end_columns(&rel.to, node, holder).is_none()
+            || [&rel.from, &rel.to].iter().any(|end| {
+                end.referenced.len() != n.key.len()
+                    || !n.key.iter().all(|k| end.referenced.contains(k))
+            })
+            || n.key.iter().any(|k| {
+                self.m.collation(&n.table, k) != Collation::Binary
+                    || !self
+                        .m
+                        .affinities
+                        .contains_key(&(n.table.clone(), k.clone()))
+            })
         {
             return false;
         }
@@ -2452,7 +2463,7 @@ impl Planner<'_> {
         };
         !facts.view
             && facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
-                key == &self.m.nodes[node].key
+                key == &n.key
                     && by.len() == key.len()
                     && by.iter().all(|c| c.eq_ignore_ascii_case("BINARY"))
             })

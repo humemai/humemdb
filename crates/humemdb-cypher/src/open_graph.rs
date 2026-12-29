@@ -517,10 +517,20 @@ pub fn expand<'a>(
     any_type: bool,
     written: &[String],
 ) -> Cow<'a, Mapping> {
+    expand_for_statement(mapping, types, any_type, written, false)
+}
+
+pub(crate) fn expand_for_statement<'a>(
+    mapping: &'a Mapping,
+    types: &[String],
+    any_type: bool,
+    written: &[String],
+    check_new_keys: bool,
+) -> Cow<'a, Mapping> {
     let Some(edge) = mapping.open.as_ref().and_then(|o| o.edge.as_ref()) else {
         return Cow::Borrowed(mapping);
     };
-    if types.is_empty() && !any_type {
+    if types.is_empty() && !any_type && !check_new_keys {
         return Cow::Borrowed(mapping);
     }
     let held = &mapping.open.as_ref().map(|o| &o.held);
@@ -554,7 +564,7 @@ pub fn expand<'a>(
             .map(|n| (n.table.clone(), n.key[0].clone()))
             .collect()
     };
-    let mixed = |rel_type: &str| -> Vec<RelationshipSource> {
+    let mixed = |rel_type: &str, pairs: bool| -> Vec<RelationshipSource> {
         let open = |column: &str| End {
             table: NODE_TABLE.to_owned(),
             columns: vec![column.to_owned()],
@@ -578,6 +588,11 @@ pub fn expand<'a>(
         for a in &joined {
             push(declared_end("src", a), open("dst"));
             push(open("src"), declared_end("dst", a));
+            // A key check looks at each end independently. It needs no
+            // combinations of all the tables in the registry.
+            if !pairs {
+                continue;
+            }
             // between two tables of the user's, unless a declared table already carries the type
             // between them (a write would not know which to write)
             for b in &joined {
@@ -597,7 +612,7 @@ pub fn expand<'a>(
     };
     let mut m = mapping.clone();
     if any_type {
-        m.relationships.extend(mixed(""));
+        m.relationships.extend(mixed("", true));
 
         // a DETACH DELETE of a node removes its relationships whatever their types, and a
         // pattern with no type reads them all: the source with no type stands for them (its
@@ -608,7 +623,11 @@ pub fn expand<'a>(
         let mut source = edge.clone();
         source.rel_type = t.clone();
         m.relationships.push(source);
-        m.relationships.extend(mixed(t));
+        m.relationships.extend(mixed(t, true));
+    }
+    // Every expanded type already covers both ends of the same edge table.
+    if check_new_keys && m.relationships.len() == mapping.relationships.len() {
+        m.relationships.extend(mixed("", false));
     }
     Cow::Owned(m)
 }

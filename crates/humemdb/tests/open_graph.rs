@@ -2007,32 +2007,36 @@ fn a_new_row_whose_key_is_the_node_id_of_another_edge_is_created() {
     }
 }
 
-// #1048: a relationship that the registry still holds under the new key is found by a statement
-// that names a relationship type, and its type, which the check does not read, is not named
+// #1048, #1052: the registry can still hold a relationship under the new key,
+// even when the write itself mentions no relationships.
 #[test]
 fn a_new_row_that_would_take_a_leftover_relationship_is_refused() {
-    for write in [
-        "CREATE (:person {id: 1, name: 'b'})-[:Q]->(:N)",
+    for write in PERSON_WRITES.into_iter().chain([
+        "MATCH (n:N) CREATE (:person {id: 1, name: 'b'})",
         "UNWIND [1] AS i CREATE (:person {id: i, name: 'b'})-[:W]->(:N)",
         "MATCH (n:N) CREATE (:person {id: 1, name: 'b'})-[:Q]->(n)",
-    ] {
-        let db = with_person();
-        db.cypher("CREATE (:person {id: 1, name: 'a'})-[:Q]->(:N)", &[])
+    ]) {
+        for existing in [
+            "CREATE (:person {id: 1, name: 'a'})-[:Q]->(:N)",
+            "CREATE (:N)-[:Q]->(:person {id: 1, name: 'a'})",
+        ] {
+            let db = with_person();
+            db.cypher(existing, &[]).unwrap();
+            // a row replaced by another on a unique column fires no delete trigger when
+            // `recursive_triggers` is off, as in another program that writes the file
+            db.execute_batch(
+                "PRAGMA recursive_triggers = OFF; \
+                 INSERT OR REPLACE INTO person VALUES (2, 'a'); \
+                 PRAGMA recursive_triggers = ON",
+            )
             .unwrap();
-        // a row replaced by another on a unique column fires no delete trigger when
-        // `recursive_triggers` is off, as in another program that writes the file
-        db.execute_batch(
-            "PRAGMA recursive_triggers = OFF; \
-             INSERT OR REPLACE INTO person VALUES (2, 'a'); \
-             PRAGMA recursive_triggers = ON",
-        )
-        .unwrap();
-        let error = db.cypher(write, &[]).unwrap_err().to_string();
-        assert!(
-            error.contains("would start with a relationship"),
-            "{write}: {error}"
-        );
-        assert_eq!(int(&db, "MATCH (p:person) RETURN count(p)"), 1, "{write}");
+            let error = db.cypher(write, &[]).unwrap_err().to_string();
+            assert!(
+                error.contains("would start with a relationship"),
+                "{write}: {error}"
+            );
+            assert_eq!(int(&db, "MATCH (p:person) RETURN count(p)"), 1, "{write}");
+        }
     }
 }
 

@@ -32,3 +32,47 @@ It writes its database into `DIRECTORY`, which needs about three times the size 
 768 numbers is `wiki-cohere-768`; 384 is clustered vectors with a fixed seed. DuckDB is off.
 
 `bash kit/make_kit.sh COMMIT FOLDER` writes the kit folder; a Worker runs one label of it at a time with `OUT=<label> bash ./run_ab.sh`. The labels are at the top of `kit/run_ab.sh`. Give a timed label 2 cores.
+
+## Fixed-k effort sweep ([#1202](https://github.com/humemai/humemdb/issues/1202))
+
+Use the [code width study](quantization/README.md) inputs, wheel, and run order. From
+the repository root, build the Rust example and put the study module on the Python
+import path. Use the same revision for the wheel and the example.
+
+```sh
+export PYTHONPATH="$PWD/bench/vector-index/quantization"
+cargo build --locked --release -p humemdb-vector-index-bench --example fixed_k
+uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" \
+  python bench/vector-index/fixed-k/sweep.py target/release/examples/fixed_k --smoke
+```
+
+The untimed smoke checks all 16 combinations on 320 synthetic rows. It compares
+the ordered IDs at effort 200 with SQL `LIMIT 10` and checks the database hash
+after searching. For a measurement, use an existing local SSD directory for
+`WORK` and a fresh process for each arm.
+
+```sh
+uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" \
+  python bench/vector-index/fixed-k/sweep.py target/release/examples/fixed_k \
+  --root "$DATA" --work "$WORK" --dataset sift --rows 100000 --precision vector --bits 8 --repeat 1
+```
+
+The driver builds a fresh copy of the study's original table and index `ix` once
+per arm. The study's lifecycle checks edit its own file, so keep those files
+separate. All passes share the same checkpointed file. The Rust search connection
+opens read-only. The graph's internal reader opens read-write with `query_only`
+for SQLite WAL cleanup. Keep the directory writable and exclude concurrent writers.
+
+Every pass warms a fresh connection with query 0. Tune on rows 0 through 499 at
+efforts 200, 300, 600, 1200, and 2400. Score effort 200 and the smallest tested
+effort reaching 0.97 recall@10 on rows 500 through 1499. A null selection means
+no effort qualified on tuning. Retain held-out misses without retuning. Smoke
+uses eight queries per split and skips limits at or above the row count.
+
+Each JSON line reports tuning and held-out results keyed by requested effort.
+Every sample includes its zero-based query number, ten ordered IDs, and elapsed
+nanoseconds (`null` for smoke). Timing covers binding, executing the prepared
+`humemdb_vector_search` with k=10, and collecting IDs. Process startup, warm-up,
+validation, and scoring are outside the timer. The graph caps the search list
+at the row count and adds its start point. Use the study's exact answers and
+tie rules. Compare costs only within the same measurement path.

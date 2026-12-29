@@ -288,7 +288,7 @@ fn untyped_edge_values_keep_the_node_keys_affinity_on_long_paths() {
         "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
          CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
          INSERT INTO person VALUES (1,'a'),(2,'b'),(3,'c');
-         INSERT INTO knows VALUES (1,'1','2'),(2,'2','3');
+         INSERT INTO knows VALUES (1,'01','2'),(2,'02','3');
          CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
              EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
                  DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
@@ -324,6 +324,40 @@ fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
 }
 
 #[test]
+fn an_enforced_alternate_key_still_lets_a_long_path_drop_node_joins() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, uid INTEGER NOT NULL UNIQUE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(uid),
+                            dst INTEGER NOT NULL REFERENCES person(uid));
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person KEY (uid) LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (uid)
+                 DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
+    )
+    .unwrap();
+    let q = "MATCH (a:Person)-[:KNOWS*62..62]->(b:Person)-[:KNOWS]-(c:Person) RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![0]]);
+}
+
+#[test]
+fn a_shared_source_value_does_not_make_an_undirected_edge_a_loop() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, team TEXT);
+         CREATE TABLE e(id INTEGER PRIMARY KEY, src TEXT, dst INTEGER);
+         INSERT INTO person VALUES (1,'x'),(2,'x');
+         INSERT INTO e VALUES (1,'x',2);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (e SOURCE KEY (src) REFERENCES person (team)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL R);",
+    )
+    .unwrap();
+    let mut both = ints(&db, "MATCH (a:Person)-[:R]-(b:Person) RETURN a.id, b.id");
+    both.sort();
+    assert_eq!(both, vec![vec![1, 2], vec![2, 1], vec![2, 2]]);
+}
+
+#[test]
 fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(
@@ -338,6 +372,12 @@ fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
                  DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
     )
     .unwrap();
+    for len in ["", "*1..1"] {
+        let query = format!("MATCH (a:Person)-[:KNOWS{len}]-(b:Person) RETURN a.uid, b.uid");
+        let mut both = ints(&db, &query);
+        both.sort();
+        assert_eq!(both, vec![vec![1, 2], vec![2, 1], vec![2, 3], vec![3, 2]]);
+    }
     let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.uid, b.uid, length(p)";
     // Alternate references need the intermediate node joins. The 32-hop branch
     // would need 65 tables, so it must still be refused instead of losing rows.

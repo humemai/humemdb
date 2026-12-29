@@ -157,6 +157,7 @@ struct At {
 /// the key of an edge table, or the key of the node table of a foreign key.
 #[derive(Clone)]
 pub(super) struct Edge<'a> {
+    mapping: &'a crate::mapping::Mapping,
     pub index: usize,
     pub source: &'a RelationshipSource,
     pub table: &'a str,
@@ -194,6 +195,35 @@ fn slots(n: usize) -> String {
         .map(|i| format!("\"k{i}\""))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Compare an edge with a key after its node has gone. The temporary key
+/// column has no declared type or collation. Restore the parent's comparison
+/// for mixed types without converting blobs or non-numeric text to numbers.
+fn references_gone(
+    m: &crate::mapping::Mapping,
+    child: (&str, &str),
+    parent: (&str, &str),
+    slot: usize,
+) -> String {
+    use crate::mapping::Affinity::*;
+    let key = format!("g.\"k{slot}\"");
+    let reference = super::reference_sql(m, child, parent, "w");
+    let by = crate::render::collation_name(&m.collation(parent.0, parent.1));
+    // Keep the temporary primary key indexable. Normalize the reference
+    // alone. A numeric cast by itself would also turn '1x' into 1.
+    let value = match (m.affinity(parent), m.affinity(child)) {
+        (Some(Text), Some(Blob | Integer | Numeric | Real)) => format!(
+            "CASE WHEN typeof({reference}) IN ('integer','real') THEN CAST({reference} AS TEXT) ELSE {reference} END"
+        ),
+        (Some(Integer | Real | Numeric), Some(Text | Blob)) => {
+            format!(
+                "CASE WHEN typeof({reference}) = 'text' AND CAST({reference} AS NUMERIC) = +{reference} THEN CAST({reference} AS NUMERIC) ELSE {reference} END"
+            )
+        }
+        _ => reference,
+    };
+    format!("{key} COLLATE {by} = {value}")
 }
 
 /// The row `alias` of a table is the entry `g` of [`GONE`], by the key columns `key`.
@@ -246,7 +276,11 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
             .iter()
             .zip(&end.referenced)
             .filter(|(c, r)| !(alias == "w" && c == r))
-            .map(|(c, r)| format!("{alias}.{} = w.{}", quote(r), quote(c)))
+            .map(|(c, r)| {
+                let reference =
+                    super::reference_sql(edge.mapping, (edge.table, c), (&end.table, r), "w");
+                format!("{alias}.{} = {reference}", quote(r))
+            })
             .collect()
     };
     let mut from = format!("main.{} AS w", quote(edge.table));
@@ -347,6 +381,7 @@ impl<'a> Writer<'a> {
         let source = &m.relationships[j];
         match &source.origin {
             RelationshipOrigin::Table { table, key } => Ok(Edge {
+                mapping: m,
                 index: j,
                 source,
                 table,
@@ -370,6 +405,7 @@ impl<'a> Writer<'a> {
                     .into());
                 };
                 Ok(Edge {
+                    mapping: m,
                     index: j,
                     source,
                     table,
@@ -1005,7 +1041,12 @@ impl<'a> Writer<'a> {
                                     .referenced
                                     .iter()
                                     .position(|r| r.eq_ignore_ascii_case(k))?;
-                                Some(format!("w.{} = g.\"k{slot}\"", quote(&end.columns[i])))
+                                Some(references_gone(
+                                    m,
+                                    (edge.table, &end.columns[i]),
+                                    (&node.table, k),
+                                    slot,
+                                ))
                             })
                             .collect();
                         out.after.push(self.gone_refusal(

@@ -290,6 +290,165 @@ fn several_types_and_node_tables_and_text_and_composite_keys() {
 }
 
 #[test]
+fn strict_any_key_does_not_convert_a_text_start_into_a_number() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id ANY PRIMARY KEY, name TEXT) STRICT;
+         CREATE TABLE knows(src NUMERIC REFERENCES person(id),
+            dst NUMERIC REFERENCES person(id), PRIMARY KEY (src, dst));
+         INSERT INTO person VALUES (1,'int'), ('1','text'), (2,'b');
+         INSERT INTO knows VALUES (1, 2);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+           EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+              DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    let path = "(a:Person {name:'text'})-[:KNOWS*]->(b:Person {name:'b'})";
+    assert!(rows(&db, &format!("MATCH p = {path} RETURN length(p)")).is_empty());
+    assert_eq!(
+        rows(&db, &format!("MATCH p = {path} RETURN min(length(p))")),
+        vec![vec![-1]]
+    );
+    let q = format!("MATCH p = shortestPath({path}) RETURN length(p)");
+    assert!(
+        db.cypher(&q, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("read.shortest_path")
+    );
+}
+
+#[test]
+fn a_walk_keeps_the_node_affinity_when_edge_columns_are_untyped() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, n INTEGER);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
+         INSERT INTO person VALUES (1, 10), (2, 20), (3, 30);
+         INSERT INTO knows VALUES (1, '01', '2'), (2, '02', '3');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    let q = "MATCH p = (a:Person)-[:KNOWS*1..]->(b:Person) RETURN a.n, b.n, length(p)";
+    assert_eq!(
+        rows(&db, q),
+        vec![vec![10, 20, 1], vec![10, 30, 2], vec![20, 30, 1]]
+    );
+    let back = "MATCH p = (a:Person)-[:KNOWS*1..]->(b:Person {n: 30}) RETURN a.n, length(p)";
+    assert_eq!(rows(&db, back), pairs(&[(10, 2), (20, 1)]));
+    for pattern in [
+        "-[:KNOWS]->(:Person)-[:KNOWS*1..]->",
+        "-[:KNOWS*1..]->(:Person)-[:KNOWS]->",
+        "-[:KNOWS*2..2]->",
+    ] {
+        let q = format!("MATCH (a:Person){pattern}(b:Person) RETURN a.n, b.n");
+        assert_eq!(rows(&db, &q), pairs(&[(10, 30)]), "{q}");
+    }
+}
+
+#[test]
+fn a_reference_uses_the_node_type_in_both_directions() {
+    for (node, edge, people) in [
+        ("TEXT", "", "('1', 10), ('2', 20), ('3', 30)"),
+        ("", "INTEGER", "(1, 10), ('1', 11), (2, 20), (3, 30)"),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE person(id {node} PRIMARY KEY, n INTEGER);
+             CREATE TABLE knows(id INTEGER PRIMARY KEY, src {edge} REFERENCES person(id), dst {edge} REFERENCES person(id));
+             INSERT INTO person VALUES {people};
+             INSERT INTO knows VALUES (1, 1, 2), (2, 2, 3);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+                 EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                     DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+        )).unwrap();
+        for (len, expected) in [("", 2), ("*2..2", 1), ("*1..", 3)] {
+            let q = format!("MATCH (:Person)-[:KNOWS{len}]->(:Person) RETURN count(*)");
+            assert_eq!(rows(&db, &q), vec![vec![expected]], "{node}/{edge}: {q}");
+        }
+        let q = "MATCH (a:Person)-[:KNOWS*]->(b:Person) RETURN a.n, b.n";
+        assert_eq!(rows(&db, q), pairs(&[(10, 20), (10, 30), (20, 30)]));
+    }
+}
+
+#[test]
+fn mixed_references_to_the_same_node_make_one_undirected_loop() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id TEXT PRIMARY KEY, n INTEGER);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src, dst);
+         INSERT INTO person VALUES ('1', 10);
+         INSERT INTO knows VALUES (1, 1, '1');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    for len in ["", "*1.."] {
+        let q = format!("MATCH (a:Person)-[:KNOWS{len}]-(b:Person) RETURN a.n, b.n");
+        assert_eq!(rows(&db, &q), pairs(&[(10, 10)]), "{q}");
+    }
+}
+
+#[test]
+fn an_untyped_reference_and_a_blob_key_need_no_extra_joins() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id BLOB PRIMARY KEY);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
+         INSERT INTO person VALUES (x'01');
+         INSERT INTO knows VALUES (1, x'01', x'01');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    // Retaining all the node joins would exceed SQLite's table limit.
+    let q = "MATCH (a:Person)-[:KNOWS*32..32]->(b:Person) RETURN count(*)";
+    assert_eq!(rows(&db, q), vec![vec![0]]);
+}
+
+#[test]
+fn a_walk_rejoins_the_exact_node_after_a_case_insensitive_edge_match() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id TEXT COLLATE NOCASE, n INTEGER, PRIMARY KEY(id COLLATE BINARY));
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
+         INSERT INTO person VALUES ('a', 1), ('A', 2), ('b', 3);
+         INSERT INTO knows VALUES (1, 'a', 'b');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    // Both spellings match the edge. Each stored node starts exactly one trail.
+    let q = "MATCH p = (a:Person)-[:KNOWS*0..]->(b:Person) RETURN a.n, b.n, length(p)";
+    let sql = db
+        .explain(q, &[])
+        .unwrap()
+        .steps
+        .into_iter()
+        .find(|s| s.kind == "query")
+        .unwrap()
+        .sql
+        .unwrap();
+    // Keep an indexable comparison alongside the exact test, including inside the walk.
+    assert!(sql.matches("COLLATE NOCASE = (+").count() >= 3, "{sql}");
+    assert_eq!(
+        rows(&db, q),
+        vec![
+            vec![1, 1, 0],
+            vec![1, 3, 1],
+            vec![2, 2, 0],
+            vec![2, 3, 1],
+            vec![3, 3, 0]
+        ]
+    );
+}
+
+#[test]
 fn keys_of_different_types_stay_apart() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

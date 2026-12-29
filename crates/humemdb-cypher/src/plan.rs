@@ -1339,6 +1339,20 @@ fn key_eq(left: SExpr, own: Collation, right: SExpr, target: Collation) -> SExpr
     }
 }
 
+fn reference_eq(m: &Mapping, holder: (&str, &str), node: (&str, &str), c: &str, k: &str) -> SExpr {
+    let reference = col(holder.1, c);
+    key_eq(
+        if m.bare_reference((holder.0, c), (node.0, k)) {
+            bare(reference)
+        } else {
+            reference
+        },
+        m.collation(holder.0, c),
+        col(node.1, k),
+        m.collation(node.0, k),
+    )
+}
+
 fn and(mut es: Vec<SExpr>) -> SExpr {
     if es.is_empty() {
         return SExpr::Bool(true);
@@ -2202,14 +2216,7 @@ impl Planner<'_> {
                 .columns
                 .iter()
                 .zip(&end.referenced)
-                .map(|(c, k)| {
-                    key_eq(
-                        col(alias, c),
-                        m.collation(table, c),
-                        col(&node, k),
-                        m.collation(&end.table, k),
-                    )
-                })
+                .map(|(c, k)| reference_eq(m, (table, alias), (&end.table, &node), c, k))
                 .collect();
             tests.push(SExpr::Exists(Box::new(Plan::Filter {
                 input: Box::new(Plan::Scan {
@@ -2434,14 +2441,25 @@ impl Planner<'_> {
             return false;
         };
         // The walk re-joins nodes by their mapped key. Alternate references can
-        // reach NULL keys, and an untyped edge can lose the node's affinity.
+        // reach NULL keys. The edge need not share the node's type: hop keeps
+        // the node join when the reference would change the comparison.
         let Some(node) = self.m.node_of(&rel.from.table) else {
             return false;
         };
+        let n = &self.m.nodes[node];
         if !matches!(key.as_slice(), [id] if self.m.is_row_id(holder, id) == Some(true))
             || rel.from.table != rel.to.table
-            || self.end_columns(&rel.from, node, holder).is_none()
-            || self.end_columns(&rel.to, node, holder).is_none()
+            || [&rel.from, &rel.to].iter().any(|end| {
+                end.referenced.len() != n.key.len()
+                    || !n.key.iter().all(|k| end.referenced.contains(k))
+            })
+            || n.key.iter().any(|k| {
+                self.m.collation(&n.table, k) != Collation::Binary
+                    || !self
+                        .m
+                        .affinities
+                        .contains_key(&(n.table.clone(), k.clone()))
+            })
         {
             return false;
         }
@@ -2452,7 +2470,7 @@ impl Planner<'_> {
         };
         !facts.view
             && facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
-                key == &self.m.nodes[node].key
+                key == &n.key
                     && by.len() == key.len()
                     && by.iter().all(|c| c.eq_ignore_ascii_case("BINARY"))
             })
@@ -3136,6 +3154,17 @@ impl Planner<'_> {
             distinct: false,
         };
 
+        // The walk carries a key copied from a specific row. Look that row up
+        // exactly, even when the edge itself matches several spellings (#1211).
+        let m = self.m;
+        let lookup = |label: usize, alias: &str, k: &str, value: SExpr| {
+            key_eq(
+                col(alias, k),
+                m.collation(&m.nodes[label].table, k),
+                bare(value),
+                Collation::Binary,
+            )
+        };
         let mut steps = Vec::new();
         for (c, a, b) in edges {
             let w = self.name("w");
@@ -3156,7 +3185,7 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(&keys)
-                    .map(|(k, c)| eq(col(&at, k), bare(col(&w, c)))),
+                    .map(|(k, c)| lookup(leave, &at, k, col(&w, c))),
             );
             let at = (at, leave);
             let next = (next, arrive);
@@ -3215,7 +3244,7 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(names)
-                    .map(|(k, c)| eq(col(&node.0, k), bare(col(&alias, c)))),
+                    .map(|(k, c)| lookup(node.1, &node.0, k, col(&alias, c))),
             );
         }
         let walk = Plan::Walk {
@@ -3550,12 +3579,7 @@ impl Planner<'_> {
                         ),
                     ]);
                 }
-                let same = key_eq(
-                    col(&holder, c),
-                    m.collation(holder_table, c),
-                    col(node, r),
-                    m.collation(&end.table, r),
-                );
+                let same = reference_eq(m, (holder_table, &holder), (&end.table, node), c, r);
                 // an end in the open graph is a node, not the registry row that stands for a row of
                 // a table of the user's (it has no label); there are none before the registry
                 if mixed
@@ -3576,20 +3600,59 @@ impl Planner<'_> {
             preds.push(join(&s.to, c, r, ta));
         }
         if undirected && !c.forward && s.from.table == s.to.table {
-            // a relationship from a node to itself matches an undirected pattern once
-            let same = s
-                .from
-                .columns
-                .iter()
-                .zip(&s.to.columns)
-                .zip(&s.from.referenced)
-                .map(|((a, b), r)| {
-                    key_eq(
-                        col(&holder, a),
-                        m.collation(holder_table, a),
-                        col(&holder, b),
-                        m.collation(&s.from.table, r),
-                    )
+            // Compare the actual nodes. Either reference alone can be non-unique,
+            // and the mapped key may be NULL when the edge names an alternate key.
+            let table = &s.from.table;
+            let mut keys = Vec::new();
+            let facts = m.tables.get(table);
+            // Both joins prove the shared columns non-null. Prefer a unique
+            // key they already supply, so pruning can still drop both joins.
+            if let Some(key) = facts.and_then(|t| {
+                t.unique.iter().find(|key| {
+                    !key.is_empty()
+                        && key
+                            .iter()
+                            .all(|k| s.from.referenced.contains(k) && s.to.referenced.contains(k))
+                })
+            }) {
+                keys.extend(key);
+            } else if let Some(id) = facts.and_then(|t| t.rowid.as_ref()) {
+                keys.push(id);
+            } else {
+                for k in m.nodes[left.1]
+                    .key
+                    .iter()
+                    .chain(&s.from.referenced)
+                    .chain(&s.to.referenced)
+                {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
+            let same = keys
+                .into_iter()
+                .map(|k| {
+                    let equal = key_eq(
+                        col(fa, k),
+                        m.collation(table, k),
+                        col(ta, k),
+                        Collation::Binary,
+                    );
+                    if s.from.referenced.contains(k) && s.to.referenced.contains(k) {
+                        equal
+                    } else {
+                        SExpr::Call(
+                            SqlFn::Coalesce,
+                            vec![
+                                equal,
+                                and(vec![
+                                    SExpr::IsNull(false, Box::new(col(fa, k))),
+                                    SExpr::IsNull(false, Box::new(col(ta, k))),
+                                ]),
+                            ],
+                        )
+                    }
                 })
                 .collect();
             preds.push(SExpr::Not(Box::new(and(same))));

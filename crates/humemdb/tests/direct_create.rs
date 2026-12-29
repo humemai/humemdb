@@ -1388,6 +1388,38 @@ fn a_set_or_on_match_set_of_a_list_meets_a_unique_constraint_in_the_order_of_the
     );
 }
 
+#[test]
+fn mixed_reference_keeps_direct_batches_only_for_an_empty_edge_table() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id TEXT PRIMARY KEY NOT NULL);
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER);
+         CREATE INDEX fact_src ON fact(src);
+         CREATE INDEX fact_dst ON fact(dst);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
+           EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
+               DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);",
+    )
+    .unwrap();
+    for (keys, direct) in [(["1", "2"], true), (["3", "4"], false)] {
+        let rows = keys.map(|s| quoted_row(&[("id", Some(s.into()))]));
+        failpoints::set_direct(true);
+        let before = failpoints::direct_runs();
+        let result = db.cypher(
+            "UNWIND $rows AS r CREATE (:Entity {id: r.id})",
+            &[("rows", Value::List(rows.to_vec()))],
+        );
+        let used = failpoints::direct_runs() > before;
+        failpoints::set_direct(false);
+        result.unwrap();
+        assert_eq!(used, direct);
+        if direct {
+            db.execute_batch("INSERT INTO fact VALUES (1,1,2)").unwrap();
+        }
+    }
+}
+
 /// The keys of a batch are handed to the check of the referring tables as JSON: a text key with a
 /// zero byte, a quote, or a character outside of ASCII that a dangling row already names must be
 /// refused as the steps refuse it.

@@ -330,6 +330,8 @@ pub struct Batch {
     /// column leads an index (or is the rowid) or the table is empty.
     pub holder: String,
     pub column: String,
+    /// The comparison strips the column's affinity, so no plain index can answer it.
+    pub empty_only: bool,
 }
 
 /// The batch check of every table that refers to `node`, for a key of one column and
@@ -355,7 +357,7 @@ pub(super) fn batches(
             {
                 continue;
             }
-            let ([_], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
+            let ([referenced], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
                 return None;
             };
             let Some(on) = super::names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
@@ -371,11 +373,17 @@ pub(super) fn batches(
             if out.iter().any(|b| b.sql == sql) {
                 continue;
             }
+            let empty_only = m.bare_reference((holder, column), (&e.table, referenced));
+            // A self-reference cannot stay empty after this batch inserts its own rows.
+            if empty_only && holder.eq_ignore_ascii_case(&node.table) {
+                return None;
+            }
             out.push(Batch {
                 sql,
                 any: format!("SELECT 1 FROM main.{} LIMIT 1", quote(holder)),
                 holder: holder.clone(),
                 column: column.clone(),
+                empty_only,
             });
         }
     }

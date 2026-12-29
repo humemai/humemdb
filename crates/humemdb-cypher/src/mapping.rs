@@ -273,6 +273,8 @@ pub struct DynamicColumns {
 /// What a write has to know of the table it writes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableFacts {
+    /// STRICT tables preserve the storage class of ANY columns.
+    pub strict: bool,
     /// A view or a virtual table: not written.
     pub view: bool,
     pub columns: Vec<ColumnFacts>,
@@ -308,7 +310,7 @@ pub struct ColumnFacts {
 
 /// The query that reads the facts of the table `?1`: its rows go to [`Mapping::describe`] as
 /// they come, one [`FactRow`] each.
-pub const FACTS_READ: &str = "SELECT 'table', type, wr, 0, 0, NULL FROM pragma_table_list(?1) \
+pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM pragma_table_list(?1) \
 WHERE schema = 'main' \
 UNION ALL SELECT 'number', x.name, 0, 0, 0, NULL \
 FROM pragma_table_list(?1) AS t, pragma_table_xinfo(?1, 'main') AS x \
@@ -640,7 +642,13 @@ impl Mapping {
     pub fn declare(&mut self, table: &str, column: &str, declared: Option<&str>) {
         let declared = declared.unwrap_or("").to_ascii_uppercase();
         let at = (table.to_owned(), column.to_owned());
-        self.affinities.insert(at.clone(), Affinity::of(&declared));
+        // All planners, including shortest paths, need the same affinity.
+        let affinity = if declared == "ANY" && self.tables.get(table).is_some_and(|t| t.strict) {
+            Affinity::Blob
+        } else {
+            Affinity::of(&declared)
+        };
+        self.affinities.insert(at.clone(), affinity);
         if ValueType::from_declared(&declared) == ValueType::Float
             && Affinity::of(&declared) == Affinity::Numeric
             && ["DATE", "TIME", "JSON"]
@@ -710,6 +718,7 @@ impl Mapping {
                 "table" => {
                     found = true;
                     facts.view = r.name != "table";
+                    facts.strict = r.second != 0;
                     without_rowid = r.first != 0;
                 }
                 "column" => {
@@ -767,6 +776,11 @@ impl Mapping {
         }
         for c in &mut facts.columns {
             c.declared = declared.remove(&c.name).unwrap_or_default();
+            // A caller may have supplied the declarations before the table facts.
+            if facts.strict && c.declared.eq_ignore_ascii_case("ANY") {
+                self.affinities
+                    .insert((table.to_owned(), c.name.clone()), Affinity::Blob);
+            }
         }
         if !found {
             self.tables.remove(table);
@@ -809,12 +823,39 @@ impl Mapping {
             .is_some_and(|t| t.numbers_only.contains(column))
     }
 
-    /// Whether the database declares two columns with a known affinity each and not the same
-    /// one. SQLite then compares them by a rule that a value copied out of one of them, into a
-    /// column of a compound select, does not keep.
+    /// An untyped table column has BLOB affinity. Missing metadata for a view
+    /// expression tells us nothing about its affinity.
+    pub(crate) fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
+        self.affinities
+            .get(&(table.to_owned(), column.to_owned()))
+            .copied()
+            .or_else(|| {
+                let facts = self.tables.get(table)?;
+                (!facts.view
+                    && facts
+                        .columns
+                        .iter()
+                        .any(|c| c.name == column && c.declared.is_empty()))
+                .then_some(Affinity::Blob)
+            })
+    }
+
+    /// An untyped reference can hold text even when the referenced key is an integer.
+    /// Replacing the key with that text loses SQLite's conversion in later joins (#1211).
     pub(crate) fn affinity_differs(&self, a: (&str, &str), b: (&str, &str)) -> bool {
-        let at = |(t, c): (&str, &str)| self.affinities.get(&(t.to_owned(), c.to_owned()));
-        matches!((at(a), at(b)), (Some(x), Some(y)) if x != y)
+        matches!((self.affinity(a), self.affinity(b)), (Some(x), Some(y)) if x != y)
+    }
+
+    /// Let the node key alone set the comparison type, as for a foreign key.
+    /// Strip the reference's affinity only when it would change that comparison:
+    /// a numeric key already wins, and unary + costs the edge index.
+    pub(crate) fn bare_reference(&self, child: (&str, &str), parent: (&str, &str)) -> bool {
+        use Affinity::*;
+        matches!(
+            (self.affinity(parent), self.affinity(child)),
+            (Some(Text), Some(Blob | Integer | Numeric | Real))
+                | (Some(Blob), Some(Integer | Numeric | Real))
+        )
     }
 
     pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {

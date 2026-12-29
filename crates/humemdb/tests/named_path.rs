@@ -221,7 +221,11 @@ fn path_membership_keeps_binary_keys_out_of_json() {
     assert_eq!(ints(&db, mixed), vec![vec![0]]);
     db.execute_batch("INSERT INTO HAS(src, dst) VALUES (1, x'FF00');")
         .unwrap();
-    assert_eq!(ints(&db, mixed), vec![vec![1]]);
+    // A multi-table binding packs its key into JSON before membership.
+    // The path and its explicit list must never silently return a false hit.
+    for q in [mixed.to_owned(), mixed.replace("nodes(p)", "[a, m]")] {
+        assert!(refusal(&db, &q).contains("JSON cannot hold BLOB values"));
+    }
     for list in ["[a, d]", "nodes(p)"] {
         let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
         assert_eq!(ints(&db, &q), vec![vec![1]]);

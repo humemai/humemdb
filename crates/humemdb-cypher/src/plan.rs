@@ -3072,16 +3072,8 @@ impl Planner<'_> {
             if multi {
                 a.push(SExpr::Str(n.table.clone()));
             }
-            let single = (key.len() == 1
-                && self.m.affinities.get(&(n.table.clone(), n.key[0].clone()))
-                    == Some(&crate::mapping::Affinity::Blob))
-            .then(|| key[0].clone());
             a.extend(key);
-            let tagged = SExpr::Call(SqlFn::JsonArray, a);
-            match single {
-                Some(k) => Self::binary_id(label, k, tagged),
-                None => tagged,
-            }
+            SExpr::Call(SqlFn::JsonArray, a)
         };
         let open = dynamic.and_then(|d| d.properties.as_ref());
         let mut props: Vec<(String, SExpr)> = self
@@ -5744,19 +5736,13 @@ impl Planner<'_> {
             VarKind::Relationship { .. } => self.m.rel_identity(*source),
             _ => *source,
         };
-        Ok(Self::binary_id(source, lay.id.clone(), canonical))
-    }
-
-    // Use the same token before a multi-table binding packs a key into
-    // JSON and when testing a single-table binding against that list.
-    fn binary_id(source: usize, key: SExpr, canonical: SExpr) -> SExpr {
-        let kind = SExpr::Call(SqlFn::TypeOf, vec![key.clone()]);
-        let blob = SExpr::Call(SqlFn::WalkToken(source), vec![key]);
-        SExpr::Case {
+        let kind = SExpr::Call(SqlFn::TypeOf, vec![lay.id.clone()]);
+        let blob = SExpr::Call(SqlFn::WalkToken(source), vec![lay.id.clone()]);
+        Ok(SExpr::Case {
             subject: Some(Box::new(kind)),
             branches: vec![(SExpr::Str("blob".into()), blob)],
             otherwise: Some(Box::new(canonical)),
-        }
+        })
     }
 
     /// `a IN b`.

@@ -150,6 +150,71 @@ def throughput(runs, keys, two):
             print("| %s | %s | %.0f | %.0f | %.2f | %s |%s" % (k[0], what[:-2], *rate, x, mark, before))
 
 
+def server_metrics(row):
+    """Keep resource use per process and samples per operation, with independent reads counted separately."""
+    for role in ("client", "server"):
+        if usage := row[role]:
+            yield (role, "CPU s"), usage["cpu_s"]
+            yield (role, "peak RSS KiB"), usage["peak_rss_kib"]
+    yield ("database", "bytes after close"), row["disk_bytes"]
+    for op in ("point", "independent16", "atomic16", "range16", "write16"):
+        data = [client[op] for client in row["results"]]
+        if len(data) != row["clients"] or any(len(d["groups"]) != 1000 for d in data):
+            sys.exit(f"Incomplete server samples for {op}")
+        for i, unit in enumerate(("requests", "sent bytes", "received bytes")):
+            yield (op, unit), sum(d["wire"][i] for d in data)
+        calls, delays, groups = [], [], []
+        for d in data:
+            for due, times in d["groups"]:
+                if len(times) != (16 if op == "independent16" else 1):
+                    sys.exit(f"Incomplete calls for {op}")
+                groups.append(times[-1][1] - times[0][0])
+                for before, after in times:
+                    calls.append(after - before)
+                    delays.append(before - due)
+        for name, values in (("call", calls), ("delay", delays), ("group", groups)):
+            values.sort()
+            for pct in (50, 99):
+                yield (op, f"{name} p{pct} µs"), values[(len(values) * pct - 1) // 100] / 1000
+
+
+def server_summary(dirs, commits, setup):
+    if setup or not commits:
+        sys.exit("Server report requires completed full kit runs")
+    two = bool(commits[0])
+    order = "ABBA" if two else "B"
+    cases = {(mode, n) for mode in ("embedded", "http") for n in (1, 4)}
+    by_run = []
+    for d in dirs:
+        expected = [d / f"server-{pos}-{arm}" for pos, arm in enumerate(order, 1)]
+        if set(d.glob("*-?-[AB]")) != set(expected):
+            sys.exit(f"Incomplete server passes in {d}")
+        results = {}
+        for arm, folder in zip(order, expected, strict=True):
+            rows = [json.loads(line) for line in (folder / "results.jsonl").read_text().splitlines()]
+            if len(rows) != 4 or {(r["mode"], r["clients"]) for r in rows} != cases or any(r["smoke"] for r in rows):
+                sys.exit(f"Incomplete server cases in {folder}")
+            for row in rows:
+                for metric, value in server_metrics(row):
+                    key = (row["mode"], row["clients"], *metric)
+                    results.setdefault(key, {}).setdefault(arm, []).append(value)
+        by_run.append(results)
+    if any(run.keys() != by_run[0].keys() for run in by_run):
+        sys.exit("Inconsistent server metrics")
+    print(f"Server suite, {len(dirs)} runs. Median [min, max] over runs after averaging each arm's passes.\n")
+    print("| mode | clients | operation | metric | B |" + (" A | B/A |" if two else ""))
+    print("|---|" + "---|" * (6 if two else 4))
+    for key in by_run[0]:
+        b = [st.mean(run[key]["B"]) for run in by_run]
+        cells = [f"{st.median(b):.5g} [{min(b):.5g}, {max(b):.5g}]"]
+        if two:
+            a = [st.mean(run[key]["A"]) for run in by_run]
+            cells.append(f"{st.median(a):.5g} [{min(a):.5g}, {max(a):.5g}]")
+            ratios = [y / x for x, y in zip(a, b, strict=True)] if all(a) else []
+            cells.append(f"{st.median(ratios):.3f} [{min(ratios):.3f}, {max(ratios):.3f}]" if ratios else "")
+        print("| " + " | ".join([*map(str, key), *cells]) + " |")
+
+
 def main():
     dirs = [Path(d) for d in sys.argv[1:]]
     if not dirs:
@@ -162,6 +227,9 @@ def main():
     info = pins.pop()
     commits = info[0] if info else None
     setup = info is not None and any(info[2:])
+    if any(any(d.glob("server-?-[AB]")) for d in dirs):
+        print(f"Wheel A: {commits[0]}\n\nWheel B: {commits[1]}\n" if commits else "")
+        return server_summary(dirs, commits, setup)
     runs = [load_run(d) for d in dirs]
     every = dict.fromkeys(k for r in runs for k in r)  # in the order first seen
     two = bool(commits[0]) if commits else any("A" in arms for r in runs for arms in r.values())

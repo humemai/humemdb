@@ -89,6 +89,18 @@ run_audit() { # run_audit <A|B> <scale> <op> <out dir> [wrapper...]
     local arm="$1" scale="$2" only="$3" out="$4" w
     shift 4
     w="$(wheel "$arm")"
+    if [[ $only == server ]]; then
+        mkdir "$out"
+        local clients mode
+        for clients in 1 4; do
+            for mode in embedded http; do
+                "$@" uv run --no-project -p "$K_PYTHON" --with "$w" --with httpx2==2.18.4 \
+                    python -I "$HERE/server.py" --scale "$scale" --clients "$clients" --mode "$mode" \
+                    >>"$out/results.jsonl" || return 4
+            done
+        done
+        return
+    fi
     "$@" uv run --no-project -p "$K_PYTHON" --with "$w" --with numpy --with sqlite-vec --with pyarrow \
         python -I "$HERE/audit.py" --out "$out" --scale "$scale" --only "$only"
 }
@@ -140,6 +152,10 @@ smoke)
     abba "$O" smoke nice -n 10 || { tail -n 20 "$O/run.log" >&2; exit 4; }
     for d in "$O"/*-?-[AB]; do
         n="$(wc -l <"$d/results.jsonl")"
+        if [[ $K_ONLY == server && $n != 4 ]]; then
+            echo "smoke: expected four server cases in $d" >&2
+            exit 4
+        fi
         [ "$n" -gt 0 ] || { echo "smoke: 0 rows scored in $d" >&2; exit 4; }
         printf 'smoke rows %s %s\n' "$(basename "$d")" "$n" >>"$O/env.txt"
     done

@@ -20,6 +20,16 @@ Both wheels run each selected operation, and one that fails ends the attempt, so
 
 Writes `run_ab.sh`, `summary.py`, the `audit.py` of the (last) commit, `config.env` (the commits and the operations) and `SHA256SUMS`. `run_ab.sh` refuses to start when a file differs from the sums, and every label needs a fresh results folder.
 
+## Server suite (#1194)
+
+Use `bash make_kit.sh --only server "$base" "$feature" "$folder"` or omit the base for a single wheel. This suite runs alone and pins `server.py` from the last commit and httpx2 2.18.4. Use the same host, two performance CPUs and 4 GiB total per audit label, including the HTTP child, all clients, and the temporary files. Run the labels below in order. Compare three valid runs with matched overlap. Check the raw intervals and repeat disturbed runs. Compare a targeted change against the same base with both wheels in each run.
+
+Each pass uses fresh processes and files for embedded and loopback HTTP with one client, then both with four clients. Each thread keeps its own connection and ID range. Every call checks its result. The driver inserts successive blocks of 16 deterministic 768-dimensional float32 vectors with `executemany`, then reads the first block by point, 16 independent calls, one atomic batch, and one ordered range. It checks insert counts, last IDs, all stored bytes and the total count, and probes duplicate-key rollback outside the measured calls. Smoke uses one warm and one checked group, skips pacing and timing, and drops a successful HTTP write reply to check that the client reports the error once and the committed row survives reconnect.
+
+Full runs use 20 warm and 1,000 measured groups per client per operation. All clients share the phase start and target one group per millisecond. Late groups start immediately. Call time includes fetching results. Delay runs from the scheduled group arrival to each call's start, so later independent calls include earlier calls in the same group. Group time spans the first start through the final completion. The report uses nearest ranks within a pass and keeps the median and range across runs. For two wheels, B/A compares the paired values within each run. Inspect raw results before attributing a change to any particular cost.
+
+`results.jsonl` records each cell's wall-clock bounds, group deadlines and call intervals in monotonic nanoseconds, and per-client counts of HTTP sends and body bytes excluding headers, warmup and verification. Embedded wire counts are zero. CPU seconds and peak RSS cover each whole process including setup and verification. Embedded includes the database in the client. HTTP reports client and server separately. The peaks can occur at different times. Database bytes count files after close.
+
 ## Labels
 
 Started by the Worker as `OUT=<label> bash ./run_ab.sh` in the kit folder; output goes to `results/<label>/`.

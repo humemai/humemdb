@@ -227,6 +227,13 @@ jobs:
           for action in http_point http_blob_length http_batch16; do
             grep -q "\"op\": \"$action\"" "$RUNNER_TEMP/http/results.jsonl"
           done
+          for clients in 1 4; do
+            for mode in embedded http; do
+              "$RUNNER_TEMP/uv/uv" run --no-project --python 3.14 --with "$wheel" --with httpx2==2.18.4 \
+                python -I bench/overhead/python/kit/server.py --scale smoke --mode "$mode" --clients "$clients" \
+                > "$RUNNER_TEMP/server-$mode-$clients.json"
+            done
+          done
       # The runner of the agent memory task set (bench/agent-tasks, #226) on this wheel, with the
       # reference statements in place of model replies. It tests the runner and scores nothing.
       - name: The agent task runner, with the reference statements as replies

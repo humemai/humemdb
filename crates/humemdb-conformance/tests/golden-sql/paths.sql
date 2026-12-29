@@ -327,7 +327,8 @@ SELECT "m17"."c3" AS "c18" FROM (SELECT "n15"."id" AS "c3", "n16"."id" AS "c7" F
 -- refused: read.named_path
 
 -- case len.nodes (fixture cyc)
--- refused: read.named_path
+-- query
+SELECT humemdb_add("m19"."c9", 1) AS "c20" FROM (SELECT "r13"."a" AS "c3", 1 AS "c9" FROM "knows" AS "r13" WHERE (("r13"."a" IS NOT NULL) AND ("r13"."b" IS NOT NULL)) UNION ALL SELECT "r17"."a" AS "c3", 2 AS "c9" FROM "knows" AS "r17" JOIN "knows" AS "r18" WHERE ((((("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL)) AND ("r18"."a" = "r17"."b")) AND ("r18"."b" IS NOT NULL)) AND (NOT ("r17"."id" = "r18"."id")))) AS "m19" WHERE ("m19"."c3" = 1);
 
 -- case len.rels (fixture cyc)
 -- refused: read.named_path

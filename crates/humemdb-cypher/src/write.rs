@@ -1744,6 +1744,7 @@ impl<'a> Typer<'a> {
             Func::Type => is(Type::String),
             Func::Properties => is(Type::Map),
             Func::CountMatches => is(Type::Integer),
+            Func::PathList => self.certain(&args[1]),
             Func::Id | Func::HasLabel => None,
         }
     }
@@ -2757,6 +2758,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
             Clause::Match { paths, .. } => {
                 for p in paths {
                     out.insert(p.start);
+                    out.extend(p.var);
                     for s in &p.steps {
                         out.extend([s.rel, s.node]);
                     }

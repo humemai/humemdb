@@ -4720,7 +4720,35 @@ impl Planner<'_> {
             let Some(q) = self.matched(a) else {
                 return Ok(None);
             };
+            // A fixed path's list is guarded for OPTIONAL MATCH. Compare
+            // the bound entities before converting them to property maps.
+            if let Expr::Call(Func::PathList, args) = b {
+                let (present, list) = (&args[0], &args[1]);
+                return Ok(Some(SExpr::Case {
+                    subject: None,
+                    branches: vec![(self.value(present)?, self.binary_plain(op, a, list)?)],
+                    otherwise: None,
+                }));
+            }
             if let Expr::List(items) = b {
+                // A path may cross several tables with overlapping keys. A
+                // multi-table binding already carries the table in its id.
+                if let Some(vars) = items
+                    .iter()
+                    .map(|i| self.matched(i))
+                    .collect::<Option<Vec<_>>>()
+                    && vars.iter().any(|&v| self.sources(q) != self.sources(v))
+                    && items.iter().all(|i| self.b.type_of(self.m, i) == ta)
+                {
+                    let keys = vars
+                        .into_iter()
+                        .map(|v| self.membership_id(v))
+                        .collect::<Result<_, _>>()?;
+                    return Ok(Some(SExpr::InValues(
+                        Box::new(self.membership_id(q)?),
+                        keys,
+                    )));
+                }
                 // a list written out holds the variables themselves, compared by key
                 if items
                     .iter()
@@ -5695,6 +5723,28 @@ impl Planner<'_> {
         true
     }
 
+    /// Include the table when comparing different bindings. A raw binary
+    /// key cannot go in SQLite's JSON arrays. Its walk token includes the
+    /// physical source and cannot collide with a JSON array.
+    fn membership_id(&self, v: VarId) -> Result<SExpr, Error> {
+        let lay = self.layout(v)?;
+        let canonical = self.canonical_id(v, lay);
+        let [source] = self.sources(v) else {
+            return Ok(canonical);
+        };
+        let source = match self.b.vars[v].kind {
+            VarKind::Relationship { .. } => self.m.rel_identity(*source),
+            _ => *source,
+        };
+        let kind = SExpr::Call(SqlFn::TypeOf, vec![lay.id.clone()]);
+        let blob = SExpr::Call(SqlFn::WalkToken(source), vec![lay.id.clone()]);
+        Ok(SExpr::Case {
+            subject: Some(Box::new(kind)),
+            branches: vec![(SExpr::Str("blob".into()), blob)],
+            otherwise: Some(Box::new(canonical)),
+        })
+    }
+
     /// `a IN b`.
     fn in_test(&mut self, a: &Expr, b: &Expr, ta: &Type, tb: &Type) -> Result<SExpr, Error> {
         // a whole column of JSON looked for in a stored list is read as the value it holds
@@ -6081,6 +6131,11 @@ impl Planner<'_> {
         };
         Ok(match f {
             Func::CountMatches => unreachable!("planned by `count_matches`"),
+            Func::PathList => SExpr::Case {
+                subject: None,
+                branches: vec![(self.value(&args[0])?, self.value(&args[1])?)],
+                otherwise: None,
+            },
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {
@@ -6394,7 +6449,10 @@ impl Planner<'_> {
         if matches!(e, Expr::Exists(..)) {
             return;
         }
-        let value = matches!(e, Expr::Var(v) if matches!(self.b.vars[*v].kind, VarKind::Value(_)));
+        // Path lengths are integer hop counts or NULL. A column guard on
+        // a missing path would also null out the caller's COALESCE default.
+        let value = matches!(e, Expr::Var(v) if !self.b.vars[*v].path
+            && matches!(self.b.vars[*v].kind, VarKind::Value(_)));
         // the variable of a list inside `e` has no columns outside its brackets
         let bound = !matches!(e, Expr::Var(v) if !self.cols.contains_key(v));
         if bound
@@ -7302,9 +7360,20 @@ fn unread_patterns(b: &Bound, paths: &[Path], filter: Option<&Expr>) -> BTreeSet
         .filter(|p| !p.steps.is_empty())
         .flat_map(|p| std::iter::once(p.start).chain(p.steps.iter().map(|s| s.node)))
         .collect();
+    // nodes(p) expands to a list containing the anonymous node. Naming
+    // the path or reading only its length still leaves the node unread.
+    let read = |v| {
+        b.clauses.iter().any(|c| match c {
+            // The pattern itself binds the node. Only its filter can read it here.
+            Clause::Match { filter, .. } => filter
+                .as_ref()
+                .is_some_and(|e| crate::resolve::mentions(e, v)),
+            _ => crate::resolve::clause_reads(c, v),
+        })
+    };
     paths
         .iter()
-        .filter(|p| p.steps.is_empty())
+        .filter(|p| p.steps.is_empty() && (p.var.is_none() || !read(p.start)))
         .map(|p| p.start)
         .filter(|v| {
             b.vars[*v].hidden

@@ -182,7 +182,7 @@ pub struct Var {
     /// number or a boolean out of it is 0, where one that is not stored raises.
     pub stored: bool,
     /// A named path (`MATCH path = ...`). The variable holds the number of relationships of
-    /// the path, as an integer, and only `length(path)` and `size(relationships(path))` read it.
+    /// the path, as an integer. A missing optional path has a null length.
     pub path: bool,
 }
 
@@ -416,6 +416,8 @@ pub enum Func {
     HasLabel,
     /// `COUNT { }`: the matches of its one argument, an [`Expr::Exists`].
     CountMatches,
+    /// Internal only. The optional path's presence predicate and its ordered bindings.
+    PathList,
     Coalesce,
     ToLower,
     ToUpper,
@@ -675,6 +677,7 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
         Expr::Call(Func::Properties, args) => {
             matches!(args.as_slice(), [Expr::Var(v)] if entity(*v))
         }
+        Expr::Call(Func::PathList, args) => stored(vars, &args[1]),
         Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) => any(args),
         Expr::List(xs) => any(xs),
         Expr::Map(es) => es.iter().any(|(_, x)| stored(vars, x)),
@@ -1054,6 +1057,7 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::Substring | Func::Replace => Type::String,
             Func::Split | Func::Keys => Type::List(Box::new(Type::String)),
             Func::Labels => Type::List(Box::new(Type::String)),
+            Func::PathList => t(&args[1]),
             Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
@@ -1149,6 +1153,8 @@ fn resolve_clauses(
         text,
         m: mapping,
         vars: Vec::new(),
+        fixed_paths: BTreeMap::new(),
+        search_paths: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         param_types,
@@ -1161,6 +1167,7 @@ fn resolve_clauses(
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
+        path_values: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -1243,6 +1250,13 @@ fn resolve_clauses(
                 .any(|c| matches!(c, Clause::Union { all: false }))
         {
             return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    // SEARCH yields a ranked entity and score, but no path length. An
+    // unused path name is harmless and was accepted before path lists.
+    for &(v, span) in &r.search_paths {
+        if clauses.iter().any(|c| clause_reads(c, v)) {
+            return Err(r.refuse("read.search_clause", span, "remove the path name before the SEARCH pattern and return the ranked node directly"));
         }
     }
     let bound = Bound {
@@ -1480,10 +1494,65 @@ const SPLIT_FIX: &str =
     "pass a string, and the delimiter as a literal that is not empty, as in split(n.tags, ',')";
 const KEYS_FIX: &str = "pass a node, a relationship, or a map";
 
+/// Where a value can contain a materialized node or edge from a named path.
+/// Shared children keep projected aliases cheap. A scalar has no entry.
+#[derive(Clone)]
+enum PathValue {
+    Entity,
+    List(std::rc::Rc<PathValue>),
+    Map(std::rc::Rc<BTreeMap<String, PathValue>>),
+    Mixed,
+}
+
+impl PathValue {
+    fn select(self, key: Option<&str>) -> Option<Self> {
+        match self {
+            Self::Entity => None, // A property of an entity is a value.
+            Self::List(item) => Some((*item).clone()),
+            Self::Map(fields) if key.is_some() => fields.get(key?).cloned(),
+            Self::Map(_) | Self::Mixed => Some(Self::Mixed),
+        }
+    }
+
+    fn list(self) -> Self {
+        Self::List(std::rc::Rc::new(self))
+    }
+
+    /// Keep a common shape across alternatives, including nested projected maps.
+    fn merge(self, other: Self) -> Self {
+        use std::rc::Rc;
+        match (self, other) {
+            (Self::Entity, Self::Entity) => Self::Entity,
+            (Self::List(a), Self::List(b)) if Rc::ptr_eq(&a, &b) => Self::List(a),
+            (Self::List(a), Self::List(b)) => {
+                Rc::unwrap_or_clone(a).merge(Rc::unwrap_or_clone(b)).list()
+            }
+            (Self::Map(a), Self::Map(b)) => {
+                if Rc::ptr_eq(&a, &b) {
+                    return Self::Map(a);
+                }
+                let mut fields = Rc::unwrap_or_clone(a);
+                for (key, v) in Rc::unwrap_or_clone(b) {
+                    let joined = match fields.remove(&key) {
+                        Some(prev) => prev.merge(v),
+                        None => v,
+                    };
+                    fields.insert(key, joined);
+                }
+                Self::Map(Rc::new(fields))
+            }
+            _ => Self::Mixed,
+        }
+    }
+}
+
 struct Resolver<'a> {
     text: &'a str,
     m: &'a Mapping,
     vars: Vec<Var>,
+    /// Node and relationship bindings in traversal order, including anonymous steps.
+    fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
+    search_paths: Vec<(VarId, Span)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     /// The types of the parameters' values, when the caller knows them.
@@ -1505,6 +1574,8 @@ struct Resolver<'a> {
     dated_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
+    /// Variables whose values may contain materialized path entities.
+    path_values: BTreeMap<VarId, PathValue>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -2823,6 +2894,9 @@ impl Resolver<'_> {
             id
         } else {
             let (paths, _) = self.bind_paths(&mc.patterns, false)?;
+            if let Some(v) = paths[0].var {
+                self.search_paths.push((v, pattern.span));
+            }
             let node = paths[0].start;
             if self.vars[node].kind != ranked {
                 return Err(refuse(self, start.span, SEARCH_LABEL_FIX));
@@ -2976,6 +3050,15 @@ impl Resolver<'_> {
                 }
                 None => None,
             };
+            if let Some(v) = var
+                && !p.shortest
+                && steps.iter().all(|s| s.length.is_none())
+            {
+                let nodes = std::iter::once(start).chain(steps.iter().map(|s| s.node));
+                let rels = steps.iter().map(|s| s.rel);
+                self.fixed_paths
+                    .insert(v, (nodes.collect(), rels.collect()));
+            }
             paths.push(Path {
                 start,
                 steps,
@@ -3072,6 +3155,7 @@ impl Resolver<'_> {
                     for (k, e) in entries {
                         let value = self.expr(e, false)?;
                         let prop = self.property(v, &k.text);
+                        self.path_comparison(BinaryOp::Eq, &prop, &value, k.span)?;
                         filter.push(Expr::Binary(BinaryOp::Eq, Box::new(prop), Box::new(value)));
                     }
                 }
@@ -3643,7 +3727,18 @@ impl Resolver<'_> {
             .values()
             .flat_map(|&r| self.ends(r).map(move |v| (v, r)))
             .collect();
-        let visible: Vec<(VarId, VarId)> = old.values().map(|&v| (v, v)).chain(ends).collect();
+        // A correlated subquery can read anonymous steps through a path
+        // list. Grouping by the path length does not group those steps.
+        let steps = old
+            .values()
+            .filter_map(|v| self.fixed_paths.get(v))
+            .flat_map(|(nodes, rels)| nodes.iter().chain(rels));
+        let visible: Vec<(VarId, VarId)> = old
+            .values()
+            .chain(steps)
+            .map(|&v| (v, v))
+            .chain(ends)
+            .collect();
         let mut items = Vec::new();
         let mut scope = BTreeMap::new();
         for (expr, name) in written {
@@ -3669,6 +3764,9 @@ impl Resolver<'_> {
             }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
+                if let Some(value) = self.path_value(&expr) {
+                    self.path_values.insert(var, value);
+                }
             }
             if scope.insert(name.clone(), var).is_some() {
                 return Err(self.semantic(
@@ -3732,6 +3830,9 @@ impl Resolver<'_> {
                 e = Expr::Var(it.var);
             } else if aggregating || distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
+                if !self.fixed_paths.is_empty() && !scoped(&e, &items, &new) {
+                    self.sort_path_sizes(&mut e, &items);
+                }
                 if !scoped(&e, &items, &new)
                     || !reads
                         .iter()
@@ -3823,6 +3924,9 @@ impl Resolver<'_> {
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
+                                if let Some(value) = self.path_values.get(&v).cloned() {
+                                    self.path_values.insert(h, value);
+                                }
                             }
                             self.scope.insert(name.clone(), h);
                             extra.push((v, h, name.clone()));
@@ -3912,6 +4016,7 @@ impl Resolver<'_> {
     fn carries_entity(&self, e: &Expr) -> bool {
         let inside = |e: &Expr| self.carries_entity(e);
         match e {
+            Expr::Call(Func::PathList, _) => true,
             Expr::Var(v) => {
                 matches!(
                     self.vars[*v].kind,
@@ -3931,6 +4036,53 @@ impl Resolver<'_> {
             Expr::Comprehension(_, _, _, item) => inside(item),
             Expr::Binary(BinaryOp::Add, a, b) => inside(a) || inside(b),
             _ => false,
+        }
+    }
+
+    /// Follow the selected field or element even through WITH and UNWIND.
+    /// Keep a conservative answer when several origins are possible.
+    fn path_value(&self, e: &Expr) -> Option<PathValue> {
+        use PathValue as P;
+        if self.fixed_paths.is_empty() {
+            return None;
+        }
+        let value = |x: &Expr| self.path_value(x);
+        match e {
+            Expr::Call(Func::PathList, _) => Some(P::Entity.list()),
+            Expr::Var(v) => self.path_values.get(v).cloned(),
+            Expr::Field(base, key) => value(base)?.select(Some(key)),
+            Expr::Index(base, i) => value(base)?.select(match &**i {
+                Expr::Str(k) => Some(k),
+                _ => None,
+            }),
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                let mut fields = BTreeMap::new();
+                for (key, x) in entries {
+                    if let Some(origin) = value(x) {
+                        fields.insert(key.clone(), origin);
+                    } else {
+                        fields.remove(key);
+                    }
+                }
+                (!fields.is_empty()).then(|| P::Map(std::rc::Rc::new(fields)))
+            }
+            Expr::Comprehension(_, _, _, x) | Expr::Agg(Agg::Collect, _, Some(x)) => {
+                Some(value(x)?.list())
+            }
+            Expr::List(xs) => xs.iter().filter_map(value).reduce(P::merge).map(P::list),
+            Expr::Call(Func::Head | Func::Last, args) => value(args.first()?)?.select(None),
+            Expr::Agg(Agg::Min | Agg::Max, _, Some(x)) => value(x),
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, x)| x)
+                .chain(otherwise.as_deref())
+                .filter_map(value)
+                .reduce(P::merge),
+            Expr::Call(Func::Coalesce, args) => args.iter().filter_map(value).reduce(P::merge),
+            Expr::Binary(BinaryOp::Add, a, b) => {
+                [a, b].into_iter().filter_map(|x| value(x)).reduce(P::merge)
+            }
+            _ => None,
         }
     }
 
@@ -4239,6 +4391,9 @@ impl Resolver<'_> {
                     {
                         continue;
                     }
+                    if let Some(s) = &subject {
+                        self.path_comparison(BinaryOp::Eq, s, &w, e.span)?;
+                    }
                     bs.push((w, t));
                 }
                 let otherwise = otherwise.as_ref().map(|o| self.boxed(o, agg)).transpose()?;
@@ -4386,6 +4541,9 @@ impl Resolver<'_> {
         }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
+            if let Some(item) = self.path_value(list).and_then(|v| v.select(None)) {
+                self.path_values.insert(var, item);
+            }
         }
         var
     }
@@ -4418,11 +4576,32 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// Comparisons and arithmetic whose operand types are known to differ: ordering them is
+    /// Only direct membership has both the pattern binding and the original
+    /// path steps. Property maps alone cannot prove two entities are identical.
+    fn path_comparison(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
+        if self.fixed_paths.is_empty() || matches!(a, Expr::Null) || matches!(b, Expr::Null) {
+            return Ok(());
+        }
+        if op == BinaryOp::In
+            && matches!(b, Expr::Call(Func::PathList, _))
+            && matches!(a, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+        {
+            return Ok(());
+        }
+        if self.path_value(a).is_some() || self.path_value(b).is_some() {
+            return Err(self.refuse("read.named_path", span,
+                "compare unique key properties or test a pattern variable directly against nodes(p) or relationships(p)"));
+        }
+        Ok(())
+    }
+
     /// refused (the dialects order mixed types differently), and integer division by a literal
     /// zero is the error Neo4j raises.
     fn check_binary(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
         use BinaryOp as B;
+        if matches!(op, B::Eq | B::Ne | B::In | B::Lt | B::Le | B::Gt | B::Ge) {
+            self.path_comparison(op, a, b, span)?;
+        }
         let (ta, tb) = (
             type_of(self.m, &self.vars, a),
             type_of(self.m, &self.vars, b),
@@ -4944,10 +5123,43 @@ impl Resolver<'_> {
         Ok(Expr::Param(parameter, ty))
     }
 
-    /// The variable that holds the length of a named path, for `length(path)` and
-    /// `size(relationships(path))`. Any other use of a path (`nodes(path)`, `relationships(path)`,
-    /// `length()` of anything else) is refused here, with the fix.
-    fn path_length(&mut self, lower: &str, args: &[ast::Expr]) -> Result<Option<VarId>, Error> {
+    fn path_list(&self, v: VarId, nodes: bool) -> Option<Expr> {
+        let (ns, rs) = self.fixed_paths.get(&v)?;
+        let ids = if nodes { ns } else { rs };
+        let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
+        let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
+        Some(Expr::Call(Func::PathList, vec![present, list]))
+    }
+
+    /// A sort after DISTINCT can see the projected list but no longer the
+    /// path length that size(nodes(p)) or size(relationships(p)) usually reads.
+    fn sort_path_sizes(&self, e: &mut Expr, items: &[Item]) {
+        if items.iter().any(|i| i.expr == *e) {
+            return;
+        }
+        let count = match e {
+            Expr::Var(v) => Some((*v, false)),
+            Expr::Binary(BinaryOp::Add, a, b) if **b == Expr::Int(1) => match **a {
+                Expr::Var(v) => Some((v, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((v, nodes)) = count
+            && let Some(list) = self.path_list(v, nodes)
+            && let Some(item) = items.iter().find(|i| i.expr == list)
+        {
+            *e = Expr::Call(Func::Size, vec![Expr::Var(item.var)]);
+            return;
+        }
+        for child in children_mut(e) {
+            self.sort_path_sizes(child, items);
+        }
+    }
+
+    /// Counts need only the path length. Fixed patterns also bind each element,
+    /// so the usual list expressions can read them without another traversal.
+    fn path_function(&self, lower: &str, args: &[ast::Expr]) -> Result<Option<Expr>, Error> {
         use ast::ExprKind as K;
         let named = |this: &Self, e: &ast::Expr| -> Option<VarId> {
             match &e.kind {
@@ -4957,25 +5169,37 @@ impl Resolver<'_> {
         };
         let [arg] = args else { return Ok(None) };
         match lower {
-            "length" => match named(self, arg) {
-                Some(v) => Ok(Some(v)),
-                None => Ok(None),
-            },
+            "length" => Ok(named(self, arg).map(Expr::Var)),
             "size" => match &arg.kind {
                 K::Function {
                     name,
                     arguments,
                     distinct: false,
                     ..
-                } if name.text.eq_ignore_ascii_case("relationships") && arguments.len() == 1 => {
-                    Ok(named(self, &arguments[0]))
+                } if arguments.len() == 1 => {
+                    let Some(v) = named(self, &arguments[0]) else {
+                        return Ok(None);
+                    };
+                    match name.text.to_ascii_lowercase().as_str() {
+                        "relationships" => Ok(Some(Expr::Var(v))),
+                        "nodes" => Ok(Some(Expr::Binary(
+                            BinaryOp::Add,
+                            Box::new(Expr::Var(v)),
+                            Box::new(Expr::Int(1)),
+                        ))),
+                        _ => Ok(None),
+                    }
                 }
                 _ => Ok(None),
             },
-            "nodes" | "relationships" => match named(self, arg) {
-                Some(_) => Err(self.refuse("read.named_path", arg.span, PATH_FIX)),
-                None => Ok(None),
-            },
+            "nodes" | "relationships" => {
+                let Some(v) = named(self, arg) else {
+                    return Ok(None);
+                };
+                self.path_list(v, lower == "nodes")
+                    .map(Some)
+                    .ok_or_else(|| self.refuse("read.named_path", arg.span, PATH_FIX))
+            }
             _ => Ok(None),
         }
     }
@@ -5195,8 +5419,8 @@ impl Resolver<'_> {
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
         }
-        if let Some(v) = self.path_length(&lower, args)? {
-            return Ok(Expr::Var(v));
+        if let Some(value) = self.path_function(&lower, args)? {
+            return Ok(value);
         }
         let simple = match lower.as_str() {
             "coalesce" => Some(Func::Coalesce),
@@ -5516,6 +5740,72 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
                 && scoped(item, items, &inner)
         }
         _ => children(e).into_iter().all(|x| scoped(x, items, new)),
+    }
+}
+
+/// Whether the clause reads or writes the variable `v`.
+pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
+    let m = |e: &Expr| mentions(e, v);
+    let set = |ops: &[SetOp]| {
+        ops.iter().any(|op| {
+            op.target == v
+                || match &op.change {
+                    Change::Property { value, .. } | Change::Map { value, .. } => m(value),
+                }
+        })
+    };
+    match c {
+        Clause::Match { paths, filter, .. } => {
+            filter.as_ref().is_some_and(m)
+                || paths
+                    .iter()
+                    .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
+        }
+        Clause::Unwind { list, .. } => m(list),
+        Clause::Project(p) => {
+            p.items.iter().any(|i| m(&i.expr))
+                || p.order_by.iter().any(|(e, _)| m(e))
+                || [&p.skip, &p.limit, &p.filter].into_iter().flatten().any(m)
+        }
+        Clause::Search(s) => {
+            s.node == v
+                || m(&s.query)
+                || [&s.limit, &s.filter, &s.prefilter]
+                    .into_iter()
+                    .flatten()
+                    .any(m)
+        }
+        Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
+        Clause::Create {
+            nodes,
+            relationships,
+        } => {
+            nodes.iter().any(|n| {
+                n.var == v
+                    || n.properties.iter().any(|(_, e)| m(e))
+                    || n.open.iter().any(|(_, e)| m(e))
+            }) || relationships.iter().any(|r| {
+                r.from == v
+                    || r.to == v
+                    || r.properties.iter().any(|(_, e)| m(e))
+                    || r.open.iter().any(|(_, e)| m(e))
+            })
+        }
+        Clause::Merge { node, on_match, .. } => {
+            node.var == v
+                || node.properties.iter().any(|(_, e)| m(e))
+                || node.open.iter().any(|(_, e)| m(e))
+                || set(on_match)
+        }
+        Clause::MergeRelationship { rel, on_match, .. } => {
+            rel.from == v
+                || rel.to == v
+                || rel.properties.iter().any(|(_, e)| m(e))
+                || rel.open.iter().any(|(_, e)| m(e))
+                || set(on_match)
+        }
+        Clause::Set(ops) => set(ops),
+        Clause::Union { .. } => false,
     }
 }
 

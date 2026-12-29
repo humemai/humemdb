@@ -35,6 +35,253 @@ fn refusal(db: &Database, q: &str) -> String {
 }
 
 #[test]
+fn explicit_case_is_not_a_path_list_and_properties_are_still_comparable() {
+    let db = graph();
+    let q = "MATCH (a:Person) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN CASE WHEN p IS NOT NULL THEN [a,b] END = [a,b] ORDER BY a.id";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[4], vec![Value::Null]);
+    let q = "MATCH p = (:Person)-[:KNOWS]->()-[:KNOWS]->(:Person)
+             WHERE relationships(p)[0].w = last(relationships(p)).w
+             RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![3]]);
+}
+
+#[test]
+fn fixed_path_lists_follow_the_written_order() {
+    let db = graph();
+    let direct = "MATCH p = (a:Person)-[:KNOWS]->(b:Person) RETURN nodes(p), relationships(p)";
+    let rows = db.cypher(direct, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert!(matches!(&row[0], Value::List(nodes) if nodes.len() == 2));
+        assert!(matches!(&row[1], Value::List(rels) if rels.len() == 1));
+    }
+    let query = "MATCH p = (a:Person {id: 4})<-[r:KNOWS]-(b)<-[s:KNOWS]-(c)
+                 RETURN nodes(p), relationships(p), [a,b,c], [r,s], c.id ORDER BY c.id";
+    let rows = db.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row[0], row[2]);
+        assert_eq!(row[1], row[3]);
+    }
+}
+
+#[test]
+fn anonymous_steps_survive_with_and_repeated_nodes_keep_their_positions() {
+    let db = graph();
+    db.execute("INSERT INTO KNOWS(src, dst, w) VALUES (2,1,7)", &[])
+        .unwrap();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->()-[:KNOWS]->(a)
+             WITH nodes(p) AS ns, relationships(p) AS rs
+             RETURN ns[0].id, ns[1].id, ns[2].id, rs[0].w, rs[1].w";
+    assert_eq!(ints(&db, q), vec![vec![1, 2, 1, 1, 7]]);
+}
+
+#[test]
+fn named_paths_survive_writes() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'
+             RETURN nodes(p), relationships(p), size(nodes(p))";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert!(matches!(&row[0], Value::List(ns) if ns.len() == 2));
+        assert!(matches!(&row[1], Value::List(rs) if rs.len() == 1));
+        assert_eq!(row[2], Value::Integer(2));
+    }
+}
+
+#[test]
+fn distinct_keeps_anonymous_nodes_read_through_the_path() {
+    let db = graph();
+    let q = "MATCH p = (:Person) UNWIND nodes(p) AS n RETURN DISTINCT n.id ORDER BY n.id";
+    assert_eq!(ints(&db, q), vec![vec![1], vec![2], vec![3], vec![4]]);
+}
+
+#[test]
+fn a_projected_path_list_can_be_sorted_by_its_size() {
+    let db = graph();
+    db.execute("UPDATE KNOWS SET w = rowid", &[]).unwrap();
+    for f in ["nodes", "relationships"] {
+        let q = format!(
+            "MATCH p = (a:Person)-[:KNOWS]->(b) RETURN DISTINCT {f}(p) ORDER BY size({f}(p))"
+        );
+        assert_eq!(db.cypher(&q, &[]).unwrap().to_values().len(), 4, "{q}");
+    }
+}
+
+#[test]
+fn grouping_by_length_does_not_group_the_anonymous_steps() {
+    let db = graph();
+    for property in ["nodes(p)[1].id", "relationships(p)[0].w"] {
+        let q = format!(
+            "MATCH p = (:Person)-[:KNOWS]->(:Person)
+             RETURN length(p) AS l,
+             COUNT {{ MATCH (x:Person) WHERE x.id < {property} }} + count(*) AS n"
+        );
+        let error = refusal(&db, &q);
+        assert!(error.contains("AmbiguousAggregationExpression"), "{error}");
+    }
+}
+
+#[test]
+fn path_membership_compares_entities_and_preserves_a_missing_list() {
+    let db = graph();
+    let empty = "MATCH p = (a:Person {id: 1}) MATCH ()-[r:KNOWS]->()
+                 WHERE NOT r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, empty), vec![vec![4]]);
+    let found = "MATCH p = (a:Person)-[r:KNOWS]->(b)-[:KNOWS]->(c)
+                 WHERE r IN relationships(p) AND c IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, found), vec![vec![3]]);
+    let miss = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+                RETURN a IN nodes(p)";
+    assert_eq!(
+        db.cypher(miss, &[]).unwrap().to_values(),
+        vec![vec![Value::Null]]
+    );
+}
+
+#[test]
+fn path_membership_distinguishes_tables_with_the_same_key() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE NODE TABLE City(id INT64, PRIMARY KEY (id));
+         CREATE REL TABLE LIKES(FROM Person TO Person);
+         INSERT INTO City(id) VALUES (1);
+         INSERT INTO LIKES(src, dst) VALUES (1, 2);",
+    )
+    .unwrap();
+    let nodes = "MATCH p = (a:Person {id: 1}) MATCH (x:City)
+                 WHERE x IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, nodes), vec![vec![0]]);
+    let rels = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})
+                MATCH (a)-[r]->(b) WHERE NOT r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, rels), vec![vec![1]]);
+    let typed = "MATCH p = (a:Person {id: 1})-[r]->(b:Person {id: 2})
+                 MATCH (a)-[k:KNOWS]->(b) WHERE k IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, typed), vec![vec![1]]);
+    let missing = "MATCH (a:Person {id: 1}) OPTIONAL MATCH (x:City {id: 8})
+                   RETURN a IN [x], x IN [a], a IN [x, a]";
+    assert_eq!(
+        db.cypher(missing, &[]).unwrap().to_values(),
+        vec![vec![Value::Null, Value::Null, Value::Boolean(true)]]
+    );
+}
+
+#[test]
+fn path_membership_refuses_to_identify_distinct_edges_by_equal_properties() {
+    let db = graph();
+    for expr in [
+        "RETURN any(r IN relationships(p) WHERE r IN relationships(q))",
+        "UNWIND relationships(p) AS r RETURN r IN relationships(q)",
+        "RETURN relationships(p) = relationships(q)",
+        "RETURN relationships(p)[0] = relationships(q)[0]",
+        "RETURN head(relationships(p)) <> last(relationships(q))",
+        "RETURN relationships(p) IN [relationships(q)]",
+        "RETURN CASE relationships(p) WHEN relationships(q) THEN 1 ELSE 0 END",
+        "WITH relationships(p) AS rs, relationships(q) AS ss RETURN rs = ss",
+        "WITH relationships(p) AS rs, relationships(q) AS ss UNWIND rs AS r RETURN r IN ss",
+        "RETURN [r IN relationships(p) | r] = relationships(q)",
+        "RETURN {path: relationships(p)} = {path: relationships(q)}",
+        "MATCH (x:Person {name: relationships(p)}) RETURN x",
+    ] {
+        let query = format!(
+            "MATCH p = (:Person {{id: 1}})-[:KNOWS]->(:Person {{id: 2}}),
+                   q = (:Person {{id: 3}})-[:KNOWS]->(:Person {{id: 4}}) {expr}"
+        );
+        let err = refusal(&db, &query);
+        assert!(err.contains("read.named_path"), "{err}");
+    }
+}
+
+#[test]
+fn path_membership_recognizes_the_same_open_edge() {
+    let db =
+        Database::open_in_memory_with(humemdb::Options::default().with_open_graph(true)).unwrap();
+    db.cypher("CREATE (:A {id: 1})-[:R]->(:B {id: 2})", &[])
+        .unwrap();
+    let q = "MATCH p = (a:A)-[:R]->(b:B) MATCH (a)-[r]->(b)
+             WHERE r IN relationships(p) RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![1]]);
+}
+
+#[test]
+fn path_membership_keeps_binary_keys_out_of_json() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE NODE TABLE Doc(hash BLOB, PRIMARY KEY (hash));
+         CREATE REL TABLE HAS(FROM Person TO Doc);
+         INSERT INTO Doc(hash) VALUES (x'FF00');",
+    )
+    .unwrap();
+    let mixed = "MATCH p = (a:Person)-[]->(m) MATCH (d:Doc)
+                 WHERE d IN nodes(p) RETURN count(*)";
+    assert_eq!(ints(&db, mixed), vec![vec![0]]);
+    db.execute_batch("INSERT INTO HAS(src, dst) VALUES (1, x'FF00');")
+        .unwrap();
+    // A multi-table binding packs its key into JSON before membership.
+    // The path and its explicit list must never silently return a false hit.
+    for q in [mixed.to_owned(), mixed.replace("nodes(p)", "[a, m]")] {
+        assert!(refusal(&db, &q).contains("JSON cannot hold BLOB values"));
+    }
+    for list in ["[a, d]", "nodes(p)"] {
+        let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
+        assert_eq!(ints(&db, &q), vec![vec![1]]);
+    }
+}
+
+#[test]
+fn fixed_path_can_have_only_a_node() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 1}) RETURN nodes(p), [a], relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], rows[0][1]);
+    assert_eq!(rows[0][2], Value::List(vec![]));
+}
+
+#[test]
+fn fixed_path_optional_miss_has_null_lists() {
+    let db = graph();
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN nodes(p), relationships(p), size(nodes(p))";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Null; 3]]
+    );
+}
+
+#[test]
+fn optional_path_defaults_can_be_ordered() {
+    let db = graph();
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS]->(b)
+             RETURN coalesce(nodes(p)[0].id, 0) < 5,
+                    coalesce(size(nodes(p)), 0) < 1,
+                    coalesce(length(p), 0) < 1,
+                    size([r IN coalesce(relationships(p), []) | r]) < 1";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Boolean(true); 4]]
+    );
+}
+
+#[test]
+fn a_node_count_needs_only_the_length() {
+    let db = graph();
+    let shortest = "MATCH p = shortestPath((a:Person {id: 1})-[:KNOWS*]->(b:Person {id: 4}))
+                    RETURN size(nodes(p))";
+    assert_eq!(ints(&db, shortest), vec![vec![3]]);
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*0..2]->(b)
+             RETURN size(nodes(p)) AS n ORDER BY n";
+    assert_eq!(
+        ints(&db, q),
+        vec![vec![1], vec![2], vec![2], vec![3], vec![3]]
+    );
+}
+
+#[test]
 fn the_length_of_each_trail_is_listed() {
     let db = graph();
     let q = "MATCH path = (a:Person {id: 1})-[:KNOWS*1..3]->(b:Person) RETURN b.id, length(path) AS n ORDER BY b.id, n";
@@ -198,4 +445,33 @@ fn a_property_map_on_a_variable_length_relationship_is_refused() {
     // the map on each relationship of a fixed number of hops is built
     let q = "MATCH (a:Person {id: 1})-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b:Person) RETURN b.id ORDER BY b.id";
     assert_eq!(ints(&db, q), vec![vec![3], vec![4]]);
+}
+
+#[test]
+fn comparing_a_key_in_a_map_does_not_compare_the_path_list() {
+    let db = graph();
+    for clause in [
+        "WITH {id: a.id, ns: nodes(p)} AS m WHERE m.id = 1",
+        "WHERE {id: a.id, ns: nodes(p)}.id = 1",
+        "WITH {first: nodes(p)[0]} AS m WHERE m.first.id = 1",
+        "WITH {id: a.id, ns: nodes(p)} AS m WITH m AS x WHERE x.id = 1",
+        "WITH {ns: nodes(p)} AS m WHERE m.ns[0].id = 1",
+        "WITH {inner: {id: a.id, ns: nodes(p)}} AS m WHERE m.inner.id = 1",
+        "UNWIND [{id: a.id, ns: nodes(p)}] AS m WITH m WHERE m.id = 1",
+        "WITH collect({id: a.id, ns: nodes(p)}) AS ms UNWIND ms AS m WITH m WHERE m.id = 1",
+        "WITH {ns: nodes(p)} AS m WHERE any(n IN m.ns WHERE n.id = 1)",
+        "WITH coalesce(nodes(p), []) AS ns WHERE any(n IN ns WHERE n.id = 1)",
+        "WITH [head(nodes(p)),last(nodes(p))] AS ends WHERE ends[0].id = 1",
+        "WITH CASE WHEN a.id > 0 THEN nodes(p) ELSE [] END AS ns WHERE ns[0].id = 1",
+        "UNWIND [{id: a.id, ns: nodes(p)}, {id: 0, ns: nodes(p)}] AS m WITH m WHERE m.id = 1",
+    ] {
+        let q = format!("MATCH p = (a:Person)-[:KNOWS]->(b) {clause} RETURN count(*)");
+        assert_eq!(ints(&db, &q), vec![vec![2]]);
+    }
+    let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
+             WITH {id:a.id, ns:nodes(p)} AS m WHERE m.ns = [] RETURN m.id";
+    assert!(refusal(&db, q).contains("read.named_path"));
+    let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
+             WITH {inner: {ns: nodes(p)}} AS m WHERE m.inner.ns[0] = m.inner.ns[1] RETURN 1";
+    assert!(refusal(&db, q).contains("read.named_path"));
 }

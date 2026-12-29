@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use super::compile_part;
 use crate::mapping::Mapping;
-use crate::resolve::{self, Bound, Change, Clause, Expr, Projection, SetOp, Type, VarId, VarKind};
+use crate::resolve::{Bound, Clause, Expr, Projection, Type, VarId, VarKind, clause_reads};
 use crate::syntax::{self, Span};
 use crate::{Dialect, Error, ParameterCheck, Program, Step};
 
@@ -186,7 +186,7 @@ fn passed_on(
             "a WITH after a write passes rows on as they are, with no aggregate, DISTINCT, ORDER BY, SKIP, LIMIT, or WHERE",
         ));
     }
-    let read = |v: VarId| later.iter().any(|c| reads(c, v));
+    let read = |v: VarId| later.iter().any(|c| clause_reads(c, v));
     // the ends of a carried relationship, which `startNode()` and `endNode()` read without
     // naming it, are not carried with it, under this name or a later one
     for item in &with.items {
@@ -291,73 +291,6 @@ fn from_parameter(bound: &Bound, e: &Expr) -> bool {
 fn in_pattern(c: &Clause, v: VarId) -> bool {
     matches!(c, Clause::Match { paths, .. }
         if paths.iter().any(|p| p.steps.iter().any(|s| s.rel == v)))
-}
-
-/// Whether the clause reads or writes the variable `v`.
-fn reads(c: &Clause, v: VarId) -> bool {
-    let m = |e: &Expr| resolve::mentions(e, v);
-    let set = |ops: &[SetOp]| {
-        ops.iter().any(|op| {
-            op.target == v
-                || match &op.change {
-                    Change::Property { value, .. } | Change::Map { value, .. } => m(value),
-                }
-        })
-    };
-    match c {
-        Clause::Match { paths, filter, .. } => {
-            filter.as_ref().is_some_and(m)
-                || paths
-                    .iter()
-                    .any(|p| p.start == v || p.steps.iter().any(|s| s.rel == v || s.node == v))
-        }
-        Clause::Unwind { list, .. } => m(list),
-        Clause::Project(p) => {
-            p.items.iter().any(|i| m(&i.expr))
-                || p.order_by.iter().any(|(e, _)| m(e))
-                || [&p.skip, &p.limit, &p.filter].into_iter().flatten().any(m)
-        }
-        Clause::Search(s) => {
-            s.node == v
-                || m(&s.query)
-                || [&s.limit, &s.filter, &s.prefilter]
-                    .into_iter()
-                    .flatten()
-                    .any(m)
-        }
-        Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
-        Clause::Create {
-            nodes,
-            relationships,
-        } => {
-            nodes.iter().any(|n| {
-                n.var == v
-                    || n.properties.iter().any(|(_, e)| m(e))
-                    || n.open.iter().any(|(_, e)| m(e))
-            }) || relationships.iter().any(|r| {
-                r.from == v
-                    || r.to == v
-                    || r.properties.iter().any(|(_, e)| m(e))
-                    || r.open.iter().any(|(_, e)| m(e))
-            })
-        }
-        Clause::Merge { node, on_match, .. } => {
-            node.var == v
-                || node.properties.iter().any(|(_, e)| m(e))
-                || node.open.iter().any(|(_, e)| m(e))
-                || set(on_match)
-        }
-        Clause::MergeRelationship { rel, on_match, .. } => {
-            rel.from == v
-                || rel.to == v
-                || rel.properties.iter().any(|(_, e)| m(e))
-                || rel.open.iter().any(|(_, e)| m(e))
-                || set(on_match)
-        }
-        Clause::Set(ops) => set(ops),
-        // a write has no UNION
-        Clause::Union { .. } => false,
-    }
 }
 
 /// Add to what one part asks of the maps of a parameter what another asks. A key is in `bytes`

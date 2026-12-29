@@ -165,7 +165,13 @@ def run(path, mode, clients, smoke):
                     raise
 
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
-                results = list(pool.map(work, range(clients)))
+                jobs = [pool.submit(work, i) for i in range(clients)]
+            # A failed client breaks the barrier for its peers. Report the
+            # original error even when a lower-numbered peer reached it first.
+            for job in jobs:
+                if (error := job.exception()) is not None and not isinstance(error, threading.BrokenBarrierError):
+                    raise error
+            results = [job.result() for job in jobs]
             count = clients * 16 * (2 if smoke else WARM + ROUNDS)
             check(admin.execute("SELECT count(*) FROM d").fetchall(), [(count,)], "row count")
             if smoke and remote:

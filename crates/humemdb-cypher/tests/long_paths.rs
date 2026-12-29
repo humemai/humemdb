@@ -79,6 +79,9 @@ fn names(hops: u32) -> String {
 fn a_named_range_shares_one_recursive_step_across_lengths() {
     let mut m = mapping();
     m.tables.entry("knows".into()).or_default().rowid = Some("id".into());
+    m.declare("person", "id", Some("INTEGER"));
+    m.declare("knows", "a", Some("INTEGER"));
+    m.declare("knows", "b", Some("INTEGER"));
     let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN b.id";
     // The mapping alone doesn't prove that a node lookup returns just one row.
     assert_eq!(built(&m, query), 32);

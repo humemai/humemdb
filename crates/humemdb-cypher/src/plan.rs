@@ -2427,43 +2427,35 @@ impl Planner<'_> {
         {
             return false;
         }
-        // The walk re-joins each node by its mapped key. An edge that references
-        // another unique column can reach a row whose mapped key contains NULL.
+        // Walk tokens must distinguish every relationship. A REAL key can lose
+        // precision on conversion to text. Only use a known integer row identity.
         let rel = &self.m.relationships[choice.source];
+        let RelationshipOrigin::Table { table: holder, key } = &rel.origin else {
+            return false;
+        };
+        // The walk re-joins nodes by their mapped key. Alternate references can
+        // reach NULL keys, and an untyped edge can lose the node's affinity.
         let Some(node) = self.m.node_of(&rel.from.table) else {
             return false;
         };
-        let node_key = &self.m.nodes[node].key;
-        if rel.from.table != rel.to.table
-            || &rel.from.referenced != node_key
-            || &rel.to.referenced != node_key
+        if !matches!(key.as_slice(), [id] if self.m.is_row_id(holder, id) == Some(true))
+            || rel.from.table != rel.to.table
+            || self.end_columns(&rel.from, node, holder).is_none()
+            || self.end_columns(&rel.to, node, holder).is_none()
         {
             return false;
         }
         // A declared graph key need not be unique. Each lookup must recover just
         // the row that supplied the key, under the column's own comparison.
-        let table = &rel.from.table;
-        let Some(facts) = self.m.tables.get(table) else {
+        let Some(facts) = self.m.tables.get(&rel.from.table) else {
             return false;
         };
-        if facts.view
-            || !facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
-                key == node_key
+        !facts.view
+            && facts.unique.iter().zip(&facts.collations).any(|(key, by)| {
+                key == &self.m.nodes[node].key
                     && by.len() == key.len()
                     && by.iter().all(|c| c.eq_ignore_ascii_case("BINARY"))
-                    && key
-                        .iter()
-                        .all(|c| self.m.collation(table, c) == Collation::Binary)
             })
-        {
-            return false;
-        }
-        // Walk tokens must distinguish every relationship. A REAL key can lose
-        // precision on conversion to text. Only use a known integer row identity.
-        let RelationshipOrigin::Table { table, key } = &rel.origin else {
-            return false;
-        };
-        matches!(key.as_slice(), [id] if self.m.is_row_id(table, id) == Some(true))
     }
 
     /// The relation of a set of patterns, as a derived table, and the layout of each variable

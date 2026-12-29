@@ -282,6 +282,24 @@ fn a_node_count_needs_only_the_length() {
 }
 
 #[test]
+fn untyped_edge_values_keep_the_node_keys_affinity_on_long_paths() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src REFERENCES person(id), dst REFERENCES person(id));
+         INSERT INTO person VALUES (1,'a'),(2,'b'),(3,'c');
+         INSERT INTO knows VALUES (1,'1','2'),(2,'2','3');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (id)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL KNOWS);",
+    )
+    .unwrap();
+    let query = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN a.name, b.name, length(p)";
+    let rows = db.cypher(query, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 3);
+}
+
+#[test]
 fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

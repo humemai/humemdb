@@ -632,6 +632,8 @@ A write that uses a label, relationship type, or property that has no table or c
 
 ## Values of unknown type, lists, and nodes in lists
 
+On the development branch, a node with a binary key has the same `id()` and `elementId()` whether a pattern names its label or matches several tables. A BLOB key such as `x'FF00'` stays distinct from the text `'FF00'`. Treat these IDs as opaque and compare them within the same transaction.
+
 A value that the statement gives no type (a key of a map or of a parameter, an element of a list, the result of a `CASE` or `coalesce()` over values of two types) keeps its own type, as Neo4j has it. A stored `true` is not `1`, the text `'3'` is not the number 3, and a list is not text. The rule is the same for every operator, whether the value is written in the statement, sent as a parameter, read from a map, or taken from a list.
 
 | Written as | Answer |

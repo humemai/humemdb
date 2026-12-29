@@ -208,7 +208,7 @@ fn path_membership_recognizes_the_same_open_edge() {
 }
 
 #[test]
-fn path_membership_keeps_binary_keys_out_of_json() {
+fn path_membership_compares_binary_keys_across_bindings() {
     let db = graph();
     db.execute_batch(
         "CREATE NODE TABLE Doc(hash BLOB, PRIMARY KEY (hash));
@@ -221,10 +221,8 @@ fn path_membership_keeps_binary_keys_out_of_json() {
     assert_eq!(ints(&db, mixed), vec![vec![0]]);
     db.execute_batch("INSERT INTO HAS(src, dst) VALUES (1, x'FF00');")
         .unwrap();
-    // A multi-table binding packs its key into JSON before membership.
-    // The path and its explicit list must never silently return a false hit.
     for q in [mixed.to_owned(), mixed.replace("nodes(p)", "[a, m]")] {
-        assert!(refusal(&db, &q).contains("JSON cannot hold BLOB values"));
+        assert_eq!(ints(&db, &q), vec![vec![1]]);
     }
     for list in ["[a, d]", "nodes(p)"] {
         let q = format!("MATCH p = (a:Person)-[:HAS]->(d:Doc) WHERE d IN {list} RETURN count(*)");
@@ -601,4 +599,94 @@ fn comparing_a_key_in_a_map_does_not_compare_the_path_list() {
     let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
              WITH {inner: {ns: nodes(p)}} AS m WHERE m.inner.ns[0] = m.inner.ns[1] RETURN 1";
     assert!(refusal(&db, q).contains("read.named_path"));
+}
+
+#[test]
+fn binary_node_keys_keep_their_identity_between_bindings() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE NODE TABLE Doc(hash BLOB, PRIMARY KEY (hash));
+         CREATE REL TABLE HAS(FROM Person TO Doc);
+         INSERT INTO Doc VALUES ('FF00'), (77);
+         INSERT INTO HAS(src, dst) VALUES (1, 'FF00'), (1, 77);",
+    )
+    .unwrap();
+    let mixed = "MATCH (a:Person)-[]->(m) MATCH (d:Doc) WHERE d IN [a, m] RETURN count(*)";
+    assert_eq!(ints(&db, mixed), vec![vec![2]]);
+    db.execute_batch(
+        r#"INSERT INTO Doc VALUES (x'FF00'), (x''), ('{"blob":"FF00"}');
+         INSERT INTO HAS(src, dst) VALUES (1, x'FF00'), (1, x''), (1, '{"blob":"FF00"}');"#,
+    )
+    .unwrap();
+    assert_eq!(ints(&db, mixed), vec![vec![5]]);
+    let by_name = "MATCH (d:Doc) RETURN id(d), elementId(d) ORDER BY id(d)";
+    let any = "MATCH (:Person)-[]->(d) WHERE 'Doc' IN labels(d) RETURN id(d), elementId(d) ORDER BY id(d)";
+    let expected = db.cypher(by_name, &[]).unwrap().to_values();
+    assert_eq!(expected.len(), 5);
+    assert!(expected.windows(2).all(|pair| pair[0] != pair[1]));
+    assert_eq!(db.cypher(any, &[]).unwrap().to_values(), expected);
+    let joined = "MATCH (a:Person)-[]->(m) WITH m MATCH (m)<-[:HAS]-(x) RETURN count(*)";
+    assert_eq!(ints(&db, joined), vec![vec![5]]);
+    db.cypher(
+        "MATCH (:Person)-[]->(m) WHERE 'Doc' IN labels(m) DETACH DELETE m",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(ints(&db, "MATCH (d:Doc) RETURN count(*)"), vec![vec![0]]);
+    assert_eq!(ints(&db, "MATCH (p:Person) RETURN count(*)"), vec![vec![4]]);
+}
+
+#[test]
+fn binary_node_keys_in_composite_keys_and_edge_ids() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(bucket TEXT, hash BLOB, name TEXT, PRIMARY KEY(bucket, hash));
+         CREATE TABLE link(id BLOB PRIMARY KEY, bucket TEXT, src BLOB, dst BLOB,
+            FOREIGN KEY(bucket, src) REFERENCES doc(bucket, hash),
+            FOREIGN KEY(bucket, dst) REFERENCES doc(bucket, hash));
+         INSERT INTO doc VALUES ('a', x'00', 'x'), ('a', '00', 'y');
+         INSERT INTO link VALUES (x'FF', 'a', x'00', '00'), ('FF', 'a', '00', x'00');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc)
+            EDGE TABLES (link SOURCE KEY (bucket, src) REFERENCES doc (bucket, hash)
+                 DESTINATION KEY (bucket, dst) REFERENCES doc (bucket, hash) LABEL LINK);",
+    )
+    .unwrap();
+    for query in [
+        "MATCH (n:Doc) RETURN count(DISTINCT id(n))",
+        "MATCH ()-[e:LINK]->() RETURN count(DISTINCT elementId(e))",
+        "MATCH (n:Doc) WITH n MATCH (n)-[:LINK]->() RETURN count(*)",
+    ] {
+        assert_eq!(ints(&db, query), vec![vec![2]], "{query}");
+    }
+    let path = "MATCH (a:Doc {name:'x'}), (b:Doc {name:'y'})
+                MATCH p = shortestPath((a)-[:LINK*]->(b)) RETURN length(p)";
+    assert_eq!(ints(&db, path), vec![vec![1]]);
+    db.cypher("MATCH (n:Doc) DETACH DELETE n", &[]).unwrap();
+    assert_eq!(ints(&db, "MATCH (n:Doc) RETURN count(*)"), vec![vec![0]]);
+}
+
+#[test]
+fn binary_node_keys_do_not_change_computed_json_text() {
+    use humemdb_cypher::mapping::{Mapping, NodeSource};
+    let m = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "docs".into(),
+            key: vec!["k1".into(), "k2".into()],
+            properties: vec![],
+        }],
+        ..Mapping::default()
+    };
+    for setup in [
+        "CREATE TABLE items(a INTEGER, b INTEGER);
+         INSERT INTO items VALUES (1, 0), (2, 0);
+         CREATE VIEW docs AS SELECT json_object('k', a) AS k1, b AS k2 FROM items;",
+        "CREATE TABLE docs(a INTEGER, k2 INTEGER, k1 TEXT AS (json_object('k', a)) VIRTUAL);
+         INSERT INTO docs(a,k2) VALUES (1, 0), (2, 0);",
+    ] {
+        let db = Database::open_in_memory_with(humemdb::Options::with_mapping(m.clone())).unwrap();
+        db.execute_batch(setup).unwrap();
+        let q = "MATCH (n:Doc) WITH n RETURN count(DISTINCT id(n))";
+        assert_eq!(ints(&db, q), vec![vec![2]], "{setup}");
+    }
 }

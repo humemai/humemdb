@@ -37,6 +37,13 @@ fn coarse(e: &SExpr) -> Option<(&SExpr, &'static str)> {
     }
 }
 
+/// Entity keys contain SQLite scalars. An object can only be a tagged BLOB.
+pub(crate) fn key_part(id: &str, i: usize) -> String {
+    format!(
+        "CASE WHEN json_type({id}, '$[{i}]') = 'object' THEN unhex(json_extract({id}, '$[{i}].blob')) ELSE json_extract({id}, '$[{i}]') END"
+    )
+}
+
 /// The one quoting function for identifiers: double quotes, a double quote inside doubled.
 pub fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
@@ -1093,6 +1100,26 @@ impl Renderer {
                 "CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END",
                 a(0)
             ),
+            // The analytical copy has fixed column types. A CASE mixing
+            // JSON and a scalar there could coerce the scalar to JSON.
+            SqlFn::KeyArray if self.dialect == Dialect::DuckDb => named("json_array"),
+            SqlFn::KeyPart(i) if self.dialect == Dialect::DuckDb => {
+                format!("json_extract({}, '$[{i}]')", a(0))
+            }
+            SqlFn::KeyArray => {
+                let parts: Vec<_> = args.iter().map(|arg| {
+                    let value = self.expr(arg);
+                    if matches!(arg, SExpr::Str(_)) {
+                        value
+                    } else {
+                        // Concatenation clears the JSON subtype of generated
+                        // text columns, even when their value resembles a tag.
+                        format!("CASE typeof({value}) WHEN 'blob' THEN json_object('blob', hex({value})) WHEN 'text' THEN ({value} || '') ELSE {value} END")
+                    }
+                }).collect();
+                format!("json_array({})", parts.join(", "))
+            }
+            SqlFn::KeyPart(i) => key_part(&a(0), i),
             SqlFn::JsonArray => named("json_array"),
             SqlFn::JsonObject => named("json_object"),
             SqlFn::Json => named("json"),

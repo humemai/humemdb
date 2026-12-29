@@ -210,21 +210,20 @@ fn references_gone(
     let key = format!("g.\"k{slot}\"");
     let reference = super::reference_sql(m, child, parent, "w");
     let by = crate::render::collation_name(&m.collation(parent.0, parent.1));
-    let plain = format!("{key} COLLATE {by} = {reference}");
-    if !m.affinity_differs(child, parent) {
-        return plain;
-    }
-    match m.affinity(parent) {
-        Some(Text) => format!(
-            "CASE WHEN typeof({key}) = 'text' THEN CAST({key} AS TEXT) COLLATE {by} = {reference} ELSE {plain} END"
+    // Keep the temporary primary key indexable. Normalize the reference
+    // alone. A numeric cast by itself would also turn '1x' into 1.
+    let value = match (m.affinity(parent), m.affinity(child)) {
+        (Some(Text), Some(Blob | Integer | Numeric | Real)) => format!(
+            "CASE WHEN typeof({reference}) IN ('integer','real') THEN CAST({reference} AS TEXT) ELSE {reference} END"
         ),
-        Some(Integer | Real | Numeric) if matches!(m.affinity(child), Some(Text | Blob)) => {
+        (Some(Integer | Real | Numeric), Some(Text | Blob)) => {
             format!(
-                "CASE WHEN typeof({key}) IN ('integer','real') THEN CAST({key} AS NUMERIC) = {reference} ELSE {plain} END"
+                "CASE WHEN typeof({reference}) = 'text' AND CAST({reference} AS NUMERIC) = +{reference} THEN CAST({reference} AS NUMERIC) ELSE {reference} END"
             )
         }
-        _ => plain,
-    }
+        _ => reference,
+    };
+    format!("{key} COLLATE {by} = {value}")
 }
 
 /// The row `alias` of a table is the entry `g` of [`GONE`], by the key columns `key`.

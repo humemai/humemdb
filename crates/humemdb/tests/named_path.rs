@@ -324,6 +324,24 @@ fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
 }
 
 #[test]
+fn a_shared_source_value_does_not_make_an_undirected_edge_a_loop() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, team TEXT);
+         CREATE TABLE e(id INTEGER PRIMARY KEY, src TEXT, dst INTEGER);
+         INSERT INTO person VALUES (1,'x'),(2,'x');
+         INSERT INTO e VALUES (1,'x',2);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person LABEL Person)
+             EDGE TABLES (e SOURCE KEY (src) REFERENCES person (team)
+                 DESTINATION KEY (dst) REFERENCES person (id) LABEL R);",
+    )
+    .unwrap();
+    let mut both = ints(&db, "MATCH (a:Person)-[:R]-(b:Person) RETURN a.id, b.id");
+    both.sort();
+    assert_eq!(both, vec![vec![1, 2], vec![2, 1], vec![2, 2]]);
+}
+
+#[test]
 fn a_reference_to_an_alternate_key_cannot_walk_via_nullable_primary_keys() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

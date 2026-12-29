@@ -3600,26 +3600,50 @@ impl Planner<'_> {
             preds.push(join(&s.to, c, r, ta));
         }
         if undirected && !c.forward && s.from.table == s.to.table {
-            // Compare the referenced values on the nodes. The edge can spell them
-            // differently, and an unrelated mapped key can be NULL or non-unique.
-            let same = s
-                .from
-                .referenced
-                .iter()
+            // Compare the actual nodes. Either reference alone can be non-unique,
+            // and the mapped key may be NULL when the edge names an alternate key.
+            let table = &s.from.table;
+            let mut keys = Vec::new();
+            if let Some(id) = m.tables.get(table).and_then(|t| t.rowid.as_ref()) {
+                keys.push(id);
+            } else {
+                for k in m.nodes[left.1]
+                    .key
+                    .iter()
+                    .chain(&s.from.referenced)
+                    .chain(&s.to.referenced)
+                {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
+            let same = keys
+                .into_iter()
                 .map(|k| {
-                    key_eq(
+                    let equal = key_eq(
                         col(fa, k),
-                        m.collation(&s.from.table, k),
+                        m.collation(table, k),
                         col(ta, k),
                         Collation::Binary,
-                    )
+                    );
+                    if s.from.referenced.contains(k) && s.to.referenced.contains(k) {
+                        equal
+                    } else {
+                        SExpr::Call(
+                            SqlFn::Coalesce,
+                            vec![
+                                equal,
+                                and(vec![
+                                    SExpr::IsNull(false, Box::new(col(fa, k))),
+                                    SExpr::IsNull(false, Box::new(col(ta, k))),
+                                ]),
+                            ],
+                        )
+                    }
                 })
                 .collect();
-            // The other node can have NULL in an alternate key.
-            preds.push(SExpr::Not(Box::new(SExpr::Call(
-                SqlFn::Coalesce,
-                vec![and(same), SExpr::Bool(false)],
-            ))));
+            preds.push(SExpr::Not(Box::new(and(same))));
         }
         // a source of the open graph is the rows of its table that hold its type
         if let Some(kind) = m.open_kind(c.source).filter(|_| !s.rel_type.is_empty()) {

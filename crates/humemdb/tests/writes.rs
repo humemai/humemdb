@@ -2443,6 +2443,25 @@ fn delete_keeps_the_node_type_when_checking_remaining_references() {
 }
 
 #[test]
+fn delete_distinguishes_text_and_integer_keys_in_a_strict_any_column() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE entity(id ANY PRIMARY KEY, name TEXT) STRICT;
+         CREATE TABLE fact(id INTEGER PRIMARY KEY, src TEXT, dst TEXT);
+         INSERT INTO entity VALUES (1,'x'),('1','a'),('2','b');
+         INSERT INTO fact VALUES (1,'1','2');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (entity LABEL Entity)
+             EDGE TABLES (fact SOURCE KEY (src) REFERENCES entity (id)
+                 DESTINATION KEY (dst) REFERENCES entity (id) LABEL FACT);",
+    )
+    .unwrap();
+    db.cypher("MATCH (n:Entity {name:'x'}) DELETE n", &[])
+        .unwrap();
+    assert_eq!(count(&db, "entity"), Value::from(2));
+    assert_eq!(count(&db, "fact"), Value::from(1));
+}
+
+#[test]
 fn a_trigger_cannot_restore_an_edge_by_spelling_a_deleted_key_differently() {
     for (key, reference, value, spelling) in [
         ("INTEGER", "TEXT", "1", "'01'"),

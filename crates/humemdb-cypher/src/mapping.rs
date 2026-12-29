@@ -273,6 +273,8 @@ pub struct DynamicColumns {
 /// What a write has to know of the table it writes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableFacts {
+    /// STRICT tables preserve the storage class of ANY columns.
+    pub strict: bool,
     /// A view or a virtual table: not written.
     pub view: bool,
     pub columns: Vec<ColumnFacts>,
@@ -308,7 +310,7 @@ pub struct ColumnFacts {
 
 /// The query that reads the facts of the table `?1`: its rows go to [`Mapping::describe`] as
 /// they come, one [`FactRow`] each.
-pub const FACTS_READ: &str = "SELECT 'table', type, wr, 0, 0, NULL FROM pragma_table_list(?1) \
+pub const FACTS_READ: &str = "SELECT 'table', type, wr, strict, 0, NULL FROM pragma_table_list(?1) \
 WHERE schema = 'main' \
 UNION ALL SELECT 'number', x.name, 0, 0, 0, NULL \
 FROM pragma_table_list(?1) AS t, pragma_table_xinfo(?1, 'main') AS x \
@@ -710,6 +712,7 @@ impl Mapping {
                 "table" => {
                     found = true;
                     facts.view = r.name != "table";
+                    facts.strict = r.second != 0;
                     without_rowid = r.first != 0;
                 }
                 "column" => {
@@ -812,6 +815,14 @@ impl Mapping {
     /// An untyped table column has BLOB affinity. Missing metadata for a view
     /// expression tells us nothing about its affinity.
     pub(crate) fn affinity(&self, (table, column): (&str, &str)) -> Option<Affinity> {
+        // ANY is the only type accepted in a STRICT table that would
+        // normally have NUMERIC affinity. SQLite applies no conversion.
+        if self.tables.get(table).is_some_and(|t| t.strict)
+            && self.affinities.get(&(table.to_owned(), column.to_owned()))
+                == Some(&Affinity::Numeric)
+        {
+            return Some(Affinity::Blob);
+        }
         self.affinities
             .get(&(table.to_owned(), column.to_owned()))
             .copied()

@@ -809,12 +809,12 @@ impl Mapping {
             .is_some_and(|t| t.numbers_only.contains(column))
     }
 
-    /// Whether the database declares two columns with a known affinity each and not the same
-    /// one. SQLite then compares them by a rule that a value copied out of one of them, into a
-    /// column of a compound select, does not keep.
+    /// An untyped reference can hold text even when the referenced key is an integer.
+    /// Replacing the key with that text loses SQLite's conversion in later joins (#1211).
+    /// A mapping without either declaration still assumes matching types.
     pub(crate) fn affinity_differs(&self, a: (&str, &str), b: (&str, &str)) -> bool {
         let at = |(t, c): (&str, &str)| self.affinities.get(&(t.to_owned(), c.to_owned()));
-        matches!((at(a), at(b)), (Some(x), Some(y)) if x != y)
+        at(a) != at(b)
     }
 
     pub(crate) fn collation(&self, table: &str, column: &str) -> Collation {

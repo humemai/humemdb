@@ -3136,6 +3136,17 @@ impl Planner<'_> {
             distinct: false,
         };
 
+        // The walk carries a key copied from a specific row. Look that row up
+        // exactly, even when the edge itself matches several spellings (#1211).
+        let m = self.m;
+        let lookup = |label: usize, alias: &str, k: &str, value: SExpr| {
+            key_eq(
+                col(alias, k),
+                m.collation(&m.nodes[label].table, k),
+                bare(value),
+                Collation::Binary,
+            )
+        };
         let mut steps = Vec::new();
         for (c, a, b) in edges {
             let w = self.name("w");
@@ -3156,7 +3167,7 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(&keys)
-                    .map(|(k, c)| eq(col(&at, k), bare(col(&w, c)))),
+                    .map(|(k, c)| lookup(leave, &at, k, col(&w, c))),
             );
             let at = (at, leave);
             let next = (next, arrive);
@@ -3215,7 +3226,7 @@ impl Planner<'_> {
                     .key
                     .iter()
                     .zip(names)
-                    .map(|(k, c)| eq(col(&node.0, k), bare(col(&alias, c)))),
+                    .map(|(k, c)| lookup(node.1, &node.0, k, col(&alias, c))),
             );
         }
         let walk = Plan::Walk {

@@ -169,6 +169,7 @@ A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that
 
 - `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
 - The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).
+- When one table declares a date and another keeps the same property in JSON, Cypher checks the selected value on each row. For example, `date(coalesce(x.d, null))` raises `TypeError` if `x.d` is a number. The same check applies after `CASE` and `WITH`.
 
 ## A datetime from a number since 1970
 

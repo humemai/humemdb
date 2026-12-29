@@ -84,10 +84,37 @@ fn a_dynamic_property_that_is_not_declared_counts_for_date() {
          thing LABEL N PROPERTIES (id) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))",
         "INSERT INTO thing VALUES (1, 'Other', '{\"d\": 5}')",
     ]);
-    let query = "MATCH (x:N) RETURN date(x.d) AS d";
-    let error = db.cypher(query, &[]).unwrap_err().to_string();
-    assert!(error.contains("TypeError"), "{error}");
+    let queries = [
+        "MATCH (x:N) RETURN date(x.d) AS d",
+        "MATCH (x:N) RETURN date(coalesce(x.d, null)) AS d",
+        "MATCH (x:N) RETURN date(CASE WHEN true THEN x.d ELSE null END) AS d",
+        "MATCH (x:N) WITH x.d AS value RETURN date(value) AS d",
+        "MATCH (x:N) UNWIND [x.d] AS value RETURN date(value) AS d",
+        "MATCH (x:N) WITH [x.d] AS ds RETURN date(head(ds)) AS d",
+    ];
+    for query in queries {
+        let error = db.cypher(query, &[]).unwrap_err().to_string();
+        assert!(error.contains("TypeError"), "{query}: {error}");
+    }
+    // Only the chosen value has to be a date.
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (x:N) RETURN date(coalesce(date('2026-03-02'), x.d))"
+        ),
+        [[Value::Text("2026-03-02".into())]]
+    );
     db.execute("UPDATE thing SET props = '{\"d\": \"2026-03-01\"}'", &[])
         .unwrap();
-    assert_eq!(rows(&db, query), [[Value::Text("2026-03-01".into())]]);
+    for query in queries {
+        assert_eq!(
+            rows(&db, query),
+            [[Value::Text("2026-03-01".into())]],
+            "{query}"
+        );
+    }
+    db.execute("UPDATE thing SET props = '{}'", &[]).unwrap();
+    for query in queries {
+        assert_eq!(rows(&db, query), [[Value::Null]], "{query}");
+    }
 }

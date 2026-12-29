@@ -74,6 +74,8 @@ HumemDB has no key-value API: a key-value store is a `WITHOUT ROWID` table with 
 
 ### Dates and datetimes
 
+Cypher [checks dynamic date values](docs/dates.md#the-date-of-a-datetime) even when a query selects the value with `CASE` or `coalesce()` or gives it a name with `WITH`.
+
 SQLite does not check what a column holds, and text compares character by character. So a mapped `date`, `datetime`, or `localdatetime` column holds one standard form:
 
 | property type | stored text | Python value it comes from |

@@ -1168,6 +1168,7 @@ fn resolve_clauses(
         dated_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         path_values: BTreeSet::new(),
+        path_fields: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
     };
@@ -1524,6 +1525,8 @@ struct Resolver<'a> {
     entity_vars: BTreeSet<VarId>,
     /// Variables that can still contain materialized path entities.
     path_values: BTreeSet<VarId>,
+    /// Only fields that carry path entities, keyed by projected map variable.
+    path_fields: BTreeMap<VarId, BTreeMap<String, Type>>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3713,6 +3716,7 @@ impl Resolver<'_> {
                 self.entity_vars.insert(var);
                 if self.carries_path_value(&expr) {
                     self.path_values.insert(var);
+                    self.remember_path_fields(var, &expr);
                 }
             }
             if scope.insert(name.clone(), var).is_some() {
@@ -3873,6 +3877,7 @@ impl Resolver<'_> {
                                 self.entity_vars.insert(h);
                                 if self.path_values.contains(&v) {
                                     self.path_values.insert(h);
+                                    self.remember_path_fields(h, &Expr::Var(v));
                                 }
                             }
                             self.scope.insert(name.clone(), h);
@@ -3968,8 +3973,60 @@ impl Resolver<'_> {
         !self.fixed_paths.is_empty() && self.contains_entity(e, true)
     }
 
+    fn remember_path_fields(&mut self, var: VarId, expr: &Expr) {
+        let fields = match expr {
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                let mut fields = BTreeMap::new();
+                for (key, value) in entries {
+                    if self.carries_path_value(value) {
+                        fields.insert(key.clone(), type_of(self.m, &self.vars, value));
+                    } else {
+                        fields.remove(key);
+                    }
+                }
+                fields
+            }
+            Expr::Var(v) if self.path_fields.contains_key(v) => self.path_fields[v].clone(),
+            _ => return,
+        };
+        self.path_fields.insert(var, fields);
+    }
+
+    /// A known map gives a more precise answer than examining all its values.
+    /// For an unknown container keep the conservative whole-value check.
+    fn path_field(&self, e: &Expr) -> Option<Type> {
+        let (base, key) = match e {
+            Expr::Field(base, key) => (base, key),
+            Expr::Index(base, i) => match &**i {
+                Expr::Str(key) => (base, key),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        match &**base {
+            Expr::Var(v) => Some(
+                self.path_fields
+                    .get(v)?
+                    .get(key)
+                    .cloned()
+                    .unwrap_or(Type::Null),
+            ),
+            Expr::Map(entries) | Expr::MapProjection(_, _, entries) => {
+                let entry = entries.iter().rev().find(|(k, _)| k == key);
+                Some(match entry {
+                    Some((_, x)) if self.carries_path_value(x) => type_of(self.m, &self.vars, x),
+                    _ => Type::Null,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn contains_entity(&self, e: &Expr, path_only: bool) -> bool {
         let inside = |e: &Expr| self.contains_entity(e, path_only);
+        if path_only && let Some(field) = self.path_field(e) {
+            return field != Type::Null;
+        }
         match e {
             Expr::Call(Func::PathList, _) => true,
             Expr::Var(v) if path_only => self.path_values.contains(v),
@@ -3978,7 +4035,8 @@ impl Resolver<'_> {
             Expr::Field(base, _) | Expr::Index(base, _)
                 if path_only
                     && matches!(
-                        type_of(self.m, &self.vars, base),
+                        self.path_field(base)
+                            .unwrap_or_else(|| type_of(self.m, &self.vars, base)),
                         Type::Node | Type::Relationship
                     ) =>
             {

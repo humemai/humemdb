@@ -426,3 +426,20 @@ fn a_property_map_on_a_variable_length_relationship_is_refused() {
     let q = "MATCH (a:Person {id: 1})-[:KNOWS {w: 1}]->()-[:KNOWS {w: 1}]->(b:Person) RETURN b.id ORDER BY b.id";
     assert_eq!(ints(&db, q), vec![vec![3], vec![4]]);
 }
+
+#[test]
+fn comparing_a_key_in_a_map_does_not_compare_the_path_list() {
+    let db = graph();
+    for clause in [
+        "WITH {id: a.id, ns: nodes(p)} AS m WHERE m.id = 1",
+        "WHERE {id: a.id, ns: nodes(p)}.id = 1",
+        "WITH {first: nodes(p)[0]} AS m WHERE m.first.id = 1",
+        "WITH {id: a.id, ns: nodes(p)} AS m WITH m AS x WHERE x.id = 1",
+    ] {
+        let q = format!("MATCH p = (a:Person)-[:KNOWS]->(b) {clause} RETURN count(*)");
+        assert_eq!(ints(&db, &q), vec![vec![2]]);
+    }
+    let q = "MATCH p = (a:Person)-[:KNOWS]->(b)
+             WITH {id:a.id, ns:nodes(p)} AS m WHERE m.ns = [] RETURN m.id";
+    assert!(refusal(&db, q).contains("read.named_path"));
+}

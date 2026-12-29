@@ -29,14 +29,14 @@ fn named_paths_on_composite_keys_match_the_short_expansion() {
     humemdb_conformance::cypher::prepare(&mut mapping, &db).unwrap();
     // The fixture has six edges, so no trail can be longer than six. Replay the
     // coverage fuzzer's long ranges (#832) against the explicit expansion.
-    for suffix in [
-        "63]->(b:Item) RETURN a.k0 AS a1, a.b.kci%1",
-        "64]->(b:Item) RETURN a.kb.k0",
-        "63]->(b:Item) RETURN a.k1 AS a1,-a.k2TCH  AS a2, b.k1",
-        "60]->(b:Item) RETURN a.k1 AS a1, a.k1TCH, b.kgi1",
-        "64]->(b) RETURN a.k1 AS a1, a.k2T0CH  AS a2, b.k+1",
+    for (bound, suffix) in [
+        (63, "(b:Item) RETURN a.k0 AS a1, a.b.kci%1"),
+        (64, "(b:Item) RETURN a.kb.k0"),
+        (63, "(b:Item) RETURN a.k1 AS a1,-a.k2TCH  AS a2, b.k1"),
+        (60, "(b:Item) RETURN a.k1 AS a1, a.k1TCH, b.kgi1"),
+        (64, "(b) RETURN a.k1 AS a1, a.k2T0CH  AS a2, b.k+1"),
     ] {
-        let query = format!("MATCH path = (a:Item)-[:LINK*..{suffix}");
+        let query = |n| format!("MATCH path = (a:Item)-[:LINK*..{n}]->{suffix}");
         let rows = |q| {
             let Response::Rows { mut rows, .. } = Compiler.answer(q, &json!({}), &mapping, &db)
             else {
@@ -45,10 +45,13 @@ fn named_paths_on_composite_keys_match_the_short_expansion() {
             rows.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
             rows
         };
-        let short = query.replacen(&suffix[..2], "6", 1);
+        let short = query(6);
+        let query = query(bound);
         let expected = rows(&short);
         assert!(!expected.is_empty());
+        let before = humemdb_cypher::plan::selects_built();
         assert_eq!(rows(&query), expected, "{query}");
+        assert_eq!(humemdb_cypher::plan::selects_built() - before, 1, "{query}");
     }
 }
 

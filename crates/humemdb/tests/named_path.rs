@@ -292,12 +292,14 @@ fn long_named_ranges_stop_at_the_bound_and_keep_distinct_trails() {
          INSERT INTO KNOWS(src,dst) VALUES (1,2);",
     )
     .unwrap();
-    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*..32]->(b:Person)
-             RETURN b.id, length(p) AS n ORDER BY n";
+    let q = "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person)
+             RETURN a.id, b.id, length(p) AS n";
+    let mut actual: Vec<_> = ints(&db, q).into_iter().filter(|r| r[0] == 1).collect();
+    actual.sort();
     let expected: Vec<_> = (1..=32)
-        .flat_map(|n| [vec![n + 1, n], vec![n + 1, n]])
+        .flat_map(|n| [vec![1, n + 1, n], vec![1, n + 1, n]])
         .collect();
-    assert_eq!(ints(&db, q), expected);
+    assert_eq!(actual, expected);
 }
 
 #[test]

@@ -77,7 +77,8 @@ fn names(hops: u32) -> String {
 
 #[test]
 fn a_named_range_shares_one_recursive_step_across_lengths() {
-    let m = mapping();
+    let mut m = mapping();
+    m.tables.entry("knows".into()).or_default().rowid = Some("id".into());
     let size = |max| {
         let query =
             format!("MATCH p = (a:Person)-[:KNOWS*..{max}]->(b:Person) RETURN a.id, length(p)");
@@ -89,6 +90,30 @@ fn a_named_range_shares_one_recursive_step_across_lengths() {
     };
     // Both bounds have two digits. Raising the bound must not expand the SQL (#832).
     assert_eq!(size(32), size(64));
+    assert_eq!(
+        built(
+            &m,
+            "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN b.id"
+        ),
+        1
+    );
+    for query in [
+        "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) WHERE length(p) <= 3 RETURN b.id",
+        "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN b.id ORDER BY length(p) LIMIT 1",
+        "MATCH (b:Person {id: 5}) MATCH p = (a:Person)-[:KNOWS*..32]->(b) RETURN a.id",
+    ] {
+        run(&m, query).unwrap();
+        assert!(built(&m, query) >= 32);
+    }
+    // Without a known rowid the key might store arbitrary reals.
+    m.tables.clear();
+    assert_eq!(
+        built(
+            &m,
+            "MATCH p = (a:Person)-[:KNOWS*..32]->(b:Person) RETURN b.id"
+        ),
+        32
+    );
     assert!(
         refusal(
             &m,

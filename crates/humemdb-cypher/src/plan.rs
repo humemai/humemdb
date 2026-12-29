@@ -2391,6 +2391,51 @@ impl Planner<'_> {
         })
     }
 
+    // Sharing a prefix requires visiting every length. Keep the original plans when
+    // earlier matches, predicates or a limit could prune the work, including subqueries.
+    fn share_lengths(&self, paths: &[Path]) -> bool {
+        let [
+            Clause::Match {
+                optional: false,
+                paths: whole,
+                filter: None,
+            },
+            Clause::Project(last),
+        ] = self.b.clauses.as_slice()
+        else {
+            return false;
+        };
+        if paths != whole
+            || !last.last
+            || last.limit.is_some()
+            || last.skip.is_some()
+            || last.filter.is_some()
+            || !last.order_by.is_empty()
+        {
+            return false;
+        }
+        let [p] = paths else { return false };
+        let [s] = p.steps.as_slice() else {
+            return false;
+        };
+        let [choice] = s.choices.as_slice() else {
+            return false;
+        };
+        if p.var.is_none()
+            || p.shortest
+            || !s.length.is_some_and(|len| len.min > 0 && !len.unbounded())
+        {
+            return false;
+        }
+        // Walk tokens must distinguish every relationship. A REAL key can lose
+        // precision on conversion to text. Only use a known integer row identity.
+        let RelationshipOrigin::Table { table, key } = &self.m.relationships[choice.source].origin
+        else {
+            return false;
+        };
+        matches!(key.as_slice(), [id] if self.m.is_row_id(table, id) == Some(true))
+    }
+
     /// The relation of a set of patterns, as a derived table, and the layout of each variable
     /// it exports.
     ///
@@ -2417,10 +2462,8 @@ impl Planner<'_> {
         // A single directed step with one choice and common endpoints differs only in
         // length across alternatives. Share its prefix instead of rendering all pairs of
         // distinct edges for every length (#832). Count branches before sharing them.
-        let bounded_walk = matches!(paths, [p] if p.var.is_some() && !p.shortest
-            && matches!(p.steps.as_slice(), [s] if s.choices.len() == 1
-                && s.length.is_some_and(|len| len.min > 0 && !len.unbounded())))
-            && alts.len() >= 32
+        let bounded_walk = alts.len() >= 32
+            && self.share_lengths(paths)
             && alts.iter().all(|a| a.labels == alts[0].labels);
         if bounded_walk {
             alts.truncate(1);

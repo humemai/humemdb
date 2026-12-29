@@ -690,7 +690,7 @@ Refused with a message that says how to write it: `coalesce()` or `CASE` with a 
 
 A feature that is not supported fails before anything runs, with `NotSupportedError` in Python and `Error::Refused` in Rust. The message holds the id of the feature in the support matrix and, where there is one, the fix.
 
-HumemDB counts one branch for each length and each combination of relationship types, directions, and tables. It refuses a `MATCH` with more than 64 branches. A long named path with one directed relationship pattern over a single node table can use one recursive SQLite query for all lengths. The branch limit still applies. SQLite also joins at most 64 tables in one `SELECT`. When a branch needs more, HumemDB reports `read.match.too_many_tables`. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not.
+HumemDB counts one branch for each length and each combination of relationship types, directions, and tables. It refuses a `MATCH` with more than 64 branches. A single unfiltered `MATCH` on a long named path can share one recursive SQLite query across lengths when it follows a single directed relationship type with an integer row ID. The branch limit still applies. SQLite also joins at most 64 tables in one `SELECT`. When a branch needs more, HumemDB reports `read.match.too_many_tables`. Without a direction the branches double with each hop, so `-[:knows*1..5]-` runs and `-[:knows*1..6]-` does not.
 
 ```python
 for hops in (10, 100):

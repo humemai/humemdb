@@ -142,7 +142,14 @@ conn.close()
 (1,)
 ```
 
-A cursor and a Cypher result are also Arrow streams (the Arrow PyCapsule interface), so libraries such as pyarrow and Polars can read them. The other direction is [`conn.import_arrow`](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet) (from 0.7.0), which loads a table or frame of these libraries. The embedded importer takes an Arrow stream directly. [Sending one to a server](server.md#import-arrow-data) requires pyarrow on the client.
+## Arrow results
+
+Use `pyarrow.table(cursor)` or `polars.DataFrame(result)` to read an Arrow stream without creating a Python object for each value. Export consumes the remaining rows of a SQL cursor. You can export a Cypher result again. HumemDB reads the full result to determine column types.
+
+- Cypher uses the planned type when the values fit. Dates become `date32`, datetimes become `timestamp[us, UTC]` with offsets or `timestamp[us]` without them, and vectors become fixed-size lists of `float32`. Maps, nodes, relationships, and vectors of mixed lengths become JSON text. An all-NULL vector column becomes `binary`, and an all-NULL datetime column becomes `null`.
+- SQL and other Cypher columns use the stored values. Mixed integers and reals become `float64`. Other mixed SQL values become text, or binary if any value is a blob. For an all-NULL SQL column, the declared affinity determines the Arrow type.
+
+To load a table or frame, use [`conn.import_arrow`](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet). The embedded importer takes an Arrow stream directly. [Sending one to a server](server.md#import-arrow-data) requires pyarrow on the client.
 
 ## From a shell
 

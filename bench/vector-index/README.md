@@ -1,5 +1,7 @@
 # vector-index
 
+For code widths at matched recall, see the [quantization study](quantization/README.md).
+
 Measures `humemdb-vector` on a file of real vectors: the memory the graph takes per row, recall@10 at several search efforts against the exact answer, the time of an insert of one row in its own transaction, and the bytes it adds to the write-ahead log, with and without the index.
 
 The data is a `.bin` file of the big-ann benchmarks: the number of rows and of dimensions as two little-endian `u32`, then `f32` values. The index uses the cosine distance.

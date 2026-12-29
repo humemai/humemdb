@@ -588,18 +588,20 @@ impl<'p> Joined<'p> {
     }
 }
 
-/// Whether `columns` of `table` name one node, or the few that a unique key allows: the key or a
-/// unique index of a node table, or the columns by which a relationship refers to a node, which
-/// is what a lookup becomes where the pattern does not read the node's own table.
-fn whole_key(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
+/// Whether these columns include a node key or a unique index of its table.
+pub(crate) fn unique_key(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
     let held = |key: &[String]| !key.is_empty() && key.iter().all(|c| columns.contains(c));
     let unique = m.tables.get(table).map(|f| f.unique.as_slice());
-    let of_node = m
-        .nodes
+    m.nodes
         .iter()
         .filter(|n| n.table == table)
-        .any(|n| held(&n.key) || unique.unwrap_or_default().iter().any(|u| held(u)));
-    of_node
+        .any(|n| held(&n.key) || unique.unwrap_or_default().iter().any(|u| held(u)))
+}
+
+/// A reference to a node also counts when limiting a later pattern by earlier rows.
+fn whole_key(m: &Mapping, table: &str, columns: &BTreeSet<String>) -> bool {
+    let held = |key: &[String]| !key.is_empty() && key.iter().all(|c| columns.contains(c));
+    unique_key(m, table, columns)
         || m.relationships.iter().any(|r| {
             let (RelationshipOrigin::Table { table: holder, .. }
             | RelationshipOrigin::ForeignKey { table: holder }) = &r.origin;

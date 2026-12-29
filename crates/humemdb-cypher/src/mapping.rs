@@ -281,6 +281,8 @@ pub struct TableFacts {
     pub unique: Vec<Vec<String>>,
     /// For each of [`TableFacts::unique`], the collation its index compares each column by.
     pub collations: Vec<Vec<String>>,
+    /// Columns leading a nonpartial index with binary collation.
+    pub lookup: BTreeSet<String>,
     /// The column that is the rowid (`INTEGER PRIMARY KEY`), which SQLite generates.
     pub rowid: Option<String>,
     /// The columns that cannot hold text: declared `INTEGER` or `REAL` in a `STRICT` table, or the
@@ -316,6 +318,9 @@ UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM pragma_table_xinfo(?1, 'main')
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key \
+UNION ALL SELECT 'lookup', ix.name, 0, 0, 0, NULL \
+FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
+WHERE NOT il.partial AND ix.key AND ix.seqno = 0 AND ix.cid >= 0 AND ix.coll = 'BINARY' \
 UNION ALL SELECT 'collation', il.name, ix.seqno, 0, 0, ix.coll \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key";
@@ -715,6 +720,9 @@ impl Mapping {
                         generated: r.second != 0,
                         declared: String::new(),
                     });
+                }
+                "lookup" => {
+                    facts.lookup.insert(r.name);
                 }
                 "index" => {
                     key_index |= r.second != 0;

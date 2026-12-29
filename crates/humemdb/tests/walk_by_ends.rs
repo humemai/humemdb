@@ -140,6 +140,161 @@ fn forums(posts: i64) -> Db {
     d
 }
 
+/// Ten tagged comments, each at the end of a three-comment chain (#1094).
+#[test]
+fn a_walk_starts_from_the_comments_with_the_rare_tag() {
+    let schema = FORUMS.replace("name TEXT", "name TEXT UNIQUE");
+    let mut steps = Vec::new();
+    for posts in [1000, 4000, 16000] {
+        let d = open("rare", &schema);
+        d.db.execute_batch(&format!(
+            "INSERT INTO person VALUES (1, 'c');
+             INSERT INTO forum VALUES (1, 1);
+             INSERT INTO tag VALUES (1, 'rare');
+             WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < {posts})
+             INSERT INTO post SELECT n, 1, 1 FROM i;
+             WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < {posts} * 3)
+             INSERT INTO comment SELECT n, iif(n % 3 = 0, n / 3, NULL), iif(n % 3 = 0, NULL, n - 1) FROM i;
+             INSERT INTO has_tag SELECT id, 1 FROM comment WHERE id < 30 AND id % 3 = 2;"
+        ))
+        .unwrap();
+        let query = "MATCH (c:comment)-[:has_tag]->(:tag {name: 'rare'}), (c)-[:reply_of*]->(p:post) RETURN count(*) AS n";
+        let statement = sql(&d.db, query, false).replace("?1", "'rare'");
+        assert!(statement.contains(" IN (SELECT "), "{statement}");
+        let (rows, count) = run(&d, &statement, NO_END).unwrap();
+        assert_eq!(rows, ["[Integer(10)]"]);
+        println!("{} comments: {count} steps", 3 * posts);
+        steps.push(count);
+    }
+    assert!(steps[2] < 2 * steps[0], "{steps:?}");
+}
+
+#[test]
+fn the_neighbour_can_be_at_either_end_and_the_join_keeps_duplicates() {
+    let d = forums(10);
+    d.db.execute_batch(
+        "UPDATE tag SET name = 't1' WHERE id = 2; INSERT INTO has_tag VALUES (1, 2);",
+    )
+    .unwrap();
+    for walk in [
+        "(c:comment)-[:reply_of*]->(p:post)",
+        "(p:post)<-[:reply_of*]-(c:comment)",
+    ] {
+        let query =
+            format!("MATCH {walk}, (t:tag)<-[:has_tag]-(c) WHERE t.id = $tag RETURN count(*) AS n");
+        let rows =
+            d.db.cypher(&query, &[("tag", 1.into())])
+                .unwrap()
+                .to_values();
+        assert_eq!(rows, [[humemdb::Value::Integer(5)]]);
+        let query = format!(
+            "MATCH {walk}, (t:tag)<-[:has_tag]-(c) WHERE t.name = 't1' RETURN count(*) AS n"
+        );
+        let (rows, _) = run(&d, &sql(&d.db, &query, false), NO_END).unwrap();
+        assert_eq!(rows, ["[Integer(10)]"]);
+    }
+}
+
+#[test]
+fn a_popular_tag_does_not_reverse_a_walk_from_one_post() {
+    let d = forums(1);
+    d.db.execute_batch(
+        "DELETE FROM has_tag;
+         INSERT INTO has_tag SELECT id, 1 FROM comment;",
+    )
+    .unwrap();
+    let q = "MATCH (p:post)<-[:reply_of*]-(c:comment), (c)-[:has_tag]->(:tag {id: 1}) RETURN count(*) AS n";
+    let statement = sql(&d.db, q, false);
+    let seed = statement
+        .rsplit("WITH RECURSIVE")
+        .next()
+        .unwrap()
+        .split("UNION ALL")
+        .next()
+        .unwrap();
+    assert!(seed.contains("FROM \"post\""), "{seed}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(3)]"]);
+}
+
+#[test]
+fn the_walk_prefers_a_carried_or_filtered_end_to_a_neighbour() {
+    let d = forums(10);
+    d.db.execute_batch(
+        "DELETE FROM has_tag; UPDATE tag SET name = 'popular' WHERE id = 1;
+        INSERT INTO has_tag SELECT id, 1 FROM comment;
+        CREATE UNIQUE INDEX tag_name ON tag(name);",
+    )
+    .unwrap();
+    for query in [
+        "MATCH (p:post {id: 1}) WITH p MATCH (c:comment)-[:reply_of*]->(p), (c)-[:has_tag]->(:tag {name: 'popular'}) RETURN count(*) AS n",
+        "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {name: 'popular'}) WHERE p.id < 2 RETURN count(*) AS n",
+        "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {name: 'popular'}) WHERE p.id IN [1] RETURN count(*) AS n",
+    ] {
+        let statement = sql(&d.db, query, false);
+        let seed = statement
+            .split("WITH RECURSIVE")
+            .last()
+            .unwrap()
+            .split("UNION ALL")
+            .next()
+            .unwrap();
+        assert!(seed.contains("FROM \"post\""), "{seed}");
+        let count = if query.contains(" < 2") { 6 } else { 3 };
+        assert_eq!(
+            run(&d, &statement, NO_END).unwrap().0,
+            [format!("[Integer({count})]")]
+        );
+    }
+}
+
+#[test]
+fn two_walks_can_share_a_neighbour_without_disabling_join_pruning() {
+    let d = forums(10);
+    let query = "MATCH (c:comment)-[:has_tag]->(:tag {id: 1}), (c)-[:reply_of*0..]->(x:comment), (c)-[:reply_of*0..]->(y:comment) RETURN count(*) AS n";
+    let statement = sql(&d.db, query, false);
+    assert_eq!(statement.matches(" IN (SELECT ").count(), 2);
+    assert!(!statement.contains(" JOIN \"post\" AS"), "{statement}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(17)]"]);
+}
+
+#[test]
+fn the_neighbour_lookup_needs_an_index_and_unique_edge_pairs() {
+    let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (c)-[:has_tag]->(:tag {id: 1}) RETURN count(*) AS n";
+    // Cover both ends so CREATE PROPERTY GRAPH does not add another reverse index.
+    let d = open(
+        "indexed",
+        &FORUMS.replace("has_tag(dst)", "has_tag(dst, src)"),
+    );
+    assert!(sql(&d.db, query, false).contains(" IN (SELECT "));
+    d.db.execute_batch("DROP INDEX has_tag_dst;").unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+    d.db.execute_batch("CREATE INDEX partial_tag ON has_tag(dst) WHERE dst > 5;")
+        .unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+
+    d.db.execute_batch("CREATE INDEX other_order ON has_tag(dst COLLATE NOCASE);")
+        .unwrap();
+    assert!(!sql(&d.db, query, false).contains(" IN (SELECT "));
+
+    for schema in [
+        FORUMS.replace("PRIMARY KEY(src, dst)", "id INTEGER PRIMARY KEY"),
+        FORUMS.replace("dst INTEGER", "dst TEXT"),
+    ] {
+        let d = open("fallback", &schema);
+        let statement = sql(&d.db, query, false);
+        assert!(!statement.contains(" IN (SELECT "), "{statement}");
+    }
+}
+
+#[test]
+fn a_foreign_key_is_not_a_unique_lookup() {
+    let d = forums(10);
+    let query = "MATCH (c:comment)-[:reply_of*]->(p:post), (p)-[:inside]->(:forum {owner: 0}) RETURN count(*) AS n";
+    let statement = sql(&d.db, query, false);
+    assert!(!statement.contains(" IN (SELECT "), "{statement}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(30)]"]);
+}
+
 const THREADS: &str = "
 CREATE TABLE person(id INTEGER PRIMARY KEY);
 CREATE TABLE post(id INTEGER PRIMARY KEY, author INTEGER NOT NULL REFERENCES person(id));

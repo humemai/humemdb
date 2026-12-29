@@ -196,6 +196,27 @@ fn the_neighbour_can_be_at_either_end_and_the_join_keeps_duplicates() {
 }
 
 #[test]
+fn a_popular_tag_does_not_reverse_a_walk_from_one_post() {
+    let d = forums(1);
+    d.db.execute_batch(
+        "DELETE FROM has_tag;
+         INSERT INTO has_tag SELECT id, 1 FROM comment;",
+    )
+    .unwrap();
+    let q = "MATCH (p:post)<-[:reply_of*]-(c:comment), (c)-[:has_tag]->(:tag {id: 1}) RETURN count(*) AS n";
+    let statement = sql(&d.db, q, false);
+    let seed = statement
+        .rsplit("WITH RECURSIVE")
+        .next()
+        .unwrap()
+        .split("UNION ALL")
+        .next()
+        .unwrap();
+    assert!(seed.contains("FROM \"post\""), "{seed}");
+    assert_eq!(run(&d, &statement, NO_END).unwrap().0, ["[Integer(3)]"]);
+}
+
+#[test]
 fn the_walk_prefers_a_carried_or_filtered_end_to_a_neighbour() {
     let d = forums(10);
     d.db.execute_batch(

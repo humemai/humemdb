@@ -2915,7 +2915,7 @@ impl Planner<'_> {
     /// property maps that read that end alone: from the right end, following the relationships
     /// back, when its tests are narrower. An end that an earlier clause matched starts from the
     /// nodes those rows hold, where they are few ([`crate::seed`]), and then counts as narrower
-    /// than an end with no `=` test. A lookup through a fixed hop breaks a tie between unfiltered ends.
+    /// than an end with no `=` test. A fixed hop can narrow the chosen start without reversing the walk.
     /// The statement applies every test again, so this only leaves
     /// out paths that could not be returned.
     fn walk(
@@ -2949,10 +2949,7 @@ impl Planner<'_> {
         let (left_rank, right_rank) = (rank(left, l.1, &lt), rank(step.node, r.1, &rt));
         // A unique neighbour can still have many edges. Keep an existing selective start.
         let use_neighbour = left_rank == 0 && right_rank == 0;
-        let back = right_rank > left_rank
-            || (use_neighbour
-                && !neighbours.contains_key(&left)
-                && neighbours.contains_key(&step.node));
+        let back = right_rank > left_rank;
         let (from, to, tests) = if back {
             ((r, step.node), l, rt)
         } else {

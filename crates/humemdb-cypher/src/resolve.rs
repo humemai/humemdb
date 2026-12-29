@@ -668,29 +668,35 @@ const UNION_ENTITY_FIX: &str = "UNION cannot tell two nodes or two relationships
 /// Whether `e` gives a stored value: a property of a node or relationship, or what a list, a
 /// map, a variable, or a function that hands values on takes from one.
 fn stored(vars: &[Var], e: &Expr) -> bool {
-    let any = |xs: &[Expr]| xs.iter().any(|x| stored(vars, x));
     let entity = |v: VarId| !matches!(vars[v].kind, VarKind::Value(_));
-    match e {
+    carries(e, &|x| match x {
         Expr::Prop(v, _) => entity(*v) || vars[*v].stored,
         Expr::Var(v) => vars[*v].stored,
-        Expr::Field(base, _) | Expr::Index(base, _) => stored(vars, base),
         Expr::Call(Func::Properties, args) => {
             matches!(args.as_slice(), [Expr::Var(v)] if entity(*v))
         }
-        Expr::Call(Func::PathList, args) => stored(vars, &args[1]),
-        Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) => any(args),
-        Expr::List(xs) => any(xs),
-        Expr::Map(es) => es.iter().any(|(_, x)| stored(vars, x)),
-        Expr::MapProjection(v, all, es) => {
-            (*all && entity(*v)) || es.iter().any(|(_, x)| stored(vars, x))
-        }
-        Expr::Case(_, branches, otherwise) => {
-            branches.iter().any(|(_, x)| stored(vars, x))
-                || otherwise.as_deref().is_some_and(|x| stored(vars, x))
-        }
-        Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => stored(vars, x),
-        Expr::Comprehension(_, _, _, item) => stored(vars, item),
+        Expr::MapProjection(v, true, _) => entity(*v),
         _ => false,
+    })
+}
+
+/// Trace the values an expression can return, excluding conditions and other inputs.
+fn carries(e: &Expr, source: &impl Fn(&Expr) -> bool) -> bool {
+    let from = |x: &Expr| carries(x, source);
+    match e {
+        Expr::Field(base, _) | Expr::Index(base, _) => from(base),
+        Expr::Call(Func::PathList, args) => from(&args[1]),
+        Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) | Expr::List(args) => {
+            args.iter().any(from)
+        }
+        Expr::Map(es) => es.iter().any(|(_, x)| from(x)),
+        Expr::MapProjection(_, _, es) => source(e) || es.iter().any(|(_, x)| from(x)),
+        Expr::Case(_, branches, otherwise) => {
+            branches.iter().any(|(_, x)| from(x)) || otherwise.as_deref().is_some_and(from)
+        }
+        Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => from(x),
+        Expr::Comprehension(_, _, _, item) => from(item),
+        _ => source(e),
     }
 }
 
@@ -1166,6 +1172,7 @@ fn resolve_clauses(
         presence: false,
         mixed_vars: BTreeSet::new(),
         dated_vars: BTreeSet::new(),
+        dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
         created: BTreeSet::new(),
@@ -1572,6 +1579,8 @@ struct Resolver<'a> {
     /// Variables whose value is a date on some rows and a datetime on others (or their
     /// elements are), which their type `Any` does not say (#966).
     dated_vars: BTreeSet<VarId>,
+    /// Values passed through a binding from a dynamic property.
+    dynamic_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
@@ -3756,6 +3765,9 @@ impl Resolver<'_> {
             self.vars[var].vector = vector(&self.vars, self.m, &expr);
             self.vars[var].open_key = open_key(&self.vars, self.m, &expr);
             self.vars[var].stored = stored(&self.vars, &expr);
+            if self.carries_dynamic(&expr) {
+                self.dynamic_vars.insert(var);
+            }
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
@@ -3919,6 +3931,9 @@ impl Resolver<'_> {
                             self.vars[h].vector = self.vars[v].vector;
                             self.vars[h].open_key = self.vars[v].open_key;
                             self.vars[h].stored = self.vars[v].stored;
+                            if self.dynamic_vars.contains(&v) {
+                                self.dynamic_vars.insert(h);
+                            }
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
@@ -4536,6 +4551,9 @@ impl Resolver<'_> {
         let var = self.push(name, VarKind::Value(t), hidden);
         self.vars[var].open_key = open;
         self.vars[var].stored = stored(&self.vars, list);
+        if self.carries_dynamic(list) {
+            self.dynamic_vars.insert(var);
+        }
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
         }
@@ -4897,6 +4915,17 @@ impl Resolver<'_> {
         }
     }
 
+    fn carries_dynamic(&self, value: &Expr) -> bool {
+        !self.m.dynamic.is_empty()
+            && carries(value, &|x| match x {
+                Expr::Prop(v, name) => {
+                    self.may_be_dynamic(*v, name) || self.dynamic_vars.contains(v)
+                }
+                Expr::Var(v) => self.dynamic_vars.contains(v),
+                _ => false,
+            })
+    }
+
     /// Whether `v` may be on a table that does not declare `name` and keeps dynamic properties.
     fn may_be_dynamic(&self, v: VarId, name: &str) -> bool {
         let lacks = |ps: &[crate::mapping::Property]| !ps.iter().any(|p| p.name == name);
@@ -4925,11 +4954,7 @@ impl Resolver<'_> {
             Type::Null => return Ok(Expr::Null),
             // unchanged, unless a table may keep the name among its dynamic properties, with
             // any value: then each row is looked at
-            _ if t == target
-                && !matches!(&value, Expr::Prop(v, name) if self.may_be_dynamic(*v, name)) =>
-            {
-                return Ok(value);
-            }
+            _ if t == target && !self.carries_dynamic(&value) => return Ok(value),
             // a date written in the statement or passed to it is never null: refuse it now.
             // One read from a row is looked at row by row, and null gives null
             Type::Date if to != Form::Date && matches!(value, Expr::Param(..)) => {

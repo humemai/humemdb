@@ -1517,6 +1517,33 @@ impl PathValue {
     fn list(self) -> Self {
         Self::List(std::rc::Rc::new(self))
     }
+
+    /// Keep a common shape across alternatives, including nested projected maps.
+    fn merge(self, other: Self) -> Self {
+        use std::rc::Rc;
+        match (self, other) {
+            (Self::Entity, Self::Entity) => Self::Entity,
+            (Self::List(a), Self::List(b)) if Rc::ptr_eq(&a, &b) => Self::List(a),
+            (Self::List(a), Self::List(b)) => {
+                Rc::unwrap_or_clone(a).merge(Rc::unwrap_or_clone(b)).list()
+            }
+            (Self::Map(a), Self::Map(b)) => {
+                if Rc::ptr_eq(&a, &b) {
+                    return Self::Map(a);
+                }
+                let mut fields = Rc::unwrap_or_clone(a);
+                for (key, v) in Rc::unwrap_or_clone(b) {
+                    let joined = match fields.remove(&key) {
+                        Some(prev) => prev.merge(v),
+                        None => v,
+                    };
+                    fields.insert(key, joined);
+                }
+                Self::Map(Rc::new(fields))
+            }
+            _ => Self::Mixed,
+        }
+    }
 }
 
 struct Resolver<'a> {
@@ -4041,28 +4068,19 @@ impl Resolver<'_> {
             Expr::Comprehension(_, _, _, x) | Expr::Agg(Agg::Collect, _, Some(x)) => {
                 Some(value(x)?.list())
             }
-            Expr::List(xs) => {
-                let mut origins = xs.iter().filter_map(value);
-                let first = origins.next()?;
-                Some(
-                    if origins.next().is_some() {
-                        P::Mixed
-                    } else {
-                        first
-                    }
-                    .list(),
-                )
-            }
+            Expr::List(xs) => xs.iter().filter_map(value).reduce(P::merge).map(P::list),
             Expr::Call(Func::Head | Func::Last, args) => value(args.first()?)?.select(None),
             Expr::Agg(Agg::Min | Agg::Max, _, Some(x)) => value(x),
             Expr::Case(_, branches, otherwise) => branches
                 .iter()
                 .map(|(_, x)| x)
                 .chain(otherwise.as_deref())
-                .find_map(value)
-                .map(|_| P::Mixed),
-            Expr::Call(Func::Coalesce, args) => args.iter().find_map(value).map(|_| P::Mixed),
-            Expr::Binary(BinaryOp::Add, a, b) => value(a).or_else(|| value(b)).map(|_| P::Mixed),
+                .filter_map(value)
+                .reduce(P::merge),
+            Expr::Call(Func::Coalesce, args) => args.iter().filter_map(value).reduce(P::merge),
+            Expr::Binary(BinaryOp::Add, a, b) => {
+                [a, b].into_iter().filter_map(|x| value(x)).reduce(P::merge)
+            }
             _ => None,
         }
     }

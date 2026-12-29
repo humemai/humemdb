@@ -440,6 +440,10 @@ fn comparing_a_key_in_a_map_does_not_compare_the_path_list() {
         "UNWIND [{id: a.id, ns: nodes(p)}] AS m WITH m WHERE m.id = 1",
         "WITH collect({id: a.id, ns: nodes(p)}) AS ms UNWIND ms AS m WITH m WHERE m.id = 1",
         "WITH {ns: nodes(p)} AS m WHERE any(n IN m.ns WHERE n.id = 1)",
+        "WITH coalesce(nodes(p), []) AS ns WHERE any(n IN ns WHERE n.id = 1)",
+        "WITH [head(nodes(p)),last(nodes(p))] AS ends WHERE ends[0].id = 1",
+        "WITH CASE WHEN a.id > 0 THEN nodes(p) ELSE [] END AS ns WHERE ns[0].id = 1",
+        "UNWIND [{id: a.id, ns: nodes(p)}, {id: 0, ns: nodes(p)}] AS m WITH m WHERE m.id = 1",
     ] {
         let q = format!("MATCH p = (a:Person)-[:KNOWS]->(b) {clause} RETURN count(*)");
         assert_eq!(ints(&db, &q), vec![vec![2]]);

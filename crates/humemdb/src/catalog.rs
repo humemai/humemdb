@@ -2,7 +2,7 @@
 //! that `humemdb-cypher` infers from them (or the one declared at open), and the record of what
 //! HumemDB's schema commands created (#112).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use humemdb_cypher::graph_ddl;
 use humemdb_cypher::graph_schema::{self, Declared};
@@ -218,6 +218,46 @@ pub(crate) fn collation(
 ) -> rusqlite::Result<Option<String>> {
     Ok(if_there(db.column_metadata(Some("main"), table, column))?
         .and_then(|(_, collation, ..)| collation.map(|c| c.to_string_lossy().into_owned())))
+}
+
+/// Index names can be reused after a rename leaves stale statistics behind.
+type LookupSizes = BTreeMap<String, BTreeMap<String, (i64, i64)>>;
+
+/// Read the optional statistics once per mapping, never once per table or query.
+/// The first two integers are index size and average rows per leading value.
+fn lookup_sizes(db: &Connection) -> rusqlite::Result<LookupSizes> {
+    let mut sizes = LookupSizes::new();
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='sqlite_stat1')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(sizes);
+    }
+    let mut st =
+        db.prepare("SELECT tbl, idx, stat FROM main.sqlite_stat1 WHERE idx IS NOT NULL")?;
+    let mut rows = st.query([])?;
+    while let Some(row) = rows.next()? {
+        let (Ok(table), Ok(index), Ok(stat)) = (
+            row.get_ref(0)?.as_str(),
+            row.get_ref(1)?.as_str(),
+            row.get_ref(2)?.as_str(),
+        ) else {
+            continue;
+        };
+        let mut fields = stat.split_ascii_whitespace();
+        if let (Some(n), Some(avg)) = (fields.next(), fields.next())
+            && let (Ok(n), Ok(avg)) = (n.parse::<i64>(), avg.parse::<i64>())
+            && avg > 0
+            && avg <= n
+        {
+            sizes
+                .entry(table.to_owned())
+                .or_default()
+                .insert(index.to_owned(), (n, avg));
+        }
+    }
+    Ok(sizes)
 }
 
 /// What a write has to know of one table. A table that cannot be read (a view over a table
@@ -492,8 +532,33 @@ pub(crate) fn mapping(
         }))
         .collect();
     mapping.know_schema(schema_facts(db)?);
+    // Outside a transaction another handle can drop sqlite_stat1 between
+    // the schema check and prepare. Keep interrupts, lock and I/O errors.
+    let sizes = match if_there(lookup_sizes(db)) {
+        Err(rusqlite::Error::SqlInputError { error, .. })
+            if error.code == rusqlite::ErrorCode::Unknown =>
+        {
+            LookupSizes::new()
+        }
+        other => other?.unwrap_or_default(),
+    };
     for table in tables {
-        if let Some(rows) = if_there(facts(db, &table))? {
+        if let Some(mut rows) = if_there(facts(db, &table))? {
+            if let Some(indexes) = sizes.get(&table) {
+                for row in rows.iter_mut().filter(|row| row.what == "lookup") {
+                    // WITHOUT ROWID stores primary key statistics under the table name.
+                    let by_index = row.text.as_ref().and_then(|name| indexes.get(name));
+                    if let Some(size) = by_index.or_else(|| {
+                        if row.third != 0 {
+                            indexes.get(&table)
+                        } else {
+                            None
+                        }
+                    }) {
+                        (row.first, row.second) = *size;
+                    }
+                }
+            }
             mapping.describe(&table, rows);
         }
     }

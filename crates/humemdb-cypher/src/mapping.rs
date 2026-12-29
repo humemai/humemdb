@@ -283,6 +283,9 @@ pub struct TableFacts {
     pub collations: Vec<Vec<String>>,
     /// Columns leading a nonpartial index with binary collation.
     pub lookup: BTreeSet<String>,
+    /// Estimated (total rows, rows per leading value) of such indexes after ANALYZE.
+    /// A planning hint only, never evidence of uniqueness.
+    pub lookup_sizes: BTreeMap<String, (i64, i64)>,
     /// The column that is the rowid (`INTEGER PRIMARY KEY`), which SQLite generates.
     pub rowid: Option<String>,
     /// The columns that cannot hold text: declared `INTEGER` or `REAL` in a `STRICT` table, or the
@@ -318,7 +321,7 @@ UNION ALL SELECT 'decl', name, 0, 0, 0, type FROM pragma_table_xinfo(?1, 'main')
 UNION ALL SELECT 'index', il.name, ix.seqno, il.origin = 'pk', ix.cid, ix.name \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE il.\"unique\" AND NOT il.partial AND ix.key \
-UNION ALL SELECT 'lookup', ix.name, 0, 0, 0, NULL \
+UNION ALL SELECT 'lookup', ix.name, 0, 0, il.origin = 'pk', il.name \
 FROM pragma_index_list(?1, 'main') AS il, pragma_index_xinfo(il.name, 'main') AS ix \
 WHERE NOT il.partial AND ix.key AND ix.seqno = 0 AND ix.cid >= 0 AND ix.coll = 'BINARY' \
 UNION ALL SELECT 'collation', il.name, ix.seqno, 0, 0, ix.coll \
@@ -722,6 +725,19 @@ impl Mapping {
                     });
                 }
                 "lookup" => {
+                    if r.first > 0 && r.second > 0 {
+                        // ANALYZE can refresh just one of several indexes
+                        // with the same leading column. Require all to agree
+                        // that the average and the fraction are small.
+                        facts
+                            .lookup_sizes
+                            .entry(r.name.clone())
+                            .and_modify(|(n, avg)| {
+                                *n = (*n).min(r.first);
+                                *avg = (*avg).max(r.second);
+                            })
+                            .or_insert((r.first, r.second));
+                    }
                     facts.lookup.insert(r.name);
                 }
                 "index" => {

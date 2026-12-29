@@ -63,6 +63,14 @@ print(result.data())
 [{'name': 'Ada', 'friends': 1}, {'name': 'Alan', 'friends': 0}, {'name': 'Grace', 'friends': 1}]
 ```
 
+## Starting a later MATCH from an indexed property
+
+After loading data, run `ANALYZE` to give the planner statistics for indexed properties. On the development branch, a `MATCH` after `WITH` can use the earlier matches to look up relationships in each table of a multi-table label. A nonunique index can guide this choice when its leading column is tested for equality and SQLite estimates at most 100 rows per value and at most 1% of the table. The estimate is an average. A popular value can match more rows, and HumemDB keeps all of them.
+
+The existing rules for keys and small limits still apply without statistics, when the earlier matches combine several alternatives, or when the query includes a recursive walk. An estimate never establishes uniqueness.
+
+Run `ANALYZE` through the same database handle after a large change or reusing table and index names. Commit before repeating queries. A transaction with unpublished estimates or an older snapshot can bypass the shared program cache. Changes through another handle or manual edits to `sqlite_stat1` in triggers can leave cached estimates stale.
+
 ## EXISTS and COUNT
 
 `EXISTS { pattern }` is true when the pattern has a match, and `COUNT { pattern }` is the number of its matches. Each takes a `WHERE` of its own, and `MATCH` may be written before the pattern:

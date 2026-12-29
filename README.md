@@ -135,7 +135,7 @@ Use the [server suite](bench/overhead/python/kit/README.md#server-suite-1194) wi
 
 The [walk tests](crates/humemdb/tests/walk_by_ends.rs) check that a rare tag limits the work of an unbounded walk and that a popular tag cannot reverse its direction.
 
-The [later MATCH tests](crates/humemdb/tests/later_match_random.rs) compare rows and SQLite steps with each pattern read whole. They always check the [multi-table label case](https://github.com/humemai/humemdb/issues/1095) from seed 1199, even when the random run uses other seeds.
+The [later MATCH tests](crates/humemdb/tests/later_match_random.rs) compare rows and SQLite steps with each pattern read whole. They always check the [multi-table label case](https://github.com/humemai/humemdb/issues/1095) from seed 1199, even when the random run uses other seeds. The [index statistics tests](crates/humemdb/tests/later_match_stats.rs) check both branches of a later `MATCH` before and after `ANALYZE`.
 
 The slow tier (`conformance-neo4j`, `crash`, `crash-platforms`, `crash-soak`, `fuzz-soak`, `canary`, `install-from-index`, `ddl-duckpgq`, up to about an hour) is never on that list: it runs on a push to main that touches the code it checks, on a schedule every 4 to 6 hours (daily for `canary`, `crash-platforms`, `install-from-index`, and `fuzz-soak`), by hand, and on a pull request only when the label `run-slow` is put on it or the change is to the workflow itself. A failed slow run (other than `crash-soak`) on main or on the schedule opens one issue, `slow CI: <workflow> failed`, which a later failure comments on and a green run closes. Nothing in the slow tier is a required check.
 

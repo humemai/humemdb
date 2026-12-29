@@ -2453,7 +2453,13 @@ impl Database {
         c: &Connection,
         body: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        crate::limits::aside(|| self.schema_change(c, body))
+        // Dropping a capture table also deletes its sqlite_stat1 rows.
+        // These private tables never contribute estimates to a graph.
+        use std::sync::atomic::Ordering::Relaxed;
+        let analyzed = c.seen.analyzed.load(Relaxed);
+        let result = crate::limits::aside(|| self.schema_change(c, body));
+        c.seen.analyzed.store(analyzed, Relaxed);
+        result
     }
 
     fn schema_change<T>(

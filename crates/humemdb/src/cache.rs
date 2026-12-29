@@ -16,10 +16,23 @@ use crate::statements::Fx;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MappingVersion {
     pub schema: i64,
+    /// ANALYZE can change lookup estimates without changing the schema cookie.
+    pub statistics: u64,
     pub foreign_keys: bool,
     /// A hash of the labels and types that a declared table and the open graph both hold rows of
     /// ([`Connection::held_hash`]); 0 when there are none, and for a file with no open graph.
     pub held: u64,
+}
+
+impl MappingVersion {
+    /// A concurrent ANALYZE can change the next plan, never the rows
+    /// already read. All other parts of the mapping must still match.
+    pub fn accepts_rows_from(self, planned: Self) -> bool {
+        self == Self {
+            statistics: self.statistics,
+            ..planned
+        }
+    }
 }
 
 /// The counts of the program cache, since the database was opened.
@@ -99,11 +112,17 @@ impl Cache {
     /// fast hit: the caller runs it and checks the version afterwards, and gives the hit back
     /// with [`Cache::retract_fast_hit`] when the check fails (#347). `counted` as in
     /// [`Cache::get`]: a hit that was not counted is not given back.
-    pub fn latest(&mut self, text: &str, counted: bool) -> Option<(MappingVersion, Arc<Program>)> {
+    pub fn latest(
+        &mut self,
+        text: &str,
+        counted: bool,
+        statistics: u64,
+    ) -> Option<(MappingVersion, Arc<Program>)> {
         let entry = self
             .entries
             .get_mut(text)?
             .iter_mut()
+            .filter(|e| e.version.statistics == statistics)
             .max_by_key(|e| e.used)?;
         self.tick += 1;
         entry.used = self.tick;

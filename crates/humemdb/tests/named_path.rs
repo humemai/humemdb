@@ -324,6 +324,22 @@ fn a_binary_index_on_a_nocase_node_key_does_not_multiply_trails() {
 }
 
 #[test]
+fn an_enforced_alternate_key_still_lets_a_long_path_drop_node_joins() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, uid INTEGER NOT NULL UNIQUE);
+         CREATE TABLE knows(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES person(uid),
+                            dst INTEGER NOT NULL REFERENCES person(uid));
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person KEY (uid) LABEL Person)
+             EDGE TABLES (knows SOURCE KEY (src) REFERENCES person (uid)
+                 DESTINATION KEY (dst) REFERENCES person (uid) LABEL KNOWS);",
+    )
+    .unwrap();
+    let q = "MATCH (a:Person)-[:KNOWS*62..62]->(b:Person)-[:KNOWS]-(c:Person) RETURN count(*)";
+    assert_eq!(ints(&db, q), vec![vec![0]]);
+}
+
+#[test]
 fn a_shared_source_value_does_not_make_an_undirected_edge_a_loop() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch(

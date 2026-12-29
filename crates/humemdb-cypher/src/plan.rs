@@ -3604,7 +3604,19 @@ impl Planner<'_> {
             // and the mapped key may be NULL when the edge names an alternate key.
             let table = &s.from.table;
             let mut keys = Vec::new();
-            if let Some(id) = m.tables.get(table).and_then(|t| t.rowid.as_ref()) {
+            let facts = m.tables.get(table);
+            // Both joins prove the shared columns non-null. Prefer a unique
+            // key they already supply, so pruning can still drop both joins.
+            if let Some(key) = facts.and_then(|t| {
+                t.unique.iter().find(|key| {
+                    !key.is_empty()
+                        && key
+                            .iter()
+                            .all(|k| s.from.referenced.contains(k) && s.to.referenced.contains(k))
+                })
+            }) {
+                keys.extend(key);
+            } else if let Some(id) = facts.and_then(|t| t.rowid.as_ref()) {
                 keys.push(id);
             } else {
                 for k in m.nodes[left.1]

@@ -11,6 +11,41 @@ SCRIPT = Path(__file__).with_name("summary.py")
 A, B = "a" * 40, "b" * 40
 
 
+def test_server_pairs(tmp_path):
+    run = tmp_path / "audit-r1"
+    run.mkdir()
+    (run / "env.txt").write_text(f"commits A {A} B {B}\nhost test\nfinished now rc 0 done\n")
+    for pos, arm in enumerate("ABBA", 1):
+        folder = run / f"server-{pos}-{arm}"
+        folder.mkdir()
+        call = [10_000, 12_000 if arm == "A" else 14_000]
+        data = {
+            op: {"wire": [1, 2, 3], "groups": [[0, [call] * (16 if op == "independent16" else 1)]] * 1000}
+            for op in ("point", "independent16", "atomic16", "range16", "write16")
+        }
+        with (folder / "results.jsonl").open("w") as f:
+            for mode in ("embedded", "http"):
+                for n in (1, 4):
+                    row = {
+                        "mode": mode,
+                        "clients": n,
+                        "smoke": False,
+                        "client": {"cpu_s": 1, "peak_rss_kib": 2},
+                        "server": None,
+                        "disk_bytes": 10,
+                        "results": [data] * n,
+                    }
+                    print(json.dumps(row), file=f)
+    result = subprocess.run([sys.executable, SCRIPT, run], capture_output=True, text=True, check=True)
+    assert "| http | 4 | point | call p99 µs | 4 [4, 4] | 2 [2, 2] | 2.000" in result.stdout
+    assert "| http | 4 | atomic16 | delay p50 µs | 10 [10, 10]" in result.stdout
+    assert "| embedded | 1 | point | received bytes | 3 [3, 3]" in result.stdout
+    folder.rename(run / "missing")
+    result = subprocess.run([sys.executable, SCRIPT, run], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Incomplete server passes" in result.stderr
+
+
 def make_kit(target, *args):
     return subprocess.run(["bash", SCRIPT.with_name("make_kit.sh"), *args, target], capture_output=True, text=True)
 
@@ -19,7 +54,7 @@ def make_kit(target, *args):
 def test_kit_operations(tmp_path, paired):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SCRIPT.parent, text=True).strip()
     commits = [commit, commit] if paired else [commit]
-    for selection in ([], ["--only", "writes,vec"], ["--only", "http"]):
+    for selection in ([], ["--only", "writes,vec"], ["--only", "http"], ["--only", "server"]):
         target = tmp_path / (selection[-1] if selection else "all")
         result = make_kit(target, *selection, *commits)
         assert result.returncode == 0, result.stderr
@@ -29,6 +64,7 @@ def test_kit_operations(tmp_path, paired):
         assert f"K_COMMIT_B={commit}" in config
         if selection:
             assert f"K_ONLY={selection[-1]}" in config
+            assert (target / "server.py").is_file() == (selection[-1] == "server")
         else:
             ops = (target / "audit.py").read_text().split("OPS = {", 1)[1].split("}", 1)[0]
             names = [line.split('"')[1] for line in ops.splitlines() if ": op_" in line]

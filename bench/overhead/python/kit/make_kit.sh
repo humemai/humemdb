@@ -38,7 +38,9 @@ defaults=${defaults/,http,/,}
 defaults=${defaults#,}
 only=${requested:-${defaults%,}}
 [[ -n $only ]] || { echo "no embedded operations found" >&2; exit 2; }
-if [[ -n $requested ]]; then
+if [[ $requested == server ]]; then
+    git -C "$repo" cat-file -e "$commit:bench/overhead/python/kit/server.py" || exit 2
+elif [[ -n $requested ]]; then
     [[ $only =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]] || { echo "--only needs a comma-separated list of names" >&2; exit 2; }
     IFS=, read -r -a names <<<"$only"
     seen=
@@ -51,6 +53,11 @@ fi
 mkdir -p "$target"
 cp "$HERE/run_ab.sh" "$HERE/summary.py" "$target/"
 git -C "$repo" show "$audit" >"$target/audit.py"
+files=(run_ab.sh summary.py audit.py config.env)
+if [[ $only == server ]]; then
+    git -C "$repo" show "$commit:bench/overhead/python/kit/server.py" >"$target/server.py"
+    files+=(server.py)
+fi
 {
     printf '# the pin of this kit (written by make_kit.sh, not by hand)\n'
     printf 'K_COMMIT_A=%s\nK_COMMIT_B=%s\n' "$commitA" "$commit"
@@ -58,5 +65,5 @@ git -C "$repo" show "$audit" >"$target/audit.py"
     printf 'K_PYTHON=3.14\nK_MATURIN=1.16.0\n'
     printf 'K_ONLY=%s\nK_SCALE=full\n' "$only"
 } >"$target/config.env"
-(cd "$target" && sha256sum run_ab.sh summary.py audit.py config.env >SHA256SUMS)
+(cd "$target" && sha256sum "${files[@]}" >SHA256SUMS)
 echo "kit written to $target for ${commitA:+A $commitA, B }$commit"

@@ -35,7 +35,7 @@ METHODS = {"matrix": ("executemany", "import_numpy"), "csv": ("open_csv", "impor
 
 
 def fixture(source, ids):
-    if source.name in readers.ROWS:
+    if source.name in readers.SCHEMA:
         readers.fixture(source, ids)
     elif source.name == "csv":
         with source.open("w", newline="", encoding="utf-8") as file:
@@ -54,7 +54,7 @@ def fixture(source, ids):
 
 
 def prepare(source, ids, method):
-    if source.name in readers.ROWS:
+    if source.name in readers.SCHEMA:
         return readers.prepare(source, method)
     # The matrix starts in memory for both arms. Files start unopened.
     if source.name == "matrix":
@@ -165,7 +165,7 @@ def trial(source, mode, method, rows, smoke):
                 if db.execute("SELECT id FROM t WHERE id = ?", (rows,)).fetchall():
                     raise ValueError("failed import left a row behind")
         with closing(humemdb.connect(path)) as reopened:
-            if source.name in readers.ROWS:
+            if source.name in readers.SCHEMA:
                 readers.verify(reopened, rows, source.name)
             else:
                 ingest.verify(reopened, rows, vectors)
@@ -176,10 +176,13 @@ def emit(**data):
     print(json.dumps(data), flush=True)
 
 
-def run(root, smoke, bypass, parquet_readers=False):
+def run(root, smoke, bypass, parquet_readers=False, text=False):
     if bypass:
         direct.build(root)
-    if parquet_readers:
+    if text:
+        cases = readers.TEXT_CASES
+        sizes = dict.fromkeys(readers.TEXT, 100000)
+    elif parquet_readers:
         cases = readers.CASES
         sizes = readers.ROWS
     elif bypass:
@@ -206,7 +209,9 @@ def run(root, smoke, bypass, parquet_readers=False):
                         with source.open("rb") as file:
                             os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
                     args = [sys.executable, "-I", __file__, "--trial", str(source), mode, method, str(rows)]
-                    if parquet_readers:
+                    if text:
+                        args.append("--text")
+                    elif parquet_readers:
                         args.append("--readers")
                     if smoke:
                         args.append("--smoke")
@@ -236,11 +241,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true")
     tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--text", action="store_true", help="compare native and typed CSV and JSON readers")
     tests.add_argument("--readers", action="store_true", help="compare DuckDB and PyArrow Parquet readers")
     tests.add_argument("--bypass", action="store_true", help="compare vector paths with and without Arrow batches")
     parser.add_argument("--trial", nargs=4, help=argparse.SUPPRESS)
     options = parser.parse_args()
-    if options.readers:
+    if options.readers or options.text:
         import duckdb
 
         pa.set_cpu_count(2)
@@ -254,13 +260,13 @@ if __name__ == "__main__":
             generated_on=os.uname().nodename,
             smoke=options.smoke,
             versions=[humemdb.__version__, pa.__version__, np.__version__, httpx2.__version__, sys.version],
-            duckdb_version=duckdb.__version__ if options.readers else None,
+            duckdb_version=duckdb.__version__ if options.readers or options.text else None,
             arrow_threads=pa.cpu_count(),
             affinity=sorted(os.sched_getaffinity(0)),
             limits=ingest.cgroup_stats(),
             server_args=ingest.SERVER_ARGS,
         )
         with tempfile.TemporaryDirectory() as work:
-            if options.readers and any(c in work for c in "*?["):
+            if (options.readers or options.text) and any(c in work for c in "*?["):
                 raise ValueError("use a temporary directory without glob characters")
-            run(Path(work), options.smoke, options.bypass, options.readers)
+            run(Path(work), options.smoke, options.bypass, options.readers, options.text)

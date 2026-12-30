@@ -1,7 +1,12 @@
-"""Paired Parquet reads on Linux. Only this benchmark needs the Python duckdb package."""
+"""Paired Parquet and text reads on Linux. Only these benchmarks need the Python duckdb package."""
+
+import csv
+import json
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.csv as pc
+import pyarrow.json as pj
 import pyarrow.parquet as pq
 from humemdb.bulk import import_parquet
 
@@ -9,7 +14,71 @@ import ingest
 
 BATCH = 2048
 ROWS = {"numeric": 32769, "strings": 32769, "embeddings": 8193}
+TEXT = {"typed_csv": "csv", "typed_lines": "jsonl", "typed_array": "json"}
+TEXT_CASES = {
+    f"{fmt}_{method}": (kind, ("file", method))
+    for kind, fmt in TEXT.items()
+    for method in (("duck",) if fmt == "json" else ("duck", "arrow"))
+}
+
+
+def text_fixture(source, ids):
+    fmt = TEXT[source.name]
+    with source.open("w", newline="", encoding="utf-8") as file:
+        names = ("id", "label", "score")
+        if fmt == "csv":
+            writer = csv.writer(file)
+            writer.writerow(names)
+            writer.writerows(map(ingest.scalar, ids))
+            return
+        objects = (dict(zip(names, ingest.scalar(i), strict=True)) for i in ids)
+        if fmt == "json":
+            file.write("[")
+        for index, obj in enumerate(objects):
+            if index:
+                file.write("," if fmt == "json" else "\n")
+            json.dump(obj, file, ensure_ascii=False, separators=(",", ":"))
+        file.write("]\n" if fmt == "json" else "\n")
+
+
+def text_import(db, source, method):
+    import duckdb
+
+    fmt = TEXT[source.name]
+    if method == "file":
+        return db.import_file(source, format=fmt, table="t").rows
+    if method == "arrow":
+        schema = pa.schema([("id", pa.int64()), ("label", pa.string()), ("score", pa.float64())])
+        if fmt == "csv":
+            reader = pc.read_csv(source, convert_options=pc.ConvertOptions(column_types=schema))
+        elif fmt == "jsonl":
+            reader = pj.read_json(
+                source, parse_options=pj.ParseOptions(explicit_schema=schema, unexpected_field_behavior="error")
+            )
+        else:
+            raise ValueError(fmt)
+        return db.import_arrow(reader, table="t").rows
+    if method != "duck":
+        raise ValueError(method)
+    types = {"id": "BIGINT", "label": "VARCHAR", "score": "DOUBLE"}
+    with duckdb.connect(config={"threads": 2}) as conn:
+        if fmt == "csv":
+            relation = conn.read_csv(
+                str(source), columns=types, hive_partitioning=False, header=True, delimiter=",", auto_detect=False
+            )
+        else:
+            relation = conn.read_json(
+                str(source),
+                columns=types,
+                hive_partitioning=False,
+                format="newline_delimited" if fmt == "jsonl" else "array",
+            )
+        with relation.to_arrow_reader(BATCH) as reader:
+            return db.import_arrow(reader, table="t").rows
+
+
 SCHEMA = {
+    **dict.fromkeys(TEXT, "id INTEGER PRIMARY KEY, label TEXT, score REAL"),
     "numeric": "id INTEGER PRIMARY KEY, score REAL",
     "strings": "id INTEGER PRIMARY KEY, label TEXT, score REAL",
     "embeddings": "id INTEGER PRIMARY KEY, v BLOB",
@@ -36,6 +105,8 @@ def values(kind, ids):
 
 
 def fixture(source, ids):
+    if source.name in TEXT:
+        return text_fixture(source, ids)
     kind = source.name
     columns = values(kind, ids)
     data = {"id": columns[0]}
@@ -49,6 +120,8 @@ def fixture(source, ids):
 
 
 def verify(db, rows, kind):
+    if kind in TEXT:
+        return ingest.verify(db, rows, False)
     if db.execute("SELECT COUNT(*) FROM t").fetchone() != (rows,):
         raise ValueError("row count mismatch")
     columns = values(kind, range(rows))
@@ -85,6 +158,9 @@ def vectors(rows):
 
 
 def prepare(source, method):
+    if source.name in TEXT:
+        return lambda db: text_import(db, source, method)
+
     import duckdb
 
     kind = source.name

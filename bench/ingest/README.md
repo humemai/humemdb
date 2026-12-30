@@ -68,10 +68,21 @@ uv run --offline --no-project --python 3.14 --with "$WHEEL" --with duckdb==2.0.1
 
 | Pair | A | B | Held fixed |
 | --- | --- | --- | --- |
-| `sql` | DuckDB `fetchmany` | PyArrow batches to Python lists | SQL statement, row conversion, and one `executemany` |
+| `sql` | DuckDB `fetchmany` | PyArrow batches to Python lists | SQL statement, vector packing, and one `executemany` |
 | `bulk` | DuckDB `to_arrow_reader` | HumemDB `import_parquet` using PyArrow | HumemDB Arrow importer |
 | `bridge` | DuckDB rows to SQL | DuckDB Arrow stream to bulk import | Parquet engine and input file |
 
 Each full comparison loads a Zstandard-compressed file with 4,096-row groups in batches of up to 2,048 rows. Numeric and text files contain 32,769 integer IDs with nullable scores. Text adds a nullable Unicode string. The vector file contains 8,193 IDs and 768-dimensional float32 vectors. Both DuckDB paths cast lists to fixed-size arrays. Verification checks values after reopening, including exact vector bytes.
 
 DuckDB reads only the input file. It never opens the destination database. Each trial imports the same dependencies before timing. Both readers have two CPU threads available. Timings include opening and closing a DuckDB connection when used. SQL builds Python rows, including a list of floats for each vector. HTTP uses JSON for SQL and Arrow IPC for bulk uploads. Interpret each result as a comparison of complete paths, including conversion, validation, and commit.
+
+## Comparing CSV and JSON readers
+
+Use `--text` in place of `--readers` in the [Parquet command](#comparing-general-parquet-readers). The same paired protocol measures 100,000 rows with integer IDs, quoted Unicode strings, and binary fractions. CSV, JSON Lines, and JSON arrays encode the same rows.
+
+A uses `import_file` with the original bytes. B supplies the known schema and uses `import_arrow` with one of these readers.
+
+- `duck` reads each format with DuckDB and exports Arrow batches of up to 2,048 rows.
+- `arrow` reads CSV and JSON Lines into a PyArrow table using `read_csv` or `read_json`. The table stays in memory during the import.
+
+Both client readers have two CPU threads available. On HTTP, A uploads the original file for server parsing and B sends Arrow IPC. This measures the cost of the whole import including schema inference where used. Check the [file import rules](../../docs/data-models.md) before substituting a typed reader on other inputs. Large integers, missing fields, nested values, or ambiguous strings may change the result.

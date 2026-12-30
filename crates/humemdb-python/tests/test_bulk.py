@@ -156,3 +156,14 @@ def test_nullable_vector_round_trip(tmp_path):
     import pyarrow.parquet as pq
 
     assert pq.read_table(dest).equals(data)
+
+
+def test_parquet_rejects_invalid_text_before_import(mem, tmp_path):
+    import pyarrow.parquet as pq
+
+    dest = tmp_path / "text.parquet"
+    text = pa.array([b"good", b"\xff"], type=pa.binary()).view(pa.string())
+    pq.write_table(pa.table({"label": text}), dest)
+    with pytest.raises(humemdb.Error, match="UTF8|UTF-8"):
+        import_parquet(mem, dest, table="t", batch_size=1)
+    assert mem.read("SELECT name FROM sqlite_schema WHERE name='t'").fetchall() == []

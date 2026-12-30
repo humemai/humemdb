@@ -677,7 +677,7 @@ Both imports take a synchronous connection and use [the Arrow importer](#load-ar
 
 For NumPy use a C-contiguous two-dimensional `float32` matrix and a one-dimensional integer array of IDs. Leave both unchanged during the call. The default columns are `id` and `embedding`; set `key` and `column` to change them. The importer takes the matrix as one Arrow vector column without a Python loop over the rows.
 
-Export consumes the remaining rows of a cursor or an Arrow stream and returns the row count. The destination must be new and its filesystem must support hard links. An embedded cursor already holds its result in memory. For larger exports, pass a PyArrow `RecordBatchReader` with bounded batches and a fixed schema. SQL vector blobs export as binary. Recreate indexes and constraints separately.
+Export consumes the remaining rows of a cursor or an Arrow stream and returns the row count. The destination must be new and its filesystem must support hard links. An embedded cursor already holds its result in memory. Keep each text or binary column below 2 GiB per cursor. For larger exports, pass a PyArrow `RecordBatchReader` with bounded batches and a fixed schema. SQL vector blobs export as binary. Recreate indexes and constraints separately.
 
 ## Load Arrow data (pyarrow, Polars, pandas, Parquet)
 

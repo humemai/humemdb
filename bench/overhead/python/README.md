@@ -33,6 +33,19 @@ The opt-in group starts `humemdb.testing.server` on loopback. The server start, 
 
 The embedded `sqlite3` side executes the same statements, wrapping the 16 lookups in one transaction. Its ratio includes the cost of the network round trip and gives context only. For HTTP changes, compare the two wheels directly with the [kit](kit/README.md).
 
+## LangChain document lookup (#1167)
+
+From the repository root, set `wheel` to the local wheel and run this optional check with tracing disabled.
+
+```bash
+uv run --no-project --python 3.11 --with "$wheel" --with langchain-core==1.9.7 \
+  python bench/overhead/python/langchain_lookup.py --smoke
+```
+
+The check compares `get_by_ids` with the same SQL read on the adapter's in-memory database. Each lookup uses a fresh transaction. The adapter also locks, handles IDs, decodes JSON, and constructs a document. Both paths verify the ID, text, and metadata after each call. The fixed embedding is created only during setup. No model or network call is needed.
+
+For a Linux benchmark run with `HUMEMOPS_RUN_SAMPLES`, replace `--smoke` with `--measure`. Save stdout for three independent runs on the same host with the wheel hash, dependency versions, and overlap. After 100 warm calls per path, each process measures 1,000 lookups per window in SQL, LangChain, LangChain, SQL order. For each path, average its two medians and its two p95s separately, then report the median and range across runs. CPU time and peak RSS cover the whole process. For a change, run base, candidate, candidate, base within each repeat and compare paired means per wheel. Discard incomplete comparisons.
+
 ## The speed test of every common action (#945)
 
 The operations of `audit.py` cover every data model; [`kit/`](kit/README.md) runs them on a bench host and `kit/summary.py` prints one table sorted by ratio, with the actions above 3 times plain SQLite marked. The same script reads a local run: `uv run python kit/summary.py results/audit-NAME`.

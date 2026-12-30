@@ -17,7 +17,6 @@ import re
 import stat
 import warnings
 from collections.abc import Iterator, Mapping
-from contextvars import ContextVar
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
@@ -27,7 +26,6 @@ from . import _humemdb as embedded
 from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts, vector_bytes
 
 DEFAULT_TIMEOUT = 60.0
-_IN_ARROW_PRODUCER = ContextVar("humemdb_in_arrow_producer", default=False)
 # the largest integer that every JSON reader holds exactly
 _EXACT = 1 << 53
 # the most levels of lists and maps in one parameter, as embedded
@@ -681,7 +679,9 @@ class RemoteConnection:
         self._http = httpx2.Client(
             base_url=self.url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            timeout=httpx2.Timeout(self._timeout, pool=None),
+            # An Arrow producer can issue another request while holding a connection.
+            # Bound the pool wait too, so simultaneous producers cannot deadlock the pool.
+            timeout=httpx2.Timeout(self._timeout),
             limits=httpx2.Limits(max_connections=32),
             # a proxy of the environment is not asked for this machine
             trust_env=not local,
@@ -722,10 +722,6 @@ class RemoteConnection:
             # Import options belong to one upload and must never carry over.
             url = self._urls.get(route, route)
             request = self._http.build_request(method, url, content=content, headers=headers, params=params)
-            # A producer may request another connection while holding one. Bound that
-            # wait to avoid deadlock, without changing ordinary callers' queueing.
-            if _IN_ARROW_PRODUCER.get():
-                request.extensions["timeout"]["pool"] = self._timeout
             if params is None and route not in self._urls:
                 self._urls[route] = request.url
             response = self._http.send(request)
@@ -879,11 +875,7 @@ class RemoteConnection:
         except ImportError:
             raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
         with contextlib.closing(_arrow_upload(pa, data)) as upload:
-            token = _IN_ARROW_PRODUCER.set(True)
-            try:
-                return self._request("POST", "v1/import", upload=upload, params=params)
-            finally:
-                _IN_ARROW_PRODUCER.reset(token)
+            return self._request("POST", "v1/import", upload=upload, params=params)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

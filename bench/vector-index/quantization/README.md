@@ -81,3 +81,31 @@ Keep actual recall beside each cost. A common minimum target can leave a recall 
   Never score changed rows against the initial answers. Write cost covers 100 individual
   updates after reopening, each with its own commit and index maintenance. The lifecycle
   checks run outside that measurement.
+
+## Changing windows
+
+Repeat the [changing-data check](https://github.com/humemai/humemdb/pull/1102)
+on BIGANN SIFT (L2) and Cohere Wikipedia (cosine). The earlier study used DBpedia
+for both metrics. From this directory use the same wheel and NumPy as above.
+Give each invocation a fresh work directory.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2
+uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" python window.py \
+  --dataset sift --root "$DATA" --work "$WORK"
+```
+
+Repeat with `--dataset cohere`. For an untimed synthetic smoke use `--smoke`
+without `--root`. The real run shuffles the first 80,000 rows with seed 1 and
+normalizes them. Each stream uses 40,000 inserts. It visits topic clusters in
+order, switches to negated vectors from the second half of the sample after
+15,000 inserts, or adds a growing offset along one direction. Each width uses
+identical FP32 inputs. Use `--stream jump` to run just the abrupt change.
+
+The index keeps the last 10,000 rows in transactions of 100 inserts with
+matching expirations once full. At five checkpoints the script builds a fresh
+index on the same live rows. It scores both indexes on 200 queries blending
+recent rows, with k=10 and default effort 200. Each JSON line records the
+exact SQL IDs, both ordered answers, recall@10, and the count with fewer than
+eight hits. The full SQL ranking breaks distance ties by ID. These are
+correctness checks, with one run per width and no timing claim.

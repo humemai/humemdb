@@ -191,6 +191,45 @@ fn optional_bounded_lists_do_not_encode_unrelated_blobs() {
 }
 
 #[test]
+fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
+    for (ty, value) in [("TEXT", "x'FF'"), ("JSON", "'oops'"), ("BLOB", "x'FE'")] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE doc(id INTEGER PRIMARY KEY, data {ty});
+             CREATE TABLE link(id INTEGER PRIMARY KEY, src REFERENCES doc(id), dst REFERENCES doc(id));
+             INSERT INTO doc(id, data) VALUES (1, NULL), (2, NULL), (10, {value}), (11, NULL);
+             INSERT INTO link(src, dst) VALUES (1, 2), (10, 11);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc)
+                EDGE TABLES (link SOURCE KEY (src) REFERENCES doc (id)
+                DESTINATION KEY (dst) REFERENCES doc (id) LABEL K);"
+        ))
+        .unwrap();
+        let q = "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                 RETURN nodes(p) ORDER BY a.id";
+        let rows = db
+            .cypher(q, &[])
+            .unwrap_or_else(|e| panic!("{ty}: {e}"))
+            .to_values();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0][0], Value::List(_)));
+        assert_eq!(rows[1], vec![Value::Null]);
+        let q = "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                 WHERE nodes(p)[0].id = 1 RETURN a.id, b.id ORDER BY a.id";
+        let rows = db
+            .cypher(q, &[])
+            .unwrap_or_else(|e| panic!("{ty}: {e}"))
+            .to_values();
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Integer(1), Value::Integer(2)],
+                vec![Value::Integer(2), Value::Null]
+            ]
+        );
+    }
+}
+
+#[test]
 fn named_paths_survive_writes() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'

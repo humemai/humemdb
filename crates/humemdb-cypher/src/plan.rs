@@ -2381,7 +2381,29 @@ impl Planner<'_> {
         for (v, lay) in lays {
             self.cols.entry(v).or_insert(lay);
         }
-        let f = filter.map(|f| self.value(f)).transpose()?;
+        let mut f = filter.map(|f| self.value(f)).transpose()?;
+        // A filter on a list may raise a conversion error. SQLite can push a
+        // right-only predicate into every UNION arm before the earlier MATCH
+        // has restricted it. Keep the join keys available for index lookups,
+        // and evaluate this filter only after those keys agree.
+        if !on.is_empty()
+            && let Some(predicate) = filter
+            && paths
+                .iter()
+                .filter_map(|p| p.var.and_then(|v| self.b.path_lists.get(&v)))
+                .any(|l| {
+                    l.nodes
+                        .iter()
+                        .chain(&l.relationships)
+                        .any(|&v| crate::resolve::mentions(predicate, v))
+                })
+        {
+            f = f.map(|predicate| SExpr::Case {
+                subject: None,
+                branches: vec![(and(on.clone()), predicate)],
+                otherwise: None,
+            });
+        }
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)
@@ -3461,14 +3483,26 @@ impl Planner<'_> {
         self.no_point(v, None)?;
         let mut guards = Vec::new();
         for (name, ty) in self.b.properties(self.m, v) {
-            if matches!(ty, Type::Bytes | Type::Any)
-                && let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name)
-            {
-                guards.push(SExpr::Not(Box::new(eq(
+            let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name) else {
+                continue;
+            };
+            // SQLite does not enforce column types. A blob can be stored in a
+            // text column, and json() can fail on malformed text.
+            guards.push(if ty == Type::Json {
+                SExpr::Binary(
+                    SqlOp::Or,
+                    Box::new(SExpr::IsNull(false, Box::new(prop.clone()))),
+                    Box::new(SExpr::Call(
+                        SqlFn::JsonValid,
+                        vec![prop.clone(), SExpr::Int(10)],
+                    )),
+                )
+            } else {
+                SExpr::Not(Box::new(eq(
                     SExpr::Call(SqlFn::TypeOf, vec![prop.clone()]),
                     SExpr::Str("blob".into()),
-                ))));
-            }
+                )))
+            });
         }
         let value = as_json(self.entity(v, &lay, rel), &Type::Map);
         Ok(PathItem { value, guards })
@@ -6552,7 +6586,7 @@ impl Planner<'_> {
                 let mut list = self.value(&args[1])?;
                 if matches!(args[1], Expr::Var(_)) {
                     let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
-                        "a path list cannot hold a binary property; return the endpoint properties or length instead".into()
+                        "a path list cannot hold a binary property or invalid JSON. Return the endpoints or length instead".into()
                     )]);
                     list = SExpr::Call(SqlFn::Coalesce, vec![list, fail]);
                 }

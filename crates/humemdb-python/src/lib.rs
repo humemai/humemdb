@@ -25,8 +25,8 @@ use humemdb::{
 };
 use pyo3::PyTypeInfo;
 use pyo3::exceptions::{
-    PyException, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError, PyUserWarning,
-    PyValueError,
+    PyException, PyImportError, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError,
+    PyUserWarning, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -1886,6 +1886,40 @@ impl Connection {
         let params = sql_params(parameters)?;
         cur.run(py, sql, params, true)?;
         Ok(cur)
+    }
+
+    /// Read one SQL statement as a pyarrow.Table. A result cut by a limit raises DataError.
+    #[pyo3(signature = (sql, parameters=None))]
+    fn read_arrow<'py>(
+        slf: Py<Self>,
+        py: Python<'py>,
+        sql: &Bound<'py, PyString>,
+        parameters: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let pa = py.import("pyarrow").map_err(|e| {
+            if e.is_instance_of::<PyImportError>(py) {
+                error(
+                    py,
+                    humemdb::Error::Refused {
+                        feature: "read_arrow() without pyarrow".into(),
+                        fix: "run `uv add pyarrow` for Arrow reads".into(),
+                    },
+                )
+            } else {
+                e
+            }
+        })?;
+        let cursor = Self::read(slf, py, sql, parameters)?;
+        if cursor.rows.truncated {
+            return Err(error(
+                py,
+                humemdb::Error::ResultTooLarge(humemdb::Message::with_fix(
+                    "read_arrow() exceeded the row or byte limit: ",
+                    "return fewer rows or increase the limit",
+                )),
+            ));
+        }
+        pa.call_method1("table", (Py::new(py, cursor)?,))
     }
 
     /// Run one SQL statement once for each sequence of parameters, in one transaction.

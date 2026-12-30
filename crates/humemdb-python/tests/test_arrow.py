@@ -4,6 +4,7 @@ first test runs."""
 
 import contextlib
 import datetime
+import sys
 
 import httpx2
 import pytest
@@ -215,6 +216,26 @@ def test_a_vector_column_with_no_vectors_is_binary(mem, pa):
     assert mem.execute("SELECT count(e) FROM copy").fetchone()[0] == 1
 
 
+def test_read_arrow_requires_pyarrow_only_when_called(mem, monkeypatch):
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    with pytest.raises(humemdb.NotSupportedError, match="read_arrow") as e:
+        mem.read_arrow("SELECT 1")
+    assert e.value.code == "refused" and "pyarrow" in e.value.fix
+    assert mem.read("SELECT 1").fetchone() == (1,)
+
+
+def test_embedded_read_arrow_refuses_writes_and_partial_results(mem, pa):
+    mem.execute("CREATE TABLE t(id INTEGER)")
+    with pytest.raises(humemdb.ProgrammingError) as e:
+        mem.read_arrow("INSERT INTO t VALUES (1) RETURNING id")
+    assert e.value.code == "read_only"
+    assert mem.read_arrow("SELECT count(*) FROM t").column(0).to_pylist() == [0]
+    for sql, limits in [("SELECT 1 UNION ALL SELECT 2", {"max_rows": 1}), ("SELECT zeroblob(1024)", {"max_bytes": 128})]:
+        with humemdb.limits(**limits), pytest.raises(humemdb.DataError) as e:
+            mem.read_arrow(sql)
+        assert e.value.code == "too_large"
+
+
 def test_binary_read_matches_embedded(tmp_path):
     pa = pytest.importorskip("pyarrow")
     path = tmp_path / "m.db"
@@ -223,7 +244,9 @@ def test_binary_read_matches_embedded(tmp_path):
     with contextlib.closing(humemdb.connect(path)) as local:
         local.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, a, v vector(2))")
         local.execute("INSERT INTO t VALUES (1, 'é', x'0000803f00000040'), (2, NULL, NULL)")
-        expected = pa.table(local.execute(sql, params))
+        expected = local.read_arrow(sql, params)
+        assert expected.equals(pa.table(local.read(sql, params)))
+        assert local.read_arrow(" -- nothing").equals(pa.table({}))
     with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
         assert conn.read_arrow(sql, params).equals(expected)
         for blank in ("", "  -- nothing\n", "\ufeff /* comment */"):

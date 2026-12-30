@@ -1049,6 +1049,8 @@ How search differs from Neo4j:
 
 ### Exact or approximate
 
+After you reopen a file, the first search that uses the graph loads its codes and links into memory. For a large index this can take much longer than the next search. When integer IDs line up with graph slots, HumemDB can look them up directly and save memory. Other IDs work without any changes to the table or index.
+
 A vector search walks a graph that links each vector to near ones (DiskANN, as [Microsoft's `diskann` crates](https://github.com/microsoft/DiskANN) build it), reads a small part of the rows, and can miss a row that belongs in the answer. The distances and scores that it returns are exact, since they are computed from the vectors of the table. The search compares every row instead, and its answer is exact, until the column first holds 256 different vectors, where a filter selects 200 rows or fewer, and in a database in memory.
 
 - The graph is made when the column holds 256 vectors that are clearly different, and each transaction after that brings it up to date as it commits. The rows of one transaction go into the graph together, on up to eight threads, so 1,000 rows in one transaction take much less time than 1,000 transactions. A search sees the rows of its own transaction: it compares the rows that are not in the graph yet one by one.

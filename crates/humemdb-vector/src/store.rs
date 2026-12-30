@@ -96,7 +96,10 @@ pub(crate) struct Store {
     code_bytes: usize,
     max_degree: usize,
     chunks: Vec<Chunk>,
+    /// Only IDs that cannot be found directly from the slot number.
     ids: HashMap<i64, u32>,
+    /// Live rows omitted from the reverse map.
+    aligned_count: usize,
     /// slots below `end` that hold nothing
     free: BTreeSet<u32>,
     /// the first slot that was never used
@@ -113,6 +116,7 @@ impl Store {
             max_degree,
             chunks: Vec::new(),
             ids: HashMap::new(),
+            aligned_count: 0,
             free: BTreeSet::new(),
             end: START + 1,
         }
@@ -120,7 +124,35 @@ impl Store {
 
     /// The rows in the graph.
     pub(crate) fn len(&self) -> usize {
-        self.ids.len()
+        self.ids.len() + self.aligned_count
+    }
+
+    // Slots start at one. Sequential keys commonly start at zero or one.
+    fn aligned(id: i64, slot: u32) -> bool {
+        id == i64::from(slot) || id == i64::from(slot) - 1
+    }
+
+    fn remember(&mut self, id: i64, slot: u32) -> Result<(), TryReserveError> {
+        if Self::aligned(id, slot) {
+            self.aligned_count += 1;
+        } else {
+            self.ids.try_reserve(1)?;
+            self.ids.insert(id, slot);
+        }
+        Ok(())
+    }
+
+    fn lookup(&self, id: i64) -> Option<u32> {
+        // A slot can be empty or reused. Verify both liveness and the full ID.
+        if self.aligned_count != 0 && (0..i64::from(SLOTS)).contains(&id) {
+            let at = id as u32;
+            for slot in [at, at + 1] {
+                if slot != START && self.at(slot).is_some_and(|(c, i)| c.ids[i] == id) {
+                    return Some(slot);
+                }
+            }
+        }
+        self.ids.get(&id).copied()
     }
 
     fn at(&self, slot: u32) -> Option<(&Chunk, usize)> {
@@ -150,7 +182,9 @@ impl Store {
             // an id may move from one slot to another within the changes: only its own entry is taken out
             if let Some((c, i)) = self.at(*slot) {
                 let old = c.ids[i];
-                if self.ids.get(&old) == Some(slot) {
+                if *slot != START && Self::aligned(old, *slot) {
+                    self.aligned_count -= 1;
+                } else if self.ids.get(&old) == Some(slot) {
                     self.ids.remove(&old);
                 }
             }
@@ -176,8 +210,7 @@ impl Store {
         for (slot, node) in &changes.nodes {
             if let Some(node) = node {
                 if *slot != START {
-                    self.ids.try_reserve(1)?;
-                    self.ids.insert(node.id, *slot);
+                    self.remember(node.id, *slot)?;
                 }
                 for gap in self.end..*slot {
                     self.free.insert(gap);
@@ -218,8 +251,7 @@ impl Store {
             *held += 1;
         }
         if slot != START {
-            self.ids.try_reserve(1)?;
-            self.ids.insert(id, slot);
+            self.remember(id, slot)?;
         }
         self.free.extend(self.end..slot);
         self.end = self.end.max(slot + 1);
@@ -402,7 +434,7 @@ impl<'a> View<'a> {
     pub(crate) fn slot_of(self, id: i64) -> Option<u32> {
         match self.changes.ids.get(&id) {
             Some(slot) => *slot,
-            None => self.store.ids.get(&id).copied(),
+            None => self.store.lookup(id),
         }
     }
 
@@ -468,5 +500,74 @@ impl<'a> View<'a> {
             (Some(a), None) | (None, Some(a)) => a,
             (None, None) => self.end(),
         }
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn sequential_ids_need_no_reverse_map_even_across_chunks() {
+        for base in [0, 1] {
+            let mut store = Store::new(1, 2);
+            store.place(START, 0, &[0], [].into_iter()).unwrap();
+            for slot in 1..=CHUNK as u32 + 1 {
+                let id = i64::from(slot) - 1 + base;
+                store.place(slot, id, &[0], [].into_iter()).unwrap();
+                assert_eq!(store.lookup(id), Some(slot));
+            }
+            assert_eq!(store.lookup(base - 1), None);
+            assert_eq!(store.len(), CHUNK + 1);
+            assert_eq!(store.ids.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn moved_ids_switch_between_direct_and_mapped_lookup() {
+        let mut store = Store::new(1, 2);
+        store.place(START, 0, &[0], [].into_iter()).unwrap();
+        let ids = [0, 2, i64::MAX, i64::MIN, -1, i64::from(SLOTS), 1];
+        for (i, id) in ids.into_iter().enumerate() {
+            store.place(i as u32 + 1, id, &[0], [].into_iter()).unwrap();
+        }
+        let mut slots: Vec<_> = (1..=ids.len() as u32).collect();
+        for _ in 0..=ids.len() {
+            let mut changes = Changes::default();
+            for (&slot, id) in slots.iter().zip(ids) {
+                assert_eq!(store.lookup(id), Some(slot));
+                changes.remove(slot, id);
+            }
+            assert_eq!(store.len(), ids.len());
+            assert_eq!(store.lookup(3), None);
+            assert_eq!(store.lookup(7), None);
+            assert!(ids.iter().all(|&id| {
+                View {
+                    store: &store,
+                    changes: &changes,
+                }
+                .slot_of(id)
+                .is_none()
+            }));
+
+            slots.rotate_left(1);
+            for (&slot, id) in slots.iter().zip(ids) {
+                changes.put(
+                    slot,
+                    Node {
+                        id,
+                        code: Arc::from([0]),
+                    },
+                );
+            }
+            store.apply(changes).unwrap();
+        }
+        let mut changes = Changes::default();
+        for (&slot, id) in slots.iter().zip(ids) {
+            changes.remove(slot, id);
+        }
+        store.apply(changes).unwrap();
+        assert_eq!(store.len(), 0);
+        assert!(ids.iter().all(|&id| store.lookup(id).is_none()));
     }
 }

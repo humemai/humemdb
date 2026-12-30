@@ -29,7 +29,8 @@ def streams(base, rows):
     ranks = np.argsort(np.argsort(centers @ axis))
     yield "sorted", first[np.argsort(ranks[labels], kind="stable")]
     jump = rows * 3 // 8
-    yield "jump", np.concatenate([first[:jump], second[jump:]])
+    # Reverse the new vectors so this is a distribution shift, not just another random sample.
+    yield "jump", np.concatenate([first[:jump], -second[jump:]])
     direction = rng.standard_normal(first.shape[1]).astype("f4")
     direction /= np.linalg.norm(direction)
     yield "far", first + np.linspace(0, 25, rows, dtype="f4")[:, None] * direction
@@ -101,6 +102,7 @@ def run(path, dataset, stream, vectors, bits, smoke):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=METRIC, required=True)
+    parser.add_argument("--stream", choices=("sorted", "jump", "far"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
@@ -115,6 +117,8 @@ def main():
     else:
         base = read(a.root / "wiki-cohere-768/wikipedia_base_prefix1M.bin", "<f4", 2 * rows, DIM[a.dataset])
     for stream, vectors in streams(base, rows):
+        if a.stream and a.stream != stream:
+            continue
         for bits in (8, 4):
             path = a.work / f"{a.dataset}-{stream}-{bits}.db"
             run(path, a.dataset, stream, vectors, bits, a.smoke)

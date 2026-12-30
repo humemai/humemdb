@@ -98,8 +98,9 @@ uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" 
 Repeat with `--dataset cohere`. For an untimed synthetic smoke use `--smoke`
 without `--root`. The real run shuffles the first 80,000 rows with seed 1 and
 normalizes them. Each stream uses 40,000 inserts. It visits topic clusters in
-order, switches to the second half of the sample after 15,000 inserts, or adds
-a growing offset along one direction. Each width uses identical FP32 inputs.
+order, switches to negated vectors from the second half of the sample after
+15,000 inserts, or adds a growing offset along one direction. Each width uses
+identical FP32 inputs. Use `--stream jump` to run just the abrupt change.
 
 The index keeps the last 10,000 rows in transactions of 100 inserts with
 matching expirations once full. At five checkpoints the script builds a fresh

@@ -561,7 +561,27 @@ def test_repeated_requests_keep_the_prefix_and_refresh_the_body_and_cookies(monk
         assert request.headers["authorization"] == "Bearer test"
         assert request.headers["content-length"] == str(len(request.content))
         assert request.headers.get("cookie") == (f"step={i}" if i else None)
-        assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": 7}
+        assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": None}
+
+
+def test_arrow_pool_timeout_is_local_and_does_not_change_other_requests(monkeypatch, remote):
+    pa = pytest.importorskip("pyarrow")
+    send = remote._http.send
+    waits = []
+
+    def capture(request):
+        wait = request.extensions["timeout"]["pool"]
+        waits.append(wait)
+        if wait is not None:
+            raise httpx2.PoolTimeout("busy")
+        return send(request)
+
+    monkeypatch.setattr(remote._http, "send", capture)
+    with pytest.raises(humemdb.OperationalError, match="nothing was sent") as err:
+        remote.import_arrow(pa.table({"id": [1]}), table="t")
+    assert err.value.code == "timeout"
+    assert remote.execute("SELECT 1").fetchone() == (1,)
+    assert waits == [remote._timeout, None]
 
 
 def test_a_closed_connection_and_cursor(remote):

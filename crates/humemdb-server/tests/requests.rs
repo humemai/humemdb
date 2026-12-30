@@ -10,6 +10,43 @@ fn rows(server: &Server, path: &str, query: &str, params: Json) -> Json {
 }
 
 #[test]
+fn arrow_reads_need_a_token_and_cannot_write() {
+    let folder = Folder::new("arrow-read");
+    let server = Server::start(&folder.file(), &[]);
+    let path = "/v1/sql/arrow";
+    let read = r#"{"query":"SELECT 1"}"#;
+    assert_eq!(server.send("POST", path, None, &[], read).0, 401);
+    assert_eq!(
+        server.send("POST", path, Some(common::READ), &[], read).0,
+        200
+    );
+    for token in [common::TOKEN, common::READ] {
+        let body = r#"{"query":"CREATE TABLE t(id)","read":false}"#;
+        let (status, error) = server.send("POST", path, Some(token), &[], body);
+        assert_eq!(
+            (status, &error["error"]["code"]),
+            (403, &json!("read_only"))
+        );
+    }
+    assert_eq!(
+        server
+            .sql("SELECT name FROM sqlite_schema WHERE name='t'")
+            .1["rows"],
+        json!([])
+    );
+    for body in [
+        json!({"query": "SELECT 1", "max_rows": 0}),
+        json!({"query": "SELECT zeroblob(1000)", "max_bytes": 100}),
+    ] {
+        let (status, error) = server.post(path, &body);
+        assert_eq!(
+            (status, &error["error"]["code"]),
+            (413, &json!("too_large"))
+        );
+    }
+}
+
+#[test]
 fn import_needs_a_write_token_and_one_set_of_options() {
     let folder = Folder::new("upload");
     let server = Server::start(&folder.file(), &["--request-limit", "128"]);

@@ -2,11 +2,14 @@
 stream need pyarrow (`uv run --with pyarrow pytest`); without it they are skipped, and only the
 first test runs."""
 
+import contextlib
 import datetime
 
+import httpx2
 import pytest
 
 import humemdb
+from humemdb.testing import server
 
 
 def test_the_capsule_needs_no_pyarrow(mem):
@@ -210,3 +213,50 @@ def test_a_vector_column_with_no_vectors_is_binary(mem, pa):
     mem.import_arrow(table, table="copy")
     mem.import_arrow(pa.table({"e": pa.array([b"\0\0\x80?"], pa.binary())}), table="copy")
     assert mem.execute("SELECT count(e) FROM copy").fetchone()[0] == 1
+
+
+def test_binary_read_matches_embedded(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    path = tmp_path / "m.db"
+    sql = "SELECT id, a, v, ? AS payload, NULL AS missing FROM t ORDER BY id"
+    params = [bytes(range(256)) * 1024]
+    with contextlib.closing(humemdb.connect(path)) as local:
+        local.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, a, v vector(2))")
+        local.execute("INSERT INTO t VALUES (1, 'é', x'0000803f00000040'), (2, NULL, NULL)")
+        expected = pa.table(local.execute(sql, params))
+    with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+        assert conn.read_arrow(sql, params).equals(expected)
+        assert conn.read_arrow("SELECT id FROM t WHERE 0").num_rows == 0
+        assert conn.read_arrow("SELECT x'' AS b, NULL AS n").to_pylist() == [{"b": b"", "n": None}]
+        assert conn.read("SELECT v FROM t ORDER BY id").fetchall() == [(b"\0\0\x80?\0\0\0@",), (None,)]
+
+
+def test_binary_read_never_writes_and_refuses_partial_results(tmp_path):
+    pytest.importorskip("pyarrow")
+    with server(tmp_path / "m.db", "--row-limit", "1", "--answer-limit", "128") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            conn.execute("CREATE TABLE t(id INTEGER)")
+            with pytest.raises(humemdb.ProgrammingError) as e:
+                conn.read_arrow("INSERT INTO t VALUES (1) RETURNING id")
+            assert e.value.code == "read_only"
+            assert conn.read_arrow("SELECT count(*) FROM t").column(0).to_pylist() == [0]
+            for sql in ("SELECT 1 UNION ALL SELECT 2", "SELECT zeroblob(1024)"):
+                with pytest.raises(humemdb.DataError) as e:
+                    conn.read_arrow(sql)
+                assert e.value.code == "too_large"
+
+
+def test_binary_read_never_retries_a_broken_answer(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    calls = []
+
+    def broken(request):
+        calls.append(request)
+        return httpx2.Response(200, headers={"content-type": "application/vnd.apache.arrow.stream"}, content=b"bad")
+
+    with server(tmp_path / "m.db") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            monkeypatch.setattr(conn._http, "send", broken)
+            with pytest.raises(humemdb.InterfaceError, match="missing end marker"):
+                conn.read_arrow("SELECT 1")
+    assert len(calls) == 1

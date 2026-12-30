@@ -1,6 +1,6 @@
 # Server
 
-`humemdb serve` lets several programs and agents share one HumemDB file: one process owns the file, and the others ask it over HTTP with JSON. Added in 0.9.0. The embedded library stays as it is.
+`humemdb serve` lets several programs and agents share one HumemDB file: one process owns the file, and the others ask it over HTTP. Added in 0.9.0. SQL reads can also return [Arrow IPC](#read-sql-as-arrow).
 
 ## Start
 
@@ -151,6 +151,7 @@ What differs on a server:
 | Route | Does |
 |---|---|
 | `POST /v1/sql` | one SQL statement: `{"query": ..., "params": [...]}` |
+| `POST /v1/sql/arrow` | one [read-only SQL statement](#read-sql-as-arrow) with an Arrow IPC answer |
 | `POST /v1/cypher` | one Cypher statement: `{"query": ..., "params": {...}}` |
 | `POST /v1/batch` | several statements as one transaction |
 | `POST /v1/import` | [a file](#import-a-file) or [Arrow data](#import-arrow-data) as one transaction |
@@ -158,7 +159,7 @@ What differs on a server:
 | `POST /mcp` | [tools for agents](#agents-mcp) |
 | `GET /health` | `{"ok": true}` when reads work and writes move; no token, no data |
 
-An answer of one statement has `columns`, `rows`, and `truncated`. An SQL `INSERT`, `UPDATE`, or `DELETE` adds `changes` and `last_insert_rowid`, a Cypher write adds `counters`, and Cypher may add `notices`.
+A JSON answer of one statement has `columns`, `rows`, and `truncated`. An SQL `INSERT`, `UPDATE`, or `DELETE` adds `changes` and `last_insert_rowid`, a Cypher write adds `counters`, and Cypher may add `notices`.
 
 ```http
 POST /v1/cypher
@@ -180,6 +181,24 @@ POST /v1/batch
 ```
 
 `BEGIN`, `COMMIT`, and `ROLLBACK` cannot be sent: a transaction does not stay open across requests. Use a batch.
+
+## Read SQL as Arrow
+
+For a bulk read over HTTP, install `pyarrow` on the client with `uv add pyarrow`. The synchronous server connection's `read_arrow(sql, parameters)` returns a `pyarrow.Table`. For example, export the rows of an existing `document(id, embedding)` table to a local Arrow file.
+
+```console
+>>> import humemdb
+>>> import pyarrow as pa
+>>> from contextlib import closing
+>>> with closing(humemdb.connect("http://127.0.0.1:8080")) as conn:
+...     rows = conn.read_arrow("SELECT id, embedding FROM document WHERE id >= ? ORDER BY id", [100])
+...     with pa.ipc.new_file("documents.arrow", rows.schema) as out:
+...         out.write_table(rows)
+```
+
+Set `HUMEMDB_TOKEN` to a read or write token. The result uses the stored SQL values to choose each column's type. BLOBs, including vector bytes, travel as Arrow binary data. NULLs stay null. An empty or entirely null column has type `null`. The client holds the whole answer in memory.
+
+`POST /v1/sql/arrow` accepts the same JSON request as `/v1/sql`, including lower limits. It only reads, even with a write token or `"read": false`. Success returns an uncompressed Arrow IPC stream with content type `application/vnd.apache.arrow.stream`. Errors use the usual JSON body. If the result exceeds the row or value size limit, the server returns `too_large` (HTTP 413) before sending any rows. The client never retries a request.
 
 ## Import a file
 

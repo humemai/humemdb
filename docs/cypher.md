@@ -1053,12 +1053,20 @@ A vector search walks a graph that links each vector to near ones (DiskANN, as [
 
 - The graph is made when the column holds 256 vectors that are clearly different, and each transaction after that brings it up to date as it commits. The rows of one transaction go into the graph together, on up to eight threads, so 1,000 rows in one transaction take much less time than 1,000 transactions. A search sees the rows of its own transaction: it compares the rows that are not in the graph yet one by one.
 - The commit does that work, so Ctrl-C, a check that stops statements, or a full disk can make the `COMMIT` fail, and then nothing of the transaction is kept.
-- The graph takes space in the file and time on each write. The table keeps the only full copy of a vector: the graph holds one byte for each of its numbers and the links. Before the graph is there, the index keeps up to 255 vectors of its own.
-- Data that changes over time needs no new index. After a change of the embedding model, drop the index, write the new vectors, and create it again: vectors of two models cannot be compared.
+- The graph takes space in the file and time on each write. The table keeps the original vectors. The graph stores codes (8 bits per dimension by default) and links. Before the graph is there, the index keeps up to 255 vectors of its own.
+- Ordinary writes keep the graph current. If the distribution of vectors changes substantially, [check recall before rebuilding](#when-to-rebuild-a-vector-index). After a change of the embedding model, drop the index, write the new vectors, and create it again. Vectors from different models cannot be compared.
 - With `cosine`, a vector of only zeros has no direction and is at distance 1 from every other. The graph puts it last, so a search can leave it out.
 - `CREATE VECTOR INDEX` over rows that are there makes the graph on up to eight threads. Ctrl-C, or a check that stops statements, takes effect only when the graph is done.
 - A database in memory (`:memory:`) has no graph, so every search of it is exact and reads every row.
 - One index covers one column and has one metric, `cosine` or `euclidean` (`l2` in SQL).
+
+### When to rebuild a vector index
+
+The graph chooses a center and scale from a sample of the vectors when it starts. It keeps both as rows change. If a rolling window moves far from that sample, the codes can miss close neighbors before the search ranks candidates by their original vectors. This was especially pronounced with 4-bit codes in [a synthetic test](https://github.com/humemai/humemdb/issues/1252#issuecomment-8227452382).
+
+For representative queries, compare the IDs from the index with an exact scan of the same rows. In SQL, add `+ 0` to the distance expression to force a scan, as in `ORDER BY vector_distance(embedding, ?1, 'l2') + 0 LIMIT 10`. If the fraction of exact neighbors found has fallen below what you need, try a rebuild and repeat the comparison.
+
+In one [transaction](transactions.md), run `DROP INDEX name` and repeat the original `CREATE VECTOR INDEX` statement with the same options. When there are enough distinct vectors, this computes a new center, scale, and codes from the current rows. The table and its IDs stay intact. Repeating `CREATE VECTOR INDEX IF NOT EXISTS` with the same options leaves the existing index in place. The rebuild holds the writer until the transaction ends.
 
 ### A vector index on relationships
 

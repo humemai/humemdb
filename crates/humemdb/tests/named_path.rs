@@ -80,6 +80,72 @@ fn anonymous_steps_survive_with_and_repeated_nodes_keep_their_positions() {
 }
 
 #[test]
+fn bounded_lists_match_the_written_steps_including_reversed_hops() {
+    let db = graph();
+    db.execute("UPDATE KNOWS SET w = 10*src + dst", &[])
+        .unwrap();
+    let run = |steps: &str| {
+        let q = format!(
+            "MATCH p = (a:Person {{id: 4}}){steps}(b:Person)
+            RETURN nodes(p), relationships(p), length(p), b.id ORDER BY b.id"
+        );
+        db.cypher(&q, &[]).unwrap().to_values()
+    };
+    let written = run("<-[:KNOWS]-()<-[:KNOWS]-");
+    assert_eq!(written.len(), 2);
+    assert_eq!(run("<-[:KNOWS*2]-"), written);
+    assert_eq!(run("<-[:KNOWS]-()<-[:KNOWS*1..1]-"), written);
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*0..2]->(b)
+             WITH nodes(p) AS ns, relationships(p) AS rs
+             RETURN ns[0].id, last(ns).id, size(rs) ORDER BY size(rs), last(ns).id";
+    assert_eq!(
+        ints(&db, q),
+        vec![
+            vec![1, 1, 0],
+            vec![1, 2, 1],
+            vec![1, 3, 1],
+            vec![1, 3, 2],
+            vec![1, 4, 2]
+        ]
+    );
+}
+
+#[test]
+fn a_zero_hop_has_one_node_and_a_missing_path_has_no_lists() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 4})-[:KNOWS*0..2]->(b)
+             RETURN nodes(p), [a], relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], rows[0][1]);
+    assert_eq!(rows[0][2], Value::List(vec![]));
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS*1..2]->(b)
+             RETURN nodes(p), relationships(p)";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Null, Value::Null]]
+    );
+}
+
+#[test]
+fn bounded_lists_preserve_repeated_visits_and_refuse_identity_or_write_guesses() {
+    let db = graph();
+    db.execute("INSERT INTO KNOWS(src, dst, w) VALUES (2,1,7)", &[])
+        .unwrap();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*2]->(a)
+             RETURN nodes(p)[0].id, nodes(p)[1].id, nodes(p)[2].id, relationships(p)[1].w";
+    assert_eq!(ints(&db, q), vec![vec![1, 2, 1, 7]]);
+    for q in [
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) RETURN a IN nodes(p)",
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) SET a.name = 'x' RETURN nodes(p)",
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) WITH nodes(p) AS ns RETURN ns[0] = ns[1]",
+    ] {
+        let err = refusal(&db, q);
+        assert!(err.contains("read.named_path"), "{q}: {err}");
+    }
+}
+
+#[test]
 fn named_paths_survive_writes() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'
@@ -478,7 +544,7 @@ fn what_is_not_built_is_refused_with_the_fix() {
             "read.named_path",
         ),
         (
-            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) RETURN nodes(path)",
+            "MATCH path = (a:Person)-[:KNOWS*]->(b:Person) RETURN nodes(path)",
             "read.named_path",
         ),
         (

@@ -499,9 +499,20 @@ pub enum Notice {
     },
 }
 
+/// Hidden list columns produced by the finite alternatives of a named path.
+/// A count alone needs neither column.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PathLists {
+    pub nodes: Option<VarId>,
+    pub relationships: Option<VarId>,
+    /// The node at an intermediate hop can have a different label from either endpoint.
+    pub intermediate: BTreeMap<usize, VarId>,
+}
+
 /// A query with every name resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
+    pub path_lists: BTreeMap<VarId, PathLists>,
     pub clauses: Vec<Clause>,
     pub vars: Vec<Var>,
     /// Parameter names, sorted.
@@ -1160,6 +1171,7 @@ fn resolve_clauses(
         m: mapping,
         vars: Vec::new(),
         fixed_paths: BTreeMap::new(),
+        bounded_paths: BTreeMap::new(),
         search_paths: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
@@ -1266,7 +1278,48 @@ fn resolve_clauses(
             return Err(r.refuse("read.search_clause", span, "remove the path name before the SEARCH pattern and return the ranked node directly"));
         }
     }
+    let mut path_lists = std::mem::take(&mut r.bounded_paths);
+    path_lists.retain(|_, lists| lists.nodes.is_some() || lists.relationships.is_some());
+    if !path_lists.is_empty() {
+        // Lists are computed at MATCH time. A later write could change their properties.
+        if clauses.iter().any(writes_graph) {
+            return Err(r.refuse(
+                "read.named_path",
+                query.span,
+                "read bounded path lists in a separate query from graph writes",
+            ));
+        }
+        for clause in &clauses {
+            let Clause::Match { paths, .. } = clause else {
+                continue;
+            };
+            for path in paths {
+                let Some(lists) = path.var.and_then(|v| path_lists.get_mut(&v)) else {
+                    continue;
+                };
+                if lists.nodes.is_none() {
+                    continue;
+                }
+                for step in path.steps.iter().filter(|s| s.length.is_some()) {
+                    for choice in &step.choices {
+                        if let Some(label) = r.end_labels(choice).1 {
+                            lists.intermediate.entry(label).or_insert_with(|| {
+                                r.push(
+                                    "",
+                                    VarKind::Node {
+                                        labels: vec![label],
+                                    },
+                                    true,
+                                )
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
     let bound = Bound {
+        path_lists,
         clauses,
         vars: r.vars,
         parameters: r.params.into_iter().collect(),
@@ -1559,6 +1612,7 @@ struct Resolver<'a> {
     vars: Vec<Var>,
     /// Node and relationship bindings in traversal order, including anonymous steps.
     fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
+    bounded_paths: BTreeMap<VarId, PathLists>,
     search_paths: Vec<(VarId, Span)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
@@ -3067,6 +3121,13 @@ impl Resolver<'_> {
                 let rels = steps.iter().map(|s| s.rel);
                 self.fixed_paths
                     .insert(v, (nodes.collect(), rels.collect()));
+            } else if let Some(v) = var
+                && !p.shortest
+                && steps
+                    .iter()
+                    .all(|s| !s.length.is_some_and(|len| len.unbounded()))
+            {
+                self.bounded_paths.insert(v, PathLists::default());
             }
             paths.push(Path {
                 start,
@@ -3745,6 +3806,11 @@ impl Resolver<'_> {
         let visible: Vec<(VarId, VarId)> = old
             .values()
             .chain(steps)
+            .chain(
+                old.values()
+                    .filter_map(|v| self.bounded_paths.get(v))
+                    .flat_map(|lists| lists.nodes.iter().chain(&lists.relationships)),
+            )
             .map(|&v| (v, v))
             .chain(ends)
             .collect();
@@ -3842,7 +3908,7 @@ impl Resolver<'_> {
                 e = Expr::Var(it.var);
             } else if aggregating || distinct {
                 // after DISTINCT or an aggregation only the projected columns are in scope
-                if !self.fixed_paths.is_empty() && !scoped(&e, &items, &new) {
+                if !self.no_path_lists() && !scoped(&e, &items, &new) {
                     self.sort_path_sizes(&mut e, &items);
                 }
                 if !scoped(&e, &items, &new)
@@ -4058,7 +4124,7 @@ impl Resolver<'_> {
     /// Keep a conservative answer when several origins are possible.
     fn path_value(&self, e: &Expr) -> Option<PathValue> {
         use PathValue as P;
-        if self.fixed_paths.is_empty() {
+        if self.no_path_lists() {
             return None;
         }
         let value = |x: &Expr| self.path_value(x);
@@ -4597,18 +4663,18 @@ impl Resolver<'_> {
     /// Only direct membership has both the pattern binding and the original
     /// path steps. Property maps alone cannot prove two entities are identical.
     fn path_comparison(&self, op: BinaryOp, a: &Expr, b: &Expr, span: Span) -> Result<(), Error> {
-        if self.fixed_paths.is_empty() || matches!(a, Expr::Null) || matches!(b, Expr::Null) {
+        if self.no_path_lists() || matches!(a, Expr::Null) || matches!(b, Expr::Null) {
             return Ok(());
         }
         if op == BinaryOp::In
-            && matches!(b, Expr::Call(Func::PathList, _))
+            && matches!(b, Expr::Call(Func::PathList, args) if matches!(args[1], Expr::List(_)))
             && matches!(a, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
         {
             return Ok(());
         }
         if self.path_value(a).is_some() || self.path_value(b).is_some() {
             return Err(self.refuse("read.named_path", span,
-                "compare unique key properties or test a pattern variable directly against nodes(p) or relationships(p)"));
+                "compare unique key properties or test membership directly on a path with each step written out"));
         }
         Ok(())
     }
@@ -5148,10 +5214,22 @@ impl Resolver<'_> {
         Ok(Expr::Param(parameter, ty))
     }
 
+    fn no_path_lists(&self) -> bool {
+        self.fixed_paths.is_empty() && self.bounded_paths.is_empty()
+    }
+
     fn path_list(&self, v: VarId, nodes: bool) -> Option<Expr> {
-        let (ns, rs) = self.fixed_paths.get(&v)?;
-        let ids = if nodes { ns } else { rs };
-        let list = Expr::List(ids.iter().copied().map(Expr::Var).collect());
+        let list = if let Some((ns, rs)) = self.fixed_paths.get(&v) {
+            let ids = if nodes { ns } else { rs };
+            Expr::List(ids.iter().copied().map(Expr::Var).collect())
+        } else {
+            let lists = self.bounded_paths.get(&v)?;
+            Expr::Var(if nodes {
+                lists.nodes?
+            } else {
+                lists.relationships?
+            })
+        };
         let present = Expr::IsNull(true, Box::new(Expr::Var(v)));
         Some(Expr::Call(Func::PathList, vec![present, list]))
     }
@@ -5184,7 +5262,7 @@ impl Resolver<'_> {
 
     /// Counts need only the path length. Fixed patterns also bind each element,
     /// so the usual list expressions can read them without another traversal.
-    fn path_function(&self, lower: &str, args: &[ast::Expr]) -> Result<Option<Expr>, Error> {
+    fn path_function(&mut self, lower: &str, args: &[ast::Expr]) -> Result<Option<Expr>, Error> {
         use ast::ExprKind as K;
         let named = |this: &Self, e: &ast::Expr| -> Option<VarId> {
             match &e.kind {
@@ -5221,7 +5299,29 @@ impl Resolver<'_> {
                 let Some(v) = named(self, arg) else {
                     return Ok(None);
                 };
-                self.path_list(v, lower == "nodes")
+                let nodes = lower == "nodes";
+                if let Some(lists) = self.bounded_paths.get(&v)
+                    && (if nodes {
+                        lists.nodes
+                    } else {
+                        lists.relationships
+                    })
+                    .is_none()
+                {
+                    let element = if nodes {
+                        Type::Node
+                    } else {
+                        Type::Relationship
+                    };
+                    let column = self.push("", VarKind::Value(Type::List(Box::new(element))), true);
+                    let lists = self.bounded_paths.get_mut(&v).unwrap();
+                    if nodes {
+                        lists.nodes = Some(column);
+                    } else {
+                        lists.relationships = Some(column);
+                    }
+                }
+                self.path_list(v, nodes)
                     .map(Some)
                     .ok_or_else(|| self.refuse("read.named_path", arg.span, PATH_FIX))
             }

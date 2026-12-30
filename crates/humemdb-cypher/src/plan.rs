@@ -2501,6 +2501,9 @@ impl Planner<'_> {
         // length across alternatives. Share its prefix instead of rendering all pairs of
         // distinct edges for every length (#832). Count branches before sharing them.
         let bounded_walk = alts.len() >= 32
+            && !paths
+                .iter()
+                .any(|p| p.var.is_some_and(|v| self.b.path_lists.contains_key(&v)))
             && self.share_lengths(paths)
             && alts.iter().all(|a| a.labels == alts[0].labels);
         if bounded_walk {
@@ -2630,6 +2633,10 @@ impl Planner<'_> {
                 vars.push(s.node);
             }
             vars.extend(p.var);
+            if let Some(lists) = p.var.and_then(|v| self.b.path_lists.get(&v)) {
+                vars.extend(lists.nodes);
+                vars.extend(lists.relationships);
+            }
             for v in vars {
                 add(v, &mut out);
                 if let VarKind::Relationship {
@@ -3417,8 +3424,29 @@ impl Planner<'_> {
         Layout { id, label, props }
     }
 
-    fn rel_layout(&self, v: VarId, at: &RelAt) -> Layout {
-        let (source, holder, key, _, _) = at;
+    fn path_node(&self, v: VarId, (alias, label): &(String, usize)) -> Result<SExpr, Error> {
+        self.no_point(v, None)?;
+        Ok(as_json(
+            self.entity(v, &self.node_layout(v, alias, *label), false),
+            &Type::Node,
+        ))
+    }
+
+    fn path_rel(
+        &self,
+        v: VarId,
+        source: usize,
+        holder: &str,
+        key: &[SExpr],
+    ) -> Result<SExpr, Error> {
+        self.no_point(v, None)?;
+        Ok(as_json(
+            self.entity(v, &self.rel_layout(v, &source, holder, key), true),
+            &Type::Relationship,
+        ))
+    }
+
+    fn rel_layout(&self, v: VarId, source: &usize, holder: &str, key: &[SExpr]) -> Layout {
         let s = &self.m.relationships[*source];
         let (table, fk) = match &s.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
@@ -3706,6 +3734,7 @@ impl Planner<'_> {
         let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
         // the hops of each path that are known here, and the lengths of its walks
         let mut path_len: BTreeMap<VarId, (i64, Vec<SExpr>)> = BTreeMap::new();
+        let mut path_values = BTreeMap::new();
         // each walk, its alias, and the relationship sources it follows
         let mut walks: Vec<(Plan, String, BTreeSet<usize>)> = Vec::new();
         let neighbours = if paths
@@ -3719,6 +3748,13 @@ impl Planner<'_> {
         };
         let mut k = 0;
         for p in paths {
+            // The joins already have each hop in pattern order. Build only requested lists.
+            let lists = p.var.and_then(|v| self.b.path_lists.get(&v));
+            let mut nodes = Vec::new();
+            let mut rels = Vec::new();
+            if lists.is_some_and(|l| l.nodes.is_some()) {
+                nodes.push(self.path_node(p.start, &node_at[&p.start])?);
+            }
             let mut left = p.start;
             for s in &p.steps {
                 let picks = &alt.picks[k];
@@ -3745,6 +3781,14 @@ impl Planner<'_> {
                     } else {
                         (s.node, left)
                     };
+                    if let Some(lists) = lists {
+                        if lists.nodes.is_some() {
+                            nodes.push(self.path_node(s.node, &r)?);
+                        }
+                        if lists.relationships.is_some() {
+                            rels.push(self.path_rel(s.rel, c.source, &holder, &key)?);
+                        }
+                    }
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
                 } else if let Some(len) = s.length.filter(|len| bounded_walk || len.unbounded()) {
                     let (walk, alias, on) = self.walk(s, left, &l, &r, &neighbours, len.min)?;
@@ -3790,11 +3834,31 @@ impl Planner<'_> {
                         let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
                         held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
+                        if let Some(lists) = lists {
+                            if lists.nodes.is_some() {
+                                let v = if h + 1 == picks.len() {
+                                    s.node
+                                } else {
+                                    lists.intermediate[&next.1]
+                                };
+                                nodes.push(self.path_node(v, &next)?);
+                            }
+                            if lists.relationships.is_some() {
+                                rels.push(self.path_rel(s.rel, c.source, &holder, &key)?);
+                            }
+                        }
                         rows.push((self.m.rel_identity(c.source), key));
                         prev = next;
                     }
                 }
                 left = s.node;
+            }
+            if let Some(lists) = lists {
+                for (column, values) in [(lists.nodes, nodes), (lists.relationships, rels)] {
+                    if let Some(v) = column {
+                        path_values.insert(v, SExpr::Call(SqlFn::JsonArray, values));
+                    }
+                }
             }
         }
         for (i, a) in rows.iter().enumerate() {
@@ -3842,6 +3906,9 @@ impl Planner<'_> {
         let mut items = Vec::new();
         for s in shapes {
             let lay = match &self.b.vars[s.var].kind {
+                VarKind::Value(_) if path_values.contains_key(&s.var) => {
+                    Layout::value(path_values.remove(&s.var).unwrap())
+                }
                 VarKind::Value(_) => {
                     let (hops, walked) = path_len.get(&s.var).cloned().unwrap_or_default();
                     let length = walked.into_iter().fold(SExpr::Int(hops), |sum, d| {
@@ -3849,7 +3916,10 @@ impl Planner<'_> {
                     });
                     Layout::value(length)
                 }
-                VarKind::Relationship { .. } => self.rel_layout(s.var, &rel_at[&s.var]),
+                VarKind::Relationship { .. } => {
+                    let (source, holder, key, _, _) = &rel_at[&s.var];
+                    self.rel_layout(s.var, source, holder, key)
+                }
                 _ => {
                     let (a, l) = node_at
                         .get(&s.var)
@@ -7070,6 +7140,9 @@ impl Planner<'_> {
         let (Some(var), [step]) = (p.var, p.steps.as_slice()) else {
             return Ok(None);
         };
+        if self.b.path_lists.contains_key(&var) {
+            return Ok(None);
+        }
         // a fixed relationship in shortestPath() is the bound 1..1: one path, as in Neo4j
         let Some(len) = step
             .length

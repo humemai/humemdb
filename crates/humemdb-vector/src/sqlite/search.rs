@@ -591,6 +591,24 @@ mod tests {
     }
 
     #[test]
+    fn rescoring_keeps_the_late_neighbor_tied_at_the_fifth_miss() {
+        // After filling the heap, IDs 12 through 16 all miss. ID 1 ties the
+        // last code distance, so even the shorter rule must read its vector.
+        let mut candidates: Vec<_> = (2..=16).map(|id| (id as f32, id)).collect();
+        candidates.push((16.0, 1));
+        let exact: Vec<_> = (1..=10).collect();
+        for floor in [5, Tuning::default().miss_floor] {
+            assert_eq!(rescore(10, floor, candidates.clone()), exact);
+        }
+        candidates.last_mut().unwrap().0 = 17.0;
+        assert_eq!(
+            rescore(10, 5, candidates.clone()),
+            (2..=11).collect::<Vec<_>>()
+        );
+        assert_eq!(rescore(10, Tuning::default().miss_floor, candidates), exact);
+    }
+
+    #[test]
     fn rescoring_keeps_ties_and_resets_after_a_hit() {
         let tied = |last| vec![(0.0, 2), (1.0, 3), (last, 1)];
         assert_eq!(rescore(1, 1, tied(1.0)), [1]);

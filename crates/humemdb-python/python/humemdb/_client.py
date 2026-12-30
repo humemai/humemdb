@@ -679,8 +679,9 @@ class RemoteConnection:
         self._http = httpx2.Client(
             base_url=self.url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            # a request waits its turn for one of the connections without a limit of time
-            timeout=httpx2.Timeout(self._timeout, pool=None),
+            # An Arrow producer can issue another request while holding a connection.
+            # Bound the pool wait too, so simultaneous producers cannot deadlock the pool.
+            timeout=httpx2.Timeout(self._timeout),
             limits=httpx2.Limits(max_connections=32),
             # a proxy of the environment is not asked for this machine
             trust_env=not local,

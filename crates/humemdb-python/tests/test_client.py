@@ -561,7 +561,7 @@ def test_repeated_requests_keep_the_prefix_and_refresh_the_body_and_cookies(monk
         assert request.headers["authorization"] == "Bearer test"
         assert request.headers["content-length"] == str(len(request.content))
         assert request.headers.get("cookie") == (f"step={i}" if i else None)
-        assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": None}
+        assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": 7}
 
 
 def test_a_closed_connection_and_cursor(remote):

@@ -172,11 +172,13 @@ def trial(source, mode, rows, batch, smoke):
                     if running:
                         pids["server"] = running._process.pid
                     before = {name: cpu(pid) for name, pid in pids.items()}
+                    started_ns = time.time_ns()
                     start = time.perf_counter()
                 result = load(db, source, batch)
                 if not smoke:
                     elapsed = time.perf_counter() - start
                     metrics = {
+                        "started_unix_ns": started_ns,
                         "seconds": elapsed,
                         "rows_s": rows / elapsed,
                         "input_mib_s": source.stat().st_size / 2**20 / elapsed,
@@ -253,7 +255,7 @@ def run(root, rows, batch, smoke):
                 if smoke:
                     command.append("--smoke")
                 metrics = json.loads(subprocess.check_output(command))
-                samples[kind, mode].append(metrics)
+                samples[kind, mode].append({k: v for k, v in metrics.items() if k != "started_unix_ns"})
                 print(
                     json.dumps({"format": kind, "mode": mode, "repeat": repeat + 1, "verified": True, **metrics}),
                     flush=True,

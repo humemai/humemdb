@@ -460,6 +460,118 @@ fn comparing_the_codes_and_walking_the_graph_find_the_exact_rows() {
     assert!(found[0] >= 198 && found[1] >= 190, "{found:?} of 200");
 }
 
+#[test]
+fn rebuilding_after_a_shift_refreshes_the_encoding_and_keeps_live_ids() {
+    const CREATE: &str = "CREATE VECTOR INDEX doc_v ON doc(embedding) \
+                          WITH (metric = 'l2', quantization_bits = 4)";
+    let dir = Dir::new("rebuild-shift");
+    let open = || Database::open_with(dir.file(), walking()).unwrap();
+    let db = open();
+    let point = |x: f32| {
+        let mut v = [0.0; DIM];
+        v[0] = x;
+        blob(&v)
+    };
+    let encoding = |db: &Database| {
+        let meta = |key: &str| {
+            db.query(
+                "SELECT v FROM humemdb_vector_doc_v_meta WHERE k = ?1",
+                &[key.into()],
+            )
+            .unwrap()
+            .to_values()[0][0]
+                .clone()
+        };
+        assert_eq!(meta("bits"), Value::Integer(4));
+        let Value::Blob(center) = meta("center") else {
+            panic!("missing graph center");
+        };
+        let Value::Real(scale) = meta("scale") else {
+            panic!("missing graph scale");
+        };
+        (humemdb_vector_form::decode(&center).unwrap()[0], scale)
+    };
+    db.execute_batch("CREATE TABLE doc(id INTEGER PRIMARY KEY, embedding BLOB)")
+        .unwrap();
+    let fill = |offset: f32, step: f32, replacement: i64| {
+        db.transaction(|tx| {
+            tx.execute("DELETE FROM doc", &[])?;
+            for id in 1..=300_i64 {
+                let key = if id == 151 { replacement } else { id };
+                tx.execute(
+                    "INSERT INTO doc VALUES (?1, ?2)",
+                    &[key.into(), point(offset + step * id as f32)],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    fill(0.0, 1.0, 151);
+    db.execute(CREATE, &[]).unwrap();
+    let original = encoding(&db);
+    // Double the spread, move the window, and replace one key at the same position.
+    fill(1000.0, 2.0, 900);
+    assert_eq!(encoding(&db), original);
+    let rows = |db: &Database| {
+        db.query("SELECT id, embedding FROM doc ORDER BY id", &[])
+            .unwrap()
+            .to_values()
+    };
+    let live = rows(&db);
+    let code = |db: &Database| {
+        db.query(
+            "SELECT code FROM humemdb_vector_doc_v_code WHERE id = 150",
+            &[],
+        )
+        .unwrap()
+        .to_values()
+    };
+    let old_code = code(&db);
+    assert_eq!(old_code.len(), 1);
+    db.transaction(|tx| {
+        tx.execute("DROP INDEX doc_v", &[])?;
+        tx.execute(CREATE, &[])?;
+        Ok(())
+    })
+    .unwrap();
+    let refreshed = encoding(&db);
+    assert!((1000.0..1600.0).contains(&refreshed.0));
+    assert!(refreshed.1 < original.1);
+    let new_code = code(&db);
+    assert_eq!(new_code.len(), 1);
+    assert_ne!(new_code, old_code);
+    let check = |db: &Database| {
+        assert_eq!(encoding(db), refreshed);
+        assert_eq!(code(db), new_code);
+        assert_eq!(rows(db), live);
+        let codes = db
+            .query(
+                "SELECT id FROM humemdb_vector_doc_v_code WHERE slot <> 0 ORDER BY id",
+                &[],
+            )
+            .unwrap()
+            .to_values();
+        let ids = |rows: &[Vec<Value>]| rows.iter().map(|row| id(&row[0])).collect::<Vec<_>>();
+        assert_eq!(ids(&codes), ids(&live));
+        let search = |sql: &str| db.query(sql, &[point(1301.25)]).unwrap().to_values();
+        let exact =
+            search("SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'l2') + 0 LIMIT 2");
+        assert_eq!(
+            exact,
+            vec![vec![Value::Integer(900)], vec![Value::Integer(150)]]
+        );
+        let before = humemdb_vector::compared_all();
+        let found =
+            search("SELECT id FROM doc ORDER BY vector_distance(embedding, ?1, 'l2') LIMIT 2");
+        assert_eq!(found, exact);
+        assert_eq!(humemdb_vector::compared_all(), before);
+    };
+    check(&db);
+    drop(db);
+    check(&open());
+}
+
 /// Follow both ends of a move, including a reader that cached the graph before the writes.
 #[test]
 fn moving_deleting_and_reusing_an_id_survives_reopen() {

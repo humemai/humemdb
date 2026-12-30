@@ -2383,29 +2383,55 @@ impl Planner<'_> {
         for (v, lay) in lays {
             self.cols.entry(v).or_insert(lay);
         }
-        let mut f = filter.map(|f| self.value(f)).transpose()?;
-        // A filter on a list may raise a conversion error. SQLite can push a
-        // right-only predicate into every UNION arm before the earlier MATCH
-        // has restricted it. Keep the join keys available for index lookups,
-        // and evaluate this filter only after those keys agree.
-        if !on.is_empty()
-            && let Some(predicate) = filter
-            && paths
-                .iter()
-                .filter_map(|p| p.var.and_then(|v| self.b.path_lists.get(&v)))
-                .any(|l| {
-                    l.nodes
-                        .iter()
-                        .chain(&l.relationships)
-                        .any(|&v| crate::resolve::mentions(predicate, v))
-                })
-        {
-            f = f.map(|predicate| SExpr::Case {
-                subject: None,
-                branches: vec![(and(on.clone()), predicate)],
-                otherwise: None,
-            });
+        // SQLite can push a predicate from a later WITH into every UNION
+        // arm. Make the presence test used by PathList depend on the join
+        // keys, so an unrelated row cannot raise a conversion error.
+        let mut lists = Vec::new();
+        for v in paths.iter().filter_map(|p| p.var) {
+            if let Some(cols) = self.b.path_lists.get(&v) {
+                lists.extend(cols.nodes);
+                lists.extend(cols.relationships);
+                if !on.is_empty() {
+                    let length = self.layout(v)?.id.clone();
+                    self.cols.insert(
+                        v,
+                        Layout::value(SExpr::Case {
+                            subject: None,
+                            branches: vec![(and(on.clone()), length)],
+                            otherwise: None,
+                        }),
+                    );
+                }
+            }
         }
+        let f = match filter {
+            Some(predicate) if !lists.is_empty() => {
+                // A WHERE can supply the join itself. Evaluate its other
+                // conjuncts first, even if SQLite would reorder them.
+                let mut terms = Vec::new();
+                conjuncts(predicate, &mut terms);
+                let (late, early): (Vec<_>, Vec<_>) = terms
+                    .into_iter()
+                    .partition(|term| lists.iter().any(|&v| crate::resolve::mentions(term, v)));
+                Some(if late.is_empty() || early.is_empty() {
+                    self.value(predicate)?
+                } else {
+                    let mut group = |terms: Vec<&Expr>| {
+                        terms
+                            .into_iter()
+                            .map(|t| self.value(t))
+                            .collect::<Result<Vec<_>, _>>()
+                            .map(and)
+                    };
+                    SExpr::Case {
+                        subject: None,
+                        branches: vec![(group(early)?, group(late)?)],
+                        otherwise: None,
+                    }
+                })
+            }
+            _ => filter.map(|f| self.value(f)).transpose()?,
+        };
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)

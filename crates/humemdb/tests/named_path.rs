@@ -237,6 +237,29 @@ fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
                 vec![Value::Integer(2), Value::Null]
             ]
         );
+        for (q, expected) in [
+            (
+                "MATCH (x:Doc) WHERE x.id < 3 OPTIONAL MATCH p = (a:Doc)-[:K*1..2]->(b)
+              WHERE a.id = x.id AND nodes(p)[0].id = 1 RETURN x.id, b.id ORDER BY x.id",
+                2,
+            ),
+            (
+                "MATCH (a:Doc) WHERE a.id < 3 MATCH p = (a)-[:K*1..2]->(b)
+              WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
+                "MATCH p = (a:Doc)-[:K*1..2]->(b)
+              WHERE a.id + b.id < 5 AND nodes(p)[0].id = 1 RETURN a.id",
+                1,
+            ),
+        ] {
+            let rows = db
+                .cypher(q, &[])
+                .unwrap_or_else(|e| panic!("{ty}: {q}: {e}"))
+                .to_values();
+            assert_eq!(rows.len(), expected, "{ty}: {q}");
+        }
         let q = "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b) RETURN nodes(p)";
         let error = refusal(&db, q);
         assert!(error.contains("a path list cannot hold"), "{ty}: {error}");

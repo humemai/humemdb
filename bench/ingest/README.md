@@ -4,10 +4,10 @@ Run from the repository root on Linux with Python 3.11 or later. Set `TMPDIR` to
 
 ```sh
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -I bench/ingest/ingest.py --smoke
-uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -m unittest discover -s bench/ingest
+uv run --offline --no-project --python 3.14 --with numpy==2.6.0 --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -m unittest discover -s bench/ingest
 ```
 
-The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job. The kit caps the row count at 250,000 to keep each vector upload within the 1 GiB request limit.
+The unit tests include the NumPy fixtures below and use Python 3.14. The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job. The kit caps the row count at 250,000 to keep each vector upload within the 1 GiB request limit.
 
 ```sh
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -I bench/ingest/ingest.py --rows 100000 --batch 2048 > ingest.jsonl
@@ -57,6 +57,27 @@ Add `--bypass` to the [paired command](#comparing-methods) for four vector compa
 Each input contains 8,192 IDs with 768 finite float32 values each. Parquet uses four row groups and a single output batch. All SQL paths check finiteness in NumPy. Both bulk helpers check it in Rust. Both readers use the Parquet library from PyArrow. The direct reader uses its low-level column API and Arrow file I/O, skipping the intermediate Arrow arrays. Every process imports the same dependencies.
 
 The `decoder` case holds the write API fixed and includes both reading and inserting. Reader validation and allocation still differ. The other cases compare whole APIs. In particular, HTTP `executemany` sends JSON with base64 blobs and a SQL statement per row in one request. The bulk helpers send binary Arrow IPC. These measurements do not isolate serialization cost or predict the speed of a dedicated server endpoint for Parquet files.
+
+## Comparing Parquet decoders with one Rust writer
+
+[Experiment #1250](https://github.com/humemai/humemdb/issues/1250) compares `import_parquet` (A) with a fixture-only C++ column reader feeding Rust `RowSource` (B). Both use the same embedded Python binding and database writer. The experiment adds a private method only to a disposable source copy. Use generated inputs only. The reader assumes their schema and rejects many valid Parquet files.
+
+On Linux x86-64, use the repository Rust toolchain, g++ with C++20, and a fresh directory on SSD. Run from the repository root in Bash. The installed package supplies Python metadata. The local build supplies the code for both arms.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+kit=bench/ingest/same_writer
+envcmd=(uv run --no-project --python 3.14 --with humemdb==0.10.0 --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4)
+git archive --format=tar.gz HEAD > "$work/source.tar.gz"
+"${envcmd[@]}" bash "$kit/build.sh" "$work/source.tar.gz" "$work/tree"
+export PYTHONPATH="$work/tree/crates/humemdb-python/python"
+LD_LIBRARY_PATH=$("${envcmd[@]}" python -I -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LD_LIBRARY_PATH
+"${envcmd[@]}" python -s "$kit/compare.py" --smoke
+```
+
+The smoke checks integers, nullable dictionary strings, and float32 vectors. Both paths must reject a duplicate in the final row and preserve the original rows after reopen. Remove `--smoke` for the [paired protocol](#comparing-methods). Keep `verified_rollback` records separate from timing. Each fresh process hashes the input to warm it, measures file open through commit, then verifies every row and database integrity. RSS includes process startup. A B/A elapsed ratio below one favors B. Check the same-method controls before interpreting a difference.
 
 ## Comparing general Parquet readers
 

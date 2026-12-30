@@ -57,6 +57,6 @@ HumemDB is in early development. Check the [release notes](CHANGELOG.md) before 
 
 ## Development
 
-[Build and test](CONTRIBUTING.md) · [Rust crates](crates/) · [Benchmarks](bench/) · [Bulk import benchmark](bench/ingest/) · [Design decisions](docs/README.md) · [Milestones](https://github.com/humemai/humemdb/milestones)
+[Build and test](CONTRIBUTING.md) · [Rust crates](crates/) · [Benchmarks](bench/) · [Bulk import benchmarks](bench/ingest/) · [Design decisions](docs/README.md) · [Milestones](https://github.com/humemai/humemdb/milestones)
 
 [Apache-2.0 license](LICENSE) · [Citation](CITATION.cff)

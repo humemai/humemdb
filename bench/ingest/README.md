@@ -22,3 +22,23 @@ Each trial uses a fresh process, empty database, and precreated table with a pri
 Timing starts before opening the input and stops when the single atomic import returns after commit. This includes decoding, Arrow conversion, HTTP staging and transfer, and server work. Setup, shutdown, and checks are outside the timer. A second import with a new ID followed by a duplicate must fail and leave the new ID absent. The script then reopens the database locally and checks the row count and every value, including exact vector bytes. Any failure stops the run before summaries.
 
 The JSON Lines output includes each timed import’s start (Unix nanoseconds), duration (seconds), host, affinity, available cgroup limits, versions, server options, and input hashes. Record the job's hardware and parent limits alongside it. Each format has three trials per mode, alternating which mode runs first. Summaries give the median and range of individual measurements. Input MiB/s uses the source file length, excluding HTTP framing and any expanded Arrow stream. Client CPU includes all embedded work. HTTP server CPU uses the child process's user and system ticks. RSS is each process's high-water mark through import, including startup. The optional scope peak is the cgroup's cumulative memory peak for the whole run, including generation, verification, and file cache.
+
+## Comparing methods
+
+Use [methods.py](methods.py) with a Linux build containing [the bulk helpers](../../crates/humemdb-python/python/humemdb/bulk.py). The published 0.10.0 wheel predates these helpers. Set `WHEEL` to the absolute path of the wheel under test and record its SHA-256 and source revision.
+
+```sh
+uv run --offline --no-project --python 3.14 --with "$WHEEL" --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4 python -I bench/ingest/methods.py --smoke
+```
+
+Omit `--smoke` for timing. Save stdout as JSON Lines. Use local SSD scratch and set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`. Record host telemetry and the joint CPU and memory limits for the client and any server. Keep ordinary shared runs together and report overlap.
+
+| Input | A | B |
+| --- | --- | --- |
+| 8,192 in-memory NumPy vectors | `executemany` with packed bytes per row | `import_numpy` |
+| 100,000 CSV rows | PyArrow `open_csv` with explicit types, then `import_arrow` | `import_file` |
+| 65,536 Parquet vectors | `import_parquet` with 65,536 rows per batch | Same with 2,048 |
+
+Both vector cases use 768 float32 components. The generated data repeats values and compresses unusually well. Matrix timing begins with the IDs and matrix in memory. File timing includes opening and decoding after requesting eviction. Each method includes conversion and one commit in a fresh database. Each trial checks a duplicate rollback with the same method and verifies every value after reopen. HTTP counts application body bytes in both directions, excluding headers and framing. RSS includes process startup. Client and server peaks can occur at different times.
+
+For each input and mode separately, divide the sum of the two B times by the sum of the two A times within each ABBA block. Start with three blocks. Add two if the direction is inconsistent, any ratio equals one, or the largest ratio exceeds 1.10 times the smallest. Report the median and range across all blocks. A failed trial stops the run. The seven-row smoke runs each method once without timings.

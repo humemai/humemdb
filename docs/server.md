@@ -205,6 +205,8 @@ The server can reject an upload before reading the whole body, for example when 
 
 For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. The client reads any object with `__arrow_c_stream__`, splits large batches by row count and size, and sends each part in HTTP chunks. It buffers the current part and its IPC messages in memory and needs no temporary file. The producer controls the size of its own batches.
 
+Producing batches now takes place during the upload. Once the request starts it occupies one of the four import slots, and production time counts toward the server’s `--time-limit`. For a slow source, prepare the data before calling `import_arrow` or configure a longer server limit.
+
 The server stages the upload in a private temporary file and starts the import only after receiving the complete body. If the producer fails, the client leaves the upload unfinished and nothing is imported. A lost response after a complete upload can leave the outcome unknown. Check the database before retrying. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
 
 For HTTP, send `POST /v1/import?format=arrow&table=person&key=id` with a write token and an uncompressed Arrow IPC stream (metadata version 5, with its end marker) in the body. The stream must use the server's byte order. It can replace a dictionary with a new one. Dictionary deltas are refused. The request size and time limits apply as for a file.

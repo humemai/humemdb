@@ -22,7 +22,11 @@ import pyarrow.parquet as pq
 from humemdb.bulk import import_numpy, import_parquet
 from humemdb.testing import server
 
-import ingest
+# The paired driver runs in isolated mode. Import only the sibling benchmark from here.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ingest  # noqa: E402
+
+sys.path.pop(0)
 
 ROWS = {"matrix": 8192, "csv": 100000, "parquet": 65536}
 METHODS = {"matrix": ("executemany", "import_numpy"), "csv": ("open_csv", "import_file"), "parquet": ("65536", "2048")}
@@ -172,7 +176,7 @@ def run(root, smoke):
                     if not smoke and kind != "matrix":
                         with source.open("rb") as file:
                             os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                    args = [sys.executable, __file__, "--trial", str(source), mode, method, str(rows)]
+                    args = [sys.executable, "-I", __file__, "--trial", str(source), mode, method, str(rows)]
                     if smoke:
                         args.append("--smoke")
                     result = json.loads(subprocess.check_output(args))

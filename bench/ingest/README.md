@@ -28,7 +28,7 @@ The JSON Lines output includes each timed import’s start (Unix nanoseconds), d
 Use [methods.py](methods.py) with a Linux build containing [the bulk helpers](../../crates/humemdb-python/python/humemdb/bulk.py). The published 0.10.0 wheel predates these helpers. Set `WHEEL` to the absolute path of the wheel under test and record its SHA-256 and source revision.
 
 ```sh
-uv run --offline --no-project --python 3.14 --with "$WHEEL" --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4 python bench/ingest/methods.py --smoke
+uv run --offline --no-project --python 3.14 --with "$WHEEL" --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4 python -I bench/ingest/methods.py --smoke
 ```
 
 Omit `--smoke` for timing. Save stdout as JSON Lines. Use local SSD scratch and set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`. Record host telemetry and the joint CPU and memory limits for the client and any server. Keep ordinary shared runs together and report overlap.

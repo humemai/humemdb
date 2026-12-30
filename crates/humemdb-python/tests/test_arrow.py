@@ -226,6 +226,8 @@ def test_binary_read_matches_embedded(tmp_path):
         expected = pa.table(local.execute(sql, params))
     with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
         assert conn.read_arrow(sql, params).equals(expected)
+        for blank in ("", "  -- nothing\n", "\ufeff /* comment */"):
+            assert conn.read_arrow(blank).equals(pa.table({}))
         assert conn.read_arrow("SELECT id FROM t WHERE 0").num_rows == 0
         assert conn.read_arrow("SELECT x'' AS b, NULL AS n").to_pylist() == [{"b": b"", "n": None}]
         assert conn.read("SELECT v FROM t ORDER BY id").fetchall() == [(b"\0\0\x80?\0\0\0@",), (None,)]
@@ -239,6 +241,7 @@ def test_binary_read_never_writes_and_refuses_partial_results(tmp_path):
             with pytest.raises(humemdb.ProgrammingError) as e:
                 conn.read_arrow("INSERT INTO t VALUES (1) RETURNING id")
             assert e.value.code == "read_only"
+            assert "/v1/sql" in e.value.fix and "execute" in e.value.fix
             assert conn.read_arrow("SELECT count(*) FROM t").column(0).to_pylist() == [0]
             for sql in ("SELECT 1 UNION ALL SELECT 2", "SELECT zeroblob(1024)"):
                 with pytest.raises(humemdb.DataError) as e:

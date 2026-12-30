@@ -555,7 +555,13 @@ async fn sql_arrow(State(s): State<Arc<Server>>, request: Request) -> Result<Res
                 Err(e) if engine::writes(&e) && access == Access::Read => {
                     return Err(Failure::read_token());
                 }
-                Err(e) if engine::writes(&e) => return Err(Failure::only_read()),
+                Err(e) if engine::writes(&e) => {
+                    return Err(Failure::new(
+                        "read_only",
+                        "the Arrow route only reads; nothing was written",
+                    )
+                    .fix("use POST /v1/sql or conn.execute() to write"));
+                }
                 Err(e) => return Err(s.failure(&e)),
             };
             if rows.truncated {

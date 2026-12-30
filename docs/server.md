@@ -138,7 +138,7 @@ What differs on a server:
 | `limits()` | not used: [the limits of the server](#limits) hold |
 | `explain()`, `advise()`, `enable_checksums()`, `executescript()` | raise: run them on the file while no server has it |
 | `engine` of a cursor or result | None |
-| Arrow from a cursor or result | raises: use `fetchall()` or `data()` |
+| Arrow from a cursor or result | use [`read_arrow()`](#read-sql-as-arrow) for synchronous SQL reads, or `fetchall()` or `data()` for Python values |
 | `import_file` | sends the local file to the server for [one import](#import-a-file) |
 | `import_arrow` | sends an [Arrow IPC stream](#import-arrow-data) using `pyarrow` on the client |
 

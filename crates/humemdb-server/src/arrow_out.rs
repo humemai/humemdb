@@ -20,6 +20,7 @@
 //! decimal, lists and maps as JSON), or `binary` when one of the values is a blob (text as its
 //! UTF-8 bytes). NULL is a null in every type.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -250,28 +251,59 @@ fn text(v: CellRef<'_>) -> String {
     }
 }
 
+/// The byte builders panic if an offset exceeds i32::MAX. Check the actual encoded bytes
+/// before each append, including quotes and escapes in JSON.
+fn variable_array(
+    kind: &Kind,
+    values: &[CellRef<'_>],
+    limit: usize,
+) -> Result<ArrayRef, ArrowError> {
+    let check = |used: usize, added: usize| {
+        if used.saturating_add(added) > limit {
+            return Err(ArrowError::ComputeError(
+                "an Arrow column exceeds its byte limit".into(),
+            ));
+        }
+        Ok(())
+    };
+    if *kind == Kind::Bytes {
+        let mut b = BinaryBuilder::with_capacity(values.len(), 0);
+        for v in values {
+            let bytes = match *v {
+                CellRef::Null => {
+                    b.append_null();
+                    continue;
+                }
+                CellRef::Blob(x) => Cow::Borrowed(x),
+                CellRef::Text(s) => Cow::Borrowed(s.as_bytes()),
+                v => Cow::Owned(text(v).into_bytes()),
+            };
+            check(b.values_slice().len(), bytes.len())?;
+            b.append_value(bytes);
+        }
+        return Ok(Arc::new(b.finish()));
+    }
+    let mut b = StringBuilder::with_capacity(values.len(), 0);
+    for v in values {
+        let s = match *v {
+            CellRef::Null => {
+                b.append_null();
+                continue;
+            }
+            v if *kind == Kind::Json => Cow::Owned(v.to_json().to_string()),
+            CellRef::Text(s) => Cow::Borrowed(s),
+            v => Cow::Owned(text(v)),
+        };
+        check(b.values_slice().len(), s.len())?;
+        b.append_value(s);
+    }
+    Ok(Arc::new(b.finish()))
+}
+
 /// The column of `values` as an array of type `kind`. A value that does not fit is a null; the
 /// callers choose `kind` so that every value fits.
 fn array(kind: &Kind, values: &[CellRef<'_>]) -> Result<ArrayRef, ArrowError> {
     let n = values.len();
-    // Binary and string arrays use signed 32-bit offsets. Check before the builder
-    // can overflow on a result larger than the default answer limit.
-    let mut size = 0usize;
-    if matches!(kind, Kind::Bytes | Kind::Text | Kind::Json) {
-        for v in values {
-            size = size.saturating_add(match *v {
-                CellRef::Null => 0,
-                CellRef::Blob(b) => b.len(),
-                CellRef::Text(s) => s.len(),
-                _ => text(*v).len(),
-            });
-            if size > i32::MAX as usize {
-                return Err(ArrowError::ComputeError(
-                    "an Arrow column exceeds 2^31 bytes".into(),
-                ));
-            }
-        }
-    }
     Ok(match kind {
         Kind::Null => Arc::new(NullArray::new(n)),
         Kind::Boolean => {
@@ -305,29 +337,7 @@ fn array(kind: &Kind, values: &[CellRef<'_>]) -> Result<ArrayRef, ArrowError> {
             }
             Arc::new(b.finish())
         }
-        Kind::Text | Kind::Json => {
-            let mut b = StringBuilder::with_capacity(n, size);
-            for v in values {
-                match *v {
-                    CellRef::Null => b.append_null(),
-                    v if *kind == Kind::Json => b.append_value(v.to_json().to_string()),
-                    CellRef::Text(s) => b.append_value(s),
-                    v => b.append_value(text(v)),
-                }
-            }
-            Arc::new(b.finish())
-        }
-        Kind::Bytes => {
-            let mut b = BinaryBuilder::with_capacity(n, size);
-            for v in values {
-                match *v {
-                    CellRef::Null => b.append_null(),
-                    CellRef::Blob(x) => b.append_value(x),
-                    v => b.append_value(text(v).as_bytes()),
-                }
-            }
-            Arc::new(b.finish())
-        }
+        Kind::Text | Kind::Json | Kind::Bytes => variable_array(kind, values, i32::MAX as usize)?,
         Kind::Date => {
             let mut b = Date32Builder::with_capacity(n);
             for v in values {
@@ -469,4 +479,32 @@ pub fn cypher(columns: &[String], types: &[Type], rows: &Rows) -> Result<Table, 
     table(columns, rows, 0, |i, values| {
         cypher_kind(types.get(i).unwrap_or(&Type::Any), values)
     })
+}
+
+#[test]
+fn variable_columns_count_the_encoded_bytes_before_appending() {
+    for (kind, values, bytes) in [
+        (
+            Kind::Text,
+            [CellRef::Text("é"), CellRef::Null, CellRef::Integer(42)],
+            4,
+        ),
+        (
+            Kind::Bytes,
+            [
+                CellRef::Blob(b"\x00\xff"),
+                CellRef::Null,
+                CellRef::Text("é"),
+            ],
+            4,
+        ),
+        (
+            Kind::Json,
+            [CellRef::Text("\n\""), CellRef::Null, CellRef::Integer(42)],
+            8,
+        ),
+    ] {
+        assert!(variable_array(&kind, &values, bytes).is_ok());
+        assert!(variable_array(&kind, &values, bytes - 1).is_err());
+    }
 }

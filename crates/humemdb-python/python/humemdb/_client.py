@@ -761,6 +761,8 @@ class RemoteConnection:
             import pyarrow as pa
         except ImportError:
             raise _unsupported("read_arrow()", "run `uv add pyarrow` for Arrow reads over a server") from None
+        if BLANKS.fullmatch(sql):
+            return pa.table({})
         data = self._request("POST", "v1/sql/arrow", {"query": sql, "params": _encode(_sql_params(parameters))})
         # Arrow permits EOF at a message boundary. Require the server's explicit end marker
         # so a missing batch cannot be mistaken for an empty answer.
@@ -787,7 +789,7 @@ class RemoteConnection:
         # checked before the statement runs, so that a write is never done and then refused
         if vectors == "numpy":
             try:
-                __import__("numpy")
+                import numpy  # noqa: F401
             except ImportError:
                 raise refusal(
                     embedded.ProgrammingError,

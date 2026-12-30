@@ -289,3 +289,11 @@ def test_binary_read_never_retries_a_broken_answer(tmp_path, monkeypatch):
             with pytest.raises(humemdb.InterfaceError, match="missing end marker"):
                 conn.read_arrow("SELECT 1")
     assert len(calls) == 1
+
+
+def test_read_arrow_uses_only_the_read_snapshot(path, pa):
+    with contextlib.closing(humemdb.connect(path)) as writer, contextlib.closing(humemdb.connect(path)) as reader:
+        writer.execute("CREATE TABLE t(id INTEGER)")
+        with writer.transaction():
+            assert reader.read_arrow("/* report */ SELECT 1 AS n").to_pylist() == [{"n": 1}]
+            assert reader.read_arrow("SELECT id FROM t").schema.types == [pa.null()]

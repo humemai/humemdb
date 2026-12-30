@@ -1909,7 +1909,10 @@ impl Connection {
                 e
             }
         })?;
-        let cursor = Self::read(slf, py, sql, parameters)?;
+        let mut cursor = Self::read(slf, py, sql, parameters)?;
+        // As on HTTP, infer types only from the returned rows. Preparing the SQL again to
+        // ask for declared types could require the writer or observe a different schema.
+        cursor.sql = None;
         if cursor.rows.truncated {
             return Err(error(
                 py,

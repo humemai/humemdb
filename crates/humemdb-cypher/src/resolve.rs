@@ -2987,7 +2987,7 @@ impl Resolver<'_> {
             self.scope.insert(s.variable.text.clone(), id);
             id
         } else {
-            let (paths, _) = self.bind_paths(&mc.patterns, false)?;
+            let (paths, _) = self.bind_paths(&mc.patterns, false, true)?;
             if let Some(v) = paths[0].var {
                 self.search_paths.push((v, pattern.span));
             }
@@ -3052,7 +3052,7 @@ impl Resolver<'_> {
             return Ok(vec![self.search_subclause(mc, s)?]);
         }
         let known = self.vars.len();
-        let (paths, mut filter) = self.bind_paths(&mc.patterns, false)?;
+        let (paths, mut filter) = self.bind_paths(&mc.patterns, false, true)?;
         if let Some(w) = &mc.where_clause {
             let f = self.expr(w, false)?;
             self.predicate(&f, w.span)?;
@@ -3075,6 +3075,7 @@ impl Resolver<'_> {
         &mut self,
         patterns: &[ast::PathPattern],
         predicate: bool,
+        top_level: bool,
     ) -> Result<(Vec<Path>, Vec<Expr>), Error> {
         let mut labels: Labels = BTreeMap::new();
         let mut fresh: Vec<(VarId, Span)> = Vec::new();
@@ -3153,6 +3154,7 @@ impl Resolver<'_> {
                 self.fixed_paths
                     .insert(v, (nodes.collect(), rels.collect()));
             } else if let Some(v) = var
+                && top_level
                 && !p.shortest
                 && steps
                     .iter()
@@ -3603,7 +3605,8 @@ impl Resolver<'_> {
     ) -> Result<Expr, Error> {
         let first = self.vars.len();
         let scope = self.scope.clone();
-        let (paths, mut filter) = self.bind_paths(patterns, predicate)?;
+        // Only a top-level MATCH has columns for materialized bounded lists.
+        let (paths, mut filter) = self.bind_paths(patterns, predicate, false)?;
         if let Some(w) = where_clause {
             let f = self.expr(w, false)?;
             self.predicate(&f, w.span)?;

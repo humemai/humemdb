@@ -506,6 +506,8 @@ pub enum SqlFn {
     VectorEuclidean,
     /// A vector column as the JSON list it holds (`functions::VECTOR_TEXT`).
     VectorText,
+    /// Validate the stored bytes before decoding a vector for a path list.
+    VectorReadable,
     /// A list read beside a vector column, as the column reads (`functions::VECTOR_LIST`).
     VectorList(VectorType),
     /// A list beside a vector whose precision varies by row.
@@ -3482,26 +3484,44 @@ impl Planner<'_> {
     fn path_item(&self, v: VarId, lay: Layout, rel: bool) -> Result<PathItem, Error> {
         self.no_point(v, None)?;
         let mut guards = Vec::new();
+        let json_or_null = |prop: &SExpr| {
+            SExpr::Binary(
+                SqlOp::Or,
+                Box::new(SExpr::IsNull(false, Box::new(prop.clone()))),
+                Box::new(SExpr::Call(
+                    SqlFn::JsonValid,
+                    vec![prop.clone(), SExpr::Int(10)],
+                )),
+            )
+        };
+        let non_blob = |prop: &SExpr| {
+            SExpr::Not(Box::new(eq(
+                SExpr::Call(SqlFn::TypeOf, vec![prop.clone()]),
+                SExpr::Str("blob".into()),
+            )))
+        };
+        for (name, value) in &lay.props {
+            if name == OPEN_PROPS {
+                guards.push(json_or_null(value));
+            } else if name == OPEN_KIND {
+                guards.push(non_blob(value));
+            }
+        }
+        if rel && !matches!(lay.label, SExpr::Str(_)) {
+            guards.push(non_blob(&lay.label));
+        }
         for (name, ty) in self.b.properties(self.m, v) {
             let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name) else {
                 continue;
             };
             // SQLite does not enforce column types. A blob can be stored in a
             // text column, and json() can fail on malformed text.
-            guards.push(if ty == Type::Json {
-                SExpr::Binary(
-                    SqlOp::Or,
-                    Box::new(SExpr::IsNull(false, Box::new(prop.clone()))),
-                    Box::new(SExpr::Call(
-                        SqlFn::JsonValid,
-                        vec![prop.clone(), SExpr::Int(10)],
-                    )),
-                )
+            guards.push(if let SExpr::Call(SqlFn::VectorText, args) = prop {
+                SExpr::Call(SqlFn::VectorReadable, args.clone())
+            } else if ty == Type::Json {
+                json_or_null(prop)
             } else {
-                SExpr::Not(Box::new(eq(
-                    SExpr::Call(SqlFn::TypeOf, vec![prop.clone()]),
-                    SExpr::Str("blob".into()),
-                )))
+                non_blob(prop)
             });
         }
         let value = as_json(self.entity(v, &lay, rel), &Type::Map);
@@ -6586,7 +6606,7 @@ impl Planner<'_> {
                 let mut list = self.value(&args[1])?;
                 if matches!(args[1], Expr::Var(_)) {
                     let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
-                        "a path list cannot hold a binary property or invalid JSON. Return the endpoints or length instead".into()
+                        "a path list cannot hold a binary property, invalid JSON, or a malformed vector. Return the endpoints or length instead".into()
                     )]);
                     list = SExpr::Call(SqlFn::Coalesce, vec![list, fail]);
                 }

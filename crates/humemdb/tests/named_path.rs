@@ -136,6 +136,8 @@ fn bounded_lists_preserve_repeated_visits_and_refuse_identity_or_write_guesses()
              RETURN nodes(p)[0].id, nodes(p)[1].id, nodes(p)[2].id, relationships(p)[1].w";
     assert_eq!(ints(&db, q), vec![vec![1, 2, 1, 7]]);
     for q in [
+        "MATCH (a:Person) WHERE EXISTS { MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE nodes(p)[0].id = 1 } RETURN a.id",
+        "MATCH (a:Person) RETURN COUNT { MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE relationships(p)[0].w = 1 }",
         "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) RETURN a IN nodes(p)",
         "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) SET a.name = 'x' RETURN nodes(p)",
         "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) WITH nodes(p) AS ns RETURN ns[0] = ns[1]",
@@ -192,14 +194,23 @@ fn optional_bounded_lists_do_not_encode_unrelated_blobs() {
 
 #[test]
 fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
-    for (ty, value) in [("TEXT", "x'FF'"), ("JSON", "'oops'"), ("BLOB", "x'FE'")] {
+    for (ty, value, mapping) in [
+        ("TEXT", "x'FF'", ""),
+        ("JSON", "'oops'", ""),
+        ("BLOB", "x'FE'", ""),
+        (
+            "TEXT",
+            "'oops'",
+            "PROPERTIES (id) DYNAMIC PROPERTIES (data)",
+        ),
+    ] {
         let db = Database::open_in_memory().unwrap();
         db.execute_batch(&format!(
             "CREATE TABLE doc(id INTEGER PRIMARY KEY, data {ty});
              CREATE TABLE link(id INTEGER PRIMARY KEY, src REFERENCES doc(id), dst REFERENCES doc(id));
              INSERT INTO doc(id, data) VALUES (1, NULL), (2, NULL), (10, {value}), (11, NULL);
              INSERT INTO link(src, dst) VALUES (1, 2), (10, 11);
-             CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc)
+             CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc {mapping})
                 EDGE TABLES (link SOURCE KEY (src) REFERENCES doc (id)
                 DESTINATION KEY (dst) REFERENCES doc (id) LABEL K);"
         ))
@@ -226,6 +237,67 @@ fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
                 vec![Value::Integer(2), Value::Null]
             ]
         );
+        let q = "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b) RETURN nodes(p)";
+        let error = refusal(&db, q);
+        assert!(error.contains("a path list cannot hold"), "{ty}: {error}");
+    }
+}
+
+#[test]
+fn bounded_lists_check_mapped_vector_bytes_before_decoding() {
+    use humemdb_cypher::mapping::{
+        End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+    };
+    let end = |column: &str| End {
+        table: "doc".into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let mapping = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "doc".into(),
+            key: vec!["id".into()],
+            properties: vec![
+                Property {
+                    name: "id".into(),
+                    column: "id".into(),
+                    value_type: ValueType::Integer,
+                },
+                Property {
+                    name: "data".into(),
+                    column: "data".into(),
+                    value_type: ValueType::Vector,
+                },
+            ],
+        }],
+        relationships: vec![RelationshipSource {
+            rel_type: "K".into(),
+            origin: RelationshipOrigin::Table {
+                table: "link".into(),
+                key: vec!["id".into()],
+            },
+            from: end("src"),
+            to: end("dst"),
+            properties: vec![],
+            enforced: false,
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(humemdb::Options::with_mapping(mapping)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE link(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER);
+        INSERT INTO doc VALUES (1, x'0000803F'), (2, NULL), (10, x'010203'), (11, '[1,2]');
+        INSERT INTO link(src,dst) VALUES (1,2), (10,2), (11,2);",
+    )
+    .unwrap();
+    let q = "MATCH (a:Doc) WHERE a.id = 1 OPTIONAL MATCH p = (a)-[:K*1..2]->(b) RETURN nodes(p)";
+    assert_eq!(db.cypher(q, &[]).unwrap().to_values().len(), 1);
+    for id in [10, 11] {
+        let q = format!("MATCH p = (a:Doc {{id: {id}}})-[:K*1..2]->(b) RETURN nodes(p)");
+        let err = refusal(&db, &q);
+        assert!(err.contains("a path list cannot hold"), "{err}");
     }
 }
 

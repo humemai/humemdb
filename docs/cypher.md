@@ -235,7 +235,7 @@ print(result.data())
 
 On the development branch, `nodes(p)` and `relationships(p)` return ordered lists for fixed paths and bounded reads such as `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN nodes(p), relationships(p)`. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. Both lists are null when an `OPTIONAL MATCH` finds no path.
 
-You can carry the lists through `WITH`. For a variable-length path, supply an upper bound and read the lists separately from graph writes. For unbounded walks and `shortestPath()`, return the endpoints and length.
+You can carry the lists through `WITH`. For a variable-length path, supply an upper bound, bind the path in a top-level `MATCH` or `OPTIONAL MATCH`, and read the lists separately from graph writes. For unbounded walks and `shortestPath()`, return the endpoints and length.
 
 For a path with each step written out, test membership directly with a pattern variable, as in `r IN relationships(p)`. For a binary primary key, specify the node label and relationship type so each variable binds to one table. A multi-table binding uses a JSON identity that cannot hold binary keys. For other comparisons, extract a key property first, as in `nodes(p)[0].id = 1`. HumemDB refuses comparisons of whole path lists or their entities, including through `WITH` or `UNWIND`, because different relationships can have identical properties. As with explicit lists, `DISTINCT` compares the returned values.
 

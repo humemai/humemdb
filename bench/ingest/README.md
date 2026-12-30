@@ -4,10 +4,10 @@ Run from the repository root on Linux with Python 3.11 or later. Set `TMPDIR` to
 
 ```sh
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -I bench/ingest/ingest.py --smoke
-uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -m unittest discover -s bench/ingest
+uv run --offline --no-project --python 3.14 --with numpy==2.6.0 --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -m unittest discover -s bench/ingest
 ```
 
-The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job. The kit caps the row count at 250,000 to keep each vector upload within the 1 GiB request limit.
+The unit tests include the NumPy fixtures below and use Python 3.14. The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job. The kit caps the row count at 250,000 to keep each vector upload within the 1 GiB request limit.
 
 ```sh
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -I bench/ingest/ingest.py --rows 100000 --batch 2048 > ingest.jsonl
@@ -72,7 +72,8 @@ envcmd=(uv run --no-project --python 3.14 --with humemdb==0.10.0 --with pyarrow=
 git archive --format=tar.gz HEAD > "$work/source.tar.gz"
 "${envcmd[@]}" bash "$kit/build.sh" "$work/source.tar.gz" "$work/tree"
 export PYTHONPATH="$work/tree/crates/humemdb-python/python"
-export LD_LIBRARY_PATH=$("${envcmd[@]}" python -I -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+LD_LIBRARY_PATH=$("${envcmd[@]}" python -I -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LD_LIBRARY_PATH
 "${envcmd[@]}" python -s "$kit/compare.py" --smoke
 ```
 

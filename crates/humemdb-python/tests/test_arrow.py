@@ -230,7 +230,10 @@ def test_embedded_read_arrow_refuses_writes_and_partial_results(mem, pa):
         mem.read_arrow("INSERT INTO t VALUES (1) RETURNING id")
     assert e.value.code == "read_only"
     assert mem.read_arrow("SELECT count(*) FROM t").column(0).to_pylist() == [0]
-    for sql, limits in [("SELECT 1 UNION ALL SELECT 2", {"max_rows": 1}), ("SELECT zeroblob(1024)", {"max_bytes": 128})]:
+    for sql, limits in [
+        ("SELECT 1 UNION ALL SELECT 2", {"max_rows": 1}),
+        ("SELECT zeroblob(1024)", {"max_bytes": 128}),
+    ]:
         with humemdb.limits(**limits), pytest.raises(humemdb.DataError) as e:
             mem.read_arrow(sql)
         assert e.value.code == "too_large"

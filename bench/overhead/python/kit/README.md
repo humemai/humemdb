@@ -16,6 +16,8 @@ For a feature PR, test answers and a bound on work as inputs grow in CI. For aff
 
 For HTTP changes, run `bash make_kit.sh --only http "$base" "$feature" "$folder"` with server-capable wheels (0.9.0 or later). Each pass starts the installed wheel's loopback server and reuses one validated connection. The [HTTP audit](../README.md) times whole calls. The SQLite ratio gives local context only. Use the direct table for the change in HTTP latency between wheels.
 
+For [MCP forwarding](../README.md#mcp-forwarding), select `--only mcp` or `--only http,mcp` with two wheels that include the stdio forwarder (0.10.0 or later). Compare each action between wheels. Embedded SQLite gives context only.
+
 Both wheels run each selected operation, and one that fails ends the attempt, so A cannot be older than the actions: 0.5.2 is the oldest release checked. A `(bundled)` row gets a direct latency verdict only, since its plain side runs on each wheel's own SQLite.
 
 Writes `run_ab.sh`, `summary.py`, the `audit.py` of the (last) commit, `config.env` (the commits and the operations) and `SHA256SUMS`. `run_ab.sh` refuses to start when a file differs from the sums, and every label needs a fresh results folder.

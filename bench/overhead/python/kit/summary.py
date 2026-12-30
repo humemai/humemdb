@@ -256,19 +256,21 @@ def main():
     head += ["above 3 times"] + (["ratio A", "B/A", "verdict"] if two else [])
     print(
         "%d run(s), %d actions, %d above 3 times plain SQLite by latency\n"
-        % (len(runs), len(rows), sum(r[0] > MARK and r[2] != "http" for r in rows))
+        % (len(runs), len(rows), sum(r[0] > MARK and r[2] not in ("http", "mcp") for r in rows))
     )
     print(
         "(bundled): that plain side is SQL on the SQLite inside HumemDB, the one that has vector_distance, not the stdlib sqlite3.\n"
     )
-    if any(r[2] == "http" for r in rows):
-        print("HTTP includes the loopback round trip. Embedded SQLite has no network and is context only.\n")
+    if any(r[2] in ("http", "mcp") for r in rows):
+        print(
+            "Server calls include the loopback round trip. MCP also includes the stdio forwarder. Embedded SQLite has no network and is context only.\n"
+        )
     print("| %s |" % " | ".join(head))
     print("|%s" % ("---|" * len(head)))
     for x, (op, size), group, cells, per_run in rows:
         line = [op, group, "{:,}".format(size) if size else "", *cells, "%.2f" % x, "**yes**" if x > MARK else ""]
         before = " %s |" % sqlite_comparison(per_run, setup) if two else ""
-        if group == "http":
+        if group in ("http", "mcp"):
             line[-1] = "context only"
             if two:
                 before = before.rsplit("|", 2)[0] + "| context only |"

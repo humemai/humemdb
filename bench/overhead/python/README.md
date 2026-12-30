@@ -11,6 +11,12 @@ uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 
 `--scale smoke` runs every operation at a few hundred rows (about a minute); CI runs it for errors and answers only, no time is read. Every result line needs a check that both sides gave the same answer (the rows a read returned, or the rows the writes left), and a difference ends the run. The arms alternate in blocks (per-call operations) or per repetition (bulk operations), the setup of a bulk operation is outside the clock, and every result line holds the median and the 95th percentile of the repetitions or calls. `schema_scan.py`, `vector_cache.py` and `explain_writes.py` are the small experiments behind the issues named below.
 
+## MCP forwarding
+
+Use `--only mcp` to time a point read through the installed `humemdb mcp` process and a loopback server. Use `--only http,mcp` to include the direct Python HTTP client in the same audit. Both use the same primary keys in separate 1,000-row tables. No model or external service is involved.
+
+`mcp_stdio_point` includes JSON encoding, both pipes, the forwarder’s HTTP request, server execution, decoding, and checking the reply ID and row. Process startup, MCP initialization, and warm-up are outside the samples. The HTTP and MCP clients use different request formats. Their difference measures the two complete paths.
+
 ## HTTP round trips (#1167)
 
 Use a wheel with the server and Python client (0.9.0 or later).

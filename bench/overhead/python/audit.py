@@ -396,7 +396,76 @@ def op_writes(rec, sc):
         rec.add(result("delete_half", n, h, b, "DELETE of about half of the rows"))
 
 
+def mcp_point(rec, sc, arms, running, sql, n):
+    """Reuse the wheel's stdio forwarder. Keep startup and initialization outside the samples."""
+    import itertools
+    import subprocess
+
+    port = running.url.rsplit(":", 1)[1]
+    command = [sys.executable, "-I", "-m", "humemdb", "mcp", "--port", port]
+    env = {**os.environ, "HUMEMDB_TOKEN": running.token}
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        ids = itertools.count()
+
+        def send(message):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            proc.stdin.flush()
+
+        def request(method, params):
+            ident = next(ids)
+            send({"id": ident, "method": method, "params": params})
+            reply = json.loads(proc.stdout.readline())
+            if (
+                reply.get("jsonrpc") != "2.0"
+                or type(reply.get("id")) is not int
+                or reply["id"] != ident
+                or "error" in reply
+            ):
+                raise ValueError(f"{method}: invalid MCP reply for request {ident}")
+            return reply["result"]
+
+        def point(a, i):
+            key = i * 7919 % n
+            if a.kind == "sqlite3":
+                return a.conn.execute(sql, (key,)).fetchall()
+            result = request("tools/call", {"name": "read", "arguments": {"sql": sql, "params": [key]}})
+            if result.get("isError"):
+                raise ValueError("MCP read failed")
+            rows = json.loads(result["content"][0]["text"])["rows"]
+            if rows != [[key]]:
+                raise ValueError(f"MCP read returned the wrong rows for key {key}")
+            return rows
+
+        # A missing newline or reply must not stall the runner indefinitely.
+        deadline = threading.Timer(120, proc.kill)
+        deadline.start()
+        try:
+            hello = request(
+                "initialize",
+                {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "audit", "version": "1"}},
+            )
+            if hello["serverInfo"]["name"] != "humemdb":
+                raise ValueError("Unexpected MCP server")
+            send({"method": "notifications/initialized"})
+            timed_calls(rec, "mcp_stdio_point", n, arms, point, sc["calls"], "stdio to loopback MCP read", ordered=True)
+            proc.stdin.close()
+            if proc.wait() != 0:
+                raise RuntimeError("MCP forwarder exited unsuccessfully")
+        finally:
+            deadline.cancel()
+            if proc.poll() is None:
+                proc.kill()
+
+
+def op_mcp(rec, sc):
+    op_loopback(rec, sc, forward=True)
+
+
 def op_http(rec, sc):
+    op_loopback(rec, sc, forward=False)
+
+
+def op_loopback(rec, sc, *, forward):
     """One warm loopback connection, with embedded sqlite3 as local context."""
     from unittest.mock import patch
 
@@ -425,10 +494,10 @@ def op_http(rec, sc):
     # a checkout or another installation from shadowing the wheel there.
     with (
         patch.dict(os.environ, PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONPATH=""),
-        server(os.path.join(DATA, "server.db")) as running,
+        server(os.path.join(DATA, f"{rec.group}-server.db")) as running,
     ):
         remote = humemdb.connect(running.url, token=running.token)
-        with closing(remote), closing(Arm("sqlite3", "http")) as base:
+        with closing(remote), closing(Arm("sqlite3", rec.group)) as base:
             arms = [Arm("hdb", "http", conn=remote), base]
             for a in arms:
                 a.conn.execute("create table m(id integer primary key)")
@@ -437,6 +506,8 @@ def op_http(rec, sc):
             remote.executemany(insert, params)
             with base.txn():
                 base.conn.executemany(insert, params)
+            if forward:
+                return mcp_point(rec, sc, arms, running, sql, n)
             for op, fn, note in (
                 ("http_point", point, "point read"),
                 ("http_blob_length", length, "length of a 3072-byte argument"),
@@ -2363,6 +2434,7 @@ OPS = {
     "timeseries": op_timeseries,
     "import": op_import,
     "http": op_http,
+    "mcp": op_mcp,
 }
 
 
@@ -2370,7 +2442,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", default="smoke", choices=SCALES)
-    ap.add_argument("--only", default=",".join(op for op in OPS if op != "http"))
+    ap.add_argument("--only", default=",".join(op for op in OPS if op not in ("http", "mcp")))
     args = ap.parse_args()
     # validate before anything is written: an exact op name, else every op name that starts with the token
     names = []

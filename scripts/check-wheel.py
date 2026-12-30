@@ -24,10 +24,18 @@ def check(py, wheel, variant):
     if variant == "polars":
         run([], "python", "docs-site/run_snippets.py", "python")
     if variant != "false":
-        packages = ["pytest==9.2.0", "pyarrow==26.0.1"]
+        packages = ["pytest==9.2.0", "pyarrow==26.0.1", "numpy"]
         if variant == "polars":
             packages.append("polars==2.2.0")
-        run(packages, *pytest, f"{tests}/test_arrow.py", f"{tests}/test_import_arrow.py", binaries=True)
+        run(
+            packages,
+            *pytest,
+            f"{tests}/test_arrow.py",
+            f"{tests}/test_import_arrow.py",
+            f"{tests}/test_bulk.py",
+            binaries=True,
+        )
+        run(packages, "python", "crates/humemdb-python/examples/bulk.py", binaries=True)
 
 
 def main():

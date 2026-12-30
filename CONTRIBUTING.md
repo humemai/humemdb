@@ -28,7 +28,7 @@ Keep the Cypher compiler independent of the engine. Check the [component pins](d
 
 Add a regression test for the affected behavior. Where work could grow with input size, bound it with a deterministic check such as [SQLite instruction counts](crates/humemdb/tests/walk_by_ends.rs).
 
-For a feature change, run the [speed kit](bench/overhead/python/kit/README.md) with `--only` for the affected operations. Compare the base and feature commits in three runs on the same host, or record a baseline for a new operation. Include [HTTP round trips](bench/overhead/python/README.md#http-round-trips-1167) for changes to the server or its client. The [server suite](bench/overhead/python/kit/README.md#server-suite-1194) covers vector replies and repeated writes with one and four clients.
+For a feature change, run the [speed kit](bench/overhead/python/kit/README.md) with `--only` for the affected operations. Compare the base and feature commits in three runs on the same host, or record a baseline for a new operation. Include [HTTP round trips](bench/overhead/python/README.md#http-round-trips-1167) for changes to the server or its client. Use [the MCP audit](bench/overhead/python/README.md#mcp-forwarding) for stdio forwarding. The [server suite](bench/overhead/python/kit/README.md#server-suite-1194) covers vector replies and repeated writes with one and four clients.
 
 [Pull request checks](.github/workflows/ci.yml) target ten minutes of active time, up to fifteen with a warm cache. Shared runners check correctness without latency cutoffs. The `run-slow` label requests additional checks. Review the [scheduled workflows](.github/workflows/) for crash tests, fuzzing, and nightly checks.
 

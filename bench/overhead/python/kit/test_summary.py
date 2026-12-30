@@ -54,7 +54,14 @@ def make_kit(target, *args):
 def test_kit_operations(tmp_path, paired):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SCRIPT.parent, text=True).strip()
     commits = [commit, commit] if paired else [commit]
-    for selection in ([], ["--only", "writes,vec"], ["--only", "http"], ["--only", "server"]):
+    for selection in (
+        [],
+        ["--only", "writes,vec"],
+        ["--only", "http"],
+        ["--only", "mcp"],
+        ["--only", "http,mcp"],
+        ["--only", "server"],
+    ):
         target = tmp_path / (selection[-1] if selection else "all")
         result = make_kit(target, *selection, *commits)
         assert result.returncode == 0, result.stderr
@@ -70,6 +77,7 @@ def test_kit_operations(tmp_path, paired):
             names = [line.split('"')[1] for line in ops.splitlines() if ": op_" in line]
             assert "http" in names
             names.remove("http")
+            names.remove("mcp")
             assert f"K_ONLY={','.join(names)}" in config
 
 
@@ -121,8 +129,9 @@ def test_both_slow_down(tmp_path):
     assert "| p95 | 20.0 µs | 40.0 µs | 2.000 | 2.000 | 2.000 | 0.00% | higher |" in result.stdout
 
 
-def test_http_sqlite_is_context_only(tmp_path):
-    runs = [paired(tmp_path / str(i), row(10, 1, group="http"), row(20, 1, group="http")) for i in range(2)]
+@pytest.mark.parametrize("group", ["http", "mcp"])
+def test_remote_sqlite_is_context_only(tmp_path, group):
+    runs = [paired(tmp_path / str(i), row(10, 1, group=group), row(20, 1, group=group)) for i in range(2)]
     out = report(*runs).stdout
     assert "0 above 3 times" in out
     assert "| 20.00 | context only | 10.00 | 2.000 | context only |" in out

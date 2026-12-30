@@ -2625,16 +2625,32 @@ impl Cursor {
             }
             _ => Vec::new(),
         };
-        let rows = std::mem::take(&mut self.rows);
-        // `truncated` is still asked of the cursor after the export
-        self.rows.truncated = rows.truncated;
+        let rows = &self.rows;
         let from = self.next.min(rows.len());
-        self.next = 0;
         let columns = &self.columns;
         let table = py
-            .detach(|| arrow::sql(columns, &declared, &rows, from))
-            .map_err(|e| InternalError::new_err(e.to_string()))?;
-        arrow::capsule(py, table)
+            .detach(|| arrow::sql(columns, &declared, rows, from))
+            .map_err(|e| arrow_error(py, e))?;
+        let capsule = arrow::capsule(py, table)?;
+        // Consume only after successful conversion. Preserve the truncation flag.
+        let truncated = self.rows.truncated;
+        self.rows = Default::default();
+        self.rows.truncated = truncated;
+        self.next = 0;
+        Ok(capsule)
+    }
+}
+
+fn arrow_error(py: Python<'_>, e: arrow_schema::ArrowError) -> PyErr {
+    match e {
+        arrow_schema::ArrowError::ComputeError(message) => error(
+            py,
+            humemdb::Error::ResultTooLarge(humemdb::Message::with_fix(
+                format!("{message}: "),
+                "select fewer rows or smaller values",
+            )),
+        ),
+        _ => InternalError::new_err(e.to_string()),
     }
 }
 
@@ -3146,7 +3162,7 @@ impl CypherResult {
         let rows = &self.rows;
         let table = py
             .detach(|| arrow::cypher(&rows.columns, rows.types(), rows))
-            .map_err(|e| InternalError::new_err(e.to_string()))?;
+            .map_err(|e| arrow_error(py, e))?;
         arrow::capsule(py, table)
     }
 }

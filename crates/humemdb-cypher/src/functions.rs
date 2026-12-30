@@ -205,6 +205,8 @@ pub const VECTOR_BLOB16: &str = "humemdb_vector_blob16";
 pub const BYTES_BLOB: &str = "humemdb_bytes_blob";
 /// The list, as JSON text, that a vector column holds: a blob is unpacked, text is passed on.
 pub const VECTOR_TEXT: &str = "humemdb_vector_text";
+/// Whether VECTOR_TEXT can read this value without raising a conversion error.
+pub const VECTOR_READABLE: &str = "humemdb_vector_readable";
 /// A list as a vector column reads, for a comparison with one: a JSON list of numbers becomes the list of
 /// its 32-bit floats (integer 1 equals float 1.0), anything else passes on.
 pub const VECTOR_LIST: &str = "humemdb_vector_list";
@@ -470,6 +472,18 @@ pub const FUNCTIONS: &[Function] = &[
         name: BYTES_BLOB,
         arity: 1,
         call: |a| bytes_blob(a[0]),
+    },
+    Function {
+        name: VECTOR_READABLE,
+        arity: 1,
+        call: |a| {
+            let valid = match a[0] {
+                Arg::Null | Arg::Blob([]) => true,
+                Arg::Blob(b) => VectorType::of(b).is_some(),
+                _ => false,
+            };
+            Ok(Out::Integer(valid.into()))
+        },
     },
     Function {
         name: VECTOR_TEXT,

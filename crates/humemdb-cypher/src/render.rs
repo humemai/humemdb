@@ -1189,6 +1189,7 @@ impl Renderer {
             SqlFn::VectorCosine => named(functions::VECTOR_COSINE),
             SqlFn::VectorEuclidean => named(functions::VECTOR_EUCLIDEAN),
             SqlFn::VectorText => named(functions::VECTOR_TEXT),
+            SqlFn::VectorReadable => named(functions::VECTOR_READABLE),
             SqlFn::VectorList(VectorType::Float32) => named(functions::VECTOR_LIST),
             SqlFn::VectorList(VectorType::Float16) => named(functions::VECTOR_LIST16),
             SqlFn::VectorListMixed => named(functions::VECTOR_LIST_MIXED),

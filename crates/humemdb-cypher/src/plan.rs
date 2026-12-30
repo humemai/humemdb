@@ -506,6 +506,8 @@ pub enum SqlFn {
     VectorEuclidean,
     /// A vector column as the JSON list it holds (`functions::VECTOR_TEXT`).
     VectorText,
+    /// Validate the stored bytes before decoding a vector for a path list.
+    VectorReadable,
     /// A list read beside a vector column, as the column reads (`functions::VECTOR_LIST`).
     VectorList(VectorType),
     /// A list beside a vector whose precision varies by row.
@@ -945,33 +947,30 @@ impl<'a> Planner<'a> {
                     };
                     lay
                 }
-                VarKind::Relationship {
-                    sources,
-                    start,
-                    end,
-                } if sources.len() == 1 => match &m.relationships[sources[0]].origin {
-                    RelationshipOrigin::Table { table, key } if key.len() == 1 => {
-                        let t = self.name("r");
-                        let own = self.read(table, &t, &key[0]);
-                        let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
-                        let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
-                        let mut lay = self.rel_layout(*v, &at);
-                        // the type is a constant, which a relationship that is not there lacks
-                        lay.label = null_if_absent(&lay.id, lay.label);
-                        rel = Plan::Join {
-                            left: Box::new(rel),
-                            right: Box::new(Plan::Scan {
-                                table: table.clone(),
-                                alias: t.clone(),
-                            }),
-                            outer: true,
-                            on: eq(own, kept),
-                            in_order: false,
-                        };
-                        lay
+                VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                    match &m.relationships[sources[0]].origin {
+                        RelationshipOrigin::Table { table, key } if key.len() == 1 => {
+                            let t = self.name("r");
+                            let own = self.read(table, &t, &key[0]);
+                            let mut lay =
+                                self.rel_layout(*v, sources[0], &t, std::slice::from_ref(&own));
+                            // the type is a constant, which a relationship that is not there lacks
+                            lay.label = null_if_absent(&lay.id, lay.label);
+                            rel = Plan::Join {
+                                left: Box::new(rel),
+                                right: Box::new(Plan::Scan {
+                                    table: table.clone(),
+                                    alias: t.clone(),
+                                }),
+                                outer: true,
+                                on: eq(own, kept),
+                                in_order: false,
+                            };
+                            lay
+                        }
+                        _ => Layout::value(kept),
                     }
-                    _ => Layout::value(kept),
-                },
+                }
                 _ => Layout::value(kept),
             };
             cols.insert(*v, lay);
@@ -1491,6 +1490,28 @@ struct Neighbour {
 /// Where a relationship of an alternative lives: its source, the alias of the row that holds it,
 /// its key, and the node variables at its `from` and `to` ends.
 type RelAt = (usize, String, Vec<SExpr>, VarId, VarId);
+
+struct PathItem {
+    value: SExpr,
+    guards: Vec<SExpr>,
+}
+
+/// SQLite can materialize all alternatives before it joins the current rows.
+/// Leave a null for a path that cannot be encoded. Only a selected path with
+/// a non-null length raises the error, in the outer PathList expression.
+fn path_array(items: Vec<PathItem>) -> SExpr {
+    let (values, guards): (Vec<_>, Vec<_>) = items.into_iter().map(|i| (i.value, i.guards)).unzip();
+    let array = SExpr::Call(SqlFn::JsonArray, values);
+    let guards: Vec<_> = guards.into_iter().flatten().collect();
+    if guards.is_empty() {
+        return array;
+    }
+    SExpr::Case {
+        subject: None,
+        branches: vec![(and(guards), array)],
+        otherwise: None,
+    }
+}
 
 struct Planner<'a> {
     text: &'a str,
@@ -2185,7 +2206,7 @@ impl Planner<'_> {
             Ranked::Edge(source) => {
                 let (table, key) = self.ranked_key(ranked);
                 let own = self.read(&table, alias, &key);
-                self.rel_layout(v, &(source, alias.to_owned(), vec![own], v, v))
+                self.rel_layout(v, source, alias, &[own])
             }
         }
     }
@@ -2362,7 +2383,53 @@ impl Planner<'_> {
         for (v, lay) in lays {
             self.cols.entry(v).or_insert(lay);
         }
-        let f = filter.map(|f| self.value(f)).transpose()?;
+        // SQLite can push a later list filter into every UNION arm before
+        // applying the join or the other WHERE terms. Leave those terms
+        // indexable. Only a failed conversion needs to check them again.
+        let mut lists = Vec::new();
+        for p in paths {
+            if let Some(cols) = p.var.and_then(|v| self.b.path_lists.get(&v)) {
+                lists.extend(cols.nodes);
+                lists.extend(cols.relationships);
+            }
+        }
+        let f = if lists.is_empty() {
+            filter.map(|f| self.value(f)).transpose()?
+        } else {
+            let mut terms = Vec::new();
+            if let Some(predicate) = filter {
+                conjuncts(predicate, &mut terms);
+            }
+            let (late, early): (Vec<_>, Vec<_>) = terms
+                .into_iter()
+                .partition(|term| lists.iter().any(|&v| crate::resolve::mentions(term, v)));
+            let mut tests = early
+                .into_iter()
+                .map(|t| self.value(t))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
+                "a path list cannot hold a binary property, invalid JSON, or a malformed vector. Return the endpoints or length instead".into()
+            )]);
+            if !on.is_empty() || !tests.is_empty() {
+                let matched = and(on.iter().chain(&tests).cloned().collect());
+                fail = SExpr::Case {
+                    subject: None,
+                    branches: vec![(matched, fail)],
+                    otherwise: None,
+                };
+            }
+            for v in lists {
+                let list = self.layout(v)?.id.clone();
+                self.cols.insert(
+                    v,
+                    Layout::value(SExpr::Call(SqlFn::Coalesce, vec![list, fail.clone()])),
+                );
+            }
+            for term in late {
+                tests.push(self.value(term)?);
+            }
+            filter.map(|_| and(tests))
+        };
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)
@@ -2501,6 +2568,9 @@ impl Planner<'_> {
         // length across alternatives. Share its prefix instead of rendering all pairs of
         // distinct edges for every length (#832). Count branches before sharing them.
         let bounded_walk = alts.len() >= 32
+            && !paths
+                .iter()
+                .any(|p| p.var.is_some_and(|v| self.b.path_lists.contains_key(&v)))
             && self.share_lengths(paths)
             && alts.iter().all(|a| a.labels == alts[0].labels);
         if bounded_walk {
@@ -2630,6 +2700,10 @@ impl Planner<'_> {
                 vars.push(s.node);
             }
             vars.extend(p.var);
+            if let Some(lists) = p.var.and_then(|v| self.b.path_lists.get(&v)) {
+                vars.extend(lists.nodes);
+                vars.extend(lists.relationships);
+            }
             for v in vars {
                 add(v, &mut out);
                 if let VarKind::Relationship {
@@ -3417,9 +3491,69 @@ impl Planner<'_> {
         Layout { id, label, props }
     }
 
-    fn rel_layout(&self, v: VarId, at: &RelAt) -> Layout {
-        let (source, holder, key, _, _) = at;
-        let s = &self.m.relationships[*source];
+    fn path_node(&self, v: VarId, (alias, label): &(String, usize)) -> Result<PathItem, Error> {
+        self.path_item(v, self.node_layout(v, alias, *label), false)
+    }
+
+    fn path_rel(
+        &self,
+        v: VarId,
+        source: usize,
+        holder: &str,
+        key: &[SExpr],
+    ) -> Result<PathItem, Error> {
+        self.path_item(v, self.rel_layout(v, source, holder, key), true)
+    }
+
+    fn path_item(&self, v: VarId, lay: Layout, rel: bool) -> Result<PathItem, Error> {
+        self.no_point(v, None)?;
+        let mut guards = Vec::new();
+        let json_or_null = |prop: &SExpr| {
+            SExpr::Binary(
+                SqlOp::Or,
+                Box::new(SExpr::IsNull(false, Box::new(prop.clone()))),
+                Box::new(SExpr::Call(
+                    SqlFn::JsonValid,
+                    vec![prop.clone(), SExpr::Int(10)],
+                )),
+            )
+        };
+        let non_blob = |prop: &SExpr| {
+            SExpr::Not(Box::new(eq(
+                SExpr::Call(SqlFn::TypeOf, vec![prop.clone()]),
+                SExpr::Str("blob".into()),
+            )))
+        };
+        for (name, value) in &lay.props {
+            if name == OPEN_PROPS {
+                guards.push(json_or_null(value));
+            } else if name == OPEN_KIND {
+                guards.push(non_blob(value));
+            }
+        }
+        if rel && !matches!(lay.label, SExpr::Str(_)) {
+            guards.push(non_blob(&lay.label));
+        }
+        for (name, ty) in self.b.properties(self.m, v) {
+            let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name) else {
+                continue;
+            };
+            // SQLite does not enforce column types. A blob can be stored in a
+            // text column, and json() can fail on malformed text.
+            guards.push(if let SExpr::Call(SqlFn::VectorText, args) = prop {
+                SExpr::Call(SqlFn::VectorReadable, args.clone())
+            } else if ty == Type::Json {
+                json_or_null(prop)
+            } else {
+                non_blob(prop)
+            });
+        }
+        let value = as_json(self.entity(v, &lay, rel), &Type::Map);
+        Ok(PathItem { value, guards })
+    }
+
+    fn rel_layout(&self, v: VarId, source: usize, holder: &str, key: &[SExpr]) -> Layout {
+        let s = &self.m.relationships[source];
         let (table, fk) = match &s.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
@@ -3427,7 +3561,7 @@ impl Planner<'_> {
         // the open graph's source with no type stands for every type: the row says which
         let kind = self
             .m
-            .open_kind(*source)
+            .open_kind(source)
             .filter(|_| s.rel_type.is_empty())
             .map(|k| col(holder, k));
         let type_of_row = || {
@@ -3706,6 +3840,7 @@ impl Planner<'_> {
         let mut rel_at: BTreeMap<VarId, RelAt> = BTreeMap::new();
         // the hops of each path that are known here, and the lengths of its walks
         let mut path_len: BTreeMap<VarId, (i64, Vec<SExpr>)> = BTreeMap::new();
+        let mut path_values = BTreeMap::new();
         // each walk, its alias, and the relationship sources it follows
         let mut walks: Vec<(Plan, String, BTreeSet<usize>)> = Vec::new();
         let neighbours = if paths
@@ -3719,6 +3854,16 @@ impl Planner<'_> {
         };
         let mut k = 0;
         for p in paths {
+            // The joins already have each hop in pattern order. Build only requested lists.
+            let lists = p.var.and_then(|v| self.b.path_lists.get(&v));
+            let mut nodes = Vec::new();
+            let mut rels = Vec::new();
+            if let Some(lists) = lists
+                && lists.nodes.is_some()
+            {
+                let start = &node_at[&p.start];
+                nodes.push(self.path_node(lists.by_label[&start.1], start)?);
+            }
             let mut left = p.start;
             for s in &p.steps {
                 let picks = &alt.picks[k];
@@ -3745,6 +3890,19 @@ impl Planner<'_> {
                     } else {
                         (s.node, left)
                     };
+                    if let Some(lists) = lists {
+                        if lists.nodes.is_some() {
+                            nodes.push(self.path_node(lists.by_label[&r.1], &r)?);
+                        }
+                        if lists.relationships.is_some() {
+                            rels.push(self.path_rel(
+                                lists.by_source[&c.source],
+                                c.source,
+                                &holder,
+                                &key,
+                            )?);
+                        }
+                    }
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
                 } else if let Some(len) = s.length.filter(|len| bounded_walk || len.unbounded()) {
                     let (walk, alias, on) = self.walk(s, left, &l, &r, &neighbours, len.min)?;
@@ -3790,11 +3948,31 @@ impl Planner<'_> {
                         let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
                         held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
+                        if let Some(lists) = lists {
+                            if lists.nodes.is_some() {
+                                nodes.push(self.path_node(lists.by_label[&next.1], &next)?);
+                            }
+                            if lists.relationships.is_some() {
+                                rels.push(self.path_rel(
+                                    lists.by_source[&c.source],
+                                    c.source,
+                                    &holder,
+                                    &key,
+                                )?);
+                            }
+                        }
                         rows.push((self.m.rel_identity(c.source), key));
                         prev = next;
                     }
                 }
                 left = s.node;
+            }
+            if let Some(lists) = lists {
+                for (column, values) in [(lists.nodes, nodes), (lists.relationships, rels)] {
+                    if let Some(v) = column {
+                        path_values.insert(v, path_array(values));
+                    }
+                }
             }
         }
         for (i, a) in rows.iter().enumerate() {
@@ -3842,14 +4020,33 @@ impl Planner<'_> {
         let mut items = Vec::new();
         for s in shapes {
             let lay = match &self.b.vars[s.var].kind {
+                VarKind::Value(_) if path_values.contains_key(&s.var) => {
+                    Layout::value(path_values.remove(&s.var).unwrap())
+                }
                 VarKind::Value(_) => {
                     let (hops, walked) = path_len.get(&s.var).cloned().unwrap_or_default();
                     let length = walked.into_iter().fold(SExpr::Int(hops), |sum, d| {
                         SExpr::Binary(SqlOp::Add, Box::new(sum), Box::new(d))
                     });
-                    Layout::value(length)
+                    // SQLite may evaluate a pushed-down nodes(p) predicate
+                    // after finding both endpoint rows but before looking up
+                    // the edge. A path is present only if its hops match.
+                    Layout::value(
+                        if self.b.path_lists.contains_key(&s.var) && !preds.is_empty() {
+                            SExpr::Case {
+                                subject: None,
+                                branches: vec![(and(preds.clone()), length)],
+                                otherwise: None,
+                            }
+                        } else {
+                            length
+                        },
+                    )
                 }
-                VarKind::Relationship { .. } => self.rel_layout(s.var, &rel_at[&s.var]),
+                VarKind::Relationship { .. } => {
+                    let (source, holder, key, _, _) = &rel_at[&s.var];
+                    self.rel_layout(s.var, *source, holder, key)
+                }
                 _ => {
                     let (a, l) = node_at
                         .get(&s.var)
@@ -7070,6 +7267,9 @@ impl Planner<'_> {
         let (Some(var), [step]) = (p.var, p.steps.as_slice()) else {
             return Ok(None);
         };
+        if self.b.path_lists.contains_key(&var) {
+            return Ok(None);
+        }
         // a fixed relationship in shortestPath() is the bound 1..1: one path, as in Neo4j
         let Some(len) = step
             .length

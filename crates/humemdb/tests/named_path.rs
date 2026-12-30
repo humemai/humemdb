@@ -80,6 +80,293 @@ fn anonymous_steps_survive_with_and_repeated_nodes_keep_their_positions() {
 }
 
 #[test]
+fn bounded_lists_match_the_written_steps_including_reversed_hops() {
+    let db = graph();
+    db.execute("UPDATE KNOWS SET w = 10*src + dst", &[])
+        .unwrap();
+    let run = |steps: &str| {
+        let q = format!(
+            "MATCH p = (a:Person {{id: 4}}){steps}(b:Person)
+            RETURN nodes(p), relationships(p), length(p), b.id ORDER BY b.id"
+        );
+        db.cypher(&q, &[]).unwrap().to_values()
+    };
+    let written = run("<-[:KNOWS]-()<-[:KNOWS]-");
+    assert_eq!(written.len(), 2);
+    assert_eq!(run("<-[:KNOWS*2]-"), written);
+    assert_eq!(run("<-[:KNOWS]-()<-[:KNOWS*1..1]-"), written);
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*0..2]->(b)
+             WITH nodes(p) AS ns, relationships(p) AS rs
+             RETURN ns[0].id, last(ns).id, size(rs) ORDER BY size(rs), last(ns).id";
+    assert_eq!(
+        ints(&db, q),
+        vec![
+            vec![1, 1, 0],
+            vec![1, 2, 1],
+            vec![1, 3, 1],
+            vec![1, 3, 2],
+            vec![1, 4, 2]
+        ]
+    );
+}
+
+#[test]
+fn a_zero_hop_has_one_node_and_a_missing_path_has_no_lists() {
+    let db = graph();
+    let q = "MATCH p = (a:Person {id: 4})-[:KNOWS*0..2]->(b)
+             RETURN nodes(p), [a], relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], rows[0][1]);
+    assert_eq!(rows[0][2], Value::List(vec![]));
+    let q = "MATCH (a:Person {id: 4}) OPTIONAL MATCH p = (a)-[:KNOWS*1..2]->(b)
+             RETURN nodes(p), relationships(p)";
+    assert_eq!(
+        db.cypher(q, &[]).unwrap().to_values(),
+        vec![vec![Value::Null, Value::Null]]
+    );
+}
+
+#[test]
+fn bounded_lists_preserve_repeated_visits_and_refuse_identity_or_write_guesses() {
+    let db = graph();
+    db.execute("INSERT INTO KNOWS(src, dst, w) VALUES (2,1,7)", &[])
+        .unwrap();
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*2]->(a)
+             RETURN nodes(p)[0].id, nodes(p)[1].id, nodes(p)[2].id, relationships(p)[1].w";
+    assert_eq!(ints(&db, q), vec![vec![1, 2, 1, 7]]);
+    for q in [
+        "MATCH (a:Person) WHERE EXISTS { MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE nodes(p)[0].id = 1 } RETURN a.id",
+        "MATCH (a:Person) RETURN COUNT { MATCH p = (a)-[:KNOWS*1..2]->(b) WHERE relationships(p)[0].w = 1 }",
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) RETURN a IN nodes(p)",
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) SET a.name = 'x' RETURN nodes(p)",
+        "MATCH p = (a:Person)-[:KNOWS*1..2]->(b) WITH nodes(p) AS ns RETURN ns[0] = ns[1]",
+    ] {
+        let err = refusal(&db, q);
+        assert!(err.contains("read.named_path"), "{q}: {err}");
+    }
+}
+
+#[test]
+fn bounded_hops_use_the_property_types_of_the_table_actually_visited() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE City(id INT64, flag INT64, PRIMARY KEY (id));
+         CREATE REL TABLE KNOWS(FROM Person TO Person, flag BOOL);
+         CREATE REL TABLE ROAD(FROM City TO City, flag INT64);
+         INSERT INTO Person(id) VALUES (1), (2);
+         INSERT INTO KNOWS(src, dst, flag) VALUES (1, 2, true);",
+    )
+    .unwrap();
+    let run = |step: &str| {
+        let q = format!("MATCH p = (:Person)-[{step}]->(:Person) RETURN relationships(p)");
+        db.cypher(&q, &[]).unwrap().to_values()
+    };
+    let written = run(":KNOWS");
+    assert_eq!(written.len(), 1);
+    assert_eq!(run("*1..2"), written);
+}
+
+#[test]
+fn optional_bounded_lists_do_not_encode_unrelated_blobs() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Doc(id INT64, photo BLOB, PRIMARY KEY (id));
+         CREATE REL TABLE K(FROM Doc TO Doc, data BLOB);
+         INSERT INTO Doc(id, photo) VALUES (1, NULL), (2, NULL), (10, x'FF'), (11, NULL);
+         INSERT INTO K(src, dst, data) VALUES (1, 2, NULL), (10, 11, x'FE');",
+    )
+    .unwrap();
+    for list in ["nodes(p)", "relationships(p)"] {
+        let q = format!(
+            "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                         RETURN {list} ORDER BY a.id"
+        );
+        let rows = db.cypher(&q, &[]).unwrap().to_values();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0][0], Value::List(_)));
+        assert_eq!(rows[1], vec![Value::Null]);
+        let error = refusal(&db, &q.replace("a.id < 3", "a.id = 10"));
+        assert!(error.contains("binary property"), "{error}");
+    }
+}
+
+#[test]
+fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
+    for (ty, value, mapping) in [
+        ("TEXT", "x'FF'", ""),
+        ("JSON", "'oops'", ""),
+        ("BLOB", "x'FE'", ""),
+        (
+            "TEXT",
+            "'oops'",
+            "PROPERTIES (id) DYNAMIC PROPERTIES (data)",
+        ),
+    ] {
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE doc(id INTEGER PRIMARY KEY, data {ty});
+             CREATE TABLE link(id INTEGER PRIMARY KEY, src REFERENCES doc(id), dst REFERENCES doc(id));
+             INSERT INTO doc(id, data) VALUES (1, NULL), (2, NULL), (10, {value}), (11, NULL);
+             INSERT INTO link(src, dst) VALUES (1, 2), (10, 11);
+             CREATE PROPERTY GRAPH g VERTEX TABLES (doc LABEL Doc {mapping})
+                EDGE TABLES (link SOURCE KEY (src) REFERENCES doc (id)
+                DESTINATION KEY (dst) REFERENCES doc (id) LABEL K);"
+        ))
+        .unwrap();
+        let q = "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                 RETURN nodes(p) ORDER BY a.id";
+        let rows = db
+            .cypher(q, &[])
+            .unwrap_or_else(|e| panic!("{ty}: {e}"))
+            .to_values();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0][0], Value::List(_)));
+        assert_eq!(rows[1], vec![Value::Null]);
+        let q = "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                 WHERE nodes(p)[0].id = 1 RETURN a.id, b.id ORDER BY a.id";
+        let rows = db
+            .cypher(q, &[])
+            .unwrap_or_else(|e| panic!("{ty}: {e}"))
+            .to_values();
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Integer(1), Value::Integer(2)],
+                vec![Value::Integer(2), Value::Null]
+            ]
+        );
+        for (q, expected) in [
+            (
+                "MATCH p = (a:Doc)-[:K*1..2]->(b) WHERE a.id + b.id < 5
+                 WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
+                "MATCH (x:Doc) WHERE x.id < 3 MATCH p = (a:Doc)-[:K*1..2]->(b)
+                 WHERE a.id = x.id WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
+                "MATCH (x:Doc) WHERE x.id < 3 OPTIONAL MATCH p = (a:Doc)-[:K*1..2]->(b)
+              WHERE a.id = x.id AND nodes(p)[0].id = 1 RETURN x.id, b.id ORDER BY x.id",
+                2,
+            ),
+            (
+                "MATCH (a:Doc) WHERE a.id < 3 MATCH p = (a)-[:K*1..2]->(b)
+              WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
+                "MATCH p = (a:Doc)-[:K*1..2]->(b)
+              WHERE a.id + b.id < 5 AND nodes(p)[0].id = 1 RETURN a.id",
+                1,
+            ),
+        ] {
+            let rows = db
+                .cypher(q, &[])
+                .unwrap_or_else(|e| panic!("{ty}: {q}: {e}"))
+                .to_values();
+            assert_eq!(rows.len(), expected, "{ty}: {q}");
+        }
+        let q = "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b) RETURN nodes(p)";
+        let error = refusal(&db, q);
+        assert!(error.contains("a path list cannot hold"), "{ty}: {error}");
+        db.execute("DELETE FROM link WHERE src = 10", &[]).unwrap();
+        for q in [
+            "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b:Doc {id: 11})
+             WHERE nodes(p)[0].id = 10 RETURN b.id",
+            "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b:Doc {id: 11})
+             WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+        ] {
+            assert!(
+                db.cypher(q, &[]).unwrap().to_values().is_empty(),
+                "{ty}: {q}"
+            );
+        }
+    }
+}
+
+#[test]
+fn filtering_a_bounded_list_keeps_the_start_lookup_indexable() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE INDEX person_start_name ON Person(name);
+                       CREATE INDEX knows_start ON KNOWS(src);",
+    )
+    .unwrap();
+    let q = "MATCH p = (a:Person {name: 'a'})-[:KNOWS*1..2]->(b)
+             WHERE nodes(p)[1].name = 'b' RETURN b.id ORDER BY b.id";
+    assert_eq!(ints(&db, q), vec![vec![2], vec![3]]);
+    let e = db.explain(q, &[]).unwrap();
+    let sql = e.steps.iter().find_map(|s| s.sql.as_deref()).unwrap();
+    let plan = db
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+        .unwrap()
+        .to_values();
+    assert!(plan.iter().any(|r| matches!(&r[3], Value::Text(detail) if detail.contains("SEARCH") && detail.contains("person_start_name"))), "{plan:?} {sql}");
+}
+
+#[test]
+fn bounded_lists_check_mapped_vector_bytes_before_decoding() {
+    use humemdb_cypher::mapping::{
+        End, Mapping, NodeSource, Property, RelationshipOrigin, RelationshipSource, ValueType,
+    };
+    let end = |column: &str| End {
+        table: "doc".into(),
+        columns: vec![column.into()],
+        referenced: vec!["id".into()],
+    };
+    let mapping = Mapping {
+        nodes: vec![NodeSource {
+            labels: vec!["Doc".into()],
+            table: "doc".into(),
+            key: vec!["id".into()],
+            properties: vec![
+                Property {
+                    name: "id".into(),
+                    column: "id".into(),
+                    value_type: ValueType::Integer,
+                },
+                Property {
+                    name: "data".into(),
+                    column: "data".into(),
+                    value_type: ValueType::Vector,
+                },
+            ],
+        }],
+        relationships: vec![RelationshipSource {
+            rel_type: "K".into(),
+            origin: RelationshipOrigin::Table {
+                table: "link".into(),
+                key: vec!["id".into()],
+            },
+            from: end("src"),
+            to: end("dst"),
+            properties: vec![],
+            enforced: false,
+        }],
+        ..Mapping::default()
+    };
+    let db = Database::open_in_memory_with(humemdb::Options::with_mapping(mapping)).unwrap();
+    db.execute_batch(
+        "CREATE TABLE doc(id INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE link(id INTEGER PRIMARY KEY, src INTEGER, dst INTEGER);
+        INSERT INTO doc VALUES (1, x'0000803F'), (2, NULL), (10, x'010203'), (11, '[1,2]');
+        INSERT INTO link(src,dst) VALUES (1,2), (10,2), (11,2);",
+    )
+    .unwrap();
+    let q = "MATCH (a:Doc) WHERE a.id = 1 OPTIONAL MATCH p = (a)-[:K*1..2]->(b) RETURN nodes(p)";
+    assert_eq!(db.cypher(q, &[]).unwrap().to_values().len(), 1);
+    for id in [10, 11] {
+        let q = format!("MATCH p = (a:Doc {{id: {id}}})-[:K*1..2]->(b) RETURN nodes(p)");
+        let err = refusal(&db, &q);
+        assert!(err.contains("a path list cannot hold"), "{err}");
+    }
+}
+
+#[test]
 fn named_paths_survive_writes() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'
@@ -478,7 +765,7 @@ fn what_is_not_built_is_refused_with_the_fix() {
             "read.named_path",
         ),
         (
-            "MATCH path = (a:Person)-[:KNOWS*..3]->(b:Person) RETURN nodes(path)",
+            "MATCH path = (a:Person)-[:KNOWS*]->(b:Person) RETURN nodes(path)",
             "read.named_path",
         ),
         (
@@ -689,4 +976,16 @@ fn binary_node_keys_do_not_change_computed_json_text() {
         let q = "MATCH (n:Doc) WITH n RETURN count(DISTINCT id(n))";
         assert_eq!(ints(&db, q), vec![vec![2]], "{setup}");
     }
+}
+
+#[test]
+fn guarded_path_lists_keep_join_pruning_inside_exists() {
+    let db = graph();
+    // Without pruning, the longest arm joins 32 edges and 33 nodes.
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*1..32]->(b:Person)
+             WHERE EXISTS { (b)-[:KNOWS]->(:Person) } RETURN relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    let short = q.replace("1..32", "1..3");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows, db.cypher(&short, &[]).unwrap().to_values());
 }

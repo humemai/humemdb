@@ -14,6 +14,7 @@ from pathlib import Path
 
 from neo4j import GraphDatabase
 from neo4j.exceptions import Neo4jError
+from neo4j.graph import Relationship
 
 OUT = Path(__file__).resolve().parent.parent / "fixtures" / "paths"
 
@@ -83,6 +84,8 @@ def cyc():
     }
     neo = {
         "nodes": [("Person", ["Person"], {"id": p["id"], "name": p["name"]}) for p in persons],
+        # Use the same per-type IDs as the SQLite tables so parallel edges are distinguishable.
+        "edge_ids": True,
         "rels": [(t, ("Person", {"id": a}), ("Person", {"id": b})) for t, a, b in CYC_EDGES],
     }
     return "\n".join(schema), "\n".join(data), mapping, neo
@@ -787,6 +790,8 @@ def tag(v):
         return v
     if isinstance(v, list):
         return [tag(x) for x in v]
+    if isinstance(v, Relationship):
+        return {"$relationship": {"type": v.type, "properties": dict(v)}}
     return {"$other": type(v).__name__}
 
 
@@ -794,11 +799,16 @@ def load(session, neo):
     session.run("MATCH (n) DETACH DELETE n").consume()
     for _, labels, props in neo["nodes"]:
         session.run(f"CREATE (n:{':'.join(labels)}) SET n = $p", p=props).consume()
+    ids = {}
     for t, (fl, fk), (tl, tk) in neo["rels"]:
         fw = " AND ".join(f"a.{k} = $f_{k}" for k in fk)
         tw = " AND ".join(f"b.{k} = $t_{k}" for k in tk)
         params = {**{f"f_{k}": v for k, v in fk.items()}, **{f"t_{k}": v for k, v in tk.items()}}
-        session.run(f"MATCH (a:{fl}), (b:{tl}) WHERE {fw} AND {tw} CREATE (a)-[:{t}]->(b)", params).consume()
+        ids[t] = ids.get(t, 0) + 1
+        params["props"] = {"id": ids[t]} if neo.get("edge_ids") else {}
+        session.run(
+            f"MATCH (a:{fl}), (b:{tl}) WHERE {fw} AND {tw} CREATE (a)-[r:{t}]->(b) SET r = $props", params
+        ).consume()
 
 
 # a relationship without a dash on one or both sides is not Cypher: a syntax error (#679)

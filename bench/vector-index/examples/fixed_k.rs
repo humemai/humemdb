@@ -3,13 +3,15 @@ use std::error::Error;
 use std::io::{self, Read};
 use std::time::Instant;
 
-use humemdb_vector::{Tuning, register_tuned};
+use humemdb_vector::{Tuning, compared_all, register_tuned};
 use rusqlite::{Connection, OpenFlags};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [path, effort, mode] = args.as_slice() else {
-        return Err("usage: fixed_k DB EFFORT smoke|timed".into());
+    let (path, effort, mode, floor) = match args.as_slice() {
+        [path, effort, mode] => (path, effort, mode, None),
+        [path, effort, mode, floor] => (path, effort, mode, Some(floor)),
+        _ => return Err("usage: fixed_k DB EFFORT smoke|timed [MISS_FLOOR]".into()),
     };
     let timed = match mode.as_str() {
         "smoke" => false,
@@ -17,13 +19,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("expected smoke or timed".into()),
     };
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    register_tuned(
-        &db,
-        Tuning {
-            effort: effort.parse()?,
-            ..Tuning::default()
-        },
-    )?;
+    let mut tuning = Tuning {
+        effort: effort.parse()?,
+        ..Tuning::default()
+    };
+    if let Some(floor) = floor {
+        tuning.miss_floor = floor.parse()?;
+        if tuning.miss_floor == 0 {
+            return Err("expected a positive miss floor".into());
+        }
+    }
+    register_tuned(&db, tuning)?;
     let dim: u32 = db.query_row(
         "SELECT v FROM humemdb_vector_ix_meta WHERE k='dimensions'",
         [],
@@ -49,6 +55,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         if i > 0 {
             samples.push((ids, ns));
         }
+    }
+    if floor.is_some() && compared_all() != 0 {
+        return Err("search fell back to comparing every row".into());
     }
     for (ids, ns) in samples {
         print!("{}", ns.map_or_else(|| "-".into(), |n| n.to_string()));

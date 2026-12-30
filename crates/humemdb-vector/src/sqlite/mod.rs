@@ -102,13 +102,15 @@ impl From<usize> for Vectors {
 /// there is one.
 pub const COMPARE_UP_TO: usize = 40_000;
 
-/// The two numbers of a search. For tests and measurements, not a setting for users.
+/// For tests and measurements, not a setting for users.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
     /// as [`COMPARE_UP_TO`]
     pub compare_up_to: usize,
-    /// the length of the graph's search list; every row in it is ranked again from its vector
+    /// the length of the graph's search list
     pub effort: usize,
+    /// minimum consecutive candidates that leave the top k unchanged before rescoring may stop
+    pub miss_floor: usize,
     /// the threads that build a graph over rows that are there; 0: as many as the machine has, at most 8
     pub build_threads: usize,
 }
@@ -118,6 +120,7 @@ impl Default for Tuning {
         Self {
             compare_up_to: COMPARE_UP_TO,
             effort: 200,
+            miss_floor: 20,
             build_threads: 0,
         }
     }

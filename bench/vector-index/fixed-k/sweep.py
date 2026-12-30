@@ -12,6 +12,12 @@ import humemdb
 import numpy as np
 import study
 
+MISS_ORDERS = (
+    (5, 10, 15, 20, 30, 40, 201),
+    (201, 40, 30, 20, 15, 10, 5),
+    (20, 5, 40, 10, 30, 15, 201),
+)
+
 
 def build(path, a, base):
     study.check(not path.exists(), path)
@@ -32,15 +38,23 @@ def build(path, a, base):
 def run(a):
     base, queries, truth, cutoff = study.inputs(a)
     split = 8 if a.smoke else study.TUNE
-    path = a.work / f"fixed-{a.dataset}-{a.rows}-{a.precision}-{a.bits}-r{a.repeat}.db"
-    build(path, a, base)
-    before = study.digest(path) if a.smoke else None
+    misses = a.miss_sweep or a.score_floor is not None
+    prefix = "miss" if misses else "fixed"
+    path = a.work / f"{prefix}-{a.dataset}-{a.rows}-{a.precision}-{a.bits}-r{a.repeat}.db"
+    if a.score_floor is None:
+        build(path, a, base)
+    before = study.digest(path) if a.smoke or misses else None
+    if a.score_floor is not None:
+        study.check(before == a.graph_sha256, "graph does not match tuning")
 
-    def search(effort, start, end):
+    def search(effort, start, end, floor=None):
         # Warm the fresh connection on a tuning query, even for the held-out pass.
         payload = queries[0].tobytes() + queries[start:end].tobytes()
         mode = "smoke" if a.smoke else "timed"
-        proc = subprocess.run([a.binary, path, str(effort), mode], input=payload, stdout=subprocess.PIPE, check=True)
+        command = [a.binary, path, str(effort), mode]
+        if floor is not None:
+            command.append(str(floor))
+        proc = subprocess.run(command, input=payload, stdout=subprocess.PIPE, check=True)
         lines = proc.stdout.splitlines()
         study.check(len(lines) == end - start, "wrong answer count")
         samples = []
@@ -55,18 +69,7 @@ def run(a):
             result["p50_ns"], result["p99_ns"] = np.percentile([s["ns"] for s in samples], (50, 99)).tolist()
         return result
 
-    efforts = sorted({max(200, 3 * limit) for limit in study.LIMITS if limit < a.rows})
-    tuning = {effort: search(effort, 0, split) for effort in efforts}
-    selected = next((e for e in efforts if tuning[e]["recall"] >= study.TARGET), None)
-    scores = {e: search(e, split, len(queries)) for e in dict.fromkeys((200, selected)) if e is not None}
-    if a.smoke:
-        with closing(humemdb.connect(path, duckdb=False)) as db:
-            for sample in tuning[200]["samples"] + scores[200]["samples"]:
-                query = queries[sample["query"]].tobytes()
-                expected = study.search(db, study.METRIC[a.dataset], query, study.K)
-                study.check(sample["ids"] == expected, "default effort differs from SQL")
-        study.check(study.digest(path) == before, "database changed")
-    return dict(
+    result = dict(
         dataset=a.dataset,
         rows=a.rows,
         metric=study.METRIC[a.dataset],
@@ -75,11 +78,44 @@ def run(a):
         repeat=a.repeat,
         smoke=a.smoke,
         k=study.K,
-        tuning=tuning,
-        selected_effort=selected,
-        scores=scores,
-        meets_target=selected is not None and scores[selected]["recall"] >= study.TARGET,
     )
+    if misses:
+        result.update(effort=200, graph_sha256=before)
+        if a.miss_sweep:
+            order = MISS_ORDERS[(a.repeat - 1) % len(MISS_ORDERS)]
+            result["tuning"] = {floor: search(200, 0, split, floor) for floor in order}
+        if a.score_floor is not None or a.smoke:
+            chosen = 201 if a.smoke else a.score_floor
+            passes = [
+                dict(miss_floor=floor, **search(200, split, len(queries), floor)) for floor in (20, chosen, chosen, 20)
+            ]
+            for first, last in ((0, 3), (1, 2)):
+                a_ids = [s["ids"] for s in passes[first]["samples"]]
+                b_ids = [s["ids"] for s in passes[last]["samples"]]
+                study.check(a_ids == b_ids, "repeated pass changed ordered IDs")
+            result["scores"] = passes
+    else:
+        efforts = sorted({max(200, 3 * limit) for limit in study.LIMITS if limit < a.rows})
+        tuning = {effort: search(effort, 0, split) for effort in efforts}
+        selected = next((e for e in efforts if tuning[e]["recall"] >= study.TARGET), None)
+        scores = {e: search(e, split, len(queries)) for e in dict.fromkeys((200, selected)) if e is not None}
+        result.update(
+            tuning=tuning,
+            selected_effort=selected,
+            scores=scores,
+            meets_target=selected is not None and scores[selected]["recall"] >= study.TARGET,
+        )
+    if a.smoke:
+        default = result["tuning"][20 if misses else 200]
+        held_out = result["scores"][0 if misses else 200]
+        with closing(humemdb.connect(path, duckdb=False)) as db:
+            for sample in default["samples"] + held_out["samples"]:
+                query = queries[sample["query"]].tobytes()
+                expected = study.search(db, study.METRIC[a.dataset], query, study.K)
+                study.check(sample["ids"] == expected, "default effort differs from SQL")
+    if before is not None:
+        study.check(study.digest(path) == before, "database changed")
+    return result
 
 
 def main():
@@ -93,7 +129,15 @@ def main():
     parser.add_argument("--bits", type=int, choices=study.WIDTHS)
     parser.add_argument("--repeat", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--smoke", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--miss-sweep", action="store_true", help="tune miss floors at effort 200")
+    modes.add_argument("--score-floor", type=int, choices=MISS_ORDERS[0], help="score 20 vs this floor in ABBA order")
+    parser.add_argument("--graph-sha256", help="graph_sha256 from the matching --miss-sweep")
     a = parser.parse_args()
+    if (a.score_floor is None) != (a.graph_sha256 is None):
+        parser.error("--score-floor and --graph-sha256 must be supplied together")
+    if a.smoke and a.score_floor is not None:
+        parser.error("use --miss-sweep --smoke for the synthetic ABBA check")
     a.binary = a.binary.resolve()
     if not a.binary.is_file() or not os.access(a.binary, os.X_OK):
         parser.error(f"not an executable file: {a.binary}")

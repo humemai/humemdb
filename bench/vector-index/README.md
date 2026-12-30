@@ -76,3 +76,39 @@ nanoseconds (`null` for smoke). Timing covers binding, executing the prepared
 validation, and scoring are outside the timer. The graph caps the search list
 at the row count and adds its start point. Use the study's exact answers and
 tie rules. Compare costs only within the same measurement path.
+
+## Rescoring stop rule ([#1226](https://github.com/humemai/humemdb/issues/1226))
+
+Use the same inputs, build, and environment as the fixed-k sweep. Keep k=10,
+effort 200, and the graph fixed. The benchmark varies the minimum number of
+consecutive candidates that leave the top ten unchanged before reading can stop.
+The actual threshold is the larger of that floor and half of k. Ties in code
+distance and nonpositive distances still continue. The product uses 20.
+Floor 201 reads the entire shortlist, which has at most 201 entries.
+
+```sh
+run_misses() {
+  uv run --offline --no-project --python 3.13 --with numpy==2.6.0 --with "$WHEEL" \
+    python bench/vector-index/fixed-k/sweep.py target/release/examples/fixed_k "$@"
+}
+run_misses --miss-sweep --smoke
+run_misses --root "$DATA" --work "$WORK" --dataset sift --rows 100000 \
+  --precision vector --bits 8 --repeat 1 --miss-sweep
+```
+
+Tune on queries 0–499 only. Run three independent builds per dataset, size,
+precision, and width. Repeat 1 tests 5, 10, 15, 20, 30, 40, 201 in order,
+repeat 2 reverses it, and repeat 3 uses 20, 5, 40, 10, 30, 15, 201.
+Keep each database. Record the choice from tuning before scoring. Set
+`FLOOR` to that choice and `HASH` to the corresponding `graph_sha256`.
+
+```sh
+run_misses --root "$DATA" --work "$WORK" --dataset sift --rows 100000 \
+  --precision vector --bits 8 --repeat 1 --score-floor "$FLOOR" --graph-sha256 "$HASH"
+```
+
+Scoring reopens the same file for queries 500–1499 in order 20, chosen,
+chosen, 20. Both modes reject full scans and changes to the database hash.
+The smoke runs both phases with 201 as the challenger, using eight queries
+per split. Retain the ordered IDs, recall, and per-pass p50 and p99. Report
+the median and range across builds and keep held-out misses without retuning.

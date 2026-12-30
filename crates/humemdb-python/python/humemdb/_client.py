@@ -6,14 +6,15 @@ write is never done twice.
 """
 
 import base64
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import stat
-import tempfile
 import warnings
 from collections.abc import Iterator, Mapping
 from typing import BinaryIO
@@ -345,6 +346,39 @@ def _arrow_batches(pa, batch, schema):
             length //= 2
         yield part
         offset += length
+
+
+def _arrow_upload(pa, data) -> Iterator[bytes]:
+    """Keep one IPC writer for the stream, but drain its output after each batch."""
+    buffer = io.BytesIO()
+
+    def chunks():
+        buffer.seek(0)
+        while chunk := buffer.read(65536):
+            yield chunk
+        buffer.seek(0)
+        buffer.truncate()
+
+    rows = 0
+    try:
+        with pa.RecordBatchReader.from_stream(data) as reader:
+            schema = _arrow_schema(pa, reader.schema)
+            options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
+            with pa.ipc.new_stream(buffer, schema, options=options) as stream:
+                for batch in reader:
+                    for part in _arrow_batches(pa, batch, schema):
+                        stream.write_batch(part)
+                        rows += part.num_rows
+                        yield from chunks()
+        # Only send the IPC end marker and finish the HTTP body after the producer succeeds.
+        yield from chunks()
+    except embedded.Error:
+        raise
+    except Exception as e:
+        # The producer's Python exception crosses the Arrow C stream as text.
+        if str(e).rstrip().endswith("\nKeyboardInterrupt"):
+            raise KeyboardInterrupt from None
+        raise refusal(embedded.DataError, f"the Arrow stream failed after row {rows}: {e}", "data") from e
 
 
 def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
@@ -832,31 +866,8 @@ class RemoteConnection:
             import pyarrow as pa
         except ImportError:
             raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
-        # A producer may fail after some batches. Finish the stream locally before sending any of it.
-        try:
-            file = tempfile.TemporaryFile(buffering=0)
-        except OSError as e:
-            raise refusal(embedded.DataError, f"cannot keep the Arrow stream: {e}", "data") from e
-        with file:
-            rows = 0
-            try:
-                with pa.RecordBatchReader.from_stream(data) as reader:
-                    schema = _arrow_schema(pa, reader.schema)
-                    options = pa.ipc.IpcWriteOptions(compression=None, use_legacy_format=False)
-                    with pa.ipc.new_stream(file, schema, options=options) as stream:
-                        for batch in reader:
-                            for part in _arrow_batches(pa, batch, schema):
-                                stream.write_batch(part)
-                                rows += part.num_rows
-                file.seek(0)
-            except embedded.Error:
-                raise
-            except Exception as e:
-                # The producer's Python exception crosses the Arrow C stream as text.
-                if str(e).rstrip().endswith("\nKeyboardInterrupt"):
-                    raise KeyboardInterrupt from None
-                raise refusal(embedded.DataError, f"the Arrow stream failed after row {rows}: {e}", "data") from e
-            return self._request("POST", "v1/import", upload=iter(lambda: file.read(65536), b""), params=params)
+        with contextlib.closing(_arrow_upload(pa, data)) as upload:
+            return self._request("POST", "v1/import", upload=upload, params=params)
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

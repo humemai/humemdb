@@ -407,6 +407,58 @@ def test_arrow_batch_limits_include_tensor_storage_and_exclude_dictionary_messag
     assert len(list(_arrow_batches(pa, batch, _arrow_schema(pa, batch.schema)))) == 1
 
 
+@pytest.mark.parametrize("conn", ["url"], indirect=True)
+@pytest.mark.parametrize("fail", [False, True])
+def test_arrow_upload_sends_batches_before_reading_the_next(conn, pa, monkeypatch, fail):
+    first = pa.record_batch({"id": [1], "value": ["x" * 100_000]})
+    sent = 0
+    send = conn._http.send
+
+    def observe(request, **kwargs):
+        if request.url.path == "/v1/import":
+            assert request.headers["Transfer-Encoding"] == "chunked"
+            stream = request.stream
+
+            class Observed(httpx2.SyncByteStream):
+                def __iter__(self):
+                    nonlocal sent
+                    for chunk in stream:
+                        assert len(chunk) <= 65536
+                        sent += len(chunk)
+                        yield chunk
+
+            request.stream = Observed()
+        return send(request, **kwargs)
+
+    def batches():
+        yield first
+        assert sent >= 100_000
+        if fail:
+            raise ValueError("producer failed")
+        yield pa.record_batch({"id": [2], "value": ["y"]})
+
+    monkeypatch.setattr(conn._http, "send", observe)
+    reader = pa.RecordBatchReader.from_batches(first.schema, batches())
+    if fail:
+        with pytest.raises(humemdb.DataError, match="after row 1: .*producer failed"):
+            conn.import_arrow(reader, table="t", key="id")
+        assert "t" not in tables(conn)
+    else:
+        assert conn.import_arrow(reader, table="t", key="id").rows == 2
+        assert conn.execute("SELECT id, length(value) FROM t ORDER BY id").fetchall() == [(1, 100_000), (2, 1)]
+
+
+def test_arrow_upload_over_the_request_limit_keeps_nothing(path, pa):
+    batch = pa.record_batch({"id": [1], "value": ["x" * 512]})
+    reader = pa.RecordBatchReader.from_batches(batch.schema, [batch, batch])
+    with server(path, "--request-limit", "1024") as running:
+        with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
+            with pytest.raises(humemdb.DataError) as error:
+                conn.import_arrow(reader, table="t")
+            assert error.value.code == "too_large"
+            assert "t" not in tables(conn)
+
+
 def test_the_server_imports_nulls_without_unused_schema_metadata(path, pa):
     data = pa.table({"a": pa.nulls(3)}).replace_schema_metadata({"unused": "x" * (1 << 20)})
     with server(path) as running, contextlib.closing(humemdb.connect(running.url, token=running.token)) as c:

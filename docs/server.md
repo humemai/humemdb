@@ -143,7 +143,7 @@ What differs on a server:
 | `import_arrow` | sends an [Arrow IPC stream](#import-arrow-data) using `pyarrow` on the client |
 
 - **Answers are whole or an error.** When the server cuts an answer at its limit of rows or size, the call raises `DataError` with the code `too_large`. What it wrote is saved: do not send a write again.
-- **Nothing is sent twice.** The client never retries by itself. After a timeout (`timeout=`, 60 seconds) or a lost connection, a write may still have been saved: check before you send it again.
+- **Nothing is sent twice.** The client never retries by itself. When all 32 connections are busy, a request now waits up to `timeout` (default 60 seconds) for one to become free. If that wait expires, nothing was sent. After a timeout during the request or a lost reply, check whether a write was saved before sending it again.
 - A cancelled task stops waiting, but a call that has started runs to its end.
 
 ## Routes
@@ -222,7 +222,11 @@ The server can reject an upload before reading the whole body, for example when 
 
 ## Import Arrow data
 
-For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. It reads any object with `__arrow_c_stream__` and writes the batches to a temporary file before sending them. The client splits large batches by row count and size. If the producer fails, nothing reaches the server. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
+For `conn.import_arrow(data, table="person", key="id")` over a URL, install `pyarrow` on the client with `uv add pyarrow`. The client reads any object with `__arrow_c_stream__`, splits large batches by row count and size, and sends each part in HTTP chunks. It buffers the current part and its IPC messages in memory and needs no temporary file. The producer controls the size of its own batches.
+
+Producing batches now takes place during the upload. Once the request starts it occupies one of the four import slots, and production time counts toward the server’s `--time-limit`. For a slow source, prepare the data before calling `import_arrow` or configure a longer server limit. Avoid starting another import from the producer. Nested imports compete for the same slots.
+
+The server stages the upload in a private temporary file and starts the import only after receiving the complete body. If a transfer fails, recreate a one-shot reader from the beginning before any retry. The reader may already have supplied part of the input. If the producer fails, the client leaves the upload unfinished and nothing is imported. A lost response after a complete upload can leave the outcome unknown. Check the database before retrying. The server uses the [same Arrow conversions](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet), conflict rules, and transaction as the embedded importer.
 
 For HTTP, send `POST /v1/import?format=arrow&table=person&key=id` with a write token and an uncompressed Arrow IPC stream (metadata version 5, with its end marker) in the body. The stream must use the server's byte order. It can replace a dictionary with a new one. Dictionary deltas are refused. The request size and time limits apply as for a file.
 

@@ -58,6 +58,26 @@ Each input contains 8,192 IDs with 768 finite float32 values each. Parquet uses 
 
 The `decoder` case holds the write API fixed and includes both reading and inserting. Reader validation and allocation still differ. The other cases compare whole APIs. In particular, HTTP `executemany` sends JSON with base64 blobs and a SQL statement per row in one request. The bulk helpers send binary Arrow IPC. These measurements do not isolate serialization cost or predict the speed of a dedicated server endpoint for Parquet files.
 
+## Comparing Parquet decoders with one Rust writer
+
+[Experiment #1250](https://github.com/humemai/humemdb/issues/1250) compares `import_parquet` (A) with a fixture-only C++ column reader feeding Rust `RowSource` (B). Both use the same embedded Python binding and database writer. The experiment adds a private method only to a disposable source copy. Use generated inputs only. The reader assumes their schema and rejects many valid Parquet files.
+
+On Linux x86-64, use the repository Rust toolchain, g++ with C++20, and a fresh directory on SSD. Run from the repository root in Bash. The installed package supplies Python metadata. The local build supplies the code for both arms.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+kit=bench/ingest/same_writer
+envcmd=(uv run --no-project --python 3.14 --with humemdb==0.10.0 --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4)
+git archive --format=tar.gz HEAD > "$work/source.tar.gz"
+"${envcmd[@]}" bash "$kit/build.sh" "$work/source.tar.gz" "$work/tree"
+export PYTHONPATH="$work/tree/crates/humemdb-python/python"
+export LD_LIBRARY_PATH=$("${envcmd[@]}" python -I -c 'import pyarrow; print(pyarrow.get_library_dirs()[0])')${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+"${envcmd[@]}" python -s "$kit/compare.py" --smoke
+```
+
+The smoke checks integers, nullable dictionary strings, and float32 vectors. Both paths must reject a duplicate in the final row and preserve the original rows after reopen. Remove `--smoke` for the [paired protocol](#comparing-methods). Keep `verified_rollback` records separate from timing. Each fresh process hashes the input to warm it, measures file open through commit, then verifies every row and database integrity. RSS includes process startup. A B/A elapsed ratio below one favors B. Check the same-method controls before interpreting a difference.
+
 ## Comparing general Parquet readers
 
 Use the same [paired protocol](#comparing-methods) with the Python DuckDB package installed only for this client benchmark. Set `WHEEL` as above. Drop `--smoke` for timing.

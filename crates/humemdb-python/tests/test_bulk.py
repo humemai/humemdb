@@ -110,3 +110,23 @@ def test_unaligned_arrays(mem):
     matrix = np.frombuffer(b"x" + np.arange(6, dtype="f4").tobytes(), offset=1, dtype="f4").reshape(2, 3)
     import_numpy(mem, matrix, ids=ids, table="t", key="i", column="v")
     assert mem.read("SELECT i, v FROM t ORDER BY i").fetchall() == [(3, matrix[0].tobytes()), (5, matrix[1].tobytes())]
+
+
+def test_mismatched_batch_is_not_reinterpreted_as_integers(tmp_path):
+    schema = pa.schema([("x", pa.int64())])
+    reader = pa.RecordBatchReader.from_batches(schema, [pa.record_batch({"x": [1.5]})])
+    with pytest.raises(ValueError):
+        export_parquet(reader, tmp_path / "out.parquet")
+    assert not list(tmp_path.iterdir())
+
+
+def test_interrupt_keeps_no_file(tmp_path):
+    batch = pa.record_batch({"x": [1]})
+
+    def batches():
+        yield batch
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        export_parquet(pa.RecordBatchReader.from_batches(batch.schema, batches()), tmp_path / "out.parquet")
+    assert not list(tmp_path.iterdir())

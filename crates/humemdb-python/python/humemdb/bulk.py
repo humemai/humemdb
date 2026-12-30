@@ -83,7 +83,10 @@ def export_parquet(data, path):
     # Publish only a complete file. Linking also refuses a destination created during the export.
     with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
         staged = Path(directory) / "output.parquet"
-        with pa.RecordBatchReader.from_stream(data) as reader, pq.ParquetWriter(staged, reader.schema) as writer:
+        # Keep each batch's true schema visible to the writer. Re-exporting a reader over the
+        # C stream would reinterpret every batch using only the stream's initial schema.
+        stream = data if isinstance(data, pa.RecordBatchReader) else pa.RecordBatchReader.from_stream(data)
+        with stream as reader, staged.open("xb") as file, pq.ParquetWriter(file, reader.schema) as writer:
             rows = 0
             for batch in reader:
                 writer.write_batch(batch)

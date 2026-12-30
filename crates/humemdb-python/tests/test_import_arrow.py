@@ -453,10 +453,16 @@ def test_arrow_upload_over_the_request_limit_keeps_nothing(path, pa):
     reader = pa.RecordBatchReader.from_batches(batch.schema, [batch, batch])
     with server(path, "--request-limit", "1024") as running:
         with contextlib.closing(humemdb.connect(running.url, token=running.token)) as conn:
-            with pytest.raises(humemdb.DataError) as error:
+            # A server rejecting an unfinished chunked request can close the socket before
+            # the client receives its 413. Neither outcome may leave partial data.
+            with pytest.raises((humemdb.DataError, humemdb.OperationalError)) as error:
                 conn.import_arrow(reader, table="t")
-            assert error.value.code == "too_large"
+            if isinstance(error.value, humemdb.OperationalError):
+                assert error.value.code == "io" and "--request-limit" in error.value.fix
+            else:
+                assert error.value.code == "too_large"
             assert "t" not in tables(conn)
+            assert conn.import_arrow(batch, table="t").rows == 1
 
 
 def test_the_server_imports_nulls_without_unused_schema_metadata(path, pa):

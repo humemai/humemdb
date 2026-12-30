@@ -331,7 +331,8 @@ SELECT "m17"."c3" AS "c18" FROM (SELECT "n15"."id" AS "c3", "n16"."id" AS "c7" F
 SELECT humemdb_add("m19"."c9", 1) AS "c20" FROM (SELECT "r13"."a" AS "c3", 1 AS "c9" FROM "knows" AS "r13" WHERE (("r13"."a" IS NOT NULL) AND ("r13"."b" IS NOT NULL)) UNION ALL SELECT "r17"."a" AS "c3", 2 AS "c9" FROM "knows" AS "r17" JOIN "knows" AS "r18" WHERE ((((("r17"."a" IS NOT NULL) AND ("r17"."b" IS NOT NULL)) AND ("r18"."a" = "r17"."b")) AND ("r18"."b" IS NOT NULL)) AND (NOT ("r17"."id" = "r18"."id")))) AS "m19" WHERE ("m19"."c3" = 1);
 
 -- case len.rels (fixture cyc)
--- refused: read.named_path
+-- query
+SELECT CASE WHEN ("m21"."c9" IS NOT NULL) THEN coalesce("m21"."c11", humemdb_type_fail('a path list cannot hold a binary property; return the endpoint properties or length instead')) END AS "c22" FROM (SELECT "r15"."a" AS "c3", 1 AS "c9", json_array(json(CASE WHEN ("r15"."id" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "r15"."id", '_type', 'KNOWS')) END)) AS "c11" FROM "knows" AS "r15" WHERE (("r15"."a" IS NOT NULL) AND ("r15"."b" IS NOT NULL)) UNION ALL SELECT "r19"."a" AS "c3", 2 AS "c9", json_array(json(CASE WHEN ("r19"."id" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "r19"."id", '_type', 'KNOWS')) END), json(CASE WHEN ("r20"."id" IS NULL) THEN NULL ELSE json_patch('{}', json_object('id', "r20"."id", '_type', 'KNOWS')) END)) AS "c11" FROM "knows" AS "r19" JOIN "knows" AS "r20" WHERE ((((("r19"."a" IS NOT NULL) AND ("r19"."b" IS NOT NULL)) AND ("r20"."a" = "r19"."b")) AND ("r20"."b" IS NOT NULL)) AND (NOT ("r19"."id" = "r20"."id")))) AS "m21" WHERE ("m21"."c3" = 1);
 
 -- case len.carried (fixture cyc)
 -- refused: read.named_path

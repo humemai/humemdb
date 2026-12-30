@@ -167,6 +167,30 @@ fn bounded_hops_use_the_property_types_of_the_table_actually_visited() {
 }
 
 #[test]
+fn optional_bounded_lists_do_not_encode_unrelated_blobs() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Doc(id INT64, photo BLOB, PRIMARY KEY (id));
+         CREATE REL TABLE K(FROM Doc TO Doc, data BLOB);
+         INSERT INTO Doc(id, photo) VALUES (1, NULL), (2, NULL), (10, x'FF'), (11, NULL);
+         INSERT INTO K(src, dst, data) VALUES (1, 2, NULL), (10, 11, x'FE');",
+    )
+    .unwrap();
+    for list in ["nodes(p)", "relationships(p)"] {
+        let q = format!(
+            "MATCH (a:Doc) WHERE a.id < 3 OPTIONAL MATCH p = (a)-[:K*1..2]->(b)
+                         RETURN {list} ORDER BY a.id"
+        );
+        let rows = db.cypher(&q, &[]).unwrap().to_values();
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[0][0], Value::List(_)));
+        assert_eq!(rows[1], vec![Value::Null]);
+        let error = refusal(&db, &q.replace("a.id < 3", "a.id = 10"));
+        assert!(error.contains("binary property"), "{error}");
+    }
+}
+
+#[test]
 fn named_paths_survive_writes() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'

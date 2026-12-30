@@ -1489,6 +1489,28 @@ struct Neighbour {
 /// its key, and the node variables at its `from` and `to` ends.
 type RelAt = (usize, String, Vec<SExpr>, VarId, VarId);
 
+struct PathItem {
+    value: SExpr,
+    guards: Vec<SExpr>,
+}
+
+/// SQLite can materialize all alternatives before it joins the current rows.
+/// Leave a null for a path that cannot be encoded. Only a selected path with
+/// a non-null length raises the error, in the outer PathList expression.
+fn path_array(items: Vec<PathItem>) -> SExpr {
+    let (values, guards): (Vec<_>, Vec<_>) = items.into_iter().map(|i| (i.value, i.guards)).unzip();
+    let array = SExpr::Call(SqlFn::JsonArray, values);
+    let guards: Vec<_> = guards.into_iter().flatten().collect();
+    if guards.is_empty() {
+        return array;
+    }
+    SExpr::Case {
+        subject: None,
+        branches: vec![(and(guards), array)],
+        otherwise: None,
+    }
+}
+
 struct Planner<'a> {
     text: &'a str,
     m: &'a Mapping,
@@ -3421,12 +3443,8 @@ impl Planner<'_> {
         Layout { id, label, props }
     }
 
-    fn path_node(&self, v: VarId, (alias, label): &(String, usize)) -> Result<SExpr, Error> {
-        self.no_point(v, None)?;
-        Ok(as_json(
-            self.entity(v, &self.node_layout(v, alias, *label), false),
-            &Type::Node,
-        ))
+    fn path_node(&self, v: VarId, (alias, label): &(String, usize)) -> Result<PathItem, Error> {
+        self.path_item(v, self.node_layout(v, alias, *label), false)
     }
 
     fn path_rel(
@@ -3435,12 +3453,25 @@ impl Planner<'_> {
         source: usize,
         holder: &str,
         key: &[SExpr],
-    ) -> Result<SExpr, Error> {
+    ) -> Result<PathItem, Error> {
+        self.path_item(v, self.rel_layout(v, source, holder, key), true)
+    }
+
+    fn path_item(&self, v: VarId, lay: Layout, rel: bool) -> Result<PathItem, Error> {
         self.no_point(v, None)?;
-        Ok(as_json(
-            self.entity(v, &self.rel_layout(v, source, holder, key), true),
-            &Type::Relationship,
-        ))
+        let mut guards = Vec::new();
+        for (name, ty) in self.b.properties(self.m, v) {
+            if matches!(ty, Type::Bytes | Type::Any)
+                && let Some((_, prop)) = lay.props.iter().find(|(n, _)| *n == name)
+            {
+                guards.push(SExpr::Not(Box::new(eq(
+                    SExpr::Call(SqlFn::TypeOf, vec![prop.clone()]),
+                    SExpr::Str("blob".into()),
+                ))));
+            }
+        }
+        let value = as_json(self.entity(v, &lay, rel), &Type::Map);
+        Ok(PathItem { value, guards })
     }
 
     fn rel_layout(&self, v: VarId, source: usize, holder: &str, key: &[SExpr]) -> Layout {
@@ -3861,7 +3892,7 @@ impl Planner<'_> {
             if let Some(lists) = lists {
                 for (column, values) in [(lists.nodes, nodes), (lists.relationships, rels)] {
                     if let Some(v) = column {
-                        path_values.insert(v, SExpr::Call(SqlFn::JsonArray, values));
+                        path_values.insert(v, path_array(values));
                     }
                 }
             }
@@ -6517,11 +6548,20 @@ impl Planner<'_> {
         };
         Ok(match f {
             Func::CountMatches => unreachable!("planned by `count_matches`"),
-            Func::PathList => SExpr::Case {
-                subject: None,
-                branches: vec![(self.value(&args[0])?, self.value(&args[1])?)],
-                otherwise: None,
-            },
+            Func::PathList => {
+                let mut list = self.value(&args[1])?;
+                if matches!(args[1], Expr::Var(_)) {
+                    let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
+                        "a path list cannot hold a binary property; return the endpoint properties or length instead".into()
+                    )]);
+                    list = SExpr::Call(SqlFn::Coalesce, vec![list, fail]);
+                }
+                SExpr::Case {
+                    subject: None,
+                    branches: vec![(self.value(&args[0])?, list)],
+                    otherwise: None,
+                }
+            }
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {

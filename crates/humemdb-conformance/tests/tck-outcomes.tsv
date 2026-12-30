@@ -1569,8 +1569,8 @@ expressions/null/Null3.feature::[4] Using null in IN#5	passed	1 rows
 expressions/null/Null3.feature::[4] Using null in IN#6	passed	1 rows
 expressions/null/Null3.feature::[4] Using null in IN#7	passed	1 rows
 expressions/path/Path1.feature::[1] `nodes()` on null path	unsupported	read.named_path: start a named path on a node variable that a MATCH bound, not on a value such as null
-expressions/path/Path2.feature::[1] Return relationships by fetching them from the path	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
-expressions/path/Path2.feature::[2] Return relationships by fetching them from the path - starting from the end	unsupported	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+expressions/path/Path2.feature::[1] Return relationships by fetching them from the path	passed	1 rows
+expressions/path/Path2.feature::[2] Return relationships by fetching them from the path - starting from the end	passed	1 rows
 expressions/path/Path2.feature::[3] `relationships()` on null path	unsupported	read.named_path: start a named path on a node variable that a MATCH bound, not on a value such as null
 expressions/path/Path3.feature::[1] Return a var length path of length zero	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)
 expressions/path/Path3.feature::[2] Failing when using `length()` on a node	unsupported	read.match.unlabeled: add the label of the node's table to the pattern, as in (n:Label)

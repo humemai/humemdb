@@ -42,3 +42,18 @@ Omit `--smoke` for timing. Save stdout as JSON Lines. Use local SSD scratch and 
 Both vector cases use 768 float32 components. The generated data repeats values and compresses unusually well. Matrix timing begins with the IDs and matrix in memory. File timing includes opening and decoding after requesting eviction. Each method includes conversion and one commit in a fresh database. Each trial checks a duplicate rollback with the same method and verifies every value after reopen. HTTP counts application body bytes in both directions, excluding headers and framing. RSS includes process startup. Client and server peaks can occur at different times.
 
 For each input and mode separately, divide the sum of the two B times by the sum of the two A times within each ABBA block. Start with three blocks. Add two if the direction is inconsistent, any ratio equals one, or the largest ratio exceeds 1.10 times the smallest. Report the median and range across all blocks. A failed trial stops the run. The seven-row smoke runs each method once without timings.
+
+## Without intermediate Arrow batches
+
+Add `--bypass` to the [paired command](#comparing-methods) for four vector comparisons. Run on Linux x86-64 with a C++20 `g++`, the pinned PyArrow wheel, and an executable temporary directory. The driver compiles [a small reader](direct.cc) there before timing. It accepts only the generated fixture and ships with no HumemDB package.
+
+| Case | A, no Arrow batches | B |
+| --- | --- | --- |
+| `numpy` | Each NumPy row as packed bytes to `executemany` | `import_numpy` |
+| `views` | Each NumPy row as a float32 buffer to `executemany` | `import_numpy` |
+| `parquet` | Direct Parquet columns to NumPy, then packed SQL rows | `import_parquet` |
+| `decoder` | Same direct reader and packed SQL rows | PyArrow batch to NumPy, then the same packed SQL rows |
+
+Each input contains 8,192 IDs with 768 finite float32 values each. Parquet uses four row groups and a single output batch. All SQL paths check finiteness in NumPy. Both bulk helpers check it in Rust. Both readers use the Parquet library from PyArrow. The direct reader uses its low-level column API and Arrow file I/O, skipping the intermediate Arrow arrays. Every process imports the same dependencies.
+
+The `decoder` case holds the write API fixed and includes both reading and inserting. Reader validation and allocation still differ. The other cases compare whole APIs. In particular, HTTP `executemany` sends JSON with base64 blobs and a SQL statement per row in one request. The bulk helpers send binary Arrow IPC. These measurements do not isolate serialization cost or predict the speed of a dedicated server endpoint for Parquet files.

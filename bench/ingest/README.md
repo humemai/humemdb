@@ -7,7 +7,7 @@ uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --wi
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -m unittest discover -s bench/ingest
 ```
 
-The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job.
+The smoke check imports seven rows in batches of three, verifies each case once, and emits no timings. For a full run, use this command inside the benchmark job. The kit caps the row count at 250,000 to keep each vector upload within the 1 GiB request limit.
 
 ```sh
 uv run --offline --no-project --with humemdb==0.10.0 --with pyarrow==27.0.0 --with httpx2==2.18.4 python -I bench/ingest/ingest.py --rows 100000 --batch 2048 > ingest.jsonl

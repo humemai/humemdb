@@ -278,7 +278,11 @@ def main():
         args.rows, args.batch = 7, 3
     if args.rows < 1 or args.batch < 1:
         parser.error("rows and batch must be positive")
+    if args.rows > 250_000:
+        parser.error("use at most 250000 rows to fit a single vector upload in the 1 GiB request limit")
     if args.trial:
+        # testing.server starts a Python child. Keep the same installed wheel as the isolated trial.
+        os.environ.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONPATH="")
         source, mode = args.trial
         print(json.dumps(trial(Path(source), mode, args.rows, args.batch, args.smoke)))
     else:

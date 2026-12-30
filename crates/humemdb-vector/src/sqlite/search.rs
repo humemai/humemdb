@@ -205,9 +205,6 @@ fn distance(a: &[f32], b: &[f32], metric: Metric) -> f64 {
     }
 }
 
-/// How many rows that change nothing end the reading of the candidates.
-const IDLE: usize = 20;
-
 /// The `k` nearest of the rows offered to it.
 struct Nearest<'a> {
     query: &'a [f32],
@@ -264,14 +261,20 @@ impl Nearest<'_> {
     }
 
     /// The rows that the graph found, the nearest by their codes first, until so many in a row are none of the nearest that the rest,
-    /// which look farther still, are not worth reading: half of `k`, and at least [`IDLE`].
-    fn read_nearest(&mut self, conn: &Connection, found: Vec<(f32, i64)>) -> Result<()> {
+    /// which look farther still, are not worth reading: half of `k`, and at least `miss_floor`.
+    fn read_nearest(
+        &mut self,
+        conn: &Connection,
+        found: Vec<(f32, i64)>,
+        miss_floor: usize,
+    ) -> Result<()> {
+        let limit = miss_floor.max(self.k / 2);
         let mut q = conn.prepare_cached(&self.meta.row_sql())?;
         let (mut idle, mut last) = (0, f32::NEG_INFINITY);
         for (looks, id) in found {
             // rows of the same code are read all: nothing but the vector tells which is nearer. So are those whose codes are at no
             // distance, which the rounding of `f32` can put a little below zero, in any order
-            if self.held.len() >= self.k && idle >= IDLE.max(self.k / 2) && looks > last.max(0.0) {
+            if self.held.len() >= self.k && idle >= limit && looks > last.max(0.0) {
                 break;
             }
             last = looks;
@@ -528,7 +531,7 @@ fn search(
     }
     let mut near = nearest();
     near.read(conn, rows.written)?;
-    near.read_nearest(conn, rows.found)?;
+    near.read_nearest(conn, rows.found, session.tuning.miss_floor)?;
     let found = near.found();
     // a walk can end short, among many copies of one vector for one: then every row is compared
     if found.len() < k {
@@ -541,6 +544,61 @@ fn search(
 mod tests {
     use super::super::{Tuning, add, create_index};
     use super::*;
+
+    // Fix the candidate order independently of graph construction. ID 1 is the closest,
+    // IDs 2 through 11 fill the heap, and the remaining IDs are farther away.
+    fn rescore(k: usize, floor: usize, candidates: Vec<(f32, i64)>) -> Vec<i64> {
+        let db = Connection::open_in_memory().unwrap();
+        add(&db, Arc::new(Session::new(Tuning::default()))).unwrap();
+        db.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB)")
+            .unwrap();
+        for id in 1..=201 {
+            let v = [id as f32, 0.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            db.execute("INSERT INTO t VALUES (?1, ?2)", (id, v))
+                .unwrap();
+        }
+        create_index(&db, "i", "t", "v", 2, Metric::L2).unwrap();
+        let mut nearest = Nearest {
+            query: &[0.0, 0.0],
+            meta: &Meta::read(&db, "i").unwrap(),
+            k,
+            glance: Glance::new(false, 2),
+            held: BinaryHeap::new(),
+        };
+        nearest.read_nearest(&db, candidates, floor).unwrap();
+        nearest.found().into_iter().map(|(_, id)| id).collect()
+    }
+
+    #[test]
+    fn miss_floor_stops_before_a_late_neighbor() {
+        let candidates = |misses: i64| {
+            (2..=11 + misses)
+                .chain([1])
+                .enumerate()
+                .map(|(i, id)| (i as f32, id))
+                .collect()
+        };
+        let default = Tuning::default().miss_floor;
+        assert_eq!(default, 20);
+        assert_eq!(rescore(10, default, candidates(19))[0], 1);
+        assert_eq!(rescore(10, default, candidates(20))[0], 2);
+        assert_eq!(rescore(10, 5, candidates(5))[0], 2);
+        assert_eq!(rescore(10, 1, candidates(4))[0], 1);
+        assert_eq!(rescore(10, 201, candidates(190))[0], 1);
+    }
+
+    #[test]
+    fn rescoring_keeps_ties_and_resets_after_a_hit() {
+        let tied = |last| vec![(0.0, 2), (1.0, 3), (last, 1)];
+        assert_eq!(rescore(1, 1, tied(1.0)), [1]);
+        assert_eq!(rescore(1, 1, tied(2.0)), [2]);
+        assert_eq!(rescore(1, 1, vec![(-2.0, 2), (-1.0, 3), (0.0, 1)]), [1]);
+        let candidates = vec![(0.0, 3), (1.0, 4), (2.0, 2), (3.0, 5), (4.0, 1)];
+        assert_eq!(rescore(1, 2, candidates), [1]);
+    }
 
     #[test]
     fn more_rows_are_compared_in_a_larger_index() {

@@ -77,7 +77,7 @@ pub fn open_with(path: &Path, compare_up_to: usize, effort: usize) -> Connection
         Tuning {
             compare_up_to,
             effort,
-            build_threads: 0,
+            ..Tuning::default()
         },
     )
     .unwrap();

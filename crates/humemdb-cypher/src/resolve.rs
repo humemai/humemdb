@@ -505,8 +505,10 @@ pub enum Notice {
 pub struct PathLists {
     pub nodes: Option<VarId>,
     pub relationships: Option<VarId>,
-    /// The node at an intermediate hop can have a different label from either endpoint.
-    pub intermediate: BTreeMap<usize, VarId>,
+    /// Decode properties using the table chosen for this hop. The same property
+    /// on another possible node or relationship can have a different type.
+    pub by_label: BTreeMap<usize, VarId>,
+    pub by_source: BTreeMap<usize, VarId>,
 }
 
 /// A query with every name resolved.
@@ -1297,17 +1299,46 @@ fn resolve_clauses(
                 let Some(lists) = path.var.and_then(|v| path_lists.get_mut(&v)) else {
                     continue;
                 };
-                if lists.nodes.is_none() {
-                    continue;
+                if lists.nodes.is_some() {
+                    for v in std::iter::once(path.start).chain(path.steps.iter().map(|s| s.node)) {
+                        if let VarKind::Node { labels } = &r.vars[v].kind {
+                            for label in labels.clone() {
+                                lists.by_label.entry(label).or_insert_with(|| {
+                                    r.push(
+                                        "",
+                                        VarKind::Node {
+                                            labels: vec![label],
+                                        },
+                                        true,
+                                    )
+                                });
+                            }
+                        }
+                    }
                 }
-                for step in path.steps.iter().filter(|s| s.length.is_some()) {
+                for step in &path.steps {
                     for choice in &step.choices {
-                        if let Some(label) = r.end_labels(choice).1 {
-                            lists.intermediate.entry(label).or_insert_with(|| {
+                        if lists.nodes.is_some()
+                            && let Some(label) = r.end_labels(choice).1
+                        {
+                            lists.by_label.entry(label).or_insert_with(|| {
                                 r.push(
                                     "",
                                     VarKind::Node {
                                         labels: vec![label],
+                                    },
+                                    true,
+                                )
+                            });
+                        }
+                        if lists.relationships.is_some() {
+                            lists.by_source.entry(choice.source).or_insert_with(|| {
+                                r.push(
+                                    "",
+                                    VarKind::Relationship {
+                                        sources: vec![choice.source],
+                                        start: None,
+                                        end: None,
                                     },
                                     true,
                                 )

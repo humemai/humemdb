@@ -945,33 +945,30 @@ impl<'a> Planner<'a> {
                     };
                     lay
                 }
-                VarKind::Relationship {
-                    sources,
-                    start,
-                    end,
-                } if sources.len() == 1 => match &m.relationships[sources[0]].origin {
-                    RelationshipOrigin::Table { table, key } if key.len() == 1 => {
-                        let t = self.name("r");
-                        let own = self.read(table, &t, &key[0]);
-                        let ends = (start.unwrap_or(*v), end.unwrap_or(*v));
-                        let at = (sources[0], t.clone(), vec![own.clone()], ends.0, ends.1);
-                        let mut lay = self.rel_layout(*v, &at);
-                        // the type is a constant, which a relationship that is not there lacks
-                        lay.label = null_if_absent(&lay.id, lay.label);
-                        rel = Plan::Join {
-                            left: Box::new(rel),
-                            right: Box::new(Plan::Scan {
-                                table: table.clone(),
-                                alias: t.clone(),
-                            }),
-                            outer: true,
-                            on: eq(own, kept),
-                            in_order: false,
-                        };
-                        lay
+                VarKind::Relationship { sources, .. } if sources.len() == 1 => {
+                    match &m.relationships[sources[0]].origin {
+                        RelationshipOrigin::Table { table, key } if key.len() == 1 => {
+                            let t = self.name("r");
+                            let own = self.read(table, &t, &key[0]);
+                            let mut lay =
+                                self.rel_layout(*v, sources[0], &t, std::slice::from_ref(&own));
+                            // the type is a constant, which a relationship that is not there lacks
+                            lay.label = null_if_absent(&lay.id, lay.label);
+                            rel = Plan::Join {
+                                left: Box::new(rel),
+                                right: Box::new(Plan::Scan {
+                                    table: table.clone(),
+                                    alias: t.clone(),
+                                }),
+                                outer: true,
+                                on: eq(own, kept),
+                                in_order: false,
+                            };
+                            lay
+                        }
+                        _ => Layout::value(kept),
                     }
-                    _ => Layout::value(kept),
-                },
+                }
                 _ => Layout::value(kept),
             };
             cols.insert(*v, lay);
@@ -2185,7 +2182,7 @@ impl Planner<'_> {
             Ranked::Edge(source) => {
                 let (table, key) = self.ranked_key(ranked);
                 let own = self.read(&table, alias, &key);
-                self.rel_layout(v, &(source, alias.to_owned(), vec![own], v, v))
+                self.rel_layout(v, source, alias, &[own])
             }
         }
     }
@@ -3441,13 +3438,13 @@ impl Planner<'_> {
     ) -> Result<SExpr, Error> {
         self.no_point(v, None)?;
         Ok(as_json(
-            self.entity(v, &self.rel_layout(v, &source, holder, key), true),
+            self.entity(v, &self.rel_layout(v, source, holder, key), true),
             &Type::Relationship,
         ))
     }
 
-    fn rel_layout(&self, v: VarId, source: &usize, holder: &str, key: &[SExpr]) -> Layout {
-        let s = &self.m.relationships[*source];
+    fn rel_layout(&self, v: VarId, source: usize, holder: &str, key: &[SExpr]) -> Layout {
+        let s = &self.m.relationships[source];
         let (table, fk) = match &s.origin {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
@@ -3455,7 +3452,7 @@ impl Planner<'_> {
         // the open graph's source with no type stands for every type: the row says which
         let kind = self
             .m
-            .open_kind(*source)
+            .open_kind(source)
             .filter(|_| s.rel_type.is_empty())
             .map(|k| col(holder, k));
         let type_of_row = || {
@@ -3752,8 +3749,11 @@ impl Planner<'_> {
             let lists = p.var.and_then(|v| self.b.path_lists.get(&v));
             let mut nodes = Vec::new();
             let mut rels = Vec::new();
-            if lists.is_some_and(|l| l.nodes.is_some()) {
-                nodes.push(self.path_node(p.start, &node_at[&p.start])?);
+            if let Some(lists) = lists
+                && lists.nodes.is_some()
+            {
+                let start = &node_at[&p.start];
+                nodes.push(self.path_node(lists.by_label[&start.1], start)?);
             }
             let mut left = p.start;
             for s in &p.steps {
@@ -3783,10 +3783,15 @@ impl Planner<'_> {
                     };
                     if let Some(lists) = lists {
                         if lists.nodes.is_some() {
-                            nodes.push(self.path_node(s.node, &r)?);
+                            nodes.push(self.path_node(lists.by_label[&r.1], &r)?);
                         }
                         if lists.relationships.is_some() {
-                            rels.push(self.path_rel(s.rel, c.source, &holder, &key)?);
+                            rels.push(self.path_rel(
+                                lists.by_source[&c.source],
+                                c.source,
+                                &holder,
+                                &key,
+                            )?);
                         }
                     }
                     rel_at.insert(s.rel, (c.source, holder, key, fv, tv));
@@ -3836,15 +3841,15 @@ impl Planner<'_> {
                         held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
                         if let Some(lists) = lists {
                             if lists.nodes.is_some() {
-                                let v = if h + 1 == picks.len() {
-                                    s.node
-                                } else {
-                                    lists.intermediate[&next.1]
-                                };
-                                nodes.push(self.path_node(v, &next)?);
+                                nodes.push(self.path_node(lists.by_label[&next.1], &next)?);
                             }
                             if lists.relationships.is_some() {
-                                rels.push(self.path_rel(s.rel, c.source, &holder, &key)?);
+                                rels.push(self.path_rel(
+                                    lists.by_source[&c.source],
+                                    c.source,
+                                    &holder,
+                                    &key,
+                                )?);
                             }
                         }
                         rows.push((self.m.rel_identity(c.source), key));
@@ -3918,7 +3923,7 @@ impl Planner<'_> {
                 }
                 VarKind::Relationship { .. } => {
                     let (source, holder, key, _, _) = &rel_at[&s.var];
-                    self.rel_layout(s.var, source, holder, key)
+                    self.rel_layout(s.var, *source, holder, key)
                 }
                 _ => {
                     let (a, l) = node_at

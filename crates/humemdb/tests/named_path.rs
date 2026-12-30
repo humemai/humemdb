@@ -146,6 +146,27 @@ fn bounded_lists_preserve_repeated_visits_and_refuse_identity_or_write_guesses()
 }
 
 #[test]
+fn bounded_hops_use_the_property_types_of_the_table_actually_visited() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE NODE TABLE Person(id INT64, PRIMARY KEY (id));
+         CREATE NODE TABLE City(id INT64, flag INT64, PRIMARY KEY (id));
+         CREATE REL TABLE KNOWS(FROM Person TO Person, flag BOOL);
+         CREATE REL TABLE ROAD(FROM City TO City, flag INT64);
+         INSERT INTO Person(id) VALUES (1), (2);
+         INSERT INTO KNOWS(src, dst, flag) VALUES (1, 2, true);",
+    )
+    .unwrap();
+    let run = |step: &str| {
+        let q = format!("MATCH p = (:Person)-[{step}]->(:Person) RETURN relationships(p)");
+        db.cypher(&q, &[]).unwrap().to_values()
+    };
+    let written = run(":KNOWS");
+    assert_eq!(written.len(), 1);
+    assert_eq!(run("*1..2"), written);
+}
+
+#[test]
 fn named_paths_survive_writes() {
     let db = graph();
     let q = "MATCH p = (a:Person {id: 1})-[:KNOWS]->(b) SET a.name = 'x'

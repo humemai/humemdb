@@ -112,3 +112,18 @@ chosen, 20. Both modes reject full scans and changes to the database hash.
 The smoke runs both phases with 201 as the challenger, using eight queries
 per split. Retain the ordered IDs, recall, and per-pass p50 and p99. Report
 the median and range across builds and keep held-out misses without retuning.
+
+## Rescoring after edits ([#1228](https://github.com/humemai/humemdb/issues/1228))
+
+```sh
+cargo test -p humemdb-vector --locked --lib --test cases rescoring
+```
+
+The regression checks a late neighbor at and beyond a code-distance tie.
+It also compares searches with the live SQL rows after an update, a delete,
+ID reuse, and a rollback, then repeats the checks after reopening the file.
+Both metrics use k=3 and k=10. The 8-bit index uses floors 5 and 20 on
+the same graph. The 4-bit index uses the default 20. Of the 2,399 remaining
+rows, the filters select 239 and 23. At effort 200 the smaller set takes the
+exact path. The larger set compares codes and the unfiltered query walks
+the graph. This fixture checks correctness, without timing the searches.

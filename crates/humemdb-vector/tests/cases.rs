@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::{DIM, Dir, Rng, blob, check, create, insert, nearest, open, open_with, search};
 use humemdb_vector::{
-    CodeBits, Metric, VectorType, Vectors, compared_all, create_index, create_index_with_bits,
-    drop_index, quantization_bits, vector_type,
+    CodeBits, Metric, Tuning, VectorType, Vectors, compared_all, create_index,
+    create_index_with_bits, drop_index, quantization_bits, register_tuned, vector_type,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, params};
@@ -1321,6 +1321,127 @@ fn a_deleted_row_leaves_nothing_in_the_file() {
             )
             .unwrap();
         assert_eq!(copies, 0);
+    }
+}
+
+// Compare against the live table, including the distance of each returned ID.
+// The 1% filter takes the exact path. At 10% the index compares codes, and
+// without a filter it walks the graph. Only the latter two can stop early.
+fn check_rescoring(c: &Connection, metric: Metric, q: &[f32], expected: i64) {
+    let metric = match metric {
+        Metric::Cosine => "cosine",
+        Metric::L2 => "l2",
+    };
+    for divisor in [1, 10, 100] {
+        let live: Vec<(i64, f64)> = c
+            .prepare_cached(
+                "SELECT id, vector_distance(v, ?1, ?2) FROM t
+                 WHERE id % ?3 = 0 ORDER BY 2, id",
+            )
+            .unwrap()
+            .query_map(params![blob(q), metric, divisor], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(live[0].0, expected);
+        let allowed = common::ids(&live.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        for k in [3, 10] {
+            let before = compared_all();
+            let got = if divisor == 1 {
+                search(c, q, k).unwrap()
+            } else {
+                c.prepare_cached(
+                    "SELECT rowid, distance FROM humemdb_vector_search('i', ?1, ?2, ?3)",
+                )
+                .unwrap()
+                .query_map(params![blob(q), k as i64, allowed], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+            };
+            assert_eq!(compared_all() - before, u64::from(divisor == 100));
+            assert_eq!(got.len(), k);
+            assert_eq!(got[0], live[0]);
+            assert!(got.windows(2).all(|pair| pair[0].1 < pair[1].1));
+            assert!(got.iter().all(|hit| live.contains(hit)));
+            if divisor == 100 {
+                assert_eq!(got, live[..k]);
+            }
+        }
+    }
+}
+
+#[test]
+fn rescoring_after_edits_and_reopen() {
+    for metric in [Metric::Cosine, Metric::L2] {
+        for bits in [CodeBits::Four, CodeBits::Eight] {
+            let dir = Dir::new("edited-rescoring");
+            let mut rng = Rng(1228);
+            let c = Connection::open(dir.db()).unwrap();
+            register_tuned(
+                &c,
+                Tuning {
+                    build_threads: 1,
+                    ..Tuning::default()
+                },
+            )
+            .unwrap();
+            c.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); BEGIN")
+                .unwrap();
+            for id in 1..=2400 {
+                insert(&c, id, &rng.vector());
+            }
+            c.execute_batch("COMMIT").unwrap();
+            create_index_with_bits(&c, "i", "t", "v", DIM, metric, bits).unwrap();
+            let moved = rng.vector();
+            let reused = rng.vector();
+            c.execute_batch("BEGIN").unwrap();
+            c.execute("UPDATE t SET v = ?1 WHERE id = 100", [blob(&moved)])
+                .unwrap();
+            c.execute("DELETE FROM t WHERE id IN (200, 300)", [])
+                .unwrap();
+            insert(&c, 300, &reused);
+            c.execute_batch("COMMIT; BEGIN").unwrap();
+            c.execute("UPDATE t SET v = ?1 WHERE id = 100", [blob(&reused)])
+                .unwrap();
+            c.execute("DELETE FROM t WHERE id = 300", []).unwrap();
+            insert(&c, 200, &moved);
+            c.execute_batch("ROLLBACK").unwrap();
+
+            assert_eq!(Tuning::default().miss_floor, 20);
+            let check = |c: Connection| {
+                assert_eq!(quantization_bits(&c, "i").unwrap(), bits.get());
+                assert_eq!(
+                    c.query_row("SELECT count(*) FROM t WHERE id = 200", [], |r| r
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+                check_rescoring(&c, metric, &moved, 100);
+                check_rescoring(&c, metric, &reused, 300);
+                if bits == CodeBits::Eight {
+                    let short = Connection::open(dir.db()).unwrap();
+                    register_tuned(
+                        &short,
+                        Tuning {
+                            miss_floor: 5,
+                            ..Tuning::default()
+                        },
+                    )
+                    .unwrap();
+                    check_rescoring(&short, metric, &moved, 100);
+                    check_rescoring(&short, metric, &reused, 300);
+                }
+            };
+            check(c);
+            let reopened = Connection::open(dir.db()).unwrap();
+            register_tuned(&reopened, Tuning::default()).unwrap();
+            check(reopened);
+        }
     }
 }
 

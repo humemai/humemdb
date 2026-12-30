@@ -273,6 +273,18 @@ fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
         let q = "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b) RETURN nodes(p)";
         let error = refusal(&db, q);
         assert!(error.contains("a path list cannot hold"), "{ty}: {error}");
+        db.execute("DELETE FROM link WHERE src = 10", &[]).unwrap();
+        for q in [
+            "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b:Doc {id: 11})
+             WHERE nodes(p)[0].id = 10 RETURN b.id",
+            "MATCH p = (a:Doc {id: 10})-[:K*1..2]->(b:Doc {id: 11})
+             WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+        ] {
+            assert!(
+                db.cypher(q, &[]).unwrap().to_values().is_empty(),
+                "{ty}: {q}"
+            );
+        }
     }
 }
 

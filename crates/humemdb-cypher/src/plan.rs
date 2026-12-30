@@ -4028,7 +4028,20 @@ impl Planner<'_> {
                     let length = walked.into_iter().fold(SExpr::Int(hops), |sum, d| {
                         SExpr::Binary(SqlOp::Add, Box::new(sum), Box::new(d))
                     });
-                    Layout::value(length)
+                    // SQLite may evaluate a pushed-down nodes(p) predicate
+                    // after finding both endpoint rows but before looking up
+                    // the edge. A path is present only if its hops match.
+                    Layout::value(
+                        if self.b.path_lists.contains_key(&s.var) && !preds.is_empty() {
+                            SExpr::Case {
+                                subject: None,
+                                branches: vec![(and(preds.clone()), length)],
+                                otherwise: None,
+                            }
+                        } else {
+                            length
+                        },
+                    )
                 }
                 VarKind::Relationship { .. } => {
                     let (source, holder, key, _, _) = &rel_at[&s.var];

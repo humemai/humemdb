@@ -1,0 +1,89 @@
+"""Bulk transfers use the same Rust importer locally and through HTTP."""
+
+from contextlib import closing
+
+import pytest
+
+import humemdb
+from humemdb.bulk import export_parquet, import_numpy, import_parquet
+from humemdb.testing import server
+
+pa = pytest.importorskip("pyarrow")
+np = pytest.importorskip("numpy")
+
+
+@pytest.fixture(params=["embedded", "http"])
+def db(request, path):
+    if request.param == "http":
+        with server(path) as running, closing(humemdb.connect(running.url, token=running.token)) as handle:
+            yield handle
+    else:
+        with closing(humemdb.connect(path)) as handle:
+            yield handle
+
+
+def test_matrix_and_parquet(db, tmp_path):
+    matrix = np.arange(18, dtype=np.float32).reshape(6, 3)
+    ids = np.arange(12, dtype=np.int64)[::2]
+    result = import_numpy(db, matrix, ids=ids, table="items", key="item", column="vec")
+    assert result.rows == 6
+    expected = [(int(i), v.tobytes()) for i, v in zip(ids, matrix)]
+    assert db.read("SELECT item, vec FROM items ORDER BY item").fetchall() == expected
+    dest = tmp_path / "items.parquet"
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array(matrix.ravel()), 3)
+    assert export_parquet(pa.table({"item": ids, "vec": vectors}), dest) == 6
+    assert import_parquet(db, dest, table="other", key="item", batch_size=2).rows == 6
+    assert db.read("SELECT item, vec FROM other ORDER BY item").fetchall() == expected
+
+
+def test_duplicate_rollback(db, tmp_path):
+    db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, embedding BLOB)")
+    ids = np.array([4, 5, 4])
+    matrix = np.ones((3, 5), dtype=np.float32)
+    dest = tmp_path / "duplicate.parquet"
+    export_parquet(pa.table({"id": ids}), dest)
+    with pytest.raises(humemdb.Error):
+        import_parquet(db, dest, batch_size=1, table="items", key="id")
+    with pytest.raises(humemdb.Error):
+        import_numpy(db, matrix, ids=ids, table="items")
+    assert db.read("SELECT count(*) FROM items").fetchone() == (0,)
+    result = import_numpy(db, matrix, ids=ids, table="items", on_conflict="ignore")
+    assert (result.rows, result.skipped) == (3, 1)
+    assert db.read("SELECT count(*) FROM items").fetchone() == (2,)
+
+
+def test_matrix_validation(mem):
+    matrix = np.zeros((2, 3), dtype=np.float32)
+    ids = np.array([1, 2])
+    for invalid in (matrix.T, matrix[0], matrix.astype("float64"), matrix[:, :0], np.ma.array(matrix)):
+        with pytest.raises(ValueError, match="matrix"):
+            import_numpy(mem, invalid, ids=ids, table="t")
+    for invalid in (ids[:1], ids[:, None], ids.astype("float64"), np.ma.array(ids)):
+        with pytest.raises(ValueError, match="ids"):
+            import_numpy(mem, matrix, ids=invalid, table="t")
+    with pytest.raises(ValueError, match="distinct"):
+        import_numpy(mem, matrix, ids=ids, table="t", column="ID")
+
+
+def test_export_cursor_preserves_existing_file(mem, tmp_path):
+    dest = tmp_path / "out.parquet"
+    assert export_parquet(mem.read("SELECT 1 AS id, NULL AS value"), dest) == 1
+    cursor = mem.read("SELECT 2 AS id")
+    with pytest.raises(FileExistsError):
+        export_parquet(cursor, dest)
+    assert cursor.fetchone() == (2,)
+    import_parquet(mem, dest, table="t")
+    assert mem.read("SELECT * FROM t").fetchall() == [(1, None)]
+
+
+def test_failed_producer_leaves_no_output(tmp_path):
+    batch = pa.record_batch({"id": [1]})
+
+    def batches():
+        yield batch
+        raise ValueError("broken producer")
+
+    reader = pa.RecordBatchReader.from_batches(batch.schema, batches())
+    with pytest.raises(Exception, match="broken producer"):
+        export_parquet(reader, tmp_path / "out.parquet")
+    assert not list(tmp_path.iterdir())

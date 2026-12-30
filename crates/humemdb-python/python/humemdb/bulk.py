@@ -1,0 +1,75 @@
+"""Optional bulk transfers for embedded and HTTP connections. Paths are local to the caller."""
+
+import os
+import tempfile
+from pathlib import Path
+
+
+def import_parquet(conn, path, *, batch_size=65536, **target):
+    """Read one local Parquet file in batches. The target and transaction follow conn.import_arrow."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    if not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("batch_size must be a positive number of rows")
+    with Path(path).open("rb") as source, pq.ParquetFile(source) as parquet:
+        batches = parquet.iter_batches(batch_size=batch_size)
+        with pa.RecordBatchReader.from_batches(parquet.schema_arrow, batches) as reader:
+            return conn.import_arrow(reader, **target)
+
+
+def import_numpy(conn, matrix, *, ids, table, key="id", column="embedding", on_conflict="fail"):
+    """Load a contiguous float32 matrix and a matching integer ID array as one table import.
+
+    Each row is one vector. Leave both arrays unchanged until the import returns.
+    """
+    import numpy as np
+    import pyarrow as pa
+
+    if (
+        not isinstance(matrix, np.ndarray)
+        or np.ma.isMaskedArray(matrix)
+        or matrix.dtype != np.float32
+        or matrix.ndim != 2
+        or not matrix.flags.c_contiguous
+        or not 0 < matrix.shape[1] <= 2**31 - 1
+    ):
+        raise ValueError("matrix must be a C-contiguous two-dimensional float32 array with a positive vector width")
+    if (
+        not isinstance(ids, np.ndarray)
+        or np.ma.isMaskedArray(ids)
+        or ids.ndim != 1
+        or ids.dtype.kind not in "iu"
+        or not ids.dtype.isnative
+        or len(ids) != len(matrix)
+    ):
+        raise ValueError("ids must be a one-dimensional native integer array with one ID per vector")
+    if not key or not column or key.casefold() == column.casefold():
+        raise ValueError("key and column must be distinct, nonempty column names")
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array(matrix.reshape(-1)), matrix.shape[1])
+    data = pa.table([pa.array(ids), vectors], names=[key, column])
+    return conn.import_arrow(data, table=table, key=key, on_conflict=on_conflict)
+
+
+def export_parquet(data, path):
+    """Write an Arrow stream, table or embedded cursor to a new local file. Return the row count.
+
+    A HumemDB query already holds its result in memory. For larger exports pass a RecordBatchReader
+    that produces bounded batches with the same schema. Reading a cursor consumes its remaining rows.
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    destination = Path(path)
+    if os.path.lexists(destination):
+        raise FileExistsError(destination)
+    # Publish only a complete file. Linking also refuses a destination created during the export.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / "output.parquet"
+        with pa.RecordBatchReader.from_stream(data) as reader, pq.ParquetWriter(staged, reader.schema) as writer:
+            rows = 0
+            for batch in reader:
+                writer.write_batch(batch)
+                rows += batch.num_rows
+        os.link(staged, destination)
+    return rows

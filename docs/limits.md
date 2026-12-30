@@ -140,7 +140,7 @@ Then delete `<file>-duckdb` and the files whose names start with it.
 
 ## Loading files
 
-- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); there is no Parquet or XML reader, but `conn.import_arrow` (from 0.7.0) takes what pyarrow, Polars, pandas, or DuckDB read from a Parquet file ([Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet)) ([#751](https://github.com/humemai/humemdb/issues/751), [#943](https://github.com/humemai/humemdb/issues/943)).
+- `LOAD CSV` is refused: a statement never reads a file. `conn.import_file` reads a CSV, JSON Lines, or JSON array file into a table, documents, nodes, or relationships ([example](data-models.md#load-a-csv-or-json-file)); use [`humemdb.bulk`](data-models.md#parquet-and-numpy) for local Parquet files or `conn.import_arrow` for streams ([Arrow data](data-models.md#load-arrow-data-pyarrow-polars-pandas-parquet)) ([#751](https://github.com/humemai/humemdb/issues/751), [#943](https://github.com/humemai/humemdb/issues/943)).
 
 ## Mapping
 

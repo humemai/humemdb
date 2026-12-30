@@ -310,6 +310,7 @@ pub fn router(server: Arc<Server>) -> Router {
             }),
         )
         .route("/v1/sql", post(sql))
+        .route("/v1/sql/arrow", post(sql_arrow))
         .route("/v1/cypher", post(cypher))
         .route("/v1/batch", post(batch))
         .route("/v1/import", post(crate::import::import))
@@ -512,10 +513,12 @@ async fn cypher(State(s): State<Arc<Server>>, request: Request) -> Result<Respon
     one(s, request, true).await
 }
 
-/// A statement is run as a read first. One that would write then waits in the line.
-async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response, Failure> {
-    let access = access(&request)?;
-    let one: One = body(&s, request).await?;
+async fn statement(
+    s: &Server,
+    request: Request,
+    cypher: bool,
+) -> Result<(Query, Limits, bool), Failure> {
+    let one: One = body(s, request).await?;
     let limits = Lower {
         timeout_s: one.timeout_s,
         max_rows: one.max_rows,
@@ -524,6 +527,13 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
     .of(s.limits)?;
     let only_read = one.read;
     let query = params_of(cypher, one.query, one.params, None)?;
+    Ok((query, limits, only_read))
+}
+
+/// A statement is run as a read first. One that would write then waits in the line.
+async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response, Failure> {
+    let access = access(&request)?;
+    let (query, limits, only_read) = statement(&s, request, cypher).await?;
     let (query, read, left) = s.try_read(query, limits, answer).await?;
     let out = match read {
         Some(out) => out,
@@ -532,6 +542,48 @@ async fn one(s: Arc<Server>, request: Request, cypher: bool) -> Result<Response,
         None => s.write_one(query, left, answer).await?,
     };
     Ok(json_response(StatusCode::OK, &out))
+}
+
+/// Even a write token gets just one read. Finish the stream before sending a success status.
+async fn sql_arrow(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
+    let access = access(&request)?;
+    let (query, limits, _) = statement(&s, request, false).await?;
+    let bytes = s
+        .job(move |s| {
+            let rows = match engine::read(&s.db, &query, &limits) {
+                Ok(rows) => rows,
+                Err(e) if engine::writes(&e) && access == Access::Read => {
+                    return Err(Failure::read_token());
+                }
+                Err(e) if engine::writes(&e) => {
+                    return Err(Failure::new(
+                        "read_only",
+                        "the Arrow route only reads; nothing was written",
+                    )
+                    .fix("use POST /v1/sql or conn.execute() to write"));
+                }
+                Err(e) => return Err(s.failure(&e)),
+            };
+            if rows.truncated {
+                return Err(Failure::new(
+                    "too_large",
+                    "the result exceeds the row or answer limit",
+                )
+                .fix("return fewer rows or lower the size of the selected columns"));
+            }
+            crate::arrow_out::stream(rows).map_err(|e| match e {
+                arrow_schema::ArrowError::ComputeError(message) => {
+                    Failure::new("too_large", message).fix("select fewer rows or smaller values")
+                }
+                _ => Failure::new("data", format!("cannot encode the Arrow result: {e}")),
+            })
+        })
+        .await?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/vnd.apache.arrow.stream")],
+        bytes,
+    )
+        .into_response())
 }
 
 /// The value that `{"$step": n, "column": name}` stands for: that column in the first row of the

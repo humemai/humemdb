@@ -144,6 +144,8 @@ conn.close()
 
 ## Arrow results
 
+With pyarrow installed, `conn.read_arrow(sql, parameters)` returns a complete `pyarrow.Table` for a read-only SQL query on a file or [over HTTP](server.md#read-sql-as-arrow), raising `DataError` if a limit cuts the result. In both modes `read_arrow` infers types from the returned values alone. Empty and all-null columns have Arrow type `null`.
+
 Use `pyarrow.table(cursor)` or `polars.DataFrame(result)` to read an Arrow stream without creating a Python object for each value. Export consumes the remaining rows of a SQL cursor. You can export a Cypher result again. HumemDB reads the full result to determine column types.
 
 - Cypher uses the planned type when the values fit. Dates become `date32`, datetimes become `timestamp[us, UTC]` with offsets or `timestamp[us]` without them, and vectors become fixed-size lists of `float32`. Maps, nodes, relationships, and vectors of mixed lengths become JSON text. An all-NULL vector column becomes `binary`, and an all-NULL datetime column becomes `null`.

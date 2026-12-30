@@ -25,8 +25,8 @@ use humemdb::{
 };
 use pyo3::PyTypeInfo;
 use pyo3::exceptions::{
-    PyException, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError, PyUserWarning,
-    PyValueError,
+    PyException, PyImportError, PyIndexError, PyKeyError, PyKeyboardInterrupt, PyTypeError,
+    PyUserWarning, PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -1888,6 +1888,43 @@ impl Connection {
         Ok(cur)
     }
 
+    /// Read one SQL statement as a pyarrow.Table. A result cut by a limit raises DataError.
+    #[pyo3(signature = (sql, parameters=None))]
+    fn read_arrow<'py>(
+        slf: Py<Self>,
+        py: Python<'py>,
+        sql: &Bound<'py, PyString>,
+        parameters: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let pa = py.import("pyarrow").map_err(|e| {
+            if e.is_instance_of::<PyImportError>(py) {
+                error(
+                    py,
+                    humemdb::Error::Refused {
+                        feature: "read_arrow() without pyarrow".into(),
+                        fix: "run `uv add pyarrow` for Arrow reads".into(),
+                    },
+                )
+            } else {
+                e
+            }
+        })?;
+        let mut cursor = Self::read(slf, py, sql, parameters)?;
+        // As on HTTP, infer types only from the returned rows. Preparing the SQL again to
+        // ask for declared types could require the writer or observe a different schema.
+        cursor.sql = None;
+        if cursor.rows.truncated {
+            return Err(error(
+                py,
+                humemdb::Error::ResultTooLarge(humemdb::Message::with_fix(
+                    "read_arrow() exceeded the row or byte limit: ",
+                    "return fewer rows or increase the limit",
+                )),
+            ));
+        }
+        pa.call_method1("table", (Py::new(py, cursor)?,))
+    }
+
     /// Run one SQL statement once for each sequence of parameters, in one transaction.
     fn executemany(
         slf: Py<Self>,
@@ -2588,16 +2625,32 @@ impl Cursor {
             }
             _ => Vec::new(),
         };
-        let rows = std::mem::take(&mut self.rows);
-        // `truncated` is still asked of the cursor after the export
-        self.rows.truncated = rows.truncated;
+        let rows = &self.rows;
         let from = self.next.min(rows.len());
-        self.next = 0;
         let columns = &self.columns;
         let table = py
-            .detach(|| arrow::sql(columns, &declared, &rows, from))
-            .map_err(|e| InternalError::new_err(e.to_string()))?;
-        arrow::capsule(py, table)
+            .detach(|| arrow::sql(columns, &declared, rows, from))
+            .map_err(|e| arrow_error(py, e))?;
+        let capsule = arrow::capsule(py, table)?;
+        // Consume only after successful conversion. Preserve the truncation flag.
+        let truncated = self.rows.truncated;
+        self.rows = Default::default();
+        self.rows.truncated = truncated;
+        self.next = 0;
+        Ok(capsule)
+    }
+}
+
+fn arrow_error(py: Python<'_>, e: arrow_schema::ArrowError) -> PyErr {
+    match e {
+        arrow_schema::ArrowError::ComputeError(message) => error(
+            py,
+            humemdb::Error::ResultTooLarge(humemdb::Message::with_fix(
+                format!("{message}: "),
+                "select fewer rows or smaller values",
+            )),
+        ),
+        _ => InternalError::new_err(e.to_string()),
     }
 }
 
@@ -3109,7 +3162,7 @@ impl CypherResult {
         let rows = &self.rows;
         let table = py
             .detach(|| arrow::cypher(&rows.columns, rows.types(), rows))
-            .map_err(|e| InternalError::new_err(e.to_string()))?;
+            .map_err(|e| arrow_error(py, e))?;
         arrow::capsule(py, table)
     }
 }

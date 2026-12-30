@@ -5,7 +5,10 @@ import os
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from types import TracebackType
-from typing import Any, Final, Literal, TypeAlias, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, overload
+
+if TYPE_CHECKING:
+    from pyarrow import Table
 
 if sys.version_info >= (3, 12):
     from collections.abc import Buffer
@@ -104,6 +107,9 @@ class Connection:
     def read(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Cursor:
         """One SQL query that can never write: anything else raises ProgrammingError (code
         "read_only") and does not run. Added in 0.9.0."""
+    def read_arrow(self, sql: str, parameters: Sequence[SqlParam] | None = None) -> Table:
+        """One read-only SQL query as a pyarrow.Table. Requires pyarrow and raises DataError
+        if a limit cuts the result."""
     def read_cypher(
         self,
         query: str,

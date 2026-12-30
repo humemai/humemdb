@@ -41,6 +41,8 @@ Use `humemdb serve memory.db` to share a file across processes over [HTTP](docs/
 
 Start with a [read-only token](docs/server.md#agents-mcp). Your MCP client may send query results to its model provider.
 
+For bulk SQL reads over HTTP, use [`read_arrow`](docs/server.md#read-sql-as-arrow) to receive typed columns and raw BLOBs in a PyArrow table.
+
 ## Explore HumemDB
 
 - [Python](docs/quickstart-python.md), [Rust](docs/quickstart-rust.md), and the [command line](docs/quickstart-python.md#from-a-shell) for SQL or Cypher with JSON Lines output

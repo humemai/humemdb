@@ -675,7 +675,7 @@ class RemoteConnection:
         *,
         upload: Iterator[bytes] | None = None,
         params: dict | None = None,
-    ) -> dict:
+    ) -> dict | bytes:
         self._check_open()
         content = upload
         headers = {"Content-Type": "application/octet-stream"} if upload is not None else None
@@ -712,6 +712,13 @@ class RemoteConnection:
                 f"{saved} (a request over the server's --request-limit fails this way too)",
             ) from e
         try:
+            if route == "v1/sql/arrow" and response.is_success:
+                if (
+                    response.status_code != 200
+                    or response.headers.get("content-type") != "application/vnd.apache.arrow.stream"
+                ):
+                    raise ValueError
+                return response.content
             answer = response.json()
             if response.is_success:
                 if upload is not None:
@@ -744,6 +751,32 @@ class RemoteConnection:
     def read(self, sql: str, parameters=None) -> Cursor:
         """`execute` of a statement that can never write: the server refuses one that would."""
         return Cursor(self)._run(sql, parameters, {"read": True})
+
+    def read_arrow(self, sql: str, parameters=None):
+        """Read one SQL statement into a pyarrow.Table, with binary columns kept as bytes."""
+        self._check_open()
+        if is_transaction_statement(sql):
+            raise no_transaction("BEGIN, COMMIT, ROLLBACK, or SAVEPOINT")
+        try:
+            import pyarrow as pa
+        except ImportError:
+            raise _unsupported("read_arrow()", "run `uv add pyarrow` for Arrow reads over a server") from None
+        if BLANKS.fullmatch(sql):
+            return pa.table({})
+        data = self._request("POST", "v1/sql/arrow", {"query": sql, "params": _encode(_sql_params(parameters))})
+        # Arrow permits EOF at a message boundary. Require the server's explicit end marker
+        # so a missing batch cannot be mistaken for an empty answer.
+        try:
+            if not data.endswith(b"\xff\xff\xff\xff\0\0\0\0"):
+                raise ValueError("missing end marker")
+            source = pa.BufferReader(data)
+            with pa.ipc.open_stream(source) as stream:
+                table = stream.read_all()
+            if source.tell() != len(data):
+                raise ValueError("bytes after the end marker")
+            return table
+        except (ValueError, OSError, pa.ArrowException) as e:
+            raise refusal(embedded.InterfaceError, f"invalid Arrow result from {self.url}: {e}", "io") from e
 
     def cypher(self, query: str, parameters=None, *, vectors: str = "list", **kwparameters) -> Result:
         return self._cypher(query, parameters, vectors, kwparameters, {})

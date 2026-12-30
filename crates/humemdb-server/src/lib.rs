@@ -3,6 +3,8 @@
 
 mod api;
 mod arrow;
+#[doc(hidden)]
+pub mod arrow_out;
 mod auth;
 mod cli;
 mod engine;

@@ -1,8 +1,14 @@
 """Optional bulk transfers for embedded and HTTP connections. Paths are local to the caller."""
 
+import inspect
 import os
 import tempfile
 from pathlib import Path
+
+
+def _check_connection(conn):
+    if inspect.iscoroutinefunction(conn.import_arrow):
+        raise TypeError("use a synchronous connection from humemdb.connect for bulk imports")
 
 
 def import_parquet(conn, path, *, batch_size=65536, **target):
@@ -10,7 +16,8 @@ def import_parquet(conn, path, *, batch_size=65536, **target):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    if not isinstance(batch_size, int) or batch_size < 1:
+    _check_connection(conn)
+    if type(batch_size) is not int or batch_size < 1:
         raise ValueError("batch_size must be a positive number of rows")
     with Path(path).open("rb") as source, pq.ParquetFile(source) as parquet:
         batches = parquet.iter_batches(batch_size=batch_size)
@@ -23,6 +30,7 @@ def import_numpy(conn, matrix, *, ids, table, key="id", column="embedding", on_c
 
     Each row is one vector. Leave both arrays unchanged until the import returns.
     """
+    _check_connection(conn)
     import numpy as np
     import pyarrow as pa
 
@@ -44,9 +52,16 @@ def import_numpy(conn, matrix, *, ids, table, key="id", column="embedding", on_c
         or len(ids) != len(matrix)
     ):
         raise ValueError("ids must be a one-dimensional native integer array with one ID per vector")
-    if not key or not column or key.casefold() == column.casefold():
+    if (
+        not isinstance(key, str)
+        or not isinstance(column, str)
+        or not key
+        or not column
+        or key.encode().lower() == column.encode().lower()
+    ):
         raise ValueError("key and column must be distinct, nonempty column names")
-    vectors = pa.FixedSizeListArray.from_arrays(pa.array(matrix.reshape(-1)), matrix.shape[1])
+    flat = np.asarray(matrix).reshape(-1)
+    vectors = pa.FixedSizeListArray.from_arrays(pa.array(flat), matrix.shape[1])
     data = pa.table([pa.array(ids), vectors], names=[key, column])
     return conn.import_arrow(data, table=table, key=key, on_conflict=on_conflict)
 
@@ -60,6 +75,8 @@ def export_parquet(data, path):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
+    if getattr(data, "truncated", False) is True:
+        raise ValueError("cannot export a truncated result, adjust the query or limits")
     destination = Path(path)
     if os.path.lexists(destination):
         raise FileExistsError(destination)

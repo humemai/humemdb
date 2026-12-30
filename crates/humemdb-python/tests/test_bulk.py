@@ -87,3 +87,26 @@ def test_failed_producer_leaves_no_output(tmp_path):
     with pytest.raises(Exception, match="broken producer"):
         export_parquet(reader, tmp_path / "out.parquet")
     assert not list(tmp_path.iterdir())
+
+
+def test_no_truncated_export(mem, tmp_path):
+    with humemdb.limits(max_rows=1):
+        cursor = mem.read("SELECT 1 AS n UNION ALL SELECT 2")
+    with pytest.raises(ValueError, match="truncated"):
+        export_parquet(cursor, tmp_path / "out.parquet")
+    assert not list(tmp_path.iterdir())
+
+
+def test_async_connection_refused_before_open(tmp_path):
+    conn = humemdb.connect_async(":memory:")
+    with pytest.raises(TypeError, match="synchronous"):
+        import_parquet(conn, tmp_path / "unused", table="t")
+    with pytest.raises(TypeError, match="synchronous"):
+        import_numpy(conn, np.ones((1, 2), dtype="f4"), ids=np.array([1]), table="t")
+
+
+def test_unaligned_arrays(mem):
+    ids = np.frombuffer(b"x" + np.array([3, 5], dtype="i8").tobytes(), offset=1, dtype="i8")
+    matrix = np.frombuffer(b"x" + np.arange(6, dtype="f4").tobytes(), offset=1, dtype="f4").reshape(2, 3)
+    import_numpy(mem, matrix, ids=ids, table="t", key="i", column="v")
+    assert mem.read("SELECT i, v FROM t ORDER BY i").fetchall() == [(3, matrix[0].tobytes()), (5, matrix[1].tobytes())]

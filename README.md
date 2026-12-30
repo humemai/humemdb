@@ -46,7 +46,7 @@ For bulk SQL reads over HTTP, use [`read_arrow`](docs/server.md#read-sql-as-arro
 ## Explore HumemDB
 
 - [Python](docs/quickstart-python.md), [Rust](docs/quickstart-rust.md), and the [command line](docs/quickstart-python.md#from-a-shell) for SQL or Cypher with JSON Lines output
-- [Parquet and NumPy](docs/data-models.md#parquet-and-numpy), [data models and imports](docs/data-models.md), [keyword and vector search](docs/cypher.md#keyword-and-vector-search), and [vector search in SQL](docs/cypher.md#vector-search-in-sql)
+- [Parquet and NumPy](docs/data-models.md#parquet-and-numpy), [CSV and JSON imports](docs/data-models.md#load-a-csv-or-json-file), [keyword and vector search](docs/cypher.md#keyword-and-vector-search), and [vector search in SQL](docs/cypher.md#vector-search-in-sql)
 - [LangGraph checkpoints and memory](docs/langgraph.md), [LangChain vector store](docs/langchain.md), and [CrewAI memory](docs/crewai.md)
 
 SQL follows SQLite with a few [pgvector operators](docs/cypher.md#pgvector-operators). HumemDB supports a [subset of Cypher](docs/cypher.md). SQLite handles all writes. HumemDB can route analytical reads to an [internal DuckDB copy](docs/limits.md#how-humemdb-picks-the-engine).

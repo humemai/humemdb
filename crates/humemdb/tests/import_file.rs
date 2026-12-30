@@ -890,3 +890,56 @@ fn a_label_with_a_backtick_is_imported_joined_and_found() {
         .unwrap();
     assert_eq!(r.to_values(), vec![vec![text("Ada")]]);
 }
+
+#[test]
+fn existing_json_table_validates_each_value_and_counts_repeated_keys_once() {
+    let dir = dir("existing-discovery");
+    for name in ["t.json", "t.jsonl"] {
+        let file = |rows: &[&str]| {
+            let input = if name == "t.json" {
+                format!("[{}]", rows.join(","))
+            } else {
+                rows.join("\n")
+            };
+            put(&dir, name, &input)
+        };
+        let db = Database::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT DEFAULT 'new', n TEXT);
+             INSERT INTO t VALUES (1,'kept','before');",
+        )
+        .unwrap();
+        let mut options = table("t", Some("id"));
+        options.on_conflict = OnConflict::Replace;
+        let path = file(&[
+            r#"{"id":1,"n":1.20e-7}"#,
+            r#"{"id":2,"n":123456789012345678901234567890}"#,
+            r#"{"id":3,"label":"old","lab\u0065l":null}"#,
+            r#"{"id":4,"label":"caf\u00e9"}"#,
+        ]);
+        db.import_file(path, &options).unwrap();
+        let rows = || q(&db, "SELECT id,label,n FROM t ORDER BY id");
+        let before = rows();
+        assert_eq!(
+            before,
+            vec![
+                vec![int(1), text("kept"), text("1.20e-7")],
+                vec![int(2), text("new"), text("123456789012345678901234567890")],
+                vec![int(3), Value::Null, Value::Null],
+                vec![int(4), text("café"), Value::Null],
+            ]
+        );
+        for bad in [
+            r#"{"id":6,"n":1e999,"n":1}"#,
+            r#"{"id":6,"label":"\uD800","label":"ok"}"#,
+            r#"{"id":6,"late":true}"#,
+            r#"{"id":6,"n":[1,]}"#,
+            r#"{"id":6} false"#,
+        ] {
+            let path = file(&[r#"{"id":1,"label":"changed"}"#, bad]);
+            assert!(db.import_file(path, &options).is_err(), "{name}: {bad}");
+            assert_eq!(rows(), before);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

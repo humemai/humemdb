@@ -537,7 +537,7 @@ Write the rows of all the models in one `with conn.transaction():` block and the
 
 ## Load a CSV or JSON file
 
-`conn.import_file(path, ...)` reads a CSV, JSON Lines (`.jsonl`), or JSON array (`.json`) file into any model, in one transaction: all rows or none. Name what the file holds with exactly one of `table=`, `documents=`, `node=`, or `relationship=`. A [server connection](server.md#import-a-file) sends the local file to the server, subject to the server's request limit. It reads the file in chunks, so memory does not grow with its size, and it is not slower than `executemany` over the same rows. SQL and Cypher never read a file (`LOAD CSV` is refused and names this function), so a path never reaches a statement an agent wrote.
+`conn.import_file(path, ...)` reads a CSV, JSON Lines (`.jsonl`), or JSON array (`.json`) file into any model, in one transaction: all rows or none. Name what the file holds with exactly one of `table=`, `documents=`, `node=`, or `relationship=`. A [server connection](server.md#import-a-file) sends the local file to the server, subject to the server's request limit. The importer reads in chunks. For an existing table it uses the declared types. It still checks every JSON object before insertion because keys can be missing or appear late in the file. SQL and Cypher never read a file (`LOAD CSV` is refused and names this function), so a path never reaches a statement an agent wrote.
 
 | The file holds | Call | If the table is missing |
 |---|---|---|

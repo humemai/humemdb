@@ -43,6 +43,8 @@ Start with a [read-only token](docs/server.md#agents-mcp). Your MCP client may s
 
 For bulk SQL reads over HTTP, use [`read_arrow`](docs/server.md#read-sql-as-arrow) to receive typed columns and raw BLOBs in a PyArrow table.
 
+[Parquet imports](docs/data-models.md#parquet-and-numpy) default to 2,048 rows per batch for embedded connections and 65,536 over HTTP. Set `batch_size` to change this.
+
 ## Explore HumemDB
 
 - [Python](docs/quickstart-python.md), [Rust](docs/quickstart-rust.md), and the [command line](docs/quickstart-python.md#from-a-shell) for SQL or Cypher with JSON Lines output

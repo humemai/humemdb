@@ -673,7 +673,9 @@ Use `uv add pyarrow` for Parquet and `uv add numpy pyarrow` for matrices. Import
 | Load one vector per integer ID | `import_numpy(conn, matrix, ids=ids, table="items")` |
 | Save an embedded query to a new file | `export_parquet(conn.read("SELECT * FROM items"), "out.parquet")` |
 
-Both imports take a synchronous connection and use [the Arrow importer](#load-arrow-data-pyarrow-polars-pandas-parquet) in one transaction. File paths stay on the client. Over HTTP the [upload limits](server.md#import-arrow-data) apply to the uncompressed Arrow stream. Parquet reads up to `batch_size` rows at once (default 65,536). Pass the same target options as for `import_arrow`.
+Both imports take a synchronous connection and use [the Arrow importer](#load-arrow-data-pyarrow-polars-pandas-parquet) in one transaction. File paths stay on the client. Over HTTP the [upload limits](server.md#import-arrow-data) apply to the uncompressed Arrow stream. Pass the same target options as for `import_arrow`.
+
+`import_parquet` reads up to 2,048 rows per batch by default for embedded connections and 65,536 over HTTP. Set `batch_size` to a positive integer to change the row count. For wide rows such as embeddings, try `batch_size=2048` over HTTP to reduce client memory use. Smaller batches can increase the upload size because each batch carries metadata and may repeat dictionary values. Check the [request limit](server.md#limits) when choosing a size.
 
 For NumPy use a C-contiguous two-dimensional `float32` matrix and a one-dimensional integer array of IDs. Leave both unchanged during the call. The default columns are `id` and `embedding`; set `key` and `column` to change them. The importer takes the matrix as one Arrow vector column without a Python loop over the rows.
 

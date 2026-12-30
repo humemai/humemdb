@@ -36,6 +36,30 @@ def test_matrix_and_parquet(db, tmp_path):
     assert db.read("SELECT item, vec FROM other ORDER BY item").fetchall() == expected
 
 
+def test_parquet_batches(db, tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    dest = tmp_path / "items.parquet"
+    export_parquet(pa.table({"id": np.arange(2049)}), dest)
+    sizes = []
+    iter_batches = pq.ParquetFile.iter_batches
+
+    def record_batches(parquet, **kwargs):
+        for batch in iter_batches(parquet, **kwargs):
+            sizes.append(batch.num_rows)
+            yield batch
+
+    monkeypatch.setattr(pq.ParquetFile, "iter_batches", record_batches)
+    assert import_parquet(db, dest, table="items", key="id").rows == 2049
+    assert sizes == ([2048, 1] if isinstance(db, humemdb.Connection) else [2049])
+
+    sizes.clear()
+    assert import_parquet(db, dest, table="other", key="id", batch_size=1024).rows == 2049
+    assert sizes == [1024, 1024, 1]
+    with pytest.raises(ValueError, match="batch_size"):
+        import_parquet(db, dest, table="invalid", batch_size=None)
+
+
 def test_duplicate_rollback(db, tmp_path):
     db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, embedding BLOB)")
     ids = np.array([4, 5, 4])

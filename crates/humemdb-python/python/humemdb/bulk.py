@@ -5,6 +5,10 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import Connection
+
+_DEFAULT_BATCH_SIZE = object()
+
 
 def _check_connection(conn):
     if inspect.iscoroutinefunction(conn.import_arrow):
@@ -18,12 +22,18 @@ def _validated_batches(parquet, batch_size):
         yield batch
 
 
-def import_parquet(conn, path, *, batch_size=65536, **target):
-    """Read one local Parquet file in batches. The target and transaction follow conn.import_arrow."""
+def import_parquet(conn, path, *, batch_size=_DEFAULT_BATCH_SIZE, **target):
+    """Read a local Parquet file in batches of 2,048 rows embedded or 65,536 over HTTP by default.
+
+    The target and transaction follow conn.import_arrow.
+    """
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     _check_connection(conn)
+    if batch_size is _DEFAULT_BATCH_SIZE:
+        # Keep HTTP uploads within their existing budget for repeated dictionaries and batch metadata.
+        batch_size = 2048 if isinstance(conn, Connection) else 65536
     if type(batch_size) is not int or batch_size < 1:
         raise ValueError("batch_size must be a positive number of rows")
     with Path(path).open("rb") as source, pq.ParquetFile(source) as parquet:

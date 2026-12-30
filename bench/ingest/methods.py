@@ -196,6 +196,8 @@ if __name__ == "__main__":
     parser.add_argument("--trial", nargs=4, help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.trial:
+        # Keep a source tree in the working directory out of the server child.
+        os.environ.update(PYTHONSAFEPATH="1", PYTHONNOUSERSITE="1", PYTHONPATH="")
         filename, mode, method, size = options.trial
         emit(**trial(Path(filename), mode, method, int(size), options.smoke))
     else:

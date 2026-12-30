@@ -88,8 +88,14 @@ def export_parquet(data, path):
         stream = data if isinstance(data, pa.RecordBatchReader) else pa.RecordBatchReader.from_stream(data)
         with stream as reader, staged.open("xb") as file, pq.ParquetWriter(file, reader.schema) as writer:
             rows = 0
-            for batch in reader:
-                writer.write_batch(batch)
-                rows += batch.num_rows
+            try:
+                for batch in reader:
+                    writer.write_batch(batch)
+                    rows += batch.num_rows
+            except pa.ArrowInvalid as error:
+                # The Arrow C stream can only carry a producer's Python exception as text.
+                if str(error).rstrip().endswith("\nKeyboardInterrupt"):
+                    raise KeyboardInterrupt from None
+                raise
         os.link(staged, destination)
     return rows

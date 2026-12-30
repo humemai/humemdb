@@ -130,3 +130,29 @@ def test_interrupt_keeps_no_file(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         export_parquet(pa.RecordBatchReader.from_batches(batch.schema, batches()), tmp_path / "out.parquet")
     assert not list(tmp_path.iterdir())
+
+
+def test_arrow_capsule_interrupt_keeps_no_file(tmp_path):
+    batch = pa.record_batch({"x": [1]})
+
+    def batches():
+        yield batch
+        raise KeyboardInterrupt
+
+    class Source:
+        def __arrow_c_stream__(self, requested_schema=None):
+            reader = pa.RecordBatchReader.from_batches(batch.schema, batches())
+            return reader.__arrow_c_stream__(requested_schema)
+
+    with pytest.raises(KeyboardInterrupt):
+        export_parquet(Source(), tmp_path / "out.parquet")
+    assert not list(tmp_path.iterdir())
+
+
+def test_nullable_vector_round_trip(tmp_path):
+    data = pa.table({"v": pa.array([[1.5, 2.0], None, [1.0, 2.0]], type=pa.list_(pa.float32(), 2))})
+    dest = tmp_path / "nullable.parquet"
+    export_parquet(data, dest)
+    import pyarrow.parquet as pq
+
+    assert pq.read_table(dest).equals(data)

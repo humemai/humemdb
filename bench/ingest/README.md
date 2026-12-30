@@ -57,3 +57,32 @@ Add `--bypass` to the [paired command](#comparing-methods) for four vector compa
 Each input contains 8,192 IDs with 768 finite float32 values each. Parquet uses four row groups and a single output batch. All SQL paths check finiteness in NumPy. Both bulk helpers check it in Rust. Both readers use the Parquet library from PyArrow. The direct reader uses its low-level column API and Arrow file I/O, skipping the intermediate Arrow arrays. Every process imports the same dependencies.
 
 The `decoder` case holds the write API fixed and includes both reading and inserting. Reader validation and allocation still differ. The other cases compare whole APIs. In particular, HTTP `executemany` sends JSON with base64 blobs and a SQL statement per row in one request. The bulk helpers send binary Arrow IPC. These measurements do not isolate serialization cost or predict the speed of a dedicated server endpoint for Parquet files.
+
+## Comparing general Parquet readers
+
+Use the same [paired protocol](#comparing-methods) with the Python DuckDB package installed only for this client benchmark. Set `WHEEL` as above. Drop `--smoke` for timing.
+
+```sh
+uv run --offline --no-project --python 3.14 --with "$WHEEL" --with duckdb==2.0.1 --with pyarrow==27.0.0 --with numpy==2.6.0 --with httpx2==2.18.4 python -I bench/ingest/methods.py --readers --smoke
+```
+
+| Pair | A | B | Held fixed |
+| --- | --- | --- | --- |
+| `sql` | DuckDB `fetchmany` | PyArrow batches to Python lists | SQL statement, vector packing, and one `executemany` |
+| `bulk` | DuckDB `to_arrow_reader` | HumemDB `import_parquet` using PyArrow | HumemDB Arrow importer |
+| `bridge` | DuckDB rows to SQL | DuckDB Arrow stream to bulk import | Parquet engine and input file |
+
+Each full comparison loads a Zstandard-compressed file with 4,096-row groups in batches of up to 2,048 rows. Numeric and text files contain 32,769 integer IDs with nullable scores. Text adds a nullable Unicode string. The vector file contains 8,193 IDs and 768-dimensional float32 vectors. Both DuckDB paths cast lists to fixed-size arrays. Verification checks values after reopening, including exact vector bytes.
+
+DuckDB reads only the input file. It never opens the destination database. Each trial imports the same dependencies before timing. Both readers have two CPU threads available. Timings include opening and closing a DuckDB connection when used. SQL builds Python rows, including a list of floats for each vector. HTTP uses JSON for SQL and Arrow IPC for bulk uploads. Interpret each result as a comparison of complete paths, including conversion, validation, and commit.
+
+## Comparing CSV and JSON readers
+
+Use `--text` in place of `--readers` in the [Parquet command](#comparing-general-parquet-readers). The same paired protocol measures 100,000 rows with integer IDs, quoted Unicode strings, and binary fractions. CSV, JSON Lines, and JSON arrays encode the same rows.
+
+A uses `import_file` with the original bytes. B supplies the known schema and uses `import_arrow` with one of these readers.
+
+- `duck` reads each format with DuckDB and exports Arrow batches of up to 2,048 rows.
+- `arrow` reads CSV and JSON Lines into a PyArrow table using `read_csv` or `read_json`. The table stays in memory during the import.
+
+Both client readers have two CPU threads available. On HTTP, A uploads the original file for server parsing and B sends Arrow IPC. This measures the cost of the whole import including schema inference where used. Check the [file import rules](../../docs/data-models.md) before substituting a typed reader on other inputs. Large integers, missing fields, nested values, or ambiguous strings may change the result.

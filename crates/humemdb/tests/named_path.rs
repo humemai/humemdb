@@ -977,3 +977,15 @@ fn binary_node_keys_do_not_change_computed_json_text() {
         assert_eq!(ints(&db, q), vec![vec![2]], "{setup}");
     }
 }
+
+#[test]
+fn guarded_path_lists_keep_join_pruning_inside_exists() {
+    let db = graph();
+    // Without pruning, the longest arm joins 32 edges and 33 nodes.
+    let q = "MATCH p = (a:Person {id: 1})-[:KNOWS*1..32]->(b:Person)
+             WHERE EXISTS { (b)-[:KNOWS]->(:Person) } RETURN relationships(p)";
+    let rows = db.cypher(q, &[]).unwrap().to_values();
+    let short = q.replace("1..32", "1..3");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows, db.cypher(&short, &[]).unwrap().to_values());
+}

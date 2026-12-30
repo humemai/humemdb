@@ -548,8 +548,18 @@ pub(crate) fn joins(plan: &mut Plan, mut stand_ins: StandIns) {
         return;
     }
     let before = plan.clone();
-    if take_out(plan, &gone) != gone.len() {
-        // a table that is alone in its chain, which the planner does not build: keep the joins
+    // A guard on a fallible projection can repeat the same EXISTS subplan.
+    // Count every occurrence, even when the copies share an alias.
+    let mut expected = 0;
+    each_plan(plan, &mut |p| {
+        if let Plan::Scan { alias, .. } | Plan::Expand { alias, .. } = p
+            && gone.contains_key(alias)
+        {
+            expected += 1;
+        }
+    });
+    if expected < gone.len() || take_out(plan, &gone) != expected {
+        // A table alone in its chain cannot be removed. Keep the joins.
         *plan = before;
         return;
     }

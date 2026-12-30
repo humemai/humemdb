@@ -4,7 +4,7 @@
 //! once, and everything after the reading is the same code.
 //!
 //! The file is read twice, in chunks, so memory does not grow with it. The first pass keeps no
-//! row: it reads the names of the columns and, for each column, the type of its values, so that
+//! row. It reads column names and, for a new table only, infers the types of its values so that
 //! a column is a number only if every value in the file is one. The second pass inserts the rows
 //! through one prepared statement, in chunks, all inside one savepoint. A widening plan (start
 //! with integers, rewrite the table when a text value comes) would need a rewrite of the table
@@ -24,6 +24,7 @@ use std::rc::Rc;
 use humemdb_cypher::mapping::RECORD_TABLE;
 use humemdb_cypher::traversal::ident as cypher_name;
 use humemdb_vector_form::{self as form, VectorType};
+use serde::de::DeserializeSeed;
 
 use crate::{Error, OwnedTransaction, Result, Transaction, Value};
 
@@ -767,9 +768,20 @@ fn json_message(e: &serde_json::Error) -> String {
 
 /// One JSON object read in file order. A number is read from its text, so an integer beyond 64
 /// bits stays text in both directions (serde_json alone would turn it into a float).
-struct Ordered(Option<Vec<(String, Cell)>>);
+struct Ordered {
+    // JSON Lines owns the line until the row is complete. A streaming array cannot borrow it.
+    from_line: bool,
+    names_only: bool,
+}
 
-fn raw_cell(raw: &str) -> std::result::Result<Cell, String> {
+fn raw_cell(raw: &str, names_only: bool) -> std::result::Result<Cell, String> {
+    // An existing table supplies the types. Still validate every value in discovery,
+    // including overwritten keys, invalid escapes, nested objects and non-finite floats.
+    // Only the key and its presence survive this pass.
+    if names_only && raw.starts_with('"') && !raw.contains('\\') {
+        serde_json::from_str::<&str>(raw).map_err(|e| e.to_string())?;
+        return Ok(Cell::Null);
+    }
     Ok(match raw.as_bytes().first() {
         Some(b'n') => Cell::Null,
         Some(b't') => Cell::Bool(true),
@@ -777,10 +789,14 @@ fn raw_cell(raw: &str) -> std::result::Result<Cell, String> {
         Some(b'"') => Cell::Text(serde_json::from_str::<String>(raw).map_err(|e| e.to_string())?),
         Some(b'-' | b'0'..=b'9') => {
             if raw.bytes().all(|c| c.is_ascii_digit() || c == b'-') && raw != "-0" {
+                if names_only {
+                    return Ok(Cell::Null);
+                }
                 raw.parse::<i64>()
                     .map_or_else(|_| Cell::Text(raw.to_owned()), Cell::Int)
             } else {
                 match raw.parse::<f64>() {
+                    Ok(x) if names_only && x.is_finite() => Cell::Null,
                     Ok(x) if x.is_finite() => Cell::Float(x, raw.to_owned()),
                     _ => return Err(format!("the number {raw} is out of range")),
                 }
@@ -928,26 +944,36 @@ pub(crate) fn canonical(raw: &str) -> std::result::Result<String, String> {
     Ok(out)
 }
 
-impl<'de> serde::Deserialize<'de> for Ordered {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+impl<'de> DeserializeSeed<'de> for Ordered {
+    type Value = Option<Rec>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
         use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
         use serde_json::value::RawValue;
-        struct V;
+        struct V(Ordered);
         impl<'de> Visitor<'de> for V {
-            type Value = Ordered;
+            type Value = Option<Rec>;
             fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 out.write_str("a JSON value")
             }
             fn visit_map<A: MapAccess<'de>>(
                 self,
                 mut map: A,
-            ) -> std::result::Result<Ordered, A::Error> {
+            ) -> std::result::Result<Option<Rec>, A::Error> {
                 let mut out: Vec<(String, Cell)> = Vec::new();
                 // a repeated key keeps its first place and takes the last value, as in a map;
                 // found by a scan while the object is small, by an index once it is wide
                 let mut index: Option<HashMap<String, usize>> = None;
-                while let Some((k, v)) = map.next_entry::<String, Box<RawValue>>()? {
-                    let cell = raw_cell(v.get()).map_err(serde::de::Error::custom)?;
+                while let Some(k) = map.next_key::<String>()? {
+                    let cell = if self.0.from_line {
+                        raw_cell(map.next_value::<&RawValue>()?.get(), self.0.names_only)
+                    } else {
+                        raw_cell(map.next_value::<Box<RawValue>>()?.get(), self.0.names_only)
+                    }
+                    .map_err(serde::de::Error::custom)?;
                     if out.len() == 16 && index.is_none() {
                         index = Some(
                             out.iter()
@@ -970,35 +996,35 @@ impl<'de> serde::Deserialize<'de> for Ordered {
                         }
                     }
                 }
-                Ok(Ordered(Some(out)))
+                Ok(Some(Rec::Obj(out)))
             }
             fn visit_seq<A: SeqAccess<'de>>(
                 self,
                 mut seq: A,
-            ) -> std::result::Result<Ordered, A::Error> {
+            ) -> std::result::Result<Option<Rec>, A::Error> {
                 while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Ordered(None))
+                Ok(None)
             }
-            fn visit_bool<E>(self, _: bool) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
-            fn visit_i64<E>(self, _: i64) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
-            fn visit_u64<E>(self, _: u64) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_u64<E>(self, _: u64) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
-            fn visit_f64<E>(self, _: f64) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
-            fn visit_str<E>(self, _: &str) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_str<E>(self, _: &str) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
-            fn visit_unit<E>(self) -> std::result::Result<Ordered, E> {
-                Ok(Ordered(None))
+            fn visit_unit<E>(self) -> std::result::Result<Option<Rec>, E> {
+                Ok(None)
             }
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V(self))
     }
 }
 
@@ -1232,13 +1258,19 @@ fn finish(line: u64, field: &mut Vec<u8>, quoted: bool) -> Result<Option<String>
         .map_err(|_| data(format!("line {line}: the file is not UTF-8 text")))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Names,
+    Values,
+    Documents,
+}
+
 /// Read the file once, calling `f` with the header (CSV only) and then every row. Returns the
-/// identity of the file and a hash of the bytes read (not the whole file when `header_only`).
+/// identity of the file and a hash of the bytes read (only the header for CSV name discovery).
 fn scan(
     input: Input<'_>,
     format: Format,
-    header_only: bool,
-    documents: bool,
+    mode: Scan,
     f: &mut dyn FnMut(Event<'_>) -> Result<()>,
 ) -> Result<(Stamp, u64)> {
     let path = input.name();
@@ -1268,7 +1300,7 @@ fn scan(
             })?;
             let header: Vec<String> = head.into_iter().map(Option::unwrap_or_default).collect();
             f(Event::Header(&header))?;
-            if header_only {
+            if mode == Scan::Names {
                 let digest = hash.borrow().finish();
                 return Ok((stamp, digest));
             }
@@ -1320,7 +1352,7 @@ fn scan(
                     continue;
                 }
                 let pos = Pos { n, unit: "line" };
-                let rec = if documents {
+                let rec = if mode == Scan::Documents {
                     // read once by serde_json, which says what is wrong with the text, then
                     // written out with the numbers as they stand
                     match serde_json::from_str::<serde::de::IgnoredAny>(text) {
@@ -1331,7 +1363,13 @@ fn scan(
                         Err(e) => Err(e),
                     }
                 } else {
-                    serde_json::from_str::<Ordered>(text).map(|o| o.0.map(Rec::Obj))
+                    let mut de = serde_json::Deserializer::from_str(text);
+                    Ordered {
+                        from_line: true,
+                        names_only: mode == Scan::Names,
+                    }
+                    .deserialize(&mut de)
+                    .and_then(|row| de.end().map(|()| row))
                 };
                 match rec {
                     Ok(Some(rec)) => f(Event::Row(pos, rec))?,
@@ -1347,7 +1385,7 @@ fn scan(
             struct Rows<'a, 'b> {
                 f: &'a mut dyn FnMut(Event<'_>) -> Result<()>,
                 failed: &'b mut Option<Error>,
-                documents: bool,
+                mode: Scan,
                 read: Rc<StdCell<u64>>,
                 mark: Rc<StdCell<u64>>,
                 tripped: Rc<StdCell<bool>>,
@@ -1365,7 +1403,7 @@ fn scan(
                     loop {
                         // each element may hold a record's worth of bytes, counted as it is read
                         self.mark.set(self.read.get());
-                        let next = if self.documents {
+                        let next = if self.mode == Scan::Documents {
                             seq.next_element::<Box<serde_json::value::RawValue>>()
                                 .and_then(|v| match v {
                                     None => Ok(None),
@@ -1377,8 +1415,10 @@ fn scan(
                                     Some(_) => Ok(Some(None)),
                                 })
                         } else {
-                            seq.next_element::<Ordered>()
-                                .map(|v| v.map(|o| o.0.map(Rec::Obj)))
+                            seq.next_element_seed(Ordered {
+                                from_line: false,
+                                names_only: self.mode == Scan::Names,
+                            })
                         };
                         let rec = match next {
                             Ok(Some(rec)) => rec,
@@ -1431,7 +1471,7 @@ fn scan(
             let out = de.deserialize_seq(Rows {
                 f,
                 failed: &mut failed,
-                documents,
+                mode,
                 read,
                 mark,
                 tripped,
@@ -1592,7 +1632,7 @@ fn pass_one<H: Host>(
     h: &H,
     input: Input<'_>,
     format: Format,
-    header_only: bool,
+    exists: bool,
 ) -> Result<(Shape, Stamp)> {
     let mut shape = Shape {
         columns: Vec::new(),
@@ -1604,7 +1644,8 @@ fn pass_one<H: Host>(
     let mut index: HashMap<String, usize> = HashMap::new();
     // the objects that have each column's key, to tell a column that every object has
     let mut seen: Vec<u64> = Vec::new();
-    let (stamp, digest) = scan(input, format, header_only, false, &mut |ev| {
+    let mode = if exists { Scan::Names } else { Scan::Values };
+    let (stamp, digest) = scan(input, format, mode, &mut |ev| {
         // this pass runs no SQL, so a Ctrl-C is looked for here, every few thousand rows
         if shape.rows.is_multiple_of(2048) {
             h.poll()?;
@@ -1641,15 +1682,17 @@ fn pass_one<H: Host>(
             Event::Row(_, Rec::Doc(_)) => unreachable!("documents are not scanned in pass one"),
             Event::Row(_, Rec::Obj(o)) => {
                 shape.rows += 1;
-                for (k, v) in &o {
-                    let i = *index.entry(k.clone()).or_insert_with(|| {
-                        shape.columns.push(k.clone());
+                for (k, v) in o {
+                    let i = *index.entry(k).or_insert_with_key(|name| {
+                        shape.columns.push(name.clone());
                         shape.types.push(None);
                         seen.push(0);
                         shape.columns.len() - 1
                     });
                     seen[i] += 1;
-                    shape.types[i] = Ty::merge(shape.types[i], kind_of(v));
+                    if !exists {
+                        shape.types[i] = Ty::merge(shape.types[i], kind_of(&v));
+                    }
                 }
                 if shape.columns.len() > MAX_COLUMNS {
                     return Err(too_wide());
@@ -1658,7 +1701,7 @@ fn pass_one<H: Host>(
         }
         Ok(())
     })?;
-    shape.digest = (!header_only).then_some(digest);
+    shape.digest = (!(exists && format == Format::Csv)).then_some(digest);
     // a CSV row has every field (an empty one is NULL); a JSON object may leave a key out
     shape.sparse = seen
         .iter()
@@ -1843,7 +1886,7 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             let (shape, stamp) = if documents {
                 (doc_shape(), path.open()?.1)
             } else {
-                pass_one(h, *path, format, exists && format == Format::Csv)?
+                pass_one(h, *path, format, exists)?
             };
             if shape.columns.is_empty() {
                 return Err(data(format!(
@@ -2244,7 +2287,12 @@ fn body<H: Host>(h: &H, mut source: Source<'_>, o: &ImportOptions) -> Result<Imp
             if Some(stamp_before) != stamp {
                 return Err(changed_error(path));
             }
-            let (stamp_after, digest_after) = scan(input, format, false, documents, &mut |ev| {
+            let mode = if documents {
+                Scan::Documents
+            } else {
+                Scan::Values
+            };
+            let (stamp_after, digest_after) = scan(input, format, mode, &mut |ev| {
                 let (pos, rec) = match ev {
                     // the file was replaced between the passes
                     Event::Header(h) if h != shape.columns.as_slice() => {

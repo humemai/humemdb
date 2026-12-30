@@ -24,6 +24,7 @@ from humemdb.testing import server
 
 # The paired driver runs in isolated mode. Import only the sibling benchmark from here.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import direct  # noqa: E402
 import ingest  # noqa: E402
 
 sys.path.pop(0)
@@ -106,7 +107,14 @@ def trial(source, mode, method, rows, smoke):
     metrics = {}
     with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
         path = Path(tmp) / "fresh.db"
-        run = prepare(source, range(rows), method)
+        if method in ("packed", "view", "direct", "arrow_rows"):
+            decode = direct.native(source.parent) if method == "direct" else direct.arrow_rows
+
+            def make(path, ids, name):
+                return direct.prepare(path, ids, name, decode)
+        else:
+            make = prepare
+        run = make(source, range(rows), method)
         with server(path, *ingest.SERVER_ARGS) if mode == "http" else nullcontext() as running:
             conn = (
                 humemdb.connect(running.url, token=running.token, timeout=660)
@@ -141,7 +149,7 @@ def trial(source, mode, method, rows, smoke):
                 bad = Path(tmp) / source.name
                 fixture(bad, [rows, 0])
                 try:
-                    prepare(bad, [rows, 0], method)(db)
+                    make(bad, [rows, 0], method)(db)
                 except (humemdb.DataError, humemdb.IntegrityError) as error:
                     if "UNIQUE" not in str(error):
                         raise
@@ -158,15 +166,18 @@ def emit(**data):
     print(json.dumps(data), flush=True)
 
 
-def run(root, smoke):
-    for kind, methods in METHODS.items():
-        rows = 7 if smoke else ROWS[kind]
+def run(root, smoke, bypass):
+    if bypass:
+        direct.build(root)
+    cases = direct.CASES if bypass else {kind: (kind, methods) for kind, methods in METHODS.items()}
+    for label, (kind, methods) in cases.items():
+        rows = 7 if smoke else (8192 if bypass else ROWS[kind])
         source = root / kind
         fixture(source, range(rows))
         with source.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
             os.fsync(file.fileno())
-        emit(source=kind, rows=rows, sha256=digest, size=source.stat().st_size)
+        emit(source=label, rows=rows, sha256=digest, size=source.stat().st_size)
         for mode in ingest.MODES:
             ratios = []
             for block in range(1 if smoke else 5):
@@ -181,7 +192,14 @@ def run(root, smoke):
                         args.append("--smoke")
                     result = json.loads(subprocess.check_output(args))
                     emit(
-                        source=kind, mode=mode, method=method, block=block, position=i, arm=arm, verified=True, **result
+                        source=label,
+                        mode=mode,
+                        method=method,
+                        block=block,
+                        position=i,
+                        arm=arm,
+                        verified=True,
+                        **result,
                     )
                     if not smoke:
                         times.append(result["seconds"])
@@ -190,13 +208,14 @@ def run(root, smoke):
                     if len(ratios) == 3 and (min(ratios) > 1 or max(ratios) < 1) and max(ratios) / min(ratios) <= 1.1:
                         break
             if ratios:
-                emit(source=kind, mode=mode, ratios=ratios, median_ratio=statistics.median(ratios))
+                emit(source=label, mode=mode, ratios=ratios, median_ratio=statistics.median(ratios))
         source.unlink()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--bypass", action="store_true", help="compare vector paths with and without Arrow batches")
     parser.add_argument("--trial", nargs=4, help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.trial:
@@ -214,4 +233,4 @@ if __name__ == "__main__":
             server_args=ingest.SERVER_ARGS,
         )
         with tempfile.TemporaryDirectory() as work:
-            run(Path(work), options.smoke)
+            run(Path(work), options.smoke, options.bypass)

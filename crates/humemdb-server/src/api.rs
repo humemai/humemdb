@@ -571,8 +571,12 @@ async fn sql_arrow(State(s): State<Arc<Server>>, request: Request) -> Result<Res
                 )
                 .fix("return fewer rows or lower the size of the selected columns"));
             }
-            crate::arrow_out::stream(rows)
-                .map_err(|e| Failure::new("data", format!("cannot encode the Arrow result: {e}")))
+            crate::arrow_out::stream(rows).map_err(|e| match e {
+                arrow_schema::ArrowError::ComputeError(message) => {
+                    Failure::new("too_large", message).fix("select fewer rows or smaller values")
+                }
+                _ => Failure::new("data", format!("cannot encode the Arrow result: {e}")),
+            })
         })
         .await?;
     Ok((

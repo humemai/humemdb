@@ -875,7 +875,15 @@ class RemoteConnection:
         except ImportError:
             raise _unsupported("import_arrow()", "run `uv add pyarrow` for Arrow imports over a server") from None
         with contextlib.closing(_arrow_upload(pa, data)) as upload:
-            return self._request("POST", "v1/import", upload=upload, params=params)
+            try:
+                return self._request("POST", "v1/import", upload=upload, params=params)
+            except embedded.Error as error:
+                # A rolled back import does not rewind a one-shot producer.
+                note = "Before retrying, recreate any one-shot Arrow reader from the beginning."
+                error.add_note(note)
+                fix = getattr(error, "fix", None)
+                error.fix = f"{fix}. {note}" if fix else note
+                raise
 
     def executescript(self, sql_script):
         raise _unsupported("executescript()", f"{_USE_BATCH}, or {_USE_EMBEDDED}")

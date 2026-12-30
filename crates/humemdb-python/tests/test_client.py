@@ -564,6 +564,24 @@ def test_repeated_requests_keep_the_prefix_and_refresh_the_body_and_cookies(monk
         assert request.extensions["timeout"] == {"connect": 7, "read": 7, "write": 7, "pool": 7}
 
 
+def test_early_rejection_warns_about_a_partially_consumed_reader(monkeypatch, remote):
+    pa = pytest.importorskip("pyarrow")
+    data = pa.table({"id": range(6)})
+
+    def reject(request):
+        next(iter(request.stream))
+        return httpx2.Response(503, json={"error": {"code": "busy", "message": "busy", "fix": "send it again"}})
+
+    reader = data.to_reader(max_chunksize=3)
+    with monkeypatch.context() as patch:
+        patch.setattr(remote._http, "send", reject)
+        with pytest.raises(humemdb.OperationalError) as err:
+            remote.import_arrow(reader, table="t")
+    assert err.value.code == "busy"
+    assert "from the beginning" in err.value.fix
+    assert remote.import_arrow(data.to_reader(max_chunksize=3), table="t").rows == 6
+
+
 def test_pool_timeout_is_local(monkeypatch, remote):
     def busy(request):
         assert request.extensions["timeout"]["pool"] == remote._timeout

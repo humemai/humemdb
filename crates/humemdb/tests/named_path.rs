@@ -239,6 +239,16 @@ fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
         );
         for (q, expected) in [
             (
+                "MATCH p = (a:Doc)-[:K*1..2]->(b) WHERE a.id + b.id < 5
+                 WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
+                "MATCH (x:Doc) WHERE x.id < 3 MATCH p = (a:Doc)-[:K*1..2]->(b)
+                 WHERE a.id = x.id WITH nodes(p) AS ns WHERE size(ns) = 2 RETURN ns",
+                1,
+            ),
+            (
                 "MATCH (x:Doc) WHERE x.id < 3 OPTIONAL MATCH p = (a:Doc)-[:K*1..2]->(b)
               WHERE a.id = x.id AND nodes(p)[0].id = 1 RETURN x.id, b.id ORDER BY x.id",
                 2,
@@ -264,6 +274,26 @@ fn bounded_lists_only_report_unencodable_properties_on_joined_rows() {
         let error = refusal(&db, q);
         assert!(error.contains("a path list cannot hold"), "{ty}: {error}");
     }
+}
+
+#[test]
+fn filtering_a_bounded_list_keeps_the_start_lookup_indexable() {
+    let db = graph();
+    db.execute_batch(
+        "CREATE INDEX person_start_name ON Person(name);
+                       CREATE INDEX knows_start ON KNOWS(src);",
+    )
+    .unwrap();
+    let q = "MATCH p = (a:Person {name: 'a'})-[:KNOWS*1..2]->(b)
+             WHERE nodes(p)[1].name = 'b' RETURN b.id ORDER BY b.id";
+    assert_eq!(ints(&db, q), vec![vec![2], vec![3]]);
+    let e = db.explain(q, &[]).unwrap();
+    let sql = e.steps.iter().find_map(|s| s.sql.as_deref()).unwrap();
+    let plan = db
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), &[])
+        .unwrap()
+        .to_values();
+    assert!(plan.iter().any(|r| matches!(&r[3], Value::Text(detail) if detail.contains("SEARCH") && detail.contains("person_start_name"))), "{plan:?} {sql}");
 }
 
 #[test]

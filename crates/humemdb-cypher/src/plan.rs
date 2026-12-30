@@ -2383,54 +2383,52 @@ impl Planner<'_> {
         for (v, lay) in lays {
             self.cols.entry(v).or_insert(lay);
         }
-        // SQLite can push a predicate from a later WITH into every UNION
-        // arm. Make the presence test used by PathList depend on the join
-        // keys, so an unrelated row cannot raise a conversion error.
+        // SQLite can push a later list filter into every UNION arm before
+        // applying the join or the other WHERE terms. Leave those terms
+        // indexable. Only a failed conversion needs to check them again.
         let mut lists = Vec::new();
-        for v in paths.iter().filter_map(|p| p.var) {
-            if let Some(cols) = self.b.path_lists.get(&v) {
+        for p in paths {
+            if let Some(cols) = p.var.and_then(|v| self.b.path_lists.get(&v)) {
                 lists.extend(cols.nodes);
                 lists.extend(cols.relationships);
-                if !on.is_empty() {
-                    let length = self.layout(v)?.id.clone();
-                    self.cols.insert(
-                        v,
-                        Layout::value(SExpr::Case {
-                            subject: None,
-                            branches: vec![(and(on.clone()), length)],
-                            otherwise: None,
-                        }),
-                    );
-                }
             }
         }
-        let f = match filter {
-            Some(predicate) if !lists.is_empty() => {
-                // A WHERE can supply the join itself. Evaluate its other
-                // conjuncts first, even if SQLite would reorder them.
-                let mut terms = Vec::new();
+        let f = if lists.is_empty() {
+            filter.map(|f| self.value(f)).transpose()?
+        } else {
+            let mut terms = Vec::new();
+            if let Some(predicate) = filter {
                 conjuncts(predicate, &mut terms);
-                let (late, early): (Vec<_>, Vec<_>) = terms
-                    .into_iter()
-                    .partition(|term| lists.iter().any(|&v| crate::resolve::mentions(term, v)));
-                Some(if late.is_empty() || early.is_empty() {
-                    self.value(predicate)?
-                } else {
-                    let mut group = |terms: Vec<&Expr>| {
-                        terms
-                            .into_iter()
-                            .map(|t| self.value(t))
-                            .collect::<Result<Vec<_>, _>>()
-                            .map(and)
-                    };
-                    SExpr::Case {
-                        subject: None,
-                        branches: vec![(group(early)?, group(late)?)],
-                        otherwise: None,
-                    }
-                })
             }
-            _ => filter.map(|f| self.value(f)).transpose()?,
+            let (late, early): (Vec<_>, Vec<_>) = terms
+                .into_iter()
+                .partition(|term| lists.iter().any(|&v| crate::resolve::mentions(term, v)));
+            let mut tests = early
+                .into_iter()
+                .map(|t| self.value(t))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
+                "a path list cannot hold a binary property, invalid JSON, or a malformed vector. Return the endpoints or length instead".into()
+            )]);
+            if !on.is_empty() || !tests.is_empty() {
+                let matched = and(on.iter().chain(&tests).cloned().collect());
+                fail = SExpr::Case {
+                    subject: None,
+                    branches: vec![(matched, fail)],
+                    otherwise: None,
+                };
+            }
+            for v in lists {
+                let list = self.layout(v)?.id.clone();
+                self.cols.insert(
+                    v,
+                    Layout::value(SExpr::Call(SqlFn::Coalesce, vec![list, fail.clone()])),
+                );
+            }
+            for term in late {
+                tests.push(self.value(term)?);
+            }
+            filter.map(|_| and(tests))
         };
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
@@ -6628,20 +6626,11 @@ impl Planner<'_> {
         };
         Ok(match f {
             Func::CountMatches => unreachable!("planned by `count_matches`"),
-            Func::PathList => {
-                let mut list = self.value(&args[1])?;
-                if matches!(args[1], Expr::Var(_)) {
-                    let fail = SExpr::Call(SqlFn::TypeFail, vec![SExpr::Str(
-                        "a path list cannot hold a binary property, invalid JSON, or a malformed vector. Return the endpoints or length instead".into()
-                    )]);
-                    list = SExpr::Call(SqlFn::Coalesce, vec![list, fail]);
-                }
-                SExpr::Case {
-                    subject: None,
-                    branches: vec![(self.value(&args[0])?, list)],
-                    otherwise: None,
-                }
-            }
+            Func::PathList => SExpr::Case {
+                subject: None,
+                branches: vec![(self.value(&args[0])?, self.value(&args[1])?)],
+                otherwise: None,
+            },
             Func::Coalesce => {
                 let mut a = Vec::new();
                 for x in args {

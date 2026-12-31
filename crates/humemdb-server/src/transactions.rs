@@ -181,17 +181,17 @@ impl Transactions {
     }
 
     /// Take SQLite's write lock now (`BEGIN IMMEDIATE`), so that nothing later in the transaction
-    /// has to wait for it. `turn` is the place in the line of writes, and `wait` what is left of
-    /// the wait for it: another process may hold the file.
+    /// has to wait for it. `turn` is the place in the line of writes, and the wait for the lock,
+    /// which another process may hold, ends at `until`.
     pub fn begin_write(
         &self,
         s: &Server,
         owner: Access,
         turn: OwnedSemaphorePermit,
-        wait: Duration,
+        until: Instant,
     ) -> Result<(String, Times), Failure> {
         let limits = Limits {
-            time: wait,
+            time: until.saturating_duration_since(Instant::now()),
             ..s.limits
         };
         let tx = {
@@ -330,6 +330,7 @@ impl Transactions {
             return Ok(());
         }
         // a commit that fails has rolled back
+        let _writing = s.writes_now();
         let done: Result<(), Error> = tx.commit();
         self.lock().settle(
             id,
@@ -475,7 +476,12 @@ mod tests {
         let turn = server.line.clone().try_acquire_owned().unwrap();
         server
             .transactions
-            .begin_write(server, Access::Write, turn, Duration::from_secs(1))
+            .begin_write(
+                server,
+                Access::Write,
+                turn,
+                Instant::now() + Duration::from_secs(1),
+            )
             .unwrap()
             .0
     }
@@ -707,11 +713,11 @@ mod tests {
         let other = humemdb::Database::open(dir.path().join("db")).unwrap();
         let held = other.begin().unwrap();
         let turn = server.line.clone().try_acquire_owned().unwrap();
-        let wait = Duration::from_millis(100);
+        let until = Instant::now() + Duration::from_millis(100);
         let began = Instant::now();
         let out = server
             .transactions
-            .begin_write(&server, Access::Write, turn, wait);
+            .begin_write(&server, Access::Write, turn, until);
         assert_eq!(out.err().unwrap().code, "busy");
         assert!(began.elapsed() < humemdb::BUSY_TIMEOUT);
         assert_eq!(server.line.available_permits(), 1);

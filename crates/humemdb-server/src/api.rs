@@ -129,11 +129,16 @@ impl Server {
             if server.stopping.load(Ordering::SeqCst) {
                 return Err(Failure::stopping());
             }
-            *lock(&server.writing) = Some(Instant::now());
-            let _end = End(&server.writing);
+            let _writing = server.writes_now();
             f(server)
         })
         .await
+    }
+
+    /// Tell `/health` that a write runs, until this is dropped.
+    pub(crate) fn writes_now(&self) -> Writing<'_> {
+        *lock(&self.writing) = Some(Instant::now());
+        Writing(&self.writing)
     }
 
     /// Run one statement as a read, which can never write, and give `render` its answer. `None` when
@@ -210,9 +215,9 @@ impl Drop for Place<'_> {
     }
 }
 
-struct End<'a>(&'a Mutex<Option<Instant>>);
+pub(crate) struct Writing<'a>(&'a Mutex<Option<Instant>>);
 
-impl Drop for End<'_> {
+impl Drop for Writing<'_> {
     fn drop(&mut self) {
         *lock(self.0) = None;
     }
@@ -610,14 +615,10 @@ async fn begin(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
     } else if owner == Access::Read {
         return Err(Failure::read_token());
     } else {
-        let asked = Instant::now();
+        // another process may hold the file: what the line leaves of the wait is for it
+        let until = Instant::now() + s.write_wait;
         let turn = s.turn().await?;
-        // another process may hold the file: what is left of the wait is for it
-        let left = s
-            .write_wait
-            .saturating_sub(asked.elapsed())
-            .max(Duration::from_millis(100));
-        s.job(move |s| s.transactions.begin_write(s, owner, turn, left))
+        s.job(move |s| s.transactions.begin_write(s, owner, turn, until))
             .await?
     };
     Ok(json_response(StatusCode::OK, &Transactions::opened(opened)))
@@ -660,6 +661,8 @@ async fn in_transaction(
                              `conn.transaction(read_only=True)`",
                         ));
                     }
+                    // an idle transaction is no stuck write, a statement that does not end is
+                    let _writing = write.then(|| s.writes_now());
                     engine::run_owned(tx, &query, cancel.clone())
                         .map(|rows| answer(&rows))
                         .map_err(|e| s.failure(&e))
@@ -697,6 +700,7 @@ async fn transaction_batch(
                             "a batch runs in a transaction that writes",
                         ));
                     }
+                    let _writing = s.writes_now();
                     tx.begin_call().map_err(|e| s.failure(&e))?;
                     let done = steps_in(s, &batch.statements, limits, true, |query| {
                         engine::run_owned(tx, query, cancel.clone())

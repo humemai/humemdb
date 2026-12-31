@@ -262,6 +262,13 @@ def _error(error: Mapping) -> embedded.Error:
     return out
 
 
+def _unanswered(error: embedded.Error) -> embedded.Error:
+    """An error after which nobody knows whether the server did what was asked. An error that the
+    server answered is not one, whatever its code."""
+    error.unanswered = True
+    return error
+
+
 def _import_params(
     format,
     *,
@@ -795,25 +802,31 @@ class RemoteConnection:
                 "start the server with `humemdb serve FILE`, and check the URL",
             ) from e
         except httpx2.PoolTimeout as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"no free connection in {self._timeout} s, nothing was sent",
-                "timeout",
-                "finish other requests before retrying",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"no free connection in {self._timeout} s, nothing was sent",
+                    "timeout",
+                    "finish other requests before retrying",
+                )
             ) from e
         except httpx2.TimeoutException as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"the server did not answer in {self._timeout} s",
-                "timeout",
-                f"{saved}; connect(url, timeout=...) waits longer",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"the server did not answer in {self._timeout} s",
+                    "timeout",
+                    f"{saved}; connect(url, timeout=...) waits longer",
+                )
             ) from e
         except (httpx2.HTTPError, httpx2.InvalidURL) as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"the request to {self.url} failed: {e}",
-                "io",
-                f"{saved} (a request over the server's --request-limit fails this way too)",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"the request to {self.url} failed: {e}",
+                    "io",
+                    f"{saved} (a request over the server's --request-limit fails this way too)",
+                )
             ) from e
         try:
             if route == "v1/sql/arrow" and response.is_success:
@@ -843,11 +856,13 @@ class RemoteConnection:
             error = answer["error"]
             _ = error["code"], error["message"]
         except (ValueError, KeyError, TypeError, OverflowError):
-            raise refusal(
-                embedded.InterfaceError,
-                f"{self.url} answered {response.status_code} and not as a HumemDB server does",
-                "io",
-                f"check the URL; {saved}",
+            raise _unanswered(
+                refusal(
+                    embedded.InterfaceError,
+                    f"{self.url} answered {response.status_code} and not as a HumemDB server does",
+                    "io",
+                    f"check the URL; {saved}",
+                )
             ) from None
         raise _error(error)
 
@@ -1020,7 +1035,7 @@ class RemoteConnection:
                 self._post("v1/transaction/commit", body)
                 return
             except embedded.Error as error:
-                if transaction.writes and error.code in ("io", "timeout"):
+                if transaction.writes and getattr(error, "unanswered", False):
                     # The reply may be lost. The server remembers what became of a write, so
                     # asking once more runs nothing twice.
                     try:

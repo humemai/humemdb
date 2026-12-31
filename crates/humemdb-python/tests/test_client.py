@@ -1604,6 +1604,22 @@ def test_a_commit_that_first_found_no_connection_may_still_be_saved(remote, monk
     assert names(remote) == ["Ada"]
 
 
+def test_an_error_that_the_server_answered_to_commit_is_not_asked_about(remote, monkeypatch):
+    send = remote._http.send
+    calls = []
+
+    def full_disk(request):
+        if not request.url.path.endswith("/commit"):
+            return send(request)
+        calls.append(request.url.path)
+        return httpx2.Response(500, json={"error": {"code": "io", "message": "SQLite: disk I/O error"}})
+
+    monkeypatch.setattr(remote._http, "send", full_disk)
+    with pytest.raises(humemdb.OperationalError, match="disk I/O error") as e, remote.transaction():
+        pass
+    assert e.value.code == "io" and len(calls) == 1
+
+
 def test_waiting_requests_leave_room_for_the_transaction(running):
     with contextlib.closing(humemdb.connect(running.url, token=running.token, timeout=0.5)) as conn:
         conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")

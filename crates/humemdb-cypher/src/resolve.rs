@@ -5018,6 +5018,12 @@ impl Resolver<'_> {
                 .filter_map(value)
                 .reduce(P::merge),
             Expr::Call(Func::Coalesce, args) => args.iter().filter_map(value).reduce(P::merge),
+            // an APOC function moves values from one level to another: the shape is not followed
+            Expr::Call(Func::Apoc(_), args) => args
+                .iter()
+                .filter_map(value)
+                .reduce(P::merge)
+                .map(|_| P::Mixed),
             Expr::Binary(BinaryOp::Add, a, b) => {
                 [a, b].into_iter().filter_map(|x| value(x)).reduce(P::merge)
             }
@@ -5517,6 +5523,10 @@ impl Resolver<'_> {
         }
         if self.dated(list) == (true, false) {
             self.dated_vars.insert(var);
+        }
+        // an element of a list of dates beside other values is one or the other, row by row
+        if !element_of(type_of(self.m, &self.vars, list)).is_temporal() && self.bare_date(list) {
+            self.bare_vars.insert(var);
         }
         if self.carries_entity(list) {
             self.entity_vars.insert(var);
@@ -6860,11 +6870,14 @@ impl Resolver<'_> {
     fn bare_date(&self, e: &Expr) -> bool {
         match e {
             Expr::Map(_) | Expr::MapProjection(..) => false,
-            Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Apoc(_), xs) => {
+            Expr::List(xs)
+            | Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), xs) => {
                 xs.iter().any(|x| self.bare_date(x))
             }
+            Expr::Index(base, _) => self.bare_date(base),
+            Expr::Comprehension(_, list, _, item) => self.bare_date(list) || self.bare_date(item),
             Expr::Binary(_, a, b) => self.bare_date(a) || self.bare_date(b),
-            Expr::Agg(Agg::Collect, _, Some(x)) => self.bare_date(x),
+            Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => self.bare_date(x),
             Expr::Case(_, bs, o) => {
                 bs.iter().any(|(_, x)| self.bare_date(x))
                     || o.as_deref().is_some_and(|x| self.bare_date(x))

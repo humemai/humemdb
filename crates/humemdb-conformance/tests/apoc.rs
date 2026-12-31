@@ -434,3 +434,62 @@ fn to_set_checks_the_form_of_stored_dates() {
         }
     }
 }
+
+#[test]
+fn a_set_makes_no_call_where_there_is_no_map() {
+    let db = db();
+    for q in [
+        "OPTIONAL MATCH (m:Memo {id: 9}) SET m += apoc.map.clean($row, [], [])",
+        "OPTIONAL MATCH (m:Memo {id: 9}) SET m += apoc.map.removeKeys($row, ['due'])",
+        // the node is created, so ON MATCH SET does not run
+        "MERGE (m:Memo {id: 2}) ON MATCH SET m += apoc.map.clean($row, [], [])",
+        "MERGE (m:Memo {id: 3}) ON MATCH SET m += apoc.map.clean($rows.p, [], [])",
+    ] {
+        match answer(&db, q, json!({"row": null, "rows": {"p": null}})) {
+            Response::Rows { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+    // a node that is there takes a map, as APOC fails on a null one
+    for q in [
+        "MATCH (m:Memo {id: 1}) SET m += apoc.map.clean($row, [], [])",
+        "MERGE (m:Memo {id: 1}) ON MATCH SET m += apoc.map.removeKeys($row, [])",
+        "MATCH (m:Memo {id: 1}) SET m += apoc.map.clean($rows.p, [], [])",
+        "MERGE (m:Memo {id: 1}) ON MATCH SET m += apoc.map.removeKeys($rows.p, [])",
+    ] {
+        match answer(&db, q, json!({"row": null, "rows": {"p": null}})) {
+            Response::Refused { fix, .. } => assert!(fix.contains("from a map"), "{q}: {fix}"),
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_date_or_a_path_taken_through_a_list_is_still_told_apart() {
+    let mixed = "[date('2026-01-01'), 'other']";
+    let clean = |x: &str| format!("apoc.map.clean({{x: '2026-01-01'}}, [], [{x}]) AS x");
+    let mut queries: Vec<String> = [
+        format!("head({mixed})"),
+        "last(['other', date('2026-01-01')])".to_owned(),
+        format!("{mixed}[0]"),
+    ]
+    .iter()
+    .map(|x| format!("RETURN {}", clean(x)))
+    .collect();
+    queries.push(format!("WITH head({mixed}) AS d RETURN {}", clean("d")));
+    queries.push(format!("UNWIND {mixed} AS d RETURN {}", clean("d")));
+    queries.push(format!(
+        "RETURN [d IN {mixed} | {}]",
+        clean("d").replace(" AS x", "")
+    ));
+    queries.push(
+        "MATCH p = (m:Memo), q = (n:Memo) RETURN apoc.coll.flatten([nodes(p)]) = apoc.coll.flatten([nodes(q)]) AS x"
+            .to_owned(),
+    );
+    for q in &queries {
+        match answer(&db(), q, json!({})) {
+            Response::Refused { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+}

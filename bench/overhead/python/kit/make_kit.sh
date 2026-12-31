@@ -37,6 +37,7 @@ defaults=",$operations,"
 defaults=${defaults/,http,/,}
 defaults=${defaults/,mcp,/,}
 defaults=${defaults/,dates,/,}
+defaults=${defaults/,point,/,}
 defaults=${defaults#,}
 only=${requested:-${defaults%,}}
 [[ -n $only ]] || { echo "no embedded operations found" >&2; exit 2; }

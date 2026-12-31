@@ -13,15 +13,22 @@
 //! refused every time fails the test, so that a refusal cannot hide a family. An error or a panic
 //! is a failure. Every failure prints the seed and the statement.
 //!
+//! A second test does the same for `CALL { }` subqueries that run once for each row before them
+//! (`random_differential/call.rs`), on a smaller graph from the same seeds. There a refusal is
+//! counted by its code, and one statement in ten refused is a failure.
+//!
 //! | variable | meaning |
 //! |---|---|
 //! | `HUMEMDB_DIFF_SEEDS` | comma separated seeds (default: the fixed set of 12) |
 //! | `HUMEMDB_DIFF_FRESH` | a number of fresh seeds, made from the clock and printed first (the nightly job) |
-//! | `HUMEMDB_DIFF_QUERIES` | statements per seed (default 150) |
+//! | `HUMEMDB_DIFF_QUERIES` | statements per seed (default 150, and 50 with a `CALL`) |
+
+#[path = "random_differential/call.rs"]
+mod call;
 
 use std::collections::BTreeMap;
 
-use humemdb_conformance::cypher::{Compiler, adapt};
+use humemdb_conformance::cypher::{Adapted, Compiler, adapt};
 use humemdb_conformance::{Response, canonical};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -246,6 +253,9 @@ impl Ctx {
     }
 }
 
+/// The id of a person that is null.
+const NO_ID: i64 = i64::MIN;
+
 /// A condition on one person, in three-valued logic: `None` is null.
 #[derive(Clone, Debug)]
 enum Pred {
@@ -339,7 +349,11 @@ impl Pred {
     fn eval(&self, p: &Person) -> Option<bool> {
         match self {
             Pred::Int(prop, op, n) => {
-                let x = if *prop == "id" { Some(p.id) } else { p.age };
+                let x = if *prop == "id" {
+                    (p.id != NO_ID).then_some(p.id)
+                } else {
+                    p.age
+                };
                 x.map(|x| cmp(op, x, *n))
             }
             Pred::Text(op, s) => p.name.as_ref().map(|x| cmp(op, x.as_str(), s.as_str())),
@@ -1014,10 +1028,22 @@ fn carriers(g: &Graph, rng: &mut Rng) -> Query {
     }
 }
 
+/// A list in one order of its own: the order of `collect()` is not fixed.
+fn as_bag(v: &Value) -> Value {
+    match v {
+        Value::Array(xs) => {
+            let mut xs: Vec<Value> = xs.iter().map(as_bag).collect();
+            xs.sort_by_key(canonical);
+            Value::Array(xs)
+        }
+        other => other.clone(),
+    }
+}
+
 fn rows_text(rows: &[Vec<Value>], ordered: bool) -> Vec<String> {
     let mut v: Vec<String> = rows
         .iter()
-        .map(|r| canonical(&Value::Array(r.clone())))
+        .map(|r| canonical(&Value::Array(r.iter().map(as_bag).collect())))
         .collect();
     if !ordered {
         v.sort();
@@ -1032,66 +1058,87 @@ struct Tally {
     by_family: BTreeMap<&'static str, [usize; 2]>,
 }
 
-fn run_seed(seed: u64, queries: usize, tally: &mut Tally) -> Vec<String> {
-    let mut rng = Rng(seed);
-    let mut graph = Graph::random(&mut rng);
-    // one graph in three declares the reference columns with another type than their key
-    graph.text_refs = seed.is_multiple_of(3);
+/// The database of a graph, and the mapping prepared on it.
+fn database(graph: &Graph) -> (Connection, Adapted) {
     let db = Connection::open_in_memory().unwrap();
     humemdb_conformance::register_functions(&db).unwrap();
     db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     db.execute_batch(&graph.sql()).unwrap();
     let mut ad = adapt(&mapping());
     humemdb_conformance::cypher::prepare(&mut ad, &db).expect("the mapping prepares");
+    (db, ad)
+}
+
+/// Runs one statement on the compiler and counts it; why it failed, if it did.
+fn judge(
+    q: &Query,
+    seed: u64,
+    i: usize,
+    (db, ad): &(Connection, Adapted),
+    tally: &mut Tally,
+) -> Option<String> {
+    let family = tally.by_family.entry(q.family).or_default();
+    let params = if q.params.is_null() {
+        json!({})
+    } else {
+        q.params.clone()
+    };
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Compiler.answer(&q.text, &params, ad, db)
+    }));
+    let why = match got {
+        Err(_) => "the compiler panicked".to_owned(),
+        Ok(Response::Refused { feature, fix }) => {
+            *tally
+                .refused
+                .entry(format!("{}: {feature}: {fix}", q.family))
+                .or_default() += 1;
+            family[1] += 1;
+            return None;
+        }
+        Ok(Response::Error { class, message }) => format!("error {class}: {message}"),
+        Ok(Response::Rows { columns, rows }) => {
+            let want_columns: Vec<String> = q.columns.iter().map(|c| (*c).to_owned()).collect();
+            let have = rows_text(&rows, q.ordered);
+            let want = rows_text(&q.rows, q.ordered);
+            if columns != want_columns {
+                format!("columns {columns:?}, the oracle {want_columns:?}")
+            } else if have != want {
+                format!(
+                    "rows differ{}\n  compiler ({}): {have:?}\n  oracle   ({}): {want:?}",
+                    if q.ordered { " (in order)" } else { "" },
+                    have.len(),
+                    want.len()
+                )
+            } else {
+                tally.same += 1;
+                family[0] += 1;
+                return None;
+            }
+        }
+    };
+    Some(format!(
+        "seed {seed}, statement {i} ({}), repeat with HUMEMDB_DIFF_SEEDS={seed}:\n  {}\n  params {params}\n  {why}",
+        q.family, q.text
+    ))
+}
+
+/// The statements of one seed on one graph.
+fn run_seed(
+    seed: u64,
+    queries: usize,
+    mut rng: Rng,
+    mut graph: Graph,
+    query: fn(&Graph, &mut Rng) -> Query,
+    tally: &mut Tally,
+) -> Vec<String> {
+    // one graph in three declares the reference columns with another type than their key
+    graph.text_refs = seed.is_multiple_of(3);
+    let db = database(&graph);
     let mut failures = Vec::new();
     for i in 0..queries {
         let q = query(&graph, &mut rng);
-        let family = tally.by_family.entry(q.family).or_default();
-        let params = if q.params.is_null() {
-            json!({})
-        } else {
-            q.params.clone()
-        };
-        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Compiler.answer(&q.text, &params, &ad, &db)
-        }));
-        let why = match got {
-            Err(_) => Some("the compiler panicked".to_owned()),
-            Ok(Response::Refused { feature, fix }) => {
-                *tally
-                    .refused
-                    .entry(format!("{}: {feature}: {fix}", q.family))
-                    .or_default() += 1;
-                family[1] += 1;
-                None
-            }
-            Ok(Response::Error { class, message }) => Some(format!("error {class}: {message}")),
-            Ok(Response::Rows { columns, rows }) => {
-                let want_columns: Vec<String> = q.columns.iter().map(|c| (*c).to_owned()).collect();
-                let have = rows_text(&rows, q.ordered);
-                let want = rows_text(&q.rows, q.ordered);
-                if columns != want_columns {
-                    Some(format!("columns {columns:?}, the oracle {want_columns:?}"))
-                } else if have != want {
-                    Some(format!(
-                        "rows differ{}\n  compiler ({}): {have:?}\n  oracle   ({}): {want:?}",
-                        if q.ordered { " (in order)" } else { "" },
-                        have.len(),
-                        want.len()
-                    ))
-                } else {
-                    tally.same += 1;
-                    family[0] += 1;
-                    None
-                }
-            }
-        };
-        if let Some(why) = why {
-            failures.push(format!(
-                "seed {seed}, statement {i} ({}), repeat with HUMEMDB_DIFF_SEEDS={seed}:\n  {}\n  params {}\n  {why}",
-                q.family, q.text, params
-            ));
-        }
+        failures.extend(judge(&q, seed, i, &db, tally));
     }
     if !failures.is_empty() {
         failures.push(format!(
@@ -1109,8 +1156,8 @@ fn env_num(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-#[test]
-fn random_graphs_and_queries_agree_with_the_evaluator() {
+/// The seeds to run: the fixed ones, those asked for, or fresh ones.
+fn seeds() -> Vec<u64> {
     let mut seeds: Vec<u64> = match std::env::var("HUMEMDB_DIFF_SEEDS") {
         Ok(list) => list
             .split(',')
@@ -1128,20 +1175,46 @@ fn random_graphs_and_queries_agree_with_the_evaluator() {
         seeds.extend((0..fresh).map(|_| r.next() >> 16));
     }
     println!("seeds: {seeds:?}");
-    let queries = env_num("HUMEMDB_DIFF_QUERIES", 150);
-    let mut tally = Tally::default();
-    let mut failures = Vec::new();
-    for seed in &seeds {
-        failures.extend(run_seed(*seed, queries, &mut tally));
-    }
-    println!("same answer: {}", tally.same);
+    seeds
+}
+
+/// Prints the counts, and fails on any failure.
+fn report(tally: &Tally, failures: &[String]) {
+    let refused: usize = tally.refused.values().sum();
+    println!(
+        "same answer: {}, refused: {refused}, failures: {}",
+        tally.same,
+        failures.iter().filter(|f| f.starts_with("seed")).count()
+    );
     for (family, [same, refused]) in &tally.by_family {
         println!("  {family}: {same} same, {refused} refused");
     }
+    let mut codes: BTreeMap<&str, usize> = BTreeMap::new();
     for (what, n) in &tally.refused {
         println!("refused {n} times: {what}");
+        *codes
+            .entry(what.split(": ").nth(1).expect("a code"))
+            .or_default() += n;
+    }
+    for (code, n) in codes {
+        let share = 100.0 * n as f64 / (tally.same + refused) as f64;
+        println!("refused by code: {code}: {n} ({share:.1}%)");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn random_graphs_and_queries_agree_with_the_evaluator() {
+    let seeds = seeds();
+    let queries = env_num("HUMEMDB_DIFF_QUERIES", 150);
+    let mut tally = Tally::default();
+    let mut failures = Vec::new();
+    for &seed in &seeds {
+        let mut rng = Rng(seed);
+        let graph = Graph::random(&mut rng);
+        failures.extend(run_seed(seed, queries, rng, graph, query, &mut tally));
+    }
+    report(&tally, &failures);
     // a family that the compiler refuses every time proves nothing
     for (family, [same, refused]) in &tally.by_family {
         assert!(
@@ -1149,4 +1222,25 @@ fn random_graphs_and_queries_agree_with_the_evaluator() {
             "family {family}: all {refused} statements were refused"
         );
     }
+}
+
+#[test]
+fn random_call_subqueries_agree_with_the_evaluator() {
+    let seeds = seeds();
+    // fewer by default: these statements are long, and SQLite in a test build is slow on them
+    let queries = env_num("HUMEMDB_DIFF_QUERIES", 50);
+    let mut tally = Tally::default();
+    let mut failures = Vec::new();
+    for &seed in &seeds {
+        let mut rng = Rng(seed);
+        let graph = call::small_graph(&mut rng);
+        failures.extend(run_seed(seed, queries, rng, graph, call::query, &mut tally));
+    }
+    report(&tally, &failures);
+    let refused: usize = tally.refused.values().sum();
+    assert!(
+        refused * 10 <= seeds.len() * queries || seeds.len() * queries < 200,
+        "{refused} of {} statements were refused",
+        seeds.len() * queries
+    );
 }

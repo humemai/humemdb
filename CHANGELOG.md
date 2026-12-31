@@ -3,6 +3,9 @@
 - Server: `with conn.transaction():` works on `humemdb.connect("http://...")`, also with `async with`, so a program can read, decide, and then write with no other writer in between. The server rolls back a transaction that waits 5 seconds for its next request or is open for 30, which `--transaction-idle-limit` and `--transaction-time-limit` change ([transactions that write](docs/server.md#transactions-that-write), [#1098](https://github.com/humemai/humemdb/issues/1098)).
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 - Routing: `SELECT x AS a, x ... UNION ALL ... ORDER BY x` stays on SQLite. The DuckDB copy sorted by the other of the two columns, so with a `LIMIT` it could also return other rows.
+- Cypher: an ordering over `coalesce()` or `CASE` of a column of numbers, such as `coalesce(p.age, -1) <= 2`, is true or false where the column is null, as in Neo4j. It was null, so that `WHERE` dropped the row ([#939](https://github.com/humemai/humemdb/issues/939)).
+- Cypher: a statement with a parameter whose value nothing reads, as in `WITH p, $x AS unused RETURN p`, runs. It failed with a wrong number of parameters ([#939](https://github.com/humemai/humemdb/issues/939)).
+- Cypher: `CALL { WITH * ... }` imports the variables before it. It imported none, so that a pattern in the subquery matched anything ([#939](https://github.com/humemai/humemdb/issues/939)).
 
 # Changes in 0.10.0
 

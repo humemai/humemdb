@@ -3961,18 +3961,21 @@ impl Resolver<'_> {
         Ok(Clause::Subquery { clauses, per_row })
     }
 
-    /// The scope that a leading `WITH a, b` of a `CALL { }` part imports: it names outer
-    /// variables and does nothing else.
+    /// The scope that a leading `WITH a, b` or `WITH *` of a `CALL { }` part imports: it names
+    /// outer variables and does nothing else.
     fn importing_with(&self, p: &ast::Projection) -> Option<BTreeMap<String, VarId>> {
         let outer = self.enclosing.as_ref()?;
-        if p.star
-            || p.distinct
+        if p.distinct
             || p.where_clause.is_some()
             || !p.order_by.is_empty()
             || p.skip.is_some()
             || p.limit.is_some()
         {
             return None;
+        }
+        if p.star {
+            return (p.items.is_empty() && outer.values().all(|v| !self.vars[*v].path))
+                .then(|| outer.clone());
         }
         p.items
             .iter()

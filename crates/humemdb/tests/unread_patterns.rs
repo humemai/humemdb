@@ -299,7 +299,12 @@ fn a_call_checks_each_union_branch_with_the_outer_patterns() {
         patterns("Genre", 6),
         patterns("Genre", 5)
     );
-    let plan = db.explain(&q, &[]).unwrap();
+    assert_guard_count(&db, &q, "1594323");
+}
+
+/// Execute only the count checks, never the large query they guard.
+fn assert_guard_count(db: &Database, q: &str, expected: &str) {
+    let plan = db.explain(q, &[]).unwrap();
     let failures: Vec<_> = plan
         .steps
         .iter()
@@ -310,8 +315,52 @@ fn a_call_checks_each_union_branch_with_the_outer_patterns() {
                 .to_values()
         })
         .collect();
-    assert_eq!(failures.len(), 1);
+    assert_eq!(failures.len(), 1, "{q}: {failures:?}");
     assert!(
-        matches!(&failures[0][1], Value::Text(message) if message.contains("1594323 times in all"))
+        matches!(&failures[0][1], Value::Text(message) if message.contains(&format!("{expected} times in all"))),
+        "{q}: {failures:?}"
     );
+}
+
+#[test]
+fn a_call_bounds_the_product_after_a_branch_collapses_its_rows() {
+    let db = database();
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(4) UNION ALL SELECT i+1 FROM n WHERE i<1001)
+        INSERT INTO Genre(id) SELECT i FROM n",
+    )
+    .unwrap();
+    for (body, expected) in [
+        (
+            "MATCH (:Genre) RETURN count(*) AS n UNION ALL MATCH (:Movie) RETURN count(*) AS n",
+            2002,
+        ),
+        ("MATCH (:Genre) RETURN count(*) AS n", 1001),
+        ("MATCH (:Genre) RETURN 1 AS n LIMIT 2", 2002),
+        ("MATCH (:Genre) RETURN 1 AS n UNION RETURN 1 AS n", 1001),
+    ] {
+        let q = format!("CALL () {{ {body} }} MATCH (:Genre) RETURN count(*) AS c");
+        assert_eq!(
+            db.cypher(&q, &[]).unwrap().to_values()[0][0],
+            Value::Integer(expected),
+            "{q}"
+        );
+    }
+
+    // Only run the generated guard queries, never the large products.
+    for (body, expected) in [
+        ("MATCH (:Genre), (:Genre) RETURN count(*) AS n", "1002001"),
+        ("MATCH (:Genre) RETURN 1 AS n LIMIT 1000", "1001000"),
+        (
+            "MATCH (:Genre), (m:Movie) RETURN m.id AS id, count(*) AS n",
+            "1002001",
+        ),
+        (
+            "MATCH (:Genre) RETURN 1 AS n UNION ALL RETURN 1 AS n",
+            "1002001",
+        ),
+    ] {
+        let q = format!("CALL () {{ {body} }} MATCH (:Genre) RETURN count(*) AS c");
+        assert_guard_count(&db, &q, expected);
+    }
 }

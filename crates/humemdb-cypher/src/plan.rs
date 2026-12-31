@@ -615,20 +615,62 @@ fn check(condition: &str, message: &str) -> String {
     )
 }
 
-/// The check that refuses a statement whose unread, unconnected node patterns over `tables`, in
-/// one `MATCH` or in several, would repeat each row more than [`MAX_UNREAD_PRODUCT`] times (#389,
-/// #404). The product is of exact row
-/// counts, since a pattern with no property, no name, and no relationship has no other test.
-fn unread_product_check(tables: &[String]) -> String {
-    let product = tables
-        .iter()
-        .map(|t| format!("(SELECT count(*) FROM {})", crate::render::quote(t)))
-        .collect::<Vec<_>>()
-        .join(" * ");
-    let before = format!(
-        "{} node patterns of this statement have no relationship, no name, and no property, so each only repeats every row once for every row of its table, here ",
-        tables.len()
-    );
+/// A single group, or duplicate removal on constant columns, leaves at most one row.
+/// For other projections only a literal LIMIT bounds the result independently of the data.
+fn call_limit(p: &Projection, dedup: bool) -> Option<i64> {
+    if (p.aggregating || p.distinct || dedup)
+        && p.items.iter().all(|item| {
+            item.aggregate
+                || matches!(
+                    item.expr,
+                    Expr::Null
+                        | Expr::Bool(_)
+                        | Expr::Int(_)
+                        | Expr::Float(_)
+                        | Expr::Str(_)
+                        | Expr::Param(..)
+                )
+        })
+    {
+        return Some(1);
+    }
+    match p.limit {
+        Some(Expr::Int(n)) if n >= 0 => Some(n),
+        _ => None,
+    }
+}
+
+/// The check that refuses an unread product above MAX_UNREAD_PRODUCT (#389, #404).
+/// Count the inputs separately, so checking never requires building the product.
+fn unread_product_check(tables: &[String], outer: &[String], limit: Option<i64>) -> String {
+    let count = |mut tables: Vec<&String>| {
+        tables.sort();
+        tables
+            .iter()
+            .map(|t| format!("(SELECT count(*) FROM {})", crate::render::quote(t)))
+            .collect::<Vec<_>>()
+            .join(" * ")
+    };
+    let (product, before) = if let Some(limit) = limit {
+        (
+            format!(
+                "min({}, {limit}) * {}",
+                count(tables.iter().collect()),
+                count(outer.iter().collect())
+            ),
+            format!(
+                "unread node patterns after a CALL branch limited to {limit} rows may repeat rows here "
+            ),
+        )
+    } else {
+        (
+            count(tables.iter().chain(outer).collect()),
+            format!(
+                "{} node patterns of this statement have no relationship, no name, and no property, so each only repeats every row once for every row of its table, here ",
+                tables.len() + outer.len()
+            ),
+        )
+    };
     let after = format!(
         " times in all, over the limit of {MAX_UNREAD_PRODUCT} (MAX_UNREAD_PRODUCT): delete the patterns you do not read, or write RETURN DISTINCT (or WITH DISTINCT) so that each pattern is tested for a row and the product is not built, or give a pattern a name and connect it with a relationship or a WHERE"
     );
@@ -1035,11 +1077,9 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        let mut check_product = |tables: &[String]| {
-            if tables.len() >= 2 {
-                let mut tables = tables.to_vec();
-                tables.sort();
-                let sql = unread_product_check(&tables);
+        let mut check_product = |tables: &[String], outer: &[String], limit: Option<i64>| {
+            if tables.len() + outer.len() >= 2 {
+                let sql = unread_product_check(tables, outer, limit);
                 if !checks.contains(&sql) {
                     checks.push(sql);
                 }
@@ -1047,13 +1087,14 @@ impl<'a> Planner<'a> {
         };
         // Keep the independent checks even if one side is empty. A MATCH after CALL
         // also multiplies each branch. A top-level UNION has no such suffix.
-        check_product(&self.unread_tables);
+        check_product(&self.unread_tables, &[], None);
         for part in &self.unread_parts {
-            check_product(part);
-            if !part.is_empty() && !self.unread_tables.is_empty() {
-                let mut tables = part.clone();
-                tables.extend(self.unread_tables.iter().cloned());
-                check_product(&tables);
+            check_product(&part.tables, &[], None);
+            if !part.tables.is_empty()
+                && !self.unread_tables.is_empty()
+                && !matches!(part.limit, Some(0 | 1))
+            {
+                check_product(&part.tables, &self.unread_tables, part.limit);
             }
         }
         checks
@@ -1526,6 +1567,13 @@ fn path_array(items: Vec<PathItem>) -> SExpr {
     }
 }
 
+/// A branch's unconnected patterns and a known upper bound on the rows it passes on.
+/// The bound applies only after the branch has read its own inputs.
+struct UnreadPart {
+    tables: Vec<String>,
+    limit: Option<i64>,
+}
+
 struct Planner<'a> {
     text: &'a str,
     m: &'a Mapping,
@@ -1561,8 +1609,8 @@ struct Planner<'a> {
     /// statement keep as joins, one for each pattern (of the first way to match its clause),
     /// whose row counts the statement checks before it runs (see [`MAX_UNREAD_PRODUCT`], #404).
     unread_tables: Vec<String>,
-    /// The unread tables of each UNION branch, before the common suffix of a CALL.
-    unread_parts: Vec<Vec<String>>,
+    /// The unread tables of each UNION branch or single CALL, before the outer MATCH clauses.
+    unread_parts: Vec<UnreadPart>,
     /// The statement is a `UNION`: the rows of each part's `RETURN` are compared with those of
     /// the others.
     union_dedup: bool,
@@ -2108,7 +2156,7 @@ impl Planner<'_> {
             self.prune(&mut plan)?;
             inputs.push(plan);
             // each part has its own unread patterns: their rows add up, and do not multiply
-            self.finish_unread_part();
+            self.finish_unread_part(None);
             let part = std::mem::take(&mut self.entities);
             match &entities {
                 None => entities = Some(part),
@@ -2141,9 +2189,11 @@ impl Planner<'_> {
     }
 
     /// Keep a branch separate until all its following MATCH clauses have been planned.
-    fn finish_unread_part(&mut self) {
-        self.unread_parts
-            .push(std::mem::take(&mut self.unread_tables));
+    fn finish_unread_part(&mut self, limit: Option<i64>) {
+        self.unread_parts.push(UnreadPart {
+            tables: std::mem::take(&mut self.unread_tables),
+            limit,
+        });
     }
 
     fn run(&mut self, clauses: &[Clause]) -> Result<Plan, Error> {
@@ -2204,7 +2254,11 @@ impl Planner<'_> {
             Clause::Union { all } => Some(*all),
             _ => None,
         }) else {
-            return self.run(clauses);
+            let input = self.run(clauses)?;
+            if let Some(Clause::Project(p)) = clauses.last() {
+                self.finish_unread_part(call_limit(p, false));
+            }
+            return Ok(input);
         };
         // The seed rewrite identifies columns by alias. Quantifiers have their own q1, q2, ...
         let alias = self.name("call");
@@ -2219,6 +2273,9 @@ impl Planner<'_> {
             };
             let mut items = Vec::new();
             for (i, item) in p.items.iter().enumerate() {
+                if !all {
+                    self.compare(&item.expr)?;
+                }
                 let layout = self.layout(item.var)?.clone();
                 let out = self.emit(&layout, &mut items);
                 if inputs.is_empty() {
@@ -2246,7 +2303,7 @@ impl Planner<'_> {
                 items,
                 distinct: false,
             });
-            self.finish_unread_part();
+            self.finish_unread_part(call_limit(p, !all));
         }
         self.cols = columns;
         let distinct = (!all).then(|| vec![false; names.len()]);

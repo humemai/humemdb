@@ -4,10 +4,10 @@
 use super::{
     Layout, Plan, Planner, ReachEdge, SEARCH_FAILED, SExpr, SqlFn, col, eq, key_column, sql_text,
 };
+use crate::Error;
 use crate::dijkstra::MAX_KEY;
 use crate::render::quote;
 use crate::resolve::Dijkstra;
-use crate::Error;
 
 const MAPPING_FIX: &str = "apoc.algo.dijkstra follows relationships that hold the whole key of both node tables under a reference the database enforces, and the columns of those keys compare as they are: declare the relationship with CREATE REL TABLE, or with a foreign key to the primary key, and declare each reference column with the type of the key that it references";
 const KEY_FIX: &str = "apoc.algo.dijkstra takes node tables with a key of at most 16 columns: give the table a shorter key";
@@ -60,13 +60,15 @@ impl Planner<'_> {
             args,
             alias,
         };
-        Ok(match d.filter.as_ref().map(|f| self.value(f)).transpose()? {
-            Some(predicate) => Plan::Filter {
-                input: Box::new(found),
-                predicate,
+        Ok(
+            match d.filter.as_ref().map(|f| self.value(f)).transpose()? {
+                Some(predicate) => Plan::Filter {
+                    input: Box::new(found),
+                    predicate,
+                },
+                None => found,
             },
-            None => found,
-        })
+        )
     }
 
     /// The node `v` of the row as a state of the search: the number of its node table, and the
@@ -79,10 +81,7 @@ impl Planner<'_> {
             // the id is a list of the table and the key
             _ => {
                 let id = self.cols[&v].id.clone();
-                let name = SExpr::Call(
-                    SqlFn::JsonGet,
-                    vec![id.clone(), SExpr::Str("$[0]".into())],
-                );
+                let name = SExpr::Call(SqlFn::JsonGet, vec![id.clone(), SExpr::Str("$[0]".into())]);
                 let table = SExpr::Case {
                     subject: None,
                     branches: labels
@@ -99,7 +98,10 @@ impl Planner<'_> {
                     .map(|&l| self.m.nodes[l].key.len())
                     .max()
                     .unwrap_or(1);
-                (table, (0..longest).map(|j| key_column(&id, j + 1)).collect())
+                (
+                    table,
+                    (0..longest).map(|j| key_column(&id, j + 1)).collect(),
+                )
             }
         };
         keys.resize(width, SExpr::Null);

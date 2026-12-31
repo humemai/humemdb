@@ -1,6 +1,6 @@
 # Minimum total cost along a weighted path
 
-Design note, 2026-12-31, for [#1179](https://github.com/humemai/humemdb/issues/1179). Nothing here is built. The query form is a public interface and waits for a yes.
+Design note, 2026-12-31, for [#1179](https://github.com/humemai/humemdb/issues/1179). The query form is accepted (2026-12-31, the owner). `YIELD weight` is built; `YIELD path` is not yet.
 
 ## Proposal
 

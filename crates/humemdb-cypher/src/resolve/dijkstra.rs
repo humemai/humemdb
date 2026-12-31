@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 use super::{Clause, Expr, Notice, RelChoice, Resolver, Type, VarId, VarKind};
+use crate::Error;
 use crate::mapping::ValueType;
 use crate::syntax::{Span, ast};
-use crate::Error;
 
 /// The minimum total cost from one node of the row to another.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +26,8 @@ const FEATURE: &str = "read.call.apoc";
 const FORM: &str = "write CALL apoc.algo.dijkstra(a, b, 'KNOWS>', 'weight') YIELD weight, with the nodes a and b of an earlier MATCH";
 const NODE_FIX: &str = "give the start and the end as node variables of an earlier MATCH, as in MATCH (a:Person {id: $a}), (b:Person {id: $b}) CALL apoc.algo.dijkstra(a, b, 'KNOWS>', 'weight') YIELD weight";
 const TYPES_FIX: &str = "write the relationship types and directions as a string literal: 'KNOWS>' follows, '<KNOWS' goes against, 'KNOWS' does both, and several are joined by |, as in 'KNOWS>|<LIKES'";
-const PROPERTY_FIX: &str = "write the name of the weight property as a string literal, as in 'weight'";
+const PROPERTY_FIX: &str =
+    "write the name of the weight property as a string literal, as in 'weight'";
 const DEFAULT_FIX: &str = "leave out the default weight and the number of paths: give every relationship a weight, and the search gives one minimum";
 const PATH_FIX: &str = "YIELD weight alone: the path of a minimum is not built yet (#1179)";
 

@@ -13,6 +13,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
+| Weighted paths | the lowest total cost between two matched nodes, `CALL apoc.algo.dijkstra(a, b, 'T>', 'weight') YIELD weight` ([how](#minimum-total-cost)) |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
 | Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode` |
@@ -350,6 +351,55 @@ print(result.data())
 - **The ends.** Write both nodes inside `shortestPath()`, each with its label and its filter, as in the example. Or give it nodes that an earlier clause matched, as above, or that the same `MATCH` matches, as in `MATCH (a:person {id: 1}), (b:person {id: 3}), path = shortestPath((a)-[:knows*]-(b))`. An `OPTIONAL MATCH` takes two nodes that are both new or both matched earlier, and no other pattern. A start that is also an end raises Neo4j's error (`ExecutionFailed`) unless the bound starts at 0, as in `*0..8`, which gives a path of length 0. No path gives no row, and `OPTIONAL MATCH` gives a null.
 - **The bounds.** `shortestPath()` takes a lower bound of 0 or 1, and any upper bound or none. It is not held to the 64 branches of a listed path, since the search does not list paths. It follows relationships that hold the whole key of both node tables under an enforced reference, which `CREATE REL TABLE` and foreign keys give. Each reference column must be declared with the type of the key it references: SQLite compares an integer with a text that looks like it by the column's affinity, which a search does not have, so over a column of another type `min(length(path))` lists the trails and `shortestPath()` is refused with this fix. A test on the relationship is not applied before the shortest path is chosen, so `shortestPath()` refuses it, and so it does a test on a variable of an earlier clause or on both ends when the ends are new. With both ends matched earlier, such a test only keeps or drops the pair, and runs.
 - Carrying the path itself through `WITH` and `allShortestPaths()` are still refused.
+
+## Minimum total cost
+
+The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is the one APOC procedure that HumemDB accepts. It is on the development branch.
+
+```python
+roads = humemdb.connect(":memory:")
+roads.executescript(
+    """
+    CREATE TABLE city(id INTEGER PRIMARY KEY);
+    CREATE TABLE road(
+        src INTEGER REFERENCES city(id),
+        dst INTEGER REFERENCES city(id),
+        km REAL,
+        PRIMARY KEY (src, dst)
+    );
+    INSERT INTO city VALUES (1), (2), (3);
+    INSERT INTO road VALUES (1, 2, 9), (1, 3, 1), (3, 2, 1);
+    """
+)
+roads.execute(
+    """
+    CREATE PROPERTY GRAPH g
+        VERTEX TABLES (city)
+        EDGE TABLES (road SOURCE KEY (src) REFERENCES city (id)
+                          DESTINATION KEY (dst) REFERENCES city (id))
+    """
+)
+result = roads.cypher(
+    """
+    MATCH (a:city {id: 1}), (b:city {id: 2})
+    CALL apoc.algo.dijkstra(a, b, 'road>', 'km') YIELD weight
+    RETURN weight
+    """
+)
+print(result.data())
+```
+
+```text
+[{'weight': 2.0}]
+```
+
+- **Arguments.** The start and the end are nodes of an earlier `MATCH`. The types are a string literal: `'road>'` follows a relationship, `'<road'` goes against it, `'road'` does both, and several are joined by `|`, as in `'road>|<ferry'`. The weight is the name of a property that every listed type has, in a column declared as a number or without a type. APOC's default weight and number of paths are refused, and so is `YIELD path`, which is not built yet ([#1179](https://github.com/humemai/humemdb/issues/1179)).
+- **Result.** One row with `weight`, a float, or no row when no path leads to the end or a node is null. A start that is the end gives 0.0. There is no hop limit.
+- **Weights.** Every relationship of a listed type needs a finite weight of 0 or more. A null, negative, infinite, text, or blob weight anywhere in a listed type fails the statement, also where no path goes, with a `SELECT` that finds the rows. APOC lets a negative weight into the sum, where the answer would not be a minimum.
+- **How it runs.** A Dijkstra search on SQLite that reads the relationships out of one node at a time and does not list paths. It sees the writes of the open transaction, and an interrupt or a time limit stops it. It never runs on DuckDB. It is one search for each row, so many pairs cost that many searches.
+- **Indexes.** Each step looks up the relationships by the column that refers to the node it leaves, so give that column an index (both columns for `'road'`); the key of `road` above serves `'road>'`. The check of the weights reads each listed table once for each statement, or three index lookups with an index on the weight.
+
+The relationships are those that `shortestPath()` can follow: the whole key of both node tables under a reference the database enforces.
 
 ## Paths without an upper bound
 
@@ -823,7 +873,7 @@ Not supported today:
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
-- `CALL` of any procedure other than the two search procedures below
+- `CALL` of any procedure other than the two search procedures below and [`apoc.algo.dijkstra`](#minimum-total-cost), and every other APOC or GDS procedure
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
 A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).

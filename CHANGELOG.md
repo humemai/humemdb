@@ -1,5 +1,6 @@
 # Changes in 0.11.0
 
+- Cypher: `CALL apoc.algo.dijkstra(a, b, 'KNOWS>', 'weight') YIELD weight` gives the lowest total cost along a weighted path, without listing the paths ([how](docs/cypher.md#minimum-total-cost), [#1179](https://github.com/humemai/humemdb/issues/1179)). `YIELD path` is not built yet.
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 - Routing: `SELECT x AS a, x ... UNION ALL ... ORDER BY x` stays on SQLite. The DuckDB copy sorted by the other of the two columns, so with a `LIMIT` it could also return other rows.
 

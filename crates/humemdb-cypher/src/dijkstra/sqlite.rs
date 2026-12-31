@@ -64,7 +64,9 @@ unsafe impl VTab for Table {
         let mut found = [None; ARGUMENTS];
         for (i, c) in info.constraints().enumerate() {
             // column 0 is `weight`
-            let at = usize::try_from(c.column() - 1).ok().filter(|&a| a < ARGUMENTS);
+            let at = usize::try_from(c.column() - 1)
+                .ok()
+                .filter(|&a| a < ARGUMENTS);
             if let Some(at) = at
                 && c.operator() == IndexConstraintOp::SQLITE_INDEX_CONSTRAINT_EQ
             {
@@ -167,7 +169,7 @@ fn search(conn: &Connection, sql: &str, start: Vec<Key>, end: &[Key]) -> Result<
     }
     cheapest(start, &end.to_vec(), |node: &Vec<Key>, out| {
         for (i, k) in node.iter().take(lookup.parameter_count()).enumerate() {
-            lookup.raw_bind_parameter(i + 1, rusqlite::types::ToSqlOutput::Borrowed(k.value()))?;
+            lookup.raw_bind_parameter(i + 1, k.value())?;
         }
         // each step of the lookup counts for the progress handler and sees an interrupt, so a
         // limit of the statement stops the search
@@ -201,10 +203,7 @@ unsafe impl VTabCursor for Cursor<'_> {
         let half = (values.len() - 1) / 2;
         let (start, end) = (state(&values[1..=half]), state(&values[1 + half..]));
         // a node that the row does not hold, as after an OPTIONAL MATCH that found nothing
-        if [&start, &end]
-            .iter()
-            .any(|s| s[..2].contains(&Key::Null))
-        {
+        if [&start, &end].iter().any(|s| s[..2].contains(&Key::Null)) {
             return Ok(());
         }
         // SAFETY: the cursor lives no longer than its table (`'vtab`), and the handle is the

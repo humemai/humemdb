@@ -482,6 +482,42 @@ pub enum Func {
     Type,
     Id,
     Properties,
+    /// A function of APOC Core (#1285).
+    Apoc(Apoc),
+}
+
+/// The functions of APOC Core that are built. The resolver gives each all of its arguments,
+/// with the ones that a statement leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apoc {
+    RemoveKeys,
+    Clean,
+    ToSet,
+    Flatten,
+}
+
+impl Apoc {
+    /// The name in Cypher, which Neo4j reads in this case only.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "apoc.map.removeKeys" => Some(Self::RemoveKeys),
+            "apoc.map.clean" => Some(Self::Clean),
+            "apoc.coll.toSet" => Some(Self::ToSet),
+            "apoc.coll.flatten" => Some(Self::Flatten),
+            _ => None,
+        }
+    }
+
+    /// The registered SQL function.
+    pub(crate) fn sql_name(self) -> &'static str {
+        use crate::functions as f;
+        match self {
+            Self::RemoveKeys => f::REMOVE_KEYS,
+            Self::Clean => f::MAP_CLEAN,
+            Self::ToSet => f::TO_SET,
+            Self::Flatten => f::FLATTEN,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -746,9 +782,8 @@ fn carries(m: &Mapping, vars: &[Var], e: &Expr, source: &impl Fn(&Expr) -> bool)
         }
         Expr::Field(base, _) | Expr::Index(base, _) => from(base),
         Expr::Call(Func::PathList, args) => from(&args[1]),
-        Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) | Expr::List(args) => {
-            args.iter().any(from)
-        }
+        Expr::Call(Func::Head | Func::Last | Func::Coalesce | Func::Apoc(_), args)
+        | Expr::List(args) => args.iter().any(from),
         Expr::Map(es) => es.iter().any(|(_, x)| from(x)),
         Expr::MapProjection(_, _, es) => source(e) || es.iter().any(|(_, x)| from(x)),
         Expr::Case(_, branches, otherwise) => {
@@ -1150,6 +1185,16 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
             Func::HasLabel => Type::Boolean,
             Func::Id => Type::Any,
             Func::Properties => Type::Map,
+            Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => Type::Map,
+            Func::Apoc(Apoc::ToSet) => match t(&args[0]) {
+                list @ (Type::List(_) | Type::Null) => list,
+                _ => Type::List(Box::new(Type::Any)),
+            },
+            Func::Apoc(Apoc::Flatten) => match t(&args[0]) {
+                Type::List(of) if matches!(*of, Type::List(_)) => *of,
+                Type::List(of) => Type::List(of),
+                _ => Type::List(Box::new(Type::Any)),
+            },
         },
         Expr::Agg(a, _, arg) => match (a, arg) {
             (Agg::Count, _) | (_, None) => Type::Integer,
@@ -6014,6 +6059,9 @@ impl Resolver<'_> {
         if lower.starts_with("vector.") || lower.starts_with("gds.similarity") {
             return Err(self.refuse("read.functions.vector_similarity", name.span, VECTOR_FIX));
         }
+        if let Some(f) = Apoc::of(&name.text) {
+            return self.apoc(f, name, args, agg, span);
+        }
         if let Some(value) = self.path_function(&lower, args)? {
             return Ok(value);
         }
@@ -6180,6 +6228,103 @@ impl Resolver<'_> {
                 span,
             )),
         }
+    }
+}
+
+impl Resolver<'_> {
+    /// A function of APOC Core, with the arguments that it takes in APOC.
+    fn apoc(
+        &mut self,
+        f: Apoc,
+        name: &ast::Name,
+        args: &[ast::Expr],
+        agg: bool,
+        span: Span,
+    ) -> Result<Expr, Error> {
+        let takes = match f {
+            Apoc::ToSet => 1..=1,
+            Apoc::Flatten => 1..=2,
+            Apoc::RemoveKeys => 2..=3,
+            Apoc::Clean => 3..=3,
+        };
+        if !takes.contains(&args.len()) {
+            self.arity(name, args, *takes.start(), span)?;
+        }
+        // the one setting of each, written in the statement: what decides the shape of the
+        // answer is not left to a value
+        let recursive = match (f, args.get(1), args.get(2)) {
+            (Apoc::Flatten, Some(x), _) => match &x.kind {
+                ast::ExprKind::Bool(b) => Some(*b),
+                _ => {
+                    return Err(self.refuse(
+                        "read.functions.scalar",
+                        x.span,
+                        "write the second argument of apoc.coll.flatten() as true or false",
+                    ));
+                }
+            },
+            (Apoc::Flatten, None, _) => Some(false),
+            (Apoc::RemoveKeys, _, None) => Some(false),
+            (Apoc::RemoveKeys, _, Some(x)) => match &x.kind {
+                ast::ExprKind::Map(es) if es.is_empty() => Some(false),
+                ast::ExprKind::Map(es) => match es.as_slice() {
+                    [(key, value)] if key.text == "recursive" => match value.kind {
+                        ast::ExprKind::Bool(b) => Some(b),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            }
+            .map(Some)
+            .ok_or_else(|| {
+                self.refuse(
+                    "read.functions.scalar",
+                    x.span,
+                    "write the third argument of apoc.map.removeKeys() as {recursive: true} or {recursive: false}, or leave it out",
+                )
+            })?,
+            _ => None,
+        };
+        let values = match f {
+            Apoc::ToSet | Apoc::Flatten => 1,
+            Apoc::RemoveKeys => 2,
+            Apoc::Clean => 3,
+        };
+        let mut out = self.exprs(&args[..values], agg)?;
+        for (i, arg) in out.iter_mut().enumerate() {
+            let map = i == 0 && matches!(f, Apoc::RemoveKeys | Apoc::Clean);
+            let t = type_of(self.m, &self.vars, arg);
+            // APOC takes a node or a relationship for its map: its properties
+            if map && matches!(t, Type::Node | Type::Relationship) && matches!(arg, Expr::Var(_)) {
+                *arg = Expr::Call(Func::Properties, vec![arg.clone()]);
+                continue;
+            }
+            let ok = match &t {
+                Type::Null | Type::Any | Type::Json => true,
+                Type::Map => map,
+                Type::List(of) => {
+                    !map && (i == 0
+                        || f == Apoc::Clean && i == 2
+                        || matches!(**of, Type::String | Type::Null | Type::Any))
+                }
+                _ => false,
+            };
+            if !ok {
+                let wants = match (map, i) {
+                    (true, _) => "a map",
+                    (false, 1) => "a list of strings",
+                    _ => "a list",
+                };
+                return Err(self.semantic(
+                    "SyntaxError",
+                    format!("Type mismatch: {} takes {wants}, not a {t:?}", name.text),
+                    args[i].span,
+                ));
+            }
+        }
+        out.extend(recursive.map(Expr::Bool));
+        Ok(Expr::Call(Func::Apoc(f), out))
     }
 }
 

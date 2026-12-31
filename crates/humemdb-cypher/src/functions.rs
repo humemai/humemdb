@@ -426,8 +426,38 @@ fn json_subject(a: Arg<'_>) -> Result<json::Value, Raised> {
     }
 }
 
+/// `apoc.map.removeKeys()`, as the other functions of APOC that are built: one argument, the
+/// JSON array of the arguments.
+pub const REMOVE_KEYS: &str = "humemdb_remove_keys";
+/// `apoc.map.clean()`.
+pub const MAP_CLEAN: &str = "humemdb_map_clean";
+/// `apoc.coll.toSet()`.
+pub const TO_SET: &str = "humemdb_to_set";
+/// `apoc.coll.flatten()`.
+pub const FLATTEN: &str = "humemdb_flatten";
+
 /// Every function the SQL of a program may call.
 pub const FUNCTIONS: &[Function] = &[
+    Function {
+        name: REMOVE_KEYS,
+        arity: 1,
+        call: |a| apoc::remove_keys(a[0]),
+    },
+    Function {
+        name: MAP_CLEAN,
+        arity: 1,
+        call: |a| apoc::clean(a[0]),
+    },
+    Function {
+        name: TO_SET,
+        arity: 1,
+        call: |a| apoc::to_set(a[0]),
+    },
+    Function {
+        name: FLATTEN,
+        arity: 1,
+        call: |a| apoc::flatten(a[0]),
+    },
     Function {
         name: LOWER,
         arity: 1,
@@ -1239,6 +1269,8 @@ pub fn int_equals_real(x: i64, y: f64) -> bool {
         && y as i64 == x
 }
 
+mod apoc;
+
 /// A small JSON reader for [`JSON_EQUAL`]: the values SQLite's JSON functions write.
 mod json {
     use std::collections::BTreeMap;
@@ -1577,7 +1609,7 @@ mod json {
 
     /// Find one array element without interpreting string bytes. SQLite can
     /// return invalid UTF-8, and a bad string must not hide a later match.
-    fn element_end(bytes: &[u8]) -> Result<usize, Bad> {
+    pub(super) fn element_end(bytes: &[u8]) -> Result<usize, Bad> {
         let mut depth = 0;
         let mut quoted = false;
         let mut escaped = false;

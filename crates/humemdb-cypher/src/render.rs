@@ -1200,6 +1200,7 @@ impl Renderer {
             SqlFn::JsonInValues => named(functions::JSON_IN_VALUES),
             SqlFn::JsonInItem => named(functions::JSON_IN_ITEM),
             SqlFn::RefuseScalar => named(functions::REFUSE_SCALAR),
+            SqlFn::Registered(name) => named(name),
             SqlFn::Shift => named(functions::SHIFT),
             SqlFn::FromEpoch => named(functions::FROM_EPOCH),
             SqlFn::DurationPart => named(functions::DURATION_PART),

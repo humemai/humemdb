@@ -536,6 +536,8 @@ pub enum SqlFn {
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
     TypeFail,
     RefuseScalar,
+    /// A function of [`crate::functions`], by its name.
+    Registered(&'static str),
     /// `functions::TEXT_LENGTH`.
     TextLength,
     /// `functions::TO_INTEGER`.
@@ -7479,6 +7481,11 @@ impl Planner<'_> {
                 self.no_point(v, None)?;
                 self.one_temporal_type(v)?;
                 null_if_absent(&lay.id, self.properties_json(v, &lay, true))
+            }
+            // the arguments as one list, which keeps the type of each
+            Func::Apoc(f) => {
+                let args = self.value(&Expr::List(args.to_vec()))?;
+                SExpr::Call(SqlFn::Registered(f.sql_name()), vec![args])
             }
         })
     }

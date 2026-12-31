@@ -15,7 +15,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
-| Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode` |
+| Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode`, and [four functions of APOC](#four-functions-of-apoc) |
 
 Some functions take only some forms of their arguments. A form that is not supported is refused with the form to use.
 
@@ -190,6 +190,53 @@ A lookup before the `CALL`, as in `MATCH (p:person {name: $name})`, keeps the wo
 The subquery reads with `MATCH`, `OPTIONAL MATCH`, `WITH`, `UNWIND`, `UNION`, and ends in `RETURN`. Refused: `OPTIONAL CALL`, a `CALL` inside a `CALL`, procedures, writes, `IN TRANSACTIONS`, an outer `UNION`, `RETURN *` with imports, importing a named path, and an aggregate next to a value that is no grouping key, as in `RETURN p.age + count(f)`.
 
 SQLite expands the rows before a `CALL` each time they are named, so a long chain of calls that aggregate with no grouping key is refused, from the eighth such call on in the simplest form. Return several counts from one `CALL` instead.
+
+## Four functions of APOC
+
+Agent frameworks call a few small functions of Neo4j's APOC library. Four are built, under APOC's names and with the answers of APOC Core on Neo4j 2026.10. They run on SQLite.
+
+| Function | Gives |
+|---|---|
+| `apoc.map.removeKeys(map, keys)` | the map without those keys. With `{recursive: true}` as a third argument, also without them in the maps inside it, also in those that are elements of a list, and without the maps and lists that are then empty |
+| `apoc.map.clean(map, keys, values)` | the map without those keys, without a null, and without a value that is one of `values`. A string in `values` also removes a value that reads the same: `'1'` removes the integer 1, and not the float 1.0 |
+| `apoc.coll.toSet(list)` | the first of each value, in the order of the list. 1 and 1.0 are one value. A null list gives null |
+| `apoc.coll.flatten(list)` | the elements of the lists in the list, one level, or all levels with `true` as a second argument. A null list gives `[]` |
+
+A map is a map written out, a parameter, a key of one, a node or relationship, or `properties()` of it. As in APOC, a null map, a null list of keys or values, and a null element of the list of `apoc.coll.flatten()` fail the statement.
+
+```python
+result = conn.cypher(
+    """
+    MATCH (p:person {id: 1})
+    RETURN apoc.map.removeKeys(properties(p), ['id']) AS kept,
+           apoc.map.clean($map, ['draft'], ['', null]) AS cleaned,
+           apoc.coll.toSet(['b', 'a', 'b', 1, 1.0]) AS distinct_values,
+           apoc.coll.flatten([[1, 2], [3]]) AS flat
+    """,
+    {"map": {"title": "x", "body": "", "draft": True, "tags": None}},
+)
+print(result.data())
+```
+
+```text
+[{'kept': {'name': 'Ada'}, 'cleaned': {'title': 'x'}, 'distinct_values': ['b', 'a', 1], 'flat': [1, 2, 3]}]
+```
+
+After `SET n +=`, `apoc.map.clean()` and `apoc.map.removeKeys()` also take a parameter, a row of `UNWIND $rows AS row`, or one key of either. The keys that are left are written, and the others leave their properties as they are:
+
+```python
+conn.cypher(
+    "MATCH (p:person {id: 1}) SET p += apoc.map.clean($row, ['source'], [''])",
+    {"row": {"name": "", "source": "chat"}},
+)
+print(conn.cypher("MATCH (p:person {id: 1}) RETURN p.name AS name").data())
+```
+
+```text
+[{'name': 'Ada'}]
+```
+
+Refused: `SET n = apoc.map.clean(...)` and `removeKeys()` there, `{recursive: true}` after `SET`, and a second argument of `apoc.coll.flatten()` or a third of `apoc.map.removeKeys()` that is not written out in the statement. `SET n.p =` takes `apoc.coll.toSet()` of a list written out or of a parameter, and not yet of a column, nor `apoc.coll.flatten()`. Every other `apoc.` name is refused.
 
 ## Lists: comprehensions and list predicates
 

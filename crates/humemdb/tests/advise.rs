@@ -173,9 +173,13 @@ fn cypher_on_declared_tables_and_in_a_transaction() {
 }
 
 #[test]
-fn a_property_of_the_open_graph() {
-    let options = humemdb::Options::default().with_open_graph(true);
-    let db = Database::open_in_memory_with(options).unwrap();
+fn a_dynamic_property() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE City(id INTEGER PRIMARY KEY, props TEXT);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (City PROPERTIES (id) DYNAMIC PROPERTIES (props))",
+    )
+    .unwrap();
     db.cypher("CREATE (:City {name: 'a'})", &[]).unwrap();
     let query = "MATCH (c:City) WHERE c.name = 'a' RETURN c.name";
     let found = advise(&db, query);
@@ -312,20 +316,6 @@ fn an_expression_that_starts_and_ends_with_a_parenthesis() {
     let db = events();
     let sql = "SELECT id FROM event WHERE (at + 1) * (id + 1) = ?";
     assert_eq!(statements(&db, sql).len(), 1);
-}
-
-#[test]
-fn two_properties_of_the_open_graph() {
-    let options = humemdb::Options::default().with_open_graph(true);
-    let db = Database::open_in_memory_with(options).unwrap();
-    db.cypher("CREATE (:City {name: 'a', code: 'x'})", &[])
-        .unwrap();
-    let query = "MATCH (c:City) WHERE c.name = 'a' AND c.code = 'x' RETURN c.name";
-    let found = advise(&db, query);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(!found[0].2.contains("code"), "{found:?}");
-    db.execute(&found[0].1, &[]).unwrap();
-    assert_eq!(advise(&db, query), []);
 }
 
 /// `events()` with an index, and what `advise` says of a statement that it serves or not.

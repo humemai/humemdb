@@ -433,8 +433,8 @@ schema	schema.drop_constraint_of_fulltext	same error	ConstraintDropFailed
 schema	schema.vector	same answer	0 rows
 schema	schema.vector_twice	same answer	0 rows
 schema	schema.drop_vector	same answer	0 rows
-schema	agent-memory.module.1703	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
-schema	agent-memory.module.1709	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
+schema	agent-memory.module.1703	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
+schema	agent-memory.module.1709	refused with a named fix	schema.index.create: no table of the mapping carries this label or type; map a table to it first
 schema	agent-memory.create_constraint_query.1734	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	agent-memory.create_index_query.1752	same answer	0 rows
 schema	agent-memory.create_text_index_query.1770	refused with a named fix	ext.schema: SQLite has one index kind; send CREATE INDEX (a range index)
@@ -480,7 +480,7 @@ schema	graphiti.get_fulltext_indices.102	same answer	0 rows
 schema	graphiti.get_fulltext_indices.104	refused with a named fix	schema.index.vector_fulltext: the label is on several tables, and a search index ranks the rows of one table; give the rows to search a label of their own
 schema	graphiti.get_fulltext_indices.106	same answer	0 rows
 schema	graphiti.get_fulltext_indices.108	refused with a named fix	schema.index.vector_fulltext: a full-text index on a relationship type is not built, since db.index.fulltext.queryRelationships is not (#119); index a node label, or make a vector index on the relationship type
-schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first, or keep names that nobody declared: turn the open graph on when the database is opened, as in humemdb.connect(path, open_graph=True)
+schema	llama-index.__init__.93	refused with a named fix	schema.constraint.unique: no table of the mapping carries this label or type; map a table to it first
 schema	llama-index.__init__.100	same error	SyntaxError
 schema	llama-index.__init__.202	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL
 schema	llama-index.__init__.206	refused with a named fix	schema.constraint.unique: the label is on several tables, and a unique index on each would not hold across them; create the unique indexes in SQL

@@ -1,19 +1,22 @@
-//! A value of a JSON column or of an open graph keeps its JSON type however it is reached, and
+//! A value of a JSON column or of a `DYNAMIC PROPERTIES` column keeps its JSON type however it is reached, and
 //! `IN` and `size()` follow the same rules as `UNWIND` (#1034).
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
-/// `(d:doc)` with `meta`, a column declared `JSON`, and `(p:person)` in the open graph.
+/// `(d:doc)` with `meta`, a column declared `JSON`, and `(p:person)`, whose properties are in a
+/// `DYNAMIC PROPERTIES` column.
 fn db(meta: &str) -> Database {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    db.cypher("CREATE (:person {name: 'a', tags: 'plain', n: 5})", &[])
-        .unwrap();
+    let db = Database::open_in_memory().unwrap();
     db.execute_batch(&format!(
         "CREATE TABLE doc(id INTEGER PRIMARY KEY, meta JSON); \
+         CREATE TABLE person(id INTEGER PRIMARY KEY, props TEXT); \
          INSERT INTO doc VALUES (1, '{meta}'); \
-         CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta))"
+         CREATE PROPERTY GRAPH g VERTEX TABLES (doc PROPERTIES (id, CAST(meta AS JSON) AS meta), \
+         person PROPERTIES (id) DYNAMIC PROPERTIES (props))"
     ))
     .unwrap();
+    db.cypher("CREATE (:person {name: 'a', tags: 'plain', n: 5})", &[])
+        .unwrap();
     db
 }
 

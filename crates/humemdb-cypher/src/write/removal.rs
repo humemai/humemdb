@@ -256,22 +256,6 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
     let foreign_key = edge.holder.is_some();
     let start = if foreign_key { "w" } else { "a" };
     let on = |end: &End, alias: &str| -> Vec<String> {
-        // an end of the open graph's edge table that is a row of a table of the user's: named by
-        // its registry row, which the key of the row is read from and found by
-        if edge.table == crate::open_graph::EDGE_TABLE && end.table != crate::open_graph::NODE_TABLE
-        {
-            let (c, r) = (quote(&end.columns[0]), quote(&end.referenced[0]));
-            return vec![
-                format!(
-                    "{alias}.{r} = (SELECT key FROM {} WHERE nid = w.{c})",
-                    crate::open_graph::PROXY_TABLE
-                ),
-                format!(
-                    "w.{c} = {}",
-                    crate::open_graph::proxy_of(&end.table, &format!("{alias}.{r}"))
-                ),
-            ];
-        }
         end.columns
             .iter()
             .zip(&end.referenced)
@@ -292,15 +276,7 @@ pub(super) fn joined(edge: &Edge<'_>) -> (String, [&'static str; 2]) {
             on(&s.from, "a").join(" AND ")
         ));
     }
-    let mut on_b = on(&s.to, "b");
-    // the open graph's edge table holds every type: a row is of this one only when its kind says so
-    if edge.table == crate::open_graph::EDGE_TABLE && !s.rel_type.is_empty() {
-        on_b.push(format!(
-            "w.{} = '{}'",
-            quote(crate::open_graph::KIND),
-            s.rel_type.replace('\'', "''")
-        ));
-    }
+    let on_b = on(&s.to, "b");
     from.push_str(&format!(
         " JOIN main.{} AS b ON {}",
         quote(&s.to.table),
@@ -431,13 +407,11 @@ impl<'a> Writer<'a> {
         let rel_type = &edge.source.rel_type;
         let table = edge.table;
         let Some(holder) = edge.holder else {
-            // the sources of the open graph's edge table are one type each, and a row is of one
-            let shared = m.open_kind(j).is_none()
-                && m.relationships.iter().enumerate().any(|(i, r)| {
-                    let (RelationshipOrigin::Table { table: t, .. }
-                    | RelationshipOrigin::ForeignKey { table: t }) = &r.origin;
-                    i != j && t.eq_ignore_ascii_case(table)
-                });
+            let shared = m.relationships.iter().enumerate().any(|(i, r)| {
+                let (RelationshipOrigin::Table { table: t, .. }
+                | RelationshipOrigin::ForeignKey { table: t }) = &r.origin;
+                i != j && t.eq_ignore_ascii_case(table)
+            });
             if shared || m.node_of(table).is_some() {
                 return Err(self.refuse(
                     span,
@@ -520,8 +494,6 @@ impl<'a> Writer<'a> {
                         }
                         // the id of a relationship over several sources names its type and
                         // table only
-                        // (but for the sources of the open graph's edge table, where the key
-                        // says which row it is)
                         for (i, &a) in sources.iter().enumerate() {
                             let name = |j: usize| {
                                 let r = &m.relationships[j];
@@ -529,10 +501,7 @@ impl<'a> Writer<'a> {
                                 | RelationshipOrigin::ForeignKey { table }) = &r.origin;
                                 (r.rel_type.as_str(), table.to_ascii_lowercase())
                             };
-                            if sources[i + 1..].iter().any(|&b| {
-                                name(a) == name(b)
-                                    && (m.open_kind(a).is_none() || m.open_kind(b).is_none())
-                            }) {
+                            if sources[i + 1..].iter().any(|&b| name(a) == name(b)) {
                                 self.feature = at.feature;
                                 return Err(self.refuse(
                                     t.span,
@@ -577,17 +546,6 @@ impl<'a> Writer<'a> {
             .max(1);
 
         self.schema_checks(&doomed_nodes, &doomed, &whole, &mut out);
-
-        // a type that the statement also creates has sources for tables that no relationship
-        // has joined yet: the queries below read the registry, which may not be there
-        let reads_registry = (0..m.relationships.len()).any(|j| {
-            let r = &m.relationships[j];
-            m.open_kind(j).is_some() && [&r.from, &r.to].iter().any(|e| m.is_proxy_end(e))
-        });
-        if reads_registry && m.open.as_ref().is_some_and(|o| !o.registry) {
-            out.before
-                .push(execute_step(crate::open_graph::registry_ddl()));
-        }
 
         // rows whose key is null would read as no target
         let mut keyed: BTreeMap<&str, (&[String], At)> = BTreeMap::new();
@@ -693,12 +651,9 @@ impl<'a> Writer<'a> {
                     ),
                     Some(tag) => {
                         let part = |i: usize| format!("json_extract({held}, '$[{i}]')");
-                        // the open graph's source with no type has no type to compare: the
-                        // held id has the row's own, and the table and the key find the row
                         let mut same: Vec<String> = tag
                             .iter()
                             .enumerate()
-                            .filter(|(_, t)| !t.is_empty())
                             .map(|(i, t)| format!("{} = {}", part(i), text(t)))
                             .collect();
                         for (i, c) in id.iter().enumerate() {
@@ -732,20 +687,9 @@ impl<'a> Writer<'a> {
         // the relationships of the nodes of `DETACH DELETE`
         for (edge, _) in doomed.values() {
             let (from, ends) = joined(edge);
-            // the source of the open graph with no type reaches every row that touches a node
-            // of the open graph, a relationship to a row of a declared table included, so the
-            // sources that join such a row are not asked for it again
-            let touches_proxy = m.open.is_some()
-                && edge.table == crate::open_graph::EDGE_TABLE
-                && [&edge.source.from, &edge.source.to]
-                    .iter()
-                    .any(|e| e.table != crate::open_graph::NODE_TABLE);
             for (end, alias) in [&edge.source.from, &edge.source.to].into_iter().zip(ends) {
                 for (&n, (node, _)) in &doomed_nodes {
                     if !nodes[&n].0 || !end.table.eq_ignore_ascii_case(&node.table) {
-                        continue;
-                    }
-                    if touches_proxy && end.table == crate::open_graph::NODE_TABLE {
                         continue;
                     }
                     out.steps.push(insert(
@@ -774,13 +718,6 @@ impl<'a> Writer<'a> {
                 ),
             ));
         }
-        // the codes of the sources of the open graph's edge table: they share its rows, so a row
-        // that one of them lists is deleted whichever of them finds it
-        let open_codes: Vec<i64> = doomed
-            .values()
-            .filter(|(e, _)| e.holder.is_none() && e.table == crate::open_graph::EDGE_TABLE)
-            .map(|(e, _)| e.code())
-            .collect();
         // Neo4j's check at the commit: no relationship of a removed node is left
         for (&n, (node, at)) in &doomed_nodes {
             if !nodes[&n].1 {
@@ -797,26 +734,13 @@ impl<'a> Writer<'a> {
                         "FROM {from} JOIN {GONE_SQL} AS g ON g.\"s\" = {n} AND g.\"d\" = 0 AND {}",
                         is_entry("g", ends[i], &node.key)
                     );
-                    let listed = if m.open_kind(j).is_some() {
-                        open_codes.clone()
-                    } else if doomed.contains_key(&j) {
-                        vec![edge.code()]
-                    } else {
-                        Vec::new()
-                    };
-                    for (n, &code) in listed.iter().enumerate() {
+                    if doomed.contains_key(&j) {
                         rest.push_str(&format!(
-                            " {} NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
-                            if n == 0 { "WHERE" } else { "AND" },
-                            entry_of("r", code, "w", &edge.key)
+                            " WHERE NOT EXISTS (SELECT 1 FROM {GONE_SQL} AS r WHERE {})",
+                            entry_of("r", edge.code(), "w", &edge.key)
                         ));
                     }
-                    // the open graph's source with no type stands for any
-                    let of_type = if r.rel_type.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" of the type {}", r.rel_type)
-                    };
+                    let of_type = format!(" of the type {}", r.rel_type);
                     let message = format!(
                         "cannot delete a node of the table {}, because it still has relationships{of_type}: delete them in the statement, or use DETACH DELETE",
                         node.table
@@ -866,39 +790,9 @@ impl<'a> Writer<'a> {
         };
         let mut relationships = Vec::new();
         // edge tables first, then the columns of foreign keys
-        // the sources of the open graph's edge table share its rows (one row may be found by
-        // several, as the relationship between two declared rows is by each of their ends), so
-        // they are removed together and a row is counted once
-        let mut open_done = false;
         for (edge, at) in doomed.values().filter(|(e, _)| e.holder.is_none()) {
-            let (in_set, left) = if open_codes.len() > 1
-                && edge.table == crate::open_graph::EDGE_TABLE
-            {
-                if std::mem::replace(&mut open_done, true) {
-                    continue;
-                }
-                let list = open_codes
-                    .iter()
-                    .map(i64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (
-                    format!(
-                        "SELECT DISTINCT {} FROM {GONE_SQL} WHERE \"s\" IN ({list})",
-                        slots(edge.key.len())
-                    ),
-                    format!(
-                        "SELECT 1 FROM {GONE_SQL} AS g JOIN main.{} AS w ON {} WHERE g.\"s\" IN ({list}) LIMIT 1",
-                        quote(edge.table),
-                        is_entry("g", "w", &edge.key)
-                    ),
-                )
-            } else {
-                (
-                    rows(edge.code(), &edge.key),
-                    still(edge.code(), edge.table, &edge.key, ""),
-                )
-            };
+            let in_set = rows(edge.code(), &edge.key);
+            let left = still(edge.code(), edge.table, &edge.key, "");
             relationships.push(removal(
                 at,
                 edge.table,
@@ -970,22 +864,9 @@ impl<'a> Writer<'a> {
             )));
         }
         out.steps.push(Step::Delete(Delete {
-            counted: Some(if open_codes.len() > 1 {
-                // a row of the open graph's edge table that several sources found is one
-                // relationship (its key is one column)
-                let list = open_codes
-                    .iter()
-                    .map(i64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0 AND \"s\" NOT IN ({list})) + count(DISTINCT \"k0\") FILTER (WHERE \"s\" IN ({list})) FROM {GONE_SQL}"
-                )
-            } else {
-                format!(
-                    "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
-                )
-            }),
+            counted: Some(format!(
+                "SELECT count(*) FILTER (WHERE \"s\" >= 0), count(*) FILTER (WHERE \"s\" < 0) FROM {GONE_SQL}"
+            )),
             removals: relationships,
         }));
         // no row refers to a node that goes: the database's actions would change it, or it
@@ -998,9 +879,7 @@ impl<'a> Writer<'a> {
                         continue;
                     }
                     let edge = self.edge(j, at.feature, at.span)?;
-                    let Some(on) = names_node(m, j, end, |c| format!("x.{}", quote(c)), "w") else {
-                        continue;
-                    };
+                    let on = names_node(m, j, end, |c| format!("x.{}", quote(c)), "w");
                     let mut rest = format!(
                         "FROM {GONE_SQL} AS g JOIN main.{} AS x ON {} JOIN main.{} AS w ON {} WHERE g.\"s\" = {n}",
                         quote(&node.table),
@@ -1020,16 +899,12 @@ impl<'a> Writer<'a> {
                         &format!("a row of the table {} still refers to a node of the table {} that the statement deletes, though it is no relationship that the statement can delete (its other end names no node): delete or correct that row first", edge.table, node.table),
                         &rest,
                     );
-                    // the open graph has a source for each type, all over its one edge table
                     if out.steps.contains(&check) {
                         continue;
                     }
                     out.steps.push(check);
-                    // and after all writes, by the key that is gone. Not for a row of a table of
-                    // the user's in the open graph: its registry row went with it
-                    let registered = m.open_kind(j).is_some() && m.is_proxy_end(end);
-                    if !registered
-                        && end.referenced.len() == node.key.len()
+                    // and after all writes, by the key that is gone
+                    if end.referenced.len() == node.key.len()
                         && node.key.iter().all(|k| has(&end.referenced, k))
                     {
                         let by_key: Vec<String> = node

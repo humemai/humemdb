@@ -2564,23 +2564,6 @@ fn create<H: Host>(
             if !columns.contains(k) {
                 return Err(missing_key(k));
             }
-            // a label that already has open nodes would be read from two places
-            if find_table(h, "humemdb_open_node")?.is_some() {
-                let open = h.query(
-                    "SELECT 1 FROM humemdb_open_node WHERE kind = ?1 LIMIT 1",
-                    &[Value::Text(name.to_owned())],
-                )?;
-                if !open.is_empty() {
-                    return Err(Error::Misuse(crate::Message::with_fix(
-                        format!(
-                            "the label {name} already has nodes in the open graph, and a table for it would split the label in two: "
-                        ),
-                        format!(
-                            "move them first (INSERT INTO ... SELECT json_extract(props, ...) FROM humemdb_open_node WHERE kind = '{name}', then DELETE them), or import into a label of another name"
-                        ),
-                    )));
-                }
-            }
             let defs: Vec<String> = columns
                 .iter()
                 .map(|c| format!("{} {}", quote(c), cypher_type(ty_of(c))))

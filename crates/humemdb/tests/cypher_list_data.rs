@@ -1,10 +1,10 @@
 //! A query on a list does not depend on the data of one call or row (#1027): an empty list
 //! parameter, and a stored value that is not a list.
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
 fn open() -> Database {
-    Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap()
+    Database::open_in_memory().unwrap()
 }
 
 fn run(db: &Database, query: &str, params: &[(&str, Value)]) -> String {
@@ -19,11 +19,12 @@ fn an_empty_list_parameter_writes_nothing() {
     let db = open();
     db.execute_batch(
         "CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER, name TEXT, tags JSON);
-         INSERT INTO t VALUES (1, 7, 'a', '[\"x\"]');",
+         INSERT INTO t VALUES (1, 7, 'a', '[\"x\"]');
+         CREATE TABLE n(id INTEGER PRIMARY KEY, props TEXT);",
     )
     .unwrap();
     db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (t PROPERTIES (id, v, name, CAST(tags AS JSON) AS tags))",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (t PROPERTIES (id, v, name, CAST(tags AS JSON) AS tags), n PROPERTIES (id) DYNAMIC PROPERTIES (props))",
         &[],
     )
     .unwrap();
@@ -111,11 +112,12 @@ fn a_stored_value_that_is_no_list_is_a_list_of_one() {
     db.execute_batch(
         "CREATE TABLE d(id INTEGER PRIMARY KEY, meta JSON);
          INSERT INTO d VALUES (1, '{\"a\":1}'), (2, 'true'), (3, '\"abc\"'), (4, 'null'), (5, NULL),
-             (6, '[1,2]');",
+             (6, '[1,2]');
+         CREATE TABLE p(id INTEGER PRIMARY KEY, props TEXT);",
     )
     .unwrap();
     db.execute(
-        "CREATE PROPERTY GRAPH g VERTEX TABLES (d PROPERTIES (id, CAST(meta AS JSON) AS meta))",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (d PROPERTIES (id, CAST(meta AS JSON) AS meta), p PROPERTIES (id) DYNAMIC PROPERTIES (props))",
         &[],
     )
     .unwrap();

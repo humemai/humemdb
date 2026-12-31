@@ -1270,43 +1270,27 @@ fn own_end(e: &crate::mapping::End, node: &NodeSource) -> bool {
 }
 
 /// The condition under which the row `row` of the source `source` names, at its end `e`, the node
-/// whose key columns `node` gives; `None` when no row of the source can. In the open graph an end that is a table
-/// of the user's holds the id of a registry row and not the table's key, and a table with no
-/// triggers of [`crate::open_graph::proxy_ddl`] has no relationship that is read.
+/// whose key columns `node` gives.
 fn names_node(
     m: &Mapping,
     source: usize,
     e: &crate::mapping::End,
     node: impl Fn(&str) -> String,
     row: &str,
-) -> Option<String> {
-    let proxy = m.open_kind(source).is_some() && m.is_proxy_end(e);
-    if proxy
-        && !m
-            .open
-            .as_ref()
-            .is_some_and(|o| o.proxied.iter().any(|t| t.eq_ignore_ascii_case(&e.table)))
-    {
-        return None;
-    }
+) -> String {
+    let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
+        &m.relationships[source].origin;
     let on: Vec<String> = e
         .referenced
         .iter()
         .zip(&e.columns)
         .map(|(referenced, column)| {
             let node = node(referenced);
-            if proxy {
-                let registry = crate::open_graph::proxy_of(&e.table, &node);
-                format!("{row}.{} = {registry}", quote(column))
-            } else {
-                let (RelationshipOrigin::Table { table, .. }
-                | RelationshipOrigin::ForeignKey { table }) = &m.relationships[source].origin;
-                let reference = reference_sql(m, (table, column), (&e.table, referenced), row);
-                format!("{node} = {reference}")
-            }
+            let reference = reference_sql(m, (table, column), (&e.table, referenced), row);
+            format!("{node} = {reference}")
         })
         .collect();
-    Some(on.join(" AND "))
+    on.join(" AND ")
 }
 
 fn reference_sql(m: &Mapping, child: (&str, &str), parent: (&str, &str), row: &str) -> String {
@@ -1342,16 +1326,13 @@ fn dangling_tables(m: &Mapping, node: &NodeSource, key: &[String]) -> Vec<String
             {
                 continue;
             }
-            let Some(on) = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
-                continue;
-            };
+            let on = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r");
             let check = format!(
                 "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {on} WHERE {} LIMIT 1",
                 quote(&node.table),
                 quote(holder),
                 at.join(" AND ")
             );
-            // the open graph has a source for each type, all over its one edge table
             if !out.contains(&check) {
                 out.push(check);
             }
@@ -1407,21 +1388,15 @@ fn dangling(
             {
                 continue;
             }
-            let Some(on) = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
-                continue;
-            };
-            // a row of the open graph's edge table can have any type, not only the source's
-            let kind = match m.open_kind(j) {
-                Some(_) => String::new(),
-                None => format!("{} ", r.rel_type),
-            };
+            let on = names_node(m, j, e, |c| format!("n.{}", quote(c)), "r");
             let fix = format!(
-                "a row of the table {holder} already refers to the new node's key, so the node would start with a {kind}relationship: delete or correct that row first"
+                "a row of the table {holder} already refers to the new node's key, so the node would start with a {} relationship: delete or correct that row first",
+                r.rel_type
             );
             // but for the relationships that the statement creates, by their rows
             let own: Vec<String> = created
                 .iter()
-                .filter(|(source, _)| m.rel_identity(*source) == m.rel_identity(j))
+                .filter(|(source, _)| *source == j)
                 .map(|(_, rows)| not_among_held(rows))
                 .collect();
             let conditions: Vec<&str> = only
@@ -2121,6 +2096,8 @@ struct Compiled {
 
 struct Writer<'a> {
     text: &'a str,
+    /// The statement, for what a refused write has to declare.
+    tree: &'a crate::syntax::ast::Query,
     m: &'a Mapping,
     typer: Typer<'a>,
     notices: Vec<Notice>,
@@ -2215,15 +2192,6 @@ impl<'a> Writer<'a> {
                 format!("the table {table} is not described to the compiler, so it cannot be written (Mapping::describe)"),
             ));
         };
-        if m.open.as_ref().is_some_and(|o| !o.writable) && m.is_open_table(table) {
-            return Err(self.refuse(
-                span,
-                format!(
-                    "the names that nobody declared are kept in {table}, and this connection may not write them: {}",
-                    crate::open_graph::SWITCH_ON
-                ),
-            ));
-        }
         if facts.view
             || [HELD, GONE, chain::CARRIED]
                 .iter()
@@ -3385,7 +3353,7 @@ impl<'a> Writer<'a> {
                 }
                 item.values.push(check_step(refusal(
                     self.feature,
-                    &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out{}", quote(&table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
+                    &format!("a map holds a key that the table {table} has no property for: declare it with {} (the key and the type come from the parameter), or leave the key out{}", crate::declare::add_a_property(self.m, &table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
                     &format!(
                         "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.type <> 'null' AND e.key NOT IN ({})",
                         quote(&written),
@@ -3769,7 +3737,10 @@ impl<'a> Writer<'a> {
     }
 
     fn no_property(&self, table: &str, name: &str, span: Span) -> Error {
-        self.refuse(span, crate::resolve::no_column(self.m, table, name))
+        self.refuse(
+            span,
+            crate::resolve::no_column(self.m, self.tree, table, name),
+        )
     }
 
     /// The condition on which a rule stops the statement, with the code and message of that.
@@ -4078,13 +4049,14 @@ impl<'a> Part<'a> {
 /// clauses, then at most a `RETURN`, or it goes on after a `WITH` ([`chain`]).
 pub(crate) fn compile(
     text_: &str,
+    tree: &crate::syntax::ast::Query,
     bound: &Bound,
     mapping: &Mapping,
     dialect: Dialect,
 ) -> Result<Program, Error> {
-    match chain::compile(text_, bound, mapping, dialect)? {
+    match chain::compile(text_, tree, bound, mapping, dialect)? {
         Some(program) => Ok(program),
-        None => compile_part(text_, bound, bound, mapping, dialect, None),
+        None => compile_part(text_, tree, bound, bound, mapping, dialect, None),
     }
 }
 
@@ -4093,6 +4065,7 @@ pub(crate) fn compile(
 /// A part that is not the last one ends with the `WITH` whose rows the next part starts from.
 fn compile_part(
     text_: &str,
+    tree: &crate::syntax::ast::Query,
     full: &Bound,
     bound: &Bound,
     mapping: &Mapping,
@@ -4152,6 +4125,7 @@ fn compile_part(
     }
     let mut w = Writer {
         text: text_,
+        tree,
         m: mapping,
         typer: Typer::new(full, mapping),
         notices: Vec::new(),

@@ -10,12 +10,12 @@
 
 use std::collections::BTreeMap;
 
+mod declare;
 pub mod dijkstra;
 pub mod functions;
 pub mod graph_ddl;
 pub mod graph_schema;
 pub mod mapping;
-pub mod open_graph;
 pub mod plan;
 mod prune;
 mod reads;
@@ -520,24 +520,6 @@ pub fn compile_with_types(
         syntax::ast::Statement::Query(tree) => tree,
         syntax::ast::Statement::Schema(s) => return schema::compile(query, &s, mapping, dialect),
     };
-    let original = mapping;
-    // A new row can inherit a relationship left under its key, even if the
-    // statement names no relationship. Only tables in the registry can do so.
-    let check_new_keys = mapping.open.as_ref().is_some_and(|o| !o.proxied.is_empty())
-        && tree.clauses.iter().any(|c| {
-            matches!(
-                c,
-                syntax::ast::Clause::Create(_) | syntax::ast::Clause::Merge(_)
-            )
-        });
-    let expanded = open_graph::expand_for_statement(
-        mapping,
-        &open_graph::named_types(&tree),
-        open_graph::deletes(&tree) || open_graph::names_no_type(&tree),
-        &open_graph::written_types(&tree),
-        check_new_keys,
-    );
-    let mapping: &mapping::Mapping = &expanded;
     let bound = resolve::resolve_with(query, &tree, mapping, parameter_types)?;
     if tree.clauses.iter().any(|c| {
         matches!(
@@ -548,7 +530,7 @@ pub fn compile_with_types(
                 | syntax::ast::Clause::Delete(_)
         )
     }) {
-        let mut program = write::compile(query, &bound, mapping, dialect)?;
+        let mut program = write::compile(query, &tree, &bound, mapping, dialect)?;
         let vectors = program
             .parameters
             .iter()
@@ -565,47 +547,6 @@ pub fn compile_with_types(
         }
         program.searches = searches(&bound, mapping);
         check_procedure_parameters(&mut program, &bound);
-        // a lookup of open nodes by a key is served by an index, made in the transaction of the
-        // statement (it rolls back with it), once: a key that has one adds nothing
-        if let Some(open) = mapping.open.as_ref().filter(|o| o.writable) {
-            let mut ensure: Vec<Step> = Vec::new();
-            for key in open_graph::lookup_keys(&tree, mapping) {
-                if !open.indexed.contains(&open_graph::index_name(&[&key])) {
-                    ensure.push(Step::Execute {
-                        sql: open_graph::index_ddl(&[&key]),
-                        binds: Vec::new(),
-                    });
-                }
-            }
-            if !ensure.is_empty() {
-                ensure.append(&mut program.steps);
-                program.steps = ensure;
-                // a step that is put before the program is not run by a direct plan
-                program.direct = None;
-                program.upsert = None;
-                program.relate = None;
-            }
-        }
-        // MERGE of a label that a table of the user's carries, and that the open graph holds
-        // nodes of too: it would not find them and would make a second one
-        if let Some(open) = &mapping.open {
-            let mut guards: Vec<Step> = open_graph::merged_labels(&tree)
-                .into_iter()
-                .filter(|l| open.held.contains(l))
-                .map(|l| Step::Check {
-                    sql: open_graph::merge_guard(&l),
-                    binds: Vec::new(),
-                })
-                .collect();
-            if !guards.is_empty() {
-                guards.append(&mut program.steps);
-                program.steps = guards;
-                // the guard refuses a statement that a direct plan would run
-                program.direct = None;
-                program.upsert = None;
-                program.relate = None;
-            }
-        }
         return Ok(program);
     }
     let planned = plan::plan_with(query, &bound, mapping, options.node_columns)?;
@@ -640,39 +581,6 @@ pub fn compile_with_types(
         sql,
         binds: planned.binds,
     });
-    // a type that no table declares and the open graph may hold: none may have been written
-    if let Some(open) = original.open.as_ref().filter(|o| o.edge.is_some()) {
-        let _ = open;
-        for kind in open_graph::named_types(&tree) {
-            if !original.relationships.iter().any(|r| r.rel_type == kind) {
-                steps.push(Step::Notice {
-                    sql: open_graph::type_never_written(&kind),
-                });
-            }
-        }
-    }
-    // a lookup by a key that has no index yet scans: say how to make one
-    if let Some(open) = &mapping.open {
-        for key in open_graph::lookup_keys(&tree, mapping) {
-            if !open.indexed.contains(&open_graph::index_name(&[&key])) {
-                steps.push(Step::Notice {
-                    sql: format!(
-                        "SELECT {} WHERE EXISTS (SELECT 1 FROM {} LIMIT 1)",
-                        open_graph::literal(&format!(
-                            "no index serves a lookup by the property {key} of the open graph: a write that looks it up makes one, or run CREATE INDEX IF NOT EXISTS FOR (n:Label) ON (n.`{key}`)"
-                        )),
-                        open_graph::NODE_TABLE
-                    ),
-                });
-            }
-        }
-    }
-    // a label that only the open graph holds, and that no node has yet
-    for label in &bound.open_labels {
-        steps.push(Step::Notice {
-            sql: open_graph::never_written(label),
-        });
-    }
     let mut program = Program::new(
         steps,
         parameters,

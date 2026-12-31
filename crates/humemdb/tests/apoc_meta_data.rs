@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
 const SCHEMA: &str = "CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, age INTEGER,
         score REAL, active BOOLEAN, born TEXT, seen TEXT, local TEXT, tags JSON, misc,
@@ -412,6 +412,4 @@ fn names_kept_in_rows_are_refused() {
         assert!(m.contains(fix), "{m}");
         db.read(fix, &[]).unwrap();
     }
-    let open = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    assert!(refused(&open, q, &[]).contains("the columns kind and props of humemdb_open_node"));
 }

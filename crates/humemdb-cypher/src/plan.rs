@@ -462,10 +462,6 @@ pub enum SqlFn {
     JsonBool,
     /// The value at a JSON path.
     JsonGet,
-    /// The registry row of the row of a table of the user's: `(table, key)`, the `nid`.
-    ProxyNid,
-    /// The key that the registry row `nid` stands for.
-    ProxyKey,
     /// `json_quote(a)`: a value as JSON text.
     JsonQuote,
     /// Quote a text for comparison but keep SQL NULL for coalesce.
@@ -2007,13 +2003,7 @@ impl Planner<'_> {
                 let s = &self.m.relationships[sources[0]];
                 match &s.origin {
                     RelationshipOrigin::Table { table, key } if key.len() == 1 => {
-                        // the open graph's source with no type: the row says which, so
-                        // that a typed pattern and an untyped one give the same id
-                        a.push(if s.rel_type.is_empty() {
-                            lay.label.clone()
-                        } else {
-                            SExpr::Str(s.rel_type.clone())
-                        });
+                        a.push(SExpr::Str(s.rel_type.clone()));
                         a.push(SExpr::Str(table.clone()));
                         1
                     }
@@ -3726,7 +3716,6 @@ impl Planner<'_> {
                     ends.extend([left, step.node]);
                 } else if step.length.is_none()
                     && step.choices.iter().all(|c| c.forward == choice[0].forward)
-                    && self.m.open_kind(choice[0].source).is_none()
                 {
                     hops.push((left, step.node, choice[0]));
                 }
@@ -3969,7 +3958,7 @@ impl Planner<'_> {
             let (holder, rel) = self.hop(c, hl, hr, undirected, &mut tables, &mut preds);
             let rel = walk_name(0, &holder, &rel).1;
             tables.push((self.m.nodes[arrive].table.clone(), next.0.clone()));
-            let token = SExpr::Call(SqlFn::WalkToken(self.m.rel_identity(c.source)), rel);
+            let token = SExpr::Call(SqlFn::WalkToken(c.source), rel);
             preds.push(SExpr::Call(
                 SqlFn::WalkUnused,
                 vec![col(&w, "u"), token.clone()],
@@ -4262,16 +4251,7 @@ impl Planner<'_> {
             RelationshipOrigin::Table { table, .. } => (table, false),
             RelationshipOrigin::ForeignKey { table } => (table, true),
         };
-        // the open graph's source with no type stands for every type: the row says which
-        let kind = self
-            .m
-            .open_kind(source)
-            .filter(|_| s.rel_type.is_empty())
-            .map(|k| col(holder, k));
-        let type_of_row = || {
-            kind.clone()
-                .unwrap_or_else(|| SExpr::Str(s.rel_type.clone()))
-        };
+        let type_of_row = || SExpr::Str(s.rel_type.clone());
         let single = matches!(&self.b.vars[v].kind, VarKind::Relationship { sources, .. } if sources.len() == 1);
         let id = if single && !fk && key.len() == 1 {
             key[0].clone()
@@ -4304,7 +4284,7 @@ impl Planner<'_> {
             })
             .collect();
         let mut props: Vec<(String, SExpr)> = props;
-        // the properties that the mapping does not list, in the JSON column of the open graph
+        // the properties that the mapping does not list, in the JSON column
         if let Some(c) = self
             .m
             .dynamic
@@ -4387,46 +4367,9 @@ impl Planner<'_> {
             }
         }
         // each reference holds as the database's foreign key does: by the referenced column
-        let mixed = m.open_kind(c.source).is_some();
-        let join =
-            |end: &End, c: &str, r: &str, node: &str| {
-                if mixed && m.is_proxy_end(end) {
-                    // a table with no registry rows yet (no trigger of the registry on it) is not
-                    // read through the registry, which may not exist: no edge can name its rows
-                    if !m.open.as_ref().is_some_and(|o| {
-                        o.proxied.iter().any(|t| t.eq_ignore_ascii_case(&end.table))
-                    }) {
-                        return SExpr::Bool(false);
-                    }
-                    // the edge names the row through its registry row: the key of the node is the
-                    // registry's, read both ways so that either end can be found first
-                    let nid = col(&holder, c);
-                    return and(vec![
-                        eq(
-                            col(node, r),
-                            SExpr::Call(SqlFn::ProxyKey, vec![nid.clone()]),
-                        ),
-                        eq(
-                            nid,
-                            SExpr::Call(
-                                SqlFn::ProxyNid,
-                                vec![SExpr::Str(end.table.clone()), col(node, r)],
-                            ),
-                        ),
-                    ]);
-                }
-                let same = reference_eq(m, (holder_table, &holder), (&end.table, node), c, r);
-                // an end in the open graph is a node, not the registry row that stands for a row of
-                // a table of the user's (it has no label); there are none before the registry
-                if mixed
-                    && m.open.as_ref().is_some_and(|o| o.registry)
-                    && let Some(kind) = m.dynamic.get(&end.table).and_then(|d| d.label.as_ref())
-                    && m.is_open_table(&end.table)
-                {
-                    return and(vec![same, SExpr::IsNull(true, Box::new(col(node, kind)))]);
-                }
-                same
-            };
+        let join = |end: &End, c: &str, r: &str, node: &str| {
+            reference_eq(m, (holder_table, &holder), (&end.table, node), c, r)
+        };
         for (c, r) in s.from.columns.iter().zip(&s.from.referenced) {
             if !(holder == *fa && c == r) {
                 preds.push(join(&s.from, c, r, fa));
@@ -4492,10 +4435,6 @@ impl Planner<'_> {
                 })
                 .collect();
             preds.push(SExpr::Not(Box::new(and(same))));
-        }
-        // a source of the open graph is the rows of its table that hold its type
-        if let Some(kind) = m.open_kind(c.source).filter(|_| !s.rel_type.is_empty()) {
-            preds.push(eq(col(&holder, kind), SExpr::Str(s.rel_type.clone())));
         }
         let key = match &s.origin {
             RelationshipOrigin::Table { key, .. } => key
@@ -4587,8 +4526,8 @@ impl Planner<'_> {
                 if s.length.is_none() {
                     let c = picks[0];
                     let (holder, key) = self.hop(c, &l, &r, undirected, &mut tables, &mut preds);
-                    rows.push((self.m.rel_identity(c.source), key.clone()));
-                    held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
+                    rows.push((c.source, key.clone()));
+                    held.push(walk_name(c.source, &holder, &key));
                     let (fv, tv) = if c.forward {
                         (left, s.node)
                     } else {
@@ -4614,11 +4553,7 @@ impl Planner<'_> {
                     if let Some(v) = p.var {
                         path_len.entry(v).or_default().1.push(col(&alias, "d"));
                     }
-                    let sources = s
-                        .choices
-                        .iter()
-                        .map(|c| self.m.rel_identity(c.source))
-                        .collect();
+                    let sources = s.choices.iter().map(|c| c.source).collect();
                     walks.push((walk, alias, sources));
                 } else if picks.is_empty() {
                     // zero hops: the same row of the same table, compared by key, since the two
@@ -4651,7 +4586,7 @@ impl Planner<'_> {
                         };
                         let (holder, key) =
                             self.hop(*c, &prev, &next, undirected, &mut tables, &mut preds);
-                        held.push(walk_name(self.m.rel_identity(c.source), &holder, &key));
+                        held.push(walk_name(c.source, &holder, &key));
                         if let Some(lists) = lists {
                             if lists.nodes.is_some() {
                                 nodes.push(self.path_node(lists.by_label[&next.1], &next)?);
@@ -4665,7 +4600,7 @@ impl Planner<'_> {
                                 )?);
                             }
                         }
-                        rows.push((self.m.rel_identity(c.source), key));
+                        rows.push((c.source, key));
                         prev = next;
                     }
                 }
@@ -8359,9 +8294,7 @@ impl Planner<'_> {
         let mut width = 1;
         for c in choices {
             let s = &self.m.relationships[c.source];
-            // the rows of one type of the open graph's edge table are told by their kind, which
-            // the search does not test: the paths are listed instead
-            if !s.enforced || self.m.open_kind(c.source).is_some() {
+            if !s.enforced {
                 return None;
             }
             let (Some(fl), Some(tl)) = self.end_labels(c) else {
@@ -8443,8 +8376,8 @@ impl Planner<'_> {
     }
 
     /// How far the tests of an end narrow the start states of a search or a walk: the whole key,
-    /// then an equality, then any other test. A test of a label alone, as the open graph has for
-    /// each label that a pattern names, narrows nothing worth starting from.
+    /// then an equality, then any other test. A test of a label alone, as a `DYNAMIC LABEL` table has
+    /// for each label that a pattern names, narrows nothing worth starting from.
     fn narrowness(&self, v: VarId, label: usize, tests: &[&Expr]) -> u8 {
         if self.anchored(v, label, tests) {
             3

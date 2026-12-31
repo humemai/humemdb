@@ -564,12 +564,7 @@ impl<'a> Writer<'a> {
             held.push(e.held.clone());
             paths.push(path);
         }
-        // the open graph's JSON column is HumemDB's own and always an object: no scan of the
-        // label's rows to prove it, which would make a MERGE cost the rows of its label (#752)
-        if let Some(o) = open
-            .as_ref()
-            .filter(|_| node.pattern_open > 0 && !table.starts_with(crate::open_graph::PREFIX))
-        {
+        if let Some(o) = open.as_ref().filter(|_| node.pattern_open > 0) {
             // the JSON column must be an object in the rows that the pattern reads
             let (t, c) = (quote(table), quote(&o.column));
             let of_label = match &insert.kind {

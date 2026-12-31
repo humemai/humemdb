@@ -153,15 +153,6 @@ impl Resolver<'_> {
                     continue;
                 }
                 known = true;
-                if self.m.open_kind(i).is_some() {
-                    return Err(self.refuse_with(
-                        FEATURE,
-                        span,
-                        format!(
-                            "the relationship type {name} is in the open graph, whose weights the search does not read: declare a table for it with CREATE REL TABLE, with the weight as a column"
-                        ),
-                    ));
-                }
                 let fault = match s.properties.iter().find(|p| p.name == property) {
                     None => Some("has no property"),
                     Some(p) => (!matches!(

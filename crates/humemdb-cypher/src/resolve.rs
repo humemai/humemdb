@@ -22,7 +22,6 @@ pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
 mod dijkstra;
 pub use dijkstra::Dijkstra;
-pub(crate) use dijkstra::types as procedure_types;
 mod meta_data;
 pub use meta_data::MetaData;
 pub(crate) use meta_data::config_check;
@@ -595,8 +594,6 @@ pub struct Bound {
     /// each is an integer of 0 or more ([`crate::ParameterCheck::NonNegativeInteger`]).
     pub count_parameters: Vec<String>,
     pub notices: Vec<Notice>,
-    /// The labels that only the open graph reads (#752): a runner tells when none was written.
-    pub open_labels: Vec<String>,
 }
 
 impl Clause {
@@ -1318,6 +1315,7 @@ fn resolve_clauses(
 ) -> Result<Bound, Error> {
     let mut r = Resolver {
         text,
+        tree: query,
         m: mapping,
         vars: Vec::new(),
         fixed_paths: BTreeMap::new(),
@@ -1329,7 +1327,6 @@ fn resolve_clauses(
         param_types,
         count_params: BTreeSet::new(),
         notices: Vec::new(),
-        open_labels: BTreeSet::new(),
         unknown: Vec::new(),
         in_aggregate: false,
         presence: false,
@@ -1456,7 +1453,6 @@ fn resolve_clauses(
         parameters: r.params.into_iter().collect(),
         count_parameters: r.count_params.into_iter().collect(),
         notices: r.notices,
-        open_labels: r.open_labels.into_iter().collect(),
     };
     if let Some(span) = union_at {
         for (name, types) in bound.union_columns(mapping) {
@@ -1541,7 +1537,7 @@ fn binds_element(e: &Expr) -> bool {
 const MERGE_READS_FIX: &str = "a value of a new row cannot read what a MERGE of the same statement binds yet: bind the value with WITH before the writes, SET it after the MERGE, or send separate statements in one transaction block";
 
 /// The fix of a property that the table has no column for.
-pub(crate) fn no_column(m: &Mapping, table: &str, name: &str) -> String {
+pub(crate) fn no_column(m: &Mapping, tree: &ast::Query, table: &str, name: &str) -> String {
     if let Some(column) = m.dynamic.get(table).and_then(|d| d.properties.as_ref()) {
         return format!(
             "the table {table} keeps a property it does not list in its JSON column {column}, and this write does not set one there yet (CREATE, and SET n.{name} = value, do): write {name} with CREATE or SET n.{name} = value, list it in the mapping (PROPERTIES), or write it in SQL, as in UPDATE {} SET {} = json_set({}, '$.{name}', value)",
@@ -1550,10 +1546,11 @@ pub(crate) fn no_column(m: &Mapping, table: &str, name: &str) -> String {
             quote(column),
         );
     }
-    format!(
-        "the table {table} has no property {name}: add the column, as in ALTER TABLE {} ADD COLUMN {} (and to the mapping when you declare one), or leave the property out",
-        quote(table),
-        quote(name),
+    crate::declare::fix(
+        m,
+        tree,
+        &crate::declare::Known::Column(table, name),
+        &format!("the table {table} has no property {name}: declare it, or leave it out"),
     )
 }
 
@@ -1747,6 +1744,7 @@ enum ProjectionSite {
 
 struct Resolver<'a> {
     text: &'a str,
+    tree: &'a ast::Query,
     m: &'a Mapping,
     /// The scope around the `CALL { }` being bound.
     enclosing: Option<BTreeMap<String, VarId>>,
@@ -1765,7 +1763,6 @@ struct Resolver<'a> {
     /// Parameters that are the whole of a `SKIP` or `LIMIT`.
     count_params: BTreeSet<String>,
     notices: Vec<Notice>,
-    open_labels: BTreeSet<String>,
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
@@ -1876,7 +1873,7 @@ impl Resolver<'_> {
                 return Err(self.refuse_with(
                     MERGE_NODE,
                     key.span,
-                    no_column(m, &node.table, &key.text),
+                    no_column(m, self.tree, &node.table, &key.text),
                 ));
             };
             properties.push((i, value));
@@ -2085,7 +2082,7 @@ impl Resolver<'_> {
                     return Err(self.refuse_with(
                         feature,
                         key.span,
-                        no_column(self.m, table, &key.text),
+                        no_column(self.m, self.tree, table, &key.text),
                     ));
                 }
                 self.notices.push(Notice::UnknownProperty {
@@ -2319,11 +2316,19 @@ impl Resolver<'_> {
             _ => None,
         };
         let (Some(a), Some(b)) = (table_of(from), table_of(to)) else {
-            return Err(self.refuse(
-                feature,
-                rp.span,
-                "a relationship is created between nodes of one table each: match each end with the labels of its table",
-            ));
+            let mut why = "a relationship is created between nodes of one table each: match each end with the labels of its table".to_owned();
+            if !m.relationships.iter().any(|r| r.rel_type == rel_type.text) {
+                let label = |v| {
+                    table_of(v).and_then(|i: usize| m.nodes[i].labels.first().map(String::as_str))
+                };
+                why = crate::declare::fix(
+                    m,
+                    self.tree,
+                    &crate::declare::Known::Ends(&rel_type.text, label(from), label(to)),
+                    &why,
+                );
+            }
+            return Err(self.refuse_with(feature, rp.span, why));
         };
         let (start, end) = (&m.nodes[a].table, &m.nodes[b].table);
         let between = |a: &str, b: &str| -> Vec<usize> {
@@ -2349,50 +2354,61 @@ impl Resolver<'_> {
                         .fold("(".to_string(), |s, l| s + ":" + l)
                         + ")"
                 };
-                let types = |sources: Vec<usize>| {
-                    let all: BTreeSet<&str> = sources
+                let why = if found.is_empty() {
+                    let label = |i: usize| m.nodes[i].labels.first().map(String::as_str);
+                    let mut why = format!(
+                        "the mapping has no relationship of the type {} from {} to {}",
+                        rel_type.text,
+                        pattern(a),
+                        pattern(b)
+                    );
+                    let here: BTreeSet<&str> = between(start, end)
                         .iter()
                         .map(|&i| m.relationships[i].rel_type.as_str())
                         .collect();
-                    if all.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        all.into_iter().collect::<Vec<_>>().join(", ")
+                    if !here.is_empty() {
+                        let here: Vec<&str> = here.into_iter().collect();
+                        why.push_str(&format!(" (the types between them: {})", here.join(", ")));
                     }
-                };
-                let mixed = m.open.is_some()
-                    && (m.is_open_table(start) != m.is_open_table(end)
-                        || (!m.is_open_table(start) && !m.is_open_table(end)));
-                let why = if found.is_empty() && mixed {
-                    format!(
-                        "the mapping has no relationship of the type {} from {} to {}, and the open graph joins a row of a declared table only when its key is one column: create the type with CREATE REL TABLE {}(FROM {} TO {}), or create the node of the open graph as a declared table first",
-                        rel_type.text,
-                        pattern(a),
-                        pattern(b),
-                        rel_type.text,
-                        m.nodes[a].labels.first().map_or("<label>", String::as_str),
-                        m.nodes[b].labels.first().map_or("<label>", String::as_str),
-                    )
-                } else if found.is_empty() {
-                    format!(
-                        "the mapping has no relationship of the type {} from {} to {}; the types from the first to the second are: {}; from the second to the first: {}; to create it, run CREATE REL TABLE {}(FROM {} TO {}) (add its properties after the two ends, for example `, since INT64`){}",
-                        rel_type.text,
-                        pattern(a),
-                        pattern(b),
-                        types(between(start, end)),
-                        types(between(end, start)),
-                        rel_type.text,
-                        m.nodes[a].labels.first().map_or("<label>", String::as_str),
-                        m.nodes[b].labels.first().map_or("<label>", String::as_str),
-                        if m.open.is_none() {
-                            format!(
-                                "; or keep types that nobody declared: {}",
-                                crate::open_graph::SWITCH_ON
-                            )
-                        } else {
-                            String::new()
-                        },
-                    )
+                    let joins = |x: &str, y: &str| {
+                        between(x, y)
+                            .iter()
+                            .any(|&i| m.relationships[i].rel_type == rel_type.text)
+                    };
+                    if joins(end, start) {
+                        format!(
+                            "{why}: the type goes from {} to {}, so write the arrow the other way",
+                            pattern(b),
+                            pattern(a)
+                        )
+                    } else if m.relationships.iter().any(|r| r.rel_type == rel_type.text) {
+                        let (x, y) = (label(a).unwrap_or("x"), label(b).unwrap_or("y"));
+                        let why =
+                            format!("{why}, and a relationship type joins one pair of labels");
+                        match crate::declare::another_type(
+                            m,
+                            self.tree,
+                            &rel_type.text,
+                            &format!("{}_{x}_{y}", rel_type.text),
+                            x,
+                            y,
+                        ) {
+                            Ok((statement, notes)) => notes.iter().fold(
+                                format!(
+                                    "{why}: give this pair another type. Run: {statement}; then write that type"
+                                ),
+                                |text, note| format!("{text}. {note}"),
+                            ),
+                            Err(no) => format!("{why}. {no}"),
+                        }
+                    } else {
+                        crate::declare::fix(
+                            m,
+                            self.tree,
+                            &crate::declare::Known::Ends(&rel_type.text, label(a), label(b)),
+                            &why,
+                        )
+                    }
                 } else {
                     format!(
                         "more than one table or foreign key holds the type {} from {} to {}: write the one you mean in SQL",
@@ -2505,7 +2521,7 @@ impl Resolver<'_> {
                         return Err(self.refuse_with(
                             feature,
                             key.span,
-                            no_column(self.m, table, &key.text),
+                            no_column(self.m, self.tree, table, &key.text),
                         ));
                     }
                 },
@@ -2677,10 +2693,19 @@ impl Resolver<'_> {
                     .join(" and "),
                 pattern(&written)
             ),
-            _ if written.is_empty() => format!(
-                "the label is the table: write the labels of one node table, as in {}",
-                listed(&every)
-            ),
+            _ if written.is_empty() => {
+                let there = if every.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "write the labels of one node table, as in {}, or ",
+                        listed(&every)
+                    )
+                };
+                format!(
+                    "a node needs a label, which names its table: {there}declare one, as in CREATE NODE TABLE Thing(id SERIAL, PRIMARY KEY (id)), and write (:Thing)"
+                )
+            }
             _ => {
                 let wider: Vec<usize> = every
                     .iter()
@@ -2692,17 +2717,6 @@ impl Resolver<'_> {
                     .copied()
                     .filter(|&i| self.m.dynamic_of(i).is_some_and(|d| d.label.is_some()))
                     .collect();
-                // the open graph takes a name only when no table of the user's would
-                let open = if open
-                    .iter()
-                    .any(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
-                {
-                    open.into_iter()
-                        .filter(|&i| !self.m.is_open_table(&self.m.nodes[i].table))
-                        .collect()
-                } else {
-                    open
-                };
                 if wider.is_empty() && !open.is_empty() {
                     // a label the mapping does not list goes into the label column of the
                     // table that has one: the listed labels written are the table's, and one
@@ -2737,14 +2751,24 @@ impl Resolver<'_> {
                         ),
                     }
                 } else if wider.is_empty() {
-                    let name = written.iter().copied().collect::<Vec<_>>().join("_");
-                    format!(
-                        "no node table has the labels {}: create it, as in CREATE TABLE {}(id INTEGER PRIMARY KEY) with a column for each property, or write the labels of one of {}; or keep names that nobody declared: {}",
-                        pattern(&written),
-                        quote(&name),
-                        listed(&every),
-                        crate::open_graph::SWITCH_ON
-                    )
+                    let there = if every.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (there are: {})", listed(&every))
+                    };
+                    let why = format!(
+                        "no node table has the label{} {}{there}",
+                        if written.len() > 1 { "s" } else { "" },
+                        pattern(&written)
+                    );
+                    let why = if written.len() > 1 {
+                        format!(
+                            "{why}, and a table that CREATE NODE TABLE makes has one label: write one label"
+                        )
+                    } else {
+                        why
+                    };
+                    crate::declare::fix(m, self.tree, &crate::declare::Known::Nothing, &why)
                 } else {
                     format!("write every label of the node's table: {}", listed(&wider))
                 }
@@ -2797,13 +2821,6 @@ impl Resolver<'_> {
                         Notice::UnknownLabel(l.text.clone(), hint)
                     },
                 );
-            }
-            if !set.is_empty()
-                && set
-                    .iter()
-                    .all(|&i| self.m.is_open_table(&self.m.nodes[i].table))
-            {
-                self.open_labels.insert(l.text.clone());
             }
             out = Some(match out {
                 None => set,
@@ -3572,11 +3589,6 @@ impl Resolver<'_> {
         let mut out = Vec::new();
         for (i, s) in self.m.relationships.iter().enumerate() {
             if !rp.types.is_empty() && !rp.types.iter().any(|t| t.text == s.rel_type) {
-                continue;
-            }
-            // a pattern with no type reads the open graph through its source with no type, not
-            // through the source that another pattern of the statement names a type for
-            if rp.types.is_empty() && self.m.open_kind(i).is_some() && !s.rel_type.is_empty() {
                 continue;
             }
             match rp.direction {

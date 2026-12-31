@@ -19,9 +19,6 @@ pub(crate) struct MappingVersion {
     /// ANALYZE can change lookup estimates without changing the schema cookie.
     pub statistics: u64,
     pub foreign_keys: bool,
-    /// A hash of the labels and types that a declared table and the open graph both hold rows of
-    /// ([`Connection::held_hash`]); 0 when there are none, and for a file with no open graph.
-    pub held: u64,
 }
 
 impl MappingVersion {

@@ -2,7 +2,7 @@
 //! statements that are errors, are recorded from Neo4j 2026.10.2
 //! (`neo4j@sha256:eedb3acecd599df040cc3eef195f7b2bc723876b12dbef87de470989a3104bf0`).
 
-use humemdb::{Database, Error, Options, Value};
+use humemdb::{Database, Error, Value};
 
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -363,50 +363,6 @@ fn a_write_reads_them() {
     assert_eq!(rows(&db, q), "5");
 }
 
-/// The open graph: the labels and types that only the patterns in braces name.
-#[test]
-fn the_patterns_in_braces_read_the_open_graph() {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    db.cypher(
-        "CREATE (:Person {name: 'a'})-[:KNOWS]->(:Person {name: 'b'})",
-        &[],
-    )
-    .unwrap();
-    let q = "MATCH (p:Person) RETURN p.name, COUNT { (p)-[:KNOWS]->(f:Person) WHERE f.name = 'b' }, EXISTS { (p)-[:LIKES]->() } ORDER BY p.name";
-    assert_eq!(rows(&db, q), "a,1,false; b,0,false");
-}
-
-/// A type that only the `WHERE` of a `CALL ... YIELD` names is read from the open graph too.
-#[test]
-fn the_where_of_a_search_call_reads_the_open_graph() {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    db.execute_batch(
-        "CREATE TABLE doc(id INTEGER PRIMARY KEY, body TEXT);
-         INSERT INTO doc VALUES (1, 'rust'), (2, 'rust sql');",
-    )
-    .unwrap();
-    db.cypher(
-        "CREATE FULLTEXT INDEX d IF NOT EXISTS FOR (d:doc) ON EACH [d.body]",
-        &[],
-    )
-    .unwrap();
-    db.cypher(
-        "MATCH (a:doc {id: 1}), (b:doc {id: 2}) CREATE (a)-[:LIKES]->(b)",
-        &[],
-    )
-    .unwrap();
-    for w in [
-        "(node)-[:LIKES]->()",
-        "EXISTS { (node)-[:LIKES]->() }",
-        "COUNT { (node)-[:LIKES]->() } = 1",
-    ] {
-        let q = format!(
-            "CALL db.index.fulltext.queryNodes('d', 'rust') YIELD node WHERE {w} RETURN node.id"
-        );
-        assert_eq!(rows(&db, &q), "1", "{w}");
-    }
-}
-
 /// Ordering a count, or a predicate, whose braces read a property: the property is read inside
 /// the braces only.
 #[test]
@@ -432,26 +388,6 @@ fn a_count_that_reads_a_property_inside_is_ordered() {
     }
     let q = "MATCH (p:person) RETURN sum(COUNT { (p)-[:knows]->(f) WHERE f.age > 26 })";
     assert_eq!(rows(&db, q), "2");
-}
-
-/// A type that only a property map names is read from the open graph too: `LIKES` has a
-/// relationship, so neither form is false, and no node has `f: true`.
-#[test]
-fn a_property_map_reads_the_open_graph() {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    db.cypher(
-        "CREATE (:Person {name: 'a', f: false})-[:LIKES]->(:Person {name: 'b', f: false})",
-        &[],
-    )
-    .unwrap();
-    for pattern in [
-        "()-[:LIKES]->()",
-        "EXISTS { ()-[:LIKES]->() }",
-        "COUNT { ()-[:LIKES]->() } = 1",
-    ] {
-        let q = format!("MATCH (p:Person {{f: {pattern}}}) RETURN p.name");
-        assert_eq!(rows(&db, &q), "", "{q}");
-    }
 }
 
 /// A sort key that repeats a returned pattern or count, after an aggregation or `DISTINCT`. The

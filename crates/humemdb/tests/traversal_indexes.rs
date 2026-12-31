@@ -277,10 +277,10 @@ fn the_statement_of_a_refusal_creates_the_relationship_table_with_its_indexes() 
         )
         .unwrap_err()
         .to_string();
-    let statement = refused.split_once("to create it, run ").expect(&refused).1;
-    let statement = statement.split_once(") ").map_or(statement, |(s, _)| s);
-    assert_eq!(statement, "CREATE REL TABLE likes(FROM person TO person");
-    db.execute_batch(&format!("{statement})")).unwrap();
+    let statement = refused.split_once(". Run: ").expect(&refused).1;
+    let statement = statement.split_once("; ").expect(&refused).0;
+    assert_eq!(statement, "CREATE REL TABLE likes(FROM person TO person)");
+    db.execute_batch(statement).unwrap();
     let mut both = vec![
         name("likes", &["dst", "src"]),
         name("likes", &["src", "dst"]),

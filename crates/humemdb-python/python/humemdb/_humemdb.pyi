@@ -93,7 +93,6 @@ def connect(
     readers: int | None = None,
     cache_entries: int | None = None,
     durability: Literal["strict", "relaxed"] | None = None,
-    open_graph: bool | None = None,
     duckdb: bool | None = None,
     restricted: bool | None = None,
     duckdb_memory: int | None = None,

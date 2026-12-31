@@ -6,7 +6,7 @@
 //! reads. `HUMEMDB_LATER_SLACK` is the constant added to three times the steps of the whole read:
 //! a small read that SQLite ends early may still have its tables of rows built.
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 use humemdb_cypher::plan::read_patterns_whole;
 use rusqlite::types::Value as Cell;
 use rusqlite::{Connection, StatementStatus};
@@ -53,12 +53,15 @@ CREATE INDEX knows_src ON knows(src); CREATE INDEX knows_dst ON knows(dst);
 CREATE INDEX wrote_post_dst ON wrote_post(dst); CREATE INDEX wrote_comment_dst ON wrote_comment(dst);
 CREATE INDEX likes_src ON likes(src); CREATE INDEX likes_tag ON likes(a, b);
 CREATE INDEX says_dst ON says(dst);
+CREATE TABLE idea(id INTEGER PRIMARY KEY, n INTEGER);
+CREATE TABLE thinks(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES idea(id), dst INTEGER NOT NULL REFERENCES idea(id));
 ";
 
 const GRAPH: &str = "
 CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag, word)
+  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag, word, idea)
   EDGE TABLES (
+    thinks SOURCE KEY (src) REFERENCES idea (id) DESTINATION KEY (dst) REFERENCES idea (id),
     knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
     wrote_post SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES post (id) LABEL wrote,
     wrote_comment SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES comment (id) LABEL wrote,
@@ -84,7 +87,7 @@ fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
     let dir = std::env::temp_dir().join(format!("humemdb-later-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("g.db");
-    let open = || Database::open_with(&path, Options::default().with_open_graph(true)).unwrap();
+    let open = || Database::open(&path).unwrap();
     let on = open();
     on.execute_batch(SCHEMA).unwrap();
     let people = *rng.pick(&[6, 15, 60, 200]);
@@ -141,7 +144,7 @@ fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
     }
     sql += "COMMIT;";
     on.execute_batch(&sql).unwrap();
-    // names that no table declares: the open graph
+    on.execute_batch(GRAPH).unwrap();
     for i in 0..people.min(20) {
         let by: Value = (rng.skewed(1 + i) as i64).into();
         on.cypher("CREATE (:idea {n: $n})", &[("n", (i as i64).into())])
@@ -152,7 +155,6 @@ fn graph(rng: &mut Rng, name: impl std::fmt::Display) -> Graph {
         )
         .unwrap();
     }
-    on.execute_batch(GRAPH).unwrap();
     on.execute_batch("ANALYZE").unwrap();
     let off = open();
     let run = Connection::open(&path).unwrap();

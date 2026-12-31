@@ -226,13 +226,6 @@ impl Resolver<'_> {
 
     /// Refuses a graph that keeps labels, types, or property names in its rows.
     fn names_in_the_mapping(&self, c: &ast::Call) -> Result<(), Error> {
-        if self.m.open.is_some() {
-            return Err(self.refuse_with(
-                FEATURE,
-                c.span,
-                "apoc.meta.data lists names from the mapping, and the open graph keeps them in its rows (the columns kind and props of humemdb_open_node and humemdb_open_edge): read them with SELECT DISTINCT kind FROM humemdb_open_node, or declare the graph's tables in a database without the open graph".to_owned(),
-            ));
-        }
         let Some((table, columns)) = self
             .m
             .dynamic

@@ -360,9 +360,7 @@ pub(super) fn batches(
             let ([referenced], [column]) = (e.referenced.as_slice(), e.columns.as_slice()) else {
                 return None;
             };
-            let Some(on) = super::names_node(m, j, e, |c| format!("n.{}", quote(c)), "r") else {
-                continue;
-            };
+            let on = super::names_node(m, j, e, |c| format!("n.{}", quote(c)), "r");
             let sql = format!(
                 "SELECT 1 FROM main.{} AS n JOIN main.{} AS r ON {on} \
                  WHERE n.{} IN (SELECT value FROM json_each(?1)) LIMIT 1",

@@ -43,7 +43,7 @@ print(rows.data())
 | `ALTER TABLE person ADD age INT64 DEFAULT 40`, `DROP age`, `RENAME age TO years` | the same change of the column and of the mapping. The key and the two ends of a relationship cannot be dropped or renamed, and a type is not changed in place: add a new property, copy the values with `SET`, drop the old one. |
 | `DROP TABLE person` | the table, its indexes, and its place in the mapping. A node table that a relationship type ends at is refused, naming the types to drop first. |
 
-All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph, and `conn.property_graph()` reads it back as `CREATE PROPERTY GRAPH`. A name that a statement does not declare is still free: nothing declares it for you, and a table of your own that inference maps is not touched.
+All of it is recorded in `humemdb_objects` (kind `GRAPH TABLE`), so a file carries the graph, and `conn.property_graph()` reads it back as `CREATE PROPERTY GRAPH`. Nothing declares a name for you: a write that uses a name that no table declares is [refused](cypher.md#names-nobody-declared). A table of your own that inference maps is not touched.
 
 | Type | SQLite column | Property |
 |---|---|---|
@@ -367,7 +367,7 @@ The standard is what [Oracle 23ai](https://docs.oracle.com/en/database/oracle/or
 | `SOURCE` and `DESTINATION` | `KEY (columns)` of the edge table `REFERENCES` a vertex table and its columns (its key when left out). Left out, the one foreign key of the edge table to that vertex table. A vertex table that appears here may also be a vertex table the statement does not list, if inference maps it. |
 | an edge table that is also a vertex table | a foreign key of a node table, written with an alias: `person AS lives_in SOURCE KEY (id) REFERENCES person (id) DESTINATION KEY (town_id) REFERENCES town (id)`. |
 | `PROPERTIES` | the columns that are properties, each under its own name or `AS name`. `CAST(column AS type) AS name` gives a column a property type that its SQL type cannot say: `DATE`, `TIMESTAMP` (a datetime without an offset), `TIMESTAMP WITH TIME ZONE` (a datetime in UTC), `JSON` (a list or a map), or `INTEGER`, `DOUBLE`, `VARCHAR`, `BOOLEAN`, `BLOB`. |
-| `DYNAMIC LABEL (column)`, `DYNAMIC PROPERTIES (column)` | the open graph of Spanner Graph, [see below](#a-label-and-properties-in-columns). Vertex tables only. |
+| `DYNAMIC LABEL (column)`, `DYNAMIC PROPERTIES (column)` | Spanner Graph's form for a schema that is not fixed, [see below](#a-label-and-properties-in-columns). Vertex tables only. |
 | `CREATE OR REPLACE`, `DROP` | replace or remove the graph. A database has one graph, since a Cypher statement names none. Dropping it returns to inference. |
 
 `NODE TABLES` and `RELATIONSHIP TABLES` are accepted for `VERTEX TABLES` and `EDGE TABLES`, as the standard has them. A `PROPERTIES` clause may come before or after its `LABEL`: the standard and Oracle write `LABEL x PROPERTIES (...)`, and DuckPGQ writes `PROPERTIES (...) LABEL x`.

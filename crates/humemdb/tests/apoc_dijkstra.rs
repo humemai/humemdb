@@ -568,22 +568,6 @@ fn a_statement_too_wide_for_sqlite_is_refused() {
     assert_eq!(e.code(), "refused", "{e}");
 }
 
-#[test]
-fn a_type_that_only_the_open_graph_holds_is_refused_as_for_a_shortest_path() {
-    let mut options = Options::default();
-    options.open_graph = true;
-    let db = Database::open_in_memory_with(options).unwrap();
-    db.cypher("CREATE (:P {id: 1})-[:owes {weight: 2}]->(:P {id: 2})", &[])
-        .unwrap();
-    let q = "MATCH (a:P {id: 1}), (b:P {id: 2}) \
-             CALL apoc.algo.dijkstra(a, b, 'owes>', 'weight') YIELD weight RETURN weight";
-    let e = db
-        .cypher(q, &[])
-        .expect_err("no answer without the relationship");
-    assert_eq!(e.code(), "refused", "{e}");
-    assert!(e.to_string().contains("is in the open graph"), "{e}");
-}
-
 #[cfg(feature = "analytics")]
 #[test]
 fn it_stays_on_sqlite_with_a_reason() {

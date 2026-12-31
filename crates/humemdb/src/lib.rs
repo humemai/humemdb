@@ -279,10 +279,6 @@ pub struct Options {
     /// What a commit promises on a file after a power cut ([`Durability`]); relaxed by default
     /// (#434). A database in memory has no file to lose.
     pub durability: Durability,
-    /// Allow Cypher writes that use labels, relationship types, and properties that nobody
-    /// declared (#752). They go to two tables that HumemDB owns, made when the database is
-    /// opened with this on. Off by default: such a write is refused.
-    pub open_graph: bool,
     /// Keep a DuckDB copy and run a read on it when that pays (cargo feature `analytics`; without it there is no
     /// DuckDB whatever this says). On by default. With it off every read runs on SQLite, no copy is built, DuckDB is
     /// never started, and opening a file that has a copy's triggers and change log drops them (only a build with the
@@ -352,7 +348,6 @@ impl Default for Options {
             search_oversampling: None,
             checksums: true,
             durability: Durability::Relaxed,
-            open_graph: false,
             duckdb: true,
             duckdb_memory: None,
             restricted: false,
@@ -392,13 +387,6 @@ impl Options {
     #[must_use]
     pub fn with_checksums(mut self, on: bool) -> Options {
         self.checksums = on;
-        self
-    }
-
-    /// These options, with the open graph on or off (see [`Options::open_graph`]).
-    #[must_use]
-    pub fn with_open_graph(mut self, on: bool) -> Options {
-        self.open_graph = on;
         self
     }
 
@@ -482,8 +470,6 @@ struct Shared {
     /// the path without creating it and refuses another file there.
     file_id: OnceLock<FileId>,
     declared: Option<Mapping>,
-    /// This connection may write names that are not declared (#752).
-    open_graph: bool,
     /// [`Options::duckdb`].
     duckdb: bool,
     programs: Mutex<Cache>,
@@ -492,11 +478,6 @@ struct Shared {
     traversal: Mutex<TraversalNotice>,
     /// Whether `traversal` holds a notice that no statement has carried yet.
     traversal_pending: AtomicBool,
-    /// The names that the mapping last read, by any connection, says the open graph could hold
-    /// rows of under a declared label or type ([`catalog::watched`]), and a count that changes
-    /// with them, so that a connection that has not read the mapping itself watches them too.
-    watched: Mutex<Vec<(bool, String)>>,
-    watched_gen: AtomicU64,
     /// Version of the index estimates read into the shared Cypher mapping.
     statistics_gen: AtomicU64,
     /// The single writer: a pool of at most one connection.
@@ -764,18 +745,12 @@ impl Database {
             .to_str()
             .ok_or_else(|| Error::Open(format!("{} is not UTF-8", path.display()).into()))?
             .to_owned();
-        let open_graph = options.open_graph;
         let db = Database::new(target, Some(path), None, options);
         // usually the main thread, whose end is the end of the process (#777)
         #[cfg(feature = "analytics")]
         copy_life::watch_end();
         // open the writer: it sets the file up (WAL is kept in the file)
         drop(db.writer_lease()?);
-        if open_graph {
-            // not a caller's statement: the thread that runs the first one is not this one's
-            let lease = db.writer_lease()?;
-            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
-        }
         // a failure leaves the log as it is, and the database opens all the same
         #[cfg(feature = "analytics")]
         let _ = db.drop_stray_capture();
@@ -853,14 +828,8 @@ impl Database {
             Durability::default(),
             options.tuning(),
         )?;
-        let open_graph = options.open_graph;
         let db = Database::new(target, None, Some(keep), options);
         drop(db.writer_lease()?);
-        if open_graph {
-            // not a caller's statement: the thread that runs the first one is not this one's
-            let lease = db.writer_lease()?;
-            lease.execute_batch_with(&db.shared, humemdb_cypher::open_graph::DDL)?;
-        }
         Ok(db)
     }
 
@@ -885,12 +854,9 @@ impl Database {
                 path,
                 file_id: OnceLock::new(),
                 declared: options.mapping,
-                open_graph: options.open_graph,
                 duckdb: options.duckdb,
                 traversal: Mutex::new(TraversalNotice::default()),
                 traversal_pending: AtomicBool::new(false),
-                watched: Mutex::new(Vec::new()),
-                watched_gen: AtomicU64::new(0),
                 statistics_gen: AtomicU64::new(0),
                 programs: Mutex::new(Cache::new(options.cache_entries)),
                 mapping: Mutex::new(None),
@@ -3374,14 +3340,6 @@ struct Connection {
     /// had written down for it, and its count of times SQLite prepared it again, read after the
     /// rows were read (#347).
     last_query: Cell<Option<(Option<statements::Checked>, i32)>>,
-    /// The names that the mapping last read for this connection could find rows of in the open
-    /// graph under (see [`catalog::watched`]); empty for a file with no open graph.
-    watched: RefCell<Vec<(bool, String)>>,
-    /// The [`Shared::watched_gen`] that `watched` was copied at.
-    watched_gen: Cell<u64>,
-    /// What [`Connection::held_hash`] last measured: the schema version, `data_version`, and this
-    /// connection's `total_changes` it was measured at, and the hash.
-    held_seen: Cell<(i64, i64, i64, u64)>,
 }
 
 /// The most statements that a connection keeps prepared: the size of the cache of Python's
@@ -3988,9 +3946,6 @@ impl Connection {
             #[cfg(feature = "analytics")]
             route_off: Cell::new(false),
             last_query: Cell::new(None),
-            watched: RefCell::new(Vec::new()),
-            watched_gen: Cell::new(0),
-            held_seen: Cell::new((-1, -1, -1, 0)),
         })
     }
 
@@ -4346,13 +4301,12 @@ impl Connection {
 
     /// The mapping now in force: the held one when nothing is open in a transaction.
     fn current_mapping(&self, sh: &Shared) -> Result<Arc<Mapping>> {
-        // A writer in a transaction may hold schema changes of its own, and the rows of an open graph are in no version: read
-        // anew. A reader of the pool in a transaction holds one state, which the version tells, and keeps the cache.
-        if !self.conn.is_autocommit() && (self.writer || sh.open_graph) {
+        // A writer in a transaction may hold schema changes of its own: read anew. A reader of the
+        // pool in a transaction holds one state, which the version tells, and keeps the cache.
+        if !self.conn.is_autocommit() && self.writer {
             return Ok(Arc::new(catalog::mapping(
                 &self.conn,
                 sh.declared.as_ref(),
-                sh.open_graph,
             )?));
         }
         let version = self.mapping_version(sh)?;
@@ -4363,15 +4317,10 @@ impl Connection {
         if let Some(m) = held {
             return Ok(m);
         }
-        let m = Arc::new(catalog::mapping(
-            &self.conn,
-            sh.declared.as_ref(),
-            sh.open_graph,
-        )?);
+        let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
         // the notice state is updated before the mapping is published, as `compile` does: the next
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m)?;
-        self.watch(sh, &m);
         let mut held = lock(&sh.mapping);
         // a read-only transaction of an older state leaves the cache to those of the newer one
         let older = self.snapshot.get().is_some()
@@ -4973,7 +4922,7 @@ impl Connection {
                 catalog::traversal_drop(&self.conn)?;
                 // the traversal indexes of the declared tables (#511) belong to them, not to the graph
                 let tables = catalog::read_catalog(&self.conn)?;
-                let own = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?;
+                let own = catalog::mapping(&self.conn, sh.declared.as_ref())?;
                 let declared = catalog::read_declared(&self.conn)?;
                 for index in catalog::traversal_gap(&self.conn, &tables, &own)?.missing {
                     if declared
@@ -5003,7 +4952,7 @@ impl Connection {
     /// stored graph on top (#444). The name is the stored graph's, or `graph`.
     fn property_graph_ddl(&self, sh: &Shared) -> Result<String> {
         let tables = catalog::read_catalog(&self.conn)?;
-        let mapping = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)?;
+        let mapping = catalog::mapping(&self.conn, sh.declared.as_ref())?;
         let name = catalog::read_graphs(&self.conn)?
             .into_iter()
             .next()
@@ -5235,14 +5184,11 @@ impl Connection {
         let known = lock(&sh.mapping)
             .clone()
             .filter(|(v, _)| v.schema == schema);
-        self.watch_in_snapshot(known.as_ref().map(|(_, m)| m.as_ref()));
         let mut version = self.mapping_version(sh)?;
         if known.is_none_or(|(v, _)| v != version) {
-            match catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph) {
+            match catalog::mapping(&self.conn, sh.declared.as_ref()) {
                 Ok(m) => {
                     self.note_traversal(sh, &m)?;
-                    self.watch(sh, &m);
-                    self.watch_in_snapshot(Some(&m));
                     version = self.mapping_version(sh)?;
                     *lock(&sh.mapping) = Some((version, Arc::new(m)));
                 }
@@ -5251,19 +5197,8 @@ impl Connection {
                 Err(_) => {}
             }
         }
-        // the programs compiled here are cached where the version says all of the mapping: not
-        // beside an open graph, whose rows also change it
-        self.txn_start
-            .set((!sh.open_graph && self.watched.borrow().is_empty()).then_some(version));
+        self.txn_start.set(Some(version));
         Ok(())
-    }
-
-    /// The watched names of a read-only transaction are those of its own snapshot, not the
-    /// newest shared ones: an older state may lack the open graph that they are looked up in.
-    fn watch_in_snapshot(&self, mapping: Option<&Mapping>) {
-        self.watched
-            .replace(mapping.map(catalog::watched).unwrap_or_default());
-        self.held_seen.set((-1, -1, -1, 0));
     }
 
     /// What [`Database::read`] takes and a read-only transaction does not: a PRAGMA that only
@@ -5403,60 +5338,7 @@ impl Connection {
             schema,
             statistics,
             foreign_keys,
-            held: self.held_hash(sh, schema)?,
         })
-    }
-
-    /// A hash of the names that a declared table and the open graph both hold rows of, which a
-    /// compiled program depends on ([`catalog::mapping`]): SQL on this or another connection may
-    /// write such a row with no schema change. A file with nothing to watch pays for a borrow. Else
-    /// `data_version` (another connection's commits) and `total_changes` (this one's) tell when to
-    /// look again; the lookups are one seek each in the
-    /// index on `kind`. What was seen is recorded only outside a transaction, which may be rolled
-    /// back.
-    fn held_hash(&self, sh: &Shared, schema: i64) -> Result<u64> {
-        let now = sh.watched_gen.load(Ordering::Acquire);
-        if now != self.watched_gen.get() && self.snapshot.get().is_none() {
-            *self.watched.borrow_mut() = lock(&sh.watched).clone();
-            self.watched_gen.set(now);
-            self.held_seen.set((-1, -1, -1, 0));
-        }
-        let watched = self.watched.borrow();
-        if watched.is_empty() {
-            return Ok(0);
-        }
-        let data: i64 = self
-            .statements
-            .take(&self.conn, "PRAGMA data_version")?
-            .query_row([], |r| r.get(0))?;
-        let sig = (schema, data, self.conn.total_changes() as i64);
-        let (a, b, c, hash) = self.held_seen.get();
-        if (a, b, c) == sig {
-            return Ok(hash);
-        }
-        use std::hash::{Hash, Hasher};
-        let held = catalog::held_of(&self.conn, &watched)?;
-        let hash = if held.is_empty() {
-            0
-        } else {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            held.hash(&mut h);
-            h.finish()
-        };
-        if self.conn.is_autocommit() {
-            self.held_seen.set((sig.0, sig.1, sig.2, hash));
-        }
-        Ok(hash)
-    }
-
-    /// Tell every connection what a mapping just read says to watch ([`Connection::held_hash`]).
-    fn watch(&self, sh: &Shared, mapping: &Mapping) {
-        let names = catalog::watched(mapping);
-        let mut shared = lock(&sh.watched);
-        if *shared != names {
-            *shared = names;
-            sh.watched_gen.fetch_add(1, Ordering::Release);
-        }
     }
 
     /// Run one Cypher statement on this connection, inside the open transaction if there is
@@ -5802,7 +5684,7 @@ impl Connection {
         // that waits for a statement to carry it stays
         // optional: a mapping that cannot be read (a declared table that is gone, which compile
         // recovers from for a DROP TABLE) gives no notice, and explain goes on
-        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref(), sh.open_graph)
+        let traversal = catalog::mapping(&self.conn, sh.declared.as_ref())
             .ok()
             .and_then(|m| catalog::traversal_notice(&self.conn, &m, sh.declared.as_ref()).ok())
             .flatten();
@@ -5942,13 +5824,8 @@ impl Connection {
                 if let Some(m) = held {
                     return Ok(m);
                 }
-                let m = Arc::new(catalog::mapping(
-                    &self.conn,
-                    sh.declared.as_ref(),
-                    sh.open_graph,
-                )?);
+                let m = Arc::new(catalog::mapping(&self.conn, sh.declared.as_ref())?);
                 self.note_traversal(sh, &m)?;
-                self.watch(sh, &m);
                 *lock(&sh.mapping) = Some((version, m.clone()));
                 Ok(m)
             } else {
@@ -5962,7 +5839,6 @@ impl Connection {
                 Ok(Arc::new(catalog::mapping(
                     &self.conn,
                     sh.declared.as_ref(),
-                    sh.open_graph,
                 )?))
             }
         };

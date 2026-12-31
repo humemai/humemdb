@@ -221,7 +221,7 @@ pub(super) fn plan<'a>(
     names: &str,
     returning: bool,
 ) -> Option<Upsert> {
-    if returning || !typer.b.open_labels.is_empty() {
+    if returning {
         return None;
     }
     let (unwind, rest) = match clauses {
@@ -289,7 +289,6 @@ pub(super) fn ordinary(mapping: &Mapping, index: usize) -> bool {
     let source = &mapping.nodes[index];
     !mapping.may_have_trigger(std::iter::once(source.table.as_str()))
         && mapping.dynamic_of(index).is_none()
-        && !mapping.is_open_table(&source.table)
 }
 
 fn merge<'a>(
@@ -599,8 +598,7 @@ fn removed<'a>(
     {
         return None;
     }
-    // a relationship that the row holds itself (a foreign key from it) or that lives in the open
-    // graph's edge table is found by the steps
+    // a relationship that the row holds itself (a foreign key from it) is found by the steps
     let table = |o: &RelationshipOrigin| {
         let (RelationshipOrigin::Table { table, .. } | RelationshipOrigin::ForeignKey { table }) =
             o;
@@ -613,7 +611,7 @@ fn removed<'a>(
         let own = matches!(r.origin, RelationshipOrigin::ForeignKey { .. })
             && table(&r.origin).eq_ignore_ascii_case(&source.table)
             && [&r.from, &r.to].iter().any(|e| super::own_end(e, source));
-        touches && (own || table(&r.origin) == crate::open_graph::EDGE_TABLE)
+        touches && own
     }) {
         return None;
     }

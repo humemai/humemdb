@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
 fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
@@ -163,8 +163,13 @@ fn a_null_list_is_no_row_to_unwind_and_nothing_to_create() {
 }
 
 #[test]
-fn a_property_nobody_declared_keeps_its_type_in_the_open_graph() {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+fn a_dynamic_property_keeps_its_type() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE Thing(id INTEGER PRIMARY KEY, props TEXT);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (Thing PROPERTIES (id) DYNAMIC PROPERTIES (props))",
+    )
+    .unwrap();
     db.cypher(
         "CREATE (:Thing {id: 1, flag: true, n: 1, s: '3', tags: ['a']}), \
          (:Thing {id: 2, flag: false, n: 2, s: 'x'})",

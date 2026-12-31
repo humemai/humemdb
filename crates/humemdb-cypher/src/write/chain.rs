@@ -102,6 +102,7 @@ fn cuts(clauses: &[Clause]) -> Vec<usize> {
 /// The program of a statement that goes on after it writes; `None` for any other write.
 pub(super) fn compile(
     text: &str,
+    tree: &crate::syntax::ast::Query,
     bound: &Bound,
     mapping: &Mapping,
     dialect: Dialect,
@@ -139,6 +140,7 @@ pub(super) fn compile(
         }
         let compiled = compile_part(
             text,
+            tree,
             bound,
             &part,
             mapping,

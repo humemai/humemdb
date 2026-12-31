@@ -73,8 +73,8 @@ class AsyncConnection:
         self._lock = asyncio.Lock()
         self._transaction = None
         self._snapshot = ContextVar("humemdb_snapshot", default=None)
-        # Keep each cleanup task alive until the snapshot ends, even if its caller is cancelled.
-        self._snapshots: dict[asyncio.Event, asyncio.Task | None] = {}
+        # A completion future survives cancellation of the calling task.
+        self._snapshots: set[asyncio.Future] = set()
         self._mine = ContextVar("humemdb_transaction", default=None)
 
     async def _open(self) -> "AsyncConnection":
@@ -124,6 +124,8 @@ class AsyncConnection:
         # A generator can leave a dead mark. Tasks explicitly sharing one Context
         # can also have overlapping snapshots and finish in either order.
         while current:
+            while current.previous and current.previous.transaction is None:
+                current.previous = current.previous.previous
             if current.transaction is not None and (owner is None or current.owner is owner):
                 return current
             current = current.previous
@@ -243,34 +245,41 @@ class AsyncConnection:
             self._cleanup = ThreadPoolExecutor(_SNAPSHOTS, thread_name_prefix="humemdb-end")
         pending = self._threads.submit(self._connection._begin_read)
         opened = asyncio.wrap_future(pending)
-        done = asyncio.Event()
-        self._snapshots[done] = None
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+        self._snapshots.add(done)
 
-        def finish():
-            done.set()
-            del self._snapshots[done]
-
-        async def end(commit, original=None):
-            try:
-                # Cancellation may have arrived after the worker began but before the task
-                # received the ID. Wait for that reply before releasing the snapshot.
-                transaction = await opened
-                await asyncio.get_running_loop().run_in_executor(
-                    self._cleanup, self._connection._end_read, transaction, commit
-                )
-            except BaseException as error:
-                if original is None:
-                    return error
-                if error is not original:
-                    original.add_note(f"Could not confirm snapshot rollback: {error}")
-            finally:
-                finish()
+        def finish(error=None):
+            self._snapshots.remove(done)
+            done.set_result(error)
 
         def start_end(commit, original=None):
-            task = asyncio.create_task(end(commit, original))
-            if not done.is_set():
-                self._snapshots[done] = task
-            return task
+            # A shutdown may cancel every task before a new cleanup task even starts.
+            # Chain the requests directly so close() can still wait for the reply.
+            def failed(error):
+                if original is not None and error is not original:
+                    original.add_note(f"Could not confirm snapshot rollback: {error}")
+                finish(error)
+
+            def ended(reply):
+                try:
+                    reply.result()
+                except BaseException as error:
+                    failed(error)
+                else:
+                    finish()
+
+            def ready(begin):
+                try:
+                    transaction = begin.result()
+                    reply = loop.run_in_executor(self._cleanup, self._connection._end_read, transaction, commit)
+                except BaseException as error:
+                    failed(error)
+                else:
+                    reply.add_done_callback(ended)
+
+            opened.add_done_callback(ready)
+            return done
 
         abandoned = False
 
@@ -324,7 +333,7 @@ class AsyncConnection:
     async def close(self) -> None:
         if self._in_transaction() or self._active_snapshot():
             raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
-        if self._closing is not None:
+        if self._closing is not None and not self._closing.cancelled():
             return await asyncio.shield(self._closing)
         if self._closed or self._connection is None:
             self._closed = True
@@ -336,11 +345,7 @@ class AsyncConnection:
     async def _finish_close(self):
         # the transaction of another task, and the calls that run, end first
         while self._snapshots:
-            done, cleanup = next(iter(self._snapshots.items()))
-            if cleanup is None:
-                await done.wait()
-            else:
-                await cleanup
+            await asyncio.shield(next(iter(self._snapshots)))
         async with self._turn():
             self._closed = True
 

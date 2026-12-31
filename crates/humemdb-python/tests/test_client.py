@@ -814,6 +814,9 @@ def test_snapshot_tasks_sharing_one_context_keep_their_own_views(running):
                     second.set()
                     await finished.wait()
                     assert (await conn.read("SELECT id FROM t")).fetchall() == [(1,)]
+                    # The older scope ended out of order. Do not retain it behind
+                    # the live scope when these tasks keep taking turns.
+                    assert conn._snapshot.get().previous is None
 
             shared = contextvars.Context()
             async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
@@ -821,6 +824,22 @@ def test_snapshot_tasks_sharing_one_context_keep_their_own_views(running):
                 await first.wait()
                 await conn.execute("INSERT INTO t VALUES (1)")
                 tasks.create_task(later(), context=shared)
+
+    asyncio.run(run())
+
+
+def test_close_can_retry_after_cancelling_all_tasks():
+    async def run():
+        conn = await humemdb.connect_async(":memory:")
+        async with conn._lock:
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert conn._closing is not None
+            conn._closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+        await conn.close()
+        assert conn._closed
 
     asyncio.run(run())
 

@@ -27,7 +27,7 @@ Measured on `main` at `a7240357`. The corpus has 15 statements and one fragment 
 |---|---|---|---|---|
 | LangChain `_get_rel_import_query`, base label | `merge.relationship` | nothing | yes | yes |
 | LangChain `_get_rel_import_query`, no base label | `merge.node`, `merge.relationship` | nothing on one `DYNAMIC LABEL` table | yes | yes |
-| cognee `add_edges` | `merge.relationship` | nothing | yes, where one relationship table fits the ends ([below](#the-variable-that-yield-binds)) | no: its nodes have two labels |
+| cognee `add_edges` | `merge.relationship` | nothing on a declared graph; on the open graph, `SET rel += edge.properties` | yes, where one relationship table fits the ends ([below](#the-variable-that-yield-binds)) | no: that `SET`, and cognee's nodes, made by its other statements, have two labels |
 | LlamaIndex `upsert_relations` | `merge.relationship` | `ON CREATE SET source:Chunk` | yes, with `SET n:Label` | no: two labels |
 | cognee `add_node` | `addLabels` | `apoc.coll.toSet` (item 2); a list built from a value of the row, set directly or passed through `WITH` | no | no: two labels |
 | cognee `add_nodes` | `addLabels` | the same | no | no: two labels |
@@ -57,7 +57,7 @@ The behaviour is APOC's, from its Apache-2.0 source ([`Merge.java`](https://gith
 - `apoc.merge.relationship(start, type, identProps, onCreateProps, end, onMatchProps)` is the same for a relationship. An empty or null type is an error; `identProps` may be empty.
 - `apoc.create.addLabels(nodes, labels)` adds the labels and keeps the ones there.
 
-So the two `merge` calls are `MERGE` with two things that Cypher as built does not have: a name that is a value, and a property map that is a value in `ON CREATE SET` and `ON MATCH SET`. The second is refused today (`write.merge.rel`: write it property by property). One mechanism gives both the procedures and the plain clause.
+So the two `merge` calls are `MERGE` with two things that Cypher as built does not have: a name that is a value, and a property map that is a value in `ON CREATE SET`. `ON MATCH SET r += $map` runs today for keys that are columns; `ON CREATE SET r += $map` is refused (`write.merge.rel`: write it property by property). The one mechanism to add, the map in the insert, gives both the procedures and the plain clause.
 
 | | table with a fixed label or type | `DYNAMIC LABEL` table | open graph |
 |---|---|---|---|
@@ -71,7 +71,7 @@ On a declared graph it is refused, with the message `MERGE` gives today, which n
 
 ### Rows of several types
 
-The compiler knows the two node tables, so it knows the relationship tables that can apply. The statement carries one write for each, and the runner picks by the exact value of the type on each row, in row order. A value that matches none refuses the statement. In the open graph there is one write, and the type is a bound value of `kind`.
+The compiler knows the two node tables, so it knows the relationship tables that can apply. The statement carries one write for each, and the runner picks by the exact value of the type on each row, in row order. A value that matches none refuses the statement. With `open_graph=True` the statement carries the same writes for the declared types and one more for the open relationships, which takes every other value and binds it as `kind`. A declared type never goes to the open tables.
 
 `merge.node` with a different label on each row does not get this for separate node tables: the next call would not know the table of `source`. It runs on one table, a `DYNAMIC LABEL` one or the open graph.
 
@@ -81,7 +81,7 @@ In the two LangChain statements and in `upsert_relations`, nothing reads `rel` a
 
 ### Property maps
 
-`identProps` is written out in the corpus (`{id: row.source}`), and its keys pick the key or unique constraint as `MERGE` does. `onCreateProps` and `onMatchProps` are values of the row. The runner writes them key by key: a key that is a column goes into it, another goes into the `DYNAMIC PROPERTIES` column, and a table with neither refuses it, with the `ALTER TABLE` to run. This lifts, for these calls, the rule that a JSON column takes a key only from a map written in the statement, so each value's type is taken from the value at run time. `onCreateProps` goes into the insert. A non-empty `onMatchProps` needs a relationship table with a key of one column. A relationship held by a foreign key takes empty maps only.
+`identProps` is written out in the corpus (`{id: row.source}`), and its keys pick the key or unique constraint as `MERGE` does. `onCreateProps` and `onMatchProps` are values of the row. The runner writes them key by key: a key that is a column goes into it, another goes into the `DYNAMIC PROPERTIES` column, and a table with neither refuses it, with the `ALTER TABLE` to run. A plain `SET rel += map` after the call keeps today's rule. This lifts, for these calls, the rule that a JSON column takes a key only from a map written in the statement, so each value's type is taken from the value at run time. `onCreateProps` goes into the insert. A non-empty `onMatchProps` needs a relationship table with a key of one column. A relationship held by a foreign key takes empty maps only.
 
 The other rules of [`MERGE`](../cypher.md#merge-of-a-node) stay. One of them will show in real data: rows that merge one new entity with different `onCreateProps` are refused, where Neo4j keeps the first. LLM extraction repeats triples, so this needs a decision when it is built.
 
@@ -113,7 +113,7 @@ A `DYNAMIC LABEL` or `DYNAMIC PROPERTIES` column and the open graph keep names i
 | step | touches | new mechanism | gains |
 |---|---|---|---|
 | `meta.data` | `resolve.rs` (a second kind of procedure), the renderer, `mapping.rs` (rows from the mapping, bound as values), docs, conformance cases | none in the runner | 6 |
-| `merge.relationship` | `resolve.rs`, `write/merging.rs`, `write/linking.rs`, the runner in `crates/humemdb`, `open_graph.rs` | a map value in `ON CREATE SET` and `ON MATCH SET`; one write per type, picked by row; `MERGE` of an open relationship by properties | LangChain base label, cognee `add_edges` |
+| `merge.relationship` | `resolve.rs`, `write/merging.rs`, `write/linking.rs`, the runner in `crates/humemdb`, `open_graph.rs` | a map value in `ON CREATE SET`, and keys of a JSON column taken from a value; one write per type, picked by row; `MERGE` of an open relationship by properties | LangChain base label, cognee `add_edges` |
 | `SET n:Label` and `addLabels` | `resolve.rs`, `write.rs` | an update of the label column that refuses a second label | LlamaIndex `upsert_relations` |
 | `merge.node` | `resolve.rs`, `write/merging.rs` | a label that is a value | LangChain without base label and its node import |
 

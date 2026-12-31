@@ -902,6 +902,16 @@ fn properties(m: &Mapping, vars: &[Var], v: VarId) -> Vec<(String, Type)> {
     out
 }
 
+/// Which expression supplies the value, without skipping evaluation of the rest.
+fn literal_list_end(e: &Expr) -> Option<(&Expr, &[Expr])> {
+    let Expr::Call(f, args) = e else { return None };
+    match (f, args.as_slice()) {
+        (Func::Head, [Expr::List(xs)]) => Some((xs.first()?, xs)),
+        (Func::Last, [Expr::List(xs)]) => Some((xs.last()?, xs)),
+        _ => None,
+    }
+}
+
 /// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
 /// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
 fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
@@ -923,6 +933,23 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
             _ => Type::Any,
         },
         Expr::Map(es) => entry(es).unwrap_or(Type::Null),
+        Expr::Call(Func::Head | Func::Last, _) if crate::temporal::DATE_PARTS.contains(&key) => {
+            // Only refine the previously ambiguous case. Keep nested and untyped
+            // values out: the JSON list may erase a date inside them.
+            if let Some((Expr::Map(es), xs)) = literal_list_end(base)
+                && es.iter().all(|(_, v)| {
+                    matches!(
+                        v,
+                        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
+                    )
+                })
+                && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
+            {
+                entry(es).unwrap_or(Type::Null)
+            } else {
+                Type::Any
+            }
+        }
         Expr::MapProjection(v, all, es) => match entry(es) {
             Some(t) => t,
             None if *all => prop(*v),
@@ -4403,22 +4430,13 @@ impl Resolver<'_> {
                     // literal, only a map literal or a known temporal type settles the question.
                     // Keep the entire list in the plan so all its elements still evaluate.
                     let (temporal, other) = if temporal && other && date_part {
-                        let selected = match &b {
-                            Expr::Call(f, args) => match (f, args.as_slice()) {
-                                (Func::Head, [Expr::List(xs)]) => xs.first(),
-                                (Func::Last, [Expr::List(xs)]) => xs.last(),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        match selected {
-                            // A mixed temporal value in a map can lose its type in the list.
-                            Some(Expr::Map(entries))
-                                if !entries.iter().any(|(_, v)| self.dated(v).0) =>
+                        match literal_list_end(&b) {
+                            Some((Expr::Map(_), _))
+                                if key_type(self.m, &self.vars, &b, &key.text) != Type::Any =>
                             {
                                 (false, true)
                             }
-                            Some(x)
+                            Some((x, _))
                                 if type_of(self.m, &self.vars, x).is_temporal()
                                     && !self.carries_dynamic(x) =>
                             {

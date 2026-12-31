@@ -1144,6 +1144,8 @@ fn literal_list_date_parts_keep_null_types_and_refuse_ambiguous_values() {
     for q in [
         "MATCH (e:E) RETURN head([e, e.at]).day",
         "MATCH (e:E {n: 1}) RETURN head([{year: coalesce(e.day, e.at)}, e.at]).year.month",
+        "MATCH (e:E {n: 1}) RETURN head([{year: {at: coalesce(e.day, e.at)}}, e.at]).year.at.month",
+        "MATCH (e:E) WITH e, CASE WHEN e.n = 1 THEN {month: 1} ELSE e.at END AS v RETURN head([{year: v}, e.at]).year.month",
         "MATCH (e:E) WITH e, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END AS v RETURN head([v, e.at]).year",
         "MATCH (e:E) RETURN last([e.at, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END]).year",
     ] {
@@ -1164,4 +1166,16 @@ fn literal_list_date_parts_keep_null_types_and_refuse_ambiguous_values() {
         column(&db, "MATCH (e:E) WHERE e.n IS NULL RETURN e.n", &[]),
         "null"
     );
+}
+
+#[test]
+fn the_selected_map_entry_keeps_its_scalar_type() {
+    let db = days();
+    let err = db
+        .cypher(
+            "MATCH (e:E) RETURN head([{year: 'abc'}, e.at]).year.month",
+            &[],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("InvalidArgumentType"), "{err}");
 }

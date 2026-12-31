@@ -4688,9 +4688,10 @@ impl Resolver<'_> {
                 for (k, v) in entries {
                     let value = self.expr(v, agg)?;
                     // as in Neo4j, the last value of a repeated key is the only one read
+                    // (an aggregate stays, since it decides the grouping of the rows)
                     match out.iter_mut().find(|(key, _)| *key == k.text) {
-                        Some(entry) => entry.1 = value,
-                        None => out.push((k.text.clone(), value)),
+                        Some(entry) if !has_aggregate(&entry.1) => entry.1 = value,
+                        _ => out.push((k.text.clone(), value)),
                     }
                 }
                 Expr::Map(out)
@@ -5506,7 +5507,7 @@ impl Resolver<'_> {
         if *e == Expr::Null {
             return Some(Expr::Null);
         }
-        if self.dated(e) == (true, false) {
+        if self.only_dates(e) {
             let part = Expr::Str(key.into());
             return Some(Expr::Call(Func::DatePart, vec![e.clone(), part]));
         }
@@ -5522,25 +5523,33 @@ impl Resolver<'_> {
                 };
                 Some(Expr::Case(subject.clone(), branches, otherwise))
             }
-            // the first value that is not null, and not the first that has the key
+            // A date that is not null has each part, so coalesce() of the parts picks as
+            // coalesce() of the values does, when only the last value can be a map. A map is
+            // never null, so what follows one is not reached.
             Expr::Call(Func::Coalesce, args) => {
-                let (last, first) = args.split_last()?;
-                let branches = first
+                let map = args.iter().position(|x| matches!(x, Expr::Map(_)));
+                let args = &args[..map.map_or(args.len(), |at| at + 1)];
+                let (_, before) = args.split_last()?;
+                if !before
                     .iter()
-                    .map(|x| Some((Expr::IsNull(true, Box::new(x.clone())), read(x)?)))
-                    .collect::<Option<Vec<_>>>()?;
-                let last = read(last)?;
-                Some(if branches.is_empty() {
-                    last
-                } else {
-                    Expr::Case(None, branches, Some(Box::new(last)))
-                })
+                    .all(|x| *x == Expr::Null || self.only_dates(x))
+                {
+                    return None;
+                }
+                let parts = args.iter().map(read).collect::<Option<_>>()?;
+                Some(Expr::Call(Func::Coalesce, parts))
             }
             Expr::Map(entries) if entries.iter().all(|(_, x)| is_literal(x)) => {
                 Some(Expr::Field(Box::new(e.clone()), key.into()))
             }
             _ => None,
         }
+    }
+
+    /// Whether `e` is a date or a datetime wherever it is not null. A dynamic property under a
+    /// name that a table declares as a date may hold anything.
+    fn only_dates(&self, e: &Expr) -> bool {
+        self.dated(e) == (true, false) && !self.carries_dynamic(e)
     }
 
     fn carries_dynamic(&self, value: &Expr) -> bool {

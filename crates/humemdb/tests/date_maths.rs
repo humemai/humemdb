@@ -889,7 +889,7 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
         let q = format!("MATCH (e:E) RETURN {of} ORDER BY e.n");
         assert_eq!(column(&db, &q, &[]), want, "{q}");
     }
-    // the value is only tested for null on the way to the comparison
+    // every value is a part of a date or a literal, so the comparison is one of numbers
     let q =
         "MATCH (e:E) WHERE coalesce(e.day, e.at, {year: 1}).year = 2026 RETURN e.n ORDER BY e.n";
     assert_eq!(column(&db, q, &[]), "1 2 3 5");
@@ -897,6 +897,27 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     let q = "MATCH (e:E) RETURN coalesce(e.day, {year: e.n}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("every row"), "{err}");
+}
+
+// what a CASE tests is not compared as a number with what it is compared with
+#[test]
+fn a_null_column_in_the_test_of_a_case_keeps_the_row() {
+    let db = days();
+    db.execute("UPDATE event SET n = NULL WHERE n = 3", &[])
+        .unwrap();
+    for of in [
+        "CASE WHEN e.n IS NULL THEN {year: 2001} ELSE e.day END.year",
+        "CASE WHEN e.n IS NULL THEN 2001 ELSE 2026 END",
+        "CASE e.n WHEN 1 THEN 2026 ELSE 2001 END",
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n IS NULL AND {of} > 2000 RETURN 1");
+        assert_eq!(column(&db, &q, &[]), "1", "{q}");
+    }
+    // an ordering in the test still reads a number column that holds text as null
+    db.execute("UPDATE event SET n = 'x' WHERE n IS NULL", &[])
+        .unwrap();
+    let q = "MATCH (e:E) WHERE CASE WHEN e.n > 0 THEN 1 ELSE 2 END > 1 RETURN count(*)";
+    assert_eq!(column(&db, q, &[]), "1", "{q}");
 }
 
 #[test]
@@ -909,6 +930,9 @@ fn a_repeated_key_of_a_map_takes_its_last_value() {
     ] {
         assert_eq!(column(&db, q, &[]), "2", "{q}");
     }
+    // the aggregate under the first one still makes one row
+    let q = "MATCH (e:E) RETURN {a: count(*), a: 2}.a";
+    assert_eq!(db.cypher(q, &[]).unwrap().to_values().len(), 1, "{q}");
 }
 
 // a map keeps the type of a date entry through WITH and another map (#974)

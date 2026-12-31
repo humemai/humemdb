@@ -171,6 +171,14 @@ fn a_side_is_not_computed_twice() {
     ] {
         assert_eq!(rows(&db, query), [[want]], "{query}");
     }
+    // a sort key names the column of an aggregate
+    let query = "MATCH (i:item {id: 2}) RETURN i.x AS v, count(*) AS c \
+                 ORDER BY (CASE WHEN v > 0 THEN v ELSE 0 END) > c";
+    assert_eq!(
+        rows(&db, query),
+        [[Value::Integer(5), Value::Integer(1)]],
+        "{query}"
+    );
     let mut value = "i.x".to_string();
     let mut lengths = Vec::new();
     for _ in 0..8 {

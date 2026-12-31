@@ -68,6 +68,7 @@ class AsyncConnection:
         self._cleanup = None
         self._closed = False
         self._closing = None
+        self._shutdown = None
         # of a file: one transaction or one call at a time. A task, and the tasks it starts, is in
         # the transaction whose mark it holds
         self._lock = asyncio.Lock()
@@ -300,6 +301,8 @@ class AsyncConnection:
             scope.owner.add_done_callback(owner_finished)
             try:
                 yield
+                if scope.owner is not asyncio.current_task():
+                    raise refusal(humemdb.ProgrammingError, "snapshot must end in the task that opened it", "misuse")
             finally:
                 # Invalidate the owner's scope before awaiting a possibly cancelled end.
                 # A generator can be closed from a different task or context.
@@ -325,14 +328,15 @@ class AsyncConnection:
                 await asyncio.shield(cleanup)
             raise
         else:
-            if not abandoned:
-                error = await asyncio.shield(start_end(True))
-                if error is not None:
-                    raise error
+            error = await asyncio.shield(start_end(True))
+            if error is not None:
+                raise error
 
     async def close(self) -> None:
         if self._in_transaction() or self._active_snapshot():
             raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
+        if self._shutdown is not None:
+            return await asyncio.shield(self._shutdown)
         if self._closing is not None and not self._closing.cancelled():
             return await asyncio.shield(self._closing)
         if self._closed or self._connection is None:
@@ -346,8 +350,6 @@ class AsyncConnection:
         # the transaction of another task, and the calls that run, end first
         while self._snapshots:
             await asyncio.shield(next(iter(self._snapshots)))
-        async with self._turn():
-            self._closed = True
 
         def end():
             self._threads.shutdown()
@@ -356,4 +358,9 @@ class AsyncConnection:
                 self._cleanup.shutdown()
             self._connection.close()
 
-        await asyncio.to_thread(end)
+        async with self._turn():
+            # A shutdown sweep can cancel _finish_close while end is still queued.
+            # A later close must wait for that same operation.
+            self._shutdown = asyncio.get_running_loop().run_in_executor(None, end)
+            self._closed = True
+        await asyncio.shield(self._shutdown)

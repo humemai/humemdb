@@ -844,6 +844,46 @@ def test_close_can_retry_after_cancelling_all_tasks():
     asyncio.run(run())
 
 
+def test_close_rejoins_queued_shutdown_after_task_cancellation():
+    async def run():
+        conn = await humemdb.connect_async(":memory:")
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        release = threading.Event()
+        busy = loop.run_in_executor(None, release.wait, 5)
+        try:
+            closing = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert conn._closed
+            conn._closing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+            retry = asyncio.create_task(conn.close())
+            await asyncio.sleep(0)
+            assert not retry.done()
+        finally:
+            release.set()
+            await busy
+        await retry
+        with pytest.raises(humemdb.ProgrammingError):
+            conn._connection.execute("SELECT 1")
+
+    asyncio.run(run())
+
+
+def test_snapshot_normal_exit_rejects_an_abandoned_block(running):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            block = conn.transaction(read_only=True)
+            await asyncio.create_task(block.__aenter__())
+            await asyncio.sleep(0)
+            with pytest.raises(humemdb.ProgrammingError, match="task that opened"):
+                await block.__aexit__(None, None, None)
+
+    asyncio.run(run())
+
+
 def test_snapshot_teardown_can_move_between_threads(remote):
     block = remote.transaction(read_only=True)
     block.__enter__()

@@ -834,34 +834,29 @@ fn every_column(
     name: &str,
     test: impl Fn(&str, &str) -> bool,
 ) -> bool {
-    let found: Vec<bool> = match &vars[v].kind {
-        VarKind::Node { labels } => labels
-            .iter()
-            .flat_map(|&i| {
-                let n = &m.nodes[i];
-                n.properties
-                    .iter()
-                    .filter(|p| p.name == name)
-                    .map(|p| test(&n.table, &p.column))
-            })
-            .collect(),
-        VarKind::Relationship { sources, .. } => sources
-            .iter()
-            .flat_map(|&i| {
-                let r = &m.relationships[i];
-                let table = match &r.origin {
-                    crate::mapping::RelationshipOrigin::Table { table, .. }
-                    | crate::mapping::RelationshipOrigin::ForeignKey { table } => table,
-                };
-                r.properties
-                    .iter()
-                    .filter(|p| p.name == name)
-                    .map(|p| test(table, &p.column))
-            })
-            .collect(),
-        VarKind::Value(_) => Vec::new(),
+    let mut found = false;
+    let mut check = |table: &str, properties: &[Property]| {
+        properties.iter().filter(|p| p.name == name).all(|p| {
+            found = true;
+            test(table, &p.column)
+        })
     };
-    !found.is_empty() && found.iter().all(|&b| b)
+    let all = match &vars[v].kind {
+        VarKind::Node { labels } => labels.iter().all(|&i| {
+            let n = &m.nodes[i];
+            check(&n.table, &n.properties)
+        }),
+        VarKind::Relationship { sources, .. } => sources.iter().all(|&i| {
+            let r = &m.relationships[i];
+            let table = match &r.origin {
+                RelationshipOrigin::Table { table, .. }
+                | RelationshipOrigin::ForeignKey { table } => table,
+            };
+            check(table, &r.properties)
+        }),
+        VarKind::Value(_) => false,
+    };
+    all && found
 }
 
 /// Whether a node variable may stand for a table with a `DYNAMIC PROPERTIES` column.
@@ -6297,6 +6292,23 @@ pub(crate) mod tests {
             },
             other => panic!("{q}: expected a refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn column_checks_need_a_match_and_stop_at_the_first_counterexample() {
+        let m = sample();
+        let b = bind("MATCH (:Person)-->(n) RETURN n.name").unwrap();
+        let n = b.vars.iter().position(|v| v.name == "n").unwrap();
+        assert!(!every_column(&b.vars, &m, n, "missing", |_, _| true));
+        // Only Person has an age. City contributes no column to the check.
+        assert!(every_column(&b.vars, &m, n, "age", |t, c| t == "Person" && c == "age"));
+        assert!(!every_column(&b.vars, &m, n, "name", |t, _| t == "Person"));
+        let calls = std::cell::Cell::new(0);
+        assert!(!every_column(&b.vars, &m, n, "name", |_, _| {
+            calls.set(calls.get() + 1);
+            false
+        }));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

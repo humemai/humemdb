@@ -132,7 +132,7 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 
 Start a read with `CALL ()` to use the rows of another read. Only its returned names are visible outside the braces. Give each expression a name with `AS`. An empty result gives no rows to the next clause.
 
-```cypher
+```text
 CALL () {
     MATCH (p:person) WHERE p.name STARTS WITH $head RETURN p
     UNION

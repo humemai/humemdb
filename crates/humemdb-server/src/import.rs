@@ -38,9 +38,9 @@ pub(crate) async fn import(
         receive(request.into_body(), server.request_limit, options),
     )
     .await
-    .map_err(|_| {
-        Failure::new("timeout", "the upload took too long; nothing was written").unread()
-    })??;
+    .map_err(|_| Failure::new("timeout", "the upload took too long; nothing was written"))
+    .and_then(|received| received)
+    .map_err(Failure::unread)?;
     let limits = server.limits.after(start);
     let result = server
         .write(move |s| {
@@ -100,8 +100,7 @@ async fn receive(
     limit: usize,
     options: Result<(bool, ImportOptions), Failure>,
 ) -> Result<(bool, ImportOptions, File), Failure> {
-    let too_large =
-        || Failure::new("too_large", format!("a request is at most {limit} bytes")).unread();
+    let too_large = || Failure::new("too_large", format!("a request is at most {limit} bytes"));
     if body.size_hint().lower() > limit as u64 {
         return Err(too_large());
     }

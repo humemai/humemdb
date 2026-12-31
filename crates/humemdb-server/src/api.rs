@@ -343,9 +343,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/v1/import", post(crate::import::import))
         .route("/v1/schema", get(schema_of))
         .route("/health", get(health))
-        .fallback(async || Failure::new("not_found", "there is no such route"))
+        .fallback(async || Failure::new("not_found", "there is no such route").unread())
         .method_not_allowed_fallback(async || {
-            Failure::new("method", "this route does not take this method")
+            Failure::new("method", "this route does not take this method").unread()
         })
         .layer(DefaultBodyLimit::max(server.request_limit))
         // in front of every route, also the two fallbacks
@@ -444,10 +444,11 @@ pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Fa
     let bytes = Bytes::from_request(request, &()).await.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             let limit = server.request_limit;
-            Failure::new("too_large", format!("a request is at most {limit} bytes")).unread()
+            Failure::new("too_large", format!("a request is at most {limit} bytes"))
         } else {
             Failure::invalid("the request did not arrive whole")
         }
+        .unread()
     })?;
     values::check_integers(&bytes)
         .map_err(|why| Failure::invalid(why).fix("for a float, write it with a point"))?;

@@ -356,6 +356,8 @@ fn a_refusal_of_an_unread_request_says_that_the_connection_closes() {
         ("/v1/sql", common::TOKEN, "413"),
         ("/v1/sql", "wrong", "401"),
         ("/v1/import?format=csv&table=t", READ, "403"),
+        ("/v1/nothing", common::TOKEN, "404"),
+        ("/v1/schema", common::TOKEN, "405"),
     ] {
         // two chunks of 128 bytes and no end of the body
         let request = format!(

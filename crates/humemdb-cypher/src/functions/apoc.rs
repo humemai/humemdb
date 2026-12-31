@@ -204,6 +204,12 @@ pub(super) fn clean(a: Arg<'_>) -> Result<Out, Raised> {
             continue;
         }
         let v = json::parse(value).map_err(refused)?;
+        // Neo4j writes a datetime as text in its own way, which is not the way it is kept in
+        if is_datetime(&v) && texts.iter().any(|t| starts_like_a_date(t)) {
+            return Err(refused(
+                "compare a datetime with a text in the host: apoc.map.clean() is not given a text that starts like a date beside a datetime",
+            ));
+        }
         if same.contains(&identity(&v, false)) || texts.contains(&shown(&v)) {
             continue;
         }
@@ -232,6 +238,18 @@ fn identity(v: &Value, numbers: bool) -> String {
         ),
         other => format!("{other:?}"),
     }
+}
+
+fn is_datetime(v: &Value) -> bool {
+    matches!(v, Value::Map(m) if m.len() == 1
+        && (m.contains_key("$datetime") || m.contains_key("$localdatetime")))
+}
+
+/// Whether `text` starts with a year and a hyphen.
+fn starts_like_a_date(text: &str) -> bool {
+    text.len() > 4
+        && text.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+        && text.as_bytes()[4] == b'-'
 }
 
 /// The text of a value as Java's `toString()` writes it, which `apoc.map.clean` compares with

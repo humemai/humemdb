@@ -1191,6 +1191,9 @@ fn type_of(m: &Mapping, vars: &[Var], e: &Expr) -> Type {
                 _ => Type::List(Box::new(Type::Any)),
             },
             Func::Apoc(Apoc::Flatten) => match t(&args[0]) {
+                list @ Type::List(_) if args[1] == Expr::Bool(true) => {
+                    Type::List(Box::new(element_of(list)))
+                }
                 Type::List(of) if matches!(*of, Type::List(_)) => *of,
                 Type::List(of) => Type::List(of),
                 _ => Type::List(Box::new(Type::Any)),
@@ -6296,7 +6299,15 @@ impl Resolver<'_> {
             let map = i == 0 && matches!(f, Apoc::RemoveKeys | Apoc::Clean);
             let t = type_of(self.m, &self.vars, arg);
             // APOC takes a node or a relationship for its map: its properties
-            if map && matches!(t, Type::Node | Type::Relationship) && matches!(arg, Expr::Var(_)) {
+            if map && matches!(t, Type::Node | Type::Relationship) {
+                if !matches!(arg, Expr::Var(v) if !matches!(self.vars[*v].kind, VarKind::Value(_)))
+                {
+                    return Err(self.refuse(
+                        "read.functions.scalar",
+                        args[i].span,
+                        "pass a node or relationship that a pattern binds, or its properties(): one out of a list is not read as a map",
+                    ));
+                }
                 *arg = Expr::Call(Func::Properties, vec![arg.clone()]);
                 continue;
             }
@@ -6323,8 +6334,68 @@ impl Resolver<'_> {
                 ));
             }
         }
+        // what is compared: toSet()'s list, and clean()'s values
+        let compared = match f {
+            Apoc::ToSet => Some(0),
+            Apoc::Clean => Some(2),
+            _ => None,
+        };
+        if let Some(i) = compared {
+            let entity = |x: &Expr| {
+                matches!(x, Expr::Var(v) if matches!(
+                    element_of(type_of(self.m, &self.vars, x)),
+                    Type::Node | Type::Relationship
+                ) || !matches!(self.vars[*v].kind, VarKind::Value(_)))
+            };
+            if carries(self.m, &self.vars, &out[i], &entity) {
+                return Err(self.refuse(
+                    "read.functions.scalar",
+                    args[i].span,
+                    "compare ids or properties, or use collect(DISTINCT x): a node or relationship in a list is compared by what it holds here, not by which one it is",
+                ));
+            }
+            // a list keeps no type for a date in it, which then equals its text
+            let dates_alone =
+                f == Apoc::ToSet && element_of(type_of(self.m, &self.vars, &out[i])).is_temporal();
+            if !dates_alone && self.bare_date(&out[i]) {
+                return Err(self.refuse(
+                    "read.functions.scalar",
+                    args[i].span,
+                    "keep dates and datetimes apart from other values: in a list here a date is not told from its text",
+                ));
+            }
+        }
         out.extend(recursive.map(Expr::Bool));
         Ok(Expr::Call(Func::Apoc(f), out))
+    }
+
+    /// Whether a date or datetime stands in a list that `e` builds, outside a map, which tags
+    /// it with its type.
+    fn bare_date(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Map(_) | Expr::MapProjection(..) => false,
+            Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Apoc(_), xs) => {
+                xs.iter().any(|x| self.bare_date(x))
+            }
+            Expr::Binary(_, a, b) => self.bare_date(a) || self.bare_date(b),
+            // collect() tags the dates it collects
+            Expr::Agg(Agg::Collect, _, Some(x)) => {
+                !type_of(self.m, &self.vars, x).is_temporal() && self.bare_date(x)
+            }
+            Expr::Case(_, bs, o) => {
+                bs.iter().any(|(_, x)| self.bare_date(x))
+                    || o.as_deref().is_some_and(|x| self.bare_date(x))
+            }
+            e => element_of(type_of(self.m, &self.vars, e)).is_temporal(),
+        }
+    }
+}
+
+/// The type inside every list of `t`.
+fn element_of(t: Type) -> Type {
+    match t {
+        Type::List(of) => element_of(*of),
+        t => t,
     }
 }
 

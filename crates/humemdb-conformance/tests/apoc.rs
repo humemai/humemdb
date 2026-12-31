@@ -316,3 +316,64 @@ fn what_apoc_fails_on_fails_and_other_forms_are_refused() {
         }
     }
 }
+
+#[test]
+fn set_removes_before_it_reads_types_and_vectors() {
+    // what removeKeys() removes is never read, and what clean() removes is not checked
+    for q in [
+        "UNWIND $rows AS row MATCH (m:Memo {id: row.id}) SET m += apoc.map.removeKeys(row, ['score', 'id'])",
+        "UNWIND $rows AS row MATCH (m:Memo {id: row.id}) SET m += apoc.map.clean(row, ['id'], ['none'])",
+        "UNWIND $rows AS row MATCH (m:Memo {id: row.id}) SET m += apoc.map.clean(row, ['id'], $drop)",
+    ] {
+        let db = db();
+        let params = json!({"rows": [{"id": 1, "name": "b", "score": "none"}], "drop": ["none"]});
+        match answer(&db, q, params) {
+            Response::Rows { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+        let row: (String, f64) = db
+            .query_row("SELECT name, score FROM memo", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("b".to_owned(), 1.0), "{q}");
+    }
+    // the keys and values are not read from what the statement changes
+    for q in [
+        "MATCH (m:Memo) SET m.note = 'b' SET m += apoc.map.clean($row, [], [m.note])",
+        "MATCH (m:Memo) SET m += apoc.map.clean($row, [m.note], [])",
+        "MATCH (m:Memo) SET m += apoc.map.removeKeys($row, $keys)",
+    ] {
+        match answer(&db(), q, json!({"row": {"name": "b"}, "keys": []})) {
+            Response::Refused { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn what_a_list_does_not_tell_apart_is_refused() {
+    for q in [
+        "MATCH (m:Memo) RETURN apoc.coll.toSet(collect(m)) AS x",
+        "MATCH (m:Memo) WITH collect(m) AS ms RETURN apoc.coll.toSet(ms) AS x",
+        "MATCH (m:Memo) RETURN apoc.coll.toSet([{n: m}]) AS x",
+        "MATCH (m:Memo) RETURN apoc.coll.toSet([m.due, '2026-01-01']) AS x",
+        "MATCH (m:Memo) RETURN apoc.coll.toSet(collect([m.due, '2026-01-01'])) AS x",
+        "MATCH (m:Memo) RETURN apoc.map.clean({a: '2026-01-01'}, [], [m.due]) AS x",
+        "MATCH (m:Memo) UNWIND [m] AS x RETURN apoc.map.clean(x, [], []) AS p",
+        "RETURN apoc.map.clean({t: localdatetime('2026-01-01T12:34:56')}, [], ['2026-01-01T12:34:56']) AS x",
+    ] {
+        match answer(&db(), q, json!({})) {
+            Response::Refused { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+    check(&[(
+        "toInteger(head(apoc.coll.flatten([[[1]]], true)))",
+        json!(1),
+    )]);
+    assert_eq!(
+        one("MATCH (m:Memo) RETURN apoc.coll.toSet(collect(m.due)) AS x"),
+        json!([{"$date": "2026-01-01"}])
+    );
+}

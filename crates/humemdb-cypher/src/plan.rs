@@ -17,8 +17,8 @@ use crate::mapping::{
     ValueType,
 };
 use crate::resolve::{
-    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
-    UnaryOp, VarId, VarKind, VectorRead,
+    Agg, Apoc, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step,
+    Type, UnaryOp, VarId, VarKind, VectorRead,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::Form;
@@ -1191,6 +1191,9 @@ pub(crate) enum Keep<'a> {
     Vector(Box<Keep<'a>>, Packed, Option<VarId>),
     /// The bytes that a key of a map gives, packed from the JSON list of them to a blob.
     Bytes(Box<Keep<'a>>),
+    /// An entry of a parameter's map (the map and the path of keys), null where
+    /// `apoc.map.clean()` with these values removes it (#1285).
+    Cleaned(Box<Keep<'a>>, &'a Expr, Vec<&'a str>, &'a Expr),
 }
 
 /// A value that a write computes while it runs, from the held row and the tables as they are.
@@ -1273,6 +1276,33 @@ pub(crate) fn plan_write(
                 match target {
                     Some(t) => null_if_absent(&p.layout(*t)?.id.clone(), packed),
                     None => packed,
+                }
+            }
+            // the entry, where `apoc.map.clean()` leaves it in a map of it alone
+            Keep::Cleaned(inner, base, path, values) => {
+                let key = path.last().copied().unwrap_or_default();
+                let entry = Expr::Field(
+                    Box::new(path[..path.len() - 1].iter().fold((*base).clone(), |b, k| {
+                        Expr::Field(Box::new(b), (*k).to_owned())
+                    })),
+                    key.to_owned(),
+                );
+                let alone = Expr::Call(
+                    Func::Apoc(Apoc::Clean),
+                    vec![
+                        Expr::Map(vec![(key.to_owned(), entry)]),
+                        Expr::List(Vec::new()),
+                        (*values).clone(),
+                    ],
+                );
+                let left = SExpr::Call(
+                    SqlFn::JsonType,
+                    vec![p.value(&alone)?, SExpr::Str(keys_path(&[key]))],
+                );
+                SExpr::Case {
+                    subject: None,
+                    branches: vec![(SExpr::IsNull(true, Box::new(left)), kept(p, inner)?)],
+                    otherwise: None,
                 }
             }
             Keep::Bytes(inner) => SExpr::Call(SqlFn::BytesBlob, vec![kept(p, inner)?]),

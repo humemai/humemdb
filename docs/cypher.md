@@ -222,7 +222,7 @@ print(result.data())
 [{'kept': {'name': 'Ada'}, 'cleaned': {'title': 'x'}, 'distinct_values': ['b', 'a', 1], 'flat': [1, 2, 3]}]
 ```
 
-After `SET n +=`, `apoc.map.clean()` and `apoc.map.removeKeys()` also take a parameter, a row of `UNWIND $rows AS row`, or one key of either. The keys that are left are written, and the others leave their properties as they are:
+After `SET n +=`, `apoc.map.clean()` and `apoc.map.removeKeys()` also take a parameter, a row of `UNWIND $rows AS row`, or one key of either. The keys that are left are written, and the others leave their properties as they are. There, the keys to remove are a list of strings written out, and the values a list written out or a parameter:
 
 ```python
 conn.cypher(
@@ -236,7 +236,7 @@ print(conn.cypher("MATCH (p:person {id: 1}) RETURN p.name AS name").data())
 [{'name': 'Ada'}]
 ```
 
-Refused: `SET n = apoc.map.clean(...)` and `removeKeys()` there, `{recursive: true}` after `SET`, and a second argument of `apoc.coll.flatten()` or a third of `apoc.map.removeKeys()` that is not written out in the statement. `SET n.p =` takes `apoc.coll.toSet()` of a list written out or of a parameter, and not yet of a column, nor `apoc.coll.flatten()`. Every other `apoc.` name is refused.
+Refused: `SET n = apoc.map.clean(...)` and `removeKeys()` there, `{recursive: true}` after `SET`, and a second argument of `apoc.coll.flatten()` or a third of `apoc.map.removeKeys()` that is not written out in the statement. `SET n.p =` takes `apoc.coll.toSet()` of a list written out or of a parameter, and not yet of a column, nor `apoc.coll.flatten()`. Also refused, where the answer here would not be APOC's: a node or relationship in the list of `apoc.coll.toSet()` or among the values of `apoc.map.clean()` (use `collect(DISTINCT n)`, or compare ids), a date or datetime in one list with other values there, and a datetime that `clean()` would compare with a text that starts like a date. Every other `apoc.` name is refused.
 
 ## Lists: comprehensions and list predicates
 

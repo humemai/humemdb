@@ -119,7 +119,7 @@ A recursive term cannot read the rows already settled (SQLite allows one referen
 - `humemdb-cypher`: the loop as plain Rust that takes the neighbours from a closure, as its other functions are plain Rust that the host registers. The plan reuses what `shortestPath` uses to turn the mapping into relationship sources (`reach_edges`) and its refusals, and renders one neighbour `SELECT` (a `UNION ALL` over the sources) that the traversal indexes serve.
 - The host: a table-valued function `humemdb_cheapest(neighbour_sql, start key, end key)`, as `humemdb_vector_search` is one. It prepares the lookup on the connection that runs the statement, so it sees the open transaction, and the result composes with the clauses after it. It takes only a read-only statement and is refused in views and triggers. The conformance runner registers it too.
 - The statement stays on SQLite, as a walk does.
-- The queue and the settled nodes live in Rust memory, one entry for each node reached. The loop must poll the interrupt of the statement.
+- The queue and the settled nodes live in Rust memory. The best cost and the previous step are one entry for each node reached. The queue is a plain binary heap that gets an entry each time a node's cost improves and drops stale ones when they leave it, so it holds at most one entry for each relationship read. The loop must poll the interrupt of the statement.
 
 Two pull requests: `weight` first (compiler, function, refusals, tests, docs, support matrix), then `path`, which has to read the nodes and relationships of the path into the same value that a bounded named path returns. Until the second, `YIELD path` is refused.
 
@@ -128,7 +128,7 @@ Two pull requests: `weight` first (compiler, function, refusals, tests, docs, su
 | case | result |
 |---|---|
 | zero weight, cycles, self loops, parallel relationships | allowed; the search ends, since a node is settled once |
-| negative weight | error |
+| negative weight, anywhere in a listed type | error, before the search |
 | null or missing weight (SQLite stores `NaN` as null) | error |
 | text or blob in a weight column | error |
 | infinite weight, or a sum that becomes infinite | error |
@@ -140,7 +140,16 @@ Two pull requests: `weight` first (compiler, function, refusals, tests, docs, su
 | hop limit | none: the procedure has no argument for it |
 | type of `weight` | always a float, as in APOC; integers are added as doubles, exact up to 2^53, so there is no integer overflow |
 
-A weight is checked when the search reads its relationship: every relationship that leaves a settled node in a listed direction. A bad weight that the search never reads does not fail the statement. The checks are in the loop, since SQLite would go on silently:
+A negative weight needs a test of its own, before the search. The search stops when it reaches the end, so it can miss a negative relationship further on and return a cost that is not the minimum: with `s→t` 1, `s→x` 2, and `x→t` -5 the loop gives 1, and the minimum is -3. So the program starts with a check step, as searches already do, in the savepoint of the statement: `SELECT 1 FROM <table> WHERE <weight> < 0 LIMIT 1` for each listed type, over the whole table. One negative weight anywhere in a listed type fails the statement, also where no path goes. Without an index on the weight this reads the table once for each statement; with one it is one lookup. HumemDB does not make that index by itself.
+
+The test `SELECT 1 FROM e WHERE w < 0 LIMIT 1` over 100,000 relationships:
+
+|  | VM instructions | plan | negative weights |
+|---|---|---|---|
+| no index on the weight | 300,008 | SCAN e | none |
+| index on the weight | 10 | SEARCH e USING COVERING INDEX e_w (w<?) | none |
+
+The other bad values are checked when the search reads their relationship (every relationship that leaves a settled node in a listed direction). One that it never reads cannot make the answer wrong for nonnegative weights, and does not fail the statement. The checks are in the loop, since SQLite would go on silently:
 
 | expression | value |
 |---|---|
@@ -154,7 +163,7 @@ A weight is checked when the search reads its relationship: every relationship t
 
 `ORDER BY` of a null, a number, and a text, ascending: [None, 2, '1']
 
-Where this differs from Neo4j: APOC lets a negative or `NaN` weight into the sum, and HumemDB raises instead, because the answer would not be a minimum.
+Where this differs from Neo4j: APOC lets a negative or `NaN` weight into the sum, and HumemDB raises instead, because the answer would not be a minimum. It raises for a negative weight that no path reaches, too.
 
 ## Not covered
 
@@ -166,5 +175,6 @@ Where this differs from Neo4j: APOC lets a negative or `NaN` weight into the sum
 
 - The loop against a Bellman-Ford reference on random graphs of up to 7 nodes, with zero weights, self loops, parallel relationships, cycles, all three directions, and two types: same cost, or no row for both. The returned path exists, follows the directions, and its weights add up to the cost. The probe's graphs already do this for one direction.
 - Work, counted: on the layered graph (2^k paths) the VM instructions of the whole statement, counted by the progress handler so that the lookups inside the function count, grow linearly from k = 5 to 15; no node is expanded twice; a zero-cost cycle with an unreachable end finishes.
-- One test for each row of the meaning table and each refusal, and an interrupt during a long search.
+- One test for each row of the meaning table and each refusal, among them the negative weight past the end, and an interrupt during a long search.
+- A node whose cost improves many times: the answer holds, and the queue stays within the relationships read.
 - The same small cases run once on Neo4j with APOC Core, with the answers recorded.

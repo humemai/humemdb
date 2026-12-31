@@ -152,6 +152,25 @@ print("The example of the issue (direct 9, through node 3 2):\n")
 db = Db([(1, 2, 9), (1, 3, 1), (3, 2, 1)])
 table(ARMS, [[db.run(a, 1, 2)[0] for a in ARMS]])
 
+# a negative weight that the early stop never reads: s -> t costs 1, s -> x -> t costs 2 - 5
+edges = [(1, 2, 1), (1, 3, 2), (3, 2, -5)]
+db = Db(edges)
+print(f"A negative weight past the end: the loop gives {db.run('loop', 1, 2)[0]}, Bellman-Ford {brute(edges, 1, 2)}.\n")
+
+# the test that runs before the search, on 100,000 relationships, without and with an index
+check = "SELECT 1 FROM e WHERE w < 0 LIMIT 1"
+db = Db([(i, i + 1, 1) for i in range(100_000)])
+rows = []
+for label in ("no index on the weight", "index on the weight"):
+    if label.startswith("index"):
+        db.db.execute("CREATE INDEX e_w ON e(w)")
+    plan = "; ".join(r[3] for r in db.db.execute("EXPLAIN QUERY PLAN " + check))
+    db.steps = 0
+    found = db.one(check, ())
+    rows.append([label, f"{db.steps:,}", plan, "none" if found is None else found])
+print(f"The test `{check}` over 100,000 relationships:\n")
+table(["", "VM instructions", "plan", "negative weights"], rows)
+
 # random graphs with zero weights, self loops, parallel relationships, and cycles
 rng = random.Random(1179)
 checked, wrong, stopped = 0, dict.fromkeys(ARMS, 0), dict.fromkeys(ARMS, 0)

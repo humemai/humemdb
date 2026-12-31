@@ -130,7 +130,7 @@ A reader of a memory can still be misled by text that someone else stored in it.
 
 Three tools: `schema`, `read`, and `write`. A client with the read token does not see `write`. The answers are cut at the limits above and say so. The errors name the form to write, as the library's do. The token goes into the `Authorization` header; MCP's own OAuth flow is optional in the [specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) and is left out.
 
-The current MCP version keeps no session, so it fits a server without open transactions. The official Rust kit, [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) (Apache-2.0), mounts into an `axum` (MIT) program. Its check of `Origin` is off by default and must be switched on.
+The current MCP version keeps no session, so its tools open no transactions. The official Rust kit, [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk) (Apache-2.0), mounts into an `axum` (MIT) program. Its check of `Origin` is off by default and must be switched on.
 
 ## Python client
 
@@ -141,7 +141,7 @@ The current MCP version keeps no session, so it fits a server without open trans
 | `execute`, `executemany`, `cypher`, `explain` | the same |
 | `batch([...])` | the same; new in both forms |
 | `import_file`, `import_arrow` | the same: the client reads the file and sends the rows. The server never opens a path that a request names |
-| `transaction()`, `execute("BEGIN")`, `commit()`, `rollback()`, `with conn:` | an error that names `batch()` |
+| `transaction()`, `execute("BEGIN")`, `commit()`, `rollback()`, `with conn:` | an error that names `batch()` (`transaction()` works [since](#transactions-across-requests)) |
 | `property_graph`, `enable_checksums`, `advise`, `executescript` | an error that says to run it embedded, or at the start of the server |
 
 `last_insert_rowid()` and `changes()` as SQL functions belong to one connection, which the clients share. Their values come back with each answer, and in a batch `RETURNING` with `$step` gives the id.
@@ -164,11 +164,14 @@ Read on `main` at `8a4c3ff1`:
 
 Known limits that stay, and that the docs must name: 16 SQLite reads run at once (4 in an embedded database by default), and reads that DuckDB runs go one at a time.
 
+## Transactions across requests
+
+Left out of the first version, because a client that disappears holds the only writer. Added later ([#1098](https://github.com/humemai/humemdb/issues/1098)): reads first, then writes. A write takes the write lock when it begins, so it never fails later for want of it, and holds the line of writes until it ends. The server ends an idle one and an old one by rollback. libSQL's server closes idle ones after a short time, which [surprises users](https://github.com/tursodatabase/libsql/issues/985), so the answer to begin says both times, both can be set, and the next request says `rolled_back`. [The rules](../server.md#transactions-that-write).
+
 ## Left out
 
 | What | Why |
 |---|---|
-| transactions that stay open across requests | a client that disappears holds the only writer. libSQL's server closes idle ones after a short time, which [surprises users](https://github.com/tursodatabase/libsql/issues/985) |
 | users and roles | two tokens cover "may read" and "may write"; more comes when someone needs it |
 | Bolt | the Neo4j drivers would connect, but tools need parts of Cypher that HumemDB refuses, such as `CALL db.labels()` |
 | PostgreSQL protocol | the SQL is SQLite's. `id SERIAL PRIMARY KEY` is even accepted and leaves the id null |

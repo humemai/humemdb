@@ -19,7 +19,7 @@ import threading
 import warnings
 from collections.abc import Iterator, Mapping
 from types import SimpleNamespace
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx2
@@ -28,6 +28,11 @@ from . import _humemdb as embedded
 from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts, vector_bytes
 
 DEFAULT_TIMEOUT = 60.0
+# connections for the requests of a client, and beside them for those of the transactions it holds
+# open (eight that read and one that writes): requests that wait at the server for the writer must
+# not keep its owner from going on
+_REQUESTS_AT_ONCE = 32
+_HELD = 9
 # the largest integer that every JSON reader holds exactly
 _EXACT = 1 << 53
 # the most levels of lists and maps in one parameter, as embedded
@@ -42,7 +47,7 @@ def _unsupported(what: str, fix: str):
 
 
 def no_transaction(what: str):
-    return _unsupported(what, f"for writes, {_USE_BATCH}; for reads, use conn.transaction(read_only=True)")
+    return _unsupported(what, f"write `with conn.transaction():`, or {_USE_BATCH}")
 
 
 # values
@@ -257,6 +262,13 @@ def _error(error: Mapping) -> embedded.Error:
     return out
 
 
+def _unanswered(error: embedded.Error) -> embedded.Error:
+    """An error after which nobody knows whether the server did what was asked. An error that the
+    server answered is not one, whatever its code."""
+    error.unanswered = True
+    return error
+
+
 def _import_params(
     format,
     *,
@@ -413,15 +425,20 @@ def _upload(path, file: BinaryIO, before: os.stat_result) -> Iterator[bytes]:
         )
 
 
-def _whole(answer: dict) -> None:
+def _whole(answer: dict, in_write: bool) -> None:
     """Refuse an answer that the server cut, so that a part is never taken for the whole."""
     if not answer["truncated"]:
         return
+    if in_write:
+        wrote = "what the call wrote is in the transaction, which is not committed yet"
+        first = "let the block raise to undo it, or go on without running the write again"
+    else:
+        wrote, first = "what the call wrote is saved", "do not send a write again"
     raise refusal(
         embedded.DataError,
-        "the server cut the answer, which is over its limit of rows or size; what the call wrote is saved",
+        f"the server cut the answer, which is over its limit of rows or size; {wrote}",
         "too_large",
-        "do not send a write again. Return fewer rows (LIMIT and OFFSET), or start the server with a larger "
+        f"{first}. Return fewer rows (LIMIT and OFFSET), or start the server with a larger "
         "--row-limit or --answer-limit",
     )
 
@@ -594,17 +611,17 @@ class Cursor:
         if is_transaction_statement(sql):
             raise no_transaction("BEGIN, COMMIT, ROLLBACK, or SAVEPOINT")
         answer = self.connection._post("v1/sql", {"query": sql, "params": _encode(_sql_params(parameters)), **more})
-        _whole(answer)
+        _whole(answer, self.connection._writing)
         return self._set(answer)
 
     def executemany(self, sql: str, seq_of_parameters) -> "Cursor":
-        """All runs as one batch, so one transaction, in one request."""
+        """All runs in one request, and all or none of them, in a transaction block too."""
         self._open()
         self.connection._check_open()
         statements = [{"sql": sql, "params": _encode(_sql_params(p))} for p in seq_of_parameters]
         answers = self.connection._post("v1/batch", {"statements": statements})["results"] if statements else []
         for answer in answers:
-            _whole(answer)
+            _whole(answer, self.connection._writing)
         changes = [a["changes"] for a in answers if "changes" in a]
         ids = [a["last_insert_rowid"] for a in answers if "last_insert_rowid" in a]
         self._set({})
@@ -661,6 +678,13 @@ class Cursor:
 # the connection
 
 
+class _Open(NamedTuple):
+    """A transaction that the server holds open for this client."""
+
+    id: str
+    writes: bool
+
+
 class RemoteConnection:
     """``humemdb.connect("http://...")``: the methods of ``Connection``, asked of a server."""
 
@@ -682,11 +706,12 @@ class RemoteConnection:
             # An Arrow producer can issue another request while holding a connection.
             # Bound the pool wait too, so simultaneous producers cannot deadlock the pool.
             timeout=httpx2.Timeout(self._timeout),
-            limits=httpx2.Limits(max_connections=32),
+            limits=httpx2.Limits(max_connections=_REQUESTS_AT_ONCE + _HELD),
             # a proxy of the environment is not asked for this machine
             trust_env=not local,
         )
         self._urls: dict[str, httpx2.URL] = {}
+        self._others = threading.BoundedSemaphore(_REQUESTS_AT_ONCE)
         self._scope = threading.local()
         # A suspended block can be finalized on this thread during collection.
         self._snapshot_lock = threading.RLock()
@@ -708,15 +733,34 @@ class RemoteConnection:
         current = getattr(self._scope, "current", None)
         return current is not None and current.transaction is not None
 
+    @property
+    def _writing(self) -> bool:
+        """Whether this thread is in a transaction that writes."""
+        return self.in_transaction and self._scope.current.transaction.writes
+
     def _post(self, route: str, body: dict) -> dict:
-        if self.in_transaction and route in ("v1/sql", "v1/cypher"):
-            route = route.replace("v1/", "v1/transaction/")
-            body = {"transaction": self._scope.current.transaction, "statement": body}
+        if self.in_transaction:
+            current = self._scope.current.transaction
+            if route in ("v1/sql", "v1/cypher"):
+                route = route.replace("v1/", "v1/transaction/")
+                body = {"transaction": current.id, "statement": body}
+            elif route == "v1/batch" and current.writes:
+                # executemany: `batch()` is refused before it gets here
+                route = "v1/transaction/batch"
+                body = {"transaction": current.id, "batch": body}
         return self._request("POST", route, body)
 
     def _outside_snapshot(self) -> None:
-        if self.in_transaction:
-            raise refusal(embedded.ProgrammingError, "only SQL and Cypher reads work in this block", "read_only")
+        if not self.in_transaction:
+            return
+        if self._writing:
+            raise refusal(
+                embedded.ProgrammingError,
+                "only execute, executemany, and cypher work in this block",
+                "misuse",
+                "run this outside the transaction",
+            )
+        raise refusal(embedded.ProgrammingError, "only SQL and Cypher reads work in this block", "read_only")
 
     def _request(
         self,
@@ -742,7 +786,14 @@ class RemoteConnection:
             request = self._http.build_request(method, url, content=content, headers=headers, params=params)
             if params is None and route not in self._urls:
                 self._urls[route] = request.url
-            response = self._http.send(request)
+            held = route.startswith("v1/transaction/") and route != "v1/transaction/begin"
+            if not held and not self._others.acquire(timeout=min(self._timeout, threading.TIMEOUT_MAX)):
+                raise httpx2.PoolTimeout("all connections are busy")
+            try:
+                response = self._http.send(request)
+            finally:
+                if not held:
+                    self._others.release()
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
             raise refusal(
                 embedded.OperationalError,
@@ -751,25 +802,31 @@ class RemoteConnection:
                 "start the server with `humemdb serve FILE`, and check the URL",
             ) from e
         except httpx2.PoolTimeout as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"no free connection in {self._timeout} s, nothing was sent",
-                "timeout",
-                "finish other requests before retrying",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"no free connection in {self._timeout} s, nothing was sent",
+                    "timeout",
+                    "finish other requests before retrying",
+                )
             ) from e
         except httpx2.TimeoutException as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"the server did not answer in {self._timeout} s",
-                "timeout",
-                f"{saved}; connect(url, timeout=...) waits longer",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"the server did not answer in {self._timeout} s",
+                    "timeout",
+                    f"{saved}; connect(url, timeout=...) waits longer",
+                )
             ) from e
         except (httpx2.HTTPError, httpx2.InvalidURL) as e:
-            raise refusal(
-                embedded.OperationalError,
-                f"the request to {self.url} failed: {e}",
-                "io",
-                f"{saved} (a request over the server's --request-limit fails this way too)",
+            raise _unanswered(
+                refusal(
+                    embedded.OperationalError,
+                    f"the request to {self.url} failed: {e}",
+                    "io",
+                    f"{saved} (a request over the server's --request-limit fails this way too)",
+                )
             ) from e
         try:
             if route == "v1/sql/arrow" and response.is_success:
@@ -793,17 +850,19 @@ class RemoteConnection:
                         raise ValueError
                     return answer
                 # another service may answer 200 as well
-                for one in answer["results"] if route == "v1/batch" else [answer]:
+                for one in answer["results"] if route in ("v1/batch", "v1/transaction/batch") else [answer]:
                     _ = one["tables"] if route == "v1/schema" else (one["columns"], one["rows"], one["truncated"])
                 return answer
             error = answer["error"]
             _ = error["code"], error["message"]
         except (ValueError, KeyError, TypeError, OverflowError):
-            raise refusal(
-                embedded.InterfaceError,
-                f"{self.url} answered {response.status_code} and not as a HumemDB server does",
-                "io",
-                f"check the URL; {saved}",
+            raise _unanswered(
+                refusal(
+                    embedded.InterfaceError,
+                    f"{self.url} answered {response.status_code} and not as a HumemDB server does",
+                    "io",
+                    f"check the URL; {saved}",
+                )
             ) from None
         raise _error(error)
 
@@ -874,13 +933,15 @@ class RemoteConnection:
             )
         params = _cypher_params(_named_params(parameters, kwparameters))
         answer = self._post("v1/cypher", {"query": query, "params": params, **more})
-        _whole(answer)
+        _whole(answer, self._writing)
         return Result(answer, vectors == "numpy")
 
     def batch(self, statements) -> list:
         """The statements as one transaction: a `Cursor` for each SQL one, a `Result` for each
         Cypher one."""
         self._check_open()
+        if self.in_transaction:
+            raise refusal(embedded.ProgrammingError, "a transaction is already open", "misuse")
         steps = checked(statements)
         sent = []
         for kind, text, params in steps:
@@ -893,7 +954,7 @@ class RemoteConnection:
             return []
         answers = self._post("v1/batch", {"statements": sent})["results"]
         for answer in answers:
-            _whole(answer)
+            _whole(answer, False)
         return [
             Cursor(self)._set(a) if kind == "sql" else Result(a) for (kind, _, _), a in zip(steps, answers, strict=True)
         ]
@@ -959,30 +1020,50 @@ class RemoteConnection:
         raise _unsupported("enable_checksums()", _USE_EMBEDDED)
 
     def transaction(self, *, read_only: bool = False):
-        if read_only is not True:
-            raise no_transaction("a write transaction")
-        return self._snapshot()
+        return self._snapshot(bool(read_only))
 
-    def _begin_read(self) -> str:
+    def _begin(self, read_only: bool) -> "_Open":
         if self.in_transaction:
             raise refusal(embedded.ProgrammingError, "a transaction is already open", "misuse")
-        return self._post("v1/transaction/begin", {"read_only": True})["transaction"]
+        answer = self._post("v1/transaction/begin", {"read_only": read_only})
+        return _Open(answer["transaction"], not read_only)
 
-    def _end_read(self, transaction: str, commit: bool) -> None:
-        body = {"transaction": transaction}
+    def _end(self, transaction: "_Open", commit: bool) -> None:
+        body = {"transaction": transaction.id}
         if commit:
             try:
                 self._post("v1/transaction/commit", body)
                 return
-            except embedded.OperationalError as error:
+            except embedded.Error as error:
+                if transaction.writes and getattr(error, "unanswered", False):
+                    # The reply may be lost. The server remembers what became of a write, so
+                    # asking once more runs nothing twice.
+                    try:
+                        self._post("v1/transaction/commit", body)
+                        return
+                    except embedded.Error as again:
+                        if again.code == "rolled_back":
+                            raise
+                        # Either try may have arrived, so neither error says what happened.
+                        raise refusal(
+                            embedded.OperationalError,
+                            "no answer to commit tells whether the transaction was saved",
+                            error.code,
+                            "the writes may still have been saved: check before you send them again",
+                        ) from again
                 if error.code != "busy":
                     raise
-                # A read whose timeout the caller handled may still be running.
-                # The server refused the commit, and rollback can stop the read.
+                # A statement whose timeout the caller handled may still be running.
+                # The server refused the commit, and rollback can stop the statement.
+                if transaction.writes:
+                    # Nothing is saved, so the block has to raise.
+                    with contextlib.suppress(Exception):
+                        self._post("v1/transaction/rollback", body)
+                    raise
         self._post("v1/transaction/rollback", body)
 
     @contextlib.contextmanager
-    def _using(self, transaction: str):
+    def _using(self, transaction: "_Open"):
         # A context manager can be entered on one thread and exited on another.
         # Invalidate the original thread's scope even if cleanup moves threads.
         scope = SimpleNamespace(transaction=transaction)
@@ -993,25 +1074,25 @@ class RemoteConnection:
             scope.transaction = None
 
     @contextlib.contextmanager
-    def _snapshot(self):
+    def _snapshot(self, read_only: bool):
         # close() in any thread must leave the transport open until the end reply.
         with self._snapshot_lock:
             self._check_open()
             self._open_blocks += 1
         try:
-            transaction = self._begin_read()
+            transaction = self._begin(read_only)
             try:
                 with self._using(transaction):
                     yield self
             except BaseException as original:
                 try:
-                    self._end_read(transaction, False)
+                    self._end(transaction, False)
                 except Exception as error:
                     with contextlib.suppress(Exception):
-                        original.add_note(f"Could not confirm snapshot rollback: {error}")
+                        original.add_note(f"Could not confirm the rollback: {error}")
                 raise
             else:
-                self._end_read(transaction, True)
+                self._end(transaction, True)
         finally:
             with self._snapshot_lock:
                 self._open_blocks -= 1

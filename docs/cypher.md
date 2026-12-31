@@ -132,14 +132,24 @@ Each part is a read of its own, with its own variables, `MATCH`, `WITH`, `ORDER 
 
 Start a read with `CALL ()` to use the rows of another read. Only its returned names are visible outside the braces. Give each expression a name with `AS`. An empty result gives no rows to the next clause.
 
+```python
+result = conn.cypher(
+    """
+    CALL () {
+        MATCH (p:person) WHERE p.name STARTS WITH $prefix RETURN p
+        UNION
+        MATCH (p:person) WHERE p.name ENDS WITH $suffix RETURN p
+    }
+    RETURN p.name AS name ORDER BY name
+    """,
+    prefix="A",
+    suffix="a",
+)
+print(result.data())
+```
+
 ```text
-CALL () {
-    MATCH (p:person) WHERE p.name STARTS WITH $head RETURN p
-    UNION
-    MATCH (p:person) WHERE p.name ENDS WITH $tail RETURN p
-}
-WITH p WHERE p.age >= $age
-RETURN p.name AS name ORDER BY name
+[{'name': 'Ada'}, {'name': 'Alan'}]
 ```
 
 Inside this call, `UNION` can compare nodes from the same single table by identity. Two nodes with identical properties stay distinct. `UNION ALL` keeps repeated rows. Each part must return the same named columns, with matching scalar types (integer, float, string, boolean, or null) or nodes from the same single table.

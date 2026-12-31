@@ -1549,8 +1549,8 @@ pub(crate) fn no_column(m: &Mapping, tree: &ast::Query, table: &str, name: &str)
     crate::declare::fix(
         m,
         tree,
-        &crate::declare::Known::Column(table, name),
-        &format!("the table {table} has no property {name}: declare it, or leave it out"),
+        &format!("the table {table} has no property {name}: declare it first, or leave it out"),
+        "",
     )
 }
 
@@ -2318,15 +2318,11 @@ impl Resolver<'_> {
         let (Some(a), Some(b)) = (table_of(from), table_of(to)) else {
             let mut why = "a relationship is created between nodes of one table each: match each end with the labels of its table".to_owned();
             if !m.relationships.iter().any(|r| r.rel_type == rel_type.text) {
-                let label = |v| {
-                    table_of(v).and_then(|i: usize| m.nodes[i].labels.first().map(String::as_str))
-                };
-                why = crate::declare::fix(
-                    m,
-                    self.tree,
-                    &crate::declare::Known::Ends(&rel_type.text, label(from), label(to)),
-                    &why,
+                let first = format!(
+                    "No relationship table has the type {}: declare it first with CREATE REL TABLE",
+                    rel_type.text
                 );
+                why = crate::declare::fix(m, self.tree, &why, &first);
             }
             return Err(self.refuse_with(feature, rp.span, why));
         };
@@ -2355,7 +2351,6 @@ impl Resolver<'_> {
                         + ")"
                 };
                 let why = if found.is_empty() {
-                    let label = |i: usize| m.nodes[i].labels.first().map(String::as_str);
                     let mut why = format!(
                         "the mapping has no relationship of the type {} from {} to {}",
                         rel_type.text,
@@ -2382,31 +2377,15 @@ impl Resolver<'_> {
                             pattern(a)
                         )
                     } else if m.relationships.iter().any(|r| r.rel_type == rel_type.text) {
-                        let (x, y) = (label(a).unwrap_or("x"), label(b).unwrap_or("y"));
-                        let why =
-                            format!("{why}, and a relationship type joins one pair of labels");
-                        match crate::declare::another_type(
-                            m,
-                            self.tree,
-                            &rel_type.text,
-                            &format!("{}_{x}_{y}", rel_type.text),
-                            x,
-                            y,
-                        ) {
-                            Ok((statement, notes)) => notes.iter().fold(
-                                format!(
-                                    "{why}: give this pair another type. Run: {statement}; then write that type"
-                                ),
-                                |text, note| format!("{text}. {note}"),
-                            ),
-                            Err(no) => format!("{why}. {no}"),
-                        }
+                        format!(
+                            "{why}, and a relationship type joins one pair of labels: declare another type for this pair first with CREATE REL TABLE, and write that type"
+                        )
                     } else {
                         crate::declare::fix(
                             m,
                             self.tree,
-                            &crate::declare::Known::Ends(&rel_type.text, label(a), label(b)),
                             &why,
+                            "Declare it first with CREATE REL TABLE",
                         )
                     }
                 } else {
@@ -2768,7 +2747,12 @@ impl Resolver<'_> {
                     } else {
                         why
                     };
-                    crate::declare::fix(m, self.tree, &crate::declare::Known::Nothing, &why)
+                    crate::declare::fix(
+                        m,
+                        self.tree,
+                        &why,
+                        "Declare it first with CREATE NODE TABLE",
+                    )
                 } else {
                     format!("write every label of the node's table: {}", listed(&wider))
                 }

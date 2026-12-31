@@ -266,10 +266,11 @@ fn a_traversal_in_each_direction_runs_by_an_index() {
 }
 
 #[test]
-fn the_statement_of_a_refusal_creates_the_relationship_table_with_its_indexes() {
+fn a_relationship_table_between_sql_tables_is_made_with_its_indexes() {
     let db = Database::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO person VALUES (1, 'Ada'), (2, 'Grace');")
         .unwrap();
+    // SQL made `person`, so the refusal names what is missing and gives no statement
     let refused = db
         .cypher(
             "MATCH (a:person {id: 1}), (b:person {id: 2}) CREATE (a)-[:likes]->(b)",
@@ -277,9 +278,9 @@ fn the_statement_of_a_refusal_creates_the_relationship_table_with_its_indexes() 
         )
         .unwrap_err()
         .to_string();
-    let statement = refused.split_once(". Run: ").expect(&refused).1;
-    let statement = statement.split_once("; ").expect(&refused).0;
-    assert_eq!(statement, "CREATE REL TABLE likes(FROM person TO person)");
+    assert!(refused.contains("CREATE REL TABLE"), "{refused}");
+    assert!(!refused.contains("Run: "), "{refused}");
+    let statement = "CREATE REL TABLE likes(FROM person TO person)";
     db.execute_batch(statement).unwrap();
     let mut both = vec![
         name("likes", &["dst", "src"]),

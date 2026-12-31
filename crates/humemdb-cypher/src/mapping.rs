@@ -256,6 +256,8 @@ pub struct Mapping {
 /// (ASCII, as `COLLATE NOCASE` compares).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SchemaFacts {
+    /// The names of the tables, views, and indexes: a new table takes none of them.
+    pub names: BTreeSet<String>,
     /// The `(table, column)` pairs that a foreign key of any table of the schema references. A
     /// foreign key without columns references the columns of the primary key of its table.
     pub referenced: BTreeSet<(String, String)>,

@@ -271,7 +271,7 @@ print(result.data())
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
 
-A value stored in a `DYNAMIC PROPERTIES` column or in a JSON column, that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
+A value stored in a `DYNAMIC PROPERTIES` column or in a JSON column that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
 
 | The stored value | Read as |
 |---|---|
@@ -847,9 +847,15 @@ A statement that cannot run is refused by `explain` as it is by `cypher`.
 
 ## Names nobody declared
 
-A write that uses a label, relationship type, or property that has no table or column is refused. The message gives the statements that declare what the refused statement writes (`CREATE NODE TABLE`, `CREATE REL TABLE`, and `ALTER TABLE ... ADD`, or `ALTER TABLE ... ADD COLUMN` in SQL for a table that was made in SQL), to run before the statement. A property whose value is not a literal has `<type>` in place of its type: put the type there.
+A write that uses a label, relationship type, or property that has no table or column is refused. In the plain cases the message gives the statements to run before the refused one:
 
-The statement still has to be rewritten where no declaration fits it: a node with no label or with several labels, one relationship type between a second pair of labels, a list or map as a property value (write it as a string of JSON), and an end of a relationship whose label the statement does not say.
+| The statement writes, with `CREATE`, `MERGE`, or `SET` | The message gives |
+|---|---|
+| a new label, one per node | `CREATE NODE TABLE`, and the uniqueness constraint that a `MERGE` needs |
+| a new relationship type between one pair of labels | `CREATE REL TABLE` |
+| a new property of a table that `CREATE NODE TABLE` or `CREATE REL TABLE` made | `ALTER TABLE ... ADD` |
+
+The names are plain words (letters, digits, and `_`, not a word of these statements such as `primary` or `column`) and the values are literals, which give the types. Anything else gets no statement: the message says what is missing, and you declare it yourself ([declare a graph](mapping.md)). That includes a clause such as `WITH` or `UNWIND`, a parameter or an expression as a value, a map in `SET`, `id` given by some nodes of a label and not by others, a second pair of labels for a relationship type, and a table that was made in SQL.
 
 ## Values of unknown type, lists, and nodes in lists
 

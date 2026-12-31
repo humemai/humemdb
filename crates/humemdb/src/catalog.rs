@@ -400,6 +400,12 @@ fn schema_facts(db: &Connection) -> Result<SchemaFacts> {
             .extend(columns.into_iter().map(|c| (parent.clone(), c)));
     }
     drop(st);
+    let mut st =
+        db.prepare("SELECT lower(name) FROM main.sqlite_schema WHERE type <> 'trigger'")?;
+    facts.names = st
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(st);
     let mut st = db.prepare(
         "SELECT DISTINCT lower(tbl_name) FROM main.sqlite_schema WHERE type = 'trigger' \
          AND name NOT LIKE 'humemdb\\_%' ESCAPE '\\'",

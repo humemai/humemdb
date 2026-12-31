@@ -469,7 +469,7 @@ To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make
 
 ## Declare a name before you write it
 
-A write that names a label, a relationship type, or a property that no table declares is refused. The refusal gives the statements that declare what the refused statement writes: run them, then run the statement again.
+A write that names a label, a relationship type, or a property that no table declares is refused. In the [plain cases](cypher.md#names-nobody-declared) the refusal gives the statements that declare what the refused statement writes: run them, then run the statement again. Otherwise it says what is missing.
 
 ```python
 import humemdb

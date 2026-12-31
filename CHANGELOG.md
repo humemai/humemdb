@@ -1,5 +1,6 @@
 # Changes in 0.11.0
 
+- Server: `with conn.transaction():` works on `humemdb.connect("http://...")`, also with `async with`, so a program can read, decide, and then write with no other writer in between. The server rolls back a transaction that waits 5 seconds for its next request or is open for 30, which `--transaction-idle-limit` and `--transaction-time-limit` change ([transactions that write](docs/server.md#transactions-that-write), [#1098](https://github.com/humemai/humemdb/issues/1098)).
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 
 # Changes in 0.10.0

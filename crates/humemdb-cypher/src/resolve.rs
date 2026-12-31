@@ -4412,8 +4412,16 @@ impl Resolver<'_> {
                             _ => None,
                         };
                         match selected {
-                            Some(Expr::Map(_)) => (false, true),
-                            Some(x) if type_of(self.m, &self.vars, x).is_temporal() => {
+                            // A mixed temporal value in a map can lose its type in the list.
+                            Some(Expr::Map(entries))
+                                if !entries.iter().any(|(_, v)| self.dated(v).0) =>
+                            {
+                                (false, true)
+                            }
+                            Some(x)
+                                if type_of(self.m, &self.vars, x).is_temporal()
+                                    && !self.carries_dynamic(x) =>
+                            {
                                 (true, false)
                             }
                             _ => (temporal, other),

@@ -118,3 +118,17 @@ fn a_dynamic_property_that_is_not_declared_counts_for_date() {
         assert_eq!(rows(&db, query), [[Value::Null]], "{query}");
     }
 }
+
+#[test]
+fn a_dynamic_date_key_at_a_list_end_can_still_be_a_map_key() {
+    let db = db(&[
+        "CREATE TABLE a(id INTEGER PRIMARY KEY, d TEXT)",
+        "CREATE TABLE thing(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, props TEXT)",
+        "CREATE PROPERTY GRAPH g VERTEX TABLES (a LABEL N PROPERTIES (CAST(d AS DATE) AS d), \
+         thing LABEL N PROPERTIES (id) DYNAMIC LABEL (kind) DYNAMIC PROPERTIES (props))",
+        r#"INSERT INTO thing VALUES (1, 'Other', '{"d": "2020-05-01"}')"#,
+    ]);
+    let query = "MATCH (x:N) RETURN head([x.d, {year: 1}]).year";
+    let error = db.cypher(query, &[]).unwrap_err().to_string();
+    assert!(error.contains("every row"), "{query}: {error}");
+}

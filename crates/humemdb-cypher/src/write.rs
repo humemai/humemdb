@@ -3344,24 +3344,39 @@ impl<'a> Writer<'a> {
                 let written = match &left {
                     Some(l) => {
                         let column = format!("f{s}_{i}");
-                        item.keeps
-                            .push((Keep::Written(l.call, true), column.clone()));
+                        item.keeps.push((Keep::Left(l.call, value), column.clone()));
                         column
                     }
                     None => map.clone(),
                 };
-                let no_map = if path.is_empty() {
+                let no_map = if path.is_empty() && left.is_some() {
+                    // a null parameter is held as the JSON text `null`, and the call that
+                    // fails on it is not made (`Keep::Left`)
+                    format!("coalesce(h.{}, 'null') = 'null'", quote(&map))
+                } else if path.is_empty() {
                     format!("h.{} IS NULL", quote(&map))
                 } else {
                     item.keeps
                         .push((Keep::EntryType(base, path.clone()), kind.clone()));
                     format!("coalesce(h.{}, '') <> 'object'", quote(&kind))
                 };
-                item.values.push(check_step(refusal(
-                    self.feature,
-                    "SET takes its properties from a map on every row: pass a map, as {} where there is nothing to set",
-                    &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {no_map}"),
-                )));
+                let fix = "SET takes its properties from a map on every row: pass a map, as {} where there is nothing to set";
+                if every {
+                    // a MERGE's ON MATCH SET: a row that the MERGE creates takes no map
+                    item.update.before.push(RowCheck {
+                        sql: format!(
+                            "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {no_map}"
+                        ),
+                        code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                        message: fix.to_owned(),
+                    });
+                } else {
+                    item.values.push(check_step(refusal(
+                        self.feature,
+                        fix,
+                        &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {no_map}"),
+                    )));
+                }
                 let mut names: Vec<String> =
                     entity.properties.iter().map(|p| text(&p.name)).collect();
                 // a key that removeKeys() removes may stay in no column

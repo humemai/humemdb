@@ -151,3 +151,50 @@ fn another_apoc_name_is_refused_with_a_fix() {
         );
     }
 }
+
+#[test]
+fn a_key_that_is_removed_may_hold_bytes() {
+    let db = file("bytes");
+    db.execute_batch(
+        "CREATE TABLE memo (id INTEGER PRIMARY KEY, name TEXT, photo BLOB);
+         INSERT INTO memo VALUES (1, 'a', x'0102');
+         CREATE PROPERTY GRAPH g VERTEX TABLES (memo LABEL Memo);",
+    )
+    .unwrap();
+    for query in [
+        "MATCH (m:Memo) RETURN apoc.map.removeKeys(m, ['photo']) AS x",
+        "MATCH (m:Memo) RETURN apoc.map.clean(m, ['photo'], []) AS x",
+    ] {
+        assert_eq!(
+            read(&db, query, &[]),
+            [[json!({"id": 1, "name": "a"})]],
+            "{query}"
+        );
+    }
+    let row = map(&[("name", text("b")), ("embedding", Value::Blob(vec![1]))]);
+    db.cypher(
+        "MATCH (m:Memo) SET m += apoc.map.removeKeys($row, ['embedding'])",
+        &[("row", row)],
+    )
+    .unwrap();
+    assert_eq!(
+        read(&db, "MATCH (m:Memo) RETURN m.name AS x", &[]),
+        [[json!("b")]]
+    );
+    // bytes under a key that is left are written as they are
+    let row = map(&[("photo", Value::Blob(vec![3])), ("name", text("c"))]);
+    db.cypher(
+        "MATCH (m:Memo) SET m += apoc.map.removeKeys($row, ['embedding'])",
+        &[("row", row)],
+    )
+    .unwrap();
+    assert_eq!(
+        read(
+            &db,
+            "MATCH (m:Memo) WHERE m.name = 'c' RETURN size(m.photo) AS x",
+            &[]
+        )
+        .len(),
+        1
+    );
+}

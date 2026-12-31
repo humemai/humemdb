@@ -869,6 +869,7 @@ impl<'a> Planner<'a> {
             cols: BTreeMap::new(),
             quantifiers: 0,
             expression_nodes: 0,
+            left_out: Vec::new(),
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -1234,6 +1235,8 @@ pub(crate) enum Keep<'a> {
     KeyColumn(VarId, usize),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
+    /// What a call leaves of a map (the call and the map), null where there is no map.
+    Left(&'a Expr, &'a Expr),
     /// What a map holds at a path of keys, a value to write.
     Entry(&'a Expr, Vec<&'a str>),
     /// The JSON type of what a map holds at a path of keys.
@@ -1305,6 +1308,23 @@ pub(crate) fn plan_write(
             Keep::KeyColumn(v, i) => key_column(&p.layout(*v)?.id, *i),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
+            // the call over a map, not made where there is none
+            Keep::Left(call, map) => SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    // a null parameter is bound as the JSON text `null`
+                    SExpr::Binary(
+                        SqlOp::Ne,
+                        Box::new(SExpr::Call(
+                            SqlFn::Coalesce,
+                            vec![p.list(map)?, SExpr::Str("null".into())],
+                        )),
+                        Box::new(SExpr::Str("null".into())),
+                    ),
+                    p.list(call)?,
+                )],
+                otherwise: None,
+            },
             Keep::Entry(base, path) => SExpr::Call(
                 SqlFn::JsonGet,
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
@@ -1697,6 +1717,8 @@ struct Planner<'a> {
     quantifiers: usize,
     /// The SQL expression nodes of what [`Planner::value`] has made.
     expression_nodes: usize,
+    /// The properties that the node's JSON being made leaves out.
+    left_out: Vec<String>,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
@@ -5329,6 +5351,9 @@ impl Planner<'_> {
     ) -> SExpr {
         let mut args = Vec::new();
         for (name, t) in self.b.properties(self.m, v) {
+            if self.left_out.contains(&name) {
+                continue;
+            }
             let e = lay
                 .props
                 .iter()
@@ -7717,7 +7742,28 @@ impl Planner<'_> {
                 if f == Apoc::ToSet {
                     self.compare(&args[0])?;
                 }
-                let args = self.value(&Expr::List(args.to_vec()))?;
+                // a property that is removed by name is left out of the node's JSON, which
+                // holds no bytes
+                let removed: Vec<String> = match (f, args.get(1)) {
+                    (Apoc::RemoveKeys | Apoc::Clean, Some(Expr::List(xs))) => xs
+                        .iter()
+                        .filter_map(|x| match x {
+                            Expr::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut list = Vec::new();
+                for (i, x) in args.iter().enumerate() {
+                    if i == 0 && matches!(x, Expr::Call(Func::Properties, _)) {
+                        self.left_out.clone_from(&removed);
+                    }
+                    let json = self.json(x);
+                    self.left_out.clear();
+                    list.push(json?);
+                }
+                let args = SExpr::Call(SqlFn::JsonArray, list);
                 SExpr::Call(SqlFn::Registered(f.sql_name()), vec![args])
             }
         })

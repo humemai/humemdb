@@ -10,6 +10,7 @@
 //! Once the plan is built, [`crate::prune`] drops the columns nothing reads and the joins to node
 //! tables whose key alone is read and is held by a relationship row (#115).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{
@@ -8868,9 +8869,11 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
 }
 
-/// Follow a WITH alias back to a single parameter (#974). Keep the projected column in
-/// the comparison so join planning, grouping, and sorting still see the original expression.
-fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
+/// Whether a column of `input` is what a `WITH` computed from literals and parameters alone
+/// (#974): a date that was named there. `seen` holds the columns looked at, so that each is
+/// looked at once however often the ones after it name it. Every test of them must hold, so a
+/// column that did not has ended the search.
+fn given_by_with<'p>(input: &'p Plan, e: &SExpr, seen: &RefCell<Vec<(&'p Plan, String)>>) -> bool {
     let SExpr::Column { alias, name } = e else {
         return false;
     };
@@ -8886,10 +8889,18 @@ fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
             let Plan::Project { input, items, .. } = p else {
                 return false;
             };
-            items.iter().any(|(value, key)| {
-                key == name
-                    && (matches!(value, SExpr::Param(_)) || projected_parameter(input, value))
-            })
+            let at: &'p Plan = input;
+            if seen
+                .borrow()
+                .iter()
+                .any(|(p, key)| std::ptr::eq(*p, at) && key == name)
+            {
+                return true;
+            }
+            seen.borrow_mut().push((at, name.to_string()));
+            items
+                .iter()
+                .any(|(value, key)| key == name && given(value, &|x| given_by_with(at, x, seen)))
         }
         _ => false,
     }
@@ -8924,7 +8935,9 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         }
         _ => return Vec::new(),
     };
-    if !given(day) {
+    // a column is not given by itself: a row of the MATCH gives it
+    let fixed = |x: &SExpr| given(x, &|_| false);
+    if !fixed(day) {
         // Only add a join bound for a direct, single-table MATCH after WITH.
         // Through a UNION ALL or DISTINCT SQLite may test the range before
         // date(), hiding a type error in a dynamic property.
@@ -8942,7 +8955,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         };
         if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
             || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
-            || !projected_parameter(left, day)
+            || !given(day, &|x| given_by_with(left, x, &RefCell::default()))
         {
             return Vec::new();
         }
@@ -8965,10 +8978,12 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one. A unit of the duration may be arithmetic on these.
-fn given(e: &SExpr) -> bool {
+/// date of one. A unit of the duration may be arithmetic on these. `column` says it of a column.
+fn given(e: &SExpr, column: &dyn Fn(&SExpr) -> bool) -> bool {
+    let given = |x: &SExpr| given(x, column);
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
+        SExpr::Column { .. } => column(e),
         SExpr::Neg(x) => given(x),
         SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
             given(a) && given(b)

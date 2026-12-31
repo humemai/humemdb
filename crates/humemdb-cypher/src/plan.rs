@@ -2554,11 +2554,7 @@ impl Planner<'_> {
                 // of no rows: the arguments are never read, so they need no table. A scalar
                 // SELECT in the branch runs only for a row that has no group, so that an
                 // error such as 1 / count(*) stays where Cypher raises it
-                crate::prune::expr_each(&mut of_none, &mut |e| {
-                    if matches!(e, SExpr::Column { .. }) {
-                        *e = SExpr::Null;
-                    }
-                });
+                null_the_input(&mut of_none);
                 let none = SExpr::Scalar(Box::new(Plan::Aggregate {
                     input: Box::new(Plan::Filter {
                         input: Box::new(Plan::Unit),
@@ -8680,6 +8676,33 @@ fn json_class(k: &SExpr) -> SExpr {
         ],
         otherwise: Some(Box::new(k.clone())),
     }
+}
+
+/// Makes null every column that `e` reads from outside itself. The element of a quantifier or
+/// a list comprehension, and the tables of an `EXISTS` or a `COUNT`, are its own and stay.
+fn null_the_input(e: &mut SExpr) {
+    let mut own = BTreeSet::new();
+    crate::prune::expr_each(e, &mut |x| match x {
+        SExpr::Quant { alias, .. } | SExpr::Comprehension { alias, .. } => {
+            own.insert(alias.clone());
+        }
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => {
+            crate::prune::each_plan(p, &mut |p| {
+                if let Plan::Scan { alias, .. }
+                | Plan::Derived { alias, .. }
+                | Plan::Unwind { alias, .. } = p
+                {
+                    own.insert(alias.clone());
+                }
+            });
+        }
+        _ => {}
+    });
+    crate::prune::expr_each(e, &mut |x| {
+        if matches!(x, SExpr::Column { alias, .. } if !own.contains(alias)) {
+            *x = SExpr::Null;
+        }
+    });
 }
 
 /// "The value is a number", as one comparison: SQLite orders every number before every text

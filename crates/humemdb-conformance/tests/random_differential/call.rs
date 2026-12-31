@@ -165,6 +165,8 @@ enum Imports {
     Star,
     /// `CALL { WITH a, b ... }`: what each part imports.
     With(Vec<Vec<String>>),
+    /// `CALL { WITH * ... }`, in every part.
+    WithStar,
 }
 
 #[derive(Clone)]
@@ -328,6 +330,7 @@ impl Writer<'_> {
                             Imports::With(names) if !names[i].is_empty() => {
                                 format!("WITH {} {body}", names[i].join(", "))
                             }
+                            Imports::WithStar => format!("WITH * {body}"),
                             _ => body,
                         }
                     })
@@ -336,7 +339,7 @@ impl Writer<'_> {
                 let head = match &call.imports {
                     Imports::Scope(names) => format!("CALL ({}) ", names.join(", ")),
                     Imports::Star => "CALL (*) ".to_owned(),
-                    Imports::With(_) => "CALL ".to_owned(),
+                    Imports::With(_) | Imports::WithStar => "CALL ".to_owned(),
                 };
                 format!("{head}{{ {body} }}")
             }
@@ -718,6 +721,7 @@ impl Eval<'_> {
                 Imports::Scope(names) => (take(names), take(names)),
                 Imports::Star => (row.clone(), row.clone()),
                 Imports::With(names) => (take(&names[i]), Row::new()),
+                Imports::WithStar => (row.clone(), Row::new()),
             };
             out.extend(self.run(part, vec![start], &kept)?);
         }
@@ -1402,6 +1406,8 @@ impl Gen<'_> {
             let (mut inner, kept) = match form {
                 0..=4 => (some.clone(), some.clone()),
                 5 | 6 => (vars.clone(), vars.clone()),
+                // `WITH *` needs a variable to import
+                7 if !vars.is_empty() => (vars.clone(), Vec::new()),
                 _ => {
                     // the older form: each part names its own
                     let own: Vars = some
@@ -1428,6 +1434,7 @@ impl Gen<'_> {
         let imports = match form {
             0..=4 => Imports::Scope(some.into_iter().map(|(v, _)| v).collect()),
             5 | 6 => Imports::Star,
+            7 if !vars.is_empty() => Imports::WithStar,
             _ => Imports::With(with),
         };
         vars.extend(want.expect("a part"));

@@ -800,9 +800,7 @@ impl<'a> Planner<'a> {
 
     /// The rewrites of a finished plan, and the limit of tables in one join.
     fn prune(&mut self, plan: &mut Plan) -> Result<(), Error> {
-        // An unused precision flag can hide that the last two projections agree.
         crate::prune::columns(plan);
-        crate::prune::last(plan);
         crate::prune::joins(plan, std::mem::take(&mut self.stand_ins));
         let keys: BTreeSet<(String, String)> = self
             .m

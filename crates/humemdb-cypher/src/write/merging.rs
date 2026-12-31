@@ -958,14 +958,14 @@ impl<'a> Writer<'a> {
         // the map of `onCreateProps`: its columns go into the insert
         let written = insert.columns.len();
         let mut create = None;
+        let mut map_checks = Vec::new();
         if let Some(op) = call.and_then(|c| c.create_map.as_ref()) {
             self.call_keys.clone_from(&call_keys);
             let item = self.item(op, s, CREATE_MAP, true);
             self.call_keys = None;
             let mut item = item?;
-            if let Some(before) = item.update.before.first() {
-                return Err(self.refuse(rel.span, before.message.clone()));
-            }
+            // what a row must hold for its map: only a row that makes a relationship takes it
+            map_checks = std::mem::take(&mut item.update.before);
             let facts = self.facts(&table, &edge.key, rel.span)?;
             let ends: Vec<String> = insert
                 .ends
@@ -1138,7 +1138,8 @@ impl<'a> Writer<'a> {
             .iter()
             .flat_map(|e| e.columns.iter().map(|(c, _)| c.clone()))
             .collect();
-        let before = self.required(facts, &insert, &end_columns, "relationship", &at, &refuses);
+        let mut before = map_checks;
+        before.extend(self.required(facts, &insert, &end_columns, "relationship", &at, &refuses));
         let mut read_back = linked.read_back.clone();
         let when = self.only_rows(call, var, &mut checks, &mut read_back);
         linked.read_back = read_back;

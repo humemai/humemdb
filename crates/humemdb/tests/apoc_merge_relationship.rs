@@ -586,3 +586,18 @@ fn a_type_of_the_open_graph_is_not_counted_as_a_property() {
     // the two ids
     assert_eq!(rows.counters.unwrap().properties_set, 2);
 }
+
+#[test]
+fn a_row_that_creates_nothing_takes_no_map_of_on_create_props() {
+    let q = "MERGE (a:__Entity__ {id: 'a'}) MERGE (b:__Entity__ {id: 'b'}) WITH a, b
+        UNWIND $rows AS row
+        CALL apoc.merge.relationship(a, 'KNOWS', {}, row.made, b) YIELD rel RETURN count(*)";
+    let db = declared();
+    let rows = |made: serde_json::Value| serde_json::json!({"rows": [{"made": made}]});
+    for bad in [serde_json::Value::Null, 1.into()] {
+        fails(&db, q, rows(bad), "map on every row");
+    }
+    ok(&db, q, rows(serde_json::json!({})));
+    ok(&db, q, rows(serde_json::Value::Null));
+    assert_eq!(sql(&db, "SELECT count(*) FROM knows"), ["1"]);
+}

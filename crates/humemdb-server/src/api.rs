@@ -16,10 +16,11 @@ use humemdb::{Database, Error, Rows, Type, Value};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json, json};
-use tokio::sync::{RwLock, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 
 use crate::auth::{self, Access, Tokens};
 use crate::engine::{self, Limits, Query};
+use crate::transactions::{Times, Transactions};
 use crate::{mcp, schema, values};
 
 /// The most writes that wait for the one that runs; each holds its request in memory.
@@ -46,7 +47,7 @@ pub struct Server {
     /// Held shared by every call into the engine, so that a stop can wait for them.
     pub jobs: Arc<RwLock<()>>,
     pub stopping: AtomicBool,
-    pub(crate) transactions: crate::transactions::Transactions,
+    pub(crate) transactions: Transactions,
     probe: Arc<Semaphore>,
 }
 
@@ -69,7 +70,10 @@ impl Server {
             writing: Mutex::new(None),
             jobs: Arc::new(RwLock::new(())),
             stopping: AtomicBool::new(false),
-            transactions: Default::default(),
+            transactions: Transactions::new(Times {
+                idle: config.transaction_idle,
+                lifetime: config.transaction_time,
+            }),
             probe: Arc::new(Semaphore::new(1)),
         }
     }
@@ -96,26 +100,30 @@ impl Server {
         .map_err(|_| Failure::new("internal", "the request failed inside the server"))?
     }
 
+    /// Wait in the line of writes until the ones before have ended. The turn lasts as long as the
+    /// permit is held.
+    async fn turn(&self) -> Result<OwnedSemaphorePermit, Failure> {
+        let turn = {
+            let _place = Place::take(&self.waiting)?;
+            tokio::time::timeout(self.write_wait, self.line.clone().acquire_owned()).await
+        };
+        match turn {
+            Ok(Ok(turn)) => Ok(turn),
+            Ok(Err(_)) => Err(Failure::stopping()),
+            Err(_) => Err(Failure::new(
+                "busy",
+                "the writes before this one did not end in time; nothing was written",
+            )
+            .fix("send it again")),
+        }
+    }
+
     /// Run `f` when the writes before it have ended.
     pub(crate) async fn write<T: Send + 'static>(
         self: &Arc<Self>,
         f: impl FnOnce(&Server) -> Result<T, Failure> + Send + 'static,
     ) -> Result<T, Failure> {
-        let turn = {
-            let _place = Place::take(&self.waiting)?;
-            tokio::time::timeout(self.write_wait, self.line.clone().acquire_owned()).await
-        };
-        let turn = match turn {
-            Ok(Ok(turn)) => turn,
-            Ok(Err(_)) => return Err(Failure::stopping()),
-            Err(_) => {
-                return Err(Failure::new(
-                    "busy",
-                    "the writes before this one did not end in time; nothing was written",
-                )
-                .fix("send it again"));
-            }
-        };
+        let turn = self.turn().await?;
         self.job(move |server| {
             let _turn = turn;
             if server.stopping.load(Ordering::SeqCst) {
@@ -337,6 +345,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/v1/transaction/begin", post(begin))
         .route("/v1/transaction/sql", post(transaction_sql))
         .route("/v1/transaction/cypher", post(transaction_cypher))
+        .route("/v1/transaction/batch", post(transaction_batch))
         .route("/v1/transaction/commit", post(end))
         .route("/v1/transaction/rollback", post(rollback))
         .route("/v1/batch", post(batch))
@@ -586,17 +595,32 @@ struct EndTransaction {
     transaction: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchInTransaction {
+    transaction: String,
+    batch: Batch,
+}
+
 async fn begin(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
     let owner = access(&request)?;
     let start: Begin = body(&s, request).await?;
-    if !start.read_only {
-        return Err(Failure::new(
-            "read_only",
-            "interactive transactions only read",
-        ));
-    }
-    let id = s.job(move |s| s.transactions.begin(s, owner)).await?;
-    Ok(json_response(StatusCode::OK, &json!({"transaction": id})))
+    let opened = if start.read_only {
+        s.job(move |s| s.transactions.begin_read(s, owner)).await?
+    } else if owner == Access::Read {
+        return Err(Failure::read_token());
+    } else {
+        let asked = Instant::now();
+        let turn = s.turn().await?;
+        // another process may hold the file: what is left of the wait is for it
+        let left = s
+            .write_wait
+            .saturating_sub(asked.elapsed())
+            .max(Duration::from_millis(100));
+        s.job(move |s| s.transactions.begin_write(s, owner, turn, left))
+            .await?
+    };
+    Ok(json_response(StatusCode::OK, &Transactions::opened(opened)))
 }
 
 async fn transaction_sql(
@@ -620,11 +644,72 @@ async fn in_transaction(
 ) -> Result<Response, Failure> {
     let owner = access(&request)?;
     let call: InTransaction = body(&s, request).await?;
-    let (query, limits, _) = call.statement.parse(&s, cypher)?;
+    let (query, limits, only_read) = call.statement.parse(&s, cypher)?;
     let out = s
         .job(move |s| {
             s.transactions
-                .query(s, owner, &call.transaction, query, limits)
+                .run(owner, &call.transaction, limits, |tx, write, cancel, _| {
+                    if write && only_read {
+                        return Err(Failure::new(
+                            "misuse",
+                            "read() and read_cypher() are not taken in a transaction that can \
+                             write",
+                        )
+                        .fix(
+                            "use execute() or cypher() there, or end it, or use \
+                             `conn.transaction(read_only=True)`",
+                        ));
+                    }
+                    engine::run_owned(tx, &query, cancel.clone())
+                        .map(|rows| answer(&rows))
+                        .map_err(|e| s.failure(&e))
+                })
+        })
+        .await?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
+/// The statements of one `executemany` in a transaction that writes: all of them, or none, and
+/// what the transaction did before stays.
+async fn transaction_batch(
+    State(s): State<Arc<Server>>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let owner = access(&request)?;
+    let call: BatchInTransaction = body(&s, request).await?;
+    let batch = call.batch;
+    let limits = Lower {
+        timeout_s: batch.timeout_s,
+        max_rows: batch.max_rows,
+        max_bytes: batch.max_bytes,
+    }
+    .of(s.limits)?;
+    let out = s
+        .job(move |s| {
+            s.transactions.run(
+                owner,
+                &call.transaction,
+                limits,
+                |tx, write, cancel, limits| {
+                    if !write || batch.read {
+                        return Err(Failure::new(
+                            "misuse",
+                            "a batch runs in a transaction that writes",
+                        ));
+                    }
+                    tx.begin_call().map_err(|e| s.failure(&e))?;
+                    let done = steps_in(s, &batch.statements, limits, true, |query| {
+                        engine::run_owned(tx, query, cancel.clone())
+                    });
+                    tx.end_call(done.is_ok()).map_err(|e| s.failure(&e))?;
+                    match done? {
+                        Ran::Done(done) => Ok(results(done)),
+                        Ran::Writes => {
+                            Err(Failure::new("internal", "a write was taken for a read"))
+                        }
+                    }
+                },
+            )
         })
         .await?;
     Ok(json_response(StatusCode::OK, &out))
@@ -641,7 +726,7 @@ async fn rollback(State(s): State<Arc<Server>>, request: Request) -> Result<Resp
 async fn finish(s: Arc<Server>, request: Request, rollback: bool) -> Result<Response, Failure> {
     let owner = access(&request)?;
     let end: EndTransaction = body(&s, request).await?;
-    s.job(move |s| s.transactions.end(owner, &end.transaction, rollback))
+    s.job(move |s| s.transactions.end(s, owner, &end.transaction, rollback))
         .await?;
     Ok(json_response(StatusCode::OK, &json!({"ended": true})))
 }
@@ -750,6 +835,53 @@ enum Ran {
     Writes,
 }
 
+/// The statements one after another, each through `run`. `write` says that they may write.
+fn steps_in(
+    server: &Server,
+    steps: &[Step],
+    limits: &Limits,
+    write: bool,
+    run: impl Fn(&Query) -> Result<Rows, Error>,
+) -> Result<Ran, Failure> {
+    let mut done: Vec<Rows> = Vec::with_capacity(steps.len());
+    // the size limit is one for all answers together
+    let mut bytes = limits.bytes;
+    for (i, step) in steps.iter().enumerate() {
+        // one value may stand in a list a million times: what one statement takes has the limit of
+        // an answer
+        let taken = Cell::new(0usize);
+        let value = |n, column: &str| {
+            let value = step_value(&done, n, column)?;
+            taken.set(taken.get().saturating_add(values::size(&value)));
+            if taken.get() > limits.bytes {
+                return Err("the $step values of one statement are over max_bytes".to_owned());
+            }
+            Ok(value)
+        };
+        let query = match (&step.sql, &step.cypher) {
+            (Some(text), None) => params_of(false, text.clone(), step.params.clone(), Some(&value)),
+            (None, Some(text)) => params_of(true, text.clone(), step.params.clone(), Some(&value)),
+            _ => Err(Failure::invalid(
+                "a statement has sql or cypher, one of them",
+            )),
+        }
+        .map_err(|e| e.at(i))?;
+        let answer = {
+            let _left = Limits { bytes, ..*limits }.enter();
+            run(&query)
+        };
+        match answer {
+            Ok(rows) => {
+                bytes = bytes.saturating_sub(usize::try_from(rows.size()).unwrap_or(usize::MAX));
+                done.push(rows);
+            }
+            Err(e) if !write && engine::writes(&e) => return Ok(Ran::Writes),
+            Err(e) => return Err(server.failure(&e).at(i)),
+        }
+    }
+    Ok(Ran::Done(done))
+}
+
 /// All statements in one transaction, which `write` says may write.
 fn statements(
     server: &Server,
@@ -760,56 +892,10 @@ fn statements(
     let _limits = limits.enter();
     let mut failed = None;
     let run = |tx: &humemdb::Transaction<'_>| {
-        let mut done: Vec<Rows> = Vec::with_capacity(steps.len());
-        // the size limit is one for all answers together
-        let mut bytes = limits.bytes;
-        for (i, step) in steps.iter().enumerate() {
-            // one value may stand in a list a million times: what one statement takes has the limit of
-            // an answer
-            let taken = Cell::new(0usize);
-            let value = |n, column: &str| {
-                let value = step_value(&done, n, column)?;
-                taken.set(taken.get().saturating_add(values::size(&value)));
-                if taken.get() > limits.bytes {
-                    return Err("the $step values of one statement are over max_bytes".to_owned());
-                }
-                Ok(value)
-            };
-            let query = match (&step.sql, &step.cypher) {
-                (Some(text), None) => {
-                    params_of(false, text.clone(), step.params.clone(), Some(&value))
-                }
-                (None, Some(text)) => {
-                    params_of(true, text.clone(), step.params.clone(), Some(&value))
-                }
-                _ => Err(Failure::invalid(
-                    "a statement has sql or cypher, one of them",
-                )),
-            };
-            let answer = match query {
-                Ok(query) => {
-                    let _left = Limits { bytes, ..*limits }.enter();
-                    engine::run(tx, &query)
-                }
-                Err(e) => {
-                    failed = Some(e.at(i));
-                    return Err(Error::Rollback("a statement failed".into()));
-                }
-            };
-            match answer {
-                Ok(rows) => {
-                    bytes =
-                        bytes.saturating_sub(usize::try_from(rows.size()).unwrap_or(usize::MAX));
-                    done.push(rows);
-                }
-                Err(e) if !write && engine::writes(&e) => return Ok(Ran::Writes),
-                Err(e) => {
-                    failed = Some(server.failure(&e).at(i));
-                    return Err(e);
-                }
-            }
-        }
-        Ok(Ran::Done(done))
+        steps_in(server, steps, limits, write, |query| engine::run(tx, query)).map_err(|e| {
+            failed = Some(e);
+            Error::Rollback("a statement failed".into())
+        })
     };
     let out = if write {
         server.db.transaction(run)
@@ -817,6 +903,10 @@ fn statements(
         server.db.read_transaction(run)
     };
     out.map_err(|e| failed.unwrap_or_else(|| server.failure(&e)))
+}
+
+fn results(done: Vec<Rows>) -> Json {
+    json!({"results": done.iter().map(answer).collect::<Vec<_>>()})
 }
 
 async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Response, Failure> {
@@ -828,7 +918,6 @@ async fn batch(State(s): State<Arc<Server>>, request: Request) -> Result<Respons
         max_bytes: batch.max_bytes,
     }
     .of(s.limits)?;
-    let results = |done: Vec<Rows>| json!({"results": done.iter().map(answer).collect::<Vec<_>>()});
     let only_read = batch.read;
     let steps = batch.statements;
     let (steps, read, left) = s

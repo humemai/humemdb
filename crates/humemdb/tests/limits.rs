@@ -219,6 +219,13 @@ fn the_time_limit_ends_the_wait_for_a_connection() {
         });
     });
     drop(block);
+    // a block that no thread holds between its calls, as the server's: its own thread waits too
+    let block = db.begin().unwrap();
+    block.leave_thread();
+    timed_out("writer left by its thread", &|| {
+        db.execute("DELETE FROM person", &[]).map(drop)
+    });
+    drop(block);
     // the one reader, held by a long read of another thread
     std::thread::scope(|s| {
         let long = s.spawn(|| time(1500).run(|| db.read(FOREVER, &[])));

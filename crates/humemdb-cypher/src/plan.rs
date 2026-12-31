@@ -253,6 +253,9 @@ pub struct ReachEdge {
     pub from: Vec<String>,
     pub to_label: usize,
     pub to: Vec<String>,
+    /// The node tables of the two ends, each with its key columns.
+    pub from_node: (String, Vec<String>),
+    pub to_node: (String, Vec<String>),
 }
 
 /// The key table of a search index over a node table whose key is not an integer: its `rid` is
@@ -8318,6 +8321,8 @@ impl Planner<'_> {
                 from: self.end_columns(from, fl, table)?,
                 to_label: tl,
                 to: self.end_columns(to, tl, table)?,
+                from_node: (self.m.nodes[fl].table.clone(), self.m.nodes[fl].key.clone()),
+                to_node: (self.m.nodes[tl].table.clone(), self.m.nodes[tl].key.clone()),
             });
         }
         for l in self.labels(start).iter().chain(self.labels(end)) {
@@ -8430,6 +8435,8 @@ impl Planner<'_> {
                     from: e.to.clone(),
                     to_label: e.from_label,
                     to: e.from.clone(),
+                    from_node: e.to_node.clone(),
+                    to_node: e.from_node.clone(),
                 })
                 .collect(),
             ..*spec

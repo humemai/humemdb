@@ -1,6 +1,7 @@
 # Changes in 0.11.0
 
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
+- Routing: `SELECT x AS a, x ... UNION ALL ... ORDER BY x` stays on SQLite. The DuckDB copy sorted by the other of the two columns, so with a `LIMIT` it could also return other rows.
 
 # Changes in 0.10.0
 

@@ -3704,6 +3704,15 @@ fn compound_selects_answer_on_the_copy() {
                 "SELECT agent AS who, n FROM m UNION ALL SELECT agent, n FROM o ORDER BY who DESC, 2",
                 &[],
             ),
+            // an alias comes before the column of that name
+            (
+                "SELECT n AS k, id AS n FROM m UNION ALL SELECT id, n FROM o ORDER BY n, 1",
+                &[],
+            ),
+            (
+                "SELECT n AS k, n FROM m UNION ALL SELECT id, n FROM o ORDER BY k, 2",
+                &[],
+            ),
             // NULL equals NULL, and -0.0 equals 0.0
             ("SELECT r FROM m UNION SELECT r * -1 FROM m ORDER BY 1", &[]),
             ("SELECT n FROM m INTERSECT SELECT n FROM o ORDER BY n", &[]),
@@ -3784,6 +3793,19 @@ fn compound_selects_answer_on_the_copy() {
         (
             "SELECT o.n, o.id FROM m, o UNION SELECT id, n AS z FROM o ORDER BY n",
             "over a join",
+        ),
+        // SQLite sorts by `k`, the first column that holds `n`
+        (
+            "SELECT n AS k, n FROM m UNION ALL SELECT id, n FROM o ORDER BY n, 1, 2",
+            "under another alias",
+        ),
+        (
+            "SELECT (m.n) AS k, N FROM m UNION ALL SELECT id, n FROM o ORDER BY n LIMIT 1",
+            "under another alias",
+        ),
+        (
+            "SELECT n AS k, * FROM (SELECT n FROM m) UNION ALL SELECT id, n FROM o ORDER BY n",
+            "under another alias",
         ),
     ] {
         stays_on_sqlite(&db, sql, &[], why);

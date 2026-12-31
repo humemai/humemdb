@@ -10,6 +10,8 @@
 - Cypher: an ordering over `coalesce()` or `CASE` of a column of numbers, such as `coalesce(p.age, -1) <= 2` or `CASE WHEN p.age IS NULL THEN 1 ELSE 2 END > 0`, is true or false where the column is null, as in Neo4j. It was null, so that `WHERE` dropped the row ([#939](https://github.com/humemai/humemdb/issues/939)).
 - Cypher: a statement with a parameter whose value nothing reads, as in `WITH p, $x AS unused RETURN p`, runs. It failed with a wrong number of parameters ([#939](https://github.com/humemai/humemdb/issues/939)).
 - Cypher: `CALL { WITH * ... }` imports the variables before it. It imported none, so that a pattern in the subquery matched anything ([#939](https://github.com/humemai/humemdb/issues/939)).
+- Cypher: a short query that reads keys of nested maps, such as `{a: {a: null}.a.b}.a.b` eight times over, no longer takes gigabytes of memory to compile. Its SQL grows with its text, also through list subscripts, `head()`, `CASE`, and `coalesce()`.
+- Cypher: a statement that nests comparisons, calculations, `IN`, `size()`, or `any()` around such values so deeply that its SQL would take too much memory is refused as `read.expression_size`: compute the inner value in a `WITH` first.
 
 # Changes in 0.10.0
 

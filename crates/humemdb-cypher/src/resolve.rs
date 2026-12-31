@@ -10,6 +10,7 @@
 //! fixes its table is refused, because it would scan every table.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::render::quote;
@@ -954,6 +955,25 @@ fn literal_list_end(e: &Expr) -> Option<(&Expr, &[Expr])> {
     }
 }
 
+/// A value that the statement writes as it is.
+fn is_literal(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
+    )
+}
+
+/// What is known of the entries of a map that the statement writes out. Shared, and made once
+/// for each map, so that a query that projects one many times stays linear.
+type Shape = Rc<BTreeMap<String, Entry>>;
+
+/// One entry of a [`Shape`]: what `dated()` says of it, and its own entries where it is a map.
+#[derive(Debug, Clone, Default)]
+struct Entry {
+    dated: (bool, bool),
+    map: Option<Shape>,
+}
+
 /// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
 /// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
 fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
@@ -979,12 +999,7 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
             // Only refine the previously ambiguous case. Keep nested and untyped
             // values out: the JSON list may erase a date inside them.
             if let Some((Expr::Map(es), xs)) = literal_list_end(base)
-                && es.iter().all(|(_, v)| {
-                    matches!(
-                        v,
-                        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
-                    )
-                })
+                && es.iter().all(|(_, v)| is_literal(v))
                 && es.iter().filter(|(k, _)| k == key).count() <= 1
                 && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
             {
@@ -1264,6 +1279,7 @@ fn resolve_clauses(
         dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
+        shapes: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
         enclosing: None,
@@ -1707,6 +1723,9 @@ struct Resolver<'a> {
     entity_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
     path_values: BTreeMap<VarId, PathValue>,
+    /// The variables that were given a map written in the statement: whether an entry is a
+    /// date or datetime is known from that alone (#974).
+    shapes: BTreeMap<VarId, Shape>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -3709,7 +3728,7 @@ impl Resolver<'_> {
             // `CALL { WITH a, b ...`: the outer variables that this part reads
             if let ast::Clause::With(p) = c
                 && (i == 0 || matches!(input[i - 1], ast::Clause::Union { .. }))
-                && let Some(imported) = self.importing_with(p)
+                && let Some(imported) = self.importing_with(p, p.span)?
             {
                 self.scope = imported;
                 continue;
@@ -3961,29 +3980,59 @@ impl Resolver<'_> {
         Ok(Clause::Subquery { clauses, per_row })
     }
 
-    /// The scope that a leading `WITH a, b` of a `CALL { }` part imports: it names outer
-    /// variables and does nothing else.
-    fn importing_with(&self, p: &ast::Projection) -> Option<BTreeMap<String, VarId>> {
-        let outer = self.enclosing.as_ref()?;
-        if p.star
-            || p.distinct
-            || p.where_clause.is_some()
-            || !p.order_by.is_empty()
-            || p.skip.is_some()
-            || p.limit.is_some()
-        {
-            return None;
-        }
-        p.items
+    /// The scope that a leading `WITH a, b` or `WITH *` of a `CALL { }` part imports: it names
+    /// outer variables and does nothing else. `None` for a `WITH` that imports nothing. A
+    /// `WITH *` that does more is an error, as in Neo4j: as an ordinary `WITH` it would pass on
+    /// no variable, and the patterns after it would match anything.
+    fn importing_with(
+        &self,
+        p: &ast::Projection,
+        span: Span,
+    ) -> Result<Option<BTreeMap<String, VarId>>, Error> {
+        let Some(outer) = self.enclosing.as_ref().filter(|o| !o.is_empty()) else {
+            return Ok(None);
+        };
+        let plain = !p.distinct
+            && p.where_clause.is_none()
+            && p.order_by.is_empty()
+            && p.skip.is_none()
+            && p.limit.is_none();
+        let imported: Option<BTreeMap<String, VarId>> = if p.star {
+            if !plain || !p.items.is_empty() {
+                return Err(self.semantic(
+                    "SyntaxError",
+                    "an importing WITH only names variables, as in WITH *: put DISTINCT, WHERE, ORDER BY, SKIP, LIMIT, and new names in a second WITH",
+                    span,
+                ));
+            }
+            Some(outer.clone())
+        } else if plain {
+            p.items
+                .iter()
+                .map(|it| match &it.expression.kind {
+                    ast::ExprKind::Variable(n)
+                        if it.alias.as_ref().is_none_or(|a| &a.text == n) =>
+                    {
+                        Some((n.clone(), *outer.get(n)?))
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            None
+        };
+        if imported
             .iter()
-            .map(|it| match &it.expression.kind {
-                ast::ExprKind::Variable(n) if it.alias.as_ref().is_none_or(|a| &a.text == n) => {
-                    let v = *outer.get(n)?;
-                    (!self.vars[v].path).then(|| (n.clone(), v))
-                }
-                _ => None,
-            })
-            .collect()
+            .flat_map(BTreeMap::values)
+            .any(|&v| self.vars[v].path)
+        {
+            return Err(self.refuse(
+                "ext.call_subquery",
+                span,
+                "import the nodes of the path, not the path itself",
+            ));
+        }
+        Ok(imported)
     }
 
     /// Every part of a `UNION` ends with a `RETURN` of the same column names, in any order
@@ -4236,6 +4285,9 @@ impl Resolver<'_> {
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
+            if let Some(shape) = self.entry(&expr).map {
+                self.shapes.insert(var, shape);
+            }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
                 if let Some(value) = self.path_value(&expr) {
@@ -4423,6 +4475,9 @@ impl Resolver<'_> {
                             }
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
+                            }
+                            if let Some(shape) = self.shapes.get(&v).cloned() {
+                                self.shapes.insert(h, shape);
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
@@ -4814,6 +4869,15 @@ impl Resolver<'_> {
                     } else {
                         (temporal, other)
                     };
+                    // where each value that CASE or coalesce() picks from is a date or a map of
+                    // literals, the key is read from each as what it is
+                    if temporal
+                        && other
+                        && date_part
+                        && let Some(read) = self.key_of_each(&b, &key.text)
+                    {
+                        return Ok(read);
+                    }
                     // another key of a value that may be a map is read from the map
                     if temporal && (date_part || !other) {
                         if other {
@@ -5361,6 +5425,11 @@ impl Resolver<'_> {
     /// Whether `e`, or an element of it, can be a date or a datetime, and whether it can be
     /// something else that is not null.
     fn dated(&self, e: &Expr) -> (bool, bool) {
+        self.entry(e).dated
+    }
+
+    /// [`Resolver::dated`] of what is not a map, or a key or a subscript of one.
+    fn dated_here(&self, e: &Expr) -> (bool, bool) {
         fn any<'a>(of: impl Iterator<Item = (bool, bool)> + 'a) -> (bool, bool) {
             of.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
         }
@@ -5371,25 +5440,6 @@ impl Resolver<'_> {
         match e {
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
                 any(xs.iter().map(|x| self.dated(x)))
-            }
-            // the element itself, where the list and the position are written out
-            Expr::Index(x, i) => match (x.as_ref(), i.as_ref()) {
-                (Expr::List(xs), Expr::Int(n)) => usize::try_from(*n)
-                    .ok()
-                    .and_then(|n| xs.get(n))
-                    .map_or((false, false), |x| self.dated(x)),
-                _ => self.dated(x),
-            },
-            // an entry of a map that the statement writes
-            Expr::Field(base, key) if matches!(**base, Expr::Map(_)) => {
-                let Expr::Map(entries) = base.as_ref() else {
-                    unreachable!("tested above")
-                };
-                entries
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| k == key)
-                    .map_or((false, false), |(_, x)| self.dated(x))
             }
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
@@ -5429,6 +5479,114 @@ impl Resolver<'_> {
                 t => of_type(t),
             },
         }
+    }
+
+    /// What is known of `e`, and of its entries where it is a map in the statement, an entry
+    /// of one, or a variable that was given one. Each part of `e` is looked at once: a second
+    /// look at each step of a chain of keys would take `2^n` steps.
+    fn entry(&self, e: &Expr) -> Entry {
+        let plain = |dated| Entry { dated, map: None };
+        let of_base = |base: &Expr, key: &str| {
+            let base = self.entry(base);
+            match base.map {
+                // a key that the map does not have is null
+                Some(map) => Ok(map.get(key).cloned().unwrap_or_default()),
+                None => Err(base.dated),
+            }
+        };
+        match e {
+            Expr::Map(entries) => {
+                let mut known = BTreeMap::new();
+                for (key, x) in entries {
+                    let entry = self.entry(x);
+                    // of a repeated key SQL reads the first value and Cypher means the last, so
+                    // nothing is told of it: it is read as it is
+                    if known.insert(key.clone(), entry).is_some() {
+                        known.insert(key.clone(), plain((false, true)));
+                    }
+                }
+                Entry {
+                    dated: (false, true),
+                    map: Some(Rc::new(known)),
+                }
+            }
+            Expr::Var(v) => Entry {
+                dated: self.dated_here(e),
+                map: self.shapes.get(v).cloned(),
+            },
+            Expr::Field(base, key) => {
+                of_base(base, key).unwrap_or_else(|_| plain(self.dated_here(e)))
+            }
+            Expr::Index(base, index) => match (base.as_ref(), index.as_ref()) {
+                (_, Expr::Str(key)) => of_base(base, key).unwrap_or_else(plain),
+                // the element itself, where the list and the position are written out
+                (Expr::List(xs), Expr::Int(n)) => plain(
+                    usize::try_from(*n)
+                        .ok()
+                        .and_then(|n| xs.get(n))
+                        .map_or((false, false), |x| self.dated(x)),
+                ),
+                _ => plain(self.dated(base)),
+            },
+            _ => plain(self.dated_here(e)),
+        }
+    }
+
+    /// `e.key`, a part of a date, where every value of `e` is a date or a datetime, null, a map
+    /// of literals, or what a `CASE` or `coalesce()` picks from such values. `None` when one is
+    /// something else: a column in a map would be checked as a number on every row.
+    fn key_of_each(&self, e: &Expr, key: &str) -> Option<Expr> {
+        let read = |x: &Expr| self.key_of_each(x, key);
+        if *e == Expr::Null {
+            return Some(Expr::Null);
+        }
+        if self.only_dates(e) {
+            let part = Expr::Str(key.into());
+            return Some(Expr::Call(Func::DatePart, vec![e.clone(), part]));
+        }
+        match e {
+            Expr::Case(subject, branches, otherwise) => {
+                let branches = branches
+                    .iter()
+                    .map(|(when, then)| Some((when.clone(), read(then)?)))
+                    .collect::<Option<_>>()?;
+                let otherwise = match otherwise {
+                    Some(x) => Some(Box::new(read(x)?)),
+                    None => None,
+                };
+                Some(Expr::Case(subject.clone(), branches, otherwise))
+            }
+            // A date that is not null has each part, so coalesce() of the parts picks as
+            // coalesce() of the values does, when only the last value can be a map.
+            Expr::Call(Func::Coalesce, args) => {
+                let (_, before) = args.split_last()?;
+                if !before
+                    .iter()
+                    .all(|x| *x == Expr::Null || self.only_dates(x))
+                {
+                    return None;
+                }
+                let parts = args.iter().map(read).collect::<Option<_>>()?;
+                Some(Expr::Call(Func::Coalesce, parts))
+            }
+            // (of a repeated key, the binding would take the last value and SQL reads the first)
+            Expr::Map(entries)
+                if entries.iter().all(|(_, x)| is_literal(x))
+                    && entries.iter().filter(|(k, _)| k == key).count() <= 1 =>
+            {
+                Some(Expr::Field(Box::new(e.clone()), key.into()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is a date or a datetime wherever it is not null. A dynamic property under a
+    /// name that a table declares as a date may hold anything.
+    fn only_dates(&self, e: &Expr) -> bool {
+        // (`dated` speaks of the elements of a list too)
+        self.dated(e) == (true, false)
+            && !matches!(type_of(self.m, &self.vars, e), Type::List(_))
+            && !self.carries_dynamic(e)
     }
 
     fn carries_dynamic(&self, value: &Expr) -> bool {

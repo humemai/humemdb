@@ -10,6 +10,7 @@
 //! Once the plan is built, [`crate::prune`] drops the columns nothing reads and the joins to node
 //! tables whose key alone is read and is held by a relationship row (#115).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::{
@@ -456,6 +457,8 @@ pub enum SqlFn {
     JsonQuote,
     /// Quote a text for comparison but keep SQL NULL for coalesce.
     JsonString,
+    /// JSON text, or SQL NULL where it is the JSON `null`.
+    JsonPresent,
     /// `a -> path`: the value at a JSON path as JSON text, so that it nests as it is.
     JsonSub,
     JsonSet,
@@ -643,6 +646,37 @@ fn call_limit(p: &Projection, dedup: bool) -> Option<i64> {
     }
 }
 
+/// Most SQL expression nodes, counted as often as the SQL writes them, in the expressions of
+/// one statement. SQLite takes some 40 bytes of memory for each byte of SQL.
+const MAX_EXPRESSION_NODES: usize = 100_000;
+
+/// The nodes of `e` as its SQL has them, and one more for each 16 bytes of a text.
+fn nodes(e: &mut SExpr) -> usize {
+    let [first, rest] = crate::render::copies(e);
+    let mut n = match e {
+        SExpr::Str(s) => 1 + s.len() / 16,
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => 1 + plan_nodes(p),
+        _ => 1,
+    };
+    for (i, x) in crate::prune::subexprs(e).into_iter().enumerate() {
+        let copies = if i == 0 { first } else { rest };
+        n = n.saturating_add(nodes(x).saturating_mul(copies));
+    }
+    n
+}
+
+fn plan_nodes(p: &mut Plan) -> usize {
+    let (exprs, inputs) = crate::prune::parts(p);
+    let mut n: usize = 0;
+    for e in exprs {
+        n = n.saturating_add(nodes(e));
+    }
+    for input in inputs {
+        n = n.saturating_add(plan_nodes(input));
+    }
+    n
+}
+
 /// The check that refuses an unread product above MAX_UNREAD_PRODUCT (#389, #404).
 /// Count the inputs separately, so checking never requires building the product.
 fn unread_product_check(tables: &[String], outer: &[String], limit: Option<i64>) -> String {
@@ -819,6 +853,7 @@ impl<'a> Planner<'a> {
             binds: Vec::new(),
             cols: BTreeMap::new(),
             quantifiers: 0,
+            expression_nodes: 0,
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -1131,9 +1166,11 @@ pub fn plan_with(
     p.node_columns = node_columns;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1151,9 +1188,11 @@ pub fn plan_for_copy(text: &str, bound: &Bound, mapping: &Mapping) -> Result<Pla
     p.strict = true;
     let plan = p.statement()?;
     let checks = p.checks();
+    let mut plan = plan;
+    let binds = p.binds_of(&mut plan);
     Ok(Planned {
         plan,
-        binds: p.binds,
+        binds,
         columns: bound.columns(mapping),
         entities: p.entities,
         key_seeded: p.key_seeded,
@@ -1286,7 +1325,7 @@ pub(crate) fn plan_write(
     };
     p.prune(&mut read)?;
     p.restrict_later(&mut read);
-    let reading_binds = std::mem::take(&mut p.binds);
+    let reading_binds = p.binds_of(&mut read);
     let returning = match returning {
         None => None,
         Some((projection, vars)) => {
@@ -1297,7 +1336,8 @@ pub(crate) fn plan_write(
                 p.passed_on(rel, projection)?
             };
             p.prune(&mut plan)?;
-            Some((plan, std::mem::take(&mut p.binds)))
+            let binds = p.binds_of(&mut plan);
+            Some((plan, binds))
         }
     };
     let mut computed = Vec::new();
@@ -1321,7 +1361,8 @@ pub(crate) fn plan_write(
             distinct: false,
         };
         p.prune(&mut plan)?;
-        computed.push((plan, std::mem::take(&mut p.binds)));
+        let binds = p.binds_of(&mut plan);
+        computed.push((plan, binds));
     }
     let checks = p.checks();
     Ok(PlannedWrite {
@@ -1609,6 +1650,8 @@ struct Planner<'a> {
     cols: BTreeMap<VarId, Layout>,
     /// The number of quantifiers planned, for their aliases.
     quantifiers: usize,
+    /// The SQL expression nodes of what [`Planner::value`] has made.
+    expression_nodes: usize,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
@@ -1797,6 +1840,29 @@ impl Planner<'_> {
         SExpr::Param(self.binds.len() - 1)
     }
 
+    /// The binds of the placeholders that `plan` still reads, numbered from zero. A column that
+    /// nothing reads is dropped with its parameter, and SQLite counts the placeholders from the
+    /// text, so a bind that no placeholder is left for would be one too many.
+    fn binds_of(&mut self, plan: &mut Plan) -> Vec<Bind> {
+        let mut read = BTreeSet::new();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                read.insert(*i);
+            }
+        });
+        let at: BTreeMap<usize, usize> = read.iter().copied().zip(0..).collect();
+        crate::prune::each_expr(plan, &mut |e| {
+            if let SExpr::Param(i) = e {
+                *i = at[i];
+            }
+        });
+        let mut all = std::mem::take(&mut self.binds)
+            .into_iter()
+            .map(Some)
+            .collect::<Vec<_>>();
+        read.iter().filter_map(|&i| all[i].take()).collect()
+    }
+
     fn refuse(&self, feature: &'static str, fix: &'static str) -> Error {
         syntax::refuse(self.text, feature, Span::default(), Some(fix)).into()
     }
@@ -1837,6 +1903,25 @@ impl Planner<'_> {
             VarKind::Node { labels } => labels,
             VarKind::Relationship { sources, .. } => sources,
             VarKind::Value(_) => &[],
+        }
+    }
+
+    /// Whether `id()` of `e` is the text that [`Planner::canonical_id`] writes. A relationship
+    /// that is a foreign key has the key of its node, which may be a number.
+    fn id_is_text(&self, e: &Expr) -> bool {
+        let Expr::Var(v) = e else {
+            return false;
+        };
+        match &self.b.vars[*v].kind {
+            VarKind::Node { labels } => labels.len() == 1,
+            VarKind::Relationship { sources, .. } => matches!(
+                sources.as_slice(),
+                [s] if matches!(
+                    &self.m.relationships[*s].origin,
+                    RelationshipOrigin::Table { key, .. } if key.len() == 1
+                )
+            ),
+            VarKind::Value(_) => false,
         }
     }
 
@@ -2525,11 +2610,7 @@ impl Planner<'_> {
                 // of no rows: the arguments are never read, so they need no table. A scalar
                 // SELECT in the branch runs only for a row that has no group, so that an
                 // error such as 1 / count(*) stays where Cypher raises it
-                crate::prune::expr_each(&mut of_none, &mut |e| {
-                    if matches!(e, SExpr::Column { .. }) {
-                        *e = SExpr::Null;
-                    }
-                });
+                null_the_input(&mut of_none);
                 let none = SExpr::Scalar(Box::new(Plan::Aggregate {
                     input: Box::new(Plan::Filter {
                         input: Box::new(Plan::Unit),
@@ -4854,15 +4935,6 @@ impl Planner<'_> {
                 }
             }
         }
-        // The collect/UNWIND rewrite emits each entity directly. All rows
-        // from the original group still share one precision, even when the
-        // collected entities are distinct.
-        for i in partition_flags {
-            let args = std::iter::once(items[i].0.clone())
-                .chain(group_by.iter().cloned())
-                .collect();
-            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
-        }
         // inside a CALL, the number of the outer row and its variables go along
         let mut carried_row = None;
         let mut carried = Vec::new();
@@ -4882,6 +4954,15 @@ impl Planner<'_> {
             items.push((row, rid.clone()));
             carried = self.pass_outer(&layouts, &mut items)?;
             carried_row = Some(rid);
+        }
+        // The collect/UNWIND rewrite emits each entity directly. All rows
+        // from the original group still share one precision, even when the
+        // collected entities are distinct. Inside a CALL a group is of one outer row.
+        for i in partition_flags {
+            let args = std::iter::once(items[i].0.clone())
+                .chain(group_by.iter().cloned())
+                .collect();
+            items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
         let saved = self.cols.clone();
         for (v, l) in &outs {
@@ -5492,6 +5573,29 @@ impl Planner<'_> {
         }
     }
 
+    /// The map or list that `e` takes one entry out of, and the path of the entry in it.
+    fn entry_path<'e>(&self, e: &'e Expr) -> Result<Option<(&'e Expr, String)>, Error> {
+        Ok(match e {
+            Expr::Field(base, key) => {
+                self.no_tagged_read(base, key)?;
+                Some((base, key_path(key)))
+            }
+            Expr::Index(base, index) => match index.as_ref() {
+                Expr::Int(i) if *i >= 0 => Some((base, format!("$[{i}]"))),
+                Expr::Int(i) => Some((base, format!("$[#{i}]"))),
+                Expr::Str(k) => {
+                    self.no_tagged_read(base, k)?;
+                    Some((base, key_path(k)))
+                }
+                _ => None,
+            },
+            Expr::Call(f @ (Func::Head | Func::Last), args) => {
+                Some((&args[0], end_path(*f).into()))
+            }
+            _ => None,
+        })
+    }
+
     /// A value inside a JSON list or map.
     /// A property of the JSON column of properties, as JSON text that nests as it is: a stored
     /// true stays true inside a list or a map, and as a result column.
@@ -5501,15 +5605,43 @@ impl Planner<'_> {
         {
             return self.carried_json(e);
         }
-        if matches!(
-            e,
-            Expr::Field(..)
-                | Expr::Index(..)
-                | Expr::Case(..)
-                | Expr::Call(Func::Coalesce | Func::Head | Func::Last, _)
-        ) && self.b.is_open_key(self.m, e)
+        if self.b.is_open_key(self.m, e)
+            && let Some((base, path)) = self.entry_path(e)?
         {
-            return self.carried_json(e);
+            // `->` gives the JSON text at once: naming the value and its type apart would
+            // copy the map once for each, at every level of nested keys (#1287)
+            let base = self.container(base)?;
+            return Ok(Some(SExpr::Call(
+                SqlFn::JsonSub,
+                vec![base, SExpr::Str(path)],
+            )));
+        }
+        // each branch as its own JSON text, so that it is written once
+        if self.b.is_open_key(self.m, e) {
+            match e {
+                Expr::Case(subject, branches, otherwise) => {
+                    return Ok(Some(self.case_expr(
+                        Self::branch_json,
+                        subject.as_deref(),
+                        branches,
+                        otherwise.as_deref(),
+                    )?));
+                }
+                Expr::Call(Func::Coalesce, args) => {
+                    let mut values = Vec::new();
+                    for a in args {
+                        let j = self.branch_json(a)?;
+                        // a JSON null is passed over, as the null that it is
+                        values.push(SExpr::Call(SqlFn::JsonPresent, vec![j]));
+                    }
+                    return Ok(Some(if values.len() == 1 {
+                        values.remove(0)
+                    } else {
+                        SExpr::Call(SqlFn::Coalesce, values)
+                    }));
+                }
+                _ => {}
+            }
         }
         let Expr::Prop(v, name) = e else {
             return Ok(None);
@@ -5524,6 +5656,28 @@ impl Planner<'_> {
             .iter()
             .find(|(n, _)| n == OPEN_PROPS)
             .map(|(_, p)| SExpr::Call(SqlFn::JsonSub, vec![p.clone(), SExpr::Str(key_path(name))])))
+    }
+
+    /// What a `CASE` or `coalesce()` of an open key picks, as JSON text.
+    #[inline(never)]
+    fn branch_json(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        if let Some(j) = self.open_json(e)? {
+            return Ok(j);
+        }
+        let v = self.value(e)?;
+        Ok(match self.b.type_of(self.m, e) {
+            Type::String => SExpr::Call(SqlFn::JsonQuote, vec![v]),
+            // text that is not JSON is the string that it is
+            Type::Json => SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    SExpr::Call(SqlFn::JsonValid, vec![v.clone()]),
+                    SExpr::Call(SqlFn::JsonSub, vec![v.clone(), SExpr::Str("$".into())]),
+                )],
+                otherwise: Some(Box::new(SExpr::Call(SqlFn::JsonQuote, vec![v]))),
+            },
+            t => as_json(v, &t),
+        })
     }
 
     /// A value that a `WITH` made from a key of a JSON column, as JSON text: its carried
@@ -5580,7 +5734,33 @@ impl Planner<'_> {
         })
     }
 
+    /// [`Planner::value_of`], refused when the SQL of the statement's expressions grows too
+    /// large. SQL names a compared or computed operand several times, so nesting such forms
+    /// multiplies the text at each level (#1287).
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        let before = self.expression_nodes;
+        let mut out = self.value_of(e)?;
+        // what the parts of `e` added gives way to what `out` holds of them; a long chain of
+        // AND or OR copies nothing, and keeps the sum of its parts
+        if !matches!(e, Expr::Binary(BinaryOp::And | BinaryOp::Or, ..)) {
+            let total = before.saturating_add(nodes(&mut out));
+            self.fits(total)?;
+            self.expression_nodes = total;
+        }
+        Ok(out)
+    }
+
+    fn fits(&self, nodes: usize) -> Result<(), Error> {
+        if nodes <= MAX_EXPRESSION_NODES {
+            return Ok(());
+        }
+        Err(self.refuse(
+            "read.expression_size",
+            "nest fewer comparisons, calculations, and functions in one expression: compute the inner value in a WITH first",
+        ))
+    }
+
+    fn value_of(&mut self, e: &Expr) -> Result<SExpr, Error> {
         Ok(match e {
             Expr::Unary(UnaryOp::Not, x) => {
                 // a key under a NOT fixes nothing
@@ -5680,25 +5860,12 @@ impl Planner<'_> {
                     }),
                 }
             }
-            Expr::Field(base, key) => {
-                self.no_tagged_read(base, key)?;
-                let b = self.container(base)?;
-                SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(key_path(key))])
-            }
-            Expr::Index(base, index) => {
-                let path = match index.as_ref() {
-                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
-                    Expr::Int(i) => format!("$[#{i}]"),
-                    Expr::Str(k) => {
-                        self.no_tagged_read(base, k)?;
-                        key_path(k)
-                    }
-                    _ => {
-                        return Err(self.refuse(
-                            "read.map_list",
-                            "index with a literal integer or string, as in list[0]",
-                        ));
-                    }
+            Expr::Field(..) | Expr::Index(..) => {
+                let Some((base, path)) = self.entry_path(e)? else {
+                    return Err(self.refuse(
+                        "read.map_list",
+                        "index with a literal integer or string, as in list[0]",
+                    ));
                 };
                 let b = self.container(base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
@@ -5773,7 +5940,14 @@ impl Planner<'_> {
         let mut guarded = plain;
         for property in props {
             let column = self.value(property)?;
-            let number = is_number(column);
+            // A null side makes the ordering null by itself. Under `coalesce` or `CASE` a null
+            // column gives another value, so there the guard lets null through.
+            let number = if std::ptr::eq(property, a) || std::ptr::eq(property, b) {
+                is_number(column)
+            } else {
+                let null = SExpr::IsNull(false, Box::new(column.clone()));
+                SExpr::Binary(SqlOp::Or, Box::new(null), Box::new(is_number(column)))
+            };
             guarded = SExpr::NumberGuard(Box::new(number), Box::new(guarded));
         }
         Ok(guarded)
@@ -5872,8 +6046,12 @@ impl Planner<'_> {
                     return Ok(None);
                 }
                 let mut out: Option<SExpr> = None;
+                let mut size = 0;
                 for i in items {
-                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    let mut one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    // each item names `a` again, so a long list multiplies it
+                    size += nodes(&mut one);
+                    self.fits(size)?;
                     out = Some(match out {
                         None => one,
                         Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
@@ -6012,8 +6190,12 @@ impl Planner<'_> {
                     return Ok(None);
                 }
                 let mut out: Option<SExpr> = None;
+                let mut size = 0;
                 for i in items {
-                    let one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    let mut one = self.binary_plain(BinaryOp::Eq, a, i)?;
+                    // each item names `a` again, so a long list multiplies it
+                    size += nodes(&mut one);
+                    self.fits(size)?;
                     out = Some(match out {
                         None => one,
                         Some(o) => SExpr::Binary(SqlOp::Or, Box::new(o), Box::new(one)),
@@ -6088,31 +6270,88 @@ impl Planner<'_> {
         })
     }
 
-    /// An ordering of a value that carries its JSON type ([`Planner::json_kind`]): a value of
-    /// another class than the other side (number, text, boolean) is not ordered against it, so
-    /// the answer is null, where SQLite would put the text after every number.
+    /// An ordering where the class of a side (number, text, boolean) is not known when the query
+    /// is compiled: a value of another class than the other side is not ordered against it, so
+    /// the answer is null, where SQLite would put the text after every number (#1290). The class
+    /// is read from the JSON type that travels with the value ([`Planner::json_kind`]), or from
+    /// the stored type of the value itself. A comparison of two known types is left as it is.
     #[inline(never)]
     fn kinded_ordering(&mut self, a: &Expr, b: &Expr, plain: SExpr) -> Result<SExpr, Error> {
-        let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
-        let fixed = |t: Type| match t {
-            Type::Integer | Type::Float => Some("n"),
-            Type::String => Some("text"),
-            Type::Boolean => Some("b"),
+        let (ca, cb) = (self.class_of(a)?, self.class_of(b)?);
+        let twice = (matches!(ca, Class::Stored), matches!(cb, Class::Stored));
+        let stored = twice.0 || twice.1;
+        let SExpr::Binary(op, x, y) = plain else {
+            return Ok(plain);
+        };
+        // the test reads a stored side again
+        let bind = costs_to_repeat([(&x, twice.0), (&y, twice.1)]);
+        let alias = bind.then(|| self.name("o"));
+        let (mut l, mut r) = (*x, *y);
+        let mut bound = None;
+        if let Some(alias) = &alias {
+            bound = Some(vec![(l, "l".into()), (r, "r".into())]);
+            (l, r) = (col(alias, "l"), col(alias, "r"));
+        }
+        let word = |w: &str| SExpr::Str(w.into());
+        let guard = match (ca, cb) {
+            (Class::Json(ka), Class::Json(kb)) => Some(eq(json_class(&ka), json_class(&kb))),
+            (Class::Json(k), Class::Known(w)) | (Class::Known(w), Class::Json(k)) => {
+                Some(eq(json_class(&k), word(w)))
+            }
+            // a boolean is stored as 0 or 1, so it passes as a number does
+            (Class::Stored, Class::Known(w)) => Some(is_class(l.clone(), w)),
+            (Class::Known(w), Class::Stored) => Some(is_class(r.clone(), w)),
+            (Class::Stored, Class::Stored) => Some(eq(is_number(l.clone()), is_number(r.clone()))),
+            (Class::Stored, Class::Json(k)) => Some(same_class(l.clone(), &k)),
+            (Class::Json(k), Class::Stored) => Some(same_class(r.clone(), &k)),
             _ => None,
         };
-        let guard = match (ka, kb) {
-            (None, None) => return Ok(plain),
-            (Some(ka), Some(kb)) => eq(json_class(&ka), json_class(&kb)),
-            (Some(k), None) => match fixed(self.b.type_of(self.m, b)) {
-                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
-                None => return Ok(plain),
-            },
-            (None, Some(k)) => match fixed(self.b.type_of(self.m, a)) {
-                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
-                None => return Ok(plain),
-            },
+        // the copy that DuckDB reads cannot compare a number with a text to tell them apart
+        if self.strict && stored && guard.is_some() {
+            return Err(self.refuse("read.where", "order values of one type"));
+        }
+        let mut out = SExpr::Binary(op, Box::new(l), Box::new(r));
+        if let Some(guard) = guard {
+            out = SExpr::NumberGuard(Box::new(guard), Box::new(out));
+        }
+        let (Some(items), Some(alias)) = (bound, alias) else {
+            return Ok(out);
         };
-        Ok(SExpr::NumberGuard(Box::new(guard), Box::new(plain)))
+        let input = Plan::Project {
+            input: Box::new(Plan::Unit),
+            items,
+            distinct: false,
+        };
+        Ok(SExpr::Scalar(Box::new(Plan::Project {
+            input: Box::new(Plan::Derived {
+                input: Box::new(input),
+                alias,
+            }),
+            items: vec![(out, "result".into())],
+            distinct: false,
+        })))
+    }
+
+    /// What is known of the class of `e` for an ordering.
+    fn class_of(&mut self, e: &Expr) -> Result<Class, Error> {
+        if let Some(kind) = self.json_kind(e)? {
+            return Ok(Class::Json(kind));
+        }
+        if let Expr::Call(Func::Id, args) = e
+            && self.id_is_text(&args[0])
+        {
+            return Ok(Class::Known("text"));
+        }
+        Ok(match self.b.type_of(self.m, e) {
+            Type::Integer | Type::Float => Class::Known("n"),
+            Type::Boolean => Class::Known("b"),
+            // a date is text in SQL, so a value of unknown type that is a number is not one
+            Type::String | Type::Date | Type::DateTime | Type::LocalDateTime => {
+                Class::Known("text")
+            }
+            Type::Any => Class::Stored,
+            _ => Class::Other,
+        })
     }
 
     /// The comparison of a key of a JSON column ([`Planner::json_kind`]) with a value, or `None`
@@ -6250,8 +6489,13 @@ impl Planner<'_> {
         }
         let (subject, tests) = self.case_subject(subject, branches)?;
         let mut bs = Vec::new();
+        let mut size: usize = 0;
         for (w, t) in branches {
-            bs.push((self.case_test(&tests, w)?, branch(self, t)?));
+            let mut test = self.case_test(&tests, w)?;
+            // each WHEN can name the subject again
+            size = size.saturating_add(nodes(&mut test));
+            self.fits(size)?;
+            bs.push((test, branch(self, t)?));
         }
         let otherwise = match otherwise {
             Some(o) => Some(Box::new(branch(self, o)?)),
@@ -6688,32 +6932,16 @@ impl Planner<'_> {
                 .map(|(_, e)| e.clone()));
         }
         match e {
+            Expr::Call(Func::Head | Func::Last, _) if !self.b.is_open_key(self.m, e) => {}
             // a value out of a map or a list: the JSON type at its path
-            Expr::Field(base, key) => {
-                let b = self.container(base)?;
-                return Ok(Some(SExpr::Call(
-                    SqlFn::JsonType,
-                    vec![b, SExpr::Str(key_path(key))],
-                )));
-            }
-            Expr::Index(base, index) => {
-                let path = match index.as_ref() {
-                    Expr::Int(i) if *i >= 0 => format!("$[{i}]"),
-                    Expr::Int(i) => format!("$[#{i}]"),
-                    Expr::Str(k) => key_path(k),
-                    _ => return Ok(None),
+            Expr::Field(..) | Expr::Index(..) | Expr::Call(Func::Head | Func::Last, _) => {
+                let Some((base, path)) = self.entry_path(e)? else {
+                    return Ok(None);
                 };
                 let b = self.container(base)?;
                 return Ok(Some(SExpr::Call(
                     SqlFn::JsonType,
                     vec![b, SExpr::Str(path)],
-                )));
-            }
-            Expr::Call(f @ (Func::Head | Func::Last), args) if self.b.is_open_key(self.m, e) => {
-                let b = self.container(&args[0])?;
-                return Ok(Some(SExpr::Call(
-                    SqlFn::JsonType,
-                    vec![b, SExpr::Str(end_path(*f).into())],
                 )));
             }
             Expr::Case(subject, branches, otherwise) if self.b.is_open_key(self.m, e) => {
@@ -6735,6 +6963,12 @@ impl Planner<'_> {
             }
             Expr::Call(Func::Coalesce, args) if self.b.is_open_key(self.m, e) => {
                 let mut bs = Vec::new();
+                // coalesce() in coalesce() picks the same value from all of them in one row, and
+                // names each once: the kind and value of an inner one would name it twice
+                // (one of whole columns of JSON only picks by their stored text, not by their
+                // values, and stays as it is)
+                let open = |c: &Expr| self.b.is_open_key(self.m, c);
+                let args = coalesced(args, &open);
                 for a in args {
                     let k = self.branch_kind(a)?;
                     let v = self.branch_value(a, true)?;
@@ -7567,7 +7801,16 @@ impl Planner<'_> {
         {
             out.push(e);
         }
-        for x in crate::resolve::children(e) {
+        let inside = match e {
+            // what a CASE tests is not its value; an ordering in the test has its own guard
+            Expr::Case(_, branches, otherwise) => branches
+                .iter()
+                .map(|(_, then)| then)
+                .chain(otherwise.as_deref())
+                .collect(),
+            _ => crate::resolve::children(e),
+        };
+        for x in inside {
             self.numeric_properties(x, out);
         }
     }
@@ -7648,7 +7891,19 @@ impl Planner<'_> {
             Agg::Collect => {
                 // collect() leaves out nulls
                 let v = self.value(x)?;
-                let j = self.json(x)?;
+                // DISTINCT compares what is collected: of an entry of a map or a list, a
+                // number as a number (1 and 1.0 are one), not its JSON text
+                let j = match x {
+                    Expr::Field(..) | Expr::Index(..) | Expr::Case(..) | Expr::Call(..)
+                        if distinct && self.b.is_open_key(self.m, x) =>
+                    {
+                        match self.carried_json(x)? {
+                            Some(j) => j,
+                            None => self.json(x)?,
+                        }
+                    }
+                    _ => self.json(x)?,
+                };
                 agg(
                     SqlAgg::JsonArray,
                     Some(j),
@@ -8631,6 +8886,67 @@ fn is_json_value(t: &Type) -> bool {
     matches!(t, Type::List(_) | Type::Map | Type::Json)
 }
 
+/// The class of a side of an ordering ([`Planner::kinded_ordering`]).
+enum Class {
+    /// Known when the query is compiled: `n`, `text`, or `b`, as [`json_class`] names them.
+    Known(&'static str),
+    /// The JSON type that travels with the value.
+    Json(SExpr),
+    /// Only the stored value tells: a number, or a text.
+    Stored,
+    /// A null, or a type that the resolver has its own rule for.
+    Other,
+}
+
+/// Whether the stored value `v` is of the class `w`.
+fn is_class(v: SExpr, w: &str) -> SExpr {
+    if w == "text" {
+        SExpr::Binary(SqlOp::Ge, Box::new(v), Box::new(SExpr::Str(String::new())))
+    } else {
+        is_number(v)
+    }
+}
+
+/// Whether the stored value `v` is of the class of the JSON type `kind`.
+fn same_class(v: SExpr, kind: &SExpr) -> SExpr {
+    let branch = |w: &str| (SExpr::Str(w.into()), is_class(v.clone(), w));
+    SExpr::Case {
+        subject: Some(Box::new(json_class(kind))),
+        branches: vec![branch("n"), branch("b"), branch("text")],
+        otherwise: None,
+    }
+}
+
+/// Whether to bind the sides of an ordering in a subquery of their own, so that each is
+/// computed once: one that the test reads again (`twice`) runs a subquery, or holds an ordering
+/// with a test of its own, which would double at each level. Not where a side reads an aggregate
+/// of this `SELECT`, itself or by the name of its column: it would belong to the inner one. An
+/// aggregate inside a subquery of the side is that subquery's.
+fn costs_to_repeat(sides: [(&SExpr, bool); 2]) -> bool {
+    fn walk(e: &mut SExpr, nested: &mut bool, aggregate: &mut bool) {
+        match e {
+            SExpr::Exists(_)
+            | SExpr::Scalar(_)
+            | SExpr::InRows(..)
+            | SExpr::Quant { .. }
+            | SExpr::Comprehension { .. }
+            | SExpr::NumberGuard(..) => *nested = true,
+            SExpr::Agg { .. } | SExpr::Out(_) => *aggregate = true,
+            _ => {}
+        }
+        for x in crate::prune::subexprs(e) {
+            walk(x, nested, aggregate);
+        }
+    }
+    let (mut costs, mut aggregate) = (false, false);
+    for (side, twice) in sides {
+        let mut nested = false;
+        walk(&mut side.clone(), &mut nested, &mut aggregate);
+        costs |= nested && twice;
+    }
+    costs && !aggregate
+}
+
 /// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers
 /// (`n`), text, array, and object only equal their own.
 fn json_class(k: &SExpr) -> SExpr {
@@ -8644,6 +8960,33 @@ fn json_class(k: &SExpr) -> SExpr {
         ],
         otherwise: Some(Box::new(k.clone())),
     }
+}
+
+/// Makes null every column that `e` reads from outside itself. The element of a quantifier or
+/// a list comprehension, and the tables of an `EXISTS` or a `COUNT`, are its own and stay.
+fn null_the_input(e: &mut SExpr) {
+    let mut own = BTreeSet::new();
+    crate::prune::expr_each(e, &mut |x| match x {
+        SExpr::Quant { alias, .. } | SExpr::Comprehension { alias, .. } => {
+            own.insert(alias.clone());
+        }
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => {
+            crate::prune::each_plan(p, &mut |p| {
+                if let Plan::Scan { alias, .. }
+                | Plan::Derived { alias, .. }
+                | Plan::Unwind { alias, .. } = p
+                {
+                    own.insert(alias.clone());
+                }
+            });
+        }
+        _ => {}
+    });
+    crate::prune::expr_each(e, &mut |x| {
+        if matches!(x, SExpr::Column { alias, .. } if !own.contains(alias)) {
+            *x = SExpr::Null;
+        }
+    });
 }
 
 /// "The value is a number", as one comparison: SQLite orders every number before every text
@@ -8800,9 +9143,11 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
 }
 
-/// Follow a WITH alias back to a single parameter (#974). Keep the projected column in
-/// the comparison so join planning, grouping, and sorting still see the original expression.
-fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
+/// Whether a column of `input` is what a `WITH` computed from literals and parameters alone
+/// (#974): a date that was named there. `seen` holds the columns looked at, so that each is
+/// looked at once however often the ones after it name it. Every test of them must hold, so a
+/// column that did not has ended the search.
+fn given_by_with<'p>(input: &'p Plan, e: &SExpr, seen: &RefCell<Vec<(&'p Plan, String)>>) -> bool {
     let SExpr::Column { alias, name } = e else {
         return false;
     };
@@ -8818,10 +9163,18 @@ fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
             let Plan::Project { input, items, .. } = p else {
                 return false;
             };
-            items.iter().any(|(value, key)| {
-                key == name
-                    && (matches!(value, SExpr::Param(_)) || projected_parameter(input, value))
-            })
+            let at: &'p Plan = input;
+            if seen
+                .borrow()
+                .iter()
+                .any(|(p, key)| std::ptr::eq(*p, at) && key == name)
+            {
+                return true;
+            }
+            seen.borrow_mut().push((at, name.to_string()));
+            items
+                .iter()
+                .any(|(value, key)| key == name && given(value, &|x| given_by_with(at, x, seen)))
         }
         _ => false,
     }
@@ -8856,7 +9209,9 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         }
         _ => return Vec::new(),
     };
-    if !given(day) {
+    // a column is not given by itself: a row of the MATCH gives it
+    let fixed = |x: &SExpr| given(x, &|_| false);
+    if !fixed(day) {
         // Only add a join bound for a direct, single-table MATCH after WITH.
         // Through a UNION ALL or DISTINCT SQLite may test the range before
         // date(), hiding a type error in a dynamic property.
@@ -8874,7 +9229,7 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
         };
         if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
             || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
-            || !projected_parameter(left, day)
+            || !given(day, &|x| given_by_with(left, x, &RefCell::default()))
         {
             return Vec::new();
         }
@@ -8897,10 +9252,12 @@ fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
 }
 
 /// Whether a date reads no row: a literal or a parameter, moved by a duration or not, or the
-/// date of one. A unit of the duration may be arithmetic on these.
-fn given(e: &SExpr) -> bool {
+/// date of one. A unit of the duration may be arithmetic on these. `column` says it of a column.
+fn given(e: &SExpr, column: &dyn Fn(&SExpr) -> bool) -> bool {
+    let given = |x: &SExpr| given(x, column);
     match e {
         SExpr::Null | SExpr::Int(_) | SExpr::Str(_) | SExpr::Param(_) => true,
+        SExpr::Column { .. } => column(e),
         SExpr::Neg(x) => given(x),
         SExpr::Binary(SqlOp::Add | SqlOp::Sub | SqlOp::Mul | SqlOp::Div | SqlOp::Mod, a, b) => {
             given(a) && given(b)
@@ -8958,15 +9315,14 @@ fn rowless(e: &SExpr) -> Option<SExpr> {
     })
 }
 
-/// The test of the stored type, `v < ''`, as `+v < ''`. Another guard is left as it is.
+/// The test of the stored type, `v < ''` or `v >= ''`, with `+v`. Another guard is left as it is.
 fn unindexed(guard: &SExpr) -> SExpr {
     match guard {
-        SExpr::Binary(SqlOp::Lt, v, text) if matches!(&**text, SExpr::Str(t) if t.is_empty()) => {
-            SExpr::Binary(
-                SqlOp::Lt,
-                Box::new(SExpr::Unindexed(v.clone())),
-                text.clone(),
-            )
+        SExpr::Binary(op @ (SqlOp::Lt | SqlOp::Ge), v, text) if matches!(&**text, SExpr::Str(t) if t.is_empty()) => {
+            SExpr::Binary(*op, Box::new(SExpr::Unindexed(v.clone())), text.clone())
+        }
+        SExpr::Binary(SqlOp::Or, a, b) => {
+            SExpr::Binary(SqlOp::Or, Box::new(unindexed(a)), Box::new(unindexed(b)))
         }
         guard => guard.clone(),
     }
@@ -9046,6 +9402,21 @@ fn tagged(e: SExpr, t: &Type) -> SExpr {
 /// The path of what `head()` or `last()` gives.
 fn end_path(f: Func) -> &'static str {
     if f == Func::Head { "$[0]" } else { "$[#-1]" }
+}
+
+/// The arguments of `coalesce()`, with those of each `coalesce()` among them that `splice`
+/// takes in its place.
+fn coalesced<'e>(args: &'e [Expr], splice: &dyn Fn(&Expr) -> bool) -> Vec<&'e Expr> {
+    let mut out = Vec::new();
+    for a in args {
+        match a {
+            Expr::Call(Func::Coalesce, inner) if splice(a) => {
+                out.extend(coalesced(inner, splice));
+            }
+            a => out.push(a),
+        }
+    }
+    out
 }
 
 fn as_json(e: SExpr, t: &Type) -> SExpr {

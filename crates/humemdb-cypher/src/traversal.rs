@@ -110,6 +110,8 @@ pub fn ident(s: &str) -> String {
 pub struct UnkeyedKey {
     pub table: String,
     pub label: String,
+    /// The key columns, as SQL names them.
+    pub columns: Vec<String>,
     /// The properties of the key columns, as Cypher names them.
     pub properties: Vec<String>,
 }
@@ -275,6 +277,7 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
             let key = UnkeyedKey {
                 table: end.table.clone(),
                 label: node.labels.first().cloned().unwrap_or_default(),
+                columns: end.referenced.clone(),
                 properties,
             };
             if !out.unkeyed.contains(&key) {
@@ -303,6 +306,15 @@ pub fn notice(gap: &Gap, taken: &[String], quote: impl Fn(&str) -> String) -> Op
         let lacking: Vec<&Traversal> = gap
             .missing
             .iter()
+            // a unique constraint the notice asks for makes this index itself, and is refused
+            // when the index is there first
+            .filter(|m| {
+                !gap.unkeyed.iter().any(|k| {
+                    same(&k.table, &m.table)
+                        && k.columns.len() == m.columns.len()
+                        && k.columns.iter().zip(&m.columns).all(|(a, b)| same(a, b))
+                })
+            })
             .filter(|m| {
                 (1..=m.columns.len()).any(|n| {
                     let reference = format!("{}({})", m.table, m.columns[..n].join(", "));
@@ -349,10 +361,12 @@ pub fn notice(gap: &Gap, taken: &[String], quote: impl Fn(&str) -> String) -> Op
             .collect();
         text.push_str(&format!(
             "the columns that join a node to a relationship have no index, so a traversal over \
-             them scans the table: {}; run as SQL: {}",
-            list.join(", "),
-            statements.join("; ")
+             them scans the table: {}",
+            list.join(", ")
         ));
+        if !statements.is_empty() {
+            text.push_str(&format!("; run as SQL: {}", statements.join("; ")));
+        }
         let more = lacking.len() - statements.len();
         if more > 0 {
             text.push_str(&format!(
@@ -500,6 +514,7 @@ mod tests {
         let key = UnkeyedKey {
             table: "city data".into(),
             label: "city data".into(),
+            columns: Vec::new(),
             properties: vec!["postal code".into()],
         };
         assert_eq!(

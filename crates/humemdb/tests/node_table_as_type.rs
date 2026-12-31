@@ -322,3 +322,37 @@ fn running_the_index_statements_of_the_notice_removes_it() {
     }
     assert_eq!(index_statements(&db), None);
 }
+
+#[test]
+fn a_column_that_needs_a_unique_constraint_is_not_told_to_be_indexed_as_well() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE city(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(id INTEGER PRIMARY KEY, city_id INTEGER REFERENCES city(id));
+         CREATE TABLE visit(id INTEGER PRIMARY KEY, person_city_id INTEGER REFERENCES person(city_id));",
+    )
+    .unwrap();
+    let query = "MATCH (p:person)-[:city]->(c:city) RETURN p.id AS p";
+    let notices = db.cypher(query, &[]).unwrap().notices;
+    let told = notices
+        .iter()
+        .find(|n| n.contains("unique index"))
+        .expect("a notice")
+        .clone();
+    assert!(!told.contains("ON person (city_id)"), "{told}");
+    // every statement of the notice runs, in the order it gives them
+    if let Some((_, sql)) = told.split_once("run as SQL: ") {
+        for statement in sql.split("; a key that").next().unwrap().split("; ") {
+            db.execute_batch(statement).unwrap();
+        }
+    }
+    let (_, constraint) = told.split_once("has no unique index: run ").expect(&told);
+    for statement in constraint.split(" and ") {
+        db.cypher(statement, &[]).unwrap();
+    }
+    let left = db.cypher(query, &[]).unwrap().notices;
+    assert!(
+        !left.iter().any(|n| n.contains("have no index")),
+        "{left:?}"
+    );
+}

@@ -8,7 +8,7 @@
 //!
 //! Every `SKIP` and `LIMIT` stands after an `ORDER BY` of every column of its projection, so the
 //! rows that it keeps are fixed. A list is compared as a bag, since the order of `collect()` is
-//! not fixed.
+//! not fixed. So no statement groups by a list, where two orders of the same values are two groups.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1250,6 +1250,7 @@ impl Gen<'_> {
             1 + self.rng.below(3)
         };
         let mut rest: Vars = vars.iter().filter(|v| !kept.contains(v)).cloned().collect();
+        rest.retain(|(_, t)| !(aggregates && t.is_list()));
         for _ in 0..pass {
             if rest.is_empty() {
                 break;
@@ -1486,6 +1487,7 @@ impl Gen<'_> {
         let mut out = Vars::new();
         let aggregates = self.rng.chance(20);
         let mut rest = vars.clone();
+        rest.retain(|(_, t)| !(aggregates && t.is_list()));
         let count = if aggregates {
             self.rng.below(2)
         } else {

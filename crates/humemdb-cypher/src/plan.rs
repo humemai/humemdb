@@ -649,17 +649,31 @@ fn call_limit(p: &Projection, dedup: bool) -> Option<i64> {
 /// one statement. SQLite takes some 40 bytes of memory for each byte of SQL.
 const MAX_EXPRESSION_NODES: usize = 100_000;
 
-/// The nodes of `e` as its SQL has them.
+/// The nodes of `e` as its SQL has them, and one more for each 16 bytes of a text.
 fn nodes(e: &mut SExpr) -> usize {
-    let copies = crate::render::copies(e);
-    let mut inside: usize = 0;
-    for x in crate::prune::subexprs(e) {
-        inside = inside.saturating_add(nodes(x));
+    let [first, rest] = crate::render::copies(e);
+    let mut n = match e {
+        SExpr::Str(s) => 1 + s.len() / 16,
+        SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) => 1 + plan_nodes(p),
+        _ => 1,
+    };
+    for (i, x) in crate::prune::subexprs(e).into_iter().enumerate() {
+        let copies = if i == 0 { first } else { rest };
+        n = n.saturating_add(nodes(x).saturating_mul(copies));
     }
-    if let SExpr::Exists(p) | SExpr::Scalar(p) | SExpr::InRows(_, p) = e {
-        crate::prune::each_expr(p, &mut |_| inside = inside.saturating_add(1));
+    n
+}
+
+fn plan_nodes(p: &mut Plan) -> usize {
+    let (exprs, inputs) = crate::prune::parts(p);
+    let mut n: usize = 0;
+    for e in exprs {
+        n = n.saturating_add(nodes(e));
     }
-    inside.saturating_mul(copies).saturating_add(1)
+    for input in inputs {
+        n = n.saturating_add(plan_nodes(input));
+    }
+    n
 }
 
 /// The check that refuses an unread product above MAX_UNREAD_PRODUCT (#389, #404).
@@ -838,7 +852,6 @@ impl<'a> Planner<'a> {
             binds: Vec::new(),
             cols: BTreeMap::new(),
             quantifiers: 0,
-            value_depth: 0,
             expression_nodes: 0,
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
@@ -1630,9 +1643,7 @@ struct Planner<'a> {
     cols: BTreeMap<VarId, Layout>,
     /// The number of quantifiers planned, for their aliases.
     quantifiers: usize,
-    /// How deep [`Planner::value`] is in itself, and the SQL expression nodes of its
-    /// finished outermost calls.
-    value_depth: usize,
+    /// The SQL expression nodes of what [`Planner::value`] has made.
     expression_nodes: usize,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
@@ -5682,18 +5693,14 @@ impl Planner<'_> {
     /// large. SQL names a compared or computed operand several times, so nesting such forms
     /// multiplies the text at each level (#1287).
     fn value(&mut self, e: &Expr) -> Result<SExpr, Error> {
-        self.value_depth += 1;
-        let out = self.value_of(e);
-        self.value_depth -= 1;
-        let mut out = out?;
-        // (a long chain of AND or OR is counted once, at its top: it copies nothing)
-        let chain = matches!(e, Expr::Binary(BinaryOp::And | BinaryOp::Or, ..));
-        if self.value_depth == 0 || !chain {
-            let nodes = self.expression_nodes + nodes(&mut out);
-            self.fits(nodes)?;
-            if self.value_depth == 0 {
-                self.expression_nodes = nodes;
-            }
+        let before = self.expression_nodes;
+        let mut out = self.value_of(e)?;
+        // what the parts of `e` added gives way to what `out` holds of them; a long chain of
+        // AND or OR copies nothing, and keeps the sum of its parts
+        if !matches!(e, Expr::Binary(BinaryOp::And | BinaryOp::Or, ..)) {
+            let total = before.saturating_add(nodes(&mut out));
+            self.fits(total)?;
+            self.expression_nodes = total;
         }
         Ok(out)
     }
@@ -6373,8 +6380,13 @@ impl Planner<'_> {
         }
         let (subject, tests) = self.case_subject(subject, branches)?;
         let mut bs = Vec::new();
+        let mut size: usize = 0;
         for (w, t) in branches {
-            bs.push((self.case_test(&tests, w)?, branch(self, t)?));
+            let mut test = self.case_test(&tests, w)?;
+            // each WHEN can name the subject again
+            size = size.saturating_add(nodes(&mut test));
+            self.fits(size)?;
+            bs.push((test, branch(self, t)?));
         }
         let otherwise = match otherwise {
             Some(o) => Some(Box::new(branch(self, o)?)),
@@ -6844,7 +6856,16 @@ impl Planner<'_> {
                 let mut bs = Vec::new();
                 // coalesce() in coalesce() picks the same value from all of them in one row, and
                 // names each once: the kind and value of an inner one would name it twice
-                for a in coalesced(args) {
+                // (one that reads a whole column of JSON picks by its stored text, not by its
+                // value, and stays as it is)
+                let open = |c: &Expr, inner: &[Expr]| {
+                    self.b.is_open_key(self.m, c)
+                        && inner.iter().all(|x| {
+                            self.b.is_open_key(self.m, x) || self.b.type_of(self.m, x) != Type::Json
+                        })
+                };
+                let args = coalesced(args, &open);
+                for a in args {
                     let k = self.branch_kind(a)?;
                     let v = self.branch_value(a, true)?;
                     bs.push((SExpr::IsNull(true, Box::new(v)), k));
@@ -7757,7 +7778,19 @@ impl Planner<'_> {
             Agg::Collect => {
                 // collect() leaves out nulls
                 let v = self.value(x)?;
-                let j = self.json(x)?;
+                // DISTINCT compares what is collected: of an entry of a map or a list, a
+                // number as a number (1 and 1.0 are one), not its JSON text
+                let j = match x {
+                    Expr::Field(..) | Expr::Index(..) | Expr::Case(..) | Expr::Call(..)
+                        if distinct && self.b.is_open_key(self.m, x) =>
+                    {
+                        match self.carried_json(x)? {
+                            Some(j) => j,
+                            None => self.json(x)?,
+                        }
+                    }
+                    _ => self.json(x)?,
+                };
                 agg(
                     SqlAgg::JsonArray,
                     Some(j),
@@ -9157,12 +9190,15 @@ fn end_path(f: Func) -> &'static str {
     if f == Func::Head { "$[0]" } else { "$[#-1]" }
 }
 
-/// The arguments of `coalesce()`, with those of each `coalesce()` among them in its place.
-fn coalesced(args: &[Expr]) -> Vec<&Expr> {
+/// The arguments of `coalesce()`, with those of each `coalesce()` among them that `splice`
+/// takes in its place.
+fn coalesced<'e>(args: &'e [Expr], splice: &dyn Fn(&Expr, &[Expr]) -> bool) -> Vec<&'e Expr> {
     let mut out = Vec::new();
     for a in args {
         match a {
-            Expr::Call(Func::Coalesce, inner) => out.extend(coalesced(inner)),
+            Expr::Call(Func::Coalesce, inner) if splice(a, inner) => {
+                out.extend(coalesced(inner, splice));
+            }
             a => out.push(a),
         }
     }

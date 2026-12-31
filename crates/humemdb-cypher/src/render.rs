@@ -1258,17 +1258,18 @@ impl Renderer {
     }
 }
 
-/// About how many times the SQL of `e` writes each of its parts, where that is more than once.
-pub(crate) fn copies(e: &SExpr) -> usize {
+/// How many times the SQL of `e` writes its first part, and each of the others: at least.
+pub(crate) fn copies(e: &SExpr) -> [usize; 2] {
     match e {
-        SExpr::Call(SqlFn::Floor, _) => 5,
-        SExpr::Call(SqlFn::Round, _) => 7,
-        SExpr::Call(SqlFn::EndsWith, _) => 4,
-        SExpr::Call(SqlFn::KeyArray, _) => 3,
-        SExpr::Call(SqlFn::StartsWith | SqlFn::Keys | SqlFn::Split | SqlFn::WalkToken(_), _)
-        | SExpr::Comprehension { .. } => 2,
-        SExpr::Quant { .. } => 3,
-        _ => 1,
+        SExpr::Call(SqlFn::StartsWith, _) => [1, 2],
+        SExpr::Call(SqlFn::EndsWith, _) => [3, 3],
+        SExpr::Call(SqlFn::Floor, _) => [6, 6],
+        SExpr::Call(SqlFn::Round, _) => [9, 9],
+        SExpr::Call(SqlFn::KeyArray, _) | SExpr::Quant { .. } => [3, 3],
+        SExpr::Call(SqlFn::Split, _) => [2, 5],
+        SExpr::Call(SqlFn::Keys | SqlFn::WalkToken(_), _) => [2, 2],
+        SExpr::Comprehension { .. } => [2, 1],
+        _ => [1, 1],
     }
 }
 

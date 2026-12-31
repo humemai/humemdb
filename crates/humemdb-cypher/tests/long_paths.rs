@@ -350,6 +350,28 @@ fn forms_that_multiply_are_refused_with_a_code() {
             "{form}: {error}"
         );
     }
+    // the text of a long string counts, and so does what a subquery writes several times
+    let long = format!("'{}'", "1".repeat(60_000));
+    let floats = |e: String| (0..5).fold(e, |e, _| format!("round({e})"));
+    for query in [
+        format!("RETURN {} AS r", floats(format!("toFloat({long})"))),
+        format!(
+            "MATCH (p:Person) WHERE {} > 0 RETURN p.name",
+            floats(
+                "toFloat(COUNT { (q:Person) WHERE floor(floor(floor(floor(q.id * 1.5)))) > 0 })"
+                    .into()
+            )
+        ),
+    ] {
+        let error = sql_len(&m, &query).expect_err("a large SQL text");
+        assert!(
+            matches!(&error, Error::Unsupported(u) if u.feature == "read.expression_size"),
+            "{error}"
+        );
+    }
+    // an operand that is written once does not multiply
+    let once = nest("toString(@ STARTS WITH 't')", "'t'", 20);
+    sql_len(&m, &format!("RETURN {once} AS r")).unwrap();
     // a long query that names each value a few times is not refused
     let items: Vec<String> = (0..500)
         .map(|i| format!("{{a: {i}}}.a = {i} AS c{i}"))

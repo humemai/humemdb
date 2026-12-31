@@ -68,3 +68,29 @@ fn a_form_that_multiplies_is_refused_and_a_few_levels_of_it_answer() {
         .to_string();
     assert!(error.contains("read.expression_size"), "{error}");
 }
+
+#[test]
+fn an_entry_compares_by_its_value() {
+    let db = Database::open_in_memory().unwrap();
+    let number = one(
+        &db,
+        "UNWIND [{v: 1}, {v: 1.0}] AS m RETURN size(collect(DISTINCT m.v)) AS n",
+    );
+    assert_eq!(number, Value::Integer(1));
+    db.execute_batch(
+        "CREATE TABLE d(id INTEGER PRIMARY KEY, a JSON, b JSON); \
+         INSERT INTO d VALUES (1, 'null', 'true'); \
+         CREATE PROPERTY GRAPH g VERTEX TABLES (d)",
+    )
+    .unwrap();
+    assert_eq!(
+        one(
+            &db,
+            "MATCH (d:d) RETURN coalesce(coalesce(d.a, d.b), 7) AS r"
+        ),
+        one(
+            &db,
+            "MATCH (d:d) WITH coalesce(d.a, d.b) AS c RETURN coalesce(c, 7) AS r"
+        ),
+    );
+}

@@ -728,3 +728,11 @@ def test_unwind_mixed_calendar_days(mem):
     )
     write = "UNWIND $days AS d WITH date(d) AS day CREATE (:Event {day: day}) RETURN day"
     assert mem.cypher(write, days=days).data() == [{"day": day} for day in expected]
+
+
+def test_planning_checks_nested_mixed_dates_like_execution(mem):
+    days = [datetime.date(2026, 3, 1), datetime.datetime(2026, 1, 1, 0, 15)]
+    for method in (mem.explain, mem.advise, mem.cypher):
+        method("UNWIND $days AS d RETURN date(d) AS day", days=days)
+        with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
+            method("UNWIND $lists AS r UNWIND r AS d RETURN date(d) AS day", lists=[days])

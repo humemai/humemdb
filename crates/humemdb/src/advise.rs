@@ -25,7 +25,7 @@ use sqlite3_parser::{
 
 use crate::{
     Connection, Database, Error, OwnedTransaction, Result, Rows, Shared, Transaction, Value,
-    WriteHost, pgvector, register_functions, value_type, vector_sql,
+    WriteHost, checked_parameter_types, pgvector, register_functions, vector_sql,
 };
 
 impl Database {
@@ -83,10 +83,7 @@ impl Connection {
             examine(&copy, &sql, true, &mut found)?;
         } else {
             let version = self.mapping_version(sh)?;
-            let types = params
-                .iter()
-                .map(|(n, v)| ((*n).to_owned(), value_type(v)))
-                .collect();
+            let types = checked_parameter_types(params)?;
             let program = self.compile(sh, statement, &types, version, false)?;
             if program.access != Access::Schema {
                 for step in &program.steps {

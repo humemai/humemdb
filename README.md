@@ -51,7 +51,7 @@ For bulk SQL reads over HTTP, use [`read_arrow`](docs/server.md#read-sql-as-arro
 - [Parquet and NumPy](docs/data-models.md#parquet-and-numpy), [CSV and JSON imports](docs/data-models.md#load-a-csv-or-json-file), [keyword and vector search](docs/cypher.md#keyword-and-vector-search), [vector search in SQL](docs/cypher.md#vector-search-in-sql), [first search after reopening](docs/cypher.md#exact-or-approximate), and [when to rebuild](docs/cypher.md#when-to-rebuild-a-vector-index)
 - [LangGraph checkpoints and memory](docs/langgraph.md), [LangChain vector store](docs/langchain.md), and [CrewAI memory](docs/crewai.md)
 
-SQL follows SQLite with a few [pgvector operators](docs/cypher.md#pgvector-operators). HumemDB supports a [subset of Cypher](docs/cypher.md), including [path queries](docs/cypher.md#path-length-and-shortestpath). SQLite handles all writes. HumemDB can route analytical reads to an [internal DuckDB copy](docs/limits.md#how-humemdb-picks-the-engine).
+SQL follows SQLite with a few [pgvector operators](docs/cypher.md#pgvector-operators). HumemDB supports a [subset of Cypher](docs/cypher.md), including [path queries](docs/cypher.md#path-length-and-shortestpath) and [dates](docs/dates.md). SQLite handles all writes. HumemDB can route analytical reads to an [internal DuckDB copy](docs/limits.md#how-humemdb-picks-the-engine).
 
 **File safety.** Opening the same file with HumemDB and another SQLite library such as Python’s `sqlite3` in one process can lose committed writes. Write through HumemDB to preserve [page checksums](docs/transactions.md#page-checksums). Other SQLite programs can [read the file in a separate process](docs/transactions.md#other-sqlite-programs).
 

@@ -21,8 +21,9 @@ use rusqlite::types::{Assign, ValueRef};
 /// a date as `2026-01-31` and a datetime as `2026-01-31T09:30:00`, with an optional fraction of a
 /// second and an optional offset (`Z` or `+01:00`, at most 18 hours). A fraction finer than a
 /// microsecond (a digit other than 0 after the sixth) and any other text are refused with
-/// `Neo.ClientError.Statement.ArgumentError`. A list that mixes dates, datetimes, local
-/// datetimes, or other values is refused. `cypher` also refuses a float parameter that is NaN,
+/// `Neo.ClientError.Statement.ArgumentError`. A top-level list parameter to `UNWIND` can mix
+/// dates, datetimes, local datetimes, and nulls. Other lists containing a date or datetime
+/// must have one temporal type apart from nulls. `cypher` also refuses a float parameter that is NaN,
 /// and a list or a map parameter that holds NaN or an infinite float, since they would arrive as
 /// null.
 ///
@@ -498,9 +499,12 @@ fn check_value(name: &str, v: &Value, nested: bool) -> crate::Result<()> {
             let mut present = items.iter().filter(|v| !matches!(v, Value::Null));
             if let Some(first) = present.next() {
                 let temporal = |v: &Value| matches!(v, Value::Date(_) | Value::DateTime(_));
-                let mixed =
-                    present.any(|v| (temporal(v) || temporal(first)) && kind(v) != kind(first));
-                if mixed {
+                // Only a top-level UNWIND parameter can have several temporal forms.
+                // The resolver checks its use after the program cache sees the list type.
+                let dated = temporal(first);
+                if present
+                    .any(|v| temporal(v) != dated || (nested && dated && kind(v) != kind(first)))
+                {
                     return Err(crate::Error::Refused {
                         feature: "read.temporal".to_owned(),
                         fix: format!(

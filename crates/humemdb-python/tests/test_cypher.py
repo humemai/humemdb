@@ -705,3 +705,18 @@ def test_parameters_are_a_mapping_or_keywords(mem):
     for wrong in ((1,), [1], "x", 1):
         with pytest.raises(humemdb.ProgrammingError, match=r'given by name.*{"name": "Ada"}'):
             mem.cypher("RETURN $x AS x", wrong)
+
+
+def test_unwind_mixed_calendar_days(mem):
+    days = [
+        datetime.date(2026, 3, 1),
+        datetime.datetime.fromisoformat("2026-01-01T00:15:00+05:00"),
+        datetime.datetime(2025, 12, 31, 23, 45),
+        None,
+    ]
+    query = "UNWIND $days AS d RETURN date(d) AS day"
+    expected = [datetime.date(2026, 3, 1), datetime.date(2026, 1, 1), datetime.date(2025, 12, 31), None]
+    for values, want in [(days, expected), (days[::-1], expected[::-1])]:
+        assert mem.cypher(query, days=values).data() == [{"day": day} for day in want]
+    with pytest.raises(humemdb.NotSupportedError):
+        mem.cypher(query, days=[days[0], "2026-01-02"])

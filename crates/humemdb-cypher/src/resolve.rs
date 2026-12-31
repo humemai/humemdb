@@ -37,6 +37,9 @@ pub enum Type {
     /// A date and time without one: Cypher never finds it equal to, or orders it against, a
     /// [`Type::DateTime`].
     LocalDateTime,
+    /// A parameter containing more than one temporal form, apart from nulls.
+    /// Only UNWIND can consume it. Its elements have no single column type.
+    MixedTemporalList,
     /// A list or a map whose shape the mapping does not give.
     Json,
     List(Box<Type>),
@@ -91,6 +94,7 @@ impl Type {
     /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
     /// `UNWIND` refuses the list). A list that holds no value, empty or of nulls, is a list of
     /// nulls: a write takes it, where it refuses one whose values differ in type.
+    /// A mix of temporal forms has a distinct type so a cached plan can safely take date(x).
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
             matches!(
@@ -105,9 +109,14 @@ impl Type {
             return Type::List(Box::new(Type::Null));
         };
         let (mut same, mut any_odd) = (true, odd(&first));
+        let mut temporal = first.is_temporal();
         for t in items {
+            temporal &= t.is_temporal();
             same &= t == first;
             any_odd |= odd(&t);
+        }
+        if !same && temporal {
+            return Type::MixedTemporalList;
         }
         Type::List(Box::new(match (same, any_odd) {
             (true, _) => first,
@@ -3719,7 +3728,16 @@ impl Resolver<'_> {
                     last
                 }
                 ast::Clause::Unwind(u) => {
-                    let list = self.expr(&u.expression, false)?;
+                    // A mixed temporal parameter has the same row-dependent form as a
+                    // literal list of dates and datetimes. Keep one JSON bind for the list.
+                    let list = if let ast::ExprKind::Parameter(name) = &u.expression.kind
+                        && self.param_types.get(name) == Some(&Type::MixedTemporalList)
+                    {
+                        self.params.insert(name.clone());
+                        Expr::Param(name.clone(), Type::MixedTemporalList)
+                    } else {
+                        self.expr(&u.expression, false)?
+                    };
                     if self.mixed(&list) {
                         return Err(self.refuse(
                         "read.unwind",
@@ -4522,6 +4540,13 @@ impl Resolver<'_> {
             K::Parameter(name) => {
                 self.params.insert(name.clone());
                 let t = self.param_types.get(name).cloned().unwrap_or(Type::Any);
+                if t == Type::MixedTemporalList {
+                    return Err(self.refuse(
+                        "read.temporal",
+                        e.span,
+                        "use UNWIND to read the dates and datetimes, or pass values of one type",
+                    ));
+                }
                 Expr::Param(name.clone(), t)
             }
             K::Variable(name) => {
@@ -5270,6 +5295,7 @@ impl Resolver<'_> {
                 }
             }
             _ => match type_of(self.m, &self.vars, e) {
+                Type::MixedTemporalList => (true, false),
                 Type::List(element) => of_type(*element),
                 t => of_type(t),
             },

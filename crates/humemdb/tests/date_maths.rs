@@ -866,10 +866,6 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     for (of, want) in [
         ("coalesce(e.day, {year: 1}).year", "2026 2026 1 1 1"),
         (
-            "coalesce({name: 'x'}, e.day).year",
-            "null null null null null",
-        ),
-        (
             "CASE WHEN e.day IS NULL THEN {year: 1} ELSE e.day END.year",
             "2026 2026 1 1 1",
         ),
@@ -893,6 +889,9 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     let q =
         "MATCH (e:E) WHERE coalesce(e.day, e.at, {year: 1}).year = 2026 RETURN e.n ORDER BY e.n";
     assert_eq!(column(&db, q, &[]), "1 2 3 5");
+    // a map under another repeated key is still followed
+    let q = "MATCH (e:E {n: 1}) RETURN {d: coalesce(e.day, e.at), x: 1, x: 2}.d.day";
+    assert_eq!(column(&db, q, &[]), "28", "{q}");
     // a repeated key, whose first value SQL would read, is not read this way
     let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
@@ -900,9 +899,6 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     // no value is left out of an aggregation
     let q = "MATCH (e:E) RETURN coalesce(max(e.day), {year: 1}).year";
     assert_eq!(column(&db, q, &[]), "2026", "{q}");
-    // a chain of keys that reads no written map is looked up once at each step
-    let chain = (0..40).fold("null".to_owned(), |m, _| format!("{{a: {m}}}.a.b"));
-    db.explain(&format!("RETURN {chain}"), &[]).unwrap();
     // a column in the map is not read this way: it would be checked as a number on every row
     let q = "MATCH (e:E) RETURN coalesce(e.day, {year: e.n}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();

@@ -974,13 +974,6 @@ struct Entry {
     map: Option<Shape>,
 }
 
-/// Whether a map writes each key once. Of a repeated one, nothing is told: the binding would
-/// take its last value, and SQL reads its first.
-fn unique_keys(entries: &[(String, Expr)]) -> bool {
-    let mut seen = BTreeSet::new();
-    entries.iter().all(|(key, _)| seen.insert(key))
-}
-
 /// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
 /// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
 fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
@@ -4262,7 +4255,7 @@ impl Resolver<'_> {
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
-            if let Some(shape) = self.shape(&expr) {
+            if let Some(shape) = self.entry(&expr).map {
                 self.shapes.insert(var, shape);
             }
             if self.carries_entity(&expr) {
@@ -5402,14 +5395,10 @@ impl Resolver<'_> {
     /// Whether `e`, or an element of it, can be a date or a datetime, and whether it can be
     /// something else that is not null.
     fn dated(&self, e: &Expr) -> (bool, bool) {
-        // an entry of a map that the statement writes
-        match self.read_entry(e) {
-            Some(entry) => entry.dated,
-            None => self.dated_here(e),
-        }
+        self.entry(e).dated
     }
 
-    /// [`Resolver::dated`] of what is not an entry of a written map.
+    /// [`Resolver::dated`] of what is not a map, or a key or a subscript of one.
     fn dated_here(&self, e: &Expr) -> (bool, bool) {
         fn any<'a>(of: impl Iterator<Item = (bool, bool)> + 'a) -> (bool, bool) {
             of.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
@@ -5422,14 +5411,6 @@ impl Resolver<'_> {
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
                 any(xs.iter().map(|x| self.dated(x)))
             }
-            // the element itself, where the list and the position are written out
-            Expr::Index(x, i) => match (x.as_ref(), i.as_ref()) {
-                (Expr::List(xs), Expr::Int(n)) => usize::try_from(*n)
-                    .ok()
-                    .and_then(|n| xs.get(n))
-                    .map_or((false, false), |x| self.dated(x)),
-                _ => self.dated(x),
-            },
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()
@@ -5470,44 +5451,49 @@ impl Resolver<'_> {
         }
     }
 
-    /// What is known of the entries of `e`: a map in the statement, an entry of one, or a
-    /// variable that was given one.
-    fn shape(&self, e: &Expr) -> Option<Shape> {
-        match e {
-            Expr::Map(entries) if unique_keys(entries) => Some(Rc::new(
-                entries
-                    .iter()
-                    .map(|(key, x)| (key.clone(), self.entry(x)))
-                    .collect(),
-            )),
-            Expr::Var(v) => self.shapes.get(v).cloned(),
-            _ => self.read_entry(e)?.map,
-        }
-    }
-
+    /// What is known of `e`, and of its entries where it is a map in the statement, an entry
+    /// of one, or a variable that was given one. Each part of `e` is looked at once: a second
+    /// look at each step of a chain of keys would take `2^n` steps.
     fn entry(&self, e: &Expr) -> Entry {
-        self.read_entry(e).unwrap_or_else(|| Entry {
-            dated: self.dated_here(e),
-            // a key or a subscript that reads no entry of a written map is no written map
-            map: match e {
-                Expr::Map(_) | Expr::Var(_) => self.shape(e),
-                _ => None,
-            },
-        })
-    }
-
-    /// The entry that `e` reads, where it is `map.key` or `map['key']` of a map with a
-    /// [`Shape`]. A key that the map does not have is null.
-    fn read_entry(&self, e: &Expr) -> Option<Entry> {
-        let (base, key) = match e {
-            Expr::Field(base, key) => (base, key),
-            Expr::Index(base, key) => match key.as_ref() {
-                Expr::Str(key) => (base, key),
-                _ => return None,
-            },
-            _ => return None,
+        let plain = |dated| Entry { dated, map: None };
+        let of_base = |base: &Expr, key: &str| {
+            let base = self.entry(base);
+            match base.map {
+                // a key that the map does not have is null
+                Some(map) => Ok(map.get(key).cloned().unwrap_or_default()),
+                None => Err(base.dated),
+            }
         };
-        Some(self.shape(base)?.get(key).cloned().unwrap_or_default())
+        match e {
+            Expr::Map(entries) => Entry {
+                dated: (false, true),
+                map: Some(Rc::new(
+                    entries
+                        .iter()
+                        .map(|(key, x)| (key.clone(), self.entry(x)))
+                        .collect(),
+                )),
+            },
+            Expr::Var(v) => Entry {
+                dated: self.dated_here(e),
+                map: self.shapes.get(v).cloned(),
+            },
+            Expr::Field(base, key) => {
+                of_base(base, key).unwrap_or_else(|_| plain(self.dated_here(e)))
+            }
+            Expr::Index(base, index) => match (base.as_ref(), index.as_ref()) {
+                (_, Expr::Str(key)) => of_base(base, key).unwrap_or_else(plain),
+                // the element itself, where the list and the position are written out
+                (Expr::List(xs), Expr::Int(n)) => plain(
+                    usize::try_from(*n)
+                        .ok()
+                        .and_then(|n| xs.get(n))
+                        .map_or((false, false), |x| self.dated(x)),
+                ),
+                _ => plain(self.dated(base)),
+            },
+            _ => plain(self.dated_here(e)),
+        }
     }
 
     /// `e.key`, a part of a date, where every value of `e` is a date or a datetime, null, a map
@@ -5547,8 +5533,10 @@ impl Resolver<'_> {
                 let parts = args.iter().map(read).collect::<Option<_>>()?;
                 Some(Expr::Call(Func::Coalesce, parts))
             }
+            // (of a repeated key, the binding would take the last value and SQL reads the first)
             Expr::Map(entries)
-                if unique_keys(entries) && entries.iter().all(|(_, x)| is_literal(x)) =>
+                if entries.iter().all(|(_, x)| is_literal(x))
+                    && entries.iter().filter(|(k, _)| k == key).count() <= 1 =>
             {
                 Some(Expr::Field(Box::new(e.clone()), key.into()))
             }

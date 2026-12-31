@@ -270,6 +270,7 @@ pub(super) fn plan<'a>(
                 rel,
                 pattern,
                 on_match,
+                call: None,
                 ..
             },
             [Part::Merge(merging)],

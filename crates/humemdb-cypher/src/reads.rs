@@ -227,8 +227,17 @@ impl Reads {
                 rel,
                 pattern,
                 on_match,
+                call,
                 ..
             } => {
+                if let Some(call) = call {
+                    if let Some(only) = &call.only {
+                        self.read(&only.value);
+                    }
+                    if let Some(op) = &call.create_map {
+                        self.set(std::slice::from_ref(op));
+                    }
+                }
                 self.created(&rel.properties, *pattern, &rel.open);
                 self.set(on_match);
             }

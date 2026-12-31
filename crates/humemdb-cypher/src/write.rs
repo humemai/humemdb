@@ -132,6 +132,9 @@ struct InsertSql {
 pub struct Open {
     pub column: String,
     pub entries: Vec<OpenEntry>,
+    /// The held column with the JSON object of the keys that the statement does not name, from
+    /// a map of `apoc.merge.relationship`; `entries` are set on it.
+    pub base: Option<String>,
 }
 
 /// One key of the JSON column of a new row.
@@ -154,6 +157,10 @@ impl Open {
     /// Whether the row `w` holds, under each key, the value of the held row `h` with the type
     /// it was written with, where there is one: a trigger that rewrites the JSON is found.
     pub(super) fn kept(&self) -> Vec<String> {
+        let base = self
+            .base
+            .iter()
+            .map(|held| format!("NOT {}", patch_differs(&self.column, held)));
         self.entries
             .iter()
             .map(|e| {
@@ -178,6 +185,7 @@ impl Open {
                     r = e.read
                 )
             })
+            .chain(base)
             .collect()
     }
 
@@ -187,7 +195,14 @@ impl Open {
             .iter()
             .map(|e| format!("{}, {}", text(&e.key), e.value))
             .collect();
-        format!("json_patch('{{}}', json_object({}))", pairs.join(", "))
+        let base = self.base.as_ref().map_or_else(
+            || "'{}'".to_owned(),
+            |held| format!("json_patch('{{}}', coalesce(h.{}, '{{}}'))", quote(held)),
+        );
+        if pairs.is_empty() {
+            return base;
+        }
+        format!("json_patch({base}, json_object({}))", pairs.join(", "))
     }
 }
 
@@ -274,7 +289,11 @@ impl Insert {
             columns.push(quote(column));
             values.push(text(label));
         }
-        if let Some(open) = self.open.as_ref().filter(|o| !o.entries.is_empty()) {
+        if let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|o| !o.entries.is_empty() || o.base.is_some())
+        {
             columns.push(quote(&open.column));
             values.push(open.object());
         }
@@ -819,6 +838,8 @@ pub struct Update {
     pub unnamed: String,
     /// The item as written, for messages, and where it is in the statement.
     pub item: String,
+    /// The keys of a map of `apoc.merge.relationship` that go into the JSON column.
+    pub patch: Option<Patch>,
     pub line: usize,
     pub column: usize,
 }
@@ -852,6 +873,23 @@ pub struct OpenSet {
     pub value: String,
     /// What the column reads back as for this value, an expression over `h`.
     pub read: String,
+}
+
+/// The keys of a JSON column that a map sets, as `+=` does: a null takes its key away.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Patch {
+    pub column: String,
+    /// The held column with the JSON object of the keys.
+    pub held: String,
+}
+
+/// Whether the column of the row `w` differs from the held object under one of its keys.
+fn patch_differs(column: &str, held: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM json_each(h.{}) AS e WHERE json_extract(w.{}, '$.\"' || e.key || '\"') IS NOT e.value)",
+        quote(held),
+        quote(column)
+    )
 }
 
 /// A query of the held row `?1` that returns a row when the statement must stop: with this
@@ -1075,6 +1113,40 @@ fn update_row<H: Host>(
         }
     }
     counters.properties_set += unnamed;
+    if let Some(patch) = &item.patch {
+        let (table, column) = (item.table_sql(), quote(&patch.column));
+        let held = quote(&patch.held);
+        let broken = format!(
+            "SELECT 1 FROM {HELD_SQL} AS h JOIN {table} AS w ON {} WHERE h.rowid = ?1 AND w.{column} IS NOT NULL AND (NOT json_valid(w.{column}) OR json_type(w.{column}) <> 'object')",
+            item.same()
+        );
+        if !host.rows(&broken, row).map_err(Stopped::Failed)?.is_empty() {
+            return Err(refused(&format!(
+                "the JSON column {} of {} holds text that is not a JSON object: correct it first",
+                patch.column, item.table
+            )));
+        }
+        let update = format!(
+            "UPDATE OR ABORT {table} AS w SET {column} = json_patch(coalesce(w.{column}, '{{}}'), h.{held}) FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {} AND h.{held} IS NOT NULL",
+            item.same()
+        );
+        host.rows(&update, row).map_err(failed)?;
+        let differs = format!(
+            "SELECT 1 FROM {HELD_SQL} AS h JOIN {table} AS w ON {} WHERE h.rowid = ?1 AND {}",
+            item.same(),
+            patch_differs(&patch.column, &patch.held)
+        );
+        if !host
+            .rows(&differs, row)
+            .map_err(Stopped::Failed)?
+            .is_empty()
+        {
+            return Err(refused(&format!(
+                "a row of the table {} does not hold what was written: check the table's triggers and declared types",
+                item.table
+            )));
+        }
+    }
     if item.columns.is_empty() {
         return Ok(());
     }
@@ -2141,6 +2213,8 @@ struct Writer<'a> {
     /// The held columns of values that a key of a map gives to a bytes property: the JSON list
     /// of the bytes is packed back to a blob.
     bytes: BTreeSet<String>,
+    /// While an item of `apoc.merge.relationship` is compiled: the keys of its `identProps`.
+    call_keys: Option<BTreeSet<String>>,
 }
 
 /// A key of a parameter's map that is written to a bytes property.
@@ -2554,6 +2628,7 @@ impl<'a> Writer<'a> {
             open = Some(Open {
                 column: c.name.clone(),
                 entries,
+                base: None,
             });
         }
         for c in &facts.columns {
@@ -2762,6 +2837,11 @@ fn open_certain(
             Ok(plain(rules))
         }
     }
+}
+
+/// The held column with the type of a row of `apoc.merge.relationship`.
+fn held_type_of(v: VarId) -> String {
+    format!("ty{v}")
 }
 
 pub(crate) fn held_key(v: VarId, i: usize) -> String {
@@ -3122,6 +3202,7 @@ impl<'a> Writer<'a> {
                 when: None,
                 unnamed: "0".to_owned(),
                 item: String::new(),
+                patch: None,
                 line: 0,
                 column: 0,
             },
@@ -3303,6 +3384,17 @@ impl<'a> Writer<'a> {
                         format!("the property {:?} of {table} has a quote, a backslash, or a control character, which a map's key is not read by: set the properties one by one", p.name),
                     ));
                 }
+                // a map of `apoc.merge.relationship` names keys of the JSON column by itself
+                let runtime = match (&self.call_keys, &entity.open) {
+                    (Some(_), Some(column)) => Some(column.clone()),
+                    _ => None,
+                };
+                if runtime.is_some() && path.is_empty() {
+                    return Err(self.refuse(
+                        op.span,
+                        format!("{table} has a JSON column, which takes the keys of a map under one key only, as row.properties: nest the map under a key"),
+                    ));
+                }
                 let read: Vec<String> = match path.first() {
                     Some(key) => vec![(*key).to_owned()],
                     None => entity.properties.iter().map(|p| p.name.clone()).collect(),
@@ -3368,7 +3460,52 @@ impl<'a> Writer<'a> {
                 if let Some(l) = &left {
                     names.extend(l.removed.iter().map(|k| text(k)));
                 }
-                item.values.push(check_step(refusal(
+                if let Some(keys) = self.call_keys.as_ref().filter(|k| !k.is_empty()) {
+                    let keys: Vec<String> = keys.iter().map(|k| text(k)).collect();
+                    item.values.push(check_step(refusal(
+                        self.feature,
+                        "a map of apoc.merge.relationship holds a key that identProps names too: leave it out of one of them",
+                        &format!(
+                            "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.key IN ({})",
+                            quote(&written),
+                            keys.join(", ")
+                        ),
+                    )));
+                }
+                if let Some(column) = &runtime {
+                    let held = format!("j{s}_{i}");
+                    let from = format!(
+                        "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.key NOT IN ({})",
+                        quote(&written),
+                        names.join(", ")
+                    );
+                    item.values.push(check_step(refusal(
+                        self.feature,
+                        "a key of a map has a quote, a backslash, or a control character, which a JSON path does not find in every case: rename it",
+                        &format!("{from} AND (instr(e.key, '\"') > 0 OR instr(e.key, '\\') > 0 OR e.key GLOB '*[' || char(1) || '-' || char(31) || ']*')"),
+                    )));
+                    item.values.push(check_step(format!(
+                        "SELECT 'Neo.ClientError.Statement.TypeError', {} {from} AND (e.type = 'object' OR (e.type = 'array' AND \
+                         (EXISTS (SELECT 1 FROM json_each(e.value) AS x WHERE x.type IN ('object', 'array', 'null')) \
+                         OR (SELECT count(DISTINCT CASE x.type WHEN 'integer' THEN 'number' WHEN 'real' THEN 'number' WHEN 'false' THEN 'true' ELSE x.type END) FROM json_each(e.value) AS x) > 1))) LIMIT 1",
+                        text("a property value is a simple value or a list of values of one type, not a map")
+                    )));
+                    item.values.push(Step::Execute {
+                        sql: format!(
+                            "UPDATE {HELD_SQL} AS h SET {} = (SELECT json_group_object(e.key, CASE e.type WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') WHEN 'array' THEN json(e.value) ELSE e.value END) \
+                             FROM json_each(h.{}) AS e WHERE e.key NOT IN ({}) HAVING count(*) > 0)",
+                            quote(&held),
+                            quote(&written),
+                            names.join(", ")
+                        ),
+                        binds: Vec::new(),
+                    });
+                    item.update.patch = Some(Patch {
+                        column: column.clone(),
+                        held,
+                    });
+                } else {
+                    item.values.push(check_step(refusal(
                     self.feature,
                     &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out{}", quote(&table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
                     &format!(
@@ -3377,6 +3514,7 @@ impl<'a> Writer<'a> {
                         names.join(", ")
                     ),
                 )));
+                }
                 item.update.unnamed = format!(
                     "(SELECT count(*) FROM json_each(h.{}) AS e WHERE e.key NOT IN ({}))",
                     quote(&written),
@@ -3384,6 +3522,9 @@ impl<'a> Writer<'a> {
                 );
                 for (c, p) in entity.properties.iter().enumerate() {
                     let json = format!("st{s}_{i}_{c}");
+                    if self.call_keys.as_ref().is_some_and(|k| k.contains(&p.name)) {
+                        continue;
+                    }
                     if left
                         .as_ref()
                         .is_some_and(|l| l.removed.contains(&p.name.as_str()))
@@ -4146,6 +4287,7 @@ fn compile_part(
         packs: BTreeMap::new(),
         constructed: BTreeMap::new(),
         bytes: BTreeSet::new(),
+        call_keys: None,
     };
     let mut parts: Vec<Part<'_>> = Vec::new();
     // whether an earlier clause changes properties, so a value read before the first write
@@ -4319,6 +4461,7 @@ fn compile_part(
                 rel,
                 pattern,
                 on_match,
+                call,
                 ..
             } => {
                 if set_before && reads_entity(bound, rel.properties.iter().map(|(_, e)| e)) {
@@ -4329,7 +4472,8 @@ fn compile_part(
                     ));
                 }
                 set_before |= !on_match.is_empty();
-                let merge = w.merge_link(rel, *pattern, on_match, s, &new_nodes)?;
+                let merge =
+                    w.merge_link(rel, *pattern, on_match, call.as_deref(), s, &new_nodes)?;
                 parts.push(Part::Merge(Box::new(merge)));
             }
             Clause::Delete {
@@ -4592,6 +4736,25 @@ fn compile_part(
             ));
         }
     }
+    // the type of each call's rows, and its map of `onCreateProps`
+    for c in &writes {
+        if let Clause::MergeRelationship {
+            rel,
+            call: Some(call),
+            ..
+        } = c
+            && let Some(only) = &call.only
+        {
+            keep.push((Keep::Written(&only.value, false), held_type_of(rel.var)));
+        }
+    }
+    for part in &mut parts {
+        if let Part::Merge(merge) = part
+            && let Some(create) = &mut merge.create
+        {
+            keep.append(&mut create.keeps);
+        }
+    }
     let mut computes = Vec::new();
     for part in &mut parts {
         for item in part.items_mut() {
@@ -4730,12 +4893,17 @@ fn compile_part(
         }
         all.extend([merge.found.clone(), merge.inserted.clone()]);
     }
-    for item in parts.iter().flat_map(Part::items) {
+    let created_maps = parts
+        .iter()
+        .filter_map(Part::merge)
+        .filter_map(|m| m.create.as_ref());
+    for item in parts.iter().flat_map(Part::items).chain(created_maps) {
         for c in &item.update.columns {
             if !all.contains(&c.held) {
                 all.push(c.held.clone());
             }
         }
+        all.extend(item.update.patch.iter().map(|p| p.held.clone()));
     }
     let list = |names: &[String]| {
         names
@@ -4893,7 +5061,14 @@ fn compile_part(
             .iter()
             .flat_map(Part::items)
             .filter(|item| item.update.table.eq_ignore_ascii_case(table))
-            .flat_map(|item| item.update.columns.iter().map(|c| c.column.as_str()))
+            .flat_map(|item| {
+                let patched = item.update.patch.iter().map(|p| p.column.as_str());
+                item.update
+                    .columns
+                    .iter()
+                    .map(|c| c.column.as_str())
+                    .chain(patched)
+            })
             .collect();
         let fix = format!(
             "a row that the statement wrote into {table} does not hold what was written, or is gone: a trigger, or another part of the schema, changed or removed it; check the table's triggers"

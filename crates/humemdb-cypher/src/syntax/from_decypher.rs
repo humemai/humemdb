@@ -398,6 +398,15 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
                 _ => None,
             };
             let mut call = call(c.optional, &c.call, items, sp(c.span))?;
+            if call.procedure.text == MERGE_RELATIONSHIP {
+                return Err(Refusal::Feature(
+                    "write.merge.rel",
+                    call.span,
+                    Some(
+                        "MATCH or MERGE the two nodes first, then CALL apoc.merge.relationship(a, type, {}, {}, b) YIELD rel",
+                    ),
+                ));
+            }
             if call.yields.is_empty() && call.procedure.text != "apoc.meta.data" {
                 // `YIELD *` or no `YIELD`: every field, in the procedure's order
                 // (`apoc.meta.data` has fields that are not built: it asks for a `YIELD`)
@@ -604,6 +613,15 @@ fn clauses_of(clauses: &[dq::QueryClause], out: &mut Vec<Clause>, outer: bool) -
                     }
                     _ => reading(r)?,
                 };
+                // the one procedure that writes: it goes on as a `MERGE`
+                let clause = match clause {
+                    Clause::Call(c) if c.procedure.text == MERGE_RELATIONSHIP => {
+                        out.push(merge_call(c)?);
+                        first_write.get_or_insert(out.len() - 1);
+                        continue;
+                    }
+                    clause => clause,
+                };
                 // Cypher 25 lets a read follow a write; the older grammar filed it with the
                 // reads before the write, which would run it first. Neither is built.
                 if let Some(first) = first_write.and_then(|at| out.get(at)).and_then(writes_at) {
@@ -713,6 +731,7 @@ fn write(u: &dq::UpdatingClause) -> R<Clause> {
                 pattern: pattern_part(&m.pattern)?,
                 on_create,
                 on_match,
+                call: None,
                 span: sp(m.span),
             })))
         }
@@ -887,9 +906,112 @@ fn updating(u: &dq::UpdatingClause) -> Refusal {
     Refusal::Feature(id, sp(span), WRITE_FIX)
 }
 
-/// The procedures that are built, by Neo4j's names: the search procedures and two of APOC.
+const MERGE_RELATIONSHIP: &str = "apoc.merge.relationship";
+
+/// The arguments and the `YIELD` of `apoc.merge.relationship`.
+const MERGE_CALL_FIX: &str = "write it as CALL apoc.merge.relationship(start, type, identProps, onCreateProps, end[, onMatchProps]) YIELD rel, with the two nodes as variables, identProps as a map written out, and no WHERE";
+
+/// `CALL apoc.merge.relationship(start, type, identProps, onCreateProps, end, onMatchProps)` is
+/// `MERGE (start)-[rel:type identProps]->(end) ON CREATE SET rel += onCreateProps ON MATCH SET
+/// rel += onMatchProps`.
+fn merge_call(c: Call) -> R<Clause> {
+    let refused = |span: Span| Refusal::Feature("write.merge.rel", span, Some(MERGE_CALL_FIX));
+    let span = c.span;
+    if !(5..=6).contains(&c.arguments.len()) || c.where_clause.is_some() {
+        return Err(refused(span));
+    }
+    let [(field, yielded)] = c.yields.as_slice() else {
+        return Err(refused(span));
+    };
+    if field.text != "rel" {
+        return Err(refused(field.span));
+    }
+    let mut arguments = c.arguments.into_iter();
+    let mut next = || arguments.next();
+    let (Some(start), Some(kind), Some(ident), Some(create), Some(end)) =
+        (next(), next(), next(), next(), next())
+    else {
+        return Err(refused(span));
+    };
+    let node = |e: Expr| match e.kind {
+        ExprKind::Variable(text) => Ok(NodePattern {
+            variable: Some(Name { text, span: e.span }),
+            labels: Vec::new(),
+            properties: None,
+            span: e.span,
+        }),
+        _ => Err(refused(e.span)),
+    };
+    let (start, end) = (node(start)?, node(end)?);
+    let ExprKind::Map(ident_entries) = ident.kind else {
+        return Err(refused(ident.span));
+    };
+    let item = |(key, value): (Name, Expr)| SetItem::Property {
+        variable: yielded.clone(),
+        span: key.span,
+        key,
+        value: Some(value),
+    };
+    let (mut on_create, mut create_map) = (Vec::new(), None);
+    match create.kind {
+        ExprKind::Map(entries) => on_create = entries.into_iter().map(item).collect(),
+        _ => create_map = Some(create),
+    }
+    let on_match = match next() {
+        None => Vec::new(),
+        Some(e) => match e.kind {
+            ExprKind::Map(entries) => entries.into_iter().map(item).collect(),
+            _ => vec![SetItem::Map {
+                variable: yielded.clone(),
+                span: e.span,
+                value: e,
+                replace: false,
+            }],
+        },
+    };
+    let (types, type_value) = match kind.kind {
+        ExprKind::String(ref text) if !text.is_empty() => (
+            vec![Name {
+                text: text.clone(),
+                span: kind.span,
+            }],
+            None,
+        ),
+        ExprKind::String(_) | ExprKind::Null => return Err(refused(kind.span)),
+        _ => (Vec::new(), Some(kind)),
+    };
+    Ok(Clause::Merge(Box::new(Merge {
+        pattern: PathPattern {
+            variable: None,
+            shortest: false,
+            start,
+            steps: vec![(
+                RelationshipPattern {
+                    variable: Some(yielded.clone()),
+                    types,
+                    properties: Some(Properties::Map(ident_entries)),
+                    direction: Direction::Out,
+                    length: None,
+                    span,
+                },
+                end,
+            )],
+            span,
+        },
+        on_create,
+        on_match,
+        call: Some(Box::new(MergeCall {
+            type_value,
+            create_map,
+        })),
+        span,
+    })))
+}
+
+/// The procedures that are built, by Neo4j's names: the search procedures and three of APOC.
 /// Every other procedure is refused.
-const PROCEDURES: [&str; 6] = [
+const PROCEDURES: [&str; 7] = [
+    MERGE_RELATIONSHIP,
     "apoc.algo.dijkstra",
     "apoc.meta.data",
     "db.index.fulltext.queryNodes",
@@ -926,7 +1048,7 @@ fn call(
             "read.call",
             span,
             Some(
-                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, apoc.algo.dijkstra for a minimum total cost, and apoc.meta.data for the schema are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
+                "only the search procedures db.index.fulltext.queryNodes, db.index.vector.queryNodes and db.index.vector.queryRelationships, apoc.algo.dijkstra for a minimum total cost, apoc.merge.relationship, and apoc.meta.data for the schema are built: no other APOC or GDS procedure is; read the SQLite catalog or run the procedure's work in SQL",
             ),
         ));
     }

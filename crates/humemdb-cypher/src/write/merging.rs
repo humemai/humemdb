@@ -16,13 +16,13 @@ use super::linking::{EndKey, Fill, Link, Linked};
 use super::removal::joined;
 use super::{
     Compiled, Created, Expr, HELD_SQL, Host, Insert, Item, RowCheck, Stopped, Update, Writer,
-    check_step, dangling, default_notice, exact, fill_row, has, held_key, held_rows, insert_row,
-    quote, refusal, same_key, text, update_row,
+    Written, check_step, dangling, default_notice, exact, fill_row, has, held_key, held_rows,
+    insert_row, quote, refusal, same_key, text, update_row,
 };
 use crate::mapping::{RelationshipOrigin, ValueType};
 use crate::plan::Bind;
 use crate::resolve::{
-    MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, SetOp, VarId, VarKind, mentions,
+    ByCall, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, SetOp, VarId, VarKind, mentions,
 };
 use crate::syntax::Span;
 use crate::temporal::{self, Form};
@@ -30,6 +30,9 @@ use crate::{Error, REFUSAL_PREFIX, Step};
 
 /// The Neo4j code of a `MERGE` whose pattern holds a null.
 const NULL: &str = "Neo.ClientError.Statement.SemanticError";
+
+/// The item number of the map of `onCreateProps`, after any item of `ON MATCH SET`.
+const CREATE_MAP: usize = usize::MAX;
 
 /// One `MERGE`: for each held row, in order, the node or relationship is bound or created.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +59,8 @@ pub struct Merge {
     pub notices: Vec<String>,
     /// The items of `ON MATCH SET`.
     pub on_match: Vec<Update>,
+    /// Where the clause writes some held rows only: a row for the held row `?1` when it is one.
+    pub when: Option<String>,
 }
 
 /// How a `MERGE` makes what it did not find.
@@ -80,6 +85,11 @@ pub fn merge<H: Host>(
     let mut done = Created::default();
     for row in 1..=count {
         let row = [H::integer(row)];
+        if let Some(when) = &merge.when
+            && host.rows(when, &row).map_err(Stopped::Failed)?.is_empty()
+        {
+            continue;
+        }
         let found = host.rows(&merge.find, &row).map_err(Stopped::Failed)?;
         let refused = |why: String| Stopped::Refused {
             feature: merge.feature,
@@ -93,6 +103,19 @@ pub fn merge<H: Host>(
                     Made::Fill(fill) => fill_row(host, fill, &row, &mut done)?,
                 }
                 check(host, &merge.after, &row)?;
+                // the keys that a map of the call put into the JSON column
+                if let Made::Insert(insert) = &merge.made
+                    && let Some(base) = insert.open.as_ref().and_then(|o| o.base.as_ref())
+                {
+                    let keys = host
+                        .rows(
+                            &format!("SELECT count(*) FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE h.rowid = ?1 AND e.type <> 'null'", quote(base)),
+                            &row,
+                        )
+                        .map_err(Stopped::Failed)?;
+                    let keys = keys.first().and_then(|r| r.first()).and_then(H::as_integer);
+                    done.counters.properties_set += u64::try_from(keys.unwrap_or(0)).unwrap_or(0);
+                }
                 host.rows(&merge.created, &row).map_err(Stopped::Failed)?;
                 for notice in &merge.notices {
                     if !done.notices.contains(notice) {
@@ -156,6 +179,8 @@ pub(super) struct Merging<'a> {
     /// The step, but for the items of `ON MATCH SET`, which the statement completes.
     pub step: Merge,
     pub items: Vec<Item<'a>>,
+    /// The map of `onCreateProps` of `apoc.merge.relationship`, whose values the insert writes.
+    pub create: Option<Item<'a>>,
     /// The checks of its values and of the order of its rows, before it runs.
     pub checks: Vec<Step>,
     /// The held column that is set where the row made its node or relationship.
@@ -226,6 +251,77 @@ struct Order<'x> {
     extra: &'x [(String, Expr)],
     /// The JSON paths of those properties.
     paths: Vec<String>,
+    /// Rows that merge one new entity with different values: the first makes it, as in
+    /// `apoc.merge.relationship` of Neo4j.
+    first_wins: bool,
+}
+
+/// The pattern's properties that are kept in a JSON column.
+struct OpenPattern {
+    checks: Vec<Step>,
+    conditions: Vec<String>,
+    held: Vec<String>,
+    paths: Vec<String>,
+}
+
+/// How the rows `w` of a table are told to have the values of `entries` in its JSON column
+/// `column`, with the checks of the values.
+fn open_pattern(
+    feature: &'static str,
+    what: &str,
+    column: &str,
+    entries: &[super::OpenEntry],
+) -> OpenPattern {
+    let mut out = OpenPattern {
+        checks: Vec::new(),
+        conditions: Vec::new(),
+        held: Vec::new(),
+        paths: Vec::new(),
+    };
+    for e in entries {
+        out.checks.push(check_step(format!(
+            "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
+            text(&format!(
+                "Cannot merge the {what} because of a null property value for '{}'",
+                e.key
+            )),
+            quote(&e.held)
+        )));
+        let path = format!("$.\"{}\"", e.key);
+        let x = format!("json_extract(w.{}, {})", quote(column), text(&path));
+        let r = &e.read;
+        let jt = &e.json_type;
+        let stored = format!("json_type(w.{}, {})", quote(column), text(&path));
+        // equal values of one JSON type, where an integer and a float are one type
+        let cond = format!(
+            "{x} = {r} AND {x} = {r} COLLATE BINARY AND ({stored} = {jt} \
+             OR ({stored} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))"
+        );
+        // equal lists are not told by their text (1 and 1.0)
+        out.checks.push(check_step(refusal(
+            feature,
+            &format!("MERGE does not find a {what} by {}, a list, whose equal values can be stored as different text: MERGE on a property of a simple type", e.key),
+            &format!("FROM {HELD_SQL} AS h WHERE {jt} = 'array'"),
+        )));
+        out.conditions.push(cond);
+        out.held.push(e.held.clone());
+        out.paths.push(path);
+    }
+    out
+}
+
+/// The JSON column must be an object in the rows that a pattern reads.
+fn object_check(feature: &str, table: &str, column: &str, of: &str) -> Step {
+    let (t, c) = (quote(table), quote(column));
+    check_step(refusal(
+        feature,
+        &format!(
+            "the JSON column {column} of {table} holds text that is not a JSON object in a row that the pattern reads: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')"
+        ),
+        &format!(
+            "FROM main.{t} AS w WHERE w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object'){of}"
+        ),
+    ))
 }
 
 impl<'a> Writer<'a> {
@@ -317,12 +413,17 @@ impl<'a> Writer<'a> {
             .map(|(held, g)| format!("h.{} AS {g}", quote(held)))
             .collect();
         let created = joined(o.created.iter().map(|held| exact(held)).collect());
+        let differ = if o.first_wins {
+            "count(DISTINCT m) > 1"
+        } else {
+            "count(DISTINCT m) > 1 OR (max(f) = 0 AND count(DISTINCT c) > 1)"
+        };
         checks.push(check_step(refusal(
             o.feature,
             &format!("two rows of the statement merge one {what} of {table} with different values for ON CREATE SET or ON MATCH SET, and Cypher fixes no order of the rows: keep one row for each {what}, as with WITH and an aggregation"),
             &format!(
                 "FROM (SELECT {}, {} AS m, {created} AS c, {} AS f FROM {HELD_SQL} AS h) \
-                 GROUP BY {} HAVING count(*) > 1 AND (count(DISTINCT m) > 1 OR (max(f) = 0 AND count(DISTINCT c) > 1))",
+                 GROUP BY {} HAVING count(*) > 1 AND ({differ})",
                 selected.join(", "),
                 joined(on_match_reads),
                 o.exists,
@@ -520,49 +621,23 @@ impl<'a> Writer<'a> {
             .join(" AND ");
         let mut key_where = listed_where.clone();
         let mut paths = Vec::new();
-        for e in open
-            .iter()
-            .flat_map(|o| o.entries.iter().take(node.pattern_open))
-        {
-            checks.push(check_step(format!(
-                "SELECT '{NULL}', {} FROM {HELD_SQL} AS h WHERE h.{} IS NULL LIMIT 1",
-                text(&format!(
-                    "Cannot merge the node because of a null property value for '{}'",
-                    e.key
-                )),
-                quote(&e.held)
-            )));
-            let path = format!("$.\"{}\"", e.key);
-            let x = format!(
-                "json_extract(w.{}, {})",
-                quote(&open.as_ref().map_or_else(String::new, |o| o.column.clone())),
-                text(&path)
-            );
-            let r = &e.read;
-            let jt = &e.json_type;
-            let stored = format!(
-                "json_type(w.{}, {})",
-                quote(&open.as_ref().map_or_else(String::new, |o| o.column.clone())),
-                text(&path)
-            );
-            // equal values of one JSON type, where an integer and a float are one type
-            let cond = format!(
-                "{x} = {r} AND {x} = {r} COLLATE BINARY AND ({stored} = {jt} \
-                 OR ({stored} IN ('integer', 'real') AND {jt} IN ('integer', 'real')))"
-            );
-            // equal lists are not told by their text (1 and 1.0)
-            checks.push(check_step(refusal(
+        if let Some(o) = open.as_ref().filter(|_| node.pattern_open > 0) {
+            let p = open_pattern(
                 MERGE_NODE,
-                &format!("MERGE does not find a node by {}, a list, whose equal values can be stored as different text: MERGE on a property of a simple type", e.key),
-                &format!("FROM {HELD_SQL} AS h WHERE {jt} = 'array'"),
-            )));
-            key_where = if key_where.is_empty() {
-                cond
-            } else {
-                format!("{key_where} AND {cond}")
-            };
-            held.push(e.held.clone());
-            paths.push(path);
+                "node",
+                &o.column,
+                &o.entries[..node.pattern_open],
+            );
+            checks.extend(p.checks);
+            for cond in p.conditions {
+                key_where = if key_where.is_empty() {
+                    cond
+                } else {
+                    format!("{key_where} AND {cond}")
+                };
+            }
+            held.extend(p.held);
+            paths = p.paths;
         }
         // the open graph's JSON column is HumemDB's own and always an object: no scan of the
         // label's rows to prove it, which would make a MERGE cost the rows of its label (#752)
@@ -570,17 +645,11 @@ impl<'a> Writer<'a> {
             .as_ref()
             .filter(|_| node.pattern_open > 0 && !table.starts_with(crate::open_graph::PREFIX))
         {
-            // the JSON column must be an object in the rows that the pattern reads
-            let (t, c) = (quote(table), quote(&o.column));
             let of_label = match &insert.kind {
                 Some((k, l)) => format!(" AND w.{} = {} COLLATE BINARY", quote(k), text(l)),
                 None => String::new(),
             };
-            checks.push(check_step(refusal(
-                MERGE_NODE,
-                &format!("the JSON column {} of {table} holds text that is not a JSON object in a row that the pattern reads: correct it first, as in UPDATE {t} SET {c} = '{{}}' WHERE {c} IS NOT NULL AND (NOT json_valid({c}) OR json_type({c}) <> 'object')", o.column),
-                &format!("FROM main.{t} AS w WHERE w.{c} IS NOT NULL AND (NOT json_valid(w.{c}) OR json_type(w.{c}) <> 'object'){of_label}"),
-            )));
+            checks.push(object_check(MERGE_NODE, table, &o.column, &of_label));
         }
         checks.extend(values);
         let found = format!("mm{var}");
@@ -622,6 +691,7 @@ impl<'a> Writer<'a> {
             exists,
             extra: &node.open,
             paths,
+            first_wins: false,
         };
         let (items, more) = self.merge_items(&order, on_match, s, &found)?;
         checks.extend(more);
@@ -715,8 +785,10 @@ impl<'a> Writer<'a> {
                 created: made,
                 notices,
                 on_match: Vec::new(),
+                when: None,
             },
             items,
+            create: None,
             checks,
             inserted,
             found,
@@ -781,6 +853,7 @@ impl<'a> Writer<'a> {
         rel: &'a NewRel,
         pattern: usize,
         on_match: &'a [SetOp],
+        call: Option<&'a ByCall>,
         s: usize,
         created: &BTreeSet<VarId>,
     ) -> Result<Merging<'a>, Error> {
@@ -807,6 +880,19 @@ impl<'a> Writer<'a> {
         let found = format!("mm{var}");
         let inserted = format!("mc{var}");
         let refuses = format!("{REFUSAL_PREFIX}{MERGE_REL}");
+        // the keys that `identProps` names, which the maps of the call may not
+        let call_keys: Option<BTreeSet<String>> = call.map(|c| {
+            rel.properties[..pattern]
+                .iter()
+                .map(|(i, _)| source.properties[*i].name.clone())
+                .chain(rel.open.iter().take(c.pattern_open).map(|(k, _)| k.clone()))
+                .collect()
+        });
+        // the type of a relationship of the open graph, where each row names it
+        let kind_column = call
+            .and_then(|c| c.only.as_ref())
+            .filter(|o| o.kind.is_none())
+            .and_then(|_| m.open_kind(rel.source));
         let mut checks: Vec<Step> = std::mem::take(&mut linked.schema);
         checks.append(&mut linked.values);
         let after = vec![RowCheck {
@@ -821,10 +907,13 @@ impl<'a> Writer<'a> {
             "UPDATE {HELD_SQL} SET {} = 1 WHERE rowid = ?1",
             quote(&inserted)
         );
-        let insert = match link {
+        let mut insert = match link {
             Link::Row(insert) => insert,
             // a foreign key holds no property: the relationship is there or it is made
             Link::Column(fill) => {
+                let mut read_back = linked.read_back.clone();
+                let when = self.only_rows(call, var, &mut checks, &mut read_back);
+                linked.read_back = read_back;
                 let at = format!("{}:{}: MERGE {}", fill.line, fill.column, fill.relationship);
                 let find = format!(
                     "SELECT 1 FROM {HELD_SQL} AS h, {from} WHERE h.rowid = ?1 AND {}",
@@ -849,8 +938,10 @@ impl<'a> Writer<'a> {
                         created: made_mark,
                         notices,
                         on_match: Vec::new(),
+                        when,
                     },
                     items: Vec::new(),
+                    create: None,
                     checks,
                     inserted,
                     found,
@@ -859,6 +950,69 @@ impl<'a> Writer<'a> {
                 });
             }
         };
+        // the map of `onCreateProps`: its columns go into the insert
+        let mut create = None;
+        if let Some(op) = call.and_then(|c| c.create_map.as_ref()) {
+            self.call_keys.clone_from(&call_keys);
+            let item = self.item(op, s, CREATE_MAP, true);
+            self.call_keys = None;
+            let mut item = item?;
+            if let Some(before) = item.update.before.first() {
+                return Err(self.refuse(rel.span, before.message.clone()));
+            }
+            let facts = self.facts(&table, &edge.key, rel.span)?;
+            let ends: Vec<String> = insert
+                .ends
+                .iter()
+                .flat_map(|e| e.columns.iter().map(|(c, _)| c.clone()))
+                .collect();
+            for c in &item.update.columns {
+                if has(&ends, &c.column) {
+                    checks.push(check_step(refusal(
+                        MERGE_REL,
+                        &format!("the column {} of {table} holds an end of the relationship: leave it out of onCreateProps", c.column),
+                        &format!("FROM {HELD_SQL} AS h WHERE {}", c.named),
+                    )));
+                    continue;
+                }
+                insert.columns.push(Written {
+                    column: c.column.clone(),
+                    held: c.held.clone(),
+                    default: facts
+                        .columns
+                        .iter()
+                        .find(|f| f.name == c.column)
+                        .and_then(|f| f.default.clone()),
+                });
+            }
+            checks.append(&mut item.values);
+            if let Some(patch) = &item.update.patch {
+                insert
+                    .open
+                    .get_or_insert_with(|| super::Open {
+                        column: patch.column.clone(),
+                        entries: Vec::new(),
+                        base: None,
+                    })
+                    .base = Some(patch.held.clone());
+            }
+            create = Some(item);
+        }
+        let mut kind_condition = None;
+        if let Some(column) = kind_column {
+            let held = super::held_type_of(var);
+            insert.kind = None;
+            insert.columns.push(Written {
+                column: column.to_owned(),
+                held: held.clone(),
+                default: None,
+            });
+            kind_condition = Some(format!(
+                "w.{} = h.{} COLLATE BINARY",
+                quote(column),
+                quote(&held)
+            ));
+        }
         let facts = self.facts(&table, &edge.key, rel.span)?;
         self.feature = MERGE_REL;
         let keyed = &insert.columns[..pattern.min(insert.columns.len())];
@@ -875,8 +1029,26 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|w| equals(&w.column, &w.held))
             .collect::<Vec<_>>();
+        let pattern_open = call.map_or(0, |c| c.pattern_open);
+        let mut open_held = Vec::new();
+        let mut paths = Vec::new();
+        let mut open_conditions = Vec::new();
+        if let Some(o) = insert.open.as_ref().filter(|_| pattern_open > 0) {
+            let p = open_pattern(
+                MERGE_REL,
+                "relationship",
+                &o.column,
+                &o.entries[..pattern_open],
+            );
+            checks.extend(p.checks);
+            open_conditions = p.conditions;
+            open_held = p.held;
+            paths = p.paths;
+        }
         let find_where = std::iter::once(ends.clone())
             .chain(props)
+            .chain(open_conditions)
+            .chain(kind_condition.clone())
             .collect::<Vec<_>>()
             .join(" AND ");
         let exists = format!("EXISTS (SELECT 1 FROM {from} WHERE {find_where})");
@@ -885,6 +1057,8 @@ impl<'a> Writer<'a> {
             .chain(&end)
             .map(|(_, held)| held.clone())
             .chain(held)
+            .chain(open_held)
+            .chain(kind_column.map(|_| super::held_type_of(var)))
             .collect();
         let order = Order {
             feature: MERGE_REL,
@@ -898,9 +1072,13 @@ impl<'a> Writer<'a> {
             created: insert.columns.iter().map(|w| w.held.clone()).collect(),
             exists,
             extra: &[],
-            paths: Vec::new(),
+            paths,
+            first_wins: call.is_some(),
         };
-        let (items, more) = self.merge_items(&order, on_match, s, &found)?;
+        self.call_keys = call_keys;
+        let merged = self.merge_items(&order, on_match, s, &found);
+        self.call_keys = None;
+        let (items, more) = merged?;
         checks.extend(more);
         let key_columns: Vec<String> = insert
             .key
@@ -929,6 +1107,9 @@ impl<'a> Writer<'a> {
             .flat_map(|e| e.columns.iter().map(|(c, _)| c.clone()))
             .collect();
         let before = self.required(facts, &insert, &end_columns, "relationship", &at, &refuses);
+        let mut read_back = linked.read_back.clone();
+        let when = self.only_rows(call, var, &mut checks, &mut read_back);
+        linked.read_back = read_back;
         Ok(Merging {
             var,
             step: Merge {
@@ -944,13 +1125,93 @@ impl<'a> Writer<'a> {
                 created: made_mark,
                 notices,
                 on_match: Vec::new(),
+                when,
             },
             items,
+            create,
             checks,
             inserted,
             found,
             linked: Some(linked),
             last: Last::Edge { from, start, end },
         })
+    }
+
+    /// Where a clause of a call writes the rows of one type: the condition of those rows, with
+    /// the checks of the clause held to them. The first clause of the call also refuses a row
+    /// that no clause writes.
+    fn only_rows(
+        &self,
+        call: Option<&ByCall>,
+        var: VarId,
+        checks: &mut Vec<Step>,
+        read_back: &mut Step,
+    ) -> Option<String> {
+        let only = call?.only.as_ref()?;
+        let ty = quote(&super::held_type_of(var));
+        let list = |names: &[String]| names.iter().map(|n| text(n)).collect::<Vec<_>>().join(", ");
+        let condition = match &only.kind {
+            Some(kind) => format!("{ty} = {} COLLATE BINARY", text(kind)),
+            None => format!(
+                "typeof({ty}) = 'text' AND {ty} <> '' AND {ty} NOT IN ({})",
+                list(&only.declared)
+            ),
+        };
+        let rows = format!("(SELECT rowid AS rowid, * FROM {HELD_SQL} WHERE {condition})");
+        for step in checks.iter_mut().chain([read_back]) {
+            if let Step::Check { sql, .. } = step {
+                *sql = sql.replace(HELD_SQL, &rows);
+            }
+        }
+        if let Some(guard) = &only.guard {
+            let mut first = vec![check_step(format!(
+                "SELECT 'Neo.ClientError.Procedure.ProcedureCallFailed', {} FROM {HELD_SQL} \
+                 WHERE typeof({ty}) <> 'text' OR {ty} = '' LIMIT 1",
+                text(
+                    "apoc.merge.relationship needs a type that is a non-empty string on every row"
+                )
+            ))];
+            let refused = text(&format!("{REFUSAL_PREFIX}{MERGE_REL}"));
+            for (name, why) in &guard.blocked {
+                first.push(check_step(format!(
+                    "SELECT {refused}, {} FROM {HELD_SQL} WHERE {ty} = {} COLLATE BINARY LIMIT 1",
+                    text(&format!(
+                        "apoc.merge.relationship of the type {name}: {why}"
+                    )),
+                    text(name)
+                )));
+            }
+            let mut known = guard.written.clone();
+            known.extend(guard.blocked.iter().map(|(n, _)| n.clone()));
+            // the type is the data's: quoted where it stands in the command to run
+            let quoted = format!("'\"' || replace({ty}, '\"', '\"\"') || '\"'");
+            let other = if guard.open {
+                format!("{ty} IN ({})", list(&only.declared))
+            } else {
+                "1".to_owned()
+            };
+            let not_known = if known.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {ty} NOT IN ({})", list(&known))
+            };
+            let (from, to) = (&guard.ends.0, &guard.ends.1);
+            let after = if guard.open {
+                String::new()
+            } else {
+                format!(", or {}", crate::open_graph::SWITCH_ON)
+            };
+            first.push(check_step(format!(
+                "SELECT {refused}, {} || {quoted} || {} || {quoted} || {} FROM {HELD_SQL} WHERE {other}{not_known} LIMIT 1",
+                text(&format!("the mapping has no relationship from (:{from}) to (:{to}) of the type ")),
+                text("; to create it, run CREATE REL TABLE "),
+                text(&format!("(FROM {from} TO {to}){after}"))
+            )));
+            first.append(checks);
+            *checks = first;
+        }
+        Some(format!(
+            "SELECT 1 FROM {HELD_SQL} WHERE rowid = ?1 AND {condition}"
+        ))
     }
 }

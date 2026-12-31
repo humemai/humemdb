@@ -448,6 +448,10 @@ fn each_pattern(
             }
             Clause::Create(c) => c.patterns.iter().for_each(|p| path(p, take)),
             Clause::Merge(m) => {
+                if let Some(call) = &m.call {
+                    let values = [&call.type_value, &call.create_map];
+                    values.into_iter().flatten().for_each(|x| expr(x, take));
+                }
                 path(&m.pattern, take);
                 set(&m.on_create, take);
                 set(&m.on_match, take);
@@ -502,12 +506,20 @@ pub fn written_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
             }
         }
     };
+    let mut open = false;
     for c in &tree.clauses {
         match c {
             Clause::Create(c) => c.patterns.iter().for_each(&mut take),
-            Clause::Merge(m) => take(&m.pattern),
+            Clause::Merge(m) => {
+                take(&m.pattern);
+                // a type that is a value may be one that only the open graph holds
+                open |= m.call.as_ref().is_some_and(|c| c.type_value.is_some());
+            }
             _ => {}
         }
+    }
+    if open {
+        out.push(String::new());
     }
     out
 }

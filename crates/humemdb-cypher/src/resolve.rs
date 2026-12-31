@@ -286,6 +286,8 @@ pub enum Clause {
         rel: NewRel,
         pattern: usize,
         on_match: Vec<SetOp>,
+        /// For `apoc.merge.relationship`.
+        call: Option<Box<ByCall>>,
         span: Span,
     },
     /// One `SET` or `REMOVE` clause: its items, in the order written.
@@ -320,6 +322,42 @@ pub enum Change {
     Property { name: String, value: Expr },
     /// The properties of a map: with `replace`, every other property is removed.
     Map { replace: bool, value: Expr },
+}
+
+/// What a [`Clause::MergeRelationship`] of `apoc.merge.relationship` has beside a `MERGE`.
+/// A statement carries one such clause for each type that a row may name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ByCall {
+    /// How many of the `open` properties of the relationship are `identProps`.
+    pub pattern_open: usize,
+    /// The rows that this clause writes, where the type is a value.
+    pub only: Option<Only>,
+    /// `onCreateProps` where it is a map of each row.
+    pub create_map: Option<SetOp>,
+}
+
+/// The rows of one type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Only {
+    pub value: Expr,
+    /// The type of this clause; `None` for the open graph, which takes every type that is not
+    /// one of `declared`.
+    pub kind: Option<String>,
+    pub declared: Vec<String>,
+    /// On the first clause of the call: what refuses a row that no clause writes.
+    pub guard: Option<Guard>,
+}
+
+/// The types that a call of `apoc.merge.relationship` writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guard {
+    pub written: Vec<String>,
+    /// Whether the open graph takes a type that no table declares.
+    pub open: bool,
+    /// Declared types that the call does not write, each with why.
+    pub blocked: Vec<(String, String)>,
+    /// The labels of the two nodes.
+    pub ends: (String, String),
 }
 
 /// A node that a `CREATE` makes: one row of the table of `source` for each row of the reading
@@ -1342,6 +1380,7 @@ fn resolve_clauses(
         shapes: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
+        several: Vec::new(),
         enclosing: None,
         imports: BTreeMap::new(),
     };
@@ -1364,6 +1403,15 @@ fn resolve_clauses(
     // JSON gives the row no temporal tag. Only a calendar extraction may consume the
     // raw element. Otherwise its comparison key could escape into text operations,
     // a map, a wildcard projection or a write. Check the resolved IDs, including CALL.
+    for &(v, span) in &r.several {
+        if clauses.iter().any(|c| clause_uses(c, v, mentions)) {
+            return Err(r.refuse(
+                MERGE_REL,
+                span,
+                "rel may be a relationship of several tables here, which a later clause does not read yet: leave it out, or MATCH the relationship in a statement of its own",
+            ));
+        }
+    }
     for &(v, span) in &r.mixed_dates {
         if clauses.iter().any(|c| clause_uses(c, v, raw_date)) {
             return Err(r.refuse(
@@ -1793,6 +1841,9 @@ struct Resolver<'a> {
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
     merged: BTreeSet<VarId>,
+    /// What `YIELD rel` of `apoc.merge.relationship` named where the relationship may be of
+    /// several tables: no clause reads it.
+    several: Vec<(VarId, Span)>,
 }
 
 /// Node label sets while a pattern is narrowed: `None` is any label.
@@ -1966,7 +2017,7 @@ impl Resolver<'_> {
                 "a foreign key relationship holds no property, so ON CREATE SET and ON MATCH SET have nothing to write: use an edge table, or leave them out",
             ));
         }
-        if !rel.open.is_empty() {
+        if !rel.open.is_empty() && c.call.is_none() {
             return Err(self.refuse(
                 MERGE_REL,
                 rp.span,
@@ -1974,6 +2025,7 @@ impl Resolver<'_> {
             ));
         }
         let pattern = rel.properties.len();
+        let pattern_open = rel.open.len();
         let mut seen: BTreeSet<&str> = rp
             .properties
             .iter()
@@ -1994,12 +2046,231 @@ impl Resolver<'_> {
         )?;
         let on_match = self.merge_on_match(MERGE_REL, c, rel.var)?;
         self.merged.insert(rel.var);
+        let call = c.call.as_ref().map(|_| {
+            Box::new(ByCall {
+                pattern_open,
+                only: None,
+                create_map: None,
+            })
+        });
         Ok(Clause::MergeRelationship {
             rel,
             pattern,
             on_match,
+            call,
             span: c.span,
         })
+    }
+
+    /// `CALL apoc.merge.relationship`: the `MERGE` of its type where that is written out, else
+    /// one for each type that may go between the two nodes, each for the rows that name it. All
+    /// but the last are added to `out`.
+    fn merge_call(&mut self, c: &ast::Merge, out: &mut Vec<Clause>) -> Result<Clause, Error> {
+        let Some(call) = c.call.as_deref() else {
+            return self.merge_clause(c);
+        };
+        let (rp, end) = &c.pattern.steps[0];
+        let Some(yielded) = &rp.variable else {
+            return self.merge_clause(c);
+        };
+        if self.scope.contains_key(&yielded.text) {
+            return Err(self.semantic(
+                "SyntaxError",
+                format!("variable `{}` already declared", yielded.text),
+                yielded.span,
+            ));
+        }
+        let m: &Mapping = self.m;
+        let mut tables = [0; 2];
+        for (slot, np) in tables.iter_mut().zip([&c.pattern.start, end]) {
+            let var = np
+                .variable
+                .as_ref()
+                .and_then(|n| self.scope.get(&n.text).copied());
+            *slot = match var.map(|v| &self.vars[v].kind) {
+                Some(VarKind::Node { labels }) if labels.len() == 1 => labels[0],
+                _ => {
+                    return Err(self.refuse(
+                        MERGE_REL,
+                        np.span,
+                        "apoc.merge.relationship takes two nodes of one table each that are bound before: MATCH them with the labels of their tables, or MERGE them first",
+                    ));
+                }
+            };
+        }
+        let [from, to] = tables.map(|n| &m.nodes[n]);
+        let writes_properties =
+            call.create_map.is_some() || !c.on_create.is_empty() || !c.on_match.is_empty();
+        // the types, each with whether the open graph takes what no table declares
+        let mut kinds: Vec<Option<String>> = Vec::new();
+        let mut blocked: Vec<(String, String)> = Vec::new();
+        let mut declared: BTreeSet<&str> = BTreeSet::new();
+        if call.type_value.is_some() {
+            let between: Vec<(usize, &crate::mapping::RelationshipSource)> = m
+                .relationships
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    r.from.table.eq_ignore_ascii_case(&from.table)
+                        && r.to.table.eq_ignore_ascii_case(&to.table)
+                })
+                .collect();
+            declared = m
+                .relationships
+                .iter()
+                .enumerate()
+                .filter(|(i, r)| m.open_kind(*i).is_none() && !r.rel_type.is_empty())
+                .map(|(_, r)| r.rel_type.as_str())
+                .collect();
+            for &name in &declared {
+                let here: Vec<&(usize, &crate::mapping::RelationshipSource)> =
+                    between.iter().filter(|(_, r)| r.rel_type == name).collect();
+                let why = match here.as_slice() {
+                    [] => continue,
+                    _ if m.open.as_ref().is_some_and(|o| o.held.contains(name)) => {
+                        "the open graph still holds relationships of this type: move them into the declared table, or delete them"
+                    }
+                    [(_, r)]
+                        if writes_properties
+                            && matches!(r.origin, RelationshipOrigin::ForeignKey { .. }) =>
+                    {
+                        "a foreign key relationship holds no property: use an edge table, or pass empty maps"
+                    }
+                    [_] => {
+                        kinds.push(Some(name.to_owned()));
+                        continue;
+                    }
+                    _ => {
+                        "more than one table or foreign key holds this type between the two nodes: write the one you mean in SQL"
+                    }
+                };
+                blocked.push((name.to_owned(), why.to_owned()));
+            }
+            if between
+                .iter()
+                .any(|(i, r)| r.rel_type.is_empty() && m.open_kind(*i).is_some())
+            {
+                kinds.push(None);
+            }
+        }
+        let labels = |n: &crate::mapping::NodeSource| n.labels.join(":");
+        if call.type_value.is_some() && kinds.is_empty() {
+            let why = blocked
+                .first()
+                .map_or_else(String::new, |(t, why)| format!(" ({t}: {why})"));
+            return Err(self.refuse_with(
+                MERGE_REL,
+                c.span,
+                format!(
+                    "no relationship table from {} to {} can take what this call writes{why}: create one with CREATE REL TABLE \"<type>\"(FROM {} TO {}), or {}",
+                    labels(from),
+                    labels(to),
+                    labels(from),
+                    labels(to),
+                    crate::open_graph::SWITCH_ON
+                ),
+            ));
+        }
+        let value = match &call.type_value {
+            Some(written) => Some(self.created_value(MERGE_REL, written, &[])?),
+            None => {
+                kinds.push(rp.types.first().map(|t| t.text.clone()));
+                None
+            }
+        };
+        let guard = Guard {
+            written: kinds.iter().flatten().cloned().collect(),
+            open: kinds.contains(&None),
+            blocked,
+            ends: (labels(from), labels(to)),
+        };
+        let single = kinds.len() == 1;
+        let mut clauses = Vec::new();
+        let mut sources = Vec::new();
+        for (k, kind) in kinds.iter().enumerate() {
+            // one relationship that later clauses may read, else a name nothing can write
+            let name = ast::Name {
+                text: if single {
+                    yielded.text.clone()
+                } else {
+                    format!(" rel{k}")
+                },
+                span: yielded.span,
+            };
+            let mut arm = c.clone();
+            let (rp, _) = &mut arm.pattern.steps[0];
+            rp.variable = Some(name.clone());
+            rp.types = vec![ast::Name {
+                text: kind.clone().unwrap_or_default(),
+                span: rp.span,
+            }];
+            for item in arm.on_create.iter_mut().chain(&mut arm.on_match) {
+                let (ast::SetItem::Property { variable, .. } | ast::SetItem::Map { variable, .. }) =
+                    item;
+                *variable = name.clone();
+            }
+            let mut clause = self.merge_relationship(&arm)?;
+            let create_map = match &call.create_map {
+                None => None,
+                Some(map) => {
+                    let item = ast::SetItem::Map {
+                        variable: name.clone(),
+                        value: map.clone(),
+                        replace: false,
+                        span: map.span,
+                    };
+                    self.set_items(std::slice::from_ref(&item))?.pop()
+                }
+            };
+            if let Clause::MergeRelationship {
+                rel,
+                call: Some(by),
+                ..
+            } = &mut clause
+            {
+                if create_map.is_some()
+                    && matches!(
+                        m.relationships[rel.source].origin,
+                        RelationshipOrigin::ForeignKey { .. }
+                    )
+                {
+                    return Err(self.refuse(
+                        MERGE_REL,
+                        c.span,
+                        "a foreign key relationship holds no property: use an edge table, or pass {} as onCreateProps",
+                    ));
+                }
+                by.create_map = create_map;
+                by.only = value.as_ref().map(|value| Only {
+                    value: value.clone(),
+                    kind: kind.clone(),
+                    declared: declared.iter().map(|d| (*d).to_owned()).collect(),
+                    guard: (k == 0).then(|| guard.clone()),
+                });
+                sources.push(rel.source);
+            }
+            if !single {
+                self.scope.remove(&name.text);
+            }
+            clauses.push(clause);
+        }
+        if !single {
+            let var = self.push(
+                &yielded.text,
+                VarKind::Relationship {
+                    sources,
+                    start: None,
+                    end: None,
+                },
+                false,
+            );
+            self.scope.insert(yielded.text.clone(), var);
+            self.merged.insert(var);
+            self.several.push((var, yielded.span));
+        }
+        let last = clauses.pop().expect("a call writes one type at least");
+        out.extend(clauses);
+        Ok(last)
     }
 
     /// The items of `ON CREATE SET` of `c`: each a property of the new node or relationship
@@ -3891,7 +4162,7 @@ impl Resolver<'_> {
                 }
                 ast::Clause::Call(c) => self.call_clause(c)?,
                 ast::Clause::Create(c) => self.create_clause(c)?,
-                ast::Clause::Merge(c) => self.merge_clause(c)?,
+                ast::Clause::Merge(c) => self.merge_call(c, &mut clauses)?,
                 ast::Clause::Set(c) => self.set_clause(c)?,
                 ast::Clause::Delete(c) => self.delete_clause(c)?,
                 ast::Clause::With(p) => {
@@ -6806,8 +7077,18 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                 || node.open.iter().any(|(_, e)| m(e))
                 || set(on_match)
         }
-        Clause::MergeRelationship { rel, on_match, .. } => {
-            rel.from == v
+        Clause::MergeRelationship {
+            rel,
+            on_match,
+            call,
+            ..
+        } => {
+            call.as_deref().is_some_and(|c| {
+                c.only.as_ref().is_some_and(|o| m(&o.value))
+                    || c.create_map
+                        .as_ref()
+                        .is_some_and(|op| set(std::slice::from_ref(op)))
+            }) || rel.from == v
                 || rel.to == v
                 || rel.properties.iter().any(|(_, e)| m(e))
                 || rel.open.iter().any(|(_, e)| m(e))

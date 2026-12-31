@@ -13,6 +13,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Results | `RETURN`, `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, whole nodes and relationships, list and map literals, [list comprehensions](#lists-comprehensions-and-list-predicates), indexing, map projection |
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
+| Writes by procedure | `CALL apoc.merge.relationship(a, type, identProps, onCreateProps, b) YIELD rel`, a `MERGE` whose type is a value ([how](#merge-with-a-type-and-maps-as-values)) |
 | Weighted paths | the lowest total cost between two matched nodes, `CALL apoc.algo.dijkstra(a, b, 'T>', 'weight') YIELD weight` ([how](#minimum-total-cost)) |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
 | Schema | labels, relationship types, and properties from the mapping, `CALL apoc.meta.data() YIELD ...` ([how](#the-schema-with-apocmetadata)) |
@@ -402,7 +403,7 @@ print(result.data())
 
 ## Minimum total cost
 
-The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is the one APOC procedure that HumemDB accepts. It is on the development branch.
+The fewest hops and the lowest total cost can be different routes. `CALL apoc.algo.dijkstra(a, b, types, property) YIELD weight` gives the lowest sum of a weight property along any path from `a` to `b`, by Neo4j's name for the procedure in APOC. It is on the development branch.
 
 ```python
 roads = humemdb.connect(":memory:")
@@ -767,6 +768,46 @@ print(memory.execute("SELECT a, b, since FROM knows").fetchall())
 
 Two writers cannot both make one relationship, for the reason that they cannot both create one node.
 
+## MERGE with a type and maps as values
+
+A type that is data cannot stand in a pattern, so agent frameworks call `CALL apoc.merge.relationship(start, type, identProps, onCreateProps, end, onMatchProps) YIELD rel`, by the name APOC gives the procedure. HumemDB compiles it as `MERGE (start)-[rel:type identProps]->(end)` with `onCreateProps` for a new relationship and `onMatchProps` for one that is there; the last argument may be left out. The [rules of `MERGE`](#merge-of-a-relationship) hold, except that rows which make one new relationship with different `onCreateProps` keep the first, as in Neo4j. It is on the development branch.
+
+```python
+memory = humemdb.connect(":memory:")
+memory.executescript("""
+    CREATE TABLE entity(id TEXT PRIMARY KEY);
+    CREATE TABLE knows(k INTEGER PRIMARY KEY, s TEXT REFERENCES entity(id), t TEXT REFERENCES entity(id), since INTEGER);
+    CREATE TABLE likes(k INTEGER PRIMARY KEY, s TEXT REFERENCES entity(id), t TEXT REFERENCES entity(id), score REAL);
+    CREATE PROPERTY GRAPH g
+        VERTEX TABLES (entity LABEL Entity)
+        EDGE TABLES (
+            knows SOURCE KEY (s) REFERENCES entity (id) DESTINATION KEY (t) REFERENCES entity (id) LABEL KNOWS PROPERTIES (since),
+            likes SOURCE KEY (s) REFERENCES entity (id) DESTINATION KEY (t) REFERENCES entity (id) LABEL LIKES PROPERTIES (score))
+""")
+memory.cypher(
+    "UNWIND $data AS row MERGE (a:Entity {id: row.source}) MERGE (b:Entity {id: row.target}) "
+    "WITH a, b, row CALL apoc.merge.relationship(a, row.type, {}, row.properties, b) YIELD rel "
+    "RETURN count(*)",
+    data=[
+        {"source": "ada", "target": "alan", "type": "KNOWS", "properties": {"since": 1950}},
+        {"source": "ada", "target": "alan", "type": "LIKES", "properties": {"score": 0.9}},
+        {"source": "ada", "target": "alan", "type": "KNOWS", "properties": {"since": 1999}},
+    ],
+)
+print(memory.execute("SELECT s, t, since FROM knows").fetchall())
+print(memory.execute("SELECT s, t, score FROM likes").fetchall())
+```
+
+```text
+[('ada', 'alan', 1950)]
+[('ada', 'alan', 0.9)]
+```
+
+- **Types.** A type written as a string is that one `MERGE`. A type that is a value is one of the relationship tables between the two nodes, by its exact name on each row. A name that no table declares refuses the statement, with the `CREATE REL TABLE` to run. With `open_graph=True` it goes to [the open graph](open-graph.md), and a declared type never does.
+- **Maps.** `identProps` is written out. `onCreateProps` and `onMatchProps` are a map written out or a map of each row, such as `row.properties`. Each key goes into its column. A declared table refuses a key that it has no column for, with the `ALTER TABLE` to run; a relationship of the open graph keeps any key. A key that `identProps` also names is refused. A foreign key relationship takes empty maps only.
+- **`YIELD rel`.** Later clauses read `rel` where one table can hold it: the type is written out, one relationship table goes between the two nodes, or only the open graph does. Elsewhere, leave `rel` out of the clauses that follow. `WHERE` after `YIELD` is refused.
+- **One rule of `MERGE` stays.** Rows that merge one relationship with different `onMatchProps` are refused.
+
 ## The schema, with apoc.meta.data
 
 LlamaIndex reads the schema of a graph with `CALL apoc.meta.data`, by the name APOC gives the procedure. HumemDB answers it from the [mapping](mapping.md) and the column types, so it reads no rows of your tables. It is on the development branch.
@@ -973,7 +1014,7 @@ Not supported today:
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
-- `CALL` of any procedure other than the two search procedures below, [`apoc.algo.dijkstra`](#minimum-total-cost), and [`apoc.meta.data`](#the-schema-with-apocmetadata), and every other APOC or GDS procedure
+- `CALL` of any procedure other than the two search procedures below, [`apoc.algo.dijkstra`](#minimum-total-cost), [`apoc.merge.relationship`](#merge-with-a-type-and-maps-as-values), and [`apoc.meta.data`](#the-schema-with-apocmetadata), and every other APOC or GDS procedure
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
 A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).

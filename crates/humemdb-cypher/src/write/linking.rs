@@ -566,6 +566,7 @@ impl<'a> Writer<'a> {
             open = Some(super::Open {
                 column: c.name.clone(),
                 entries,
+                base: None,
             });
         }
         // the columns of the ends, each with the value of the node's row that it takes

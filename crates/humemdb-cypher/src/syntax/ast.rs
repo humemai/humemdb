@@ -121,7 +121,18 @@ pub struct Merge {
     pub pattern: PathPattern,
     pub on_create: Vec<SetItem>,
     pub on_match: Vec<SetItem>,
+    /// For `CALL apoc.merge.relationship`, which is read as a `MERGE`.
+    pub call: Option<Box<MergeCall>>,
     pub span: Span,
+}
+
+/// What a call of `apoc.merge.relationship` has that a `MERGE` as written has not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergeCall {
+    /// The type where it is not a string written out; the pattern then names no type.
+    pub type_value: Option<Expr>,
+    /// `onCreateProps` where it is not a map written out, whose entries are in `on_create`.
+    pub create_map: Option<Expr>,
 }
 
 /// `CALL procedure(arguments) YIELD field [AS variable], .. [WHERE predicate]`. A standalone

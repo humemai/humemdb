@@ -4376,8 +4376,19 @@ impl Resolver<'_> {
                     self.property(v, &key.text)
                 }
                 b => {
+                    // Only the selected element of a list literal can supply this property.
+                    // Keep the full expression in the plan so every element still evaluates.
+                    let selected = match &b {
+                        Expr::Call(f, args) => match (f, args.as_slice()) {
+                            (Func::Head, [Expr::List(xs)]) => xs.first(),
+                            (Func::Last, [Expr::List(xs)]) => xs.last(),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                    .unwrap_or(&b);
                     // Neo4j's TypeError (InvalidArgumentType): a key of a value that is no map
-                    let t = type_of(self.m, &self.vars, &b);
+                    let t = type_of(self.m, &self.vars, selected);
                     if matches!(
                         t,
                         Type::Boolean
@@ -4395,7 +4406,7 @@ impl Resolver<'_> {
                     }
                     // a date on some rows and a datetime on others has the parts of a date too
                     let (temporal, other) = match t {
-                        Type::Any => self.dated(&b),
+                        Type::Any => self.dated(selected),
                         _ => (t.is_temporal(), false),
                     };
                     let date_part = crate::temporal::DATE_PARTS.contains(&key.text.as_str());

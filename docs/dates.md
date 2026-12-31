@@ -209,6 +209,8 @@ review 30
 
 A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC). So does a value that is a date on one row and a datetime on another, such as `coalesce(e.day, e.at)`, or a property that is declared `date` on one label and `datetime` on another.
 
+For `head()` and `last()` of a list literal, the selected element determines what the key means. For example, `head([{year: 1}, e.at]).year` reads the map key and returns `1`. With a datetime in `e.at`, `last([{year: 1}, e.at]).year` returns its calendar year.
+
 ## Comparing datetimes
 
 - As in Neo4j, two datetimes are equal only when both the instant and the offset match, and the order is by instant, then offset. A parameter `2026-01-01T10:30:00+01:00` is not equal to a stored `2026-01-01T09:30:00+00:00`, and it comes after it.

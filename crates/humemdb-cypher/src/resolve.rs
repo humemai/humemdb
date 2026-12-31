@@ -697,7 +697,13 @@ fn stored(vars: &[Var], e: &Expr) -> bool {
 fn carries(e: &Expr, source: &impl Fn(&Expr) -> bool) -> bool {
     let from = |x: &Expr| carries(x, source);
     match e {
-        Expr::Field(base, _) | Expr::Index(base, _) => from(base),
+        // A property elsewhere in the list does not turn a literal map entry
+        // into a stored value (which can compare as a vector).
+        Expr::Field(base, _) => match literal_list_end(base) {
+            Some((map @ Expr::Map(_), _)) => from(map),
+            _ => from(base),
+        },
+        Expr::Index(base, _) => from(base),
         Expr::Call(Func::PathList, args) => from(&args[1]),
         Expr::Call(Func::Head | Func::Last | Func::Coalesce, args) | Expr::List(args) => {
             args.iter().any(from)

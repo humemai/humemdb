@@ -155,7 +155,12 @@ fn a_selected_literal_string_is_not_a_stored_vector() {
         [[Value::Integer(1)]]
     );
     for expr in ["{year: '[1,2]'}.year", "head([{year: '[1,2]'}, d.at]).year"] {
-        let q = format!("MATCH (d:Doc) WHERE {expr} = d.embedding RETURN 1");
-        assert!(rows(&db, &q).is_empty(), "{q}");
+        for q in [
+            format!("MATCH (d:Doc) WHERE {expr} = d.embedding RETURN 1"),
+            format!("MATCH (d:Doc) WITH d, {expr} AS y WHERE d.embedding = y RETURN 1"),
+            format!("MATCH (d:Doc) WHERE d.embedding IN [{expr}] RETURN 1"),
+        ] {
+            assert!(rows(&db, &q).is_empty(), "{q}");
+        }
     }
 }

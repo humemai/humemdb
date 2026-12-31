@@ -3,7 +3,9 @@
     uv run --no-project python -I -B summarize.py <host>=<kit-folder-or-jsonl-folder>...
 
 Reads every cells.jsonl below each folder. A cell is one read at one size and DuckDB thread count on one host; each
-of its figures is the median of its repetitions. The reading rule is in README.md and was written before any result.
+of its figures is the median of its repetitions. Below a kit folder only the finished, valid cells-* claims count; a
+folder that holds a cells.jsonl itself is read as it is (the smoke). The reading rule is in README.md and was written
+before any result.
 """
 
 import itertools
@@ -24,6 +26,8 @@ NOW = {
     "DUCK_NS_PER_ROW": 8.0,
 }
 QUICK_SHARE, QUICK_MIN_NS = 0.25, 100_000.0
+# the whole study at one thread count: two hosts, four sizes, the reads of src/main.rs
+HOSTS, SIZES, READS = 2, (10_000, 100_000, 1_000_000, 10_000_000), 40
 
 
 def estimate(text):
@@ -46,17 +50,22 @@ def estimate(text):
 def cells(folders):
     raw = defaultdict(list)
     for host, folder in folders:
-        files = sorted(pathlib.Path(folder).rglob("cells.jsonl"))
-        for f in files:
-            if (f.parent / "INVALID.txt").exists():
-                print(f"left out, marked invalid: {f}", file=sys.stderr)
-                continue
+        root = pathlib.Path(folder)
+        for f in sorted(root.rglob("cells.jsonl")):
+            if f.parent != root:
+                if not f.parent.name.startswith("cells-"):
+                    continue
+                if (f.parent / "INVALID.txt").exists() or not (f.parent / "done").exists():
+                    print(f"left out, not a finished valid run: {f}", file=sys.stderr)
+                    continue
             for line in f.read_text().splitlines():
                 r = json.loads(line)
                 raw[host, r["threads"], r["rows"], r["set"], r["class"], r["query"]].append(r)
     out = []
     for (host, threads, rows, part, cls, query), rs in sorted(raw.items()):
-        c = dict(host=host, threads=threads, rows=rows, set=part, cls=cls, query=query, reps=len(rs))
+        c = dict(
+            host=host, threads=threads, rows=rows, set=part, cls=cls, query=query, reps=len({r["rep"] for r in rs})
+        )
         for k in ("sqlite_ns", "duckdb_ns", "routed_ns", "first_ns"):
             c[k] = statistics.median(r[k] for r in rs)
         c["eligible"] = all(r["eligible"] for r in rs)
@@ -235,6 +244,11 @@ def main(args):
 
     print("\n## Verdict on the candidate (4 threads)\n")
     at4 = [c for c in cs if c["threads"] == 4]
+    want = HOSTS * len(SIZES) * READS
+    have = sum(c["reps"] == 3 and c["rows"] in SIZES for c in at4)
+    if have != want or len({c["host"] for c in at4}) != HOSTS:
+        print(f"not decided: {have} of {want} cells have their 3 repetitions")
+        return
     ok = True
     for part in ("fit", "held"):
         p = [c for c in at4 if c["set"] == part]

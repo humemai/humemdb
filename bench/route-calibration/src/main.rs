@@ -103,7 +103,7 @@ fn make(path: &str, n: i64) -> R<()> {
          CREATE TABLE metrics (id INTEGER PRIMARY KEY, sensor INTEGER, ts INTEGER, value REAL);
          {all} INSERT INTO memories SELECT i, 'agent-' || (i * 7919 % 1000), i * 131 % {sessions}, 1700000000 + i * 37 % 10000019, i * 31 % 30,
              CASE i % 4 WHEN 0 THEN 'fact' WHEN 1 THEN 'event' WHEN 2 THEN 'task' ELSE 'note' END,
-             (i * 7907 % 1000) / 1000.0, i * 13 % 10, 'the user said something worth keeping, number ' || i FROM s;
+             (i * 7907 % 10007) / 10007.0, i * 13 % 10, 'the user said something worth keeping, number ' || i FROM s;
          {agents} INSERT INTO agents SELECT i, 'agent-' || (i - 1), i % 17 FROM s;
          {quarter} INSERT INTO notes SELECT i, i * 97 % {n} + 1, i * 7907 % 101, 'tag-' || (i % 50) FROM s;
          {half} INSERT INTO metrics SELECT i, i % 200, 1700000000 + i, (i * 7919 % 10000) / 10.0 FROM s;
@@ -171,14 +171,24 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-/// The median time of a forced engine, after one call that warms it; the engine that answered, and the answer.
-fn forced(db: &Database, read: &Read, engine: Engine) -> R<(f64, String, Engine, String)> {
+/// The median time of a forced engine, after one call that warms it; the engine that answered, the answer, and whether
+/// every timed call gave it too (compared outside the timed interval).
+fn forced(db: &Database, read: &Read, engine: Engine) -> R<(f64, String, Engine, String, bool)> {
     let (first, answer, ran, reason) = call(db, read, Some(engine))?;
-    let mut times = Vec::new();
+    let (mut times, mut same) = (Vec::new(), true);
     for _ in 0..samples(first) {
-        times.push(call(db, read, Some(engine))?.0);
+        let (ns, again, e, _) = call(db, read, Some(engine))?;
+        if e != ran {
+            return Err(format!(
+                "{}: the forced engine changed from {ran:?} to {e:?}",
+                read.name
+            )
+            .into());
+        }
+        same &= again == answer;
+        times.push(ns);
     }
-    Ok((median(times), answer, ran, reason))
+    Ok((median(times), answer, ran, reason, same))
 }
 
 fn run(path: &str, n: i64, wanted: &str, threads: u32, rep: u32, out: &str) -> R<()> {
@@ -212,16 +222,23 @@ fn run(path: &str, n: i64, wanted: &str, threads: u32, rep: u32, out: &str) -> R
         let estimate = db.route_estimate(read.sql, &read.params)?;
         // the routed calls come first: no forced call of this statement has been seen by the router
         let (first_ns, first_answer, first_engine, first_reason) = call(&db, read, None)?;
-        let (mut times, mut engine) = (Vec::new(), first_engine);
+        let (mut times, mut on_copy, mut routed_same) = (Vec::new(), 0, true);
         for _ in 0..samples(first_ns) {
-            let (ns, _, e, _) = call(&db, read, None)?;
+            let (ns, answer, e, _) = call(&db, read, None)?;
             times.push(ns);
-            engine = e;
+            on_copy += usize::from(e == Engine::DuckDb);
+            routed_same &= answer == first_answer;
         }
-        let (lite_ns, lite, _, _) = forced(&db, read, Engine::Sqlite)?;
-        let (duck_ns, duck, duck_ran, duck_reason) = forced(&db, read, Engine::DuckDb)?;
+        // the router may change its mind between calls: the engine of most of them
+        let engine = if on_copy * 2 > times.len() {
+            Engine::DuckDb
+        } else {
+            Engine::Sqlite
+        };
+        let (lite_ns, lite, _, _, lite_same) = forced(&db, read, Engine::Sqlite)?;
+        let (duck_ns, duck, duck_ran, duck_reason, duck_same) = forced(&db, read, Engine::DuckDb)?;
         let eligible = duck_ran == Engine::DuckDb;
-        let equal = lite == duck && lite == first_answer;
+        let equal = routed_same && lite_same && duck_same && lite == duck && lite == first_answer;
         if !equal {
             different.push(read.name);
         }

@@ -77,7 +77,13 @@ fi
 
 # the timed claims
 [ -n "${HUMEMOPS_RUN_SAMPLES:-}" ] && [ -e "$HUMEMOPS_RUN_SAMPLES" ] || { echo "refused: a timed run needs HUMEMOPS_RUN_SAMPLES" >&2; exit 2; }
-throttle_ms() { tail -n 1 "$HUMEMOPS_RUN_SAMPLES" | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$' || true; }
+# a claim without a reading of the throttle counter is not a result
+throttle_ms() {
+    local v
+    v="$(tail -n 1 "$HUMEMOPS_RUN_SAMPLES" | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$')" \
+        || { echo "cannot read throttle_ms from $HUMEMOPS_RUN_SAMPLES" >&2; return 2; }
+    printf '%s\n' "$v"
+}
 before="$(throttle_ms)"
 t0="$(date +%s%3N)"
 if [ "$OUT" = choice ]; then
@@ -99,13 +105,11 @@ else
 fi
 t1="$(date +%s%3N)"
 after="$(throttle_ms)"
-if [ -n "$before" ] && [ -n "$after" ]; then
-    max="${HUMEMOPS_THROTTLE_MAX_PCT:-5}"
-    pct="$(awk -v a="$after" -v b="$before" -v w="$((t1 - t0))" 'BEGIN { printf "%.3f", (a - b) * 100 / w }')"
-    echo "throttled_pct $pct max $max" | tee -a "$O/env.txt"
-    if awk -v p="$pct" -v m="$max" 'BEGIN { exit !(p > m) }'; then
-        echo "INVALID: throttled" | tee "$O/INVALID.txt" >&2
-        exit 3
-    fi
+max="${HUMEMOPS_THROTTLE_MAX_PCT:-5}"
+pct="$(awk -v a="$after" -v b="$before" -v w="$((t1 - t0))" 'BEGIN { printf "%.3f", (a - b) * 100 / w }')"
+echo "throttled_pct $pct max $max" | tee -a "$O/env.txt"
+if awk -v p="$pct" -v m="$max" 'BEGIN { exit !(p > m) }'; then
+    echo "INVALID: throttled" | tee "$O/INVALID.txt" >&2
+    exit 3
 fi
 finish

@@ -889,8 +889,26 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
         let q = format!("MATCH (e:E) RETURN {of} ORDER BY e.n");
         assert_eq!(column(&db, &q, &[]), want, "{q}");
     }
-    let q = "MATCH (e:E) WITH {year: 1} AS m, e RETURN coalesce(e.day, m).year ORDER BY e.n";
-    assert_eq!(column(&db, q, &[]), "2026 2026 1 1 1");
+    // the value is only tested for null on the way to the comparison
+    let q =
+        "MATCH (e:E) WHERE coalesce(e.day, e.at, {year: 1}).year = 2026 RETURN e.n ORDER BY e.n";
+    assert_eq!(column(&db, q, &[]), "1 2 3 5");
+    // a column in the map is not read this way: it would be checked as a number on every row
+    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: e.n}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
+}
+
+#[test]
+fn a_repeated_key_of_a_map_takes_its_last_value() {
+    let db = days();
+    for q in [
+        "RETURN {year: 1, year: 2}.year",
+        "WITH {d: 1, d: {year: 2}} AS m RETURN m.d.year",
+        "UNWIND [0] AS z RETURN {a: 1 / z, a: 2}.a",
+    ] {
+        assert_eq!(column(&db, q, &[]), "2", "{q}");
+    }
 }
 
 // a map keeps the type of a date entry through WITH and another map (#974)
@@ -911,6 +929,10 @@ fn a_date_or_datetime_out_of_a_map_has_its_parts() {
         let q = format!("MATCH (e:E) WHERE e.n <> 4 {query} ORDER BY e.n");
         assert_eq!(column(&db, &q, &[]), days, "{q}");
     }
+    // each projection reads the one before twice: its type is made once, not once for each read
+    let again = "WITH {d: coalesce(m.d, m.d)} AS m ".repeat(40);
+    db.explain(&format!("WITH {{d: 1}} AS m {again}RETURN 1"), &[])
+        .unwrap();
     let q =
         format!("MATCH (e:E) WHERE e.n <> 4 WITH e, {{d: {d}}} AS m RETURN date(m.d) ORDER BY e.n");
     assert_eq!(

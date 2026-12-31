@@ -10,6 +10,7 @@
 //! fixes its table is refused, because it would scan every table.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::mapping::{Mapping, Property, RelationshipOrigin, SearchIndex, SearchKind, ValueType};
 use crate::render::quote;
@@ -954,6 +955,25 @@ fn literal_list_end(e: &Expr) -> Option<(&Expr, &[Expr])> {
     }
 }
 
+/// A value that the statement writes as it is.
+fn is_literal(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
+    )
+}
+
+/// What is known of the entries of a map that the statement writes out. Shared, and made once
+/// for each map, so that a query that projects one many times stays linear.
+type Shape = Rc<BTreeMap<String, Entry>>;
+
+/// One entry of a [`Shape`]: what `dated()` says of it, and its own entries where it is a map.
+#[derive(Debug, Clone, Default)]
+struct Entry {
+    dated: (bool, bool),
+    map: Option<Shape>,
+}
+
 /// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
 /// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
 fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
@@ -979,13 +999,7 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
             // Only refine the previously ambiguous case. Keep nested and untyped
             // values out: the JSON list may erase a date inside them.
             if let Some((Expr::Map(es), xs)) = literal_list_end(base)
-                && es.iter().all(|(_, v)| {
-                    matches!(
-                        v,
-                        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_)
-                    )
-                })
-                && es.iter().filter(|(k, _)| k == key).count() <= 1
+                && es.iter().all(|(_, v)| is_literal(v))
                 && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
             {
                 entry(es).unwrap_or(Type::Null)
@@ -1264,7 +1278,7 @@ fn resolve_clauses(
         dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
-        written_maps: BTreeMap::new(),
+        shapes: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
         enclosing: None,
@@ -1708,9 +1722,9 @@ struct Resolver<'a> {
     entity_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
     path_values: BTreeMap<VarId, PathValue>,
-    /// The expression that a variable was given, where it writes out a map: the type of a date
-    /// or datetime entry is known from it, and from nothing else (#974).
-    written_maps: BTreeMap<VarId, Expr>,
+    /// The variables that were given a map written in the statement: whether an entry is a
+    /// date or datetime is known from that alone (#974).
+    shapes: BTreeMap<VarId, Shape>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -4240,8 +4254,8 @@ impl Resolver<'_> {
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
-            if self.written(&expr).is_some() {
-                self.written_maps.insert(var, expr.clone());
+            if let Some(shape) = self.shape(&expr) {
+                self.shapes.insert(var, shape);
             }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
@@ -4431,8 +4445,8 @@ impl Resolver<'_> {
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
                             }
-                            if let Some(map) = self.written_maps.get(&v).cloned() {
-                                self.written_maps.insert(h, map);
+                            if let Some(shape) = self.shapes.get(&v).cloned() {
+                                self.shapes.insert(h, shape);
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
@@ -4672,7 +4686,12 @@ impl Resolver<'_> {
             K::Map(entries) => {
                 let mut out = Vec::new();
                 for (k, v) in entries {
-                    out.push((k.text.clone(), self.expr(v, agg)?));
+                    let value = self.expr(v, agg)?;
+                    // as in Neo4j, the last value of a repeated key is the only one read
+                    match out.iter_mut().find(|(key, _)| *key == k.text) {
+                        Some(entry) => entry.1 = value,
+                        None => out.push((k.text.clone(), value)),
+                    }
                 }
                 Expr::Map(out)
             }
@@ -4824,8 +4843,8 @@ impl Resolver<'_> {
                     } else {
                         (temporal, other)
                     };
-                    // where each value that CASE or coalesce() picks from is a date or a map
-                    // that the statement writes, the key is read from each as what it is
+                    // where each value that CASE or coalesce() picks from is a date or a map of
+                    // literals, the key is read from each as what it is
                     if temporal
                         && other
                         && date_part
@@ -5387,6 +5406,10 @@ impl Resolver<'_> {
             Type::Null => (false, false),
             t => (t.is_temporal(), !t.is_temporal()),
         };
+        // an entry of a map that the statement writes
+        if let Some(entry) = self.read_entry(e) {
+            return entry.dated;
+        }
         match e {
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
                 any(xs.iter().map(|x| self.dated(x)))
@@ -5397,15 +5420,8 @@ impl Resolver<'_> {
                     .ok()
                     .and_then(|n| xs.get(n))
                     .map_or((false, false), |x| self.dated(x)),
-                (_, Expr::Str(key)) if self.written(x).is_some() => {
-                    self.entry(x, key).map_or((false, false), |x| self.dated(x))
-                }
                 _ => self.dated(x),
             },
-            // an entry of a map that the statement writes
-            Expr::Field(base, key) if self.written(base).is_some() => self
-                .entry(base, key)
-                .map_or((false, false), |x| self.dated(x)),
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()
@@ -5446,30 +5462,45 @@ impl Resolver<'_> {
         }
     }
 
-    /// The entries of the map that `e` writes out: a map in the statement, an entry of one, or
-    /// a variable that was given one.
-    fn written<'e>(&'e self, e: &'e Expr) -> Option<&'e [(String, Expr)]> {
+    /// What is known of the entries of `e`: a map in the statement, an entry of one, or a
+    /// variable that was given one.
+    fn shape(&self, e: &Expr) -> Option<Shape> {
         match e {
-            Expr::Map(entries) => Some(entries),
-            Expr::Var(v) => self.written(self.written_maps.get(v)?),
-            Expr::Field(base, key) => self.written(self.entry(base, key)?),
-            Expr::Index(base, key) => match key.as_ref() {
-                Expr::Str(key) => self.written(self.entry(base, key)?),
-                _ => None,
-            },
-            _ => None,
+            Expr::Map(entries) => Some(Rc::new(
+                entries
+                    .iter()
+                    .map(|(key, x)| (key.clone(), self.entry(x)))
+                    .collect(),
+            )),
+            Expr::Var(v) => self.shapes.get(v).cloned(),
+            _ => self.read_entry(e)?.map,
         }
     }
 
-    /// What the map that `base` writes out holds under `key`.
-    fn entry<'e>(&'e self, base: &'e Expr, key: &str) -> Option<&'e Expr> {
-        let entries = self.written(base)?;
-        entries.iter().rev().find(|(k, _)| k == key).map(|(_, x)| x)
+    fn entry(&self, e: &Expr) -> Entry {
+        self.read_entry(e).unwrap_or_else(|| Entry {
+            dated: self.dated(e),
+            map: self.shape(e),
+        })
+    }
+
+    /// The entry that `e` reads, where it is `map.key` or `map['key']` of a map with a
+    /// [`Shape`]. A key that the map does not have is null.
+    fn read_entry(&self, e: &Expr) -> Option<Entry> {
+        let (base, key) = match e {
+            Expr::Field(base, key) => (base, key),
+            Expr::Index(base, key) => match key.as_ref() {
+                Expr::Str(key) => (base, key),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(self.shape(base)?.get(key).cloned().unwrap_or_default())
     }
 
     /// `e.key`, a part of a date, where every value of `e` is a date or a datetime, null, a map
-    /// that the statement writes out, or what a `CASE` or `coalesce()` picks from such values.
-    /// `None` when one is something else.
+    /// of literals, or what a `CASE` or `coalesce()` picks from such values. `None` when one is
+    /// something else: a column in a map would be checked as a number on every row.
     fn key_of_each(&self, e: &Expr, key: &str) -> Option<Expr> {
         let read = |x: &Expr| self.key_of_each(x, key);
         if *e == Expr::Null {
@@ -5505,9 +5536,10 @@ impl Resolver<'_> {
                     Expr::Case(None, branches, Some(Box::new(last)))
                 })
             }
-            _ => self
-                .written(e)
-                .map(|_| Expr::Field(Box::new(e.clone()), key.into())),
+            Expr::Map(entries) if entries.iter().all(|(_, x)| is_literal(x)) => {
+                Some(Expr::Field(Box::new(e.clone()), key.into()))
+            }
+            _ => None,
         }
     }
 

@@ -1950,7 +1950,9 @@ impl Planner<'_> {
                 self.origin(a, out);
                 self.origin(b, out);
             }
-            Expr::Unary(_, x) | Expr::IsNull(_, x) => self.origin(x, out),
+            Expr::Unary(_, x) => self.origin(x, out),
+            // true or false, whatever it tests
+            Expr::IsNull(..) => {}
             Expr::Call(Func::Properties, args) => {
                 for a in args {
                     if let Expr::Var(v) = a {

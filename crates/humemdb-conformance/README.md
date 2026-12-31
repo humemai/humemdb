@@ -148,6 +148,8 @@ Implement `Subject` in an adapter: turn `fixture.mapping` into the compiler's ma
 
 `tests/compiler.rs` fails on any wrong answer, whatever `compiler-outcomes.tsv` says. `tests/golden_sql.rs` fails when the SQL compiled for a case changes (each step with its parameters, or the refusal or error), until the files are written again and the diff reviewed. Beside the recorded cases, `tests/var_length_property.rs` checks bounded paths on a graph with a cycle, a self loop, and parallel relationships: the rows of `*m..n` equal the sum of the rows of `*k..k`, and directed rows equal the trails a search in Rust counts. `tests/scalar_functions.rs` holds what Neo4j answered for `floor`, `round`, `substring`, `replace`, `split`, and `keys` at their edges.
 
+The original recording of `len.returns_path` preserved only each result's type. The nine expected paths use the ordered relationship IDs recorded for `len.rels` and the matching nodes from the `cyc` graph. Their node counts match `len.nodes`. The recorder now writes both lists from the returned path.
+
 ## Schema commands
 
 `compile` builds `CREATE INDEX ... IF NOT EXISTS` and `CREATE CONSTRAINT ... IF NOT EXISTS ... IS UNIQUE` (#106), `CREATE FULLTEXT INDEX` and `CREATE VECTOR INDEX` (#119), and `DROP INDEX` and `DROP CONSTRAINT` (#112) into `Execute` steps after `Check` steps whose row stops them. The adapter reads the record (below) into the mapping before it compiles, runs the steps in one savepoint, reports SQLite's `UNIQUE constraint failed` as `ConstraintCreationFailed`, a check's row as the code it names, and a row whose code starts with `HumemDB.Unsupported.` as a refusal. Neo4j sent notifications for 10 of the 84 cases, and the compiler sends none, since SQLite's `IF NOT EXISTS` is silent. The outcome does not look at notifications.
@@ -202,7 +204,7 @@ Subject: `humemdb-cypher`. Cases: 711.
 |---|---|---:|---:|---:|---:|---:|
 | **agent-corpus** | all | 158 | 149 | 0 | 9 | 0 |
 | **graph-ab** | all | 248 | 199 | 31 | 18 | 0 |
-| **paths** | all | 123 | 94 | 19 | 10 | 0 |
+| **paths** | all | 123 | 100 | 19 | 4 | 0 |
 | **schema** | all | 84 | 52 | 9 | 23 | 0 |
 | **search** | all | 98 | 76 | 17 | 5 | 0 |
 
@@ -210,7 +212,7 @@ openCypher at `677cbafabb8c`: 1780 of 3880 scenarios are in the version 0 subset
 
 | group | scenarios | with a graph | passed | failed | unsupported | not representable |
 |---|---:|---:|---:|---:|---:|---:|
-| **all** | 1780 | 640 | 913 | 0 | 554 | 313 |
+| **all** | 1780 | 640 | 927 | 0 | 540 | 313 |
 <!-- counts:end -->
 
 ## Recording again

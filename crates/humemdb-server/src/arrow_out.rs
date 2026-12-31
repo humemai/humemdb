@@ -204,7 +204,7 @@ fn cypher_kind(t: &Type, values: &[CellRef<'_>]) -> Kind {
                 _ => return stored(values),
             }
         }
-        Type::Json | Type::Map | Type::Node | Type::Relationship => Kind::Json,
+        Type::Json | Type::Map | Type::Node | Type::Relationship | Type::Path => Kind::Json,
         // the dimension is that of the first vector: a column with none has no size to give,
         // and goes as bytes, so that `import_arrow` makes a `BLOB` column for it (#977)
         Type::Vector => values

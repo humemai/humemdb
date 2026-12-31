@@ -668,7 +668,7 @@ paths	sp.unbounded	same answer	1 rows
 paths	sp.returns_path	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
 paths	sp.all_shortest	refused with a named fix	read.all_shortest: match a bounded pattern, as in *1..5, and keep the shortest in the host
 paths	sp.unnamed	same answer	1 rows
-paths	len.returns_path	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables
+paths	len.returns_path	same answer	9 rows
 paths	len.nodes	same answer	9 rows
 paths	len.rels	same answer	9 rows
 paths	len.carried	refused with a named fix	read.named_path: read the length of the path in the same clause, as in length(path) or size(relationships(path)); to return the nodes and relationships, name them by their own variables

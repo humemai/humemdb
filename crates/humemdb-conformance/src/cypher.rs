@@ -531,7 +531,12 @@ impl Adapted {
     }
 
     fn decode(&self, v: ValueRef<'_>, ty: &Type) -> Value {
-        restore(self.decode_stored(v, ty))
+        let value = restore(self.decode_stored(v, ty));
+        if *ty == Type::Path && !value.is_null() {
+            serde_json::json!({"$path": value})
+        } else {
+            value
+        }
     }
 
     fn decode_stored(&self, v: ValueRef<'_>, ty: &Type) -> Value {
@@ -1368,6 +1373,26 @@ fn with_literals(program: &Program, params: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_and_a_map_of_its_lists_keep_distinct_tags() {
+        let suite = crate::Suite::load("paths").unwrap();
+        let fixture = &suite.fixtures["cyc"];
+        let db = fixture.open().unwrap();
+        let ad = adapt(&fixture.mapping);
+        let q = "MATCH p = (:Person {id: 1})-[:KNOWS]->(:Person)
+                 RETURN p AS route, {nodes: nodes(p), relationships: relationships(p)} AS m";
+        let Response::Rows { rows, .. } = Compiler.answer(q, &serde_json::json!({}), &ad, &db)
+        else {
+            panic!("expected paths and maps");
+        };
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            assert_eq!(row[0], serde_json::json!({"$path": row[1]}));
+            assert!(row[1]["nodes"].is_array());
+            assert!(row[1]["relationships"].is_array());
+        }
+    }
 
     /// The fixtures of the read suites record no ids, so no case can show this.
     #[test]

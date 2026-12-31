@@ -1592,6 +1592,7 @@ fn type_kinds(t: &Type) -> Kinds {
         | Type::Json
         | Type::Vector
         | Type::Map
+        | Type::Path
         | Type::Node
         | Type::Relationship => {
             return Kinds::new();

@@ -94,6 +94,10 @@ pub fn run_owned(
     query: &Query,
     cancel: Arc<AtomicBool>,
 ) -> Result<Rows, Error> {
+    // a rollback can come between two statements of a batch, and short ones may never ask Progress
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Rollback("the transaction was rolled back".into()));
+    }
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {

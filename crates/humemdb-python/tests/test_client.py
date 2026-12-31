@@ -1583,6 +1583,76 @@ def test_a_commit_that_cannot_be_asked_about_leaves_the_outcome_open(remote, mon
     assert len(calls) == 2 and names(remote) == ["Ada"]
 
 
+def test_a_commit_that_first_found_no_connection_may_still_be_saved(remote, monkeypatch):
+    remote.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+    send = remote._http.send
+    calls = []
+
+    def fail(request):
+        if not request.url.path.endswith("/commit"):
+            return send(request)
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            raise httpx2.PoolTimeout("busy")
+        send(request)
+        raise httpx2.ReadError("lost reply")
+
+    monkeypatch.setattr(remote._http, "send", fail)
+    with pytest.raises(humemdb.OperationalError) as e, remote.transaction():
+        remote.execute("INSERT INTO person(name) VALUES ('Ada')")
+    assert "nothing was sent" not in str(e.value) and "may still have been saved" in e.value.fix
+    assert names(remote) == ["Ada"]
+
+
+def test_waiting_requests_leave_room_for_the_transaction(running):
+    with contextlib.closing(humemdb.connect(running.url, token=running.token, timeout=0.5)) as conn:
+        conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+        with conn.transaction():
+            taken = 0
+            while conn._others.acquire(blocking=False):
+                taken += 1
+            try:
+                conn.execute("INSERT INTO person(name) VALUES ('Ada')")
+                with concurrent.futures.ThreadPoolExecutor(1) as other:
+                    with pytest.raises(humemdb.OperationalError, match="nothing was sent"):
+                        other.submit(conn.execute, "SELECT 1").result()
+            finally:
+                for _ in range(taken):
+                    conn._others.release()
+        assert names(conn) == ["Ada"]
+
+
+def test_eight_busy_snapshots_leave_a_worker_for_the_transaction(running, monkeypatch):
+    async def run():
+        async with humemdb.connect_async(running.url, token=running.token) as conn:
+            await conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+            release = threading.Event()
+            loop = asyncio.get_running_loop()
+            started = asyncio.Event()
+            waiting = threading.Barrier(8, action=lambda: loop.call_soon_threadsafe(started.set), timeout=10)
+
+            def blocked_read(*args):
+                waiting.wait()
+                assert release.wait(10)
+
+            monkeypatch.setattr(conn._connection, "read", blocked_read)
+
+            async def snapshot():
+                async with conn.transaction(read_only=True):
+                    await conn.read("SELECT 1")
+
+            readers = [asyncio.create_task(snapshot()) for _ in range(8)]
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                async with asyncio.timeout(5), conn.transaction():
+                    await conn.execute("INSERT INTO person(name) VALUES ('Ada')")
+            finally:
+                release.set()
+                await asyncio.gather(*readers)
+
+    asyncio.run(run())
+
+
 def test_async_server_transaction_keeps_other_tasks_out(running):
     async def run():
         async with humemdb.connect_async(running.url, token=running.token) as conn:

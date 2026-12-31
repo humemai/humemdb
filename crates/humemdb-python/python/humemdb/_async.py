@@ -20,8 +20,9 @@ from ._batch import is_transaction_statement, refusal
 
 # the requests of one connection to a server that run at once
 _REQUESTS = 8
-# The server admits at most eight snapshots. Keep independent capacity for their reads and ends.
-_SNAPSHOTS = 8
+# The server admits at most eight snapshots and one transaction that writes. Keep independent
+# capacity for their statements and ends.
+_SNAPSHOTS = 9
 
 
 def _no_statement():

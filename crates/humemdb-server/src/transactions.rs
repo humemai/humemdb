@@ -310,7 +310,7 @@ impl Transactions {
         };
         if held.expired(Instant::now()) {
             registry.retire(id, &entry, Outcome::RolledBack);
-            return if rollback {
+            return if rollback && entry.write {
                 Ok(())
             } else {
                 Err(registry.gone(owner, id))
@@ -546,15 +546,24 @@ mod tests {
             code(transactions.end(&server, Access::Write, &id, true)),
             "not_found"
         );
-        transactions.end(&server, Access::Read, &id, true).unwrap();
+        let query = Query::Sql(ENDLESS.into(), vec![]);
+        let tx = active.tx.as_ref().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                transactions.end(&server, Access::Read, &id, true).unwrap();
+            });
+            let error = engine::run_owned(tx, &query, entry.cancel.clone()).unwrap_err();
+            assert_eq!(error.code(), "interrupted");
+        });
         assert_eq!(
             code(transactions.end(&server, Access::Read, &id, true)),
             "not_found"
         );
-        let query = Query::Sql(ENDLESS.into(), vec![]);
-        let tx = active.tx.as_ref().unwrap();
-        let error = engine::run_owned(tx, &query, entry.cancel.clone()).unwrap_err();
-        assert_eq!(error.code(), "interrupted");
+        // nothing more starts, however short it is
+        let short = Query::Sql("SELECT 1".into(), vec![]);
+        let error = engine::run_owned(tx, &short, entry.cancel.clone()).unwrap_err();
+        assert_eq!(error.code(), "rolled_back");
         drop(active);
         drop(entry);
         assert_eq!(transactions.readers.available_permits(), MAX_READS);
@@ -577,6 +586,18 @@ mod tests {
             assert_eq!(code(sql(&server, owner, &id, "SELECT 1")), after);
         }
         assert_eq!(server.line.available_permits(), 1);
+    }
+
+    #[test]
+    fn an_expired_read_answers_a_rollback_the_same_before_and_after_the_reaper() {
+        let (_dir, server) = server();
+        let id = begin_read(&server);
+        let entry = server.transactions.find(Access::Read, &id).unwrap();
+        server.transactions.take(&entry, &id).unwrap().idle_until = Instant::now();
+        for _ in 0..2 {
+            let out = server.transactions.end(&server, Access::Read, &id, true);
+            assert_eq!(code(out), "not_found");
+        }
     }
 
     #[test]

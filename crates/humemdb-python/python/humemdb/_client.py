@@ -28,6 +28,11 @@ from . import _humemdb as embedded
 from ._batch import BLANKS, checked, is_transaction_statement, refusal, step_parts, vector_bytes
 
 DEFAULT_TIMEOUT = 60.0
+# connections for the requests of a client, and beside them for those of the transactions it holds
+# open (eight that read and one that writes): requests that wait at the server for the writer must
+# not keep its owner from going on
+_REQUESTS_AT_ONCE = 32
+_HELD = 9
 # the largest integer that every JSON reader holds exactly
 _EXACT = 1 << 53
 # the most levels of lists and maps in one parameter, as embedded
@@ -694,11 +699,12 @@ class RemoteConnection:
             # An Arrow producer can issue another request while holding a connection.
             # Bound the pool wait too, so simultaneous producers cannot deadlock the pool.
             timeout=httpx2.Timeout(self._timeout),
-            limits=httpx2.Limits(max_connections=32),
+            limits=httpx2.Limits(max_connections=_REQUESTS_AT_ONCE + _HELD),
             # a proxy of the environment is not asked for this machine
             trust_env=not local,
         )
         self._urls: dict[str, httpx2.URL] = {}
+        self._others = threading.BoundedSemaphore(_REQUESTS_AT_ONCE)
         self._scope = threading.local()
         # A suspended block can be finalized on this thread during collection.
         self._snapshot_lock = threading.RLock()
@@ -773,7 +779,14 @@ class RemoteConnection:
             request = self._http.build_request(method, url, content=content, headers=headers, params=params)
             if params is None and route not in self._urls:
                 self._urls[route] = request.url
-            response = self._http.send(request)
+            held = route.startswith("v1/transaction/") and route != "v1/transaction/begin"
+            if not held and not self._others.acquire(timeout=min(self._timeout, threading.TIMEOUT_MAX)):
+                raise httpx2.PoolTimeout("all connections are busy")
+            try:
+                response = self._http.send(request)
+            finally:
+                if not held:
+                    self._others.release()
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as e:
             raise refusal(
                 embedded.OperationalError,
@@ -1015,8 +1028,14 @@ class RemoteConnection:
                         return
                     except embedded.Error as again:
                         if again.code == "rolled_back":
-                            raise again from error
-                        raise error from again
+                            raise
+                        # Either try may have arrived, so neither error says what happened.
+                        raise refusal(
+                            embedded.OperationalError,
+                            "no answer to commit tells whether the transaction was saved",
+                            error.code,
+                            "the writes may still have been saved: check before you send them again",
+                        ) from again
                 if error.code != "busy":
                     raise
                 # A statement whose timeout the caller handled may still be running.

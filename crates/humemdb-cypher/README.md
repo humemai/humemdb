@@ -13,3 +13,7 @@ The crate lives in the HumemDB repository and does not depend on `humemdb`, so i
 The earlier Python CypherGlot is kept on the `legacy/main` branch (tag `legacy-final`) of the archived `humemai/cypherglot` repository, which is private. Nothing of it carries over unless the research reuses it on purpose.
 
 License: Apache-2.0.
+
+## Point query compilation
+
+The [point read audit](../../bench/overhead/python/README.md#cypher-point-reads) includes a standalone compiler example. It uses a fixed mapping, so the samples exclude database access.

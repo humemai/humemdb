@@ -739,6 +739,7 @@ version = "0.11.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
+ "rusqlite",
 ]
 
 [[package]]

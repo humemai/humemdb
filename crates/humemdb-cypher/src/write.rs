@@ -45,9 +45,9 @@ use crate::mapping::{
 use crate::plan::{self, Bind, Compute, Keep};
 use crate::render::{self, quote};
 use crate::resolve::{
-    self, Agg, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE, DETACH_DELETE,
-    Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY, SET_PROPERTY,
-    SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind, drop_empty_lists,
+    self, Agg, Apoc, BinaryOp, Bound, CREATE_NODE, CREATE_REL, Change, Clause, DELETE,
+    DETACH_DELETE, Expr, Func, MERGE_NODE, MERGE_REL, NewNode, NewRel, Notice, REMOVE_PROPERTY,
+    SET_PROPERTY, SET_REPLACE, SetOp, Type, UnaryOp, VarId, VarKind, drop_empty_lists,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::{self, Form};
@@ -1464,6 +1464,8 @@ enum Certain {
 enum Source<'a> {
     Value(&'a Expr),
     Element(&'a Expr),
+    /// A column that a procedure yields, of the type the resolver gave the variable.
+    Schema,
 }
 
 /// A value that is read under a key of a map which a parameter holds: `row.id` after
@@ -1540,6 +1542,9 @@ impl<'a> Typer<'a> {
                 Clause::Unwind { list, var } => {
                     sources.insert(*var, Source::Element(list));
                 }
+                Clause::MetaData(d) => {
+                    sources.extend(d.yields.iter().map(|(v, _)| (*v, Source::Schema)));
+                }
                 Clause::Project(p) => {
                     for it in &p.items {
                         sources.insert(it.var, Source::Value(&it.expr));
@@ -1586,6 +1591,7 @@ impl<'a> Typer<'a> {
                     }
                     _ => None,
                 },
+                Source::Schema => None,
             },
             _ => None,
         }
@@ -1597,7 +1603,7 @@ impl<'a> Typer<'a> {
             Expr::Param(name, t) => Some((name, t)),
             Expr::Var(v) => match self.sources.get(v)? {
                 Source::Value(e) => self.parameter_of(e),
-                Source::Element(_) => None,
+                Source::Element(_) | Source::Schema => None,
             },
             _ => None,
         }
@@ -1758,6 +1764,11 @@ impl<'a> Typer<'a> {
             Func::CountMatches => is(Type::Integer),
             Func::PathList => self.certain(&args[1]),
             Func::Id | Func::HasLabel => None,
+            Func::Apoc(Apoc::RemoveKeys | Apoc::Clean) => is(Type::Map),
+            Func::Apoc(Apoc::ToSet) => self
+                .certain(args.first()?)
+                .filter(|c| matches!(c, Certain::Is(Type::List(_) | Type::Null))),
+            Func::Apoc(Apoc::Flatten) => None,
         }
     }
 
@@ -1801,6 +1812,10 @@ impl<'a> Typer<'a> {
             Expr::Var(v) => match self.sources.get(v) {
                 Some(Source::Value(e)) => self.certain(e),
                 Some(Source::Element(l)) => self.element(l),
+                Some(Source::Schema) => match &self.b.vars[*v].kind {
+                    VarKind::Value(t) => is(t.clone()),
+                    _ => None,
+                },
                 // the score of a search
                 None => match &self.b.vars[*v].kind {
                     VarKind::Value(Type::Float) => is(Type::Float),
@@ -2780,6 +2795,10 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
                 out.insert(*var);
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
+            Clause::Dijkstra(d) => {
+                out.insert(d.weight);
+            }
+            Clause::MetaData(d) => out.extend(d.yields.iter().map(|(v, _)| *v)),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
             Clause::Create { .. }
             | Clause::Merge { .. }
@@ -2809,13 +2828,57 @@ fn holds(t: &Type) -> bool {
     simple(t) || matches!(t, Type::List(x) if simple(x))
 }
 
+/// What `SET n +=` takes from `apoc.map.clean()` or `apoc.map.removeKeys()`.
+struct LeftOf<'a> {
+    call: &'a Expr,
+    removed: Vec<&'a str>,
+    values: Option<&'a Expr>,
+}
+
+/// The strings of a list written out.
+fn written_keys(e: &Expr) -> Option<Vec<&str>> {
+    match e {
+        Expr::List(xs) => xs
+            .iter()
+            .filter(|x| **x != Expr::Null)
+            .map(|x| match x {
+                Expr::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// Whether `e` is written out whole, and so reads nothing.
+fn constant(e: &Expr) -> bool {
+    match e {
+        Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) => true,
+        Expr::List(xs) => xs.iter().all(constant),
+        Expr::Map(es) => es.iter().all(|(_, x)| constant(x)),
+        // a number with a sign
+        Expr::Unary(UnaryOp::Negate | UnaryOp::Plus, x) => {
+            matches!(**x, Expr::Int(_) | Expr::Float(_))
+        }
+        _ => false,
+    }
+}
+
 /// Where the new value of a column comes from.
 enum NewValue<'a> {
     /// Null: `REMOVE`, the literal null, and what `=` leaves out of its map.
     Null,
     /// A key of a map, read before the first write: the map, the path of keys from it, the
     /// held column of the JSON type, and the `n` of `vector(row.v, n, FLOAT32)` around the key.
-    Entry(&'a Expr, Vec<&'a str>, String, Option<i64>),
+    /// The last is the values of `apoc.map.clean()`: the key is written only where its value
+    /// is left.
+    Entry(
+        &'a Expr,
+        Vec<&'a str>,
+        String,
+        Option<i64>,
+        Option<&'a Expr>,
+    ),
     /// A value computed while the statement runs, from the tables as they are then.
     Computed(&'a Expr, bool),
 }
@@ -3185,6 +3248,41 @@ impl<'a> Writer<'a> {
                 }
             }
             Change::Map { replace, value } => {
+                // `SET n += apoc.map.clean(row, ..)`: the map is the function's first argument,
+                // and the function says which of its keys are left, with their values as
+                // they are
+                let mut left: Option<LeftOf<'a>> = None;
+                let value: &'a Expr = match value {
+                    Expr::Call(Func::Apoc(f @ (Apoc::Clean | Apoc::RemoveKeys)), args) => {
+                        if *replace || (*f == Apoc::RemoveKeys && args[2] == Expr::Bool(true)) {
+                            return Err(self.refuse(
+                                op.span,
+                                "SET takes apoc.map.clean() and apoc.map.removeKeys() after +=, and without {recursive: true}: write SET n += it, or pass the map as a parameter as it is to be written".to_owned(),
+                            ));
+                        }
+                        // the keys are known here, and the values are read before any write
+                        let Some(removed) = written_keys(&args[1]) else {
+                            return Err(self.refuse(
+                                op.span,
+                                "SET takes the keys that apoc.map.clean() and apoc.map.removeKeys() remove as a list of strings written out".to_owned(),
+                            ));
+                        };
+                        let values = (*f == Apoc::Clean).then(|| &args[2]);
+                        if values.is_some_and(|v| !matches!(v, Expr::Param(..)) && !constant(v)) {
+                            return Err(self.refuse(
+                                op.span,
+                                "SET takes the values that apoc.map.clean() removes as a list written out or as a parameter".to_owned(),
+                            ));
+                        }
+                        left = Some(LeftOf {
+                            call: value,
+                            removed,
+                            values,
+                        });
+                        &args[0]
+                    }
+                    value => value,
+                };
                 // the map: a parameter's, an element of a parameter's list, or a key of one
                 let (base, path): (&'a Expr, Vec<&'a str>) = if self.typer.map_of(value).is_some() {
                     (value, Vec::new())
@@ -3226,6 +3324,13 @@ impl<'a> Writer<'a> {
                             .map_or(OTHER_KEY, |p| key_use(p.value_type));
                         (k, written_to)
                     })
+                    // a key that removeKeys() removes is not read, so it may hold anything
+                    .filter(|(k, _): &(String, _)| {
+                        !path.is_empty()
+                            || !left
+                                .as_ref()
+                                .is_some_and(|l| l.removed.contains(&k.as_str()))
+                    })
                     .collect();
                 self.map_parameter(parameter, list, read);
                 let map = format!("m{s}_{i}");
@@ -3235,42 +3340,84 @@ impl<'a> Writer<'a> {
                     path => (Keep::Entry(base, path.to_vec()), map.clone()),
                 });
                 // what is no map: Neo4j raises on some of these, and removes nothing on none
-                let no_map = if path.is_empty() {
+                // the column with the keys that are written
+                let written = match &left {
+                    Some(l) => {
+                        let column = format!("f{s}_{i}");
+                        item.keeps.push((Keep::Left(l.call, value), column.clone()));
+                        column
+                    }
+                    None => map.clone(),
+                };
+                let no_map = if path.is_empty() && left.is_some() {
+                    // a null parameter is held as the JSON text `null`, and the call that
+                    // fails on it is not made (`Keep::Left`)
+                    format!("coalesce(h.{}, 'null') = 'null'", quote(&map))
+                } else if path.is_empty() {
                     format!("h.{} IS NULL", quote(&map))
                 } else {
                     item.keeps
                         .push((Keep::EntryType(base, path.clone()), kind.clone()));
                     format!("coalesce(h.{}, '') <> 'object'", quote(&kind))
                 };
-                item.values.push(check_step(refusal(
-                    self.feature,
-                    "SET takes its properties from a map on every row: pass a map, as {} where there is nothing to set",
-                    &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {no_map}"),
-                )));
-                let names: Vec<String> = entity.properties.iter().map(|p| text(&p.name)).collect();
+                let fix = "SET takes its properties from a map on every row: pass a map, as {} where there is nothing to set";
+                if every {
+                    // a MERGE's ON MATCH SET: a row that the MERGE creates takes no map
+                    item.update.before.push(RowCheck {
+                        sql: format!(
+                            "SELECT 1 FROM {HELD_SQL} AS h WHERE h.rowid = ?1 AND {no_map}"
+                        ),
+                        code: format!("{REFUSAL_PREFIX}{}", self.feature),
+                        message: fix.to_owned(),
+                    });
+                } else {
+                    item.values.push(check_step(refusal(
+                        self.feature,
+                        fix,
+                        &format!("FROM {HELD_SQL} AS h WHERE {has_target} AND {no_map}"),
+                    )));
+                }
+                let mut names: Vec<String> =
+                    entity.properties.iter().map(|p| text(&p.name)).collect();
+                // a key that removeKeys() removes may stay in no column
+                if let Some(l) = &left {
+                    names.extend(l.removed.iter().map(|k| text(k)));
+                }
                 item.values.push(check_step(refusal(
                     self.feature,
                     &format!("a map holds a key that the table {table} has no property for: add the column, as in ALTER TABLE {} ADD COLUMN (and to the mapping when you declare one), or leave the key out{}", quote(&table), if entity.open.is_some() { "; the JSON column takes a key from a map written out in the statement (SET n += {key: $value}) or from SET n.key = $value" } else { "" }),
                     &format!(
                         "FROM {HELD_SQL} AS h, json_each(h.{}) AS e WHERE {has_target} AND e.type <> 'null' AND e.key NOT IN ({})",
-                        quote(&map),
+                        quote(&written),
                         names.join(", ")
                     ),
                 )));
                 item.update.unnamed = format!(
                     "(SELECT count(*) FROM json_each(h.{}) AS e WHERE e.key NOT IN ({}))",
-                    quote(&map),
+                    quote(&written),
                     names.join(", ")
                 );
                 for (c, p) in entity.properties.iter().enumerate() {
                     let json = format!("st{s}_{i}_{c}");
+                    if left
+                        .as_ref()
+                        .is_some_and(|l| l.removed.contains(&p.name.as_str()))
+                    {
+                        continue;
+                    }
                     let mut keys = path.clone();
                     keys.push(&p.name);
                     let present = (!*replace).then(|| json.clone());
                     let named = format!("h.{} IS NOT NULL", quote(&json));
                     assigned.push((
                         p.clone(),
-                        NewValue::Entry(base, keys, json, None),
+                        NewValue::Entry(
+                            base,
+                            keys,
+                            json,
+                            None,
+                            left.as_ref().and_then(|l| l.values),
+                        ),
                         present,
                         named,
                         false,
@@ -3280,7 +3427,7 @@ impl<'a> Writer<'a> {
         }
         for (c, (mut p, value, present, named, opened)) in assigned.into_iter().enumerate() {
             let dimensions = match value {
-                NewValue::Entry(.., n) => n,
+                NewValue::Entry(_, _, _, n, _) => n,
                 _ => None,
             };
             if dimensions.is_some() {
@@ -3416,11 +3563,20 @@ impl<'a> Writer<'a> {
             }
             match &value {
                 NewValue::Null => {}
-                NewValue::Entry(base, keys, json, constructed) => {
-                    item.keeps
-                        .push((Keep::Entry(base, keys.clone()), held.clone()));
-                    item.keeps
-                        .push((Keep::EntryType(base, keys.clone()), json.clone()));
+                NewValue::Entry(base, keys, json, constructed, cleaned) => {
+                    // both null where the item's map has no such key, or clean() removes it
+                    for (keep, column) in [
+                        (Keep::Entry(base, keys.clone()), held.clone()),
+                        (Keep::EntryType(base, keys.clone()), json.clone()),
+                    ] {
+                        let keep = match cleaned {
+                            Some(values) => {
+                                Keep::Cleaned(Box::new(keep), base, keys.clone(), values)
+                            }
+                            None => keep,
+                        };
+                        item.keeps.push((keep, column));
+                    }
                     let name = keys.last().copied().unwrap_or_default();
                     let entry = if opened {
                         let (v, r, rules) = open_entry(&held, json, &p.name);
@@ -3573,7 +3729,7 @@ impl<'a> Writer<'a> {
                     entry.list,
                     vec![(entry.key.to_owned(), written_to)],
                 );
-                NewValue::Entry(entry.base, vec![entry.key], json, dimensions)
+                NewValue::Entry(entry.base, vec![entry.key], json, dimensions, None)
             }
             _ => {
                 let list = matches!(
@@ -3742,7 +3898,7 @@ fn order_checks(clause: &[Item<'_>]) -> Vec<Step> {
             let mut inputs = vec![i.to_string()];
             match &c.value {
                 NewValue::Null => {}
-                NewValue::Entry(_, _, json, _) => {
+                NewValue::Entry(_, _, json, ..) => {
                     inputs.push(exact(&c.assigned.held));
                     inputs.push(exact(json));
                 }
@@ -4488,7 +4644,9 @@ fn compile_part(
     let keep: Vec<(Keep<'_>, String)> = keep
         .into_iter()
         .map(|(k, name)| match w.packs.get(&name) {
-            Some((d, target)) if matches!(k, Keep::Written(..) | Keep::Entry(..)) => {
+            Some((d, target))
+                if matches!(k, Keep::Written(..) | Keep::Entry(..) | Keep::Cleaned(..)) =>
+            {
                 // a MERGE binds its node while it runs: no reading column to test
                 let target = target.filter(|t| !merged.contains(t));
                 let k = match w.constructed.get(&name) {

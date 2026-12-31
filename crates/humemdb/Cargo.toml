@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-humemdb-cypher = { path = "../humemdb-cypher" }
+humemdb-cypher = { path = "../humemdb-cypher", features = ["sqlite"] }
 humemdb-vector = { path = "../humemdb-vector" }
 humemdb-vector-form = { path = "../humemdb-vector-form" }
 # Pinned exactly, the same as in crates/humemdb-conformance/Cargo.toml, and moved with it: its

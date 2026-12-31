@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-humemdb-cypher = { path = "../humemdb-cypher" }
+humemdb-cypher = { path = "../humemdb-cypher", features = ["sqlite"] }
 humemdb-vector = { path = "../humemdb-vector" }
 # Pinned exactly, with libsqlite3-sys below. A bump is one Dependabot PR that moves rusqlite
 # and libsqlite3-sys together and passes conformance, the TCK, and golden SQL.

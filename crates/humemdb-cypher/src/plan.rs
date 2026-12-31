@@ -18,12 +18,15 @@ use crate::mapping::{
     ValueType,
 };
 use crate::resolve::{
-    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
-    UnaryOp, VarId, VarKind, VectorRead,
+    Agg, Apoc, BinaryOp, Bound, Clause, Expr, Func, MetaData, Path, Projection, RelChoice, Search,
+    Step, Type, UnaryOp, VarId, VarKind, VectorRead,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::Form;
 use crate::{Error, VectorType};
+
+mod dijkstra;
+pub use dijkstra::Neighbours;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
@@ -113,6 +116,15 @@ pub enum Plan {
         reach: Box<ReachPlan>,
         alias: String,
     },
+    /// Each row of `input` with the minimum total cost between two of its nodes, as the column
+    /// `weight` of `alias`; no row when no path leads there (`CALL apoc.algo.dijkstra`, #1179).
+    Cheapest {
+        input: Box<Plan>,
+        neighbours: Box<Neighbours>,
+        /// The state of the start, then the state of the end.
+        args: Vec<SExpr>,
+        alias: String,
+    },
     /// The paths of a variable-length pattern without an upper bound (#939), as a table with the
     /// columns `s1..sN` (the key of the node a path starts at), `k1..kN` (the key of the node it
     /// ends at), `d` (its length), and `u` (the relationships it holds).
@@ -194,6 +206,7 @@ pub fn may_scan(plan: &Plan) -> bool {
             | Plan::Unwind { .. }
             | Plan::Search { .. }
             | Plan::Reach { .. }
+            | Plan::Cheapest { .. }
             | Plan::Walk { .. } => s.other = true,
         }
     }
@@ -539,6 +552,8 @@ pub enum SqlFn {
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
     TypeFail,
     RefuseScalar,
+    /// A function of [`crate::functions`], by its name.
+    Registered(&'static str),
     /// `functions::TEXT_LENGTH`.
     TextLength,
     /// `functions::TO_INTEGER`.
@@ -854,6 +869,7 @@ impl<'a> Planner<'a> {
             cols: BTreeMap::new(),
             quantifiers: 0,
             expression_nodes: 0,
+            left_out: Vec::new(),
             tagged: BTreeSet::new(),
             stand_ins: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -1219,6 +1235,8 @@ pub(crate) enum Keep<'a> {
     KeyColumn(VarId, usize),
     /// A value to write, read before the first write.
     Written(&'a Expr, bool),
+    /// What a call leaves of a map (the call and the map), null where there is no map.
+    Left(&'a Expr, &'a Expr),
     /// What a map holds at a path of keys, a value to write.
     Entry(&'a Expr, Vec<&'a str>),
     /// The JSON type of what a map holds at a path of keys.
@@ -1228,6 +1246,9 @@ pub(crate) enum Keep<'a> {
     Vector(Box<Keep<'a>>, Packed, Option<VarId>),
     /// The bytes that a key of a map gives, packed from the JSON list of them to a blob.
     Bytes(Box<Keep<'a>>),
+    /// An entry of a parameter's map (the map and the path of keys), null where
+    /// `apoc.map.clean()` with these values removes it (#1285).
+    Cleaned(Box<Keep<'a>>, &'a Expr, Vec<&'a str>, &'a Expr),
 }
 
 /// A value that a write computes while it runs, from the held row and the tables as they are.
@@ -1287,6 +1308,23 @@ pub(crate) fn plan_write(
             Keep::KeyColumn(v, i) => key_column(&p.layout(*v)?.id, *i),
             Keep::Written(e, true) => p.list(e)?,
             Keep::Written(e, false) => p.value(e)?,
+            // the call over a map, not made where there is none
+            Keep::Left(call, map) => SExpr::Case {
+                subject: None,
+                branches: vec![(
+                    // a null parameter is bound as the JSON text `null`
+                    SExpr::Binary(
+                        SqlOp::Ne,
+                        Box::new(SExpr::Call(
+                            SqlFn::Coalesce,
+                            vec![p.list(map)?, SExpr::Str("null".into())],
+                        )),
+                        Box::new(SExpr::Str("null".into())),
+                    ),
+                    p.list(call)?,
+                )],
+                otherwise: None,
+            },
             Keep::Entry(base, path) => SExpr::Call(
                 SqlFn::JsonGet,
                 vec![p.list(base)?, SExpr::Str(keys_path(path))],
@@ -1310,6 +1348,33 @@ pub(crate) fn plan_write(
                 match target {
                     Some(t) => null_if_absent(&p.layout(*t)?.id.clone(), packed),
                     None => packed,
+                }
+            }
+            // the entry, where `apoc.map.clean()` leaves it in a map of it alone
+            Keep::Cleaned(inner, base, path, values) => {
+                let key = path.last().copied().unwrap_or_default();
+                let entry = Expr::Field(
+                    Box::new(path[..path.len() - 1].iter().fold((*base).clone(), |b, k| {
+                        Expr::Field(Box::new(b), (*k).to_owned())
+                    })),
+                    key.to_owned(),
+                );
+                let alone = Expr::Call(
+                    Func::Apoc(Apoc::Clean),
+                    vec![
+                        Expr::Map(vec![(key.to_owned(), entry)]),
+                        Expr::List(Vec::new()),
+                        (*values).clone(),
+                    ],
+                );
+                let left = SExpr::Call(
+                    SqlFn::JsonType,
+                    vec![p.value(&alone)?, SExpr::Str(keys_path(&[key]))],
+                );
+                SExpr::Case {
+                    subject: None,
+                    branches: vec![(SExpr::IsNull(true, Box::new(left)), kept(p, inner)?)],
+                    otherwise: None,
                 }
             }
             Keep::Bytes(inner) => SExpr::Call(SqlFn::BytesBlob, vec![kept(p, inner)?]),
@@ -1652,6 +1717,8 @@ struct Planner<'a> {
     quantifiers: usize,
     /// The SQL expression nodes of what [`Planner::value`] has made.
     expression_nodes: usize,
+    /// The properties that the node's JSON being made leaves out.
+    left_out: Vec<String>,
     /// Value variables that may hold a map with a tagged date or datetime in it.
     tagged: BTreeSet<VarId>,
     /// Node aliases whose key a relationship row holds under an enforced reference.
@@ -2354,6 +2421,8 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
+                Clause::Dijkstra(d) => self.dijkstra(rel, d)?,
+                Clause::MetaData(d) => self.meta_data(rel, d)?,
                 Clause::Subquery {
                     clauses,
                     per_row: false,
@@ -2941,6 +3010,32 @@ impl Planner<'_> {
         };
         Ok(
             match s.filter.as_ref().map(|f| self.value(f)).transpose()? {
+                Some(predicate) => Plan::Filter {
+                    input: Box::new(rel),
+                    predicate,
+                },
+                None => rel,
+            },
+        )
+    }
+
+    /// The rows of `apoc.meta.data`, which are in the statement as one JSON value.
+    fn meta_data(&mut self, rel: Plan, d: &MetaData) -> Result<Plan, Error> {
+        let alias = self.name("m");
+        for &(v, column) in &d.yields {
+            let value = SExpr::Call(
+                SqlFn::JsonGet,
+                vec![col(&alias, "value"), SExpr::Str(format!("$[{column}]"))],
+            );
+            self.cols.insert(v, Layout::value(value));
+        }
+        let rel = Plan::Unwind {
+            input: Box::new(rel),
+            list: SExpr::Str(d.rows.clone()),
+            alias,
+        };
+        Ok(
+            match d.filter.as_ref().map(|f| self.value(f)).transpose()? {
                 Some(predicate) => Plan::Filter {
                     input: Box::new(rel),
                     predicate,
@@ -5275,6 +5370,9 @@ impl Planner<'_> {
     ) -> SExpr {
         let mut args = Vec::new();
         for (name, t) in self.b.properties(self.m, v) {
+            if self.left_out.contains(&name) {
+                continue;
+            }
             let e = lay
                 .props
                 .iter()
@@ -7713,6 +7811,36 @@ impl Planner<'_> {
                 self.no_point(v, None)?;
                 self.one_temporal_type(v)?;
                 null_if_absent(&lay.id, self.properties_json(v, &lay, true))
+            }
+            // the arguments as one list, which keeps the type of each
+            Func::Apoc(f) => {
+                // toSet() tells values apart by their text, as DISTINCT does
+                if f == Apoc::ToSet {
+                    self.compare(&args[0])?;
+                }
+                // a property that is removed by name is left out of the node's JSON, which
+                // holds no bytes
+                let removed: Vec<String> = match (f, args.get(1)) {
+                    (Apoc::RemoveKeys | Apoc::Clean, Some(Expr::List(xs))) => xs
+                        .iter()
+                        .filter_map(|x| match x {
+                            Expr::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut list = Vec::new();
+                for (i, x) in args.iter().enumerate() {
+                    if i == 0 && matches!(x, Expr::Call(Func::Properties, _)) {
+                        self.left_out.clone_from(&removed);
+                    }
+                    let json = self.json(x);
+                    self.left_out.clear();
+                    list.push(json?);
+                }
+                let args = SExpr::Call(SqlFn::JsonArray, list);
+                SExpr::Call(SqlFn::Registered(f.sql_name()), vec![args])
             }
         })
     }

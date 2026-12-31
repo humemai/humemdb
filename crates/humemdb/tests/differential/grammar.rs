@@ -753,6 +753,10 @@ impl Gen<'_> {
                 if self.ctes[base..].iter().any(|c| c.0 == name) {
                     continue;
                 }
+                // SQLite takes a UNION that reads its own name as recursion, and such a one need not end
+                if body.parts.iter().any(|p| p.0.contains("UNION")) && body.reads(&name) {
+                    continue;
+                }
                 let mut renamed = Vec::new();
                 if self.g.chance(30) && body.width() == cols.len() {
                     for (at, col) in cols.iter_mut().enumerate() {

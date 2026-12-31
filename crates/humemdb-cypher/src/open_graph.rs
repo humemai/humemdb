@@ -459,9 +459,23 @@ fn each_pattern(
     }
 }
 
-/// The relationship types that `tree` names in the patterns of its clauses.
+/// The relationship types that `tree` names in the patterns of its clauses, and in the string of
+/// `apoc.algo.dijkstra`.
 pub fn named_types(tree: &crate::syntax::ast::Query) -> Vec<String> {
+    use crate::syntax::ast::{Clause, ExprKind};
     let mut out: Vec<String> = Vec::new();
+    for c in &tree.clauses {
+        let Clause::Call(c) = c else { continue };
+        if c.procedure.text == "apoc.algo.dijkstra"
+            && let Some(ExprKind::String(written)) = c.arguments.get(2).map(|a| &a.kind)
+        {
+            for (name, _, _) in crate::resolve::procedure_types(written).unwrap_or_default() {
+                if !out.iter().any(|t| t == name) {
+                    out.push(name.to_owned());
+                }
+            }
+        }
+    }
     each_pattern(tree, &mut |p| {
         for (rp, _) in &p.steps {
             for t in &rp.types {

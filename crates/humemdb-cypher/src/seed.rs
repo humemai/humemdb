@@ -917,7 +917,9 @@ fn named(p: &Plan, before: &BTreeMap<String, BTreeSet<String>>, out: &mut BTreeS
                 out.insert(alias.clone());
             }
         },
-        Plan::Expand { input, alias, .. } | Plan::Unwind { input, alias, .. } => {
+        Plan::Expand { input, alias, .. }
+        | Plan::Unwind { input, alias, .. }
+        | Plan::Cheapest { input, alias, .. } => {
             out.insert(alias.clone());
             named(input, before, out);
         }

@@ -29,6 +29,7 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
             left, right, on, ..
         } => (vec![on], vec![left.as_mut(), right.as_mut()]),
         Plan::Unwind { input, list, .. } => (vec![list], vec![input.as_mut()]),
+        Plan::Cheapest { input, args, .. } => (args.iter_mut().collect(), vec![input.as_mut()]),
         Plan::Filter { input, predicate } => (vec![predicate], vec![input.as_mut()]),
         Plan::Project { input, items, .. } => (
             items.iter_mut().map(|(e, _)| e).collect(),
@@ -219,7 +220,9 @@ pub(crate) fn widest_join(plan: &mut Plan) -> usize {
         match p {
             Plan::Unit => 0,
             Plan::Scan { .. } => 1,
-            Plan::Expand { input, .. } | Plan::Unwind { input, .. } => width(input) + 1,
+            Plan::Expand { input, .. }
+            | Plan::Unwind { input, .. }
+            | Plan::Cheapest { input, .. } => width(input) + 1,
             // a right side with conditions of its own is rendered as one derived table
             Plan::Join { left, right, .. } => {
                 width(left)

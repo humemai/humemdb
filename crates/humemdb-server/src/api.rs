@@ -175,6 +175,7 @@ impl Server {
             code,
             message: hide(message),
             fix: fix.map(hide),
+            unread: false,
         }
     }
 }
@@ -219,6 +220,8 @@ pub struct Failure {
     pub(crate) code: &'static str,
     pub(crate) message: String,
     pub(crate) fix: Option<String>,
+    /// Whether the request was refused before its body was read to the end.
+    unread: bool,
 }
 
 impl Failure {
@@ -227,7 +230,15 @@ impl Failure {
             code,
             message: message.into(),
             fix: None,
+            unread: false,
         }
+    }
+
+    /// The server does not read the rest and closes the connection: the answer says so, or the client keeps the
+    /// connection and loses its next request.
+    pub(crate) fn unread(mut self) -> Failure {
+        self.unread = true;
+        self
     }
 
     pub(crate) fn fix(mut self, fix: impl Into<String>) -> Failure {
@@ -286,6 +297,12 @@ impl IntoResponse for Failure {
             _ => StatusCode::BAD_REQUEST,
         };
         let mut response = json_response(status, &self.body());
+        if self.unread {
+            response.headers_mut().insert(
+                header::CONNECTION,
+                header::HeaderValue::from_static("close"),
+            );
+        }
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
@@ -326,9 +343,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/v1/import", post(crate::import::import))
         .route("/v1/schema", get(schema_of))
         .route("/health", get(health))
-        .fallback(async || Failure::new("not_found", "there is no such route"))
+        .fallback(async || Failure::new("not_found", "there is no such route").unread())
         .method_not_allowed_fallback(async || {
-            Failure::new("method", "this route does not take this method")
+            Failure::new("method", "this route does not take this method").unread()
         })
         .layer(DefaultBodyLimit::max(server.request_limit))
         // in front of every route, also the two fallbacks
@@ -344,12 +361,14 @@ async fn gate(State(server): State<Arc<Server>>, mut request: Request, next: Nex
             "this server does not answer to that Host or Origin",
         )
         .fix("use localhost or 127.0.0.1, or start the server with --allow-host NAME")
+        .unread()
         .into_response();
     }
     if request.uri().path() != "/health" {
         let Some(access) = server.tokens.check(request.headers()) else {
             return Failure::new("unauthorized", "a token is needed")
                 .fix("send the header Authorization: Bearer <token>")
+                .unread()
                 .into_response();
         };
         request.extensions_mut().insert(access);
@@ -429,6 +448,7 @@ pub(crate) async fn whole(server: &Server, request: Request) -> Result<Bytes, Fa
         } else {
             Failure::invalid("the request did not arrive whole")
         }
+        .unread()
     })?;
     values::check_integers(&bytes)
         .map_err(|why| Failure::invalid(why).fix("for a float, write it with a point"))?;

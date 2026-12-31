@@ -405,6 +405,8 @@ The operator sets the limits when the server starts, and a request may lower the
 
 A request over the time limit fails with `timeout`. An answer over the row or size limit is cut after the last row that fits and says `"truncated": true`; a write whose answer is cut is still saved. In a batch the time and the size are for all statements together, and the row limit is for each. Waiting for other writes counts for `--write-wait`, not for the time limit.
 
+A request over the size limit fails with `too_large`. The server does not read the rest of it, so the answer says `Connection: close` and the connection ends. A client that is still sending may see the connection end before the answer.
+
 With `"read": true` a request that would write fails with `read_only`, also with the token that may write.
 
 ## Safety

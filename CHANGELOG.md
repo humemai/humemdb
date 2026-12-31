@@ -1,3 +1,7 @@
+# Changes in 0.11.0
+
+- Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
+
 # Changes in 0.10.0
 
 - Save [LangGraph checkpoints and long-term memories](docs/langgraph.md) in the same file as your application tables with `HumemDBSaver` and `HumemDBStore`.

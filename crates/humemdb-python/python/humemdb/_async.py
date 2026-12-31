@@ -351,7 +351,13 @@ class AsyncConnection:
     async def _finish_close(self):
         # the transaction of another task, and the calls that run, end first
         while self._snapshots:
-            await asyncio.shield(next(iter(self._snapshots)))
+            done = next(iter(self._snapshots))
+            if done.get_loop().is_closed():
+                # No callback can still run there. Join any submitted rollback
+                # in end() and leave an abandoned snapshot to server expiry.
+                self._snapshots.remove(done)
+            else:
+                await asyncio.shield(done)
 
         def end():
             self._threads.shutdown()

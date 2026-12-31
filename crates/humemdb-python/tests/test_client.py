@@ -1153,6 +1153,36 @@ def test_cancelled_snapshot_cleanup_continues_until_close(running, monkeypatch, 
     asyncio.run(run())
 
 
+def test_close_after_loop_ends_during_snapshot_rollback(running, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+    finished = threading.Event()
+
+    async def work():
+        conn = await humemdb.connect_async(running.url, token=running.token)
+        end = conn._connection._end_read
+
+        def delayed(transaction, success):
+            started.set()
+            assert release.wait(5)
+            end(transaction, success)
+            finished.set()
+
+        monkeypatch.setattr(conn._connection, "_end_read", delayed)
+        with pytest.raises(asyncio.CancelledError):
+            async with conn.transaction(read_only=True):
+                raise asyncio.CancelledError
+        assert await asyncio.to_thread(started.wait, 3)
+        return conn
+
+    try:
+        conn = asyncio.run(work())
+    finally:
+        release.set()
+    asyncio.run(conn.close())
+    assert finished.is_set()
+
+
 def test_cancelled_snapshot_begin_rolls_back_off_the_loop(running, monkeypatch):
     async def run():
         async with humemdb.connect_async(running.url, token=running.token) as conn:

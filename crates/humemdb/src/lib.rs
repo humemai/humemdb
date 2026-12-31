@@ -97,7 +97,7 @@ mod worth;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -496,8 +496,8 @@ struct Shared {
     first_thread: AtomicU64,
     /// A second thread ran a statement: set for good, and reads leave the writer.
     shared_by_threads: AtomicBool,
-    /// The writer's `foreign_keys` setting, which every connection takes before it runs (#176).
-    foreign_keys: AtomicBool,
+    /// The writer's [`SHARED_SETTINGS`], which every connection takes before it runs.
+    settings: AtomicU8,
     /// The analytical copy this process has open (#22).
     #[cfg(feature = "analytics")]
     analytics: analytics::State,
@@ -895,7 +895,7 @@ impl Database {
                 blocks: AtomicU64::new(0),
                 first_thread: AtomicU64::new(0),
                 shared_by_threads: AtomicBool::new(false),
-                foreign_keys: AtomicBool::new(true),
+                settings: AtomicU8::new(NEW_SETTINGS),
                 #[cfg(feature = "analytics")]
                 analytics: analytics::State::with_memory(options.duckdb_memory),
                 #[cfg(feature = "analytics")]
@@ -923,8 +923,10 @@ impl Database {
     /// number of rows it changed.
     ///
     /// A PRAGMA runs on the writer and sets its connection only (`cache_size`, for example),
-    /// with these exceptions (#176): `foreign_keys` is taken by every connection of the
-    /// `Database` before its next statement, since it changes what a query means; and
+    /// with these exceptions (#176): `foreign_keys`, `case_sensitive_like`,
+    /// `reverse_unordered_selects`, `full_column_names`, `short_column_names`, and
+    /// `trusted_schema` are taken by every connection of the `Database` before its next
+    /// statement, since they change what a query answers or whether it runs; and
     /// `query_only` on, `locking_mode = EXCLUSIVE`, and on a file a `journal_mode` other than
     /// WAL fail with [`Error::Misuse`], since they would break the one writer beside read-only
     /// connections. The same holds in [`Database::execute_batch`], [`Database::query`], and a
@@ -1471,14 +1473,11 @@ impl Database {
         Ok(Some(conn))
     }
 
-    /// Whether a statement set `case_sensitive_like` on the writer ([`Seen::case_like`]).
+    /// Whether `case_sensitive_like` is on, which changes what `LIKE` means in SQLite and not
+    /// in the copy: reads with a `LIKE` then stay on SQLite (`routing.rs`).
     #[cfg(feature = "analytics")]
-    fn writer_has_case_like(&self) -> bool {
-        self.shared
-            .writer
-            .seen
-            .as_ref()
-            .is_some_and(|s| s.case_like.load(Ordering::Relaxed))
+    fn case_sensitive_like(&self) -> bool {
+        self.shared.settings.load(Ordering::Relaxed) & CASE_SENSITIVE_LIKE != 0
     }
 
     /// Whether the writer's connection may have temp objects or attached databases, which a
@@ -3321,8 +3320,8 @@ struct Connection {
     snapshot: Cell<Option<u64>>,
     /// The check that stops a statement ([`Options::progress`]), for work that runs none.
     progress: Option<Progress>,
-    /// This connection's `foreign_keys` setting.
-    foreign_keys: Cell<bool>,
+    /// This connection's [`SHARED_SETTINGS`], one bit each.
+    settings: Cell<u8>,
     /// The `journal_size_limit` that HumemDB last set here: -1 while the copy is set up, then steps down to
     /// `LOG_LIMIT`; `NOT_MEASURED` on a file's connection until the first `take_settings` (#849).
     #[cfg(feature = "analytics")]
@@ -3368,14 +3367,10 @@ struct Seen {
     /// A Cypher write is running, whose temporary table of held rows is HumemDB's own: it
     /// does not send reads to the writer.
     writing: AtomicBool,
-    /// A statement set `foreign_keys`.
-    foreign_keys: AtomicBool,
+    /// A statement set one of the [`SHARED_SETTINGS`].
+    settings: AtomicBool,
     /// A statement may have refreshed the index estimates.
     analyzed: AtomicBool,
-    /// A statement set `case_sensitive_like`, which changes what `LIKE` means on this connection alone: reads
-    /// with a `LIKE` then stay on SQLite (`routing.rs`).
-    #[cfg(feature = "analytics")]
-    case_like: AtomicBool,
     /// The caller set `journal_size_limit` on the writer: it stays as they set it.
     #[cfg(feature = "analytics")]
     log_limit: AtomicBool,
@@ -3448,6 +3443,37 @@ const READ_ONLY_WHY: &str = "a read cannot write: it takes SELECT, \
      and this is none of these (a read-only transaction also refuses last_insert_rowid(), \
      changes(), and total_changes()). ";
 const READ_ONLY_FIX: &str = "Write with execute or cypher, outside a read-only transaction";
+
+/// The PRAGMAs that set one connection only and change what a read on it answers, or whether it
+/// runs (#176, #1319): each with its value on a new connection, and how the writer is asked for
+/// the value in force. Their places are the bits of [`Shared::settings`].
+const SHARED_SETTINGS: [(&str, bool, &str); 6] = [
+    ("foreign_keys", true, "PRAGMA foreign_keys"),
+    // SQLite has no PRAGMA that reads this one
+    ("case_sensitive_like", false, "SELECT 'a' NOT LIKE 'A'"),
+    (
+        "reverse_unordered_selects",
+        false,
+        "PRAGMA reverse_unordered_selects",
+    ),
+    ("full_column_names", false, "PRAGMA full_column_names"),
+    ("short_column_names", true, "PRAGMA short_column_names"),
+    ("trusted_schema", true, "PRAGMA trusted_schema"),
+];
+
+const FOREIGN_KEYS: u8 = 1 << 0;
+#[cfg(feature = "analytics")]
+const CASE_SENSITIVE_LIKE: u8 = 1 << 1;
+
+/// The bits of [`SHARED_SETTINGS`] on a new connection.
+const NEW_SETTINGS: u8 = {
+    let (mut bits, mut i) = (0, 0);
+    while i < SHARED_SETTINGS.len() {
+        bits |= (SHARED_SETTINGS[i].1 as u8) << i;
+        i += 1;
+    }
+    bits
+};
 
 /// The functions whose answer is state of the connection that runs them.
 const STATE_FUNCTIONS: [&str; 3] = ["last_insert_rowid", "changes", "total_changes"];
@@ -3575,12 +3601,11 @@ fn authorize(
                 error::refuse(Error::Misuse(fix));
                 return Authorization::Deny;
             }
-            #[cfg(feature = "analytics")]
-            if pragma_name.eq_ignore_ascii_case("case_sensitive_like") {
-                seen.case_like.store(true, Ordering::Relaxed);
-            }
-            if pragma_name.eq_ignore_ascii_case("foreign_keys") {
-                seen.foreign_keys.store(true, Ordering::Relaxed);
+            if SHARED_SETTINGS
+                .iter()
+                .any(|(name, ..)| pragma_name.eq_ignore_ascii_case(name))
+            {
+                seen.settings.store(true, Ordering::Relaxed);
             }
             #[cfg(feature = "analytics")]
             // `temp.` and an attached database have limits of their own
@@ -3938,7 +3963,7 @@ impl Connection {
             snapshot: Cell::new(None),
             progress: progress.cloned(),
             short_wait: Cell::new(None),
-            foreign_keys: Cell::new(true),
+            settings: Cell::new(NEW_SETTINGS),
             #[cfg(feature = "analytics")]
             log_limit: Cell::new(if file { NOT_MEASURED } else { LOG_LIMIT }),
             own_write: Cell::new(false),
@@ -3999,19 +4024,24 @@ impl Connection {
         f()
     }
 
-    /// Take the settings that every connection of the `Database` shares: `foreign_keys`, and on the writer the log's
-    /// size limit, which depends on the copy.
+    /// This connection's `foreign_keys` setting.
+    fn foreign_keys(&self) -> bool {
+        self.settings.get() & FOREIGN_KEYS != 0
+    }
+
+    /// Take the settings that every connection of the `Database` shares: the [`SHARED_SETTINGS`], and on the writer
+    /// the log's size limit, which depends on the copy.
     fn take_settings(&self, sh: &Shared) -> Result<()> {
-        let on = sh.foreign_keys.load(Ordering::Relaxed);
-        if self.foreign_keys.get() != on {
-            self.own(|| {
-                self.conn.execute_batch(if on {
-                    "PRAGMA foreign_keys = ON"
-                } else {
-                    "PRAGMA foreign_keys = OFF"
-                })
-            })?;
-            self.foreign_keys.set(on);
+        let settings = sh.settings.load(Ordering::Relaxed);
+        let changed = self.settings.get() ^ settings;
+        if changed != 0 {
+            for (i, (name, ..)) in SHARED_SETTINGS.iter().enumerate() {
+                if changed & (1 << i) != 0 {
+                    let on = u8::from(settings & (1 << i) != 0);
+                    self.own(|| self.conn.execute_batch(&format!("PRAGMA {name} = {on}")))?;
+                }
+            }
+            self.settings.set(settings);
         }
         // The commit that restarts the log cuts its file back to the limit, and the time grows with the bytes cut: after
         // a background build of the copy that was one write of 0.2 s or more (#849). While the copy is set up, nothing
@@ -4053,8 +4083,8 @@ impl Connection {
     }
 
     /// After a statement on the writer: the recheck of its temp objects and attached databases
-    /// when a statement created or dropped one, and its `foreign_keys` setting, for every
-    /// connection, when a statement set it.
+    /// when a statement created or dropped one, and its [`SHARED_SETTINGS`], for every
+    /// connection, when a statement set one.
     fn after_write(&self, sh: &Shared) {
         if !self.writer {
             return;
@@ -4074,11 +4104,15 @@ impl Connection {
             let counter = ask(TEMP_COUNTER).unwrap_or(true);
             self.seen.counter.store(counter, Ordering::Relaxed);
         }
-        if self.seen.foreign_keys.swap(false, Ordering::Relaxed)
-            && let Ok(on) = ask("PRAGMA foreign_keys")
-        {
-            self.foreign_keys.set(on);
-            sh.foreign_keys.store(on, Ordering::Relaxed);
+        if self.seen.settings.swap(false, Ordering::Relaxed) {
+            let mut settings = self.settings.get();
+            for (i, (.., sql)) in SHARED_SETTINGS.iter().enumerate() {
+                if let Ok(on) = ask(sql) {
+                    settings = settings & !(1 << i) | (u8::from(on) << i);
+                }
+            }
+            self.settings.set(settings);
+            sh.settings.store(settings, Ordering::Relaxed);
         }
     }
 
@@ -5333,7 +5367,7 @@ impl Connection {
         // statement that sets it, so a `PRAGMA foreign_keys` here would answer what the cell
         // already holds, at 0.6 µs per Cypher call (#161). A SELECT over `pragma_schema_version`
         // and `pragma_foreign_keys` cost 0.7 µs more still.
-        let foreign_keys = self.foreign_keys.get();
+        let foreign_keys = self.foreign_keys();
         Ok(MappingVersion {
             schema,
             statistics,
@@ -5495,7 +5529,7 @@ impl Connection {
             if let Some((Some(checked), count)) = last
                 && checked.schema == version.schema
                 && checked.reprepares == count
-                && self.foreign_keys.get() == version.foreign_keys
+                && self.foreign_keys() == version.foreign_keys
             {
                 return Ok(Some(Ran::Rows(rows)));
             }

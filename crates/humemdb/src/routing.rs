@@ -1112,11 +1112,10 @@ impl Database {
                 .map_err(|e| format!("SQLite does not take the statement: {e}"))?
                 .ok_or("SQLite does not take the statement as a read")?;
             let duck_sql = verdict(sql, params, &facts)?;
-            // the pragma is a setting of the writer's connection, which the copy does not follow
-            if duck_sql.contains(" LIKE ") && self.writer_has_case_like() {
+            // the pragma is a setting of SQLite's connections, which the copy does not follow
+            if duck_sql.contains(" LIKE ") && self.case_sensitive_like() {
                 return Err(
-                    "this handle set `PRAGMA case_sensitive_like`, which the copy does not follow"
-                        .into(),
+                    "`PRAGMA case_sensitive_like` is on, which the copy does not follow".into(),
                 );
             }
             if let (Some(t), Some(at)) = (timer, facts_at) {

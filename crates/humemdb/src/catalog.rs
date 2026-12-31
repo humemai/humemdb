@@ -585,7 +585,12 @@ pub(crate) fn traversal_notice(
         return Ok(None);
     }
     let catalog = read_catalog(db)?;
-    Ok(traversal::notice(&traversal_gap(db, &catalog, mapping)?))
+    let gap = traversal_gap(db, &catalog, mapping)?;
+    let taken = db
+        .prepare("SELECT name FROM main.sqlite_schema")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(traversal::notice(&gap, &taken, crate::sql_name))
 }
 
 /// What dropping a graph removes (#510): the traversal indexes it made, then their rows.

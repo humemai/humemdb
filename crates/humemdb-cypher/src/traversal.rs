@@ -285,23 +285,76 @@ pub fn gap(mapping: &Mapping, tables: &[String], indexes: &[IndexInfo]) -> Gap {
     out
 }
 
+/// The most indexes one notice names, so that a large schema does not give a huge one.
+const SHOWN: usize = 10;
+
 /// The one notice of an inferred mapping, or `None` when nothing is lacking: which traversal
-/// columns have no index, and the one step that makes them all. An index on one end alone, as
-/// an older HumemDB or the user made it, gets no notice: no traversal scans by it.
-pub fn notice(gap: &Gap) -> Option<String> {
+/// columns have no index, and the `CREATE INDEX` statements that make them. An index on one end
+/// alone, as an older HumemDB or the user made it, gets no notice: no traversal scans by it.
+/// `taken` are the names the schema has, which an index must not repeat, and `quote` writes a
+/// name as SQL reads it.
+pub fn notice(gap: &Gap, taken: &[String], quote: impl Fn(&str) -> String) -> Option<String> {
     if gap.unindexed.is_empty() && gap.unkeyed.is_empty() {
         return None;
     }
     let mut text = String::new();
     if !gap.unindexed.is_empty() {
-        let list: Vec<&str> = gap.unindexed.iter().map(String::as_str).collect();
+        // the missing indexes that lead with a column nothing serves
+        let lacking: Vec<&Traversal> = gap
+            .missing
+            .iter()
+            .filter(|m| {
+                (1..=m.columns.len()).any(|n| {
+                    let reference = format!("{}({})", m.table, m.columns[..n].join(", "));
+                    gap.unindexed.contains(&reference)
+                })
+            })
+            .collect();
+        let mut list: Vec<&str> = gap
+            .unindexed
+            .iter()
+            .take(SHOWN)
+            .map(String::as_str)
+            .collect();
+        let more = gap.unindexed.len() - list.len();
+        let others = format!("and {more} more");
+        if more > 0 {
+            list.push(&others);
+        }
+        let mut names: Vec<String> = Vec::new();
+        let statements: Vec<String> = lacking
+            .iter()
+            .take(SHOWN)
+            .map(|m| {
+                let plain = format!("{}_{}", m.table, m.columns.join("_"));
+                let mut name = plain.clone();
+                let mut n = 1;
+                while taken.iter().chain(&names).any(|t| same(t, &name)) {
+                    n += 1;
+                    name = format!("{plain}_{n}");
+                }
+                names.push(name.clone());
+                let columns: Vec<String> = m.columns.iter().map(|c| quote(c)).collect();
+                format!(
+                    "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+                    quote(&name),
+                    quote(&m.table),
+                    columns.join(", ")
+                )
+            })
+            .collect();
         text.push_str(&format!(
             "the columns that join a node to a relationship have no index, so a traversal over \
-             them scans the table: {}; run the statement that conn.property_graph() returns \
-             (Database::property_graph in Rust): CREATE PROPERTY GRAPH pins this mapping and \
-             makes these indexes",
-            list.join(", ")
+             them scans the table: {}; run as SQL: {}",
+            list.join(", "),
+            statements.join("; ")
         ));
+        let more = lacking.len() - statements.len();
+        if more > 0 {
+            text.push_str(&format!(
+                " ({more} more, which this notice names once these are made)"
+            ));
+        }
     }
     if !gap.unkeyed.is_empty() {
         if !text.is_empty() {
@@ -406,10 +459,10 @@ mod tests {
         // one end alone serves a traversal, so nothing is told, but the index of both ends is made
         let one = gap(&m, &names, &have);
         assert_eq!(one.missing.len(), 1);
-        assert!(notice(&one).is_none());
+        assert!(notice(&one, &[], str::to_owned).is_none());
         have.push(pk("knows", &["dst", "src"]));
         assert_eq!(gap(&m, &names, &have), Gap::default());
-        assert!(notice(&Gap::default()).is_none());
+        assert!(notice(&Gap::default(), &[], str::to_owned).is_none());
     }
 
     #[test]
@@ -418,7 +471,7 @@ mod tests {
         let m = Mapping::infer(&c).unwrap().mapping;
         let names: Vec<String> = c.tables.iter().map(|t| t.name.clone()).collect();
         let g = gap(&m, &names, &[]);
-        let text = notice(&g).unwrap();
+        let text = notice(&g, &["PERSON_city_id".into()], str::to_owned).unwrap();
         assert!(
             text.contains("person(city_id)")
                 && text.contains("knows(src)")
@@ -431,7 +484,11 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains("conn.property_graph()"));
+        // a name that the schema has is not repeated
+        assert!(
+            text.contains("CREATE INDEX IF NOT EXISTS person_city_id_2 ON person (city_id)"),
+            "{text}"
+        );
     }
 
     #[test]

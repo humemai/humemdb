@@ -159,7 +159,7 @@ The getting-started path for a graph is two steps: create the tables, then run `
 | When | `CREATE PROPERTY GRAPH` makes them, in the transaction of the statement: in `executescript` and in a block they share the transaction of the caller, and when it rolls back neither the graph nor the indexes remain. |
 | Where they are recorded | in `humemdb_objects`, with the kind `TRAVERSAL`, as HumemDB's own, under the names `humemdb_traversal_<table>_<columns>`. `DROP PROPERTY GRAPH` and `CREATE OR REPLACE` drop them, and an index of yours is never touched. `SHOW INDEXES` is not built yet; it will list the record. |
 | Databases from 0.5 and earlier | keep their one-column indexes on edge tables and work as before; opening a file changes nothing. To get the indexes on both endpoints, run the statement `conn.property_graph()` returns, written as `CREATE OR REPLACE PROPERTY GRAPH` if the database already has a stored graph. |
-| Inference alone | makes none. The first Cypher statement over an inferred mapping that has a column with no index at all gets one notice (once for that mapping) that names the columns and the fix: run the statement `conn.property_graph()` returns. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
+| Inference alone | makes none. The first Cypher statement over an inferred mapping that has a column with no index at all gets one notice (once for that mapping) that names the columns and gives a `CREATE INDEX` statement in SQL for each missing index (ten at most; the rest follow once those are made). Run them as they are, also over a [server](server.md); they pin nothing. A stored graph gets no such notice. When a node key that a relationship references has no unique index, the same notice holds the `CREATE CONSTRAINT` that makes it unique. |
 | Plain SQL tables | get no index. Property indexes (`WHERE p.name = $x`) depend on the workload and cost writes, so they stay yours: `CREATE INDEX` in Cypher or SQL. |
 
 The cost is a write: the indexes are kept on every insert of an edge.
@@ -184,6 +184,8 @@ the property name of p is not in the mapping
 ```
 
 Labels, relationship types, and property names are case-sensitive. When the mapping has a label that differs from the missing one only in case, the notice names it.
+
+The notice for a relationship type that does not exist names the types that do, the first ten of them, or says that there are none.
 
 Two names are easy to mix up, because [the mapping rule](#the-inferred-mapping) decides by the table: a table with a key of its own is a node, even when it only links two other tables. A relationship type that is the label of a node table matches nothing, and the notice says so and, when the table has two foreign keys of one column each, gives the `CREATE PROPERTY GRAPH` that makes the table a relationship, from the first of the two columns to the second. A label that is the type of a relationship matches nothing either, and the notice says that it is a type.
 

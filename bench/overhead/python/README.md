@@ -15,6 +15,15 @@ uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 
 Use `--only point` to compare distinct literal queries with one parameterized query on the same keys and columns. A third case runs the literal SQL from `explain` through both SQL APIs. Both connections read every key with a bound parameter before the first sample. Input text, plan extraction, and checks of every key are outside the clock. These are separate calls with different execution paths. Subtracting their timings cannot isolate compiler time.
 
+To time compilation alone, run the [compiler example](../../../crates/humemdb-cypher/examples/compile_point.rs) from the repository root. It builds the mapping and query strings once, warms up on the literal statements, then times each call to `compile` in ten passes. The JSON contains the statements and per-call nanoseconds in input order. Check the SQL against SQLite outside the timed process.
+
+```sh
+cargo run --locked --release -p humemdb-cypher --example compile_point > point.json
+uv run --no-project python bench/overhead/python/check_compile_point.py < point.json
+```
+
+Append `-- --check` to the Cargo command before redirection to emit SQL without timings. The example excludes Python, schema discovery, and SQL execution. Its executable can differ from a Python wheel in code layout and optimization.
+
 ## Indexed date lookups
 
 Use `--only dates` to compare a date parameter directly with `date(e.at)` and through a Cypher `WITH` alias. One event matches at each table size. The SQLite baseline uses a half-open range over the same timestamp index. Both paths fetch all matching IDs. The audit checks the answer before timing and excludes index creation. The [CI test](../../../crates/humemdb/tests/date_range_work.rs) checks that SQLite work stays bounded as rows are added outside the selected day.

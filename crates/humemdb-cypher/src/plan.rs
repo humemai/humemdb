@@ -1973,6 +1973,25 @@ impl Planner<'_> {
         }
     }
 
+    /// Whether `id()` of `e` is the text that [`Planner::canonical_id`] writes. A relationship
+    /// that is a foreign key has the key of its node, which may be a number.
+    fn id_is_text(&self, e: &Expr) -> bool {
+        let Expr::Var(v) = e else {
+            return false;
+        };
+        match &self.b.vars[*v].kind {
+            VarKind::Node { labels } => labels.len() == 1,
+            VarKind::Relationship { sources, .. } => matches!(
+                sources.as_slice(),
+                [s] if matches!(
+                    &self.m.relationships[*s].origin,
+                    RelationshipOrigin::Table { key, .. } if key.len() == 1
+                )
+            ),
+            VarKind::Value(_) => false,
+        }
+    }
+
     /// `id()` in one form for every variable: the table (a relationship: its type and table)
     /// and the key values, as JSON text, so that ids of variables over different tables compare.
     fn canonical_id(&self, v: VarId, lay: &Layout) -> SExpr {
@@ -6349,31 +6368,88 @@ impl Planner<'_> {
         })
     }
 
-    /// An ordering of a value that carries its JSON type ([`Planner::json_kind`]): a value of
-    /// another class than the other side (number, text, boolean) is not ordered against it, so
-    /// the answer is null, where SQLite would put the text after every number.
+    /// An ordering where the class of a side (number, text, boolean) is not known when the query
+    /// is compiled: a value of another class than the other side is not ordered against it, so
+    /// the answer is null, where SQLite would put the text after every number (#1290). The class
+    /// is read from the JSON type that travels with the value ([`Planner::json_kind`]), or from
+    /// the stored type of the value itself. A comparison of two known types is left as it is.
     #[inline(never)]
     fn kinded_ordering(&mut self, a: &Expr, b: &Expr, plain: SExpr) -> Result<SExpr, Error> {
-        let (ka, kb) = (self.json_kind(a)?, self.json_kind(b)?);
-        let fixed = |t: Type| match t {
-            Type::Integer | Type::Float => Some("n"),
-            Type::String => Some("text"),
-            Type::Boolean => Some("b"),
+        let (ca, cb) = (self.class_of(a)?, self.class_of(b)?);
+        let twice = (matches!(ca, Class::Stored), matches!(cb, Class::Stored));
+        let stored = twice.0 || twice.1;
+        let SExpr::Binary(op, x, y) = plain else {
+            return Ok(plain);
+        };
+        // the test reads a stored side again
+        let bind = costs_to_repeat([(&x, twice.0), (&y, twice.1)]);
+        let alias = bind.then(|| self.name("o"));
+        let (mut l, mut r) = (*x, *y);
+        let mut bound = None;
+        if let Some(alias) = &alias {
+            bound = Some(vec![(l, "l".into()), (r, "r".into())]);
+            (l, r) = (col(alias, "l"), col(alias, "r"));
+        }
+        let word = |w: &str| SExpr::Str(w.into());
+        let guard = match (ca, cb) {
+            (Class::Json(ka), Class::Json(kb)) => Some(eq(json_class(&ka), json_class(&kb))),
+            (Class::Json(k), Class::Known(w)) | (Class::Known(w), Class::Json(k)) => {
+                Some(eq(json_class(&k), word(w)))
+            }
+            // a boolean is stored as 0 or 1, so it passes as a number does
+            (Class::Stored, Class::Known(w)) => Some(is_class(l.clone(), w)),
+            (Class::Known(w), Class::Stored) => Some(is_class(r.clone(), w)),
+            (Class::Stored, Class::Stored) => Some(eq(is_number(l.clone()), is_number(r.clone()))),
+            (Class::Stored, Class::Json(k)) => Some(same_class(l.clone(), &k)),
+            (Class::Json(k), Class::Stored) => Some(same_class(r.clone(), &k)),
             _ => None,
         };
-        let guard = match (ka, kb) {
-            (None, None) => return Ok(plain),
-            (Some(ka), Some(kb)) => eq(json_class(&ka), json_class(&kb)),
-            (Some(k), None) => match fixed(self.b.type_of(self.m, b)) {
-                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
-                None => return Ok(plain),
-            },
-            (None, Some(k)) => match fixed(self.b.type_of(self.m, a)) {
-                Some(w) => eq(json_class(&k), SExpr::Str(w.into())),
-                None => return Ok(plain),
-            },
+        // the copy that DuckDB reads cannot compare a number with a text to tell them apart
+        if self.strict && stored && guard.is_some() {
+            return Err(self.refuse("read.where", "order values of one type"));
+        }
+        let mut out = SExpr::Binary(op, Box::new(l), Box::new(r));
+        if let Some(guard) = guard {
+            out = SExpr::NumberGuard(Box::new(guard), Box::new(out));
+        }
+        let (Some(items), Some(alias)) = (bound, alias) else {
+            return Ok(out);
         };
-        Ok(SExpr::NumberGuard(Box::new(guard), Box::new(plain)))
+        let input = Plan::Project {
+            input: Box::new(Plan::Unit),
+            items,
+            distinct: false,
+        };
+        Ok(SExpr::Scalar(Box::new(Plan::Project {
+            input: Box::new(Plan::Derived {
+                input: Box::new(input),
+                alias,
+            }),
+            items: vec![(out, "result".into())],
+            distinct: false,
+        })))
+    }
+
+    /// What is known of the class of `e` for an ordering.
+    fn class_of(&mut self, e: &Expr) -> Result<Class, Error> {
+        if let Some(kind) = self.json_kind(e)? {
+            return Ok(Class::Json(kind));
+        }
+        if let Expr::Call(Func::Id, args) = e
+            && self.id_is_text(&args[0])
+        {
+            return Ok(Class::Known("text"));
+        }
+        Ok(match self.b.type_of(self.m, e) {
+            Type::Integer | Type::Float => Class::Known("n"),
+            Type::Boolean => Class::Known("b"),
+            // a date is text in SQL, so a value of unknown type that is a number is not one
+            Type::String | Type::Date | Type::DateTime | Type::LocalDateTime => {
+                Class::Known("text")
+            }
+            Type::Any => Class::Stored,
+            _ => Class::Other,
+        })
     }
 
     /// The comparison of a key of a JSON column ([`Planner::json_kind`]) with a value, or `None`
@@ -8938,6 +9014,67 @@ fn is_json_value(t: &Type) -> bool {
     matches!(t, Type::List(_) | Type::Map | Type::Json)
 }
 
+/// The class of a side of an ordering ([`Planner::kinded_ordering`]).
+enum Class {
+    /// Known when the query is compiled: `n`, `text`, or `b`, as [`json_class`] names them.
+    Known(&'static str),
+    /// The JSON type that travels with the value.
+    Json(SExpr),
+    /// Only the stored value tells: a number, or a text.
+    Stored,
+    /// A null, or a type that the resolver has its own rule for.
+    Other,
+}
+
+/// Whether the stored value `v` is of the class `w`.
+fn is_class(v: SExpr, w: &str) -> SExpr {
+    if w == "text" {
+        SExpr::Binary(SqlOp::Ge, Box::new(v), Box::new(SExpr::Str(String::new())))
+    } else {
+        is_number(v)
+    }
+}
+
+/// Whether the stored value `v` is of the class of the JSON type `kind`.
+fn same_class(v: SExpr, kind: &SExpr) -> SExpr {
+    let branch = |w: &str| (SExpr::Str(w.into()), is_class(v.clone(), w));
+    SExpr::Case {
+        subject: Some(Box::new(json_class(kind))),
+        branches: vec![branch("n"), branch("b"), branch("text")],
+        otherwise: None,
+    }
+}
+
+/// Whether to bind the sides of an ordering in a subquery of their own, so that each is
+/// computed once: one that the test reads again (`twice`) runs a subquery, or holds an ordering
+/// with a test of its own, which would double at each level. Not where a side reads an aggregate
+/// of this `SELECT`, itself or by the name of its column: it would belong to the inner one. An
+/// aggregate inside a subquery of the side is that subquery's.
+fn costs_to_repeat(sides: [(&SExpr, bool); 2]) -> bool {
+    fn walk(e: &mut SExpr, nested: &mut bool, aggregate: &mut bool) {
+        match e {
+            SExpr::Exists(_)
+            | SExpr::Scalar(_)
+            | SExpr::InRows(..)
+            | SExpr::Quant { .. }
+            | SExpr::Comprehension { .. }
+            | SExpr::NumberGuard(..) => *nested = true,
+            SExpr::Agg { .. } | SExpr::Out(_) => *aggregate = true,
+            _ => {}
+        }
+        for x in crate::prune::subexprs(e) {
+            walk(x, nested, aggregate);
+        }
+    }
+    let (mut costs, mut aggregate) = (false, false);
+    for (side, twice) in sides {
+        let mut nested = false;
+        walk(&mut side.clone(), &mut nested, &mut aggregate);
+        costs |= nested && twice;
+    }
+    costs && !aggregate
+}
+
 /// What a JSON type compares as: true and false are booleans (`b`), integer and real are numbers
 /// (`n`), text, array, and object only equal their own.
 fn json_class(k: &SExpr) -> SExpr {
@@ -9306,15 +9443,11 @@ fn rowless(e: &SExpr) -> Option<SExpr> {
     })
 }
 
-/// The test of the stored type, `v < ''`, as `+v < ''`. Another guard is left as it is.
+/// The test of the stored type, `v < ''` or `v >= ''`, with `+v`. Another guard is left as it is.
 fn unindexed(guard: &SExpr) -> SExpr {
     match guard {
-        SExpr::Binary(SqlOp::Lt, v, text) if matches!(&**text, SExpr::Str(t) if t.is_empty()) => {
-            SExpr::Binary(
-                SqlOp::Lt,
-                Box::new(SExpr::Unindexed(v.clone())),
-                text.clone(),
-            )
+        SExpr::Binary(op @ (SqlOp::Lt | SqlOp::Ge), v, text) if matches!(&**text, SExpr::Str(t) if t.is_empty()) => {
+            SExpr::Binary(*op, Box::new(SExpr::Unindexed(v.clone())), text.clone())
         }
         SExpr::Binary(SqlOp::Or, a, b) => {
             SExpr::Binary(SqlOp::Or, Box::new(unindexed(a)), Box::new(unindexed(b)))

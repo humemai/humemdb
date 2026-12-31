@@ -1,0 +1,50 @@
+{
+ "engine": "0ea9017e457516f4a761bd794917e5529b5f510f",
+ "model": "claude-sonnet-5-6",
+ "task": "projects",
+ "sample": 1,
+ "system": "You write Cypher for a database. Reply with the statements in one code block, each ending with a semicolon. The statements are run one at a time, in order.",
+ "prompt": "Write the Cypher that stores these facts in an empty HumemDB database. Use exactly these labels, relationship types, and property names.\n\nNodes:\n- Employee: login = mara, full_name = Mara Ito\n- Employee: login = deo, full_name = Deo Park\n- Project: id = 10, name = Atlas, active = true\n- Project: id = 11, name = Borealis, active = false\n- Team: name = Core\n- Team: name = Field\n\nRelationships:\n- MEMBER_OF from the Employee with login = mara to the Team with name = Core, since = 2023-02-01\n- MEMBER_OF from the Employee with login = deo to the Team with name = Field, since = 2024-09-16\n- OWNS from the Team with name = Core to the Project with id = 10\n- OWNS from the Team with name = Field to the Project with id = 11",
+ "answers": [
+  {
+   "text": "```cypher\nCREATE (:Employee {login: 'mara', full_name: 'Mara Ito'});\nCREATE (:Employee {login: 'deo', full_name: 'Deo Park'});\nCREATE (:Project {id: 10, name: 'Atlas', active: true});\nCREATE (:Project {id: 11, name: 'Borealis', active: false});\nCREATE (:Team {name: 'Core'});\nCREATE (:Team {name: 'Field'});\nMATCH (e:Employee {login: 'mara'}), (t:Team {name: 'Core'}) CREATE (e)-[:MEMBER_OF {since: '2023-02-01'}]->(t);\nMATCH (e:Employee {login: 'deo'}), (t:Team {name: 'Field'}) CREATE (e)-[:MEMBER_OF {since: '2024-09-16'}]->(t);\nMATCH (t:Team {name: 'Core'}), (p:Project {id: 10}) CREATE (t)-[:OWNS]->(p);\nMATCH (t:Team {name: 'Field'}), (p:Project {id: 11}) CREATE (t)-[:OWNS]->(p);\n```",
+   "stop_reason": "end_turn",
+   "statements": 10,
+   "accepted": [],
+   "refused": "CREATE (:Employee {login: 'mara', full_name: 'Mara Ito'})",
+   "error": "NotSupportedError: not supported yet (write.create.node): no node table has the label (:Employee). Run: CREATE NODE TABLE Employee(id SERIAL, login STRING, full_name STRING, PRIMARY KEY (id)); then this statement again",
+   "feedback": "These statements were accepted and have run:\n(none)\n\nThis statement was refused:\nCREATE (:Employee {login: 'mara', full_name: 'Mara Ito'});\n\nThe error was:\nNotSupportedError: not supported yet (write.create.node): no node table has the label (:Employee). Run: CREATE NODE TABLE Employee(id SERIAL, login STRING, full_name STRING, PRIMARY KEY (id)); then this statement again\n\nReply with the statements still to run, in one code block, each ending with a semicolon."
+  },
+  {
+   "text": "The database requires each table to be declared before data is inserted. Nothing has run yet, so the list below includes all the statements. `Employee` uses the definition from the error message, and `Team` follows the same pattern. This gives both a generated `id` column in addition to the properties you listed.\n\n```cypher\nCREATE NODE TABLE Employee(id SERIAL, login STRING, full_name STRING, PRIMARY KEY (id));\nCREATE NODE TABLE Project(id INT64, name STRING, active BOOLEAN, PRIMARY KEY (id));\nCREATE NODE TABLE Team(id SERIAL, name STRING, PRIMARY KEY (id));\nCREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since STRING);\nCREATE REL TABLE OWNS(FROM Team TO Project);\nCREATE (:Employee {login: 'mara', full_name: 'Mara Ito'});\nCREATE (:Employee {login: 'deo', full_name: 'Deo Park'});\nCREATE (:Project {id: 10, name: 'Atlas', active: true});\nCREATE (:Project {id: 11, name: 'Borealis', active: false});\nCREATE (:Team {name: 'Core'});\nCREATE (:Team {name: 'Field'});\nMATCH (e:Employee {login: 'mara'}), (t:Team {name: 'Core'}) CREATE (e)-[:MEMBER_OF {since: '2023-02-01'}]->(t);\nMATCH (e:Employee {login: 'deo'}), (t:Team {name: 'Field'}) CREATE (e)-[:MEMBER_OF {since: '2024-09-16'}]->(t);\nMATCH (t:Team {name: 'Core'}), (p:Project {id: 10}) CREATE (t)-[:OWNS]->(p);\nMATCH (t:Team {name: 'Field'}), (p:Project {id: 11}) CREATE (t)-[:OWNS]->(p);\n```",
+   "stop_reason": "end_turn",
+   "statements": 15,
+   "accepted": [
+    "CREATE NODE TABLE Employee(id SERIAL, login STRING, full_name STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Project(id INT64, name STRING, active BOOLEAN, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Team(id SERIAL, name STRING, PRIMARY KEY (id))",
+    "CREATE REL TABLE MEMBER_OF(FROM Employee TO Team, since STRING)",
+    "CREATE REL TABLE OWNS(FROM Team TO Project)",
+    "CREATE (:Employee {login: 'mara', full_name: 'Mara Ito'})",
+    "CREATE (:Employee {login: 'deo', full_name: 'Deo Park'})",
+    "CREATE (:Project {id: 10, name: 'Atlas', active: true})",
+    "CREATE (:Project {id: 11, name: 'Borealis', active: false})",
+    "CREATE (:Team {name: 'Core'})",
+    "CREATE (:Team {name: 'Field'})",
+    "MATCH (e:Employee {login: 'mara'}), (t:Team {name: 'Core'}) CREATE (e)-[:MEMBER_OF {since: '2023-02-01'}]->(t)",
+    "MATCH (e:Employee {login: 'deo'}), (t:Team {name: 'Field'}) CREATE (e)-[:MEMBER_OF {since: '2024-09-16'}]->(t)",
+    "MATCH (t:Team {name: 'Core'}), (p:Project {id: 10}) CREATE (t)-[:OWNS]->(p)",
+    "MATCH (t:Team {name: 'Field'}), (p:Project {id: 11}) CREATE (t)-[:OWNS]->(p)"
+   ],
+   "refused": null,
+   "error": null
+  }
+ ],
+ "check": {
+  "success": true,
+  "wanted": 10,
+  "missing": [],
+  "extra": [],
+  "query_errors": []
+ }
+}

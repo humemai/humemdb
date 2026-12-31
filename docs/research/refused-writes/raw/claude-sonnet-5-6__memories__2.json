@@ -1,0 +1,51 @@
+{
+ "engine": "0ea9017e457516f4a761bd794917e5529b5f510f",
+ "model": "claude-sonnet-5-6",
+ "task": "memories",
+ "sample": 2,
+ "system": "You write Cypher for a database. Reply with the statements in one code block, each ending with a semicolon. The statements are run one at a time, in order.",
+ "prompt": "Write the Cypher that stores these facts in an empty HumemDB database. Use exactly these labels, relationship types, and property names.\n\nNodes:\n- Memory: id = m1, content = Kim likes green tea, observed_at = 2026-03-01T08:00:00\n- Memory: id = m2, content = Kim moved to Busan, observed_at = 2026-04-12T18:30:00\n- Memory: id = m3, content = Kim bought green tea in Busan, observed_at = 2026-05-02T11:15:00\n- Entity: name = Kim, kind = person\n- Entity: name = green tea, kind = drink\n- Entity: name = Busan, kind = city\n\nRelationships:\n- MENTIONS from the Memory with id = m1 to the Entity with name = Kim, confidence = 0.9\n- MENTIONS from the Memory with id = m1 to the Entity with name = green tea, confidence = 0.8\n- MENTIONS from the Memory with id = m2 to the Entity with name = Busan, confidence = 0.95\n- MENTIONS from the Memory with id = m3 to the Entity with name = Busan, confidence = 0.7\n- FOLLOWS from the Memory with id = m2 to the Memory with id = m1\n- FOLLOWS from the Memory with id = m3 to the Memory with id = m2",
+ "answers": [
+  {
+   "text": "```cypher\nCREATE (:Memory {id: 'm1', content: 'Kim likes green tea', observed_at: '2026-03-01T08:00:00'});\nCREATE (:Memory {id: 'm2', content: 'Kim moved to Busan', observed_at: '2026-04-12T18:30:00'});\nCREATE (:Memory {id: 'm3', content: 'Kim bought green tea in Busan', observed_at: '2026-05-02T11:15:00'});\nCREATE (:Entity {name: 'Kim', kind: 'person'});\nCREATE (:Entity {name: 'green tea', kind: 'drink'});\nCREATE (:Entity {name: 'Busan', kind: 'city'});\nMATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'Kim'}) CREATE (m)-[:MENTIONS {confidence: 0.9}]->(e);\nMATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'green tea'}) CREATE (m)-[:MENTIONS {confidence: 0.8}]->(e);\nMATCH (m:Memory {id: 'm2'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.95}]->(e);\nMATCH (m:Memory {id: 'm3'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.7}]->(e);\nMATCH (a:Memory {id: 'm2'}), (b:Memory {id: 'm1'}) CREATE (a)-[:FOLLOWS]->(b);\nMATCH (a:Memory {id: 'm3'}), (b:Memory {id: 'm2'}) CREATE (a)-[:FOLLOWS]->(b);\n```",
+   "stop_reason": "end_turn",
+   "statements": 12,
+   "accepted": [],
+   "refused": "CREATE (:Memory {id: 'm1', content: 'Kim likes green tea', observed_at: '2026-03-01T08:00:00'})",
+   "error": "NotSupportedError: not supported yet (write.create.node): no node table has the label (:Memory). Run: CREATE NODE TABLE Memory(id STRING, content STRING, observed_at STRING, PRIMARY KEY (id)); then this statement again",
+   "feedback": "These statements were accepted and have run:\n(none)\n\nThis statement was refused:\nCREATE (:Memory {id: 'm1', content: 'Kim likes green tea', observed_at: '2026-03-01T08:00:00'});\n\nThe error was:\nNotSupportedError: not supported yet (write.create.node): no node table has the label (:Memory). Run: CREATE NODE TABLE Memory(id STRING, content STRING, observed_at STRING, PRIMARY KEY (id)); then this statement again\n\nReply with the statements still to run, in one code block, each ending with a semicolon."
+  },
+  {
+   "text": "The error says node tables must be declared before nodes can be created, so this declares `Memory` as suggested and `Entity` in the same way. I've also declared the two relationship tables. The error didn't mention those, so their syntax is my assumption based on the node table form.\n\n```cypher\nCREATE NODE TABLE Memory(id STRING, content STRING, observed_at STRING, PRIMARY KEY (id));\nCREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name));\nCREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE);\nCREATE REL TABLE FOLLOWS(FROM Memory TO Memory);\nCREATE (:Memory {id: 'm1', content: 'Kim likes green tea', observed_at: '2026-03-01T08:00:00'});\nCREATE (:Memory {id: 'm2', content: 'Kim moved to Busan', observed_at: '2026-04-12T18:30:00'});\nCREATE (:Memory {id: 'm3', content: 'Kim bought green tea in Busan', observed_at: '2026-05-02T11:15:00'});\nCREATE (:Entity {name: 'Kim', kind: 'person'});\nCREATE (:Entity {name: 'green tea', kind: 'drink'});\nCREATE (:Entity {name: 'Busan', kind: 'city'});\nMATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'Kim'}) CREATE (m)-[:MENTIONS {confidence: 0.9}]->(e);\nMATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'green tea'}) CREATE (m)-[:MENTIONS {confidence: 0.8}]->(e);\nMATCH (m:Memory {id: 'm2'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.95}]->(e);\nMATCH (m:Memory {id: 'm3'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.7}]->(e);\nMATCH (a:Memory {id: 'm2'}), (b:Memory {id: 'm1'}) CREATE (a)-[:FOLLOWS]->(b);\nMATCH (a:Memory {id: 'm3'}), (b:Memory {id: 'm2'}) CREATE (a)-[:FOLLOWS]->(b);\n```",
+   "stop_reason": "end_turn",
+   "statements": 16,
+   "accepted": [
+    "CREATE NODE TABLE Memory(id STRING, content STRING, observed_at STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Entity(name STRING, kind STRING, PRIMARY KEY (name))",
+    "CREATE REL TABLE MENTIONS(FROM Memory TO Entity, confidence DOUBLE)",
+    "CREATE REL TABLE FOLLOWS(FROM Memory TO Memory)",
+    "CREATE (:Memory {id: 'm1', content: 'Kim likes green tea', observed_at: '2026-03-01T08:00:00'})",
+    "CREATE (:Memory {id: 'm2', content: 'Kim moved to Busan', observed_at: '2026-04-12T18:30:00'})",
+    "CREATE (:Memory {id: 'm3', content: 'Kim bought green tea in Busan', observed_at: '2026-05-02T11:15:00'})",
+    "CREATE (:Entity {name: 'Kim', kind: 'person'})",
+    "CREATE (:Entity {name: 'green tea', kind: 'drink'})",
+    "CREATE (:Entity {name: 'Busan', kind: 'city'})",
+    "MATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'Kim'}) CREATE (m)-[:MENTIONS {confidence: 0.9}]->(e)",
+    "MATCH (m:Memory {id: 'm1'}), (e:Entity {name: 'green tea'}) CREATE (m)-[:MENTIONS {confidence: 0.8}]->(e)",
+    "MATCH (m:Memory {id: 'm2'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.95}]->(e)",
+    "MATCH (m:Memory {id: 'm3'}), (e:Entity {name: 'Busan'}) CREATE (m)-[:MENTIONS {confidence: 0.7}]->(e)",
+    "MATCH (a:Memory {id: 'm2'}), (b:Memory {id: 'm1'}) CREATE (a)-[:FOLLOWS]->(b)",
+    "MATCH (a:Memory {id: 'm3'}), (b:Memory {id: 'm2'}) CREATE (a)-[:FOLLOWS]->(b)"
+   ],
+   "refused": null,
+   "error": null
+  }
+ ],
+ "check": {
+  "success": true,
+  "wanted": 12,
+  "missing": [],
+  "extra": [],
+  "query_errors": []
+ }
+}

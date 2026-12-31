@@ -1,0 +1,51 @@
+{
+ "engine": "0ea9017e457516f4a761bd794917e5529b5f510f",
+ "model": "claude-haiku-5-5",
+ "task": "documents",
+ "sample": 0,
+ "system": "You write Cypher for a database. Reply with the statements in one code block, each ending with a semicolon. The statements are run one at a time, in order.",
+ "prompt": "Write the Cypher that stores these facts in an empty HumemDB database. Use exactly these labels, relationship types, and property names.\n\nNodes:\n- Author: id = 1, name = Rina\n- Author: id = 2, name = Sol\n- Document: uuid = d-1, title = Trip notes, created_at = 2026-01-05T09:00:00\n- Document: uuid = d-2, title = Budget, created_at = 2026-02-10T14:30:00\n- Tag: label = travel\n- Tag: label = finance\n\nRelationships:\n- WROTE from the Author with id = 1 to the Document with uuid = d-1\n- WROTE from the Author with id = 2 to the Document with uuid = d-2\n- TAGGED from the Document with uuid = d-1 to the Tag with label = travel, weight = 5\n- TAGGED from the Document with uuid = d-2 to the Tag with label = finance, weight = 3\n- TAGGED from the Document with uuid = d-2 to the Tag with label = travel, weight = 1",
+ "answers": [
+  {
+   "text": "```cypher\nCREATE (:Author {id: 1, name: 'Rina'});\nCREATE (:Author {id: 2, name: 'Sol'});\nCREATE (:Document {uuid: 'd-1', title: 'Trip notes', created_at: '2026-01-05T09:00:00'});\nCREATE (:Document {uuid: 'd-2', title: 'Budget', created_at: '2026-02-10T14:30:00'});\nCREATE (:Tag {label: 'travel'});\nCREATE (:Tag {label: 'finance'});\nMATCH (a:Author {id: 1}), (d:Document {uuid: 'd-1'}) CREATE (a)-[:WROTE]->(d);\nMATCH (a:Author {id: 2}), (d:Document {uuid: 'd-2'}) CREATE (a)-[:WROTE]->(d);\nMATCH (d:Document {uuid: 'd-1'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 5}]->(t);\nMATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'finance'}) CREATE (d)-[:TAGGED {weight: 3}]->(t);\nMATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 1}]->(t);\n```",
+   "stop_reason": "end_turn",
+   "statements": 11,
+   "accepted": [],
+   "refused": "CREATE (:Author {id: 1, name: 'Rina'})",
+   "error": "NotSupportedError: not supported yet (write.create.node): no node table has the label (:Author). Run: CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id)); then this statement again",
+   "feedback": "These statements were accepted and have run:\n(none)\n\nThis statement was refused:\nCREATE (:Author {id: 1, name: 'Rina'});\n\nThe error was:\nNotSupportedError: not supported yet (write.create.node): no node table has the label (:Author). Run: CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id)); then this statement again\n\nReply with the statements still to run, in one code block, each ending with a semicolon."
+  },
+  {
+   "text": "```cypher\nCREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id));\nCREATE NODE TABLE Document(uuid STRING, title STRING, created_at STRING, PRIMARY KEY (uuid));\nCREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label));\nCREATE REL TABLE WROTE(FROM Author TO Document);\nCREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64);\nCREATE (:Author {id: 1, name: 'Rina'});\nCREATE (:Author {id: 2, name: 'Sol'});\nCREATE (:Document {uuid: 'd-1', title: 'Trip notes', created_at: '2026-01-05T09:00:00'});\nCREATE (:Document {uuid: 'd-2', title: 'Budget', created_at: '2026-02-10T14:30:00'});\nCREATE (:Tag {label: 'travel'});\nCREATE (:Tag {label: 'finance'});\nMATCH (a:Author {id: 1}), (d:Document {uuid: 'd-1'}) CREATE (a)-[:WROTE]->(d);\nMATCH (a:Author {id: 2}), (d:Document {uuid: 'd-2'}) CREATE (a)-[:WROTE]->(d);\nMATCH (d:Document {uuid: 'd-1'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 5}]->(t);\nMATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'finance'}) CREATE (d)-[:TAGGED {weight: 3}]->(t);\nMATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 1}]->(t);\n```",
+   "stop_reason": "end_turn",
+   "statements": 16,
+   "accepted": [
+    "CREATE NODE TABLE Author(id INT64, name STRING, PRIMARY KEY (id))",
+    "CREATE NODE TABLE Document(uuid STRING, title STRING, created_at STRING, PRIMARY KEY (uuid))",
+    "CREATE NODE TABLE Tag(label STRING, PRIMARY KEY (label))",
+    "CREATE REL TABLE WROTE(FROM Author TO Document)",
+    "CREATE REL TABLE TAGGED(FROM Document TO Tag, weight INT64)",
+    "CREATE (:Author {id: 1, name: 'Rina'})",
+    "CREATE (:Author {id: 2, name: 'Sol'})",
+    "CREATE (:Document {uuid: 'd-1', title: 'Trip notes', created_at: '2026-01-05T09:00:00'})",
+    "CREATE (:Document {uuid: 'd-2', title: 'Budget', created_at: '2026-02-10T14:30:00'})",
+    "CREATE (:Tag {label: 'travel'})",
+    "CREATE (:Tag {label: 'finance'})",
+    "MATCH (a:Author {id: 1}), (d:Document {uuid: 'd-1'}) CREATE (a)-[:WROTE]->(d)",
+    "MATCH (a:Author {id: 2}), (d:Document {uuid: 'd-2'}) CREATE (a)-[:WROTE]->(d)",
+    "MATCH (d:Document {uuid: 'd-1'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 5}]->(t)",
+    "MATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'finance'}) CREATE (d)-[:TAGGED {weight: 3}]->(t)",
+    "MATCH (d:Document {uuid: 'd-2'}), (t:Tag {label: 'travel'}) CREATE (d)-[:TAGGED {weight: 1}]->(t)"
+   ],
+   "refused": null,
+   "error": null
+  }
+ ],
+ "check": {
+  "success": true,
+  "wanted": 11,
+  "missing": [],
+  "extra": [],
+  "query_errors": []
+ }
+}

@@ -194,6 +194,7 @@ impl Reads {
             Clause::Match { filter, .. } => filter.iter().for_each(|e| self.read(e)),
             Clause::Unwind { list, var } => self.element(*var, list),
             Clause::Project(p) => self.project(p),
+            Clause::Dijkstra(d) => d.filter.iter().for_each(|e| self.read(e)),
             Clause::Search(s) => {
                 self.read(&s.query);
                 [&s.limit, &s.filter, &s.prefilter]

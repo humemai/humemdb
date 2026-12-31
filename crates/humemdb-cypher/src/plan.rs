@@ -24,6 +24,9 @@ use crate::syntax::{self, Span};
 use crate::temporal::Form;
 use crate::{Error, VectorType};
 
+mod dijkstra;
+pub use dijkstra::Neighbours;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Plan {
     /// One row and no columns.
@@ -112,6 +115,15 @@ pub enum Plan {
         reach: Box<ReachPlan>,
         alias: String,
     },
+    /// Each row of `input` with the minimum total cost between two of its nodes, as the column
+    /// `weight` of `alias`; no row when no path leads there (`CALL apoc.algo.dijkstra`, #1179).
+    Cheapest {
+        input: Box<Plan>,
+        neighbours: Box<Neighbours>,
+        /// The state of the start, then the state of the end.
+        args: Vec<SExpr>,
+        alias: String,
+    },
     /// The paths of a variable-length pattern without an upper bound (#939), as a table with the
     /// columns `s1..sN` (the key of the node a path starts at), `k1..kN` (the key of the node it
     /// ends at), `d` (its length), and `u` (the relationships it holds).
@@ -193,6 +205,7 @@ pub fn may_scan(plan: &Plan) -> bool {
             | Plan::Unwind { .. }
             | Plan::Search { .. }
             | Plan::Reach { .. }
+            | Plan::Cheapest { .. }
             | Plan::Walk { .. } => s.other = true,
         }
     }
@@ -2269,6 +2282,7 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
+                Clause::Dijkstra(d) => self.dijkstra(rel, d)?,
                 Clause::Subquery {
                     clauses,
                     per_row: false,

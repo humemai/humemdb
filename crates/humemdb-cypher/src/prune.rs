@@ -29,6 +29,7 @@ pub(crate) fn parts(p: &mut Plan) -> (Vec<&mut SExpr>, Vec<&mut Plan>) {
             left, right, on, ..
         } => (vec![on], vec![left.as_mut(), right.as_mut()]),
         Plan::Unwind { input, list, .. } => (vec![list], vec![input.as_mut()]),
+        Plan::Cheapest { input, args, .. } => (args.iter_mut().collect(), vec![input.as_mut()]),
         Plan::Filter { input, predicate } => (vec![predicate], vec![input.as_mut()]),
         Plan::Project { input, items, .. } => (
             items.iter_mut().map(|(e, _)| e).collect(),

@@ -19,6 +19,9 @@ use crate::{Error, Message, Semantic, VectorType};
 
 pub use crate::syntax::ast::{BinaryOp, Length, UnaryOp};
 
+mod dijkstra;
+pub use dijkstra::Dijkstra;
+
 /// An index into [`Bound::vars`].
 pub type VarId = usize;
 
@@ -250,6 +253,8 @@ pub enum Clause {
     Project(Projection),
     /// `CALL db.index.fulltext.queryNodes(..)` or `CALL db.index.vector.queryNodes(..)`.
     Search(Search),
+    /// `CALL apoc.algo.dijkstra`: see [`Dijkstra`].
+    Dijkstra(Dijkstra),
     /// One `CREATE` clause: its new nodes and relationships, each in the order written.
     Create {
         nodes: Vec<NewNode>,
@@ -2790,6 +2795,9 @@ impl Resolver<'_> {
     /// index's node table, and the score a float.
     fn call_clause(&mut self, c: &ast::Call) -> Result<Clause, Error> {
         let p = c.procedure.text.as_str();
+        if p == "apoc.algo.dijkstra" {
+            return self.dijkstra_clause(c);
+        }
         let fulltext = p == "db.index.fulltext.queryNodes";
         let rel = p == "db.index.vector.queryRelationships";
         if !fulltext && !rel && p != "db.index.vector.queryNodes" {
@@ -6387,6 +6395,7 @@ fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
                     .flatten()
                     .any(m)
         }
+        Clause::Dijkstra(d) => d.start == v || d.end == v || d.filter.as_ref().is_some_and(m),
         Clause::Delete { targets, .. } => targets.iter().any(|t| t.var == v),
         Clause::Create {
             nodes,

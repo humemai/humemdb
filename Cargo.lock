@@ -990,6 +990,7 @@ version = "0.10.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
+ "rusqlite",
  "serde_json",
 ]
 

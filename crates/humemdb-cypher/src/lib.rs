@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+pub mod dijkstra;
 pub mod functions;
 pub mod graph_ddl;
 pub mod graph_schema;

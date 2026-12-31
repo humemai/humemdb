@@ -499,6 +499,20 @@ impl Renderer {
                     format!("{l} JOIN {t}")
                 }
             }
+            Plan::Cheapest {
+                input,
+                neighbours,
+                args,
+                alias,
+            } => {
+                let l = self.from(input, wheres);
+                let t = self.cheapest(neighbours, args, alias);
+                if l.is_empty() {
+                    t
+                } else {
+                    format!("{l} JOIN {t}")
+                }
+            }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
                 let unions = crate::plan::union_aliases(input);
@@ -519,6 +533,53 @@ impl Renderer {
             }
             other => format!("({}) AS {}", self.select(other), quote("s")),
         }
+    }
+
+    /// The search of `apoc.algo.dijkstra`: the table function of [`crate::dijkstra`], with the
+    /// statement that reads the relationships out of the state `?1 .. ?N+1` as its first
+    /// argument.
+    fn cheapest(&self, n: &crate::plan::Neighbours, args: &[SExpr], alias: &str) -> String {
+        let steps: Vec<String> = n
+            .edges
+            .iter()
+            .map(|(e, weight)| {
+                let mut columns = vec![format!("{} AS \"t\"", e.to_label)];
+                columns.extend((0..n.width).map(|j| {
+                    let value = e.to.get(j).map_or_else(|| "NULL".to_owned(), |c| quote(c));
+                    format!("{value} AS {}", quote(&format!("k{}", j + 1)))
+                }));
+                columns.push(format!("{} AS \"w\"", quote(weight)));
+                let mut tests = vec![format!("?1 = {}", e.from_label)];
+                tests.extend(
+                    e.from
+                        .iter()
+                        .enumerate()
+                        .map(|(j, c)| format!("{} = ?{}", quote(c), j + 2)),
+                );
+                tests.extend(e.to.iter().map(|c| format!("{} IS NOT NULL", quote(c))));
+                format!(
+                    "SELECT {} FROM {} WHERE {}",
+                    columns.join(", "),
+                    quote(&e.table),
+                    tests.join(" AND ")
+                )
+            })
+            .collect();
+        // no type of the mapping is listed: no relationship leaves a node
+        let neighbours = if steps.is_empty() {
+            let nulls = vec!["NULL"; n.width + 2].join(", ");
+            format!("SELECT {nulls} WHERE 0")
+        } else {
+            steps.join(" UNION ALL ")
+        };
+        let args: Vec<String> = args.iter().map(|a| self.expr(a)).collect();
+        format!(
+            "{}('{}', {}) AS {}",
+            crate::dijkstra::FUNCTION,
+            neighbours.replace('\'', "''"),
+            args.join(", "),
+            quote(alias)
+        )
     }
 
     /// The paths of a pattern as one recursive statement (see

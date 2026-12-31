@@ -800,16 +800,19 @@ impl<'a> Planner<'a> {
 
     /// The rewrites of a finished plan, and the limit of tables in one join.
     fn prune(&mut self, plan: &mut Plan) -> Result<(), Error> {
-        crate::prune::columns(plan);
+        let has_exists = crate::prune::columns(plan);
         crate::prune::joins(plan, std::mem::take(&mut self.stand_ins));
-        let keys: BTreeSet<(String, String)> = self
-            .m
-            .nodes
-            .iter()
-            .filter(|n| n.key.len() == 1)
-            .map(|n| (n.table.clone(), n.key[0].clone()))
-            .collect();
-        crate::prune::same_row(plan, &keys);
+        // Join elimination substitutes columns and never introduces an EXISTS.
+        if has_exists {
+            let keys = self
+                .m
+                .nodes
+                .iter()
+                .filter(|n| n.key.len() == 1)
+                .map(|n| (n.table.clone(), n.key[0].clone()))
+                .collect();
+            crate::prune::same_row(plan, &keys);
+        }
         crate::prune::passed_collations(plan);
         if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
             return Err(self.too_many_tables());

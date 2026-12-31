@@ -197,6 +197,30 @@ fn compound_sort_column(e: &Expr<'_>, cols: &[Col], later: &[Vec<String>]) -> R<
     })
 }
 
+/// Whether the first part has the column `name` under another alias too, as `SELECT g AS k, g` does. SQLite takes
+/// `ORDER BY g` as an alias, and else as the first result column that holds the expression `g`, which may be `k`.
+fn under_another_alias(first: &OneSelect<'_>, name: &str) -> bool {
+    let OneSelect::Select { columns, .. } = first else {
+        return false;
+    };
+    let mut other = false;
+    for c in columns.iter() {
+        if let ResultColumn::Expr(e, Some(alias)) = c {
+            if name_of(alias_name(alias).0) == name {
+                return false;
+            }
+            other |= match unbracketed(e) {
+                Expr::Id(i) => name_of(i.0) == name,
+                Expr::Name(n) | Expr::Qualified(_, n) | Expr::DoublyQualified(_, _, n) => {
+                    name_of(n.0) == name
+                }
+                _ => false,
+            };
+        }
+    }
+    other
+}
+
 /// Whether DuckDB may give another column of the subquery the name `name`: it calls a second `id` `id_1`, and a column
 /// that was called `id_1` then `id_1_1`.
 fn renamed_to(name: &str, cols: &[Col]) -> bool {
@@ -817,6 +841,9 @@ impl Walk<'_> {
                 let at = compound_sort_column(&t.expr, &cols, &later)?;
                 if !matches!(t.expr, Expr::Literal(_)) && !surely_named(&s.body.select, at - 1) {
                     return Err("`ORDER BY` of a compound SELECT by a column that SQLite may not find by its name in the first part, over a join".into());
+                }
+                if lone_name(&t.expr).is_some_and(|n| under_another_alias(&s.body.select, &n)) {
+                    return Err("`ORDER BY` of a compound SELECT by a column that the first part also has under another alias: SQLite sorts by the first of them".into());
                 }
                 terms.push(sorted(at.to_string(), t));
             }

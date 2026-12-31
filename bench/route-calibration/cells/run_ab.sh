@@ -80,7 +80,7 @@ fi
 # a claim without a reading of the throttle counter is not a result
 throttle_ms() {
     local v
-    v="$(tail -n 1 "$HUMEMOPS_RUN_SAMPLES" | grep -o '"throttle_ms": *[0-9]*' | grep -o '[0-9]*$')" \
+    v="$(tail -n 1 "$HUMEMOPS_RUN_SAMPLES" | grep -o '"throttle_ms": *[0-9][0-9]*' | grep -o '[0-9][0-9]*$')" \
         || { echo "cannot read throttle_ms from $HUMEMOPS_RUN_SAMPLES" >&2; return 2; }
     printf '%s\n' "$v"
 }

@@ -15,7 +15,7 @@ uv run python report.py results/audit-NAME [--over 1.25] [--defaults]
 
 Use `--only point` to compare distinct literal queries with one parameterized query on the same keys and columns. A third case runs the literal SQL from `explain` through both SQL APIs. Both connections read every key with a bound parameter before the first sample. Input text, plan extraction, and checks of every key are outside the clock. These are separate calls with different execution paths. Subtracting their timings cannot isolate compiler time.
 
-To time compilation alone, run the [compiler example](../../../crates/humemdb-cypher/examples/compile_point.rs) from the repository root. It builds the mapping and query strings once, warms up on the literal statements, then times each call to `compile` in ten passes. The JSON contains the statements and per-call nanoseconds in input order. Check the SQL against SQLite outside the timed process.
+To time compilation alone, run the [compiler example](../../../crates/humemdb-cypher/examples/compile_point.rs) from the repository root. It uses one node table with scalar properties. This exercises column checks during planning without a vector index. It builds the mapping and query strings once, warms up on the literal statements, then times each call to `compile` in ten passes. The JSON contains the statements and per-call nanoseconds in input order. Check the SQL against SQLite outside the timed process.
 
 ```sh
 cargo run --locked --release -p humemdb-cypher --example compile_point > point.json

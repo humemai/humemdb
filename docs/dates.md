@@ -165,7 +165,7 @@ for row in conn.cypher(
 review 2026-03-01
 ```
 
-A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that does not depend on the row (a literal, a parameter, `date()`, or one of these plus or minus a duration) searches the index of the column. Like any comparison of the column, it needs the [index of the standard form](#the-first-comparison-is-refused).
+A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that does not depend on the row (a literal, a parameter, `date()`, or one of these plus or minus a duration) searches the index of the column. For a label mapped to one table, a simple `WITH` can pass a date literal or parameter to `MATCH` and keep that range, as in `WITH date('2026-03-01') AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.name AS name`. Like any comparison of the column, it needs the [index of the standard form](#the-first-comparison-is-refused).
 
 - `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
 - The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).

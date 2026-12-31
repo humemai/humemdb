@@ -2270,7 +2270,7 @@ impl Planner<'_> {
         let endpoints_only = filter.is_none();
         // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
         // form of one, which an index of the filtered column can serve (#882)
-        let filter = for_where(&and(tests), false, &[]);
+        let filter = for_where(&and(tests), &Plan::Unit, &[]);
         Ok(Selection {
             alias,
             filter,
@@ -2433,7 +2433,7 @@ impl Planner<'_> {
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)
-            on.extend(f.map(|f| for_where(&f, over_union(&m), &union_aliases(&m))));
+            on.extend(f.map(|f| for_where(&f, &m, &union_aliases(&m))));
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -8085,9 +8085,9 @@ pub(crate) fn over_union(p: &Plan) -> bool {
 /// a user's `CASE` too, is left as it is.
 ///
 /// A guard that stays gets an [`index_bound`] beside the other terms where it can have one (#900).
-pub(crate) fn for_where(e: &SExpr, over_union: bool, unions: &[&str]) -> SExpr {
+pub(crate) fn for_where(e: &SExpr, input: &Plan, unions: &[&str]) -> SExpr {
     let mut bounds = Vec::new();
-    let e = where_terms(e, over_union, unions, &mut bounds);
+    let e = where_terms(e, input, unions, &mut bounds);
     // SQLite seeks by the first bound of a side that it reads, so a bound that the statement
     // gives as it is (`m.created > $cursor`) stays the one it takes: the added bounds go after
     // every other term, those that are computed last. The arms of a `UNION ALL` subquery read
@@ -8117,31 +8117,31 @@ pub(crate) fn for_where(e: &SExpr, over_union: bool, unions: &[&str]) -> SExpr {
 
 /// [`for_where`] without the index bounds, which go to `bounds`; each side of an `OR` keeps its
 /// own.
-fn where_terms(e: &SExpr, over_union: bool, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
+fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
     match e {
         SExpr::Binary(SqlOp::And, a, b) => {
-            let a = where_terms(a, over_union, unions, bounds);
-            let b = where_terms(b, over_union, unions, bounds);
+            let a = where_terms(a, input, unions, bounds);
+            let b = where_terms(b, input, unions, bounds);
             SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
         }
         SExpr::Binary(SqlOp::Eq | SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge, _, _) => {
-            bounds.extend(date_bounds(e));
+            bounds.extend(date_bounds(e, input));
             e.clone()
         }
         SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
             SqlOp::Or,
-            Box::new(for_where(a, over_union, unions)),
-            Box::new(for_where(b, over_union, unions)),
+            Box::new(for_where(a, input, unions)),
+            Box::new(for_where(b, input, unions)),
         ),
         SExpr::NumberGuard(guard, then) => {
-            let then = where_terms(then, over_union, unions, bounds);
+            let then = where_terms(then, input, unions, bounds);
             if cannot_fail(&then) && cannot_fail(guard) {
                 let test = Box::new(unindexed(guard));
                 // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in
                 // reverse order and keeps the original in the outer query, so the test written
                 // last runs first on every row of an arm: the test goes first here, and the
                 // comparison runs first in the arms (#432)
-                let (first, second) = if over_union {
+                let (first, second) = if over_union(input) {
                     (test, Box::new(then))
                 } else {
                     (Box::new(then), test)
@@ -8200,11 +8200,38 @@ fn index_bound(then: &SExpr) -> Option<SExpr> {
     Some(SExpr::Binary(op, row.clone(), Box::new(bound)))
 }
 
+/// Follow a WITH alias back to a single parameter (#974). Keep the projected column in
+/// the comparison so join planning, grouping, and sorting still see the original expression.
+fn projected_parameter(input: &Plan, e: &SExpr) -> bool {
+    let SExpr::Column { alias, name } = e else {
+        return false;
+    };
+    match input {
+        Plan::Derived {
+            input,
+            alias: table,
+        } if table == alias => {
+            let mut p = input.as_ref();
+            while let Plan::Sort { input, .. } | Plan::Limit { input, .. } = p {
+                p = input;
+            }
+            let Plan::Project { input, items, .. } = p else {
+                return false;
+            };
+            items.iter().any(|(value, key)| {
+                key == name
+                    && (matches!(value, SExpr::Param(_)) || projected_parameter(input, value))
+            })
+        }
+        _ => false,
+    }
+}
+
 /// For a comparison of `date(column)` with a date that reads no row: the same range on the
 /// column itself, which its index serves (#966). It stands beside the comparison, which
 /// decides. The standard form of a date or datetime starts with its date, and `d || 'U'` comes
 /// after `d` followed by any time of day (`T...`) and before the next day.
-fn date_bounds(e: &SExpr) -> Vec<SExpr> {
+fn date_bounds(e: &SExpr, input: &Plan) -> Vec<SExpr> {
     let SExpr::Binary(op, a, b) = e else {
         return Vec::new();
     };
@@ -8230,7 +8257,27 @@ fn date_bounds(e: &SExpr) -> Vec<SExpr> {
         _ => return Vec::new(),
     };
     if !given(day) {
-        return Vec::new();
+        // Only add a join bound for a direct, single-table MATCH after WITH.
+        // Through a UNION ALL or DISTINCT SQLite may test the range before
+        // date(), hiding a type error in a dynamic property.
+        let Plan::Join {
+            left,
+            right,
+            outer: false,
+            ..
+        } = input
+        else {
+            return Vec::new();
+        };
+        let Plan::Derived { input, alias } = right.as_ref() else {
+            return Vec::new();
+        };
+        if !matches!(&column, SExpr::Column { alias: a, .. } if a == alias)
+            || !matches!(input.as_ref(), Plan::Project { input, .. } if matches!(**input, Plan::Scan { .. }))
+            || !projected_parameter(left, day)
+        {
+            return Vec::new();
+        }
     }
     let bound = |op, value: SExpr| SExpr::Binary(op, Box::new(column.clone()), Box::new(value));
     let day = (**day).clone();

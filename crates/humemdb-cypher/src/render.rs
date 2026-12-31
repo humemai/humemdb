@@ -497,9 +497,8 @@ impl Renderer {
             }
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
-                let over_union = crate::plan::over_union(input);
                 let unions = crate::plan::union_aliases(input);
-                wheres.push(self.expr(&crate::plan::for_where(predicate, over_union, &unions)));
+                wheres.push(self.expr(&crate::plan::for_where(predicate, input, &unions)));
                 f
             }
             Plan::Derived { input, alias } => {

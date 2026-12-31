@@ -96,6 +96,17 @@ fn a_dynamic_property_that_is_not_declared_counts_for_date() {
         let error = db.cypher(query, &[]).unwrap_err().to_string();
         assert!(error.contains("TypeError"), "{query}: {error}");
     }
+    // A range check must not hide a type error in a dynamic branch of the label.
+    db.execute(&index_ddl("a", "d", Form::Date), &[]).unwrap();
+    for op in ["=", ">", ">="] {
+        for via in ["", "WITH DISTINCT x, d"] {
+            let q = format!(
+                "WITH date('2026-03-01') AS d MATCH (x:N) {via} WHERE date(x.d) {op} d RETURN 1"
+            );
+            let error = db.cypher(&q, &[]).unwrap_err().to_string();
+            assert!(error.contains("TypeError"), "{q}: {error}");
+        }
+    }
     // Only the chosen value has to be a date.
     assert_eq!(
         rows(
@@ -163,4 +174,51 @@ fn a_selected_literal_string_is_not_a_stored_vector() {
             assert!(rows(&db, &q).is_empty(), "{q}");
         }
     }
+}
+
+#[test]
+fn a_date_bound_by_with_keeps_the_index_range() {
+    let db = events();
+    db.execute("CREATE INDEX event_at ON event(at)", &[])
+        .unwrap();
+    db.execute(
+        "INSERT INTO event VALUES (2, NULL, '2026-03-02T00:00:00+00:00')",
+        &[],
+    )
+    .unwrap();
+    let date = Value::Date("2026-03-01".into());
+    for (query, params) in [
+        (
+            "WITH date('2026-03-01') AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.at.day AS day",
+            vec![],
+        ),
+        (
+            "WITH $day AS d WITH d AS next MATCH (e:Event) WHERE next = date(e.at) RETURN e.at.day AS day",
+            vec![("day", date.clone())],
+        ),
+    ] {
+        assert_eq!(
+            db.cypher(query, &params).unwrap().to_values(),
+            [[Value::Integer(1)]]
+        );
+        let explain = db.explain(query, &params).unwrap();
+        let step = explain.steps.iter().find(|s| s.kind == "query").unwrap();
+        let sql = step.sql.as_deref().unwrap();
+        let plan = db
+            .query(
+                &format!("EXPLAIN QUERY PLAN {sql}"),
+                &vec![date.clone(); step.parameters.len()],
+            )
+            .unwrap();
+        let plan = format!("{:?}", plan.to_values());
+        assert!(plan.contains("event_at (at>? AND at<?)"), "{query}: {plan}");
+    }
+    // A row-dependent WITH value still changes from one input row to the next.
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (a:Event) WITH date(a.at) AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.at.day AS day ORDER BY day"
+        ),
+        [[Value::Integer(1)], [Value::Integer(2)]]
+    );
 }

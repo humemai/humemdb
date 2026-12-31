@@ -279,10 +279,11 @@ impl Nearest<'_> {
     }
 
     /// No rescoring: the `k` rows that come first by their codes, in that order, read for their distances only. The rows held
-    /// already have no code in the walk (they were written since): each goes before the first of the others that is no nearer.
+    /// already have no code in the walk (they were written since): each takes the place of the farthest where it is nearer than
+    /// that one, and goes before the first that is no nearer than it.
     fn coded(self, conn: &Connection, found: Vec<(f32, i64)>) -> Result<Vec<(f64, i64)>> {
         let (query, meta, k) = (self.query, self.meta, self.k);
-        let mut written = self.found().into_iter().peekable();
+        let written = self.found();
         let mut q = conn.prepare_cached(&meta.row_sql())?;
         let mut picked = Vec::new();
         for (_, id) in found {
@@ -297,14 +298,25 @@ impl Nearest<'_> {
                 })
                 .optional()?;
             // a row that is gone, or whose vector is NULL now, is no answer
-            let Some(Some(d)) = d else { continue };
-            while let Some(w) = written.next_if(|w| w.0 <= d) {
-                picked.push(w);
+            if let Some(Some(d)) = d {
+                picked.push((d, id));
             }
-            picked.push((d, id));
         }
-        picked.extend(written);
-        picked.truncate(k);
+        for w in written {
+            if picked.len() >= k {
+                let farthest = picked
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+                match farthest {
+                    Some((at, far)) if w.0 < far.0 => picked.remove(at),
+                    // the written rows come nearest first: no other is nearer
+                    _ => break,
+                };
+            }
+            let at = picked.iter().position(|p| w.0 <= p.0);
+            picked.insert(at.unwrap_or(picked.len()), w);
+        }
         Ok(picked)
     }
 
@@ -689,7 +701,10 @@ mod tests {
         };
         assert_eq!(coded(3, &[]), [(5.0, 5), (3.0, 3), (4.0, 4)]);
         // rows written since have no codes: they are placed by their distances
-        assert_eq!(coded(3, &[1]), [(1.0, 1), (5.0, 5), (3.0, 3)]);
+        assert_eq!(coded(3, &[1]), [(1.0, 1), (3.0, 3), (4.0, 4)]);
+        // the farthest gives way, not the last
+        assert_eq!(coded(2, &[4]), [(3.0, 3), (4.0, 4)]);
+        assert_eq!(coded(3, &[1, 2]), [(1.0, 1), (2.0, 2), (3.0, 3)]);
         assert_eq!(coded(3, &[100]), [(5.0, 5), (3.0, 3), (4.0, 4)]);
         assert_eq!(coded(9, &[100]).last(), Some(&(100.0, 100)));
     }

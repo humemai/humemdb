@@ -14,6 +14,7 @@ The list of every feature, with its id, is the [support matrix](https://github.c
 | Pipelines | `WITH`, `UNWIND`, `CASE`, parameters `$name`, [`UNION` and `UNION ALL`](#union-and-union-all) of reads |
 | Aggregation | `count`, `sum`, `avg`, `min`, `max`, `collect` |
 | Search | `CALL db.index.fulltext.queryNodes` and `CALL db.index.vector.queryNodes`, and `MATCH (n:Label) SEARCH n IN (VECTOR INDEX name FOR $vector WHERE filter LIMIT k) SCORE AS s`, whose `k` hits are the nearest of the rows that pass the filter ([how](#a-filter-inside-a-vector-search)) |
+| Schema | labels, relationship types, and properties from the mapping, `CALL apoc.meta.data() YIELD ...` ([how](#the-schema-with-apocmetadata)) |
 | Values | a column of numbers that holds text gives Neo4j's answer for orderings, `ORDER BY`, `min`, `max`, `sum`, and `avg` ([the table](mapping.md#a-column-of-numbers-that-holds-text)); a list or a datetime passed as text is refused with the form to write instead ([a list column](mapping.md#a-list-column), [dates](dates.md)) |
 | Functions | `coalesce`, `toInteger`, `toFloat`, `toString`, `size`, `head`, `abs`, `floor`, `round`, `substring`, `toUpper`, `toLower`, `trim`, `replace`, `split`, `id`, `elementId`, `labels`, `type`, `keys`, `properties`, `startNode`, `endNode` |
 
@@ -669,6 +670,58 @@ print(memory.execute("SELECT a, b, since FROM knows").fetchall())
 
 Two writers cannot both make one relationship, for the reason that they cannot both create one node.
 
+## The schema, with apoc.meta.data
+
+LlamaIndex reads the schema of a graph with `CALL apoc.meta.data`, by the name APOC gives the procedure. HumemDB answers it from the [mapping](mapping.md) and the column types, so it reads no rows of your tables. It is on the development branch.
+
+```python
+library = humemdb.connect(":memory:")
+library.executescript(
+    """
+    CREATE TABLE author(id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE book(id INTEGER PRIMARY KEY, title TEXT);
+    CREATE TABLE wrote(
+        author_id INTEGER REFERENCES author(id),
+        book_id INTEGER REFERENCES book(id),
+        year INTEGER,
+        PRIMARY KEY (author_id, book_id)
+    );
+    """
+)
+result = library.cypher(
+    """
+    CALL apoc.meta.data() YIELD label, other, elementType, type, property
+    RETURN elementType, label, property, type, other
+    """
+)
+for row in result.data():
+    print(*row.values())
+```
+
+```text
+node author id INTEGER []
+node author name STRING []
+node author wrote RELATIONSHIP ['book']
+node book id INTEGER []
+node book title STRING []
+relationship wrote year INTEGER []
+```
+
+| row | `label` | `property` | `type` | `elementType` | `other` |
+|---|---|---|---|---|---|
+| a property of a node | a label of the node | the property | its type | `node` | `[]` |
+| a relationship from a label | the label it starts at | the relationship type | `RELATIONSHIP` | `node` | the labels it ends at |
+| a property of a relationship | the type | the property | its type | `relationship` | `[]` |
+
+- **Order.** By `elementType`, then `label`, then `property`, each in byte order. Where a label has a property and a relationship type of one name, the property comes first. Two calls give the same rows in the same order.
+- **Merged rows.** Tables that share a label, or a relationship type, give one row for each name. Where their columns differ in type, the type is `ANY`, and `other` holds the end labels of all of them.
+- **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column that the mapping does not [declare as a date](mapping.md#dates-lists-and-other-types) is a `FLOAT`.
+- **Differences from Neo4j.** Neo4j lists what the data holds. Here a property or a relationship type with no rows is listed too.
+- **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused.
+- **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES`, and the open graph, keep names in their rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
+
+It only reads: `read_cypher`, a read-only transaction, and the read token of the [server](server.md) run it.
+
 ## Explain
 
 `explain` shows what a statement would do and runs nothing: Python `conn.explain(query, **parameters)` returns a dict, and Rust `Database::explain` an `Explain`. It holds the `access` (`read`, `write`, or `schema`), the parameters, the columns with their types, and the steps in the order they run, each with its `kind`, the `tables` that a write changes, its SQL, and the parameters that SQL binds. A parameter's value is used for its type only, and it never reaches the SQL. The `notices` are the ones that the result would carry and that are known before the statement runs. For a delete they name the `ON DELETE` actions of tables outside the graph that the delete may start, whose work is not part of the statement. The `searches` name each full-text index the statement reads and the tokenizer the catalog records for it, one line each, such as `fulltext index notes_text (tokenizer porter unicode61)`: an index made before `porter unicode61` became the default keeps its old tokenizer, which is why `run` can match `running` on one index and not on another.
@@ -823,7 +876,7 @@ Not supported today:
 - A `UNION` with a part that writes ([what a `UNION` takes](#union-and-union-all))
 - Times of day without a date (`time()`, `localtime()`), time zones by name, temporal values built from a map (`date({year: 2026})`; `datetime({epochMillis: n})` and `datetime({epochSeconds: n})` are [built](dates.md#a-datetime-from-a-number-since-1970)), `truncate()`, and a duration as a value of its own, returned or stored. What is built is in [dates and datetimes](dates.md)
 - Point values
-- `CALL` of any procedure other than the two search procedures below
+- `CALL` of any procedure other than the two search procedures below and [`apoc.meta.data`](#the-schema-with-apocmetadata)
 - `SHOW INDEXES` and `SHOW CONSTRAINTS`
 
 A statement that is wrong, and not only unsupported, raises `ProgrammingError`, for example a syntax error or a missing parameter. A relationship needs a dash on both sides, as in Neo4j: `(a)>(b)`, `(a)->(b)`, `(a)-(b)` and `(a)-[r]>(b)` are syntax errors that name the place of the missing dash (#679).

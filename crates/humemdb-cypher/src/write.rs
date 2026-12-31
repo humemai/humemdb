@@ -2780,6 +2780,7 @@ fn bound_by(clauses: &[Clause]) -> BTreeSet<VarId> {
                 out.insert(*var);
             }
             Clause::Search(s) => out.extend([s.node, s.score]),
+            Clause::MetaData(d) => out.extend(d.yields.iter().map(|(v, _)| *v)),
             Clause::Project(p) => out.extend(p.items.iter().map(|i| i.var)),
             Clause::Create { .. }
             | Clause::Merge { .. }

@@ -17,8 +17,8 @@ use crate::mapping::{
     ValueType,
 };
 use crate::resolve::{
-    Agg, BinaryOp, Bound, Clause, Expr, Func, Path, Projection, RelChoice, Search, Step, Type,
-    UnaryOp, VarId, VarKind, VectorRead,
+    Agg, BinaryOp, Bound, Clause, Expr, Func, MetaData, Path, Projection, RelChoice, Search, Step,
+    Type, UnaryOp, VarId, VarKind, VectorRead,
 };
 use crate::syntax::{self, Span};
 use crate::temporal::Form;
@@ -2269,6 +2269,7 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
+                Clause::MetaData(d) => self.meta_data(rel, d)?,
                 Clause::Subquery {
                     clauses,
                     per_row: false,
@@ -2860,6 +2861,32 @@ impl Planner<'_> {
         };
         Ok(
             match s.filter.as_ref().map(|f| self.value(f)).transpose()? {
+                Some(predicate) => Plan::Filter {
+                    input: Box::new(rel),
+                    predicate,
+                },
+                None => rel,
+            },
+        )
+    }
+
+    /// The rows of `apoc.meta.data`, which are in the statement as one JSON value.
+    fn meta_data(&mut self, rel: Plan, d: &MetaData) -> Result<Plan, Error> {
+        let alias = self.name("m");
+        for &(v, column) in &d.yields {
+            let value = SExpr::Call(
+                SqlFn::JsonGet,
+                vec![col(&alias, "value"), SExpr::Str(format!("$[{column}]"))],
+            );
+            self.cols.insert(v, Layout::value(value));
+        }
+        let rel = Plan::Unwind {
+            input: Box::new(rel),
+            list: SExpr::Str(d.rows.clone()),
+            alias,
+        };
+        Ok(
+            match d.filter.as_ref().map(|f| self.value(f)).transpose()? {
                 Some(predicate) => Plan::Filter {
                     input: Box::new(rel),
                     predicate,

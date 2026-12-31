@@ -563,6 +563,13 @@ pub fn compile_with_types(
             p.reads = reads.remove(&p.name).unwrap_or_default();
         }
         program.searches = searches(&bound, mapping);
+        let checks = procedure_checks(&bound);
+        if !checks.is_empty() {
+            program.steps.splice(0..0, checks);
+            program.direct = None;
+            program.upsert = None;
+            program.relate = None;
+        }
         // a lookup of open nodes by a key is served by an index, made in the transaction of the
         // statement (it rolls back with it), once: a key that has one adds nothing
         if let Some(open) = mapping.open.as_ref().filter(|o| o.writable) {
@@ -634,6 +641,7 @@ pub fn compile_with_types(
             binds: Vec::new(),
         })
         .collect();
+    steps.extend(procedure_checks(&bound));
     steps.push(Step::Query {
         sql,
         binds: planned.binds,
@@ -703,6 +711,25 @@ pub fn compile_with_types(
             });
     }
     Ok(program)
+}
+
+/// The checks of the parameters that a procedure takes.
+fn procedure_checks(bound: &resolve::Bound) -> Vec<Step> {
+    bound
+        .read_clauses()
+        .filter_map(|c| match c {
+            resolve::Clause::MetaData(d) => d.config.as_ref(),
+            _ => None,
+        })
+        .map(|parameter| Step::Check {
+            sql: resolve::config_check(),
+            binds: vec![plan::Bind {
+                parameter: parameter.clone(),
+                json: true,
+                vector: None,
+            }],
+        })
+        .collect()
 }
 
 /// The full-text indexes that `bound` searches, each once, as [`Program::searches`] has them.

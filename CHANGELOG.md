@@ -1,5 +1,6 @@
 # Changes in 0.11.0
 
+- Cypher: `CALL apoc.meta.data() YIELD label, other, elementType, type, property` lists the labels, relationship types, and properties of a declared graph from its mapping, so the six statements LlamaIndex reads it with run unchanged ([how](docs/cypher.md#the-schema-with-apocmetadata), [#1285](https://github.com/humemai/humemdb/issues/1285)). The open graph and `DYNAMIC` columns are refused.
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 - Routing: `SELECT x AS a, x ... UNION ALL ... ORDER BY x` stays on SQLite. The DuckDB copy sorted by the other of the two columns, so with a `LIMIT` it could also return other rows.
 

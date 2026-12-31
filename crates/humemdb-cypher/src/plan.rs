@@ -548,6 +548,9 @@ pub enum SqlFn {
     DateOfColumn,
     /// A value of a numeric column that a sum or an average reads (`functions::NUMBER_ONLY`).
     NumberOnly,
+    /// A text column that holds a JSON object or null: it is the value, else the statement fails
+    /// with the message of the second argument.
+    JsonObjectText,
     /// `functions::TYPE_FAIL` and `functions::REFUSE_SCALAR`.
     TypeFail,
     RefuseScalar,
@@ -1558,7 +1561,8 @@ fn keys_path(keys: &[&str]) -> String {
 }
 
 fn key_path(key: &str) -> String {
-    format!("$.\"{}\"", key.replace('"', "\\\""))
+    let escaped = key.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("$.\"{escaped}\"")
 }
 
 /// `labels()` has no defined order; these come sorted.
@@ -5592,12 +5596,41 @@ impl Planner<'_> {
     /// [`Planner::list`] where a value is taken out of it: a stored value that carries its JSON
     /// type is read as JSON text, so that a string gives null and not `malformed JSON`.
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
+        if let Expr::Prop(v, name) = e
+            && !matches!(self.b.vars[*v].kind, VarKind::Value(_))
+            && self.b.type_of(self.m, e) == Type::String
+        {
+            return self.json_text(*v, name, e);
+        }
         // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
         if matches!(e, Expr::Prop(..) | Expr::Var(_)) && self.b.is_open_key(self.m, e) {
             self.json(e)
         } else {
             self.list(e)
         }
+    }
+
+    /// A text column read as the JSON object it holds (#1325): a value that is no object is an
+    /// error that names the column, where SQLite would give null or name nothing.
+    fn json_text(&mut self, v: VarId, name: &str, e: &Expr) -> Result<SExpr, Error> {
+        // DuckDB does not read JSON text as SQLite does
+        if self.strict {
+            return Err(self.refuse("read.map_list", "read the field on SQLite"));
+        }
+        let column = match self.value(e)? {
+            SExpr::Exact(column, _) => *column,
+            column => column,
+        };
+        let columns = self.b.columns_of(self.m, v, name).join(" or ");
+        Ok(SExpr::Call(
+            SqlFn::JsonObjectText,
+            vec![
+                column,
+                SExpr::Str(format!(
+                    "InvalidArgumentType: {columns} holds text that is not a JSON object, so its fields cannot be read: change that text with SQL, or read it whole"
+                )),
+            ],
+        ))
     }
 
     /// The query vector of a vector search: a list, sent as JSON, or a blob of 32-bit floats (a
@@ -9126,6 +9159,42 @@ pub(crate) fn for_where(e: &SExpr, input: &Plan, unions: &[&str]) -> SExpr {
     }
 }
 
+/// A comparison with a field of a text column, in the form that an expression index on
+/// `json_extract(column, path)` matches: the check of the column is a term of its own before it,
+/// and the comparison reads the column as it is. The check gives null for a null column alone,
+/// where the comparison is not true either.
+fn sargable(e: &SExpr) -> SExpr {
+    let SExpr::Binary(op, a, b) = e else {
+        return e.clone();
+    };
+    let constant = |e: &SExpr| {
+        matches!(
+            e,
+            SExpr::Int(_) | SExpr::Float(_) | SExpr::Str(_) | SExpr::Param(_)
+        )
+    };
+    let field = |e: &SExpr| match e {
+        SExpr::Call(SqlFn::JsonGet, args) => match args.as_slice() {
+            [SExpr::Call(SqlFn::JsonObjectText, checked), path] => Some((
+                SExpr::Call(SqlFn::JsonObjectText, checked.clone()),
+                SExpr::Call(SqlFn::JsonGet, vec![checked[0].clone(), path.clone()]),
+            )),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (check, a, b) = match (field(a), field(b)) {
+        (Some((check, read)), None) if constant(b) => (check, read, (**b).clone()),
+        (None, Some((check, read))) if constant(a) => (check, (**a).clone(), read),
+        _ => return e.clone(),
+    };
+    SExpr::Binary(
+        SqlOp::And,
+        Box::new(SExpr::IsNull(true, Box::new(check))),
+        Box::new(SExpr::Binary(*op, Box::new(a), Box::new(b))),
+    )
+}
+
 /// [`for_where`] without the index bounds, which go to `bounds`; each side of an `OR` keeps its
 /// own.
 fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
@@ -9137,7 +9206,7 @@ fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>
         }
         SExpr::Binary(SqlOp::Eq | SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge, _, _) => {
             bounds.extend(date_bounds(e, input));
-            e.clone()
+            sargable(e)
         }
         SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
             SqlOp::Or,
@@ -9176,6 +9245,13 @@ fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>
 /// stored infinity. A bound that is null for another reason (a null parameter) reads as one that
 /// raised, so the index is walked and the guard keeps no row.
 fn index_bound(then: &SExpr) -> Option<SExpr> {
+    // past the check of a text column that holds a JSON object (`sargable`), which runs before
+    let then = match then {
+        SExpr::Binary(SqlOp::And, check, comparison) if matches!(&**check, SExpr::IsNull(true, x) if matches!(**x, SExpr::Call(SqlFn::JsonObjectText, _))) => {
+            comparison
+        }
+        other => other,
+    };
     let SExpr::Binary(op @ (SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge), a, b) = then else {
         return None;
     };

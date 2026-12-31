@@ -1,0 +1,204 @@
+//! `n.column.field` reads a field of the JSON object that a text column holds, with no mapping
+//! statement (#1325).
+
+use humemdb::{Database, Value};
+
+fn memory() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        r#"CREATE TABLE person(id INTEGER PRIMARY KEY, profile TEXT, age INTEGER);
+           CREATE TABLE knows(src INTEGER REFERENCES person(id), dst INTEGER REFERENCES person(id),
+                              info TEXT COLLATE NOCASE, PRIMARY KEY (src, dst));
+           INSERT INTO person VALUES
+             (1, '{"city":"Delft","n":5,"ok":true,"list":[1,"a"],"at":{"zip":"26"},"text":"5",
+                   "a b":1,"a.b":2,"q\"r":3,"it''s":4,"back\\slash":6}', 40),
+             (2, '{}', 41),
+             (3, NULL, 42);
+           INSERT INTO knows VALUES (1, 2, '{"since":2020}');"#,
+    )
+    .unwrap();
+    db
+}
+
+fn rows(db: &Database, cypher: &str) -> Vec<Vec<Value>> {
+    db.cypher(cypher, &[])
+        .unwrap_or_else(|e| panic!("{cypher}: {e}"))
+        .to_values()
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.into())
+}
+
+fn int(i: i64) -> Value {
+    Value::Integer(i)
+}
+
+#[test]
+fn a_field_reads_with_its_json_type() {
+    let db = memory();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person) RETURN p.profile.city, p.profile.n + 1, p.profile.ok, \
+             p.profile.list, p.profile.at.zip, p.profile.text, p.profile.gone ORDER BY p.id"
+        ),
+        [
+            vec![
+                text("Delft"),
+                int(6),
+                Value::Boolean(true),
+                Value::List(vec![int(1), text("a")]),
+                text("26"),
+                text("5"),
+                Value::Null,
+            ],
+            vec![Value::Null; 7],
+            vec![Value::Null; 7],
+        ]
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (:person)-[k:knows]->() RETURN k.info.since, k.info"
+        ),
+        [[int(2020), text(r#"{"since":2020}"#)]]
+    );
+}
+
+#[test]
+fn a_key_that_needs_quoting_reads() {
+    let db = memory();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person {id: 1}) RETURN p.profile.`a b`, p.profile.`a.b`, p.profile.`q\"r`, \
+             p.profile.`it's`, p.profile.`back\\slash`"
+        ),
+        [[int(1), int(2), int(3), int(4), int(6)]]
+    );
+}
+
+#[test]
+fn a_field_filters_orders_and_groups() {
+    let db = memory();
+    for filter in [
+        "p.profile.city = 'Delft'",
+        "p.profile.n > 3",
+        "p.profile.ok = true",
+        "'a' IN p.profile.list",
+    ] {
+        let query = format!("MATCH (p:person) WHERE {filter} RETURN p.id");
+        assert_eq!(rows(&db, &query), [[int(1)]], "{filter}");
+    }
+    // the string "5" is not the number 5
+    assert!(rows(&db, "MATCH (p:person) WHERE p.profile.text = 5 RETURN p.id").is_empty());
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person) RETURN p.profile.city AS city, count(*), sum(p.profile.n) \
+             ORDER BY city"
+        ),
+        [
+            [text("Delft"), int(1), int(5)],
+            [Value::Null, int(2), int(0)]
+        ]
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person) RETURN p.id ORDER BY p.profile.n, p.id"
+        ),
+        [[int(1)], [int(2)], [int(3)]]
+    );
+}
+
+#[test]
+fn text_that_is_no_object_is_an_error_that_names_the_column() {
+    for stored in ["not json", "[1]", "5", "\"Delft\""] {
+        let db = memory();
+        db.execute(
+            "UPDATE person SET profile = ?1 WHERE id = 2",
+            &[text(stored)],
+        )
+        .unwrap();
+        for query in [
+            "MATCH (p:person) RETURN p.profile.city",
+            "MATCH (p:person) WHERE p.profile.city = 'Delft' RETURN p.id",
+            "MATCH (p:person) WHERE p.profile.n > 3 RETURN p.id",
+            "MATCH (p:person) RETURN count(p.profile.at.zip)",
+        ] {
+            let error = db.cypher(query, &[]).expect_err(query).to_string();
+            assert!(
+                error.contains("person.profile holds text that is not a JSON object"),
+                "{stored} {query}: {error}"
+            );
+        }
+        // the whole column, and rows that an earlier filter leaves out
+        assert_eq!(rows(&db, "MATCH (p:person) RETURN p.profile").len(), 3);
+        assert_eq!(
+            rows(
+                &db,
+                "MATCH (p:person) WHERE p.age = 40 AND p.profile.city = 'Delft' RETURN p.id"
+            ),
+            [[int(1)]]
+        );
+    }
+}
+
+#[test]
+fn a_column_that_is_not_text_and_a_write_stay_refused() {
+    let db = memory();
+    let error = db
+        .cypher("MATCH (p:person) RETURN p.age.city", &[])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("property `city` of a Integer"), "{error}");
+    for (query, function) in [
+        ("MATCH (p:person) SET p.profile.city = 'x'", "json_set"),
+        ("MATCH (p:person) REMOVE p.profile.city", "json_remove"),
+    ] {
+        let error = db.cypher(query, &[]).unwrap_err().to_string();
+        assert!(error.contains(function), "{error}");
+    }
+}
+
+#[test]
+fn advise_gives_an_index_that_the_filter_uses() {
+    for filter in ["p.profile.city = 'Delft'", "p.profile.n > 3"] {
+        let db = memory();
+        let query = format!("MATCH (p:person) WHERE {filter} RETURN p.id");
+        let advice = db.advise(&query, &[]).unwrap().to_values();
+        let [row] = advice.as_slice() else {
+            panic!("{filter}: {advice:?}");
+        };
+        let Value::Text(create) = &row[1] else {
+            panic!("{row:?}");
+        };
+        assert!(create.contains("json_extract"), "{create}");
+        db.execute(create, &[]).unwrap();
+        assert!(db.advise(&query, &[]).unwrap().to_values().is_empty());
+        let sql = db.explain(&query, &[]).unwrap().steps[0]
+            .sql
+            .clone()
+            .unwrap();
+        let plan = db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[]).unwrap();
+        let plan = format!("{:?}", plan.to_values());
+        assert!(plan.contains("USING INDEX person_"), "{filter}: {plan}");
+        assert_eq!(rows(&db, &query), [[int(1)]]);
+    }
+}
+
+#[cfg(feature = "analytics")]
+#[test]
+fn a_field_is_read_on_sqlite() {
+    let db = memory();
+    let routed = db
+        .cypher_on(
+            "MATCH (p:person) RETURN p.profile.city AS city, count(*) ORDER BY city",
+            &[],
+            humemdb::Engine::DuckDb,
+        )
+        .unwrap();
+    assert_eq!(routed.engine, humemdb::Engine::Sqlite, "{}", routed.reason);
+}

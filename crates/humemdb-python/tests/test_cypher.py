@@ -736,3 +736,10 @@ def test_planning_checks_nested_mixed_dates_like_execution(mem):
         method("UNWIND $days AS d RETURN date(d) AS day", days=days)
         with pytest.raises(humemdb.NotSupportedError, match="read.temporal"):
             method("UNWIND $lists AS r UNWIND r AS d RETURN date(d) AS day", lists=[days])
+
+
+def test_a_field_of_a_json_text_column_reads(mem):
+    mem.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, profile TEXT)")
+    mem.execute("""INSERT INTO person VALUES (1, '{"city":"Delft","tags":["a"]}')""")
+    result = mem.cypher("MATCH (p:person) RETURN p.profile.city AS city, p.profile.tags AS tags")
+    assert result.data() == [{"city": "Delft", "tags": ["a"]}]

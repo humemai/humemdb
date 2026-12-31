@@ -48,33 +48,36 @@ def estimate(text):
 
 
 def cells(folders):
+    """The cells of the finished runs, and every read of any run whose answers differed."""
     raw = defaultdict(list)
+    different = set()
     for host, folder in folders:
         root = pathlib.Path(folder)
         for f in sorted(root.rglob("cells.jsonl")):
-            if f.parent != root:
-                if not f.parent.name.startswith("cells-"):
-                    continue
-                if (f.parent / "INVALID.txt").exists() or not (f.parent / "done").exists():
-                    print(f"left out, not a finished valid run: {f}", file=sys.stderr)
-                    continue
-            for line in f.read_text().splitlines():
-                r = json.loads(line)
+            claim = f.parent.name.startswith("cells-")
+            if f.parent != root and not claim:
+                continue
+            records = [json.loads(line) for line in f.read_text().splitlines()]
+            # a run that found another answer fails, so it is looked at before the run is left out
+            different.update((host, r["threads"], r["rows"], r["query"]) for r in records if not r["equal"])
+            if claim and ((f.parent / "INVALID.txt").exists() or not (f.parent / "done").exists()):
+                print(f"left out, not a finished valid run: {f}", file=sys.stderr)
+                continue
+            for r in records:
                 raw[host, r["threads"], r["rows"], r["set"], r["class"], r["query"]].append(r)
     out = []
     for (host, threads, rows, part, cls, query), rs in sorted(raw.items()):
-        c = dict(
-            host=host, threads=threads, rows=rows, set=part, cls=cls, query=query, reps=len({r["rep"] for r in rs})
-        )
+        if len({r["rep"] for r in rs}) != len(rs):
+            sys.exit(f"{host} t{threads} {rows} {query}: a repetition is there twice; give one run of each claim")
+        c = dict(host=host, threads=threads, rows=rows, set=part, cls=cls, query=query, reps=len(rs))
         for k in ("sqlite_ns", "duckdb_ns", "routed_ns", "first_ns"):
             c[k] = statistics.median(r[k] for r in rs)
         c["eligible"] = all(r["eligible"] for r in rs)
-        c["equal"] = all(r["equal"] for r in rs)
         c["engine"] = statistics.mode(r["engine"] for r in rs)
         c["first_engine"] = statistics.mode(r["first_engine"] for r in rs)
         c["est"] = estimate(rs[0]["estimate"])
         out.append(c)
-    return out
+    return out, sorted(different)
 
 
 def solve(a, b):
@@ -115,8 +118,11 @@ def fit(rows):
 
 def constants(cs):
     sized = [c for c in cs if c["set"] == "fit" and c["est"]]
+    copied = [c for c in sized if c["eligible"]]
+    if not copied:
+        return None
     lite = fit([((1.0, c["est"][0], c["est"][1]), c["sqlite_ns"]) for c in sized])
-    duck = fit([((1.0, c["est"][2]), c["duckdb_ns"]) for c in sized if c["eligible"]])
+    duck = fit([((1.0, c["est"][2]), c["duckdb_ns"]) for c in copied])
     return dict(zip(NOW, lite + duck))
 
 
@@ -183,31 +189,36 @@ def rounded(v):
 
 def main(args):
     folders = [a.split("=", 1) for a in args]
-    cs = cells(folders)
+    cs, bad = cells(folders)
+    for host, threads, rows, query in bad:
+        print(f"DIFFERENT ANSWER: {host} t{threads} {rows} {query}")
     if not cs:
         sys.exit("no scored cells: the run is not a result")
-    bad = [c for c in cs if not c["equal"]]
     print(
         f"cells {len(cs)}, with another answer {len(bad)}, refused by the copy {sum(not c['eligible'] for c in cs)}, unsized {sum(not c['est'] for c in cs)}, with under 3 repetitions {sum(c['reps'] < 3 for c in cs)}"
     )
-    for c in bad:
-        print(f"  DIFFERENT ANSWER: {c['host']} t{c['threads']} {c['rows']} {c['query']}")
-
     print("\n## Constants\n")
     print("| host | DuckDB threads | " + " | ".join(NOW) + " |")
     print("|---" * (len(NOW) + 2) + "|")
     print("| now in worth.rs | | " + " | ".join(f"{v:g}" for v in NOW.values()) + " |")
     fitted = {}
     for key in sorted({(c["host"], c["threads"]) for c in cs}):
-        fitted[key] = constants([c for c in cs if (c["host"], c["threads"]) == key])
-        print(f"| {key[0]} | {key[1]} | " + " | ".join(f"{v:.4g}" for v in fitted[key].values()) + " |")
-    four = [k for (_, t), k in fitted.items() if t == 4] or list(fitted.values())
-    new = {n: rounded(math.prod(k[n] for k in four) ** (1 / len(four))) for n in NOW}
-    print(
-        "| candidate (geometric mean of the hosts at 4 threads) | | "
-        + " | ".join(f"{v:g}" for v in new.values())
-        + " |"
-    )
+        k = constants([c for c in cs if (c["host"], c["threads"]) == key])
+        if k is None:
+            print(f"| {key[0]} | {key[1]} | no fitted read that the copy answers |")
+            continue
+        fitted[key] = k
+        print(f"| {key[0]} | {key[1]} | " + " | ".join(f"{v:.4g}" for v in k.values()) + " |")
+    four = [k for (_, t), k in fitted.items() if t == 4]
+    new = {n: rounded(math.prod(k[n] for k in four) ** (1 / len(four))) for n in NOW} if four else None
+    if new:
+        print(
+            "| candidate (geometric mean of the hosts at 4 threads) | | "
+            + " | ".join(f"{v:g}" for v in new.values())
+            + " |"
+        )
+    else:
+        print("\nno candidate: no fit at 4 threads")
 
     def now(c):
         return replay(c, NOW)
@@ -222,13 +233,14 @@ def main(args):
     print(
         "`right`: cells where the engine picked is the faster one or within 5% or 0.1 ms of it. Regret: time above the faster engine, summed. `measured` is the repeated statement through `query_routed` with today's constants and the router's memory; `now` and `candidate` are the first read of a statement, replayed from the estimate."
     )
-    rules = [("measured", measured), ("now", now), ("candidate", cand)]
+    rules = [("measured", measured), ("now", now)] + ([("candidate", cand)] if new else [])
     for t in sorted({c["threads"] for c in cs}):
         table(f"{t} DuckDB threads", [c for c in cs if c["threads"] == t], rules)
 
-    differ = [c for c in cs if c["est"] and not c["est"][3] and (replay(c, NOW)[0] != (c["first_engine"] == "DuckDb"))]
+    checked = [c for c in cs if c["est"] and not c["est"][3]]
+    differ = [c for c in checked if replay(c, NOW)[0] != (c["first_engine"] == "DuckDb")]
     print(
-        f"\nreplay check: {len(differ)} of {len(cs)} first reads that cannot end early went to another engine than the replay with today's constants says"
+        f"\nreplay check: {len(differ)} of {len(checked)} first reads that cannot end early went to another engine than the replay with today's constants says"
     )
 
     print("\n## Small reads (10,000 rows, 4 threads), measured\n")
@@ -246,7 +258,7 @@ def main(args):
     at4 = [c for c in cs if c["threads"] == 4]
     want = HOSTS * len(SIZES) * READS
     have = sum(c["reps"] == 3 and c["rows"] in SIZES for c in at4)
-    if have != want or len({c["host"] for c in at4}) != HOSTS:
+    if not new or have != want or len({c["host"] for c in at4}) != HOSTS:
         print(f"not decided: {have} of {want} cells have their 3 repetitions")
         return
     ok = True

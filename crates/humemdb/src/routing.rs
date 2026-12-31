@@ -958,6 +958,15 @@ impl Database {
         self.route(sql, params, true, false)
     }
 
+    /// What the rule's estimate says of one statement, as `Debug` text, for the calibration study
+    /// (`bench/route-calibration`, #616), which fits the cost constants to it. Not a public call.
+    #[doc(hidden)]
+    pub fn route_estimate(&self, sql: &str, params: &[Value]) -> Result<String> {
+        let (_, facts) = self.facts()?;
+        let estimate = self.snapshot(|c| worth::estimate(c, sql, params, &facts))?;
+        Ok(format!("{estimate:?}"))
+    }
+
     /// `read` is [`Database::read`]: whatever runs on SQLite cannot write.
     pub(crate) fn route(
         &self,

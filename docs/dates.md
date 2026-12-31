@@ -209,7 +209,7 @@ review 30
 
 A date or datetime also has `.year`, `.month`, and `.day`, read in its own offset (mapped `datetime` columns hold UTC). So does a value that is a date on one row and a datetime on another, such as `coalesce(e.day, e.at)`, or a property that is declared `date` on one label and `datetime` on another.
 
-For `head()` and `last()` of a list literal, the selected element determines what the key means. For example, `head([{year: 1}, e.at]).year` reads the map key and returns `1`. With a datetime in `e.at`, `last([{year: 1}, e.at]).year` returns its calendar year.
+In a mixed list literal, `head()` and `last()` can distinguish a map literal without dates or datetimes from a value of a single known temporal type. For example, `head([{year: 1}, e.at]).year` reads the map key and returns `1`. With a datetime in `e.at`, `last([{year: 1}, e.at]).year` returns its calendar year.
 
 ## Comparing datetimes
 

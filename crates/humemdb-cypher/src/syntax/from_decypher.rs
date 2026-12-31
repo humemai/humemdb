@@ -397,7 +397,7 @@ fn body(b: &dq::QueryBody, out: &mut Vec<Clause>) -> R<()> {
                 Some(dpr::YieldSpec::Items(i)) => Some(i),
                 _ => None,
             };
-            let mut call = call(&c.call, items, sp(c.span))?;
+            let mut call = call(c.optional, &c.call, items, sp(c.span))?;
             if call.yields.is_empty() && call.procedure.text != "apoc.meta.data" {
                 // `YIELD *` or no `YIELD`: every field, in the procedure's order
                 // (`apoc.meta.data` has fields that are not built: it asks for a `YIELD`)
@@ -897,7 +897,19 @@ const PROCEDURES: [&str; 5] = [
     "db.index.vector.queryRelationships",
 ];
 
-fn call(p: &dpr::ProcedureInvocation, items: Option<&dpr::YieldItems>, span: Span) -> R<Call> {
+fn call(
+    optional: bool,
+    p: &dpr::ProcedureInvocation,
+    items: Option<&dpr::YieldItems>,
+    span: Span,
+) -> R<Call> {
+    if optional {
+        return Err(Refusal::Feature(
+            "read.call",
+            span,
+            Some("write CALL without OPTIONAL: a call that yields no row drops the row"),
+        ));
+    }
     let f = &p.name;
     let procedure = Name {
         text: f
@@ -993,6 +1005,7 @@ fn reading(r: &dq::ReadingClause) -> R<Clause> {
             span: sp(u.span),
         })),
         dq::ReadingClause::InQueryCall(c) => Ok(Clause::Call(call(
+            c.optional,
             &c.call,
             c.yield_items.as_ref(),
             sp(c.span),

@@ -274,6 +274,28 @@ fn a_write_reads_it_too() {
     );
     let e = db.read_cypher(q, &[]).unwrap_err();
     assert_eq!(e.code(), "read_only", "{e}");
+    // what it yields is written as the text and the list it is
+    db.execute_batch("CREATE TABLE audit(id INTEGER PRIMARY KEY, name TEXT, ends JSON)")
+        .unwrap();
+    db.execute(
+        "CREATE OR REPLACE PROPERTY GRAPH h VERTEX TABLES (ghost LABEL Ghost, audit LABEL Audit)",
+        &[],
+    )
+    .unwrap();
+    db.cypher(
+        "CALL apoc.meta.data() YIELD label, other, property \
+         WHERE label = 'Audit' AND property = 'name' CREATE (:Audit {name: label, ends: other})",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        lines(
+            &db,
+            "MATCH (a:Audit) RETURN a.name, toString(size(a.ends))",
+            &[]
+        ),
+        ["Audit 0"]
+    );
 }
 
 #[test]
@@ -314,7 +336,7 @@ fn other_columns_and_config_keys_are_refused() {
         let q = format!("CALL apoc.meta.data() YIELD {column} RETURN {column}");
         assert!(refused(&db, &q, &[]).contains("yields label, other"), "{q}");
     }
-    for config in ["{includeLabels: []}", "{sample: 'x'}", "1"] {
+    for config in ["{includeLabels: []}", "1"] {
         let q = format!("CALL apoc.meta.data({config}) YIELD label RETURN label");
         assert!(refused(&db, &q, &[]).contains("sample and maxRels"), "{q}");
     }
@@ -328,6 +350,16 @@ fn other_columns_and_config_keys_are_refused() {
         assert!(m.contains("sample and maxRels"), "{m}");
     }
     db.cypher(q, &[("config", Value::Null)]).unwrap();
+    // the values are not read, so `sample: -1`, APOC's way to switch sampling off, runs
+    let off = "CALL apoc.meta.data({sample: -1}) YIELD label RETURN label";
+    db.cypher(off, &[]).unwrap();
+    for q in [
+        "OPTIONAL CALL apoc.meta.data() YIELD label RETURN label",
+        "MATCH (g:Ghost) OPTIONAL CALL apoc.meta.data() YIELD label RETURN label",
+    ] {
+        let e = db.cypher(q, &[]).expect_err(q);
+        assert_eq!(e.code(), "refused", "{q}: {e}");
+    }
     let e = db
         .cypher("CALL apoc.meta.data() YIELD nope RETURN nope", &[])
         .unwrap_err();

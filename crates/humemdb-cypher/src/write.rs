@@ -1464,6 +1464,8 @@ enum Certain {
 enum Source<'a> {
     Value(&'a Expr),
     Element(&'a Expr),
+    /// A column that a procedure yields, of the type the resolver gave the variable.
+    Schema,
 }
 
 /// A value that is read under a key of a map which a parameter holds: `row.id` after
@@ -1540,6 +1542,9 @@ impl<'a> Typer<'a> {
                 Clause::Unwind { list, var } => {
                     sources.insert(*var, Source::Element(list));
                 }
+                Clause::MetaData(d) => {
+                    sources.extend(d.yields.iter().map(|(v, _)| (*v, Source::Schema)));
+                }
                 Clause::Project(p) => {
                     for it in &p.items {
                         sources.insert(it.var, Source::Value(&it.expr));
@@ -1586,6 +1591,7 @@ impl<'a> Typer<'a> {
                     }
                     _ => None,
                 },
+                Source::Schema => None,
             },
             _ => None,
         }
@@ -1597,7 +1603,7 @@ impl<'a> Typer<'a> {
             Expr::Param(name, t) => Some((name, t)),
             Expr::Var(v) => match self.sources.get(v)? {
                 Source::Value(e) => self.parameter_of(e),
-                Source::Element(_) => None,
+                Source::Element(_) | Source::Schema => None,
             },
             _ => None,
         }
@@ -1801,6 +1807,10 @@ impl<'a> Typer<'a> {
             Expr::Var(v) => match self.sources.get(v) {
                 Some(Source::Value(e)) => self.certain(e),
                 Some(Source::Element(l)) => self.element(l),
+                Some(Source::Schema) => match &self.b.vars[*v].kind {
+                    VarKind::Value(t) => is(t.clone()),
+                    _ => None,
+                },
                 // the score of a search
                 None => match &self.b.vars[*v].kind {
                     VarKind::Value(Type::Float) => is(Type::Float),

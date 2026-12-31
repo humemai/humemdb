@@ -201,13 +201,10 @@ impl Resolver<'_> {
                 Expr::Param(name, _) => Ok(Some(name)),
                 _ => Err(self.refuse(FEATURE, e.span, CONFIG_FIX)),
             },
+            // the values are not read: nothing is sampled
             ast::ExprKind::Map(entries) => {
                 for (k, v) in entries {
-                    let constant = matches!(
-                        v.kind,
-                        ast::ExprKind::Integer(_) | ast::ExprKind::Parameter(_)
-                    );
-                    if !matches!(k.text.as_str(), "sample" | "maxRels") || !constant {
+                    if !matches!(k.text.as_str(), "sample" | "maxRels") {
                         return Err(self.refuse(FEATURE, k.span, CONFIG_FIX));
                     }
                     self.expr(v, false)?;

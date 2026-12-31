@@ -563,13 +563,7 @@ pub fn compile_with_types(
             p.reads = reads.remove(&p.name).unwrap_or_default();
         }
         program.searches = searches(&bound, mapping);
-        let checks = procedure_checks(&bound);
-        if !checks.is_empty() {
-            program.steps.splice(0..0, checks);
-            program.direct = None;
-            program.upsert = None;
-            program.relate = None;
-        }
+        check_procedure_parameters(&mut program, &bound);
         // a lookup of open nodes by a key is served by an index, made in the transaction of the
         // statement (it rolls back with it), once: a key that has one adds nothing
         if let Some(open) = mapping.open.as_ref().filter(|o| o.writable) {
@@ -641,7 +635,6 @@ pub fn compile_with_types(
             binds: Vec::new(),
         })
         .collect();
-    steps.extend(procedure_checks(&bound));
     steps.push(Step::Query {
         sql,
         binds: planned.binds,
@@ -698,6 +691,7 @@ pub fn compile_with_types(
         bound.notices.clone(),
     );
     program.searches = searches(&bound, mapping);
+    check_procedure_parameters(&mut program, &bound);
     program.scan = scan && matches!(program.steps.as_slice(), [Step::Query { .. }]);
     if program.scan {
         // a plan of its own: read as the copy holds the columns; left out when it asks for a check
@@ -713,23 +707,32 @@ pub fn compile_with_types(
     Ok(program)
 }
 
-/// The checks of the parameters that a procedure takes.
-fn procedure_checks(bound: &resolve::Bound) -> Vec<Step> {
-    bound
-        .read_clauses()
-        .filter_map(|c| match c {
-            resolve::Clause::MetaData(d) => d.config.as_ref(),
-            _ => None,
-        })
-        .map(|parameter| Step::Check {
+/// Puts the checks of the parameters that a procedure takes before the steps of the program,
+/// which a direct plan would not run.
+fn check_procedure_parameters(program: &mut Program, bound: &resolve::Bound) {
+    for clause in bound.read_clauses() {
+        let resolve::Clause::MetaData(d) = clause else {
+            continue;
+        };
+        let Some(config) = &d.config else {
+            continue;
+        };
+        let check = Step::Check {
             sql: resolve::config_check(),
             binds: vec![plan::Bind {
-                parameter: parameter.clone(),
+                parameter: config.clone(),
                 json: true,
                 vector: None,
             }],
-        })
-        .collect()
+        };
+        program.steps.insert(0, check);
+        for p in &mut program.parameters {
+            p.json |= p.name == *config;
+        }
+        program.direct = None;
+        program.upsert = None;
+        program.relate = None;
+    }
 }
 
 /// The full-text indexes that `bound` searches, each once, as [`Program::searches`] has them.

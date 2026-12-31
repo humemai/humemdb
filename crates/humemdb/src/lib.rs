@@ -266,10 +266,10 @@ pub struct Options {
     /// from the table and ranks by their vectors. `None`, the default: candidates are read, the
     /// nearest by their codes first, until the next ones stop changing the answer. `Some(0)`:
     /// off, the codes pick the `k` rows, and only those are read, for their distances. `Some(n)`:
-    /// `n * k` candidates, with no early stop, at most as many as the walk returns (the larger of
-    /// 200 and `3 * k`, plus one). A search that compares every row is exact whatever this says.
+    /// `n * k` candidates, with no early stop, and the walk of the index is made long enough to
+    /// return them. A search that compares every row is exact whatever this says.
     /// Added in 0.12.0.
-    pub search_rescore: Option<u32>,
+    pub search_oversampling: Option<u32>,
     /// A file that HumemDB creates keeps an 8-byte checksum on every page, and every page read
     /// from the file is verified; a page that fails is [`Error::Corrupt`] and never an answer
     /// (#343). `false` creates a file without them. A file that exists is opened as it is: see
@@ -348,7 +348,7 @@ impl Default for Options {
             readers: 4,
             progress: None,
             search_scan_up_to: humemdb_vector::COMPARE_UP_TO as i64,
-            search_rescore: None,
+            search_oversampling: None,
             checksums: true,
             durability: Durability::Relaxed,
             open_graph: false,
@@ -369,19 +369,19 @@ impl Options {
     }
 
     /// These options, with another number of rescored candidates for each row of a vector search
-    /// ([`Options::search_rescore`]).
+    /// ([`Options::search_oversampling`]).
     #[must_use]
-    pub fn with_search_rescore(mut self, per_row: Option<u32>) -> Options {
-        self.search_rescore = per_row;
+    pub fn with_search_oversampling(mut self, per_row: Option<u32>) -> Options {
+        self.search_oversampling = per_row;
         self
     }
 
-    /// `search_scan_up_to` and `search_rescore` as the vector index takes them.
+    /// `search_scan_up_to` and `search_oversampling` as the vector index takes them.
     fn tuning(&self) -> Tuning {
         Tuning {
             compare_up_to: usize::try_from(self.search_scan_up_to.max(0)).unwrap_or(usize::MAX),
-            rescore: self
-                .search_rescore
+            oversampling: self
+                .search_oversampling
                 .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             ..Tuning::default()
         }

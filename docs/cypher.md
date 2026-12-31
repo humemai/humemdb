@@ -1135,9 +1135,9 @@ These width settings are HumemDB extensions. Unsupported quantization options no
 
 ### Rescoring
 
-From 0.12.0. A vector search takes candidates from the index, ranked by their codes, and ranks them again by the stored vectors. By default it decides itself when to stop reading candidates. `search_rescore`, a setting of the handle, fixes that:
+From 0.12.0. A vector search takes candidates from the index, ranked by their codes, and ranks them again by the stored vectors. By default it decides itself when to stop reading candidates. `search_oversampling`, a setting of the handle, fixes that:
 
-| `search_rescore` | Candidates ranked by their vectors |
+| `search_oversampling` | Candidates ranked by their vectors |
 |---|---|
 | unset (default) | until the next ones stop changing the answer |
 | `0` | none: the codes pick the `k` rows, and only those are read, for their distances |
@@ -1151,13 +1151,13 @@ import tempfile
 
 folder = tempfile.TemporaryDirectory()
 path = os.path.join(folder.name, "notes.db")
-for rescore in (None, 0, 4):
-    handle = humemdb.connect(path, search_rescore=rescore)
+for factor in (None, 0, 4):
+    handle = humemdb.connect(path, search_oversampling=factor)
     handle.execute("CREATE TABLE IF NOT EXISTS note(id INTEGER PRIMARY KEY, embedding VECTOR(3))")
     handle.execute("CREATE VECTOR INDEX IF NOT EXISTS note_v ON note(embedding)")
     handle.execute("INSERT OR IGNORE INTO note VALUES (1, vector_from_json('[0.1, 0.9, 0.0]'))")
     nearest = "SELECT id FROM note ORDER BY embedding <=> '[0, 1, 0]' LIMIT 1"
-    print(rescore, handle.execute(nearest).fetchall())
+    print(factor, handle.execute(nearest).fetchall())
     handle.close()
 folder.cleanup()
 ```
@@ -1168,9 +1168,9 @@ None [(1,)]
 4 [(1,)]
 ```
 
-In Rust the setting is `Options::default().with_search_rescore(Some(4))`.
+In Rust the setting is `Options::default().with_search_oversampling(Some(4))`.
 
-`N * k` cannot exceed the candidates that the search collects, which are the larger of 200 and `3 * k`, plus one. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0`, the rows that `humemdb_vector_search` returns are in the order of their codes; a statement that orders by distance sorts those rows by their exact distances.
+A search collects 200 candidates, or `3 * k` if that is more. Where `N * k` is more than both, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0`, the rows that `humemdb_vector_search` returns are in the order of their codes; a statement that orders by distance sorts those rows by their exact distances.
 
 ### Half-size vectors: float16
 

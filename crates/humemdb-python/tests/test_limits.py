@@ -53,9 +53,9 @@ def test_the_arguments_are_checked(tmp_path):
     conn.close()
 
 
-def test_search_rescore_is_a_setting_of_the_open_file(tmp_path):
-    conn = humemdb.connect(tmp_path / "r.db", search_rescore=0)
-    with pytest.raises(humemdb.ProgrammingError, match="search_rescore=0"):
-        humemdb.connect(tmp_path / "r.db", search_rescore=4)
+def test_search_oversampling_is_a_setting_of_the_open_file(tmp_path):
+    conn = humemdb.connect(tmp_path / "r.db", search_oversampling=0)
+    with pytest.raises(humemdb.ProgrammingError, match="search_oversampling=0"):
+        humemdb.connect(tmp_path / "r.db", search_oversampling=4)
     conn.close()
-    humemdb.connect(tmp_path / "r.db", search_rescore=4).close()
+    humemdb.connect(tmp_path / "r.db", search_oversampling=4).close()

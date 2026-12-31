@@ -396,9 +396,11 @@ struct Candidates {
     found: Vec<(f32, i64)>,
 }
 
-/// The most rows that a walk for `k` is asked for, one of them the start point.
-fn longest_list(effort: usize, k: usize) -> usize {
-    effort.max(k.saturating_mul(3)).saturating_add(1)
+/// The most rows that a walk for `k` is asked for, one of them the start point. Where the caller set how many rows for each asked
+/// for are rescored, the walk is asked for that many.
+fn longest_list(effort: usize, k: usize, oversampling: Option<usize>) -> usize {
+    let per_row = oversampling.map_or(3, |n| n.max(3));
+    effort.max(k.saturating_mul(per_row)).saturating_add(1)
 }
 
 /// `None` where every row is to be compared.
@@ -494,7 +496,8 @@ fn candidates(
     let v = prepare(query.to_vec(), meta.cosine());
     // the farther down a row is in the answer, the easier the graph misses it: three rows are looked at for each asked for. One
     // place more, since the start point takes one and is no answer
-    let list = longest_list(session.tuning.effort, k).min(len.saturating_add(1));
+    let list = longest_list(session.tuning.effort, k, session.tuning.oversampling);
+    let list = list.min(len.saturating_add(1));
     // the graph has these as they were, or not at all: it is asked for others
     written.extend(waiting);
     let asked: Vec<i64>;
@@ -596,7 +599,7 @@ fn search(
     }
     let mut near = nearest();
     near.read(conn, rows.written)?;
-    let found = match session.tuning.rescore {
+    let found = match session.tuning.oversampling {
         None => {
             near.read_nearest(conn, rows.found, session.tuning.miss_floor)?;
             near.found()
@@ -604,10 +607,7 @@ fn search(
         Some(0) => near.coded(conn, rows.found)?,
         Some(n) => {
             // rows that tie for the last place of a comparison of codes are all found, more than the list is long
-            let most = n
-                .saturating_mul(k)
-                .min(longest_list(session.tuning.effort, k));
-            near.read_first(conn, rows.found, most)?;
+            near.read_first(conn, rows.found, n.saturating_mul(k))?;
             near.found()
         }
     };
@@ -664,6 +664,17 @@ mod tests {
             .enumerate()
             .map(|(i, id)| (i as f32, id))
             .collect()
+    }
+
+    #[test]
+    fn the_walk_is_as_long_as_the_rows_to_rescore() {
+        assert_eq!(longest_list(200, 10, None), 201);
+        assert_eq!(longest_list(200, 100, None), 301);
+        for n in [0, 1, 20] {
+            assert_eq!(longest_list(200, 10, Some(n)), 201, "{n}");
+        }
+        assert_eq!(longest_list(200, 10, Some(30)), 301);
+        assert_eq!(longest_list(200, 10, Some(usize::MAX)), usize::MAX);
     }
 
     #[test]

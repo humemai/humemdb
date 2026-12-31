@@ -98,7 +98,7 @@ def connect(
     duckdb: bool | None = None,
     restricted: bool | None = None,
     duckdb_memory: int | None = None,
-    search_rescore: int | None = None,
+    search_oversampling: int | None = None,
 ) -> Connection:
     """Open a handle on the database of a file, or a new one for ":memory:", or connect to a
     server (``humemdb serve``) by its URL.
@@ -118,7 +118,7 @@ def connect(
     tables that HumemDB owns (off by default, and the write is then refused). `duckdb=False` (from
     0.7.0) keeps DuckDB off: every read runs on SQLite, no copy of the file is built, DuckDB is never
     started, and the triggers and change log of an earlier copy are dropped at the open (on by default;
-    docs/limits.md, "Keeping DuckDB off"). `search_rescore` (from 0.12.0) sets how many candidates of
+    docs/limits.md, "Keeping DuckDB off"). `search_oversampling` (from 0.12.0) sets how many candidates of
     a vector search are ranked again by their vectors: unset, the search decides when to stop; 0,
     none; N, N for each row asked for (docs/cypher.md, "Rescoring").
 
@@ -136,7 +136,7 @@ def connect(
         "duckdb": duckdb,
         "restricted": restricted,
         "duckdb_memory": duckdb_memory,
-        "search_rescore": search_rescore,
+        "search_oversampling": search_oversampling,
     }
     if _is_url(database):
         given = [name for name, value in options.items() if value is not None]

@@ -1,6 +1,6 @@
 # Changes in 0.12.0
 
-- Vector search: `search_rescore` in `Options` (Rust) and `humemdb.connect` (Python) turns the ranking of candidates by their stored vectors off (`0`) or sets it to `N` candidates for each row asked for. Unset, a search works as before. The index is not rebuilt ([rescoring](docs/cypher.md#rescoring), [#1312](https://github.com/humemai/humemdb/issues/1312)).
+- Vector search: `search_oversampling` in `Options` (Rust) and `humemdb.connect` (Python) turns the rescoring of candidates by their stored vectors off (`0`) or sets it to `N` candidates for each row asked for, and the search then collects that many. Unset, a search works as before. The index is not rebuilt ([rescoring](docs/cypher.md#rescoring), [#1312](https://github.com/humemai/humemdb/issues/1312)).
 
 # Changes in 0.11.0
 

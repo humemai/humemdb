@@ -18,6 +18,18 @@ fn db() -> Connection {
     db
 }
 
+/// [`db`] with the index that a comparison of the date column asks for.
+fn dated() -> Connection {
+    let db = db();
+    let q = "MATCH (m:Memo) RETURN DISTINCT m.due AS x";
+    let Response::Refused { fix, .. } = answer(&db, q, json!({})) else {
+        panic!("{q} is not refused");
+    };
+    db.execute_batch(&fix[fix.find("CREATE INDEX").unwrap()..])
+        .unwrap();
+    db
+}
+
 fn answer(db: &Connection, q: &str, params: Value) -> Response {
     let prop = |n: &str, t: &str| json!({"name": n, "column": n, "type": t});
     let mapping = json!({
@@ -37,7 +49,7 @@ fn one(q: &str) -> Value {
 }
 
 fn one_with(q: &str, params: Value) -> Value {
-    match answer(&db(), q, params) {
+    match answer(&dated(), q, params) {
         Response::Rows { mut rows, .. } => rows.remove(0).remove(0),
         other => panic!("{q}: {other:?}"),
     }
@@ -376,4 +388,49 @@ fn what_a_list_does_not_tell_apart_is_refused() {
         one("MATCH (m:Memo) RETURN apoc.coll.toSet(collect(m.due)) AS x"),
         json!([{"$date": "2026-01-01"}])
     );
+}
+
+#[test]
+fn what_went_through_with_is_still_told_apart() {
+    for q in [
+        "MATCH (m:Memo) WITH collect({n: m}) AS rows RETURN apoc.coll.toSet(rows) AS x",
+        "MATCH (m:Memo) WITH apoc.coll.flatten([collect(m)]) AS ms RETURN apoc.coll.toSet(ms) AS x",
+        "WITH [date('2026-01-01'), '2026-01-01'] AS xs RETURN apoc.coll.toSet(xs) AS x",
+        "MATCH (m:Memo) RETURN apoc.map.clean({a: '2026-01-01'}, [], collect(m.due)) AS x",
+    ] {
+        match answer(&db(), q, json!({})) {
+            Response::Refused { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+    // a removed key is not read, and a number with a sign is written out
+    for q in [
+        "MATCH (m:Memo) SET m += apoc.map.removeKeys($row, ['due'])",
+        "MATCH (m:Memo) SET m += apoc.map.clean($row, ['due'], [-1])",
+    ] {
+        match answer(
+            &db(),
+            q,
+            json!({"row": {"name": "b", "due": {"$datetime": "2026-01-01T00:00:00+00:00"}}}),
+        ) {
+            Response::Rows { .. } => {}
+            other => panic!("{q}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn to_set_checks_the_form_of_stored_dates() {
+    let db = db();
+    db.execute_batch("INSERT INTO memo (id, name, due) VALUES (2, 'b', '2026-1-1');")
+        .unwrap();
+    for q in [
+        "MATCH (m:Memo) RETURN apoc.coll.toSet(collect(m.due)) AS x",
+        "MATCH (m:Memo) RETURN collect(DISTINCT m.due) AS x",
+    ] {
+        match answer(&db, q, json!({})) {
+            Response::Refused { feature, .. } => assert_eq!(feature, "read.temporal", "{q}"),
+            other => panic!("{q}: {other:?}"),
+        }
+    }
 }

@@ -1311,6 +1311,7 @@ fn resolve_clauses(
         dated_vars: BTreeSet::new(),
         dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
+        bare_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
@@ -1753,6 +1754,9 @@ struct Resolver<'a> {
     dynamic_vars: BTreeSet<VarId>,
     /// The value variables that hold a node or a relationship, in a list or a map.
     entity_vars: BTreeSet<VarId>,
+    /// The value variables that hold a date or datetime in a list beside other values, which
+    /// the list does not tell from its text.
+    bare_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
     path_values: BTreeMap<VarId, PathValue>,
     /// The nodes that the statement creates.
@@ -4281,6 +4285,12 @@ impl Resolver<'_> {
             if self.mixed(&expr) {
                 self.mixed_vars.insert(var);
             }
+            // a list that holds a date beside other values, under a name
+            if !element_of(type_of(self.m, &self.vars, &expr)).is_temporal()
+                && self.bare_date(&expr)
+            {
+                self.bare_vars.insert(var);
+            }
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
@@ -4580,7 +4590,9 @@ impl Resolver<'_> {
             Expr::Case(_, branches, otherwise) => {
                 branches.iter().any(|(_, v)| inside(v)) || otherwise.as_deref().is_some_and(inside)
             }
-            Expr::Call(Func::Coalesce | Func::Head | Func::Last, args) => args.iter().any(inside),
+            Expr::Call(Func::Coalesce | Func::Head | Func::Last | Func::Apoc(_), args) => {
+                args.iter().any(inside)
+            }
             Expr::Agg(Agg::Collect | Agg::Min | Agg::Max, _, Some(x)) => inside(x),
             Expr::Index(base, _) | Expr::Field(base, _) => inside(base),
             Expr::Comprehension(_, _, _, item) => inside(item),
@@ -6341,13 +6353,7 @@ impl Resolver<'_> {
             _ => None,
         };
         if let Some(i) = compared {
-            let entity = |x: &Expr| {
-                matches!(x, Expr::Var(v) if matches!(
-                    element_of(type_of(self.m, &self.vars, x)),
-                    Type::Node | Type::Relationship
-                ) || !matches!(self.vars[*v].kind, VarKind::Value(_)))
-            };
-            if carries(self.m, &self.vars, &out[i], &entity) {
+            if self.carries_entity(&out[i]) {
                 return Err(self.refuse(
                     "read.functions.scalar",
                     args[i].span,
@@ -6378,14 +6384,12 @@ impl Resolver<'_> {
                 xs.iter().any(|x| self.bare_date(x))
             }
             Expr::Binary(_, a, b) => self.bare_date(a) || self.bare_date(b),
-            // collect() tags the dates it collects
-            Expr::Agg(Agg::Collect, _, Some(x)) => {
-                !type_of(self.m, &self.vars, x).is_temporal() && self.bare_date(x)
-            }
+            Expr::Agg(Agg::Collect, _, Some(x)) => self.bare_date(x),
             Expr::Case(_, bs, o) => {
                 bs.iter().any(|(_, x)| self.bare_date(x))
                     || o.as_deref().is_some_and(|x| self.bare_date(x))
             }
+            Expr::Var(v) if self.bare_vars.contains(v) => true,
             e => element_of(type_of(self.m, &self.vars, e)).is_temporal(),
         }
     }

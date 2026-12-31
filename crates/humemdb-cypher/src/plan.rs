@@ -7514,6 +7514,10 @@ impl Planner<'_> {
             }
             // the arguments as one list, which keeps the type of each
             Func::Apoc(f) => {
+                // toSet() tells values apart by their text, as DISTINCT does
+                if f == Apoc::ToSet {
+                    self.compare(&args[0])?;
+                }
                 let args = self.value(&Expr::List(args.to_vec()))?;
                 SExpr::Call(SqlFn::Registered(f.sql_name()), vec![args])
             }

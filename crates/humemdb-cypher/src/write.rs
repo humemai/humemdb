@@ -2842,6 +2842,10 @@ fn constant(e: &Expr) -> bool {
         Expr::Null | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) => true,
         Expr::List(xs) => xs.iter().all(constant),
         Expr::Map(es) => es.iter().all(|(_, x)| constant(x)),
+        // a number with a sign
+        Expr::Unary(UnaryOp::Negate | UnaryOp::Plus, x) => {
+            matches!(**x, Expr::Int(_) | Expr::Float(_))
+        }
         _ => false,
     }
 }
@@ -3305,6 +3309,13 @@ impl<'a> Writer<'a> {
                             .find(|p| path.is_empty() && p.name == k)
                             .map_or(OTHER_KEY, |p| key_use(p.value_type));
                         (k, written_to)
+                    })
+                    // a key that removeKeys() removes is not read, so it may hold anything
+                    .filter(|(k, _): &(String, _)| {
+                        !path.is_empty()
+                            || !left
+                                .as_ref()
+                                .is_some_and(|l| l.removed.contains(&k.as_str()))
                     })
                     .collect();
                 self.map_parameter(parameter, list, read);

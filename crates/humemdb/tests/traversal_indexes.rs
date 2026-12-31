@@ -321,7 +321,7 @@ fn an_inferred_mapping_gives_one_notice_and_an_indexed_one_none() {
         "{text}"
     );
     assert!(
-        text.contains("CREATE INDEX IF NOT EXISTS person_city_id ON person (city_id)"),
+        text.contains("CREATE INDEX IF NOT EXISTS main.person_city_id ON person (city_id)"),
         "{text}"
     );
     assert!(

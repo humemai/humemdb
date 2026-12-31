@@ -6867,19 +6867,18 @@ fn notice(n: &Notice) -> String {
                 "the label {l} is not in the mapping: labels are case-sensitive, did you mean {known}?"
             )
         }
-        Notice::UnknownRelationshipType { name, known } => {
-            // bounded, so that a large schema does not give a huge notice
-            const SHOWN: usize = 10;
-            let types = match known.len() {
+        Notice::UnknownRelationshipType {
+            name,
+            known,
+            omitted,
+        } => {
+            let mut types = match known.len() {
                 0 => "it has no relationship types".to_owned(),
-                n => {
-                    let mut list = known[..n.min(SHOWN)].join(", ");
-                    if n > SHOWN {
-                        list += &format!(", and {} more", n - SHOWN);
-                    }
-                    format!("its relationship types are {list}")
-                }
+                _ => format!("its relationship types are {}", known.join(", ")),
             };
+            if *omitted > 0 {
+                types += &format!(", and {omitted} more");
+            }
             format!("the relationship type {name} is not in the mapping: {types}")
         }
         Notice::NodeLabelAsType { name, table } => format!(

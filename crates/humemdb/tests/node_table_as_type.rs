@@ -210,6 +210,23 @@ fn a_property_that_does_not_exist_is_still_reported_behind_an_unknown_type() {
 
 #[test]
 fn an_unknown_type_names_the_types_there_are() {
+    // a property that the written type lacks is reported, though the labels leave it no source
+    let db = with(
+        "CREATE TABLE city(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(id INTEGER PRIMARY KEY);
+         CREATE TABLE employment(a INTEGER REFERENCES person(id), b INTEGER REFERENCES city(id),
+             role TEXT, PRIMARY KEY (a, b));
+         CREATE TABLE enrollment(a INTEGER REFERENCES person(id), b INTEGER REFERENCES city(id),
+             PRIMARY KEY (a, b));",
+    );
+    let told = notices(&db, "MATCH (:city)-[r:enrollment]->(:city) RETURN r.role");
+    assert_eq!(
+        told,
+        vec!["the property role of r is not in the mapping".to_owned()]
+    );
+    let told = notices(&db, "MATCH (:city)-[r:employment]->(:city) RETURN r.role");
+    assert!(told.is_empty(), "{told:?}");
+
     let db = database_with_types(12);
     let told = notices(&db, "MATCH (a:item)-[:nothing]->(b:item) RETURN a.id");
     assert_eq!(
@@ -252,7 +269,8 @@ fn index_statements(db: &Database) -> Option<(Vec<String>, bool)> {
 
 #[test]
 fn running_the_index_statements_of_the_notice_removes_it() {
-    let mut sql = "CREATE TABLE item(id INTEGER PRIMARY KEY);
+    let mut sql = "CREATE TABLE item(id INTEGER PRIMARY KEY, title TEXT);
+        CREATE TABLE sqlite(id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES item(id));
         CREATE TABLE \"order\"(id INTEGER PRIMARY KEY, \"the item\" INTEGER REFERENCES item(id));
         CREATE TABLE enrollment(a INTEGER REFERENCES item(id), b INTEGER REFERENCES item(id), PRIMARY KEY (a, b));"
         .to_owned();
@@ -262,6 +280,14 @@ fn running_the_index_statements_of_the_notice_removes_it() {
         );
     }
     let db = with(&sql);
+    // a search index has a name that SQLite does not list, and a temporary table hides a mapped one
+    db.cypher(
+        "CREATE FULLTEXT INDEX t00_item_id IF NOT EXISTS FOR (n:item) ON EACH [n.title]",
+        &[],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TEMP TABLE t01(id INTEGER PRIMARY KEY, item_id INTEGER)")
+        .unwrap();
     let (first, cut) = index_statements(&db).unwrap();
     assert_eq!((first.len(), cut), (10, true), "{first:?}");
     let mut all = first.clone();
@@ -277,13 +303,22 @@ fn running_the_index_statements_of_the_notice_removes_it() {
     all.extend(rest);
     assert!(
         all.contains(
-            &"CREATE INDEX IF NOT EXISTS \"order_the item\" ON \"order\" (\"the item\")".to_owned()
+            &"CREATE INDEX IF NOT EXISTS main.\"order_the item\" ON \"order\" (\"the item\")"
+                .to_owned()
         ),
         "{all:?}"
     );
     assert!(
-        all.contains(&"CREATE INDEX IF NOT EXISTS enrollment_b_a ON enrollment (b, a)".to_owned()),
+        all.contains(
+            &"CREATE INDEX IF NOT EXISTS main.enrollment_b_a ON enrollment (b, a)".to_owned()
+        ),
         "{all:?}"
     );
+    for name in [
+        "main.t00_item_id_2 ON t00",
+        "main.index_sqlite_item_id ON sqlite",
+    ] {
+        assert!(all.iter().any(|s| s.contains(name)), "{name}: {all:?}");
+    }
     assert_eq!(index_statements(&db), None);
 }

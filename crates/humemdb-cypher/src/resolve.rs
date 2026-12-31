@@ -550,8 +550,10 @@ pub enum Notice {
     UnknownLabel(String, Option<String>),
     UnknownRelationshipType {
         name: String,
-        /// The relationship types that the mapping has, sorted.
+        /// The first relationship types that the mapping has, sorted.
         known: Vec<String>,
+        /// How many types `known` leaves out.
+        omitted: usize,
     },
     /// A relationship type that is the label of a node table (#797): the table is a node here, so the type matches
     /// nothing. The table, for the `CREATE PROPERTY GRAPH` that makes it a relationship.
@@ -1771,8 +1773,9 @@ struct Resolver<'a> {
     /// Variables whose unknown property (read as null) an expression reads outside aggregates,
     /// for the grouping-key check, which cannot see them in the null.
     unknown: Vec<(VarId, String)>,
-    /// The node variables that the pattern left with no table, and the tables that their labels
-    /// named before (`None`: no label).
+    /// What the pattern wrote, from before narrowing: the tables that the labels of a node
+    /// variable left with no table named (`None`: no label), and the relationship sources that
+    /// the types of a relationship variable selected.
     emptied: BTreeMap<VarId, Option<BTreeSet<usize>>>,
     in_aggregate: bool,
     /// The next expression is asked only whether it is null (see [`Resolver::choice`]).
@@ -3305,6 +3308,10 @@ impl Resolver<'_> {
             });
         }
         let before = labels.clone();
+        for s in paths.iter().flat_map(|p| &p.steps) {
+            let chosen = s.choices.iter().map(|c| c.source).collect();
+            self.emptied.insert(s.rel, Some(chosen));
+        }
         self.narrow(&mut paths, &mut labels);
         for (v, span) in fresh {
             match labels.get(&v).cloned().flatten() {
@@ -3710,28 +3717,33 @@ impl Resolver<'_> {
 
     /// The notice for a relationship type that the mapping does not have.
     fn unknown_type(&self, name: &str) -> Notice {
-        let mut known: Vec<String> = self
-            .m
-            .relationships
-            .iter()
-            .map(|r| r.rel_type.clone())
-            .collect();
-        known.sort();
-        known.dedup();
+        // bounded, so that a large schema does not give a huge notice
+        const SHOWN: usize = 10;
+        let types: BTreeSet<&String> = self.m.relationships.iter().map(|r| &r.rel_type).collect();
         Notice::UnknownRelationshipType {
             name: name.to_owned(),
-            known,
+            known: types.iter().take(SHOWN).map(|t| (*t).clone()).collect(),
+            omitted: types.len().saturating_sub(SHOWN),
         }
     }
 
     /// Whether a property that `v` lacks may still be one of what the pattern wrote: a variable
     /// that stands for nothing, as behind an unknown relationship type, is judged by the labels
-    /// written on it (#1332).
+    /// or types written on it (#1332).
     fn written_has(&self, v: VarId, name: &str) -> bool {
         let has = |p: &[crate::mapping::Property]| p.iter().any(|p| p.name == name);
         match &self.vars[v].kind {
             VarKind::Relationship { sources, .. } => {
-                sources.is_empty() && self.m.relationships.iter().any(|r| has(&r.properties))
+                // types that the mapping does not have select nothing: any source may be meant
+                let written = self.emptied.get(&v).and_then(Option::as_ref);
+                let written = written.filter(|s| !s.is_empty());
+                sources.is_empty()
+                    && self
+                        .m
+                        .relationships
+                        .iter()
+                        .enumerate()
+                        .any(|(i, r)| written.is_none_or(|s| s.contains(&i)) && has(&r.properties))
             }
             VarKind::Node { .. } => self.emptied.get(&v).is_some_and(|written| {
                 self.m.nodes.iter().enumerate().any(|(i, n)| {

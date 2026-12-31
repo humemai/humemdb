@@ -326,7 +326,11 @@ pub fn notice(gap: &Gap, taken: &[String], quote: impl Fn(&str) -> String) -> Op
             .iter()
             .take(SHOWN)
             .map(|m| {
-                let plain = format!("{}_{}", m.table, m.columns.join("_"));
+                let mut plain = format!("{}_{}", m.table, m.columns.join("_"));
+                // SQLite reserves these names, which a table named sqlite would give
+                if plain.get(..7).is_some_and(|p| same(p, "sqlite_")) {
+                    plain = format!("index_{plain}");
+                }
                 let mut name = plain.clone();
                 let mut n = 1;
                 while taken.iter().chain(&names).any(|t| same(t, &name)) {
@@ -336,7 +340,7 @@ pub fn notice(gap: &Gap, taken: &[String], quote: impl Fn(&str) -> String) -> Op
                 names.push(name.clone());
                 let columns: Vec<String> = m.columns.iter().map(|c| quote(c)).collect();
                 format!(
-                    "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+                    "CREATE INDEX IF NOT EXISTS main.{} ON {} ({})",
                     quote(&name),
                     quote(&m.table),
                     columns.join(", ")
@@ -486,7 +490,7 @@ mod tests {
         );
         // a name that the schema has is not repeated
         assert!(
-            text.contains("CREATE INDEX IF NOT EXISTS person_city_id_2 ON person (city_id)"),
+            text.contains("CREATE INDEX IF NOT EXISTS main.person_city_id_2 ON person (city_id)"),
             "{text}"
         );
     }

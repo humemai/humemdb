@@ -93,3 +93,79 @@ fn what_cypher_refuses() {
         ));
     }
 }
+
+#[test]
+fn unwind_mixed_temporal_parameters_preserves_each_wall_date() {
+    let db = Database::open_in_memory().unwrap();
+    let q = "UNWIND $days AS d RETURN date(d) AS day, d.year AS year";
+    let items = Value::List(vec![
+        Value::Null,
+        date("2026-03-01"),
+        datetime("2026-01-01T00:15:00+05:00"),
+        datetime("2025-12-31T23:45:00"),
+    ]);
+    let params = [("days", items.clone())];
+    let rows = db.cypher(q, &params).unwrap();
+    assert_eq!(rows.types(), &[Type::Date, Type::Integer]);
+    assert_eq!(
+        rows.to_values(),
+        vec![
+            vec![Value::Null, Value::Null],
+            vec![Value::from("2026-03-01"), Value::Integer(2026)],
+            vec![Value::from("2026-01-01"), Value::Integer(2026)],
+            vec![Value::from("2025-12-31"), Value::Integer(2025)],
+        ]
+    );
+    let sorted = db
+        .cypher(
+            "UNWIND $days AS d RETURN date(d) AS day ORDER BY day",
+            &params,
+        )
+        .unwrap();
+    assert_eq!(
+        sorted.to_values(),
+        vec![
+            vec![Value::from("2025-12-31")],
+            vec![Value::from("2026-01-01")],
+            vec![Value::from("2026-03-01")],
+            vec![Value::Null],
+        ]
+    );
+    // The cached plan must not treat a string as a date.
+    let text = Value::List(vec![date("2026-03-01"), Value::from("2026-03-02")]);
+    assert!(matches!(
+        db.cypher(q, &[("days", text)]),
+        Err(Error::Refused { .. })
+    ));
+    for suffix in [
+        "RETURN d ORDER BY d",
+        "RETURN *",
+        "RETURN d + 1",
+        "RETURN toString(d)",
+        "RETURN date(d), d",
+        "RETURN date(d + 1)",
+        "WITH {at: d} AS m WHERE m.at = '2026-03-01' RETURN m.at",
+    ] {
+        let q = format!("UNWIND $days AS d {suffix}");
+        assert!(
+            matches!(db.cypher(&q, &params), Err(Error::Refused { .. })),
+            "{q}"
+        );
+    }
+    assert!(matches!(
+        db.cypher("RETURN $days", &params),
+        Err(Error::Refused { .. })
+    ));
+    assert!(matches!(
+        db.cypher(
+            "UNWIND $days AS d RETURN date(d)",
+            &[("days", Value::List(vec![items]))]
+        ),
+        Err(Error::Refused { .. })
+    ));
+    let invalid = Value::List(vec![date("2026-02-29"), datetime("2026-03-01T12:23:00")]);
+    assert!(matches!(
+        db.cypher(q, &[("days", invalid)]),
+        Err(Error::Statement { .. })
+    ));
+}

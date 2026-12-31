@@ -37,6 +37,9 @@ pub enum Type {
     /// A date and time without one: Cypher never finds it equal to, or orders it against, a
     /// [`Type::DateTime`].
     LocalDateTime,
+    /// A parameter containing more than one temporal form, apart from nulls.
+    /// Only UNWIND can consume it. Its elements have no single column type.
+    MixedTemporalList,
     /// A list or a map whose shape the mapping does not give.
     Json,
     List(Box<Type>),
@@ -91,6 +94,7 @@ impl Type {
     /// that differ (SQL would read those booleans as 0 and 1 and those bytes as a list, and
     /// `UNWIND` refuses the list). A list that holds no value, empty or of nulls, is a list of
     /// nulls: a write takes it, where it refuses one whose values differ in type.
+    /// A mix of temporal forms has a distinct type so a cached plan can safely take date(x).
     pub fn list_of(items: impl IntoIterator<Item = Type>) -> Type {
         let odd = |t: &Type| {
             matches!(
@@ -105,9 +109,14 @@ impl Type {
             return Type::List(Box::new(Type::Null));
         };
         let (mut same, mut any_odd) = (true, odd(&first));
+        let mut temporal = first.is_temporal();
         for t in items {
+            temporal &= t.is_temporal();
             same &= t == first;
             any_odd |= odd(&t);
+        }
+        if !same && temporal {
+            return Type::MixedTemporalList;
         }
         Type::List(Box::new(match (same, any_odd) {
             (true, _) => first,
@@ -1236,6 +1245,7 @@ fn resolve_clauses(
         fixed_paths: BTreeMap::new(),
         bounded_paths: BTreeMap::new(),
         search_paths: Vec::new(),
+        mixed_dates: Vec::new(),
         scope: BTreeMap::new(),
         params: BTreeSet::new(),
         param_types,
@@ -1267,6 +1277,18 @@ fn resolve_clauses(
                 .any(|c| matches!(c, Clause::Union { all: false }))
         {
             return Err(syntax::refuse(text, "read.union", span, Some(UNION_ENTITY_FIX)).into());
+        }
+    }
+    // JSON gives the row no temporal tag. Only a calendar extraction may consume the
+    // raw element. Otherwise its comparison key could escape into text operations,
+    // a map, a wildcard projection or a write. Check the resolved IDs, including CALL.
+    for &(v, span) in &r.mixed_dates {
+        if clauses.iter().any(|c| clause_uses(c, v, raw_date)) {
+            return Err(r.refuse(
+                "read.temporal",
+                span,
+                "take date(x), x.year, x.month or x.day before using a mixed list element",
+            ));
         }
     }
     // SEARCH yields a ranked entity and score, but no path length. An
@@ -1649,6 +1671,7 @@ struct Resolver<'a> {
     fixed_paths: BTreeMap<VarId, (Vec<VarId>, Vec<VarId>)>,
     bounded_paths: BTreeMap<VarId, PathLists>,
     search_paths: Vec<(VarId, Span)>,
+    mixed_dates: Vec<(VarId, Span)>,
     scope: BTreeMap<String, VarId>,
     params: BTreeSet<String>,
     /// The types of the parameters' values, when the caller knows them.
@@ -3719,7 +3742,16 @@ impl Resolver<'_> {
                     last
                 }
                 ast::Clause::Unwind(u) => {
-                    let list = self.expr(&u.expression, false)?;
+                    // A mixed temporal parameter has the same row-dependent form as a
+                    // literal list of dates and datetimes. Keep one JSON bind for the list.
+                    let list = if let ast::ExprKind::Parameter(name) = &u.expression.kind
+                        && self.param_types.get(name) == Some(&Type::MixedTemporalList)
+                    {
+                        self.params.insert(name.clone());
+                        Expr::Param(name.clone(), Type::MixedTemporalList)
+                    } else {
+                        self.expr(&u.expression, false)?
+                    };
                     if self.mixed(&list) {
                         return Err(self.refuse(
                         "read.unwind",
@@ -3736,6 +3768,9 @@ impl Resolver<'_> {
                         ));
                     }
                     let var = self.push_element(&u.variable.text, &list, t, false);
+                    if matches!(list, Expr::Param(_, Type::MixedTemporalList)) {
+                        self.mixed_dates.push((var, u.variable.span));
+                    }
                     self.scope.insert(u.variable.text.clone(), var);
                     Clause::Unwind { list, var }
                 }
@@ -4522,6 +4557,13 @@ impl Resolver<'_> {
             K::Parameter(name) => {
                 self.params.insert(name.clone());
                 let t = self.param_types.get(name).cloned().unwrap_or(Type::Any);
+                if t == Type::MixedTemporalList {
+                    return Err(self.refuse(
+                        "read.temporal",
+                        e.span,
+                        "use UNWIND to read the dates and datetimes, or pass values of one type",
+                    ));
+                }
                 Expr::Param(name.clone(), t)
             }
             K::Variable(name) => {
@@ -5270,6 +5312,7 @@ impl Resolver<'_> {
                 }
             }
             _ => match type_of(self.m, &self.vars, e) {
+                Type::MixedTemporalList => (true, false),
                 Type::List(element) => of_type(*element),
                 t => of_type(t),
             },
@@ -6185,7 +6228,24 @@ fn scoped(e: &Expr, items: &[Item], new: &BTreeSet<VarId>) -> bool {
 
 /// Whether the clause reads or writes the variable `v`.
 pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
-    let m = |e: &Expr| mentions(e, v);
+    clause_uses(c, v, mentions)
+}
+
+/// A bare use of an element of a mixed temporal parameter, including through a map.
+fn raw_date(e: &Expr, v: VarId) -> bool {
+    match e {
+        Expr::Call(Func::To(Form::Date) | Func::DatePart, args)
+            if args.first() == Some(&Expr::Var(v)) =>
+        {
+            false
+        }
+        Expr::Var(x) | Expr::Prop(x, _) | Expr::MapProjection(x, ..) if *x == v => true,
+        _ => children(e).into_iter().any(|x| raw_date(x, v)),
+    }
+}
+
+fn clause_uses(c: &Clause, v: VarId, uses: fn(&Expr, VarId) -> bool) -> bool {
+    let m = |e: &Expr| uses(e, v);
     let set = |ops: &[SetOp]| {
         ops.iter().any(|op| {
             op.target == v
@@ -6245,7 +6305,7 @@ pub(crate) fn clause_reads(c: &Clause, v: VarId) -> bool {
                 || set(on_match)
         }
         Clause::Set(ops) => set(ops),
-        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_reads(c, v)),
+        Clause::Subquery(clauses) => clauses.iter().any(|c| clause_uses(c, v, uses)),
         Clause::Union { .. } => false,
     }
 }

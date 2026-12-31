@@ -1649,6 +1649,12 @@ type Kinds = BTreeSet<Option<Form>>;
 fn type_kinds(t: &Type) -> Kinds {
     let kind = match t {
         Type::List(element) => return type_kinds(element),
+        // As for a mixed list literal, do not compare the underlying text as one form.
+        Type::MixedTemporalList => {
+            return [Form::Date, Form::DateTime, Form::LocalDateTime]
+                .map(Some)
+                .into();
+        }
         Type::Date => Some(Form::Date),
         Type::DateTime => Some(Form::DateTime),
         Type::LocalDateTime => Some(Form::LocalDateTime),

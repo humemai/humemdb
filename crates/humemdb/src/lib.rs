@@ -5722,10 +5722,7 @@ impl Connection {
     fn explain(&self, sh: &Shared, query: &str, params: &[(&str, Value)]) -> Result<Explain> {
         check_params(params)?;
         let version = self.mapping_version(sh)?;
-        let types: BTreeMap<String, Type> = params
-            .iter()
-            .map(|(n, v)| ((*n).to_owned(), value_type(v)))
-            .collect();
+        let types = checked_parameter_types(params)?;
         let program = self.compile(sh, query, &types, version, false)?;
         // the warning of the mapping just read is part of what the statement would say; the one
         // that waits for a statement to carry it stays
@@ -6457,6 +6454,18 @@ fn schema_error(e: rusqlite::Error, access: Access) -> Error {
         };
     }
     e.into()
+}
+
+/// Explain and advise compile without executing. Check the same values the runner
+/// would accept before inferring their types (in particular, no nested mixed dates).
+fn checked_parameter_types(params: &[(&str, Value)]) -> Result<BTreeMap<String, Type>> {
+    params
+        .iter()
+        .map(|(name, v)| {
+            value::check_parameter(name, v)?;
+            Ok(((*name).to_owned(), value_type(v)))
+        })
+        .collect()
 }
 
 /// The Cypher type of a parameter's value, which the program is compiled for.

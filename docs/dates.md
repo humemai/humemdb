@@ -169,6 +169,7 @@ A comparison of `date(e.at)` using `=`, `<`, `<=`, `>`, or `>=` with a date that
 
 - `date(null)` is null. A number, a boolean, a list, a node, or a relationship raises `TypeError`, and so do `datetime()` and `localdatetime()` of a date, as in Neo4j.
 - The value must be a date or a datetime on every row, by the mapping, the query, or the parameter's value. Text is taken only as [one string literal](#a-date-in-the-statement).
+- In `UNWIND $days AS d RETURN date(d) AS day`, pass a Python list of dates, datetimes with or without offsets, and `None`. Each datetime keeps its own calendar day. For mixed types, return `date(d)`, `d.year`, `d.month`, or `d.day`. For a filter or write, project a single type first and use the new name throughout, as in `UNWIND $days AS d WITH date(d) AS day WHERE day.year = 2026 RETURN day`. A `WHERE` that still needs a dropped `d`, a `SET` that reads it directly, and a `RETURN` that reads it after a write are refused. For nested lists or a parameter returned directly, keep one temporal type per list.
 - When one table declares a date and another keeps the same property in JSON, Cypher checks the selected value on each row. For example, `date(coalesce(x.d, null))` raises `TypeError` if `x.d` is a number. The same check applies after `CASE` and `WITH`.
 
 ## A datetime from a number since 1970

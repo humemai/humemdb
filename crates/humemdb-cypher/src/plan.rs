@@ -2942,7 +2942,7 @@ impl Planner<'_> {
         let endpoints_only = filter.is_none();
         // every statement of a filtered search reads this filter as a `WHERE`, so it takes the
         // form of one, which an index of the filtered column can serve (#882)
-        let filter = for_where(&and(tests), &Plan::Unit, &[]);
+        let filter = for_where(&and(tests), &Plan::Unit, &[], true);
         Ok(Selection {
             alias,
             filter,
@@ -3132,7 +3132,9 @@ impl Planner<'_> {
         Ok(if optional {
             // the `ON` of a left join keeps a pair only when it is true, as a `WHERE` keeps a
             // row, so the filter takes the form of one, which an index can serve (#894)
-            on.extend(f.map(|f| for_where(&f, &m, &union_aliases(&m))));
+            // but the check of a text column is not split from its comparison (`sargable`): SQLite
+            // may not flatten the right side of a left join, and then compares first
+            on.extend(f.map(|f| for_where(&f, &m, &union_aliases(&m), false)));
             Plan::Join {
                 left: Box::new(rel),
                 right: Box::new(m),
@@ -6464,13 +6466,26 @@ impl Planner<'_> {
                 // two keys of JSON columns: a null stays null, a value of another kind differs
                 let null = bin(SqlOp::Or, is_null(x), is_null(y));
                 let differ = bin(SqlOp::Ne, class(ka), class(kb));
+                let by_value = SExpr::Call(SqlFn::JsonEqual, vec![x.clone(), y.clone()]);
+                let same = SExpr::Case {
+                    subject: None,
+                    branches: vec![(
+                        words(ka, &["array", "object"]),
+                        if op == BinaryOp::Eq {
+                            by_value
+                        } else {
+                            SExpr::Not(Box::new(by_value))
+                        },
+                    )],
+                    otherwise: Some(Box::new(bin(cmp, x.clone(), y.clone()))),
+                };
                 return Some(SExpr::Case {
                     subject: None,
                     branches: vec![
                         (null, SExpr::Null),
                         (differ, SExpr::Bool(op == BinaryOp::Ne)),
                     ],
-                    otherwise: Some(Box::new(bin(cmp, x.clone(), y.clone()))),
+                    otherwise: Some(Box::new(same)),
                 });
             }
             for prop_first in [true, false] {
@@ -6495,17 +6510,30 @@ impl Planner<'_> {
                             otherwise: Some(Box::new(bin(cmp, kind, word))),
                         });
                     }
+                    // lists and maps are equal by value, whatever the order of the keys
+                    Type::List(_) | Type::Map | Type::Json => {
+                        let same = SExpr::Case {
+                            subject: None,
+                            branches: vec![
+                                (
+                                    words(&kind, &["array", "object"]),
+                                    SExpr::Call(SqlFn::JsonEqual, vec![px.clone(), ox.clone()]),
+                                ),
+                                (bin(SqlOp::Or, is_null(px), is_null(ox)), SExpr::Null),
+                            ],
+                            otherwise: Some(Box::new(SExpr::Bool(false))),
+                        };
+                        return Some(if op == BinaryOp::Eq {
+                            same
+                        } else {
+                            SExpr::Not(Box::new(same))
+                        });
+                    }
                     // the test is a conjunct beside the comparison, so that an index on the key
                     // still serves it
-                    Type::Integer
-                    | Type::Float
-                    | Type::String
-                    | Type::List(_)
-                    | Type::Map
-                    | Type::Json => {
+                    Type::Integer | Type::Float | Type::String => {
                         let own: &[&str] = match other_type {
                             Type::String => &["text"],
-                            Type::List(_) | Type::Map | Type::Json => &["array", "object"],
                             _ => &["integer", "real"],
                         };
                         let own = words(&kind, own);
@@ -9142,9 +9170,9 @@ pub(crate) fn over_union(p: &Plan) -> bool {
 /// a user's `CASE` too, is left as it is.
 ///
 /// A guard that stays gets an [`index_bound`] beside the other terms where it can have one (#900).
-pub(crate) fn for_where(e: &SExpr, input: &Plan, unions: &[&str]) -> SExpr {
+pub(crate) fn for_where(e: &SExpr, input: &Plan, unions: &[&str], split: bool) -> SExpr {
     let mut bounds = Vec::new();
-    let e = where_terms(e, input, unions, &mut bounds);
+    let e = where_terms(e, input, unions, split, &mut bounds);
     // SQLite seeks by the first bound of a side that it reads, so a bound that the statement
     // gives as it is (`m.created > $cursor`) stays the one it takes: the added bounds go after
     // every other term, those that are computed last. The arms of a `UNION ALL` subquery read
@@ -9243,24 +9271,30 @@ fn plain_column(p: &Plan, alias: &str, name: &str) -> bool {
 
 /// [`for_where`] without the index bounds, which go to `bounds`; each side of an `OR` keeps its
 /// own.
-fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
+fn where_terms(
+    e: &SExpr,
+    input: &Plan,
+    unions: &[&str],
+    split: bool,
+    bounds: &mut Vec<SExpr>,
+) -> SExpr {
     match e {
         SExpr::Binary(SqlOp::And, a, b) => {
-            let a = where_terms(a, input, unions, bounds);
-            let b = where_terms(b, input, unions, bounds);
+            let a = where_terms(a, input, unions, split, bounds);
+            let b = where_terms(b, input, unions, split, bounds);
             SExpr::Binary(SqlOp::And, Box::new(a), Box::new(b))
         }
         SExpr::Binary(SqlOp::Eq | SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge, _, _) => {
             bounds.extend(date_bounds(e, input));
-            sargable(e, input)
+            if split { sargable(e, input) } else { e.clone() }
         }
         SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
             SqlOp::Or,
-            Box::new(for_where(a, input, unions)),
-            Box::new(for_where(b, input, unions)),
+            Box::new(for_where(a, input, unions, split)),
+            Box::new(for_where(b, input, unions, split)),
         ),
         SExpr::NumberGuard(guard, then) => {
-            let then = where_terms(then, input, unions, bounds);
+            let then = where_terms(then, input, unions, split, bounds);
             if cannot_fail(&then) && cannot_fail(guard) {
                 let test = Box::new(unindexed(guard));
                 // SQLite copies a WHERE term over a `UNION ALL` subquery into each arm in

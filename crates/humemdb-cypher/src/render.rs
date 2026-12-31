@@ -533,7 +533,7 @@ impl Renderer {
             Plan::Filter { input, predicate } => {
                 let f = self.from(input, wheres);
                 let unions = crate::plan::union_aliases(input);
-                wheres.push(self.expr(&crate::plan::for_where(predicate, input, &unions)));
+                wheres.push(self.expr(&crate::plan::for_where(predicate, input, &unions, true)));
                 f
             }
             Plan::Derived { input, alias } => {

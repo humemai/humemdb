@@ -294,3 +294,64 @@ fn a_nocase_column_uses_an_index_and_compares_exactly() {
         assert!(rows(&db, &query).is_empty(), "{filter}");
     }
 }
+
+#[test]
+fn an_optional_match_checks_the_text_first() {
+    let db = memory();
+    db.execute("UPDATE person SET profile = '[1]' WHERE id = 2", &[])
+        .unwrap();
+    for query in [
+        "OPTIONAL MATCH (p:person) WHERE p.profile.city = 'Delft' RETURN DISTINCT p.id",
+        "OPTIONAL MATCH (p:person) WHERE p.profile.n > 3 RETURN DISTINCT p.id",
+        "OPTIONAL MATCH (p:person) WHERE p.profile.n > 3 OR p.profile.city = 'x' RETURN DISTINCT p.id",
+        "OPTIONAL MATCH (p:person) MATCH (q:person {id: 1}) WHERE p.profile.city = 'Delft' RETURN DISTINCT p.id",
+    ] {
+        let error = match db.cypher(query, &[]) {
+            Ok(r) => panic!("{query}: {:?}", r.to_values()),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            error.contains("holds text that is not a JSON object"),
+            "{query}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_object_or_a_list_field_compares_by_value() {
+    let db = memory();
+    db.execute_batch(
+        r#"UPDATE person SET profile = '{"s":{"b":2,"a":1},"t":{"a":1,"b":2},"l":[{"y":1,"x":2}],"w":"{\"a\":1,\"b\":2}"}'
+             WHERE id = 1"#,
+    )
+    .unwrap();
+    for filter in [
+        "p.profile.s = {a: 1, b: 2}",
+        "{a: 1.0, b: 2} = p.profile.s",
+        "p.profile.s = p.profile.t",
+        "p.profile.l = [{x: 2, y: 1}]",
+        "p.profile.s <> {a: 1}",
+    ] {
+        let query = format!("MATCH (p:person) WHERE {filter} RETURN p.id");
+        assert_eq!(rows(&db, &query), [[int(1)]], "{filter}");
+    }
+    for filter in [
+        "p.profile.s <> {a: 1, b: 2}",
+        "p.profile.s <> p.profile.t",
+        "p.profile.w = {a: 1, b: 2}",
+    ] {
+        let query = format!("MATCH (p:person) WHERE {filter} AND p.id = 1 RETURN p.id");
+        assert!(rows(&db, &query).is_empty(), "{filter}");
+    }
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person) RETURN p.profile.s = {a: 1, b: 2}, p.profile.w <> {a: 1} ORDER BY p.id"
+        ),
+        [
+            vec![Value::Boolean(true), Value::Boolean(true)],
+            vec![Value::Null; 2],
+            vec![Value::Null; 2],
+        ]
+    );
+}

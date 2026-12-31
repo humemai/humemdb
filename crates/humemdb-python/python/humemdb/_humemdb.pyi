@@ -196,7 +196,8 @@ class Connection:
         when the block began, also while another connection or process commits. It takes no write
         lock, a write in it raises `ProgrammingError`, and its reads run on SQLite. It needs a
         database in a file. While it is open the WAL file cannot be restarted, so keep it short.
-        A server supports only read-only blocks, with 10 seconds idle and 30 seconds total."""
+        A server rolls a block back that waits too long: a read-only one after 10 seconds idle or
+        30 seconds total, one that writes after 5 and 30 unless the server was started otherwise."""
     def __enter__(self) -> Connection:
         """`with conn:` is `with conn.transaction():`."""
     def __exit__(

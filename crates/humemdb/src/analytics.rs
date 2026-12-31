@@ -1072,7 +1072,7 @@ impl Database {
         let file = self.copy_home().map_err(|why| Error::Misuse(why.into()))?;
         // a call inside a transaction block would read the committed data, not the block's: refused
         // before it takes anything
-        if lock(&self.shared.holder).is_some_and(|h| h.thread == std::thread::current().id()) {
+        if self.shared.held_by_this_thread() {
             return Err(Error::Misuse(crate::Message::with_fix(
                 "this thread holds the writer in an open transaction block: the analytical copy holds \
                  committed data, so ",

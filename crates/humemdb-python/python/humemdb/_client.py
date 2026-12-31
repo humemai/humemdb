@@ -688,7 +688,8 @@ class RemoteConnection:
         )
         self._urls: dict[str, httpx2.URL] = {}
         self._scope = threading.local()
-        self._snapshot_lock = threading.Lock()
+        # A suspended block can be finalized on this thread during collection.
+        self._snapshot_lock = threading.RLock()
         self._open_blocks = 0
         self._closed = False
         try:
@@ -1037,7 +1038,9 @@ class RemoteConnection:
 
     def close(self) -> None:
         with self._snapshot_lock:
-            if self._open_blocks:
-                raise refusal(embedded.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
-            self._closed = True
+            active = self._open_blocks
+            if not active:
+                self._closed = True
+        if active:
+            raise refusal(embedded.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
         self._http.close()

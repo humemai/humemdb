@@ -1,6 +1,7 @@
 # Changes in 0.12.0
 
 - SQL: a vector search written as `ORDER BY vector_distance(...) LIMIT k` runs on a read connection once a second thread uses the database. Searches from several threads waited in turn for the writer, so that four threads did fewer of them than one ([#1318](https://github.com/humemai/humemdb/issues/1318)).
+- Vector search: a search in a read-only transaction no longer reads the database's whole schema again each time, which took longer the more tables there were ([#1318](https://github.com/humemai/humemdb/issues/1318)).
 
 # Changes in 0.11.0
 

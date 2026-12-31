@@ -1069,7 +1069,7 @@ impl Database {
         // `Database::read` runs it: on the writer, the searches of all threads would wait in turn
         // (#1318). One thread alone keeps the writer and its warm cache.
         if vector
-            && kind == Kind::Read
+            && sql_kind(after_comments(sql)) == Kind::Read
             && !self.solo()
             && !self.writer_has_local()
             && !self.writer_has_counter()
@@ -4329,7 +4329,9 @@ impl Connection {
 
     /// The mapping now in force: the held one when nothing is open in a transaction.
     fn current_mapping(&self, sh: &Shared) -> Result<Arc<Mapping>> {
-        if !self.conn.is_autocommit() {
+        // A writer in a transaction may hold schema changes of its own, and the rows of an open graph are in no version: read
+        // anew. A reader of the pool in a transaction holds one state, which the version tells, and keeps the cache.
+        if !self.conn.is_autocommit() && (self.writer || sh.open_graph) {
             return Ok(Arc::new(catalog::mapping(
                 &self.conn,
                 sh.declared.as_ref(),

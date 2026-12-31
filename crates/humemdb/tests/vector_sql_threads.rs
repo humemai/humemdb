@@ -13,9 +13,11 @@ fn floats(v: &[f32]) -> Value {
 }
 
 fn ids(db: &Database) -> Vec<Vec<Value>> {
-    db.query(NEAREST, &[floats(&[1.0, 0.0])])
-        .unwrap()
-        .to_values()
+    asked(db, NEAREST)
+}
+
+fn asked(db: &Database, sql: &str) -> Vec<Vec<Value>> {
+    db.query(sql, &[floats(&[1.0, 0.0])]).unwrap().to_values()
 }
 
 #[test]
@@ -45,13 +47,20 @@ fn a_search_from_a_second_thread_does_not_wait_for_the_writer() {
             &[floats(&[-1.0, 0.0])],
         )?;
         std::thread::scope(|scope| {
-            scope.spawn(|| answered.send(ids(&db)));
+            // with a comment before it too
+            scope.spawn(|| {
+                for sql in [NEAREST.to_owned(), format!("/* tag */ -- tag\n{NEAREST}")] {
+                    answered.send(asked(&db, &sql)).unwrap();
+                }
+            });
             // the other thread sees what is committed, while the writer is held here
-            let found = answer.recv_timeout(Duration::from_secs(3));
-            assert_eq!(
-                found.expect("the search waits for the writer"),
-                vec![vec![Value::Integer(1)]]
-            );
+            for _ in 0..2 {
+                let found = answer.recv_timeout(Duration::from_secs(3));
+                assert_eq!(
+                    found.expect("the search waits for the writer"),
+                    vec![vec![Value::Integer(1)]]
+                );
+            }
         });
         Ok(())
     })

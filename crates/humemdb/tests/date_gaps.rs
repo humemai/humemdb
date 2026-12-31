@@ -149,10 +149,11 @@ fn a_dynamic_date_key_at_a_list_end_can_still_be_a_map_key() {
 }
 
 #[test]
-fn a_repeated_map_key_at_a_list_end_gives_its_last_value() {
+fn a_repeated_map_key_does_not_resolve_an_ambiguous_date_part() {
     let db = events();
     let query = "MATCH (e:Event) RETURN head([{year: 1, year: 2}, e.at]).year";
-    assert_eq!(rows(&db, query), [[Value::Integer(2)]], "{query}");
+    let error = db.cypher(query, &[]).unwrap_err().to_string();
+    assert!(error.contains("every row"), "{query}: {error}");
 }
 
 #[test]

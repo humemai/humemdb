@@ -893,6 +893,16 @@ fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
     let q =
         "MATCH (e:E) WHERE coalesce(e.day, e.at, {year: 1}).year = 2026 RETURN e.n ORDER BY e.n";
     assert_eq!(column(&db, q, &[]), "1 2 3 5");
+    // a repeated key, whose first value SQL would read, is not read this way
+    let q = "MATCH (e:E) RETURN coalesce(e.day, {year: 1, year: 2}).year";
+    let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("every row"), "{err}");
+    // no value is left out of an aggregation
+    let q = "MATCH (e:E) RETURN coalesce(max(e.day), {year: 1}).year";
+    assert_eq!(column(&db, q, &[]), "2026", "{q}");
+    // a chain of keys that reads no written map is looked up once at each step
+    let chain = (0..40).fold("null".to_owned(), |m, _| format!("{{a: {m}}}.a.b"));
+    db.explain(&format!("RETURN {chain}"), &[]).unwrap();
     // a column in the map is not read this way: it would be checked as a number on every row
     let q = "MATCH (e:E) RETURN coalesce(e.day, {year: e.n}).year";
     let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
@@ -918,21 +928,6 @@ fn a_null_column_in_the_test_of_a_case_keeps_the_row() {
         .unwrap();
     let q = "MATCH (e:E) WHERE CASE WHEN e.n > 0 THEN 1 ELSE 2 END > 1 RETURN count(*)";
     assert_eq!(column(&db, q, &[]), "1", "{q}");
-}
-
-#[test]
-fn a_repeated_key_of_a_map_takes_its_last_value() {
-    let db = days();
-    for q in [
-        "RETURN {year: 1, year: 2}.year",
-        "WITH {d: 1, d: {year: 2}} AS m RETURN m.d.year",
-        "UNWIND [0] AS z RETURN {a: 1 / z, a: 2}.a",
-    ] {
-        assert_eq!(column(&db, q, &[]), "2", "{q}");
-    }
-    // the aggregate under the first one still makes one row
-    let q = "MATCH (e:E) RETURN {a: count(*), a: 2}.a";
-    assert_eq!(db.cypher(q, &[]).unwrap().to_values().len(), 1, "{q}");
 }
 
 // a map keeps the type of a date entry through WITH and another map (#974)

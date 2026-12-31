@@ -974,6 +974,13 @@ struct Entry {
     map: Option<Shape>,
 }
 
+/// Whether a map writes each key once. Of a repeated one, nothing is told: the binding would
+/// take its last value, and SQL reads its first.
+fn unique_keys(entries: &[(String, Expr)]) -> bool {
+    let mut seen = BTreeSet::new();
+    entries.iter().all(|(key, _)| seen.insert(key))
+}
+
 /// The type of `base.key` when the query itself gives the keys of the map: `properties(v)`, a
 /// map projection, or a map literal (`Null` for a key the map does not have). `Any` otherwise.
 fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
@@ -1000,6 +1007,7 @@ fn key_type(m: &Mapping, vars: &[Var], base: &Expr, key: &str) -> Type {
             // values out: the JSON list may erase a date inside them.
             if let Some((Expr::Map(es), xs)) = literal_list_end(base)
                 && es.iter().all(|(_, v)| is_literal(v))
+                && es.iter().filter(|(k, _)| k == key).count() <= 1
                 && xs.iter().any(|x| type_of(m, vars, x).is_temporal())
             {
                 entry(es).unwrap_or(Type::Null)
@@ -4686,13 +4694,7 @@ impl Resolver<'_> {
             K::Map(entries) => {
                 let mut out = Vec::new();
                 for (k, v) in entries {
-                    let value = self.expr(v, agg)?;
-                    // as in Neo4j, the last value of a repeated key is the only one read
-                    // (an aggregate stays, since it decides the grouping of the rows)
-                    match out.iter_mut().find(|(key, _)| *key == k.text) {
-                        Some(entry) if !has_aggregate(&entry.1) => entry.1 = value,
-                        _ => out.push((k.text.clone(), value)),
-                    }
+                    out.push((k.text.clone(), self.expr(v, agg)?));
                 }
                 Expr::Map(out)
             }
@@ -5400,6 +5402,15 @@ impl Resolver<'_> {
     /// Whether `e`, or an element of it, can be a date or a datetime, and whether it can be
     /// something else that is not null.
     fn dated(&self, e: &Expr) -> (bool, bool) {
+        // an entry of a map that the statement writes
+        match self.read_entry(e) {
+            Some(entry) => entry.dated,
+            None => self.dated_here(e),
+        }
+    }
+
+    /// [`Resolver::dated`] of what is not an entry of a written map.
+    fn dated_here(&self, e: &Expr) -> (bool, bool) {
         fn any<'a>(of: impl Iterator<Item = (bool, bool)> + 'a) -> (bool, bool) {
             of.fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1))
         }
@@ -5407,10 +5418,6 @@ impl Resolver<'_> {
             Type::Null => (false, false),
             t => (t.is_temporal(), !t.is_temporal()),
         };
-        // an entry of a map that the statement writes
-        if let Some(entry) = self.read_entry(e) {
-            return entry.dated;
-        }
         match e {
             Expr::List(xs) | Expr::Call(Func::Coalesce | Func::Head | Func::Last, xs) => {
                 any(xs.iter().map(|x| self.dated(x)))
@@ -5467,7 +5474,7 @@ impl Resolver<'_> {
     /// variable that was given one.
     fn shape(&self, e: &Expr) -> Option<Shape> {
         match e {
-            Expr::Map(entries) => Some(Rc::new(
+            Expr::Map(entries) if unique_keys(entries) => Some(Rc::new(
                 entries
                     .iter()
                     .map(|(key, x)| (key.clone(), self.entry(x)))
@@ -5480,8 +5487,12 @@ impl Resolver<'_> {
 
     fn entry(&self, e: &Expr) -> Entry {
         self.read_entry(e).unwrap_or_else(|| Entry {
-            dated: self.dated(e),
-            map: self.shape(e),
+            dated: self.dated_here(e),
+            // a key or a subscript that reads no entry of a written map is no written map
+            map: match e {
+                Expr::Map(_) | Expr::Var(_) => self.shape(e),
+                _ => None,
+            },
         })
     }
 
@@ -5524,11 +5535,8 @@ impl Resolver<'_> {
                 Some(Expr::Case(subject.clone(), branches, otherwise))
             }
             // A date that is not null has each part, so coalesce() of the parts picks as
-            // coalesce() of the values does, when only the last value can be a map. A map is
-            // never null, so what follows one is not reached.
+            // coalesce() of the values does, when only the last value can be a map.
             Expr::Call(Func::Coalesce, args) => {
-                let map = args.iter().position(|x| matches!(x, Expr::Map(_)));
-                let args = &args[..map.map_or(args.len(), |at| at + 1)];
                 let (_, before) = args.split_last()?;
                 if !before
                     .iter()
@@ -5539,7 +5547,9 @@ impl Resolver<'_> {
                 let parts = args.iter().map(read).collect::<Option<_>>()?;
                 Some(Expr::Call(Func::Coalesce, parts))
             }
-            Expr::Map(entries) if entries.iter().all(|(_, x)| is_literal(x)) => {
+            Expr::Map(entries)
+                if unique_keys(entries) && entries.iter().all(|(_, x)| is_literal(x)) =>
+            {
                 Some(Expr::Field(Box::new(e.clone()), key.into()))
             }
             _ => None,

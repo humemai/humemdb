@@ -1,7 +1,6 @@
 # Changes in 0.11.0
 
 - Cypher: a `CASE` whose test reads a null number column, as in `CASE WHEN e.n IS NULL THEN 1 ELSE 2 END > 0`, no longer drops the row from `WHERE`.
-- Cypher: a map that repeats a key, as in `{a: 1, a: 2}`, gives the last value for `.a`, as in Neo4j. It gave the first.
 - Cypher: `.year`, `.month`, and `.day` work where `CASE` or `coalesce()` picks a date on one row and a map on another, of literals on another, which was refused. A date from two columns in a map that passed through `WITH` or another map gives its parts too: it failed with `malformed JSON`, or gave null after `WITH m.d AS d` ([#974](https://github.com/humemai/humemdb/issues/974)).
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 

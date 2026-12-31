@@ -67,7 +67,7 @@ print(result.data())
 
 ## Starting a later MATCH from an indexed property
 
-After loading data, run `ANALYZE` to give the planner statistics for indexed properties. On the development branch, a `MATCH` after `WITH` can use the earlier matches to look up relationships in each table of a multi-table label. A nonunique index can guide this choice when its leading column is tested for equality and SQLite estimates at most 100 rows per value and at most 1% of the table. The estimate is an average. A popular value can match more rows, and HumemDB keeps all of them.
+After loading data, run `ANALYZE` to give the planner statistics for indexed properties. From 0.11.0, a `MATCH` after `WITH` can use the earlier matches to look up relationships in each table of a multi-table label. A nonunique index can guide this choice when its leading column is tested for equality and SQLite estimates at most 100 rows per value and at most 1% of the table. The estimate is an average. A popular value can match more rows, and HumemDB keeps all of them.
 
 The existing rules for keys and small limits still apply without statistics, when the earlier matches combine several alternatives, or when the query includes a recursive walk. An estimate never establishes uniqueness.
 
@@ -345,7 +345,7 @@ print(result.data())
 
 ## Path length and shortestPath
 
-On the development branch, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whole path as a map with two entries. `nodes` and `relationships` hold the same ordered lists as `nodes(p)` and `relationships(p)`. This works for fixed paths and bounded reads. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. The path and both lists are null when an `OPTIONAL MATCH` finds no path.
+From 0.11.0, `MATCH p = (a:Person)-[:KNOWS*0..2]->(b) RETURN p` returns the whole path as a map with two entries. `nodes` and `relationships` hold the same ordered lists as `nodes(p)` and `relationships(p)`. This works for fixed paths and bounded reads. A zero-hop path contains the start node and no relationships. Elements follow the pattern from left to right, even for an arrow pointing left. A repeated node appears at each visit. The path and both lists are null when an `OPTIONAL MATCH` finds no path.
 
 Return the path as its own column, optionally with an alias. To sort, use its length, as in `RETURN p AS route ORDER BY length(route)`. HumemDB refuses whole paths in writes, comparisons, aggregates, grouping, and `RETURN DISTINCT`. Two distinct paths can have the same visible properties.
 
@@ -851,7 +851,7 @@ A write that uses a label, relationship type, or property that has no table or c
 
 ## Values of unknown type, lists, and nodes in lists
 
-On the development branch, a node with a binary key has the same `id()` and `elementId()` whether a pattern names its label or matches several tables. A BLOB key such as `x'FF00'` stays distinct from the text `'FF00'`. Treat these IDs as opaque and compare them within the same transaction.
+From 0.11.0, a node with a binary key has the same `id()` and `elementId()` whether a pattern names its label or matches several tables. A BLOB key such as `x'FF00'` stays distinct from the text `'FF00'`. Treat these IDs as opaque and compare them within the same transaction.
 
 A value that the statement gives no type (a key of a map or of a parameter, an element of a list, the result of a `CASE` or `coalesce()` over values of two types) keeps its own type, as Neo4j has it. A stored `true` is not `1`, the text `'3'` is not the number 3, and a list is not text. The rule is the same for every operator, whether the value is written in the statement, sent as a parameter, read from a map, or taken from a list.
 
@@ -1102,7 +1102,7 @@ For example, on the `vec` connection above (before `vec.close()`), `vec.cypher("
 
 ### Vector storage and index codes
 
-On the development branch, a SQL column can declare its precision and dimensions before it has an index. `vector(N)` holds float32 values and `halfvec(N)` holds float16 values. Both accept 1 to 4096 dimensions. On a new table, the index inherits the column's shape, even when the table is empty.
+From 0.11.0, a SQL column can declare its precision and dimensions before it has an index. `vector(N)` holds float32 values and `halfvec(N)` holds float16 values. Both accept 1 to 4096 dimensions. On a new table, the index inherits the column's shape, even when the table is empty.
 
 ```python
 sized = humemdb.connect(":memory:")

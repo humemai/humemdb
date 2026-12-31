@@ -688,6 +688,8 @@ class RemoteConnection:
         )
         self._urls: dict[str, httpx2.URL] = {}
         self._scope = threading.local()
+        self._snapshot_lock = threading.Lock()
+        self._open_blocks = 0
         self._closed = False
         try:
             # a wrong URL or token is told now, not at the first statement
@@ -991,18 +993,26 @@ class RemoteConnection:
 
     @contextlib.contextmanager
     def _snapshot(self):
-        transaction = self._begin_read()
+        # close() in any thread must leave the transport open until the end reply.
+        with self._snapshot_lock:
+            self._check_open()
+            self._open_blocks += 1
         try:
-            with self._using(transaction):
-                yield self
-        except BaseException as original:
+            transaction = self._begin_read()
             try:
-                self._end_read(transaction, False)
-            except Exception as error:
-                original.add_note(f"Could not confirm snapshot rollback: {error}")
-            raise
-        else:
-            self._end_read(transaction, True)
+                with self._using(transaction):
+                    yield self
+            except BaseException as original:
+                try:
+                    self._end_read(transaction, False)
+                except Exception as error:
+                    original.add_note(f"Could not confirm snapshot rollback: {error}")
+                raise
+            else:
+                self._end_read(transaction, True)
+        finally:
+            with self._snapshot_lock:
+                self._open_blocks -= 1
 
     def _in_snapshot(self, transaction, method, /, *args, **kwargs):
         # An async worker can serve a different task on its next call.
@@ -1025,7 +1035,8 @@ class RemoteConnection:
         return False
 
     def close(self) -> None:
-        if self.in_transaction:
-            raise refusal(embedded.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
-        self._closed = True
+        with self._snapshot_lock:
+            if self._open_blocks:
+                raise refusal(embedded.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
+            self._closed = True
         self._http.close()

@@ -337,7 +337,7 @@ class AsyncConnection:
             raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
         if self._shutdown is not None:
             return await asyncio.shield(self._shutdown)
-        if self._closing is not None and not self._closing.cancelled():
+        if self._closing is not None and not (self._closing.cancelling() or self._closing.cancelled()):
             return await asyncio.shield(self._closing)
         if self._closed or self._connection is None:
             self._closed = True

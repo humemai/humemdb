@@ -836,9 +836,10 @@ def test_close_can_retry_after_cancelling_all_tasks():
             await asyncio.sleep(0)
             assert conn._closing is not None
             conn._closing.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await closing
+        # Retry before the cancelled task has had a chance to unwind.
         await conn.close()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
         assert conn._closed
 
     asyncio.run(run())
@@ -889,6 +890,8 @@ def test_snapshot_teardown_can_move_between_threads(remote):
     block.__enter__()
     assert remote.in_transaction
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        with pytest.raises(humemdb.ProgrammingError, match="close"):
+            pool.submit(remote.close).result()
         assert not pool.submit(block.__exit__, None, None, None).result()
     assert not remote.in_transaction
     assert remote.execute("SELECT 1").fetchone() == (1,)

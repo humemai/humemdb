@@ -240,7 +240,7 @@ def normal(value):
     return value
 
 
-def check(db, task, declared):
+def check(db, task):
     """What is in the database, by query, against the facts: exact multisets of nodes and relationships."""
     nodes, rels = TASKS[task]
     wanted, found, errors = [], [], []
@@ -266,21 +266,16 @@ def check(db, task, declared):
         found += [
             ["rel", kind, *r] for r in rows(f"MATCH (a:`{a}`)-[r:`{kind}`]->(b:`{b}`) RETURN " + ", ".join(columns))
         ]
-    # data in a table that the run declared and the facts do not have (a write lands only in a declared table)
-    for statement in declared:
-        node = re.match(rf"CREATE\s+NODE\s+TABLE\s+{GUARD}`?(\w+)", statement, re.I)
-        rel = re.match(
-            rf"CREATE\s+REL\s+TABLE\s+{GUARD}`?(\w+)`?\s*\(\s*FROM\s+`?(\w+)`?\s+TO\s+`?(\w+)", statement, re.I
-        )
-        if node and node.group(1) not in nodes:
-            query = f"MATCH (n:`{node.group(1)}`) RETURN count(*)"
-        elif rel and rel.groups() not in {(r[0], r[1], r[3]) for r in rels}:
-            query = f"MATCH (:`{rel.group(2)}`)-[r:`{rel.group(1)}`]->(:`{rel.group(3)}`) RETURN count(*)"
-        else:
-            continue
-        total = rows(query)
-        if total and total[0][0]:
-            found.append(["other", query, total[0][0]])
+    # data in a table that the facts do not have, however it was declared
+    expected = {label.lower() for label in nodes} | {r[0].lower() for r in rels}
+    tables = db.execute(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'humemdb_%'"
+    ).fetchall()
+    for (name,) in tables:
+        if name.lower() not in expected:
+            total = db.execute(f'SELECT count(*) FROM "{name}"').fetchall()[0][0]
+            if total:
+                found.append(["other", name, total])
     left = list(found)
     missing = []
     for item in wanted:
@@ -384,7 +379,7 @@ def run():
             "system": SYSTEM,
             "prompt": prompt(task),
             "answers": answers,
-            "check": check(db, task, [s for a in answers for s in a["accepted"]]),
+            "check": check(db, task),
         }
         out.write_text(json.dumps(record, indent=1) + "\n")
 
@@ -406,7 +401,7 @@ def replay():
             if (accepted, refused, error) != (answer["accepted"], answer["refused"], answer["error"]):
                 bad += 1
                 print("differs:", file.name, refused, error)
-        if check(db, record["task"], [s for a in record["answers"] for s in a["accepted"]]) != record["check"]:
+        if check(db, record["task"]) != record["check"]:
             bad += 1
             print("check differs:", file.name)
     print(f"replayed {len(files)} runs, {bad} differences")
@@ -483,7 +478,7 @@ def column(rows):
         reply_to(answer, after)
         for r in rows
         for answer, after in zip(r["answers"], r["answers"][1:])
-        if offered(answer["error"]) is not None
+        if UNDECLARED.search(answer["error"] or "") and offered(answer["error"]) is not None
     ]
     keyed, other, dated, text = map(sum, zip(*map(shape, rows)))
     return [

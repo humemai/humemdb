@@ -1,3 +1,8 @@
+# Changes in 0.12.0
+
+- SQL: a vector search written as `ORDER BY vector_distance(...) LIMIT k` runs on a read connection once a second thread uses the database. Searches from several threads waited in turn for the writer, so that four threads did fewer of them than one ([#1318](https://github.com/humemai/humemdb/issues/1318)).
+- Vector search: a search in a read-only transaction no longer reads the database's whole schema again each time, which took longer the more tables there were ([#1318](https://github.com/humemai/humemdb/issues/1318)).
+
 # Changes in 0.11.0
 
 - Cypher: `apoc.map.removeKeys`, `apoc.map.clean`, `apoc.coll.toSet`, and `apoc.coll.flatten` answer as in APOC Core, and `SET n += apoc.map.clean(row, keys, values)` writes what is left of a map ([four functions of APOC](docs/cypher.md#four-functions-of-apoc), [#1285](https://github.com/humemai/humemdb/issues/1285)).

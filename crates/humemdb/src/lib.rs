@@ -1062,12 +1062,22 @@ impl Database {
         // PostgreSQL's vector operators become SQLite's form on every SQLite path (#611)
         let sql = &*pgvector(sql)?;
         let kind = sql_kind(sql);
-        // a statement that may be a vector search is answered from an index by the writer, which
-        // reads what the index is
-        let plain_read = kind == Kind::Read
-            && !vector_sql::mentions(sql)
+        let vector = vector_sql::mentions(sql);
+        let plain_read =
+            kind == Kind::Read && !vector && !self.writer_has_local() && !self.writer_has_counter();
+        // A vector search written as SQL runs on a reader once a second thread uses the handle, as
+        // `Database::read` runs it: on the writer, the searches of all threads would wait in turn
+        // (#1318). One thread alone keeps the writer and its warm cache.
+        if vector
+            && sql_kind(after_comments(sql)) == Kind::Read
+            && !self.solo()
             && !self.writer_has_local()
-            && !self.writer_has_counter();
+            && !self.writer_has_counter()
+            && let Some(reader) = self.reader()?
+            && let Some(found) = reader.search_on_reader(&self.shared, sql, params)?
+        {
+            return Ok(found);
+        }
         // While one thread uses the handle, its idle writer answers a plain read (#713). Every
         // commit empties the page cache of a reader (SQLite drops what it cached when another
         // connection committed), so a reader reads its pages again from the log and the file and
@@ -4319,7 +4329,9 @@ impl Connection {
 
     /// The mapping now in force: the held one when nothing is open in a transaction.
     fn current_mapping(&self, sh: &Shared) -> Result<Arc<Mapping>> {
-        if !self.conn.is_autocommit() {
+        // A writer in a transaction may hold schema changes of its own, and the rows of an open graph are in no version: read
+        // anew. A reader of the pool in a transaction holds one state, which the version tells, and keeps the cache.
+        if !self.conn.is_autocommit() && (self.writer || sh.open_graph) {
             return Ok(Arc::new(catalog::mapping(
                 &self.conn,
                 sh.declared.as_ref(),
@@ -4343,7 +4355,15 @@ impl Connection {
         // compile finds this mapping held and would never queue the traversal-index notice
         self.note_traversal(sh, &m)?;
         self.watch(sh, &m);
-        *lock(&sh.mapping) = Some((version, m.clone()));
+        let mut held = lock(&sh.mapping);
+        // a read-only transaction of an older state leaves the cache to those of the newer one
+        let older = self.snapshot.get().is_some()
+            && held
+                .as_ref()
+                .is_some_and(|(v, _)| v.schema > version.schema);
+        if !older {
+            *held = Some((version, m.clone()));
+        }
         Ok(m)
     }
 
@@ -4532,6 +4552,21 @@ impl Connection {
             &property.name,
             dimensions,
         )))
+    }
+
+    /// A statement that may be a vector search, on this reader: what the index is, and the search
+    /// in it, are read in one state (the pool ends the transaction as it takes the connection back).
+    /// `None` for a statement that is the writer's to run.
+    fn search_on_reader(&self, sh: &Shared, sql: &str, params: &[Value]) -> Result<Option<Rows>> {
+        self.conn.execute_batch("BEGIN")?;
+        self.seen.state.store(false, Ordering::Relaxed);
+        let asked = self.vector_search(sh, sql)?;
+        let found = self.read_checked(asked.as_deref().unwrap_or(sql), Kind::Read, params);
+        // one that reads what its connection holds: the writer's answer is the right one
+        if found.is_err() && self.seen.state.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        found
     }
 
     /// `sql` rewritten to answer a vector search from the index of its column (#480), or `None`

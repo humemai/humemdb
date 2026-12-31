@@ -915,6 +915,7 @@ impl<'a> Planner<'a> {
             crate::prune::same_row(plan, &keys);
         }
         crate::prune::passed_collations(plan);
+        crate::prune::raw_json_columns(plan);
         if crate::prune::widest_join(plan) > MAX_JOINED_TABLES {
             return Err(self.too_many_tables());
         }
@@ -5596,18 +5597,30 @@ impl Planner<'_> {
     /// [`Planner::list`] where a value is taken out of it: a stored value that carries its JSON
     /// type is read as JSON text, so that a string gives null and not `malformed JSON`.
     fn container(&mut self, e: &Expr) -> Result<SExpr, Error> {
-        if let Expr::Prop(v, name) = e
-            && !matches!(self.b.vars[*v].kind, VarKind::Value(_))
-            && self.b.type_of(self.m, e) == Type::String
-        {
-            return self.json_text(*v, name, e);
-        }
         // (the JSON text of a subscript asks for its base twice: a chain would take `2^n` steps)
         if matches!(e, Expr::Prop(..) | Expr::Var(_)) && self.b.is_open_key(self.m, e) {
             self.json(e)
         } else {
             self.list(e)
         }
+    }
+
+    /// [`Planner::container`] of the base that `entry` reads from: a key of a text column also
+    /// checks that the column holds an object. A position (`list[0]`) does not.
+    fn entry_base(&mut self, entry: &Expr, base: &Expr) -> Result<SExpr, Error> {
+        let by_key = match entry {
+            Expr::Field(..) => true,
+            Expr::Index(_, i) => matches!(**i, Expr::Str(_)),
+            _ => false,
+        };
+        if by_key
+            && let Expr::Prop(v, name) = base
+            && !matches!(self.b.vars[*v].kind, VarKind::Value(_))
+            && self.b.type_of(self.m, base) == Type::String
+        {
+            return self.json_text(*v, name, base);
+        }
+        self.container(base)
     }
 
     /// A text column read as the JSON object it holds (#1325): a value that is no object is an
@@ -5679,7 +5692,7 @@ impl Planner<'_> {
         {
             // `->` gives the JSON text at once: naming the value and its type apart would
             // copy the map once for each, at every level of nested keys (#1287)
-            let base = self.container(base)?;
+            let base = self.entry_base(e, base)?;
             return Ok(Some(SExpr::Call(
                 SqlFn::JsonSub,
                 vec![base, SExpr::Str(path)],
@@ -5936,7 +5949,7 @@ impl Planner<'_> {
                         "index with a literal integer or string, as in list[0]",
                     ));
                 };
-                let b = self.container(base)?;
+                let b = self.entry_base(e, base)?;
                 SExpr::Call(SqlFn::JsonGet, vec![b, SExpr::Str(path)])
             }
             Expr::Exists(paths, filter) => self.exists(paths, filter.as_deref())?,
@@ -7007,7 +7020,7 @@ impl Planner<'_> {
                 let Some((base, path)) = self.entry_path(e)? else {
                     return Ok(None);
                 };
-                let b = self.container(base)?;
+                let b = self.entry_base(e, base)?;
                 return Ok(Some(SExpr::Call(
                     SqlFn::JsonType,
                     vec![b, SExpr::Str(path)],
@@ -9163,7 +9176,11 @@ pub(crate) fn for_where(e: &SExpr, input: &Plan, unions: &[&str]) -> SExpr {
 /// `json_extract(column, path)` matches: the check of the column is a term of its own before it,
 /// and the comparison reads the column as it is. The check gives null for a null column alone,
 /// where the comparison is not true either.
-fn sargable(e: &SExpr) -> SExpr {
+///
+/// Only where the column is a table's own as it is ([`plain_column`]). SQLite copies the terms of a
+/// filter into a subquery that it cannot flatten, such as a `UNION ALL` or a `DISTINCT`, and may
+/// then run the comparison before the check.
+fn sargable(e: &SExpr, input: &Plan) -> SExpr {
     let SExpr::Binary(op, a, b) = e else {
         return e.clone();
     };
@@ -9175,10 +9192,12 @@ fn sargable(e: &SExpr) -> SExpr {
     };
     let field = |e: &SExpr| match e {
         SExpr::Call(SqlFn::JsonGet, args) => match args.as_slice() {
-            [SExpr::Call(SqlFn::JsonObjectText, checked), path] => Some((
-                SExpr::Call(SqlFn::JsonObjectText, checked.clone()),
-                SExpr::Call(SqlFn::JsonGet, vec![checked[0].clone(), path.clone()]),
-            )),
+            [SExpr::Call(SqlFn::JsonObjectText, checked), path] if matches!(&checked[0], SExpr::Column { alias, name } if plain_column(input, alias, name)) => {
+                Some((
+                    SExpr::Call(SqlFn::JsonObjectText, checked.clone()),
+                    SExpr::Call(SqlFn::JsonGet, vec![checked[0].clone(), path.clone()]),
+                ))
+            }
             _ => None,
         },
         _ => None,
@@ -9195,6 +9214,33 @@ fn sargable(e: &SExpr) -> SExpr {
     )
 }
 
+/// Whether `alias.name` under `p` is a column of a table as it is: not one of a subquery, unless
+/// that subquery reads one table and passes the column on unchanged.
+fn plain_column(p: &Plan, alias: &str, name: &str) -> bool {
+    fn one_table(p: &Plan) -> bool {
+        match p {
+            Plan::Scan { .. } => true,
+            Plan::Filter { input, .. } => one_table(input),
+            _ => false,
+        }
+    }
+    match p {
+        Plan::Derived { input, alias: a } if a == alias => matches!(
+            &**input,
+            Plan::Project { input, items, distinct: false }
+                if one_table(input)
+                    && items.iter().any(|(e, n)| n == name && matches!(e, SExpr::Column { .. }))
+        ),
+        Plan::Expand { input, .. } | Plan::Filter { input, .. } | Plan::Unwind { input, .. } => {
+            plain_column(input, alias, name)
+        }
+        Plan::Join { left, right, .. } => {
+            plain_column(left, alias, name) && plain_column(right, alias, name)
+        }
+        _ => true,
+    }
+}
+
 /// [`for_where`] without the index bounds, which go to `bounds`; each side of an `OR` keeps its
 /// own.
 fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>) -> SExpr {
@@ -9206,7 +9252,7 @@ fn where_terms(e: &SExpr, input: &Plan, unions: &[&str], bounds: &mut Vec<SExpr>
         }
         SExpr::Binary(SqlOp::Eq | SqlOp::Lt | SqlOp::Le | SqlOp::Gt | SqlOp::Ge, _, _) => {
             bounds.extend(date_bounds(e, input));
-            sargable(e)
+            sargable(e, input)
         }
         SExpr::Binary(SqlOp::Or, a, b) => SExpr::Binary(
             SqlOp::Or,

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mapping::Collation;
-use crate::plan::{Plan, SExpr, SearchPlan, SqlOp};
+use crate::plan::{Plan, SExpr, SearchPlan, SqlFn, SqlOp};
 
 /// The columns read, by table alias.
 type Refs = BTreeMap<String, BTreeSet<String>>;
@@ -309,6 +309,48 @@ fn mark(e: &mut SExpr, found: &Passed) {
     if let Some(own) = own {
         *e = SExpr::Exact(Box::new(e.clone()), own.clone());
     }
+}
+
+/// A field of a text column is read from the column as it is. A derived table passes a column
+/// under `NOCASE` or `RTRIM` on as `COLLATE BINARY`, which `json_extract` would keep and no index
+/// of the column then matches, so it passes the column on a second time for this read. The value
+/// of a field takes no collation from the column.
+pub(crate) fn raw_json_columns(plan: &mut Plan) {
+    let mut collated = BTreeMap::new();
+    each_plan(plan, &mut |p| {
+        if let Plan::Derived { input, alias } = p
+            && let Plan::Project {
+                items,
+                distinct: false,
+                ..
+            } = &**input
+        {
+            for (e, name) in items {
+                if let SExpr::Exact(column, _) = e {
+                    collated.insert((alias.clone(), name.clone()), (**column).clone());
+                }
+            }
+        }
+    });
+    let mut read = BTreeSet::new();
+    each_expr(plan, &mut |e| {
+        if let SExpr::Call(SqlFn::JsonObjectText, args) = e
+            && let Some(SExpr::Column { alias, name }) = args.first_mut()
+            && collated.contains_key(&(alias.clone(), name.clone()))
+        {
+            read.insert((alias.clone(), name.clone()));
+            name.push('r');
+        }
+    });
+    each_plan(plan, &mut |p| {
+        if let Plan::Derived { input, alias } = p
+            && let Plan::Project { items, .. } = &mut **input
+        {
+            for key in read.iter().filter(|(a, _)| a == alias) {
+                items.push((collated[key].clone(), format!("{}r", key.1)));
+            }
+        }
+    });
 }
 
 /// Keeps in the projections at the top of a derived table the columns in `keep` and those its

@@ -585,7 +585,7 @@ print(db.cypher("MATCH (p:person) WHERE p.profile.city = 'Delft' RETURN p.profil
 [{'city': 'Delft'}]
 ```
 
-A `WHERE` comparison with `=`, `<`, `<=`, `>`, or `>=` can use an expression index, which [`advise()`](data-models.md#which-index-is-missing) suggests. Such a search reads only the rows the index finds, so it can pass over a row that holds other text instead of raising. These reads run on SQLite. Cypher does not write a field: use SQL `json_set` or `json_remove`.
+A `WHERE` comparison with `=`, `<`, `<=`, `>`, or `>=` can use an expression index, which [`advise()`](data-models.md#which-index-is-missing) suggests. Where the variable can be of several tables, or after `WITH DISTINCT`, the filter uses no such index. Such a search reads only the rows the index finds, so it can pass over a row that holds other text instead of raising. These reads run on SQLite. Cypher does not write a field: use SQL `json_set` or `json_remove`.
 
 ## SET and REMOVE
 

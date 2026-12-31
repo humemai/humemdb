@@ -202,3 +202,95 @@ fn a_field_is_read_on_sqlite() {
         .unwrap();
     assert_eq!(routed.engine, humemdb::Engine::Sqlite, "{}", routed.reason);
 }
+
+#[test]
+fn a_subscript_by_position_reads_a_stored_array() {
+    let db = memory();
+    db.execute("UPDATE person SET profile = '[1,2]' WHERE id = 2", &[])
+        .unwrap();
+    assert_eq!(
+        rows(
+            &db,
+            "MATCH (p:person {id: 2}) RETURN p.profile[0], p.profile[1]"
+        ),
+        [[int(1), int(2)]]
+    );
+}
+
+fn two_labels() -> Database {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE town(id INTEGER PRIMARY KEY);
+         CREATE TABLE person(id INTEGER PRIMARY KEY, profile TEXT, age INTEGER,
+                             town_id INTEGER REFERENCES town(id));
+         CREATE TABLE firm(id INTEGER PRIMARY KEY, profile TEXT,
+                           town_id INTEGER REFERENCES town(id));
+         INSERT INTO town VALUES (1);
+         INSERT INTO person VALUES (1, '{\"n\":5}', 40, 1);",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn a_filter_over_several_labels_checks_the_text_first() {
+    for stored in ["not json", "[1]"] {
+        let db = two_labels();
+        db.execute("INSERT INTO firm VALUES (1, ?1, 1)", &[text(stored)])
+            .unwrap();
+        for query in [
+            "MATCH (n)-[:town]->() WHERE n.profile.n > 3 RETURN n.age",
+            "MATCH (n)-[:town]->() WHERE n.profile.city = 'Delft' RETURN n.age",
+            "MATCH (n)-[:town]->() WITH n WHERE n.profile.n > 3 RETURN n.age",
+            "MATCH (n)-[:town]->() WITH DISTINCT n WHERE n.profile.n > 3 RETURN n.age",
+        ] {
+            let result = db.cypher(query, &[]);
+            let error = match result {
+                Ok(r) => panic!("{stored} {query}: {:?}", r.to_values()),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                error.contains("holds text that is not a JSON object"),
+                "{stored} {query}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_nocase_column_uses_an_index_and_compares_exactly() {
+    let db = memory();
+    db.execute_batch(
+        "CREATE TABLE tag(id INTEGER PRIMARY KEY, info TEXT COLLATE NOCASE);
+         INSERT INTO tag VALUES (1, '{\"since\":2020,\"city\":\"Delft\"}');
+         CREATE INDEX tag_since ON tag(json_extract(info, '$.\"since\"'));
+         CREATE INDEX knows_since ON knows(json_extract(info, '$.\"since\"'));",
+    )
+    .unwrap();
+    for (query, index) in [
+        (
+            "MATCH (t:tag) WHERE t.info.since > 3 RETURN t.info.since",
+            "tag_since",
+        ),
+        (
+            "MATCH ()-[k:knows]->() WHERE k.info.since = 2020 RETURN k.info.since",
+            "knows_since",
+        ),
+    ] {
+        let sql = db.explain(query, &[]).unwrap().steps[0]
+            .sql
+            .clone()
+            .unwrap();
+        let plan = db.query(&format!("EXPLAIN QUERY PLAN {sql}"), &[]).unwrap();
+        let plan = format!("{:?}", plan.to_values());
+        assert!(plan.contains(index), "{query}: {sql}\n{plan}");
+        assert_eq!(rows(&db, query), [[int(2020)]]);
+    }
+    for filter in [
+        "t.info.city = 'delft'",
+        "t.info = '{\"SINCE\":2020,\"CITY\":\"DELFT\"}'",
+    ] {
+        let query = format!("MATCH (t:tag) WHERE {filter} RETURN t.id");
+        assert!(rows(&db, &query).is_empty(), "{filter}");
+    }
+}

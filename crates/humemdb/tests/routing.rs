@@ -3872,3 +3872,44 @@ fn strftime_by_month_answers_on_the_copy() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn column_names_kept_for_a_read_follow_the_column_name_settings() {
+    let dir = scratch("colnames");
+    let db = Database::open(dir.join("c.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (label TEXT); INSERT INTO t VALUES ('a')")
+        .unwrap();
+    let sql = "SELECT label FROM t";
+    let names = || {
+        let routed = db.query_on(sql, &[], Engine::DuckDb).unwrap();
+        routed.rows.columns.to_vec()
+    };
+    assert_eq!(names(), ["label"]);
+    for (pragmas, want) in [
+        (
+            "PRAGMA short_column_names = OFF; PRAGMA full_column_names = ON",
+            "t.label",
+        ),
+        (
+            "PRAGMA short_column_names = ON; PRAGMA full_column_names = OFF",
+            "label",
+        ),
+    ] {
+        db.execute_batch(pragmas).unwrap();
+        assert_eq!(names(), [want], "{pragmas}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reads_stay_on_sqlite_while_unordered_selects_are_reversed() {
+    let dir = scratch("reverse");
+    let db = Database::open(dir.join("r.db")).unwrap();
+    db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1), (2), (3)")
+        .unwrap();
+    db.execute_batch("PRAGMA reverse_unordered_selects = ON")
+        .unwrap();
+    let want = stays_on_sqlite(&db, "SELECT id FROM t LIMIT 1", &[], "reverse_unordered");
+    assert_eq!(want.to_values(), vec![vec![Value::Integer(3)]]);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1480,6 +1480,12 @@ impl Database {
         self.shared.settings.load(Ordering::Relaxed) & CASE_SENSITIVE_LIKE != 0
     }
 
+    /// Whether `reverse_unordered_selects` is on, which the copy does not follow either.
+    #[cfg(feature = "analytics")]
+    fn reverses_unordered_selects(&self) -> bool {
+        self.shared.settings.load(Ordering::Relaxed) & REVERSE_UNORDERED_SELECTS != 0
+    }
+
     /// Whether the writer's connection may have temp objects or attached databases, which a
     /// reader does not see.
     fn writer_has_local(&self) -> bool {
@@ -3369,6 +3375,8 @@ struct Seen {
     writing: AtomicBool,
     /// A statement set one of the [`SHARED_SETTINGS`].
     settings: AtomicBool,
+    /// The settings are being read back or taken, which no check stops.
+    settling: AtomicBool,
     /// A statement may have refreshed the index estimates.
     analyzed: AtomicBool,
     /// The caller set `journal_size_limit` on the writer: it stays as they set it.
@@ -3464,6 +3472,11 @@ const SHARED_SETTINGS: [(&str, bool, &str); 6] = [
 const FOREIGN_KEYS: u8 = 1 << 0;
 #[cfg(feature = "analytics")]
 const CASE_SENSITIVE_LIKE: u8 = 1 << 1;
+#[cfg(feature = "analytics")]
+const REVERSE_UNORDERED_SELECTS: u8 = 1 << 2;
+/// The settings that decide what SQLite names a result's columns.
+#[cfg(feature = "analytics")]
+const COLUMN_NAMES: u8 = 1 << 3 | 1 << 4;
 
 /// The bits of [`SHARED_SETTINGS`] on a new connection.
 const NEW_SETTINGS: u8 = {
@@ -3918,6 +3931,7 @@ impl Connection {
         // the same size as the cache of Python's `sqlite3`: the statements of a program, and a
         // caller's SQL, stay prepared (rusqlite's own is 16)
         conn.set_prepared_statement_cache_capacity(STATEMENTS);
+        let quiet = seen.clone();
         // the caller's check comes first: a stop that it asked for is an error, and never the end of a time limit
         match progress {
             // SQLite takes zero or less as no check at all
@@ -3929,6 +3943,9 @@ impl Connection {
                 let every = p.every.min(limits::LIMIT_EVERY_MAX);
                 let (mut to_check, mut to_look) = (0i64, 0i64);
                 let look = move || {
+                    if quiet.settling.load(Ordering::Relaxed) {
+                        return false;
+                    }
                     to_check += i64::from(every);
                     to_look += i64::from(every);
                     if to_check >= asked {
@@ -3945,7 +3962,10 @@ impl Connection {
                 };
                 conn.progress_handler(every, Some(look))?;
             }
-            _ => conn.progress_handler(limits::LIMIT_EVERY, Some(time_is_up))?,
+            _ => conn.progress_handler(
+                limits::LIMIT_EVERY,
+                Some(move || !quiet.settling.load(Ordering::Relaxed) && time_is_up()),
+            )?,
         }
         // from the commit of a write on, no time limit stops the call (#998)
         conn.commit_hook(Some(|| {
@@ -4007,6 +4027,15 @@ impl Connection {
         out
     }
 
+    /// Run `f`, which reads the [`SHARED_SETTINGS`] back or takes them, to its end: SQLite applies some while it
+    /// prepares, so a stop would leave a connection with a setting that HumemDB does not know of.
+    fn unstopped<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.seen.settling.store(true, Ordering::Relaxed);
+        let out = f();
+        self.seen.settling.store(false, Ordering::Relaxed);
+        out
+    }
+
     /// Run `f` with writes switched off on the writer (`PRAGMA query_only`, as a reader has
     /// it). A transaction block's writer is not here: this is for a call of its own.
     fn without_writes<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -4038,7 +4067,8 @@ impl Connection {
             for (i, (name, ..)) in SHARED_SETTINGS.iter().enumerate() {
                 if changed & (1 << i) != 0 {
                     let on = u8::from(settings & (1 << i) != 0);
-                    self.own(|| self.conn.execute_batch(&format!("PRAGMA {name} = {on}")))?;
+                    let set = format!("PRAGMA {name} = {on}");
+                    self.unstopped(|| self.own(|| self.conn.execute_batch(&set)))?;
                 }
             }
             self.settings.set(settings);
@@ -4107,7 +4137,7 @@ impl Connection {
         if self.seen.settings.swap(false, Ordering::Relaxed) {
             let mut settings = self.settings.get();
             for (i, (.., sql)) in SHARED_SETTINGS.iter().enumerate() {
-                if let Ok(on) = ask(sql) {
+                if let Ok(on) = self.unstopped(|| ask(sql)) {
                     settings = settings & !(1 << i) | (u8::from(on) << i);
                 }
             }

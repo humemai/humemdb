@@ -1613,3 +1613,37 @@ fn the_cache_survives_giving_the_capture_up() {
     let s = db.cache_stats();
     assert_eq!((s.misses, s.entries), (1, 1), "{s:?}");
 }
+
+#[test]
+fn a_setting_applied_by_an_interrupted_statement_still_reaches_the_readers() {
+    let file = TempFile::new("pragma-interrupted");
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = stop.clone();
+    let mut options = Options::default();
+    options.progress = Some(Progress {
+        every: 1,
+        check: Arc::new(move || asked.load(Ordering::Relaxed)),
+    });
+    let db = Database::open_with(&file.0, options).unwrap();
+    db.execute_batch("CREATE TABLE t(label TEXT); INSERT INTO t VALUES ('apple')")
+        .unwrap();
+    // SQLite applies this one while it prepares, so the stop comes after it
+    stop.store(true, Ordering::Relaxed);
+    let ran = db.execute("PRAGMA case_sensitive_like = ON", &[]);
+    stop.store(false, Ordering::Relaxed);
+    let like = "SELECT count(*) FROM t WHERE label LIKE 'A%'";
+    assert_eq!(
+        one(&db.query(like, &[]).unwrap()),
+        Value::from(0),
+        "{ran:?}"
+    );
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            assert_eq!(
+                one(&db.query(like, &[]).unwrap()),
+                Value::from(0),
+                "{ran:?}"
+            )
+        });
+    });
+}

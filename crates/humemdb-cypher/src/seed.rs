@@ -46,10 +46,10 @@ pub(crate) type Shared = BTreeSet<(String, String)>;
 /// rows it starts from in front of the statement.
 pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
     let mut rows = Vec::new();
-    let calls = match plan {
-        Plan::With { rows, .. } => rows.clone(),
-        _ => Vec::new(),
-    };
+    let mut calls = Calls::default();
+    if let Plan::With { rows, .. } = plan {
+        calls.before = rows.clone();
+    }
     // A materialized input counts as few in all subsequent joins. Check the
     // whole statement before letting an estimate create one upstream of a walk.
     let mut estimates = true;
@@ -58,7 +58,18 @@ pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
             estimates = false;
         }
     });
-    walk(plan, shared, m, &calls, &mut rows, estimates);
+    match plan {
+        // one table of rows before a CALL after the other: what restricts one adds to what
+        // the next ones name
+        Plan::With { rows: own, body } => {
+            for (name, relation) in own {
+                walk(relation, shared, m, &calls, &mut rows, estimates);
+                calls.now.push((name.clone(), relation.clone()));
+            }
+            walk(body, shared, m, &calls, &mut rows, estimates);
+        }
+        _ => walk(plan, shared, m, &calls, &mut rows, estimates),
+    }
     if rows.is_empty() {
         return;
     }
@@ -74,13 +85,22 @@ pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
     *plan = Plan::With { rows, body };
 }
 
+/// The tables of rows before each CALL.
+#[derive(Default)]
+struct Calls {
+    /// As they were planned: what tells whether they hold few rows.
+    before: Vec<(String, Plan)>,
+    /// With their patterns restricted, up to the one being walked: what SQLite expands.
+    now: Vec<(String, Plan)>,
+}
+
 /// Innermost first, since the rows before a pattern may hold an earlier one that is restricted.
 /// Each entry of `rows` is still the relation as it was: [`project`] makes it a table.
 fn walk(
     p: &mut Plan,
     shared: &Shared,
     m: &Mapping,
-    calls: &[(String, Plan)],
+    calls: &Calls,
     rows: &mut Vec<(String, Plan)>,
     estimates: bool,
 ) {
@@ -109,7 +129,7 @@ fn restrict_join(
     above: &[&SExpr],
     shared: &Shared,
     m: &Mapping,
-    calls: &[(String, Plan)],
+    calls: &Calls,
     rows: &mut Vec<(String, Plan)>,
     estimates: bool,
 ) {
@@ -142,7 +162,7 @@ fn restrict_join(
     };
     // earlier rows that may be most of a table: searching from each costs more than one pass,
     // and SQLite may read the whole of a walk again for each
-    if !few(left, m, calls, estimates) {
+    if !few(left, m, &calls.before, estimates) {
         return;
     }
     let keys = shared_keys(on, alias, shared);
@@ -165,7 +185,7 @@ fn restrict_join(
     if ordered(left, rows) {
         return;
     }
-    let (named_once, width) = size(left, &[calls, rows].concat());
+    let (named_once, width) = size(left, &[&calls.now[..], rows].concat());
     if (branches.len() + 1) * named_once > MAX_NAMED || width > MAX_COLUMNS {
         return;
     }
@@ -309,7 +329,7 @@ fn restrict_walks(
     branches: &mut [&mut Plan],
     keys: &[(SExpr, &str)],
     m: &Mapping,
-    calls: &[(String, Plan)],
+    calls: &Calls,
     rows: &mut Vec<(String, Plan)>,
 ) -> bool {
     // in a table of their own, ordered rows keep their order when the join reads them first; where
@@ -341,7 +361,7 @@ fn restrict_walks(
             }
         }
     }
-    let (named_once, width) = size(left, &[calls, rows].concat());
+    let (named_once, width) = size(left, &[&calls.now[..], rows].concat());
     if found.is_empty()
         || (found.len() + 1).saturating_mul(named_once) > MAX_NAMED
         || width > MAX_COLUMNS
@@ -918,24 +938,37 @@ fn named(p: &Plan, before: &BTreeMap<String, BTreeSet<String>>, out: &mut BTreeS
 /// What a table of the rows of `p` would cost: the tables of rows that SQLite expands where it is
 /// named once, and no fewer columns than it would have.
 fn size(p: &mut Plan, rows: &[(String, Plan)]) -> (usize, usize) {
-    let mut before: Vec<(usize, usize)> = Vec::new();
-    for (_, relation) in rows {
-        let next = measure(&mut relation.clone(), rows, &before);
-        before.push(next);
-    }
-    measure(p, rows, &before)
+    measure(p, rows, &mut BTreeMap::new())
 }
 
-fn measure(p: &mut Plan, rows: &[(String, Plan)], before: &[(usize, usize)]) -> (usize, usize) {
-    let (mut named, mut width) = (1usize, 0usize);
+/// [`size`], with what the tables read so far cost, by name.
+fn measure(
+    p: &mut Plan,
+    rows: &[(String, Plan)],
+    known: &mut BTreeMap<String, (usize, usize)>,
+) -> (usize, usize) {
+    let mut scans = Vec::new();
     each_plan(p, &mut |q| {
-        if let Plan::Scan { table, .. } = q
-            && let Some(i) = rows.iter().position(|(n, _)| n == table)
-        {
-            named = named.saturating_add(before[i].0);
-            width = width.max(before[i].1);
+        if let Plan::Scan { table, .. } = q {
+            scans.push(table.clone());
         }
     });
+    let (mut named, mut width) = (1usize, 0usize);
+    for table in scans {
+        let Some((_, relation)) = rows.iter().find(|(n, _)| *n == table) else {
+            continue;
+        };
+        let cost = match known.get(&table) {
+            Some(cost) => *cost,
+            None => {
+                let cost = measure(&mut relation.clone(), rows, known);
+                known.insert(table, cost);
+                cost
+            }
+        };
+        named = named.saturating_add(cost.0);
+        width = width.max(cost.1);
+    }
     (named, width.saturating_add(columns(p)))
 }
 

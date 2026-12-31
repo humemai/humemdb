@@ -81,7 +81,7 @@ fn one(file: Option<&Path>, variable: &str) -> Result<Option<String>, String> {
     Ok(Some(token.to_owned()))
 }
 
-fn random() -> Result<String, String> {
+pub(crate) fn random() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| format!("no random token: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

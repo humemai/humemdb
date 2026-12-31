@@ -195,7 +195,8 @@ class Connection:
         With `read_only=True`, every SQL and Cypher read in the block sees the database as it was
         when the block began, also while another connection or process commits. It takes no write
         lock, a write in it raises `ProgrammingError`, and its reads run on SQLite. It needs a
-        database in a file. While it is open the WAL file cannot be restarted, so keep it short."""
+        database in a file. While it is open the WAL file cannot be restarted, so keep it short.
+        A server supports only read-only blocks, with 10 seconds idle and 30 seconds total."""
     def __enter__(self) -> Connection:
         """`with conn:` is `with conn.transaction():`."""
     def __exit__(

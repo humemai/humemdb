@@ -13,6 +13,7 @@ mod ipc;
 mod mcp;
 mod schema;
 mod signals;
+mod transactions;
 mod values;
 #[cfg(test)]
 mod write_queue_tests;
@@ -76,12 +77,14 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
     let mut signals = signals::Signals::new().map_err(|e| format!("signals: {e}"))?;
     let force = Arc::new(AtomicBool::new(false));
     // before the database is opened, so that a second server has changed nothing in it
-    let alone = Alone::take(&config.file)?;
+    let alone = Arc::new(Alone::take(&config.file)?);
     let db = Database::open_with(
         &config.file,
         engine::options(config.durability, force.clone()),
     )
     .map_err(|e| e.to_string())?;
+    // A slow HTTP client or a background task may still hold the database after serve returns.
+    db.keep_until_closed(alone.clone());
     let listener = listen(&config.listen)
         .await
         .map_err(|e| format!("cannot listen on {}: {e}", config.listen))?;
@@ -91,6 +94,7 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
         std::process::id()
     ));
     let server = Arc::new(api::Server::new(db, tokens, &config));
+    tokio::spawn(transactions::reap(server.clone()));
     if let Some(token) = new_token {
         eprintln!("humemdb serve: a new token (set HUMEMDB_TOKEN to keep one): {token}");
     }
@@ -114,7 +118,10 @@ async fn serve(config: cli::Config) -> Result<bool, String> {
     server.line.close();
     let _ = stop.send(true);
     let drained = async {
-        let _ = server.jobs.write().await;
+        {
+            let _drained = server.jobs.write().await;
+            server.transactions.clear();
+        }
         // a client that reads slowly, or has sent half a request, does not hold the file open
         let _ = tokio::time::timeout(LAST_ANSWERS, &mut accept).await;
     };

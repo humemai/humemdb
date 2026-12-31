@@ -1871,6 +1871,9 @@ impl OwnedTransaction {
     /// The transaction for a statement of this thread, which holds it from now on: the Misuse
     /// check follows the value to the thread that uses it.
     fn held(&self) -> Transaction<'_> {
+        // A held connection skips Pool::get. This thread may have served a different
+        // request since the last statement, including one that hit a damaged page.
+        clear_checksum_fault();
         if let Some(h) = lock(&self.db.shared.holder)
             .as_mut()
             .filter(|h| h.block == self.block)
@@ -7232,6 +7235,30 @@ mod tests {
     /// Readers opened so far by a handle on a file.
     fn readers_opened(db: &Database) -> usize {
         lock(&db.shared.readers.idle).open
+    }
+
+    #[test]
+    fn owned_reads_discard_the_previous_calls_checksum_fault() {
+        let dir = std::env::temp_dir().join(format!("humemdb-owned-fault-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(dir.join("a.db")).unwrap();
+        let tx = db.begin_read().unwrap();
+        let reads: [fn(&super::OwnedTransaction) -> super::Result<super::Rows>; 2] = [
+            |tx| tx.query("SELECT json_extract('x', '$')", &[]),
+            |tx| tx.cypher("RETURN 1 / 0 AS result", &[]),
+        ];
+        for read in reads {
+            let expected = read(&tx).unwrap_err();
+            assert_ne!(expected.code(), "corrupt");
+            // This thread last served an unrelated request that hit a damaged page.
+            super::CHECKSUM_FAULT.set(true);
+            let actual = read(&tx).unwrap_err();
+            assert_eq!(actual.code(), expected.code());
+            assert_eq!(actual.to_string(), expected.to_string());
+        }
+        drop(tx);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

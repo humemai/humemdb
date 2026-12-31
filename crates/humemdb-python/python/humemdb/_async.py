@@ -12,6 +12,7 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from functools import partial
+from types import SimpleNamespace
 
 import humemdb
 
@@ -19,6 +20,8 @@ from ._batch import is_transaction_statement, refusal
 
 # the requests of one connection to a server that run at once
 _REQUESTS = 8
+# The server admits at most eight snapshots. Keep independent capacity for their reads and ends.
+_SNAPSHOTS = 8
 
 
 def _no_statement():
@@ -61,12 +64,17 @@ class AsyncConnection:
         self._options = options
         self._connection = None
         self._threads = None
+        self._snapshot_reads = None
+        self._cleanup = None
         self._closed = False
         self._closing = None
         # of a file: one transaction or one call at a time. A task, and the tasks it starts, is in
         # the transaction whose mark it holds
         self._lock = asyncio.Lock()
         self._transaction = None
+        self._snapshot = ContextVar("humemdb_snapshot", default=None)
+        # Keep each cleanup task alive until the snapshot ends, even if its caller is cancelled.
+        self._snapshots: dict[asyncio.Event, asyncio.Task | None] = {}
         self._mine = ContextVar("humemdb_transaction", default=None)
 
     async def _open(self) -> "AsyncConnection":
@@ -108,9 +116,29 @@ class AsyncConnection:
         if self._closed or self._connection is None:
             state = "a closed" if self._closed else "a connection that was never awaited:"
             raise refusal(humemdb.ProgrammingError, f"cannot operate on {state} connection", "misuse")
+        if self._closing is not None and humemdb._is_url(self._database) and not self._in_transaction():
+            raise refusal(humemdb.ProgrammingError, "the connection is closing", "misuse")
+
+    def _active_snapshot(self, owner=None):
+        current = self._snapshot.get()
+        # A generator can leave a dead mark. Tasks explicitly sharing one Context
+        # can also have overlapping snapshots and finish in either order.
+        while current:
+            if current.transaction is not None and (owner is None or current.owner is owner):
+                return current
+            current = current.previous
+        return None
+
+    def _snapshot_id(self):
+        if self._snapshot.get() is None:
+            return None
+        current = self._active_snapshot(asyncio.current_task())
+        return current.transaction if current else None
 
     def _in_transaction(self) -> bool:
-        return self._transaction is not None and self._mine.get() is self._transaction
+        return self._snapshot_id() is not None or (
+            self._transaction is not None and self._mine.get() is self._transaction
+        )
 
     def _turn(self):
         """What a call waits for: nothing in the task's own transaction, or on a server."""
@@ -126,7 +154,15 @@ class AsyncConnection:
     async def _call(self, method: str, /, *args, **kwargs):
         self._check_open()
         async with self._turn():
-            return await self._run(getattr(self._connection, method), *args, **kwargs)
+            call = getattr(self._connection, method)
+            if transaction := self._snapshot_id():
+                read = partial(self._connection._in_snapshot, transaction, call, *args, **kwargs)
+                return await asyncio.get_running_loop().run_in_executor(self._snapshot_reads, read)
+            # A child task and Python 3.11's wait_for both inherit the context.
+            # Never let a call escape the snapshot as an ordinary write.
+            if self._active_snapshot():
+                raise refusal(humemdb.ProgrammingError, "a different task owns this snapshot", "misuse")
+            return await self._run(call, *args, **kwargs)
 
     async def execute(self, sql: str, parameters=None):
         """As `Connection.execute`. The answer has its rows: fetch from it without await."""
@@ -162,9 +198,13 @@ class AsyncConnection:
     @contextlib.asynccontextmanager
     async def transaction(self, *, read_only: bool = False):
         """``async with conn.transaction():`` as on a file: committed when the block ends, rolled
-        back when it raises. The calls of other tasks wait for its end. A server has none."""
+        back when it raises. On a server only read-only blocks work, and other tasks stay outside."""
         self._check_open()
         block = self._connection.transaction(read_only=read_only)
+        if humemdb._is_url(self._database):
+            async with self._remote_snapshot():
+                yield self
+            return
         if self._in_transaction():
             # raises as a second block on a file does
             await self._run(block.__enter__)
@@ -192,22 +232,123 @@ class AsyncConnection:
                 # also when the task is cancelled again: the block must end
                 await asyncio.shield(self._run(block.__exit__, *failed))
 
+    @contextlib.asynccontextmanager
+    async def _remote_snapshot(self):
+        if self._in_transaction():
+            raise refusal(humemdb.ProgrammingError, "a transaction is already open", "misuse")
+        if self._cleanup is None:
+            # Ordinary requests must not queue a snapshot read. Even if every read
+            # worker is blocked, each rollback must still be able to reach the server.
+            self._snapshot_reads = ThreadPoolExecutor(_SNAPSHOTS, thread_name_prefix="humemdb-read")
+            self._cleanup = ThreadPoolExecutor(_SNAPSHOTS, thread_name_prefix="humemdb-end")
+        pending = self._threads.submit(self._connection._begin_read)
+        opened = asyncio.wrap_future(pending)
+        done = asyncio.Event()
+        self._snapshots[done] = None
+
+        def finish():
+            done.set()
+            del self._snapshots[done]
+
+        async def end(commit, original=None):
+            try:
+                # Cancellation may have arrived after the worker began but before the task
+                # received the ID. Wait for that reply before releasing the snapshot.
+                transaction = await opened
+                await asyncio.get_running_loop().run_in_executor(
+                    self._cleanup, self._connection._end_read, transaction, commit
+                )
+            except BaseException as error:
+                if original is None:
+                    return error
+                if error is not original:
+                    original.add_note(f"Could not confirm snapshot rollback: {error}")
+            finally:
+                finish()
+
+        def start_end(commit, original=None):
+            task = asyncio.create_task(end(commit, original))
+            if not done.is_set():
+                self._snapshots[done] = task
+            return task
+
+        abandoned = False
+
+        def owner_finished(owner):
+            nonlocal abandoned
+            if scope.owner is owner:
+                # A suspended generator can outlive the task that opened its snapshot.
+                abandoned = True
+                scope.owner = None
+                scope.transaction = None
+                start_end(False)
+
+        try:
+            transaction = await asyncio.shield(opened)
+            previous = self._active_snapshot()
+            scope = SimpleNamespace(owner=asyncio.current_task(), transaction=transaction, previous=previous)
+            token = self._snapshot.set(scope)
+            scope.owner.add_done_callback(owner_finished)
+            try:
+                yield
+            finally:
+                # Invalidate the owner's scope before awaiting a possibly cancelled end.
+                # A generator can be closed from a different task or context.
+                if scope.owner is not None:
+                    scope.owner.remove_done_callback(owner_finished)
+                scope.transaction = None
+                scope.owner = None
+                if self._snapshot.get() is scope:
+                    try:
+                        self._snapshot.reset(token)
+                    except ValueError:
+                        # The closing task inherited this scope in a different context.
+                        self._snapshot.set(previous)
+        except BaseException as original:
+            if abandoned:
+                raise
+            if pending.cancel():
+                # The worker never started, so there is no snapshot to roll back.
+                finish()
+                raise
+            cleanup = start_end(False, original)
+            if not isinstance(original, asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+            raise
+        else:
+            if not abandoned:
+                error = await asyncio.shield(start_end(True))
+                if error is not None:
+                    raise error
+
     async def close(self) -> None:
+        if self._in_transaction() or self._active_snapshot():
+            raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
         if self._closing is not None:
             return await asyncio.shield(self._closing)
         if self._closed or self._connection is None:
             self._closed = True
             return
-        if self._in_transaction():
-            raise refusal(humemdb.ProgrammingError, "close() cannot run inside a transaction block", "misuse")
+        # Stop new work before waiting. A cancelled caller must not abandon the close.
+        self._closing = asyncio.create_task(self._finish_close())
+        await asyncio.shield(self._closing)
+
+    async def _finish_close(self):
         # the transaction of another task, and the calls that run, end first
+        while self._snapshots:
+            done, cleanup = next(iter(self._snapshots.items()))
+            if cleanup is None:
+                await done.wait()
+            else:
+                await cleanup
         async with self._turn():
             self._closed = True
 
         def end():
             self._threads.shutdown()
+            if self._cleanup is not None:
+                self._snapshot_reads.shutdown()
+                self._cleanup.shutdown()
             self._connection.close()
 
-        # also when this task is cancelled, and a second close() waits for it
-        self._closing = asyncio.ensure_future(asyncio.to_thread(end))
-        await asyncio.shield(self._closing)
+        await asyncio.to_thread(end)

@@ -231,7 +231,7 @@ impl Reads {
                 self.set(on_match);
             }
             Clause::Set(ops) => self.set(ops),
-            Clause::Subquery(clauses) => clauses.iter().for_each(|c| self.clause(c)),
+            Clause::Subquery { clauses, .. } => clauses.iter().for_each(|c| self.clause(c)),
             Clause::Delete { .. } | Clause::Union { .. } => {}
         }
     }

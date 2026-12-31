@@ -637,20 +637,8 @@ mod tests {
             ("MATCH (a) WHERE a:Person RETURN a", "ext.label_predicate"),
             ("RETURN [1, 2, 3][0..1]", "ext.list_slice"),
             (
-                "MATCH (a) CALL { WITH a RETURN 1 AS one } RETURN one",
-                "ext.call_subquery",
-            ),
-            (
-                "MATCH (a) CALL (a) { RETURN a.x AS one } RETURN one",
-                "ext.call_subquery",
-            ),
-            (
                 "MATCH (n:Chunk) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 10000 ROWS;",
                 "ext.in_transactions",
-            ),
-            (
-                "MATCH (n) CALL (n) { MATCH (m {k: '{'}) RETURN count(*) AS c } RETURN c",
-                "ext.call_subquery",
             ),
             ("MERGE (n:Person) ON CREATE SET n:Admin", "write.set.label"),
             ("MATCH (n) SET n:Done", "write.set.label"),

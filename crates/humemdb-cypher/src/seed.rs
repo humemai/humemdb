@@ -26,6 +26,15 @@ pub(crate) const ROWS: &str = "humemdb_rows";
 /// statement names tables of rows this many times at most.
 const MAX_NAMED: usize = 256;
 
+/// Whether SQLite, which expands a table of rows wherever it is named, would expand the tables
+/// of rows before each CALL of `plan` more often than [`MAX_NAMED`] times.
+pub(crate) fn names_too_often(plan: &mut Plan) -> bool {
+    let Plan::With { rows, body } = plan else {
+        return false;
+    };
+    size(body, rows).0 > MAX_NAMED
+}
+
 /// The most columns of a table of rows: SQLite refuses a `SELECT` of more than 2000.
 const MAX_COLUMNS: usize = 1000;
 
@@ -37,6 +46,10 @@ pub(crate) type Shared = BTreeSet<(String, String)>;
 /// rows it starts from in front of the statement.
 pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
     let mut rows = Vec::new();
+    let calls = match plan {
+        Plan::With { rows, .. } => rows.clone(),
+        _ => Vec::new(),
+    };
     // A materialized input counts as few in all subsequent joins. Check the
     // whole statement before letting an estimate create one upstream of a walk.
     let mut estimates = true;
@@ -45,12 +58,19 @@ pub(crate) fn later_patterns(plan: &mut Plan, shared: &Shared, m: &Mapping) {
             estimates = false;
         }
     });
-    walk(plan, shared, m, &mut rows, estimates);
+    walk(plan, shared, m, &calls, &mut rows, estimates);
     if rows.is_empty() {
         return;
     }
     project(plan, &mut rows);
-    let body = Box::new(std::mem::replace(plan, Plan::Unit));
+    let body = match std::mem::replace(plan, Plan::Unit) {
+        // the rows before each CALL: in one WITH, so that both kinds of table can read the other
+        Plan::With { rows: own, body } => {
+            rows.extend(own);
+            body
+        }
+        body => Box::new(body),
+    };
     *plan = Plan::With { rows, body };
 }
 
@@ -60,6 +80,7 @@ fn walk(
     p: &mut Plan,
     shared: &Shared,
     m: &Mapping,
+    calls: &[(String, Plan)],
     rows: &mut Vec<(String, Plan)>,
     estimates: bool,
 ) {
@@ -68,17 +89,17 @@ fn walk(
         && matches!(**input, Plan::Join { .. })
     {
         for child in parts(input).1 {
-            walk(child, shared, m, rows, estimates);
+            walk(child, shared, m, calls, rows, estimates);
         }
         let mut above = Vec::new();
         conjuncts(predicate, &mut above);
-        restrict_join(input, &above, shared, m, rows, estimates);
+        restrict_join(input, &above, shared, m, calls, rows, estimates);
         return;
     }
     for child in parts(p).1 {
-        walk(child, shared, m, rows, estimates);
+        walk(child, shared, m, calls, rows, estimates);
     }
-    restrict_join(p, &[], shared, m, rows, estimates);
+    restrict_join(p, &[], shared, m, calls, rows, estimates);
 }
 
 /// Restricts the right side of `p`, when it is a join that SQLite would build whole. `above` holds
@@ -88,6 +109,7 @@ fn restrict_join(
     above: &[&SExpr],
     shared: &Shared,
     m: &Mapping,
+    calls: &[(String, Plan)],
     rows: &mut Vec<(String, Plan)>,
     estimates: bool,
 ) {
@@ -120,13 +142,13 @@ fn restrict_join(
     };
     // earlier rows that may be most of a table: searching from each costs more than one pass,
     // and SQLite may read the whole of a walk again for each
-    if !few(left, m, estimates) {
+    if !few(left, m, calls, estimates) {
         return;
     }
     let keys = shared_keys(on, alias, shared);
     // every way to match a pattern walks the same steps
     if branches.iter().any(|b| !walks(b).is_empty()) {
-        if restrict_walks(left, &mut branches, &keys, m, rows) {
+        if restrict_walks(left, &mut branches, &keys, m, calls, rows) {
             *in_order = !*outer;
         }
         return;
@@ -143,7 +165,7 @@ fn restrict_join(
     if ordered(left, rows) {
         return;
     }
-    let (named_once, width) = size(left, rows);
+    let (named_once, width) = size(left, &[calls, rows].concat());
     if (branches.len() + 1) * named_once > MAX_NAMED || width > MAX_COLUMNS {
         return;
     }
@@ -287,6 +309,7 @@ fn restrict_walks(
     branches: &mut [&mut Plan],
     keys: &[(SExpr, &str)],
     m: &Mapping,
+    calls: &[(String, Plan)],
     rows: &mut Vec<(String, Plan)>,
 ) -> bool {
     // in a table of their own, ordered rows keep their order when the join reads them first; where
@@ -318,7 +341,7 @@ fn restrict_walks(
             }
         }
     }
-    let (named_once, width) = size(left, rows);
+    let (named_once, width) = size(left, &[calls, rows].concat());
     if found.is_empty()
         || (found.len() + 1).saturating_mul(named_once) > MAX_NAMED
         || width > MAX_COLUMNS
@@ -387,15 +410,24 @@ const MAX_FEW: i64 = 100;
 
 /// A later join can also start from a selective equality after ANALYZE.
 /// Keep recursive walks on the existing key and literal LIMIT rules.
-fn few(p: &Plan, m: &Mapping, estimates: bool) -> bool {
-    let mut graph = Joined::default();
+fn few(p: &Plan, m: &Mapping, calls: &[(String, Plan)], estimates: bool) -> bool {
+    // the rows before a CALL are as few as what they were made of: each table once, the
+    // earlier first, since a chain of CALLs reads each one several times
+    let mut small = BTreeSet::new();
+    for (name, relation) in calls {
+        let mut graph = Joined::new(&small);
+        if graph.body(relation, m, &mut Vec::new()) && graph.all_found(m, estimates) {
+            small.insert(name.clone());
+        }
+    }
+    let mut graph = Joined::new(&small);
     graph.read(p, m) && graph.all_found(m, estimates)
 }
 
 /// Whether a walk that starts at a node of the rows `p` gets its seed limited to them (see
 /// [`restrict_walks`]): the planner weighs such an end only then.
-pub(crate) fn seeds_walks(p: &Plan, m: &Mapping) -> bool {
-    few(p, m, false)
+pub(crate) fn seeds_walks(p: &Plan, m: &Mapping, calls: &[(String, Plan)]) -> bool {
+    few(p, m, calls, false)
         && !from_a_walk(&mut p.clone(), &[])
         && (!ordered(&mut p.clone(), &[]) || in_order(p, &[]))
 }
@@ -430,8 +462,9 @@ fn from_a_walk(p: &mut Plan, rows: &[(String, Plan)]) -> bool {
 }
 
 /// The tables that the earlier rows read and the terms that join them.
-#[derive(Default)]
 struct Joined<'p> {
+    /// The tables of rows before a CALL that hold few rows, by name.
+    calls: &'p BTreeSet<String>,
     /// Each alias that reads rows, with its table where it is one of the database.
     sources: BTreeMap<&'p str, Option<&'p str>>,
     /// The columns of each relation that another one is made of.
@@ -442,6 +475,16 @@ struct Joined<'p> {
 }
 
 impl<'p> Joined<'p> {
+    fn new(calls: &'p BTreeSet<String>) -> Self {
+        Joined {
+            calls,
+            sources: BTreeMap::new(),
+            relations: BTreeMap::new(),
+            terms: Vec::new(),
+            few: BTreeSet::new(),
+        }
+    }
+
     /// Collects `p`; `false` for a part that may give any number of rows.
     fn read(&mut self, p: &'p Plan, m: &Mapping) -> bool {
         match p {
@@ -450,6 +493,9 @@ impl<'p> Joined<'p> {
                 if table.starts_with(ROWS) {
                     self.few.insert(ROWS);
                     self.sources.insert(ROWS, None);
+                } else if self.calls.contains(table) {
+                    self.few.insert(alias);
+                    self.sources.insert(alias, None);
                 } else {
                     self.sources.insert(alias, Some(table));
                 }
@@ -475,7 +521,7 @@ impl<'p> Joined<'p> {
                 // a lookup in an OPTIONAL MATCH drops none of the rows before it: they are few
                 // by themselves, or not at all
                 let before = if *outer {
-                    let mut own = Joined::default();
+                    let mut own = Joined::new(self.calls);
                     if !(own.read(left, m) && own.all_found(m, false)) {
                         return false;
                     }
@@ -514,7 +560,7 @@ impl<'p> Joined<'p> {
                     })
                 {
                     for branch in inputs {
-                        let mut own = Joined::default();
+                        let mut own = Joined::new(self.calls);
                         if !own.body(branch, m, &mut Vec::new()) || !own.all_found(m, false) {
                             return false;
                         }

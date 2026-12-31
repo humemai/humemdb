@@ -437,6 +437,9 @@ pub enum SqlFn {
     KeyArray,
     /// Decode one component of an identity array to its SQL storage class.
     KeyPart(usize),
+    /// `row_number()`: with no argument over all rows, else over the rows that have the first
+    /// argument, in the order of the others, where bit `i` makes the `i`th of them descending.
+    RowNumber(u64),
     JsonArray,
     JsonObject,
     /// Text that holds JSON, marked as JSON so that it nests.
@@ -829,6 +832,9 @@ impl<'a> Planner<'a> {
             entities: Vec::new(),
             unread_tables: Vec::new(),
             unread_parts: Vec::new(),
+            per_row: None,
+            call_rows: Vec::new(),
+            part_checks: Vec::new(),
             union_dedup: false,
             union_types: Vec::new(),
             pushdown: None,
@@ -1078,6 +1084,11 @@ impl<'a> Planner<'a> {
                         checks.push(sql);
                     }
                 }
+            }
+        }
+        for sql in &self.part_checks {
+            if !checks.contains(sql) {
+                checks.push(sql.clone());
             }
         }
         let mut check_product = |tables: &[String], outer: &[String], limit: Option<i64>| {
@@ -1577,6 +1588,18 @@ struct UnreadPart {
     limit: Option<i64>,
 }
 
+/// A `CALL { }` that runs once for each row before it (see [`Planner::call_per_row`]).
+struct PerRow {
+    /// The table of the rows before the CALL, and the alias its scans have here.
+    table: String,
+    /// The number of a row of that table, in the column `rid` of it.
+    rid: String,
+    /// That number in the relation that the body has made so far.
+    row: SExpr,
+    /// The layouts of the outer variables in the table, and in the relation made so far.
+    outer: Vec<(VarId, Layout)>,
+}
+
 struct Planner<'a> {
     text: &'a str,
     m: &'a Mapping,
@@ -1614,6 +1637,10 @@ struct Planner<'a> {
     unread_tables: Vec<String>,
     /// The unread tables of each UNION branch or single CALL, before the outer MATCH clauses.
     unread_parts: Vec<UnreadPart>,
+    /// The CALL being planned, and the tables of rows before each CALL of the statement.
+    per_row: Option<PerRow>,
+    call_rows: Vec<(String, Plan)>,
+    part_checks: Vec<String>,
     /// The statement is a `UNION`: the rows of each part's `RETURN` are compared with those of
     /// the others.
     union_dedup: bool,
@@ -2152,7 +2179,20 @@ impl Planner<'_> {
         let b = self.b;
         let Some(all) = b.union_all() else {
             let mut plan = self.run(&b.clauses)?;
+            if !self.call_rows.is_empty() {
+                plan = Plan::With {
+                    rows: std::mem::take(&mut self.call_rows),
+                    body: Box::new(plan),
+                };
+            }
             self.prune(&mut plan)?;
+            crate::prune::rows_before_calls(&mut plan);
+            if crate::seed::names_too_often(&mut plan) {
+                return Err(self.refuse(
+                    "ext.call_subquery",
+                    "aggregate in fewer CALL subqueries one after the other: return several counts from one, or use COUNT { }",
+                ));
+            }
             self.restrict_later(&mut plan);
             return Ok(plan);
         };
@@ -2229,7 +2269,11 @@ impl Planner<'_> {
                     }
                 }
                 Clause::Search(s) => self.search_clause(rel, s)?,
-                Clause::Subquery(clauses) => self.subquery(clauses)?,
+                Clause::Subquery {
+                    clauses,
+                    per_row: false,
+                } => self.subquery(clauses)?,
+                Clause::Subquery { clauses, .. } => self.call_per_row(rel, clauses)?,
                 // a write plans its reading part only (`plan_write`)
                 // `statement` plans each part on its own, and a write has no UNION
                 Clause::Union { .. }
@@ -2319,6 +2363,330 @@ impl Planner<'_> {
         Ok(Plan::Derived {
             input: Box::new(Plan::Union { inputs, distinct }),
             alias,
+        })
+    }
+
+    /// A scan of the rows before a CALL, under an alias of its own, and their layouts there.
+    fn scan_outer(&mut self) -> (Plan, SExpr, BTreeMap<VarId, Layout>) {
+        let alias = self.name("call");
+        let per_row = self.per_row.as_ref().expect("inside a CALL");
+        let layouts = per_row
+            .outer
+            .iter()
+            .map(|(v, l)| (*v, l.clone().rebase(&alias)))
+            .collect();
+        let row = col(&alias, &per_row.rid);
+        let table = per_row.table.clone();
+        (Plan::Scan { table, alias }, row, layouts)
+    }
+
+    /// `CALL { }` after other clauses. SQLite has no `LATERAL`, so the rows before the CALL
+    /// become a table that numbers them, and the clauses of the body run on from it, which
+    /// keeps the index lookups of their patterns. Every projection of the body carries the
+    /// number and the outer variables along, and groups, removes duplicates, sorts, and limits
+    /// per number. So a row whose body gives no rows is dropped, and equal rows stay apart.
+    fn call_per_row(&mut self, rel: Plan, clauses: &[Clause]) -> Result<Plan, Error> {
+        let table = format!("humemdb_call{}", self.call_rows.len() + 1);
+        let rid = self.name("rid");
+        let mut items = vec![(SExpr::Call(SqlFn::RowNumber(0), Vec::new()), rid.clone())];
+        let mut outer = Vec::new();
+        for (v, lay) in std::mem::take(&mut self.cols) {
+            outer.push((v, self.emit(&lay, &mut items)));
+        }
+        self.call_rows.push((
+            table.clone(),
+            Plan::Project {
+                input: Box::new(rel),
+                items,
+                distinct: false,
+            },
+        ));
+        self.per_row = Some(PerRow {
+            table,
+            rid,
+            row: SExpr::Null,
+            outer,
+        });
+        let all = clauses.iter().find_map(|c| match c {
+            Clause::Union { all } => Some(*all),
+            _ => None,
+        });
+        let alias = self.name("call");
+        let mut inputs = Vec::new();
+        let mut names = Vec::new();
+        let mut columns = BTreeMap::new();
+        let mut exported = Vec::new();
+        let mut single = None;
+        let before = std::mem::take(&mut self.unread_tables);
+        let mut passed_on = Vec::new();
+        for part in clauses.split(|c| matches!(c, Clause::Union { .. })) {
+            let (scan, row, layouts) = self.scan_outer();
+            self.cols = layouts;
+            self.per_row.as_mut().expect("inside a CALL").row = row;
+            let input = self.run_from(scan, part)?;
+            let Some(Clause::Project(p)) = part.last() else {
+                unreachable!("the resolver requires RETURN");
+            };
+            // A part reads its own unread patterns once for each row before the CALL,
+            // whatever it then returns. The one part of a CALL with no bound on its rows
+            // passes them all on; else they are counted as those of a UNION part are.
+            let limit = call_limit(p, all == Some(false));
+            if !self.unread_tables.is_empty() {
+                let read: Vec<String> = before.iter().chain(&self.unread_tables).cloned().collect();
+                if read.len() >= 2 {
+                    self.part_checks
+                        .push(unread_product_check(&read, &[], None));
+                }
+            }
+            if all.is_none() && limit.is_none() {
+                passed_on = std::mem::take(&mut self.unread_tables);
+            } else {
+                self.finish_unread_part(limit);
+            }
+            let Some(all) = all else {
+                single = Some(input);
+                break;
+            };
+            // each part gives the same columns: the row, the outer variables, and its own
+            let per_row = self.per_row.as_ref().expect("inside a CALL");
+            let mut items = vec![(per_row.row.clone(), per_row.rid.clone())];
+            let outer: Vec<VarId> = per_row.outer.iter().map(|(v, _)| *v).collect();
+            let returned = p.items.iter().map(|i| i.var);
+            for (i, v) in outer.iter().copied().chain(returned).enumerate() {
+                if !all && i >= outer.len() {
+                    self.compare(&p.items[i - outer.len()].expr)?;
+                }
+                let layout = self.layout(v)?.clone();
+                let out = self.emit(&layout, &mut items);
+                if inputs.is_empty() {
+                    columns.insert(v, out.rebase(&alias));
+                    exported.push(v);
+                } else if i >= outer.len() {
+                    self.merge_output(exported[i], v);
+                }
+            }
+            if inputs.is_empty() {
+                names.extend(items.iter().map(|(_, n)| n.clone()));
+            } else {
+                if items.len() != names.len() {
+                    return Err(self.refuse(
+                        "ext.call_subquery",
+                        "return the same columns from each branch",
+                    ));
+                }
+                for ((_, name), first) in items.iter_mut().zip(&names) {
+                    name.clone_from(first);
+                }
+            }
+            inputs.push(Plan::Project {
+                input: Box::new(input),
+                items,
+                distinct: false,
+            });
+        }
+        self.per_row = None;
+        self.unread_tables = before;
+        self.unread_tables.append(&mut passed_on);
+        if let Some(input) = single {
+            return Ok(input);
+        }
+        self.cols = columns;
+        let distinct = (all == Some(false)).then(|| vec![false; names.len()]);
+        Ok(Plan::Derived {
+            input: Box::new(Plan::Union { inputs, distinct }),
+            alias,
+        })
+    }
+
+    /// The aggregates of a CALL body with no grouping key give one row for every outer row,
+    /// also where the body matched nothing: `grouped` has a row for each outer row that has
+    /// input rows, and the others take what the aggregates give of no rows.
+    fn aggregate_per_row(
+        &mut self,
+        rel: Plan,
+        items: Vec<(SExpr, String)>,
+    ) -> Result<(Plan, Vec<(VarId, Layout)>), Error> {
+        let per_row = self.per_row.as_ref().expect("inside a CALL");
+        let (rid, row) = (per_row.rid.clone(), per_row.row.clone());
+        let group = self.name("call");
+        let mut grouped = items.clone();
+        grouped.push((row.clone(), rid.clone()));
+        let grouped = Plan::Aggregate {
+            input: Box::new(rel),
+            items: grouped,
+            group_by: vec![row],
+            distinct: false,
+        };
+        let (scan, outer_row, layouts) = self.scan_outer();
+        let found = col(&group, &rid);
+        let mut out: Vec<(SExpr, String)> = items
+            .into_iter()
+            .map(|(mut of_none, n)| {
+                // of no rows: the arguments are never read, so they need no table. A scalar
+                // SELECT in the branch runs only for a row that has no group, so that an
+                // error such as 1 / count(*) stays where Cypher raises it
+                crate::prune::expr_each(&mut of_none, &mut |e| {
+                    if matches!(e, SExpr::Column { .. }) {
+                        *e = SExpr::Null;
+                    }
+                });
+                let none = SExpr::Scalar(Box::new(Plan::Aggregate {
+                    input: Box::new(Plan::Filter {
+                        input: Box::new(Plan::Unit),
+                        predicate: SExpr::Bool(false),
+                    }),
+                    items: vec![(of_none, n.clone())],
+                    group_by: Vec::new(),
+                    distinct: false,
+                }));
+                let value = SExpr::Case {
+                    subject: None,
+                    branches: vec![(SExpr::IsNull(false, Box::new(found.clone())), none)],
+                    otherwise: Some(Box::new(col(&group, &n))),
+                };
+                (value, n)
+            })
+            .collect();
+        out.push((outer_row.clone(), rid));
+        let outer = self.pass_outer(&layouts, &mut out)?;
+        let joined = Plan::Join {
+            left: Box::new(scan),
+            right: Box::new(Plan::Derived {
+                input: Box::new(grouped),
+                alias: group,
+            }),
+            outer: true,
+            on: eq(outer_row, found),
+            in_order: false,
+        };
+        let joined = Plan::Project {
+            input: Box::new(joined),
+            items: out,
+            distinct: false,
+        };
+        Ok((joined, outer))
+    }
+
+    /// Adds the columns of the outer variables, as `layouts` has them, to a projection.
+    fn pass_outer(
+        &mut self,
+        layouts: &BTreeMap<VarId, Layout>,
+        items: &mut Vec<(SExpr, String)>,
+    ) -> Result<Vec<(VarId, Layout)>, Error> {
+        let vars: Vec<VarId> = layouts.keys().copied().collect();
+        Ok(vars
+            .into_iter()
+            .map(|v| (v, self.emit(&layouts[&v], items)))
+            .collect())
+    }
+
+    /// `ORDER BY`, `SKIP`, and `LIMIT` inside a CALL: they apply to the rows of each outer
+    /// row, so the rows are numbered within it.
+    fn slice_per_row(
+        &mut self,
+        plan: Plan,
+        row: &str,
+        keys: Vec<(SExpr, bool)>,
+        skip: Option<SExpr>,
+        limit: Option<SExpr>,
+    ) -> Result<Plan, Error> {
+        if skip.is_none() && limit.is_none() {
+            if keys.is_empty() {
+                return Ok(plan);
+            }
+            let mut all = vec![(SExpr::Out(row.to_owned()), false)];
+            all.extend(keys);
+            return Ok(Plan::Sort {
+                input: Box::new(plan),
+                keys: all,
+            });
+        }
+        let names: Vec<String> = crate::prune::top_names(&plan)
+            .expect("a projection has named columns")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut plan = plan;
+        let mut descending = 0u64;
+        let mut sorted = Vec::new();
+        if keys.len() >= 64 {
+            return Err(self.refuse("ext.call_subquery", "sort by fewer expressions"));
+        }
+        if let Plan::Project { items, .. } | Plan::Aggregate { items, .. } = &mut plan {
+            for (i, (mut key, desc)) in keys.into_iter().enumerate() {
+                // a window cannot name a column of its own SELECT
+                crate::prune::expr_each(&mut key, &mut |e| {
+                    if let SExpr::Out(name) = e
+                        && let Some((value, _)) = items.iter().find(|(_, n)| n == name)
+                    {
+                        *e = value.clone();
+                    }
+                });
+                let name = self.name("s");
+                items.push((key, name.clone()));
+                sorted.push(name);
+                descending |= u64::from(desc) << i;
+            }
+        }
+        let inner = self.name("call");
+        let number = self.name("n");
+        let mut args = vec![col(&inner, row)];
+        args.extend(sorted.iter().map(|n| col(&inner, n)));
+        let pass = |alias: &str| -> Vec<(SExpr, String)> {
+            names.iter().map(|n| (col(alias, n), n.clone())).collect()
+        };
+        let mut items = pass(&inner);
+        items.push((
+            SExpr::Call(SqlFn::RowNumber(descending), args),
+            number.clone(),
+        ));
+        let numbered = self.name("call");
+        let position = col(&numbered, &number);
+        let mut tests = Vec::new();
+        if let Some(limit) = limit {
+            let last = match &skip {
+                Some(skip) => SExpr::Binary(SqlOp::Add, Box::new(skip.clone()), Box::new(limit)),
+                None => limit,
+            };
+            tests.push(SExpr::Binary(
+                SqlOp::Le,
+                Box::new(position.clone()),
+                Box::new(last),
+            ));
+        }
+        if let Some(skip) = skip {
+            tests.push(SExpr::Binary(
+                SqlOp::Gt,
+                Box::new(position.clone()),
+                Box::new(skip),
+            ));
+        }
+        let mut out = pass(&numbered);
+        out.push((position, number.clone()));
+        let kept = Plan::Project {
+            input: Box::new(Plan::Filter {
+                input: Box::new(Plan::Derived {
+                    input: Box::new(Plan::Project {
+                        input: Box::new(Plan::Derived {
+                            input: Box::new(plan),
+                            alias: inner,
+                        }),
+                        items,
+                        distinct: false,
+                    }),
+                    alias: numbered,
+                }),
+                predicate: and(tests),
+            }),
+            items: out,
+            distinct: false,
+        };
+        Ok(Plan::Sort {
+            input: Box::new(kept),
+            keys: vec![
+                (SExpr::Out(row.to_owned()), false),
+                (SExpr::Out(number), false),
+            ],
         })
     }
 
@@ -2521,8 +2889,9 @@ impl Planner<'_> {
             .iter()
             .flat_map(|p| &p.steps)
             .any(|s| s.length.is_some_and(syntax::ast::Length::unbounded));
-        self.carried =
-            walks && !matches!(rel, Plan::Unit) && crate::seed::seeds_walks(&rel, self.m);
+        self.carried = walks
+            && !matches!(rel, Plan::Unit)
+            && crate::seed::seeds_walks(&rel, self.m, &self.call_rows);
         let related = self.match_relation(paths, &unread, set_only);
         self.carried = false;
         self.pushdown = None;
@@ -2601,12 +2970,15 @@ impl Planner<'_> {
             let joined = if matches!(rel, Plan::Unit) && on.is_empty() {
                 m
             } else {
+                // inside a CALL the outer rows are read first, and the pattern is looked up
+                // for each of them
+                let in_order = self.per_row.is_some() && !on.is_empty();
                 Plan::Join {
                     left: Box::new(rel),
                     right: Box::new(m),
                     outer: false,
                     on: and(on),
-                    in_order: false,
+                    in_order,
                 }
             };
             match f {
@@ -4308,6 +4680,7 @@ impl Planner<'_> {
             }
         }
         let grouping = p.aggregating || !flags.is_empty();
+        let ungrouped = p.aggregating && p.items.iter().all(|i| i.aggregate);
         let nested_case = p.aggregating
             && (p
                 .items
@@ -4315,6 +4688,12 @@ impl Planner<'_> {
                 .any(|it| it.aggregate && self.nested_vector_case(&it.expr))
                 || p.order_by.iter().any(|(e, _)| self.nested_vector_case(e)));
         if nested_case || !flags.is_empty() {
+            if self.per_row.is_some() {
+                return Err(self.refuse(
+                    "ext.call_subquery",
+                    "aggregate the vector comparisons after the CALL: return the rows from it",
+                ));
+            }
             let alias = self.name("g");
             let mut group = GroupBindings {
                 alias,
@@ -4484,6 +4863,26 @@ impl Planner<'_> {
                 .collect();
             items[i].0 = SExpr::Call(SqlFn::PartitionPrecision, args);
         }
+        // inside a CALL, the number of the outer row and its variables go along
+        let mut carried_row = None;
+        let mut carried = Vec::new();
+        if let Some(per_row) = &self.per_row
+            && !ungrouped
+        {
+            let (rid, row) = (per_row.rid.clone(), per_row.row.clone());
+            let layouts: BTreeMap<VarId, Layout> = per_row
+                .outer
+                .iter()
+                .map(|(v, _)| Ok((*v, self.layout(*v)?.clone())))
+                .collect::<Result<_, Error>>()?;
+            if grouping || p.unwound_entity.is_some() {
+                // the outer columns are one value within a number
+                group_by.push(row.clone());
+            }
+            items.push((row, rid.clone()));
+            carried = self.pass_outer(&layouts, &mut items)?;
+            carried_row = Some(rid);
+        }
         let saved = self.cols.clone();
         for (v, l) in &outs {
             self.cols.insert(*v, l.clone());
@@ -4502,6 +4901,25 @@ impl Planner<'_> {
         let skip = p.skip.as_ref().map(|e| self.value(e)).transpose()?;
         let limit = p.limit.as_ref().map(|e| self.value(e)).transpose()?;
         self.cols = saved;
+        if self.per_row.is_some() {
+            // the one row of each number needs no order, and its keys would aggregate again
+            if ungrouped {
+                keys.clear();
+            }
+            // a pattern beside an aggregate has no value of its own over no rows, and one in
+            // a sort key would tell apart rows that DISTINCT holds to be one
+            if ungrouped && p.items.iter().any(|i| pattern_outside_aggregates(&i.expr))
+                || p.distinct
+                    && p.order_by
+                        .iter()
+                        .any(|(e, _)| pattern_outside_aggregates(e))
+            {
+                return Err(self.refuse(
+                    "ext.call_subquery",
+                    "inside a CALL, count or test a pattern inside the aggregate, or in a WITH before it",
+                ));
+            }
+        }
         let mut plan = if let Some(GroupBindings {
             alias,
             items: mut bindings,
@@ -4563,6 +4981,11 @@ impl Planner<'_> {
                 items,
                 distinct: p.distinct,
             }
+        } else if ungrouped && self.per_row.is_some() {
+            carried_row = self.per_row.as_ref().map(|c| c.rid.clone());
+            let (joined, outer) = self.aggregate_per_row(rel, items)?;
+            carried = outer;
+            joined
         } else if grouping {
             Plan::Aggregate {
                 input: Box::new(rel),
@@ -4577,22 +5000,33 @@ impl Planner<'_> {
                 distinct: p.distinct,
             }
         };
-        if !keys.is_empty() {
-            plan = Plan::Sort {
-                input: Box::new(plan),
-                keys,
-            };
-        }
-        if skip.is_some() || limit.is_some() {
-            plan = Plan::Limit {
-                input: Box::new(plan),
-                skip,
-                limit,
-            };
+        if let Some(row) = &carried_row {
+            plan = self.slice_per_row(plan, row, keys, skip, limit)?;
+        } else {
+            if !keys.is_empty() {
+                plan = Plan::Sort {
+                    input: Box::new(plan),
+                    keys,
+                };
+            }
+            if skip.is_some() || limit.is_some() {
+                plan = Plan::Limit {
+                    input: Box::new(plan),
+                    skip,
+                    limit,
+                };
+            }
         }
         let q = self.name("w");
         let json_q = q.clone();
-        self.cols = outs.into_iter().map(|(v, l)| (v, l.rebase(&q))).collect();
+        if let (Some(rid), Some(per_row)) = (&carried_row, self.per_row.as_mut()) {
+            per_row.row = col(&q, rid);
+        }
+        self.cols = outs
+            .into_iter()
+            .chain(carried)
+            .map(|(v, l)| (v, l.rebase(&q)))
+            .collect();
         let mut rel = Plan::Derived {
             input: Box::new(plan),
             alias: q,
@@ -8004,6 +8438,17 @@ impl Planner<'_> {
 /// projection is `DISTINCT` and has no aggregate, and only reads (`MATCH`, `UNWIND`) come
 /// between. Then a row that repeats changes nothing, so a pattern that only repeats rows is a
 /// test that a row exists.
+/// Whether `e` reads a pattern, as `COUNT { }` does, other than as the input of an aggregate.
+fn pattern_outside_aggregates(e: &Expr) -> bool {
+    match e {
+        Expr::Agg(..) => false,
+        Expr::Exists(..) => true,
+        _ => crate::resolve::children(e)
+            .into_iter()
+            .any(pattern_outside_aggregates),
+    }
+}
+
 fn rows_only_as_a_set(rest: &[Clause]) -> bool {
     for c in rest {
         match c {

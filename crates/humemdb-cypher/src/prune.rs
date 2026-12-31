@@ -391,6 +391,38 @@ fn last(plan: &mut Plan) -> bool {
     same
 }
 
+/// Drops the columns that nothing reads from the tables of the rows before each CALL, but for
+/// the first, which numbers the rows. The later table first, since it may read an earlier one.
+pub(crate) fn rows_before_calls(plan: &mut Plan) {
+    let Plan::With { rows, .. } = plan else {
+        return;
+    };
+    let names: Vec<String> = rows.iter().map(|(n, _)| n.clone()).collect();
+    for name in names.iter().rev() {
+        let mut aliases = BTreeSet::new();
+        each_plan(plan, &mut |p| {
+            if let Plan::Scan { table, alias } = p
+                && table == name
+            {
+                aliases.insert(alias.clone());
+            }
+        });
+        let read: BTreeSet<String> = refs(plan)
+            .into_iter()
+            .filter(|(alias, _)| aliases.contains(alias))
+            .flat_map(|(_, columns)| columns)
+            .collect();
+        let Plan::With { rows, .. } = plan else {
+            return;
+        };
+        if let Some((_, Plan::Project { items, .. })) = rows.iter_mut().find(|(n, _)| n == name) {
+            let mut first = true;
+            items.retain(|(_, column)| std::mem::take(&mut first) || read.contains(column));
+            columns(plan);
+        }
+    }
+}
+
 /// Drops the columns of derived tables that nothing reads, until none is left to drop (a
 /// column dropped outside may leave one inside unread). Returns whether the remaining
 /// plan contains an `EXISTS` that might need the same-row rewrite.

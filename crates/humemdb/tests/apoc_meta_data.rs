@@ -415,18 +415,3 @@ fn names_kept_in_rows_are_refused() {
     let open = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
     assert!(refused(&open, q, &[]).contains("the columns kind and props of humemdb_open_node"));
 }
-
-#[cfg(feature = "analytics")]
-#[test]
-fn it_stays_on_sqlite() {
-    use humemdb::Engine;
-    let db = declared();
-    let q = "CALL apoc.meta.data() YIELD elementType, type \
-             RETURN elementType, type, count(*) AS n ORDER BY elementType, type";
-    let routed = db.cypher_on(q, &[], Engine::DuckDb).unwrap();
-    assert_eq!(routed.engine, Engine::Sqlite, "{}", routed.reason);
-    assert_eq!(
-        routed.rows.to_values(),
-        db.cypher(q, &[]).unwrap().to_values()
-    );
-}

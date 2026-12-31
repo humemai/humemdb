@@ -81,7 +81,7 @@ In the two LangChain statements and in `upsert_relations`, nothing reads `rel` a
 
 ### Property maps
 
-`identProps` is written out in the corpus (`{id: row.source}`), and its keys pick the key or unique constraint as `MERGE` does. `onCreateProps` and `onMatchProps` are values of the row. The runner writes them key by key: a key that is a column goes into it, another goes into the `DYNAMIC PROPERTIES` column, and a table with neither refuses it, with the `ALTER TABLE` to run. A plain `SET rel += map` after the call keeps today's rule. This lifts, for these calls, the rule that a JSON column takes a key only from a map written in the statement, so each value's type is taken from the value at run time. `onCreateProps` goes into the insert. A non-empty `onMatchProps` needs a relationship table with a key of one column. A relationship held by a foreign key takes empty maps only.
+`identProps` is written out in the corpus, and matches as `MERGE` does. For a node its keys are the key or a unique constraint of the table (`{id: row.source}`). For a relationship they need not be unique: the match is on the two ends and these values, and the map may be empty (LangChain) or hold `source_node_id` and `target_node_id` (cognee). `onCreateProps` and `onMatchProps` are values of the row. The runner writes them key by key: a key that is a column goes into it, another goes into the `DYNAMIC PROPERTIES` column, and a table with neither refuses it, with the `ALTER TABLE` to run. A plain `SET rel += map` after the call keeps today's rule. This lifts, for these calls, the rule that a JSON column takes a key only from a map written in the statement, so each value's type is taken from the value at run time. `onCreateProps` goes into the insert. A non-empty `onMatchProps` needs a relationship table with a key of one column. A relationship held by a foreign key takes empty maps only.
 
 The other rules of [`MERGE`](../cypher.md#merge-of-a-node) stay. One of them will show in real data: rows that merge one new entity with different `onCreateProps` are refused, where Neo4j keeps the first. LLM extraction repeats triples, so this needs a decision when it is built.
 
@@ -94,7 +94,7 @@ The other rules of [`MERGE`](../cypher.md#merge-of-a-node) stay. One of them wil
 
 ## `apoc.meta.data`
 
-LlamaIndex reads `label, other, elementType, type, property`. On a declared graph all five come from the mapping and the column types, with no scan:
+LlamaIndex reads `label, other, elementType, type, property`. On a declared graph all five come from the mapping and the column types, with no scan. Tables that share a label give one row for each label and property, not one for each table. Where their columns differ in type, the type is `ANY`. The rows of relationships are merged the same way, with the end labels of all of them in `other`.
 
 | row | `label` | `property` | `type` | `elementType` | `other` |
 |---|---|---|---|---|---|

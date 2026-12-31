@@ -1,5 +1,6 @@
 # Changes in 0.11.0
 
+- Cypher: `.year`, `.month`, and `.day` work where `CASE` or `coalesce()` picks a date on one row and a map on another, which was refused. A date from two columns in a map that passed through `WITH` or another map gives its parts too: it failed with `malformed JSON`, or gave null after `WITH m.d AS d` ([#974](https://github.com/humemai/humemdb/issues/974)).
 - Server: a request that is refused before its body is read, such as one over `--request-limit`, says `Connection: close`. A Python client could lose its next call with `Server disconnected without sending a response`.
 
 # Changes in 0.10.0

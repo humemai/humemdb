@@ -851,11 +851,76 @@ fn another_key_of_a_value_that_is_a_map_or_a_date_is_read_from_the_map() {
     ] {
         let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.name");
         assert_eq!(column(&db, &q, &[]), "x", "{q}");
-        // a part of a date is not read from it
-        let q = format!("MATCH (e:E {{n: 1}}) RETURN {of}.year");
-        let e = db.cypher(&q, &[]).map(|_| ()).unwrap_err().to_string();
-        assert!(e.contains("every row"), "{q}: {e}");
     }
+    // a part of a date is not read through head(), where the value picked is not known
+    let q = "MATCH (e:E {n: 1}) RETURN head([CASE WHEN e.n = 1 THEN {name: 'x'} ELSE e.at END, e.at]).year";
+    let e = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+    assert!(e.contains("every row"), "{q}: {e}");
+}
+
+// CASE and coalesce() say which value they pick, so each is read as what it is (#974)
+#[test]
+fn a_key_named_as_a_part_of_a_date_is_read_from_a_map_or_a_date() {
+    let db = days();
+    // `day` of events 1 to 5: 2026-02-28, 2026-03-01, and null for the others
+    for (of, want) in [
+        ("coalesce(e.day, {year: 1}).year", "2026 2026 1 1 1"),
+        (
+            "coalesce({name: 'x'}, e.day).year",
+            "null null null null null",
+        ),
+        (
+            "CASE WHEN e.day IS NULL THEN {year: 1} ELSE e.day END.year",
+            "2026 2026 1 1 1",
+        ),
+        (
+            "CASE e.n WHEN 1 THEN {month: 7} ELSE e.day END.month",
+            "7 3 null null null",
+        ),
+        (
+            "coalesce(e.day, CASE WHEN e.n = 3 THEN {day: 9} END).day",
+            "28 1 9 null null",
+        ),
+        (
+            "coalesce(e.day, e.at, {year: 1}).year + 1",
+            "2027 2027 2027 2 2027",
+        ),
+    ] {
+        let q = format!("MATCH (e:E) RETURN {of} ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), want, "{q}");
+    }
+    let q = "MATCH (e:E) WITH {year: 1} AS m, e RETURN coalesce(e.day, m).year ORDER BY e.n";
+    assert_eq!(column(&db, q, &[]), "2026 2026 1 1 1");
+}
+
+// a map keeps the type of a date entry through WITH and another map (#974)
+#[test]
+fn a_date_or_datetime_out_of_a_map_has_its_parts() {
+    let db = days();
+    let d = "coalesce(e.day, e.at)";
+    // the first of `day` and `at` that is not null, for events 1, 2, 3, and 5
+    let days = "28 1 2 28";
+    for query in [
+        format!("WITH e, {{d: {d}}} AS m RETURN m.d.day"),
+        format!("WITH e, {{d: {d}}} AS m RETURN m['d'].day"),
+        format!("RETURN {{a: {{d: {d}}}}}.a.d.day"),
+        format!("WITH e, {{d: {d}}} AS m WITH m AS k, e RETURN k.d.day"),
+        format!("WITH e, {{d: {d}}} AS m WITH m.d AS v, e RETURN v.day"),
+        format!("WITH e, {{a: {{d: {d}}}}} AS m WITH m.a AS a, e RETURN a.d.day"),
+    ] {
+        let q = format!("MATCH (e:E) WHERE e.n <> 4 {query} ORDER BY e.n");
+        assert_eq!(column(&db, &q, &[]), days, "{q}");
+    }
+    let q =
+        format!("MATCH (e:E) WHERE e.n <> 4 WITH e, {{d: {d}}} AS m RETURN date(m.d) ORDER BY e.n");
+    assert_eq!(
+        column(&db, &q, &[]),
+        "2026-02-28 2026-03-01 2026-03-02 2026-02-28"
+    );
+    let q = format!(
+        "MATCH (e:E) WITH e, {{d: {d}}} AS m WHERE m.d.month = 3 RETURN e.n ORDER BY m.d.day, e.n"
+    );
+    assert_eq!(column(&db, &q, &[]), "2 3");
 }
 
 #[test]

@@ -1264,6 +1264,7 @@ fn resolve_clauses(
         dynamic_vars: BTreeSet::new(),
         entity_vars: BTreeSet::new(),
         path_values: BTreeMap::new(),
+        written_maps: BTreeMap::new(),
         created: BTreeSet::new(),
         merged: BTreeSet::new(),
         enclosing: None,
@@ -1707,6 +1708,9 @@ struct Resolver<'a> {
     entity_vars: BTreeSet<VarId>,
     /// Variables whose values may contain materialized path entities.
     path_values: BTreeMap<VarId, PathValue>,
+    /// The expression that a variable was given, where it writes out a map: the type of a date
+    /// or datetime entry is known from it, and from nothing else (#974).
+    written_maps: BTreeMap<VarId, Expr>,
     /// The nodes that the statement creates.
     created: BTreeSet<VarId>,
     /// The nodes that a `MERGE` of the statement binds.
@@ -4236,6 +4240,9 @@ impl Resolver<'_> {
             if self.dated(&expr) == (true, false) {
                 self.dated_vars.insert(var);
             }
+            if self.written(&expr).is_some() {
+                self.written_maps.insert(var, expr.clone());
+            }
             if self.carries_entity(&expr) {
                 self.entity_vars.insert(var);
                 if let Some(value) = self.path_value(&expr) {
@@ -4423,6 +4430,9 @@ impl Resolver<'_> {
                             }
                             if self.dated_vars.contains(&v) {
                                 self.dated_vars.insert(h);
+                            }
+                            if let Some(map) = self.written_maps.get(&v).cloned() {
+                                self.written_maps.insert(h, map);
                             }
                             if self.entity_vars.contains(&v) {
                                 self.entity_vars.insert(h);
@@ -4814,6 +4824,15 @@ impl Resolver<'_> {
                     } else {
                         (temporal, other)
                     };
+                    // where each value that CASE or coalesce() picks from is a date or a map
+                    // that the statement writes, the key is read from each as what it is
+                    if temporal
+                        && other
+                        && date_part
+                        && let Some(read) = self.key_of_each(&b, &key.text)
+                    {
+                        return Ok(read);
+                    }
                     // another key of a value that may be a map is read from the map
                     if temporal && (date_part || !other) {
                         if other {
@@ -5378,19 +5397,15 @@ impl Resolver<'_> {
                     .ok()
                     .and_then(|n| xs.get(n))
                     .map_or((false, false), |x| self.dated(x)),
+                (_, Expr::Str(key)) if self.written(x).is_some() => {
+                    self.entry(x, key).map_or((false, false), |x| self.dated(x))
+                }
                 _ => self.dated(x),
             },
             // an entry of a map that the statement writes
-            Expr::Field(base, key) if matches!(**base, Expr::Map(_)) => {
-                let Expr::Map(entries) = base.as_ref() else {
-                    unreachable!("tested above")
-                };
-                entries
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| k == key)
-                    .map_or((false, false), |(_, x)| self.dated(x))
-            }
+            Expr::Field(base, key) if self.written(base).is_some() => self
+                .entry(base, key)
+                .map_or((false, false), |x| self.dated(x)),
             Expr::Agg(Agg::Min | Agg::Max | Agg::Collect, _, Some(x)) => self.dated(x),
             Expr::Case(_, branches, otherwise) => any(branches
                 .iter()
@@ -5428,6 +5443,71 @@ impl Resolver<'_> {
                 Type::List(element) => of_type(*element),
                 t => of_type(t),
             },
+        }
+    }
+
+    /// The entries of the map that `e` writes out: a map in the statement, an entry of one, or
+    /// a variable that was given one.
+    fn written<'e>(&'e self, e: &'e Expr) -> Option<&'e [(String, Expr)]> {
+        match e {
+            Expr::Map(entries) => Some(entries),
+            Expr::Var(v) => self.written(self.written_maps.get(v)?),
+            Expr::Field(base, key) => self.written(self.entry(base, key)?),
+            Expr::Index(base, key) => match key.as_ref() {
+                Expr::Str(key) => self.written(self.entry(base, key)?),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the map that `base` writes out holds under `key`.
+    fn entry<'e>(&'e self, base: &'e Expr, key: &str) -> Option<&'e Expr> {
+        let entries = self.written(base)?;
+        entries.iter().rev().find(|(k, _)| k == key).map(|(_, x)| x)
+    }
+
+    /// `e.key`, a part of a date, where every value of `e` is a date or a datetime, null, a map
+    /// that the statement writes out, or what a `CASE` or `coalesce()` picks from such values.
+    /// `None` when one is something else.
+    fn key_of_each(&self, e: &Expr, key: &str) -> Option<Expr> {
+        let read = |x: &Expr| self.key_of_each(x, key);
+        if *e == Expr::Null {
+            return Some(Expr::Null);
+        }
+        if self.dated(e) == (true, false) {
+            let part = Expr::Str(key.into());
+            return Some(Expr::Call(Func::DatePart, vec![e.clone(), part]));
+        }
+        match e {
+            Expr::Case(subject, branches, otherwise) => {
+                let branches = branches
+                    .iter()
+                    .map(|(when, then)| Some((when.clone(), read(then)?)))
+                    .collect::<Option<_>>()?;
+                let otherwise = match otherwise {
+                    Some(x) => Some(Box::new(read(x)?)),
+                    None => None,
+                };
+                Some(Expr::Case(subject.clone(), branches, otherwise))
+            }
+            // the first value that is not null, and not the first that has the key
+            Expr::Call(Func::Coalesce, args) => {
+                let (last, first) = args.split_last()?;
+                let branches = first
+                    .iter()
+                    .map(|x| Some((Expr::IsNull(true, Box::new(x.clone())), read(x)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                let last = read(last)?;
+                Some(if branches.is_empty() {
+                    last
+                } else {
+                    Expr::Case(None, branches, Some(Box::new(last)))
+                })
+            }
+            _ => self
+                .written(e)
+                .map(|_| Expr::Field(Box::new(e.clone()), key.into())),
         }
     }
 

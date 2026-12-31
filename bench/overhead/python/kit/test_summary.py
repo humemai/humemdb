@@ -59,6 +59,7 @@ def test_kit_operations(tmp_path, paired):
         ["--only", "writes,vec"],
         ["--only", "http"],
         ["--only", "mcp"],
+        ["--only", "dates"],
         ["--only", "http,mcp"],
         ["--only", "server"],
     ):
@@ -78,6 +79,7 @@ def test_kit_operations(tmp_path, paired):
             assert "http" in names
             names.remove("http")
             names.remove("mcp")
+            names.remove("dates")
             assert f"K_ONLY={','.join(names)}" in config
 
 

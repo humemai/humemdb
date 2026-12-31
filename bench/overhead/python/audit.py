@@ -17,6 +17,7 @@ clock), the ratio of medians, and a note. Nothing is typed by hand: report.py re
 """
 
 import argparse
+import datetime
 import gc
 import json
 import os
@@ -761,6 +762,63 @@ def op_cypher(rec, sc):
         same_reads("cypher_traverse_var_1_3", pa, hop3)
         rec.add(result("cypher_traverse_var_1_3", people, h, b, "variable length 1..3 vs recursive CTE"))
         for a in pa:
+            a.close()
+
+
+def op_dates(rec, sc):
+    """One indexed day with a fixed result and unrelated rows on both sides."""
+    day = datetime.date(2026, 3, 1)
+    bounds = ("2026-03-01", "2026-03-02")
+    arms = [Arm(k, "date_range") for k in ("hdb", "sqlite3")]
+    try:
+        for a in arms:
+            a.conn.execute("CREATE TABLE event(id INTEGER PRIMARY KEY, at TEXT)")
+            a.conn.execute("CREATE INDEX event_at ON event(at)")
+            a.conn.execute("INSERT INTO event VALUES (1, '2026-03-01T10:00:00+00:00')")
+        db = arms[0].conn
+        db.execute(
+            "CREATE PROPERTY GRAPH g VERTEX TABLES "
+            "(event LABEL Event PROPERTIES (id, CAST(at AS TIMESTAMP WITH TIME ZONE) AS at))"
+        )
+        direct = "MATCH (e:Event) WHERE date(e.at) = $day RETURN e.id AS id"
+        try:
+            db.cypher(direct, day=day).single()
+        except humemdb.NotSupportedError as error:
+            # Only the standard-form index on this fixture, outside the clock.
+            ddl = str(error).partition("run: ")[2]
+            if not ddl.startswith('CREATE INDEX "humemdb_form_event.at"'):
+                raise
+            db.execute(ddl)
+        size = 1
+        for n in sc["read"]:
+            if n <= size:
+                raise ValueError("date audit needs increasing table sizes")
+            for a in arms:
+                a.conn.execute(
+                    "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < ?) "
+                    "INSERT INTO event(at) SELECT CASE i%2 WHEN 0 THEN '2026-02-28T23:59:59+00:00' "
+                    "ELSE '2026-03-02T00:00:00+00:00' END FROM seq",
+                    (n - size,),
+                )
+                if a.conn.execute("SELECT count(*) FROM event").fetchone()[0] != n:
+                    raise RuntimeError(f"{a.kind}: expected {n} events")
+            size = n
+            for name, query in (
+                ("cypher_date_direct", direct),
+                ("cypher_date_with", "WITH $day AS d MATCH (e:Event) WHERE date(e.at) = d RETURN e.id AS id"),
+            ):
+
+                def lookup(a, i, q=query):
+                    if a.kind == "hdb":
+                        return a.conn.cypher(q, day=day).data()
+                    return a.conn.execute("SELECT id FROM event WHERE at >= ? AND at < ?", bounds).fetchall()
+
+                same(name, lookup(arms[0], 0), [(1,)])
+                same(name, lookup(arms[1], 0), [(1,)])
+                h, b = per_call(arms, lookup, 100, warm=10)
+                rec.add(result(name, n, h, b, "one day by timestamp index vs SQL range, one hit"))
+    finally:
+        for a in arms:
             a.close()
 
 
@@ -2422,6 +2480,7 @@ OPS = {
     "cypher": op_cypher,
     "relate": op_relate,
     "cypher2": op_cypher2,
+    "dates": op_dates,
     "fts": op_fts,
     "vec": op_vec,
     "conc": op_conc,
@@ -2442,7 +2501,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", default="smoke", choices=SCALES)
-    ap.add_argument("--only", default=",".join(op for op in OPS if op not in ("http", "mcp")))
+    ap.add_argument("--only", default=",".join(op for op in OPS if op not in ("http", "mcp", "dates")))
     args = ap.parse_args()
     # validate before anything is written: an exact op name, else every op name that starts with the token
     names = []

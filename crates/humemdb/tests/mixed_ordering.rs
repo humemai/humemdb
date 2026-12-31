@@ -2,20 +2,22 @@
 //! compiled: a text is not ordered against a number, so the answer is null, where SQLite puts
 //! the text after every number (#1290). `ORDER BY`, `min()`, and `max()` keep their order.
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
 const NULL: Value = Value::Null;
 const YES: Value = Value::Boolean(true);
 const NO: Value = Value::Boolean(false);
 
 fn db() -> Database {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+    let db = Database::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE person(id INTEGER PRIMARY KEY, age INTEGER, name TEXT, tags json);
          INSERT INTO person VALUES (1, NULL, 'x', '[1,\"x\",true]');
          CREATE TABLE item(id INTEGER PRIMARY KEY, x, n INTEGER);
          CREATE INDEX item_x ON item(x);
-         INSERT INTO item VALUES (1, 'x', 1), (2, 5, 2), (3, NULL, NULL);",
+         INSERT INTO item VALUES (1, 'x', 1), (2, 5, 2), (3, NULL, NULL);
+         CREATE TABLE Note(id INTEGER PRIMARY KEY, props TEXT);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (person PROPERTIES (id, age, name, CAST(tags AS JSON) AS tags), item, Note PROPERTIES (id) DYNAMIC PROPERTIES (props));",
     )
     .unwrap();
     db.cypher("CREATE (:Note {id: 1, t: 'x', n: 1, yes: true})", &[])

@@ -1020,6 +1020,21 @@ pub fn explain(e: &MappingError) -> Message {
 /// the catalog.
 pub fn resolve(def: &GraphDef, catalog: &Catalog, mapping: &Mapping) -> Result<Mapping, Message> {
     let mut m = mapping.clone();
+    m.listed = def
+        .vertex_tables
+        .iter()
+        .chain(&def.edge_tables)
+        .filter(|el| {
+            el.labels.iter().any(|l| {
+                matches!(
+                    l.properties,
+                    Some(PropertyList::Columns(_) | PropertyList::None)
+                )
+            })
+        })
+        .filter_map(|el| find_table(catalog, &el.table).ok())
+        .map(|t| t.name.clone())
+        .collect();
     // the names that SOURCE and DESTINATION may use must be unique across both lists
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for el in def.vertex_tables.iter().chain(&def.edge_tables) {

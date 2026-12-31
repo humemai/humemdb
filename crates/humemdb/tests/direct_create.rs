@@ -1942,25 +1942,3 @@ fn a_node_created_with_its_relationship_agrees_with_the_steps() {
         assert_eq!(a, b, "{q} {params:?}");
     }
 }
-
-#[test]
-fn an_open_graph_gives_the_answer_of_the_steps_for_a_node_and_its_relationship() {
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut seen = Vec::new();
-    for direct in [true, false] {
-        failpoints::set_direct(direct);
-        let db = Database::open_in_memory().unwrap();
-        let mut out = Vec::new();
-        for q in [
-            "CREATE (:T {id: 1})",
-            "MATCH (t:T {id: 1}) CREATE (:M {id: 2})-[:ABOUT]->(t)",
-            "CREATE (:M {id: 3})-[:ABOUT]->(:T {id: 4})",
-            "MATCH (a)-[r]->(b) RETURN a.id, type(r), b.id ORDER BY a.id",
-        ] {
-            out.push(run(&db, q, &[]));
-        }
-        seen.push(out);
-    }
-    failpoints::set_direct(false);
-    assert_eq!(seen[0], seen[1]);
-}

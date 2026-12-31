@@ -219,7 +219,7 @@ pub(super) fn plan<'a>(
     names: &str,
     returning: bool,
 ) -> Option<Relate> {
-    if returning || !typer.b.open_labels.is_empty() {
+    if returning {
         return None;
     }
     let (unwind, rest) = match clauses {
@@ -303,7 +303,6 @@ pub(super) fn plan<'a>(
     let facts = mapping.tables.get(table)?;
     if mapping.may_have_trigger(std::iter::once(table.as_str()))
         || mapping.dynamic.contains_key(table.as_str())
-        || mapping.is_open_table(table)
         || mapping.node_of(table).is_some()
         || !collated_as_declared(mapping, table, facts)
     {

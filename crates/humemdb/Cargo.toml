@@ -79,11 +79,6 @@ serde_json = "1.0.157"
 name = "direct_create"
 required-features = ["failpoints"]
 
-# An open label must not take the direct insert (#752).
-[[test]]
-name = "open_graph_direct"
-required-features = ["failpoints"]
-
 # A process that ends while the copy is built (#777): it needs a `main` thread of its own, which the test
 # harness does not give a test.
 [[test]]

@@ -1,6 +1,6 @@
 //! List comprehensions, `[x IN list WHERE predicate | projection]`, in Cypher (#939).
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 
 fn db() -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -209,10 +209,15 @@ fn parameters() {
     assert_eq!(run(&db, q, &[("l", Value::Null)]), "null");
 }
 
-/// A list kept in a property of the open graph, read and written.
+/// A list kept in a `DYNAMIC PROPERTIES` column, read and written.
 #[test]
 fn stored_lists_and_writes() {
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE n(id INTEGER PRIMARY KEY, props TEXT);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (n PROPERTIES (id) DYNAMIC PROPERTIES (props))",
+    )
+    .unwrap();
     let ok = |q: &str, params: &[(&str, Value)]| {
         db.cypher(q, params).unwrap_or_else(|e| panic!("{q}: {e}"));
     };
@@ -238,7 +243,7 @@ fn stored_lists_and_writes() {
             ),
         ],
     );
-    // a value read from an open node is not written back, filtered or not
+    // a value read from a `DYNAMIC PROPERTIES` column is not written back, filtered or not
     let q = "MATCH (p:n {id: 1}) SET p.tags = [x IN p.tags WHERE x <> 'a']";
     let got = run(&db, q, &[]);
     assert!(got.contains("write.set.property"), "{got}");

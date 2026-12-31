@@ -239,19 +239,25 @@ pub struct Mapping {
     /// The node tables whose rows carry their label or their properties in a column, by table
     /// (`DYNAMIC LABEL` and `DYNAMIC PROPERTIES` of the mapping DDL, #444).
     pub dynamic: BTreeMap<String, DynamicColumns>,
+    /// The tables that `CREATE NODE TABLE`, `CREATE REL TABLE`, or a constraint declared: the
+    /// graph's `ALTER TABLE` changes these, and a refused write names it for them.
+    pub declared: BTreeSet<String>,
+    /// The tables whose properties a `CREATE PROPERTY GRAPH` of the user's lists one by one (or has none of):
+    /// a column added to one is not a property until the graph names it.
+    pub listed: BTreeSet<String>,
     /// What the main schema holds that the checks of a write would otherwise ask the database on
     /// every call, set by [`Mapping::know_schema`]. `None` when the caller did not read it: a
     /// write then keeps the checks that ask. The mapping is read again whenever the schema
     /// version changes, so these facts are as old as the schema they were read from.
     pub schema: Option<SchemaFacts>,
-    /// The open graph of this database (#752), when its tables exist: see [`crate::open_graph`].
-    pub open: Option<crate::open_graph::OpenGraph>,
 }
 
 /// Facts of the main schema that depend on the schema only (#575, #577). Names are in lower case
 /// (ASCII, as `COLLATE NOCASE` compares).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SchemaFacts {
+    /// The names of the tables, views, and indexes: a new table takes none of them.
+    pub names: BTreeSet<String>,
     /// The `(table, column)` pairs that a foreign key of any table of the schema references. A
     /// foreign key without columns references the columns of the primary key of its table.
     pub referenced: BTreeSet<(String, String)>,
@@ -262,8 +268,9 @@ pub struct SchemaFacts {
     pub triggered: BTreeSet<String>,
 }
 
-/// The columns of an open-graph node table: a column whose value is the node's label, and a JSON
-/// column whose top-level keys are properties that the mapping does not list.
+/// The columns of a node table that `DYNAMIC LABEL` and `DYNAMIC PROPERTIES` name: a column whose
+/// value is the node's label, and a JSON column whose top-level keys are properties that the
+/// mapping does not list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DynamicColumns {
     pub label: Option<String>,
@@ -879,16 +886,9 @@ impl Mapping {
         let mut out = Inference::default();
         let mut node_tables = Vec::new();
         for t in &catalog.tables {
-            // the record and the search tables (with the shadow tables of FTS5) that the schema
-            // commands create are HumemDB's own, not the user's data
-            if t.name == RECORD_TABLE
-                || t.name == crate::plan::REACH
-                || t.name.starts_with(ANALYTICS_PREFIX)
-                || t.name.starts_with(crate::open_graph::PREFIX)
-                || t.name.starts_with(crate::schema::FTS_PREFIX)
-                || t.name.starts_with(crate::schema::VECTOR_PREFIX)
-                || t.name.starts_with(crate::schema::KEY_PREFIX)
-            {
+            // names that start with `humemdb_` are HumemDB's (the record, the search tables with
+            // the shadow tables of FTS5), not the user's data
+            if t.name.starts_with("humemdb_") {
                 continue;
             }
             let Some(key) = key_of(t) else {
@@ -1377,23 +1377,15 @@ impl Mapping {
     /// whose label is a column, which hold a node of any label (a row matches when the column
     /// says `label`).
     pub fn sources_reading<'a>(&'a self, label: &'a str) -> impl Iterator<Item = usize> + 'a {
-        // a label that a table of the user's carries is not read from the open graph (#752):
-        // nodes of that label cannot be there
-        let declared = self.open.as_ref().is_some_and(|o| !o.held.contains(label))
-            && self
-                .nodes
-                .iter()
-                .any(|n| !self.is_open_table(&n.table) && n.labels.iter().any(|l| l == label));
         self.nodes
             .iter()
             .enumerate()
             .filter(move |(_, n)| {
                 n.labels.iter().any(|l| l == label)
-                    || (self
+                    || self
                         .dynamic
                         .get(&n.table)
                         .is_some_and(|d| d.label.is_some())
-                        && !(declared && self.is_open_table(&n.table)))
             })
             .map(|(i, _)| i)
     }

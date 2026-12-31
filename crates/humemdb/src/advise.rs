@@ -8,7 +8,7 @@
 use std::cmp::Reverse;
 
 use fallible_iterator::FallibleIterator as _;
-use humemdb_cypher::{Access, Step, open_graph, write};
+use humemdb_cypher::{Access, Step, write};
 use sqlite3_parser::{
     Bump,
     ast::{
@@ -1355,56 +1355,34 @@ fn examine(
                     if *desc { format!("{text} DESC") } else { text }
                 })
                 .collect();
-            // the open graph knows its own indexes by their names, and holds one property in each
-            let open: Vec<(String, String, Vec<String>)> = open_keys(&source, &names)
-                .into_iter()
-                .map(|(property, text)| {
-                    let property = [property.as_str()];
-                    let list = vec!["kind".to_owned(), text];
-                    (
-                        open_graph::index_name(&property),
-                        open_graph::index_ddl(&property),
-                        list,
-                    )
-                })
-                .collect();
-            let options = if open.is_empty() {
-                let name = index_name(copy, &source.table, &names)?;
-                let ddl = format!(
-                    "CREATE INDEX IF NOT EXISTS {}{} ON {} ({})",
-                    source.schema.map_or("", |_| "main."),
-                    quote(&name),
-                    quote(&source.table),
-                    list.join(", ")
-                );
-                vec![(name, ddl, list)]
-            } else {
-                open
+            let name = index_name(copy, &source.table, &names)?;
+            let ddl = format!(
+                "CREATE INDEX IF NOT EXISTS {}{} ON {} ({})",
+                source.schema.map_or("", |_| "main."),
+                quote(&name),
+                quote(&source.table),
+                list.join(", ")
+            );
+            // an index that is there, or an expression that no index may hold (`random()`)
+            if have.iter().any(|i| i.name == name) || copy.execute_batch(&ddl).is_err() {
+                continue;
+            }
+            let after = plan(copy, sql)?;
+            copy.execute_batch(&format!("DROP INDEX {}", quote(&name)))?;
+            let Some(uses) = used(&after, &name) else {
+                continue;
             };
-            for (name, ddl, list) in options {
-                // an index that is there, or an expression that no index may hold (`random()`)
-                if have.iter().any(|i| i.name == name) || copy.execute_batch(&ddl).is_err() {
-                    continue;
-                }
-                let after = plan(copy, sql)?;
-                copy.execute_batch(&format!("DROP INDEX {}", quote(&name)))?;
-                let Some(uses) = used(&after, &name) else {
-                    continue;
-                };
-                let gained = gain(&before, &after, &source.planned, &name);
-                let ordered = sorts.saturating_sub(sorting(&after));
-                let score = (uses, ordered, Reverse(list.len()));
-                if (gained.is_some() || ordered > 0)
-                    && best.as_ref().is_none_or(|b| score > b.score)
-                {
-                    best = Some(Best {
-                        gained,
-                        score,
-                        name,
-                        ddl,
-                        list,
-                    });
-                }
+            let gained = gain(&before, &after, &source.planned, &name);
+            let ordered = sorts.saturating_sub(sorting(&after));
+            let score = (uses, ordered, Reverse(list.len()));
+            if (gained.is_some() || ordered > 0) && best.as_ref().is_none_or(|b| score > b.score) {
+                best = Some(Best {
+                    gained,
+                    score,
+                    name,
+                    ddl,
+                    list,
+                });
             }
         }
         if let Some(Best {
@@ -1452,22 +1430,6 @@ fn examine(
         }
     }
     Ok(())
-}
-
-/// The properties that an index of the open graph's nodes could be on, each with the expression.
-fn open_keys(source: &Source, keys: &[&Key]) -> Vec<(String, String)> {
-    if !source.table.eq_ignore_ascii_case("humemdb_open_node") {
-        return Vec::new();
-    }
-    keys.iter()
-        .filter_map(|k| {
-            k.json.as_deref()?.strip_prefix("props .")?;
-            // as `open_graph::index_ddl` writes it: json_extract(props, '$."key"')
-            let (_, path) = k.text.split_once("'$.\"")?;
-            let (key, _) = path.rsplit_once("\"'")?;
-            Some((key.replace("''", "'").replace("\\\"", "\""), k.text.clone()))
-        })
-        .collect()
 }
 
 /// The indexes to try for one table, each a list of expressions with "descending".

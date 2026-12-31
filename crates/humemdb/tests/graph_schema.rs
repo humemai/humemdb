@@ -890,7 +890,7 @@ fn a_write_with_an_undeclared_relationship_type_names_the_rel_table() {
         "MATCH (p:person {id: 1}), (c:city {id: 1}) CREATE (p)-[:visited]->(c)",
     );
     assert!(
-        e.contains("to create it, run CREATE REL TABLE visited(FROM person TO city)"),
+        e.contains("Run: CREATE REL TABLE visited(FROM person TO city);"),
         "{e}"
     );
     // following it makes the write work

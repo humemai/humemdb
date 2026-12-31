@@ -1,7 +1,7 @@
 //! `import_file` (#751): a CSV, JSON Lines, or JSON array file into a table, documents, graph
 //! nodes, or graph relationships. Every call is all rows or none.
 
-use humemdb::{Database, Format, ImportKind, ImportOptions, OnConflict, Options, Value};
+use humemdb::{Database, Format, ImportKind, ImportOptions, OnConflict, Value};
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
@@ -499,34 +499,6 @@ fn a_file_that_is_not_regular_is_refused_and_a_failed_import_in_a_transaction_un
     assert_eq!(
         q(&db, "SELECT id FROM t ORDER BY id"),
         vec![vec![int(1)], vec![int(2)], vec![int(10)]]
-    );
-}
-
-#[test]
-fn an_undeclared_label_of_an_open_graph_becomes_a_table_unless_open_nodes_hold_it() {
-    let d = dir("open");
-    let db = Database::open_in_memory_with(Options::default().with_open_graph(true)).unwrap();
-    db.cypher("CREATE (:Old {id: 1})", &[]).unwrap();
-    let f = put(&d, "c.csv", "id,name\n1,Seoul\n");
-    let e = db
-        .import_file(&f, &node("Old", Some("id")))
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("open graph") && e.contains("Old"), "{e}");
-    let got = db.import_file(&f, &node("City", Some("id"))).unwrap();
-    assert!(got.created);
-    assert_eq!(
-        q(
-            &db,
-            "SELECT count(*) FROM humemdb_open_node WHERE kind = 'City'"
-        ),
-        vec![vec![int(0)]]
-    );
-    assert_eq!(
-        db.cypher("MATCH (c:City) RETURN c.name", &[])
-            .unwrap()
-            .to_values(),
-        vec![vec![text("Seoul")]]
     );
 }
 

@@ -267,7 +267,6 @@ struct Opened {
     readers: usize,
     cache_entries: usize,
     durability: Durability,
-    open_graph: bool,
     duckdb: bool,
     restricted: bool,
     duckdb_memory: Option<u64>,
@@ -1662,10 +1661,6 @@ fn fts_text(text: &str) -> String {
 
 /// Open a connection: a handle on the database of `database`, a path or `":memory:"`.
 ///
-/// `open_graph=True` lets Cypher writes use labels, relationship types, and properties that
-/// nobody declared: HumemDB keeps them in two tables of its own (off by default; the writes are
-/// then refused).
-///
 /// `restricted=True` (added in 0.9.0) is for a file that callers who are not trusted send
 /// statements to: it refuses `ATTACH`, `VACUUM`, temporary objects, extensions, and most PRAGMAs.
 /// `duckdb=False` keeps DuckDB off (from 0.7.0): every read runs on SQLite, no copy of the file is built,
@@ -1678,7 +1673,7 @@ fn fts_text(text: &str) -> String {
 /// are followed (also to a file not created yet), and on Unix a hard link is found by device and
 /// inode.
 #[pyfunction]
-#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, open_graph=None, duckdb=None, restricted=None, duckdb_memory=None, search_oversampling=None))]
+#[pyo3(signature = (database, *, readers=None, cache_entries=None, durability=None, duckdb=None, restricted=None, duckdb_memory=None, search_oversampling=None))]
 #[allow(clippy::too_many_arguments)] // one per keyword of humemdb.connect
 fn connect(
     py: Python<'_>,
@@ -1686,7 +1681,6 @@ fn connect(
     readers: Option<usize>,
     cache_entries: Option<usize>,
     durability: Option<&str>,
-    open_graph: Option<bool>,
     duckdb: Option<bool>,
     restricted: Option<bool>,
     duckdb_memory: Option<u64>,
@@ -1706,7 +1700,6 @@ fn connect(
     options.durability = durability.unwrap_or(options.durability);
     options.readers = readers.unwrap_or(options.readers);
     options.cache_entries = cache_entries.unwrap_or(options.cache_entries);
-    options.open_graph = open_graph.unwrap_or(options.open_graph);
     options.duckdb = duckdb.unwrap_or(options.duckdb);
     options.restricted = restricted.unwrap_or(options.restricted);
     options.duckdb_memory = duckdb_memory;
@@ -1722,7 +1715,6 @@ fn connect(
         readers: options.readers,
         cache_entries: options.cache_entries,
         durability: options.durability,
-        open_graph: options.open_graph,
         duckdb: options.duckdb,
         restricted: options.restricted,
         duckdb_memory: options.duckdb_memory,
@@ -1805,7 +1797,6 @@ fn connect(
             let differs = readers.is_some_and(|n| n != opened.readers)
                 || cache_entries.is_some_and(|n| n != opened.cache_entries)
                 || durability.is_some_and(|d| d != opened.durability)
-                || open_graph.is_some_and(|o| o != opened.open_graph)
                 || duckdb.is_some_and(|d| d != opened.duckdb)
                 || restricted.is_some_and(|r| r != opened.restricted)
                 || duckdb_memory.is_some_and(|m| Some(m) != opened.duckdb_memory)
@@ -1813,12 +1804,11 @@ fn connect(
             if differs {
                 return Err(ConnectError::Options(format!(
                     "{} is open in this process with other options (readers={}, \
-                     cache_entries={}, durability={}, open_graph={}, duckdb={}, restricted={}, duckdb_memory={}, search_oversampling={}): ",
+                     cache_entries={}, durability={}, duckdb={}, restricted={}, duckdb_memory={}, search_oversampling={}): ",
                     key.display(),
                     opened.readers,
                     opened.cache_entries,
                     opened.durability.name(),
-                    opened.open_graph,
                     opened.duckdb,
                     opened.restricted,
                     opened.duckdb_memory.map_or("None".to_owned(), |m| m.to_string()),

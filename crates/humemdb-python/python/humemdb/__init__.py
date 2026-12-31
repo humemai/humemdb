@@ -94,7 +94,6 @@ def connect(
     readers: int | None = None,
     cache_entries: int | None = None,
     durability: Literal["strict", "relaxed"] | None = None,
-    open_graph: bool | None = None,
     duckdb: bool | None = None,
     restricted: bool | None = None,
     duckdb_memory: int | None = None,
@@ -113,9 +112,7 @@ def connect(
     programs kept (256), `durability` what a commit promises for a file after a power cut:
     "relaxed" (the default: WAL with synchronous=NORMAL; a power cut or an operating system crash
     may lose the newest commits, never corrupts the file; a process crash loses none) or "strict"
-    (synchronous=FULL; the log is on the device when the commit returns). `open_graph=True` lets
-    Cypher writes use labels, relationship types, and properties that nobody declared: they go to two
-    tables that HumemDB owns (off by default, and the write is then refused). `duckdb=False` (from
+    (synchronous=FULL; the log is on the device when the commit returns). `duckdb=False` (from
     0.7.0) keeps DuckDB off: every read runs on SQLite, no copy of the file is built, DuckDB is never
     started, and the triggers and change log of an earlier copy are dropped at the open (on by default;
     docs/limits.md, "Keeping DuckDB off"). `search_oversampling` (from 0.12.0) sets how many candidates of
@@ -132,7 +129,6 @@ def connect(
         "readers": readers,
         "cache_entries": cache_entries,
         "durability": durability,
-        "open_graph": open_graph,
         "duckdb": duckdb,
         "restricted": restricted,
         "duckdb_memory": duckdb_memory,

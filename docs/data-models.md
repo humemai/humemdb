@@ -467,46 +467,29 @@ print(
 
 To start from the graph instead, `CREATE NODE TABLE` and `CREATE REL TABLE` make the tables for you. [Tables as a graph](mapping.md) says how names become labels, and [Cypher support](cypher.md) lists what is read, written, and refused.
 
-## Graph with names nobody declared
+## Declare a name before you write it
 
-By default a `CREATE` of a label that has no table is refused, and the refusal says what to write: `CREATE NODE TABLE`, or the open graph below. Open the file with `open_graph=True` and a write may use any label, relationship type, or property, with no setup. The names are kept in two tables that HumemDB owns, never one table per label.
+A write that names a label, a relationship type, or a property that no table declares is refused. In the [plain cases](cypher.md#names-nobody-declared) the refusal gives the statements that declare what the refused statement writes: run them, then run the statement again. Otherwise it says what is missing.
 
 ```python
 import humemdb
 
-og = humemdb.connect("open.db", open_graph=True)
-og.cypher("CREATE (:City {id: 1, name: 'Seoul'}), (:City {id: 2, name: 'Oslo'})")
-og.cypher(
-    "MATCH (a:City {id: 1}), (b:City {id: 2}) CREATE (a)-[:SISTER {since: 1990}]->(b)"
-)
-print(
-    og.cypher(
-        "MATCH (a:City)-[r:SISTER]->(b:City) "
-        "RETURN a.name AS a, type(r) AS type, r.since AS since, b.name AS b"
-    ).data()
-)
+memory = humemdb.connect(":memory:")
+try:
+    memory.cypher("CREATE (:City {id: 1, name: 'Seoul'})")
+except humemdb.Error as error:
+    print(str(error).split(". Run: ")[1])
+memory.cypher("CREATE NODE TABLE City(id INT64, name STRING, PRIMARY KEY (id))")
+memory.cypher("CREATE (:City {id: 1, name: 'Seoul'})")
+print(memory.execute("SELECT id, name FROM City").fetchall())
 ```
 
 ```text
-[{'a': 'Seoul', 'type': 'SISTER', 'since': 1990, 'b': 'Oslo'}]
+CREATE NODE TABLE City(id INT64, name STRING, PRIMARY KEY (id)); then this statement again
+[(1, 'Seoul')]
 ```
 
-The rules:
-
-| | |
-|---|---|
-| Where the rows go | `humemdb_open_node(nid, kind, props)` holds a node (its label in `kind`, its properties as JSON text in `props`, so `id` is a property like any other) and `humemdb_open_edge(eid, src, dst, kind, props)` a relationship (its type in `kind`). They are made when the file is opened with the option, and a table you declared is never changed. |
-| Who may write | The option is per database handle. A handle opened without it still reads the open tables, and refuses a write to them with the way to switch it on. In Rust, `Options::with_open_graph(true)`. In Python, every `connect()` of one file in one process shares the first handle, so it uses the setting of the first open, and passing a different value raises an error. |
-| One label per node | `(:A:B)` is refused. Pick one label, or declare the table. |
-| A name nobody wrote | `MATCH (n:Citty)` returns no rows and a notice says that no node has the label yet, so a misspelling is not mistaken for an empty graph. The same holds for a relationship type. |
-| Types of values | A property keeps its JSON type: `1`, `'1'`, `1.0`, and `true` are stored as four different JSON values, `true` reads back as a boolean, a number never equals `true` or a string, and `1` and `1.0` compare equal, as in Cypher. A key with a quote, a backslash, or a control character is refused: rename it. |
-| Finding a node by a property | `MATCH (n:City {id: $id})` and `MERGE (n:City {id: $id})` use an index on that property. A write that looks a property up makes the index in its own transaction, once, and a read only says in a notice which `CREATE INDEX IF NOT EXISTS FOR (n:City) ON (n.id)` would help. One index serves a property for every label. |
-| A pattern with no type | `-[r]->` reads the open relationships too, and `type(r)` tells each one's type. |
-| A key that must be unique | A unique index on an open label is refused. `CREATE CONSTRAINT ... REQUIRE n.id IS UNIQUE` declares the label as a table instead, and `CREATE NODE TABLE` does the same. |
-| A label declared later | `CREATE NODE TABLE City` while open `City` nodes exist is accepted: a read reads both, and new `CREATE`s go to the table. A `MERGE` of that label is refused until the open nodes are moved, since it would read the table only and could make a second node. Move them, in one transaction, with `INSERT INTO "City" (id, name) SELECT json_extract(props, '$.id'), json_extract(props, '$.name') FROM humemdb_open_node WHERE kind = 'City'`, then `DELETE FROM humemdb_open_node WHERE kind = 'City'`. This moves nodes only: a node that still has an open relationship cannot be deleted, so keep the label open unless you can delete the open relationships of those nodes first. A relationship type is read the same way. |
-| A relationship between a declared row and an open node | `MATCH (p:Pet {id: 1}), (o:Person {id: 10}) CREATE (o)-[:OWNS]->(p)` works when `Pet` is a declared table and `Person` is open, in either direction, and `MERGE`, `SET`, `DELETE`, `DETACH DELETE` and reads of either end work as for any other relationship. The relationship type may be one that no table declares, between a declared row and an open node or between two declared rows. The table needs a key of one column (a table with more is refused with the fix). The first such relationship makes `humemdb_open_proxy`, which says which row of which table an end of `humemdb_open_edge` stands for, and two triggers on that table: a key that changes follows in the registry, and a row that is deleted (or replaced) takes its relationships with it, in SQL as well as in Cypher. A table that is dropped loses its triggers and not its registry rows, so the relationships that named its old rows, and the registry rows themselves, are not read; if the table is made again, the next relationship that names it clears them. A row written to `humemdb_open_node` or `humemdb_open_edge` with plain SQL, on any HumemDB connection (once committed), under a label or type that a table also carries, is read by the next statement. A table that no such relationship names has no trigger, no registry row and no extra step in its statements, and an insert into any table costs nothing more. HumemDB sets `recursive_triggers` on its own connections, which the replace case needs: a writer that turns it off can leave relationships behind. Cypher `CREATE` and `MERGE` refuse to create a row that would inherit them, even when the query mentions no relationship. A direct SQL insert can still reuse the key. |
-| Not built yet | A boolean key that passes through `WITH` stays a boolean (`WITH n.flag AS f RETURN f`, a test on `f` after it, `collect(f)`), with one exception: the elements of a list that `WITH collect(n.flag) AS l` made read back as `1` and `0` after `UNWIND l`, so `UNWIND` the keys before you collect them, or read the list as it is. A statement that names a first relationship between a declared row and an open node, and matches no row, still makes the empty registry and the triggers (the tables are made before the statement reads, so that one run does the work). `shortestPath()` over open relationships is refused with the fix (it does not test the type column): a bounded path such as `-[:R*1..4]->` is exact. `SET n = {...}` is refused on a node or relationship that keeps keys in a JSON column: use `SET n += {...}` and `REMOVE n.key`. |
-| What it costs | A point lookup by a property is 3.96 to 4.85 times the lookup in a table of its own at 1 million nodes ([the study](research/graph-scale-results.md)). Declare a table for a label that is large or hot. |
+So the data is stored once, in tables that SQL reads too. To keep properties that no column lists, give a table a JSON column and map it with [`DYNAMIC PROPERTIES`](mapping.md#a-label-and-properties-in-columns).
 
 ## Join the models in one query
 
@@ -661,7 +644,7 @@ print(conn.cypher("MATCH (s:stop) RETURN s.`primary` AS p, s.`from` AS f").data(
 [{'p': 'a', 'f': 'Seoul'}]
 ```
 
-What it leaves out: for Parquet use [the bulk helpers](#parquet-and-numpy); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order and its numbers as the file wrote them; a byte order mark at the start of a file is skipped in every format, and Ctrl-C stops the import while the file is first read as well as while it is written; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row. A label of a database opened with `open_graph=True` that no table declares is imported into a declared table, which is the better form for a load (a lookup in the open tables costs about 4 times as much); the import refuses a label that already has open nodes, and says how to move them.
+What it leaves out: for Parquet use [the bulk helpers](#parquet-and-numpy); a table that has to be made with a vector column, `WITHOUT ROWID`, or a composite key is made by you first; the columns of a JSON file follow the order of the keys of the file (each column where it first appears), while a document's text, and a JSON array or object inside a value, has its keys in alphabetical order and its numbers as the file wrote them; a byte order mark at the start of a file is skipped in every format, and Ctrl-C stops the import while the file is first read as well as while it is written; a record (a line, a CSV row, or one element of a JSON array, stopped up to 1 MiB late for the separators before it) may hold 64 MiB and a table 2,000 columns; a JSON value that has the key `$serde_json::private::RawValue` is kept by a documents import and refused, with a message, in a table row; `replace` needs the file to have every `NOT NULL` column that has no default (SQLite checks the row before it looks for the key); a file column that is a JSON array is stored as JSON text in a new table (a vector needs the `BLOB` column); relationship tables are found by the columns `src` and `dst` that `CREATE REL TABLE` makes; skipping bad rows is not offered; and when the table is not empty the import keeps its indexes and fills them row by row.
 
 ## Parquet and NumPy
 
@@ -736,6 +719,6 @@ source.close()
 | Table, document, key-value, time series | everything above, [file and Arrow imports over HTTP](server.md#import-a-file) | [write transactions over a server connection](server.md#transactions-that-write) |
 | Text search | FTS5 tables, `CREATE FULLTEXT INDEX` in Cypher, `fts_text`, [combined text and vector search in LangChain](langchain.md) | no change |
 | Vector | `vector_from_json`, `vector_to_json`, Cypher `CREATE VECTOR INDEX`, filtered search, `vector_distance`, `CREATE VECTOR INDEX ... ON table(column)`, pgvector operators in SQL, an index of its own, a DiskANN graph that every write keeps current and that a search with a filter or over a join uses too, including float16 vectors, [LangChain vector store](langchain.md) and [CrewAI memory storage](crewai.md) | [`vector(N)` and `halfvec(N)` columns, and index codes of 1, 2, 4, or 8 bits](cypher.md#vector-storage-and-index-codes) |
-| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, a graph with no declared tables (`open_graph=True`), `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy, [imports of nodes and relationships over HTTP](server.md#import-a-file) | whole paths as results, the APOC [functions](cypher.md#four-functions-of-apoc), [`apoc.algo.dijkstra`](cypher.md#minimum-total-cost), and [`apoc.meta.data`](cypher.md#the-schema-with-apocmetadata) |
+| Graph | reads, `CREATE`, `MERGE`, `SET`, `DELETE`, schema statements, `length(path)`, `shortestPath()`, `import_file` for nodes and relationships, date maths, `UNION`, list comprehensions, statements that go on after a write, and heavy reads on the DuckDB copy, [imports of nodes and relationships over HTTP](server.md#import-a-file) | whole paths as results, the APOC [functions](cypher.md#four-functions-of-apoc), [`apoc.algo.dijkstra`](cypher.md#minimum-total-cost), and [`apoc.meta.data`](cypher.md#the-schema-with-apocmetadata) |
 
 The storage decisions behind it are in [storage per model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-per-model.md), and the evidence for each is in [how others store each model](https://github.com/humemai/humemdb/blob/main/docs/research/storage-prior-art.md) and [the multi-model note](https://github.com/humemai/humemdb/blob/main/docs/research/multi-model-demand.md).

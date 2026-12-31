@@ -491,46 +491,6 @@ fn keys_of_different_types_stay_apart() {
 }
 
 #[test]
-fn an_open_graph_walks_too() {
-    let mut options = Options::default();
-    options.open_graph = true;
-    let db = Database::open_in_memory_with(options).unwrap();
-    for write in [
-        "UNWIND [1, 2, 3, 4] AS i CREATE (:N {i: i})",
-        "MATCH (a:N {i: 1}), (b:N {i: 2}) CREATE (a)-[:R]->(b)",
-        "MATCH (a:N {i: 2}), (b:N {i: 3}) CREATE (a)-[:R]->(b)",
-        "MATCH (a:N {i: 3}), (b:N {i: 4}) CREATE (a)-[:S]->(b)",
-    ] {
-        db.cypher(write, &[]).unwrap();
-    }
-    assert_eq!(
-        rows(&db, "MATCH (a:N {i: 1})-[:R*]->(b) RETURN b.i"),
-        vec![vec![2], vec![3]]
-    );
-    assert_eq!(
-        rows(&db, "MATCH (a:N {i: 1})-[*]->(b) RETURN b.i"),
-        vec![vec![2], vec![3], vec![4]]
-    );
-    // the typed hop and the walk read the same edge table: one relationship, not walked back
-    let back = rows(&db, "MATCH (x:N {i: 1})-[:R]->(y)-[*]-(z) RETURN z.i");
-    assert_eq!(back, vec![vec![3], vec![4]]);
-    // a label is no reason to start a walk at an end: the walk starts where the property is
-    let plan = db
-        .explain("MATCH (a:N)-[:R*]->(b:N {i: 3}) RETURN a.i", &[])
-        .unwrap();
-    let sql: Vec<&str> = plan.steps.iter().filter_map(|s| s.sql.as_deref()).collect();
-    let seed = sql[0].split(" UNION ALL ").next().unwrap();
-    assert!(
-        seed.contains("$.\"i\"") || seed.contains("'$.i'") || seed.contains(" = 3"),
-        "{seed}"
-    );
-    assert_eq!(
-        rows(&db, "MATCH (a:N)-[:R*]->(b:N {i: 3}) RETURN a.i"),
-        vec![vec![1], vec![2]]
-    );
-}
-
-#[test]
 fn a_walk_runs_on_sqlite_and_stops_when_asked() {
     let stop = Arc::new(AtomicBool::new(false));
     let asked = Arc::clone(&stop);

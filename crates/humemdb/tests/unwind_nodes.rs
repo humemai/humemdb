@@ -3,7 +3,7 @@
 //! as `WITH DISTINCT n` for `collect(DISTINCT n)`. A list that something else reads stays a list, and so does one
 //! whose elements are read as values only.
 
-use humemdb::{Database, Options, Value};
+use humemdb::{Database, Value};
 use rusqlite::Connection;
 
 const SCHEMA: &str = "
@@ -18,12 +18,15 @@ CREATE TABLE tagged(src INTEGER NOT NULL REFERENCES post(id), dst INTEGER NOT NU
 CREATE INDEX knows_src ON knows(src); CREATE INDEX knows_dst ON knows(dst);
 CREATE INDEX wrote_post_dst ON wrote_post(dst); CREATE INDEX wrote_comment_dst ON wrote_comment(dst);
 CREATE INDEX tagged_dst ON tagged(dst);
+CREATE TABLE idea(id INTEGER PRIMARY KEY, n INTEGER);
+CREATE TABLE thinks(id INTEGER PRIMARY KEY, src INTEGER NOT NULL REFERENCES idea(id), dst INTEGER NOT NULL REFERENCES idea(id));
 ";
 
 const GRAPH: &str = "
 CREATE PROPERTY GRAPH g
-  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag)
+  VERTEX TABLES (person, post LABEL post LABEL Message, comment LABEL comment LABEL Message, tag, idea)
   EDGE TABLES (
+    thinks SOURCE KEY (src) REFERENCES idea (id) DESTINATION KEY (dst) REFERENCES idea (id),
     knows SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES person (id),
     wrote_post SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES post (id) LABEL wrote,
     wrote_comment SOURCE KEY (src) REFERENCES person (id) DESTINATION KEY (dst) REFERENCES comment (id) LABEL wrote,
@@ -56,14 +59,13 @@ impl Drop for Graph {
 fn open(name: &str) -> Graph {
     let dir = std::env::temp_dir().join(format!("humemdb-unwind-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let db =
-        Database::open_with(dir.join("g.db"), Options::default().with_open_graph(true)).unwrap();
+    let db = Database::open(dir.join("g.db")).unwrap();
     db.execute_batch(SCHEMA).unwrap();
     Graph { db, dir }
 }
 
 /// People with repeated and null names and ages, `KNOWS` with duplicates and loops, posts and
-/// comments that share ids, and open nodes. A post has two labels.
+/// comments that share ids, and ideas. A post has two labels.
 fn random(seed: u64) -> Graph {
     let g = open(&format!("random-{seed}"));
     let mut rng = Rng(seed);
@@ -102,6 +104,7 @@ fn random(seed: u64) -> Graph {
     }
     sql += "COMMIT;";
     g.db.execute_batch(&sql).unwrap();
+    g.db.execute_batch(GRAPH).unwrap();
     for i in 0..rng.next(7) {
         g.db.cypher(&format!("CREATE (:idea {{n: {i}}})"), &[])
             .unwrap();
@@ -114,7 +117,6 @@ fn random(seed: u64) -> Graph {
         )
         .unwrap();
     }
-    g.db.execute_batch(GRAPH).unwrap();
     g
 }
 

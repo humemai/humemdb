@@ -433,12 +433,16 @@ fn what_is_refused_names_the_fix() {
     }
 }
 
-/// An open graph reads a property as JSON text, where 1 and 1.0, and null and a missing key, are
+/// A `DYNAMIC PROPERTIES` column gives a property as JSON text, where 1 and 1.0, and null and a missing key, are
 /// written in two ways.
 #[test]
-fn union_of_open_properties_compares_the_values() {
-    let db =
-        Database::open_in_memory_with(humemdb::Options::default().with_open_graph(true)).unwrap();
+fn union_of_dynamic_properties_compares_the_values() {
+    let db = Database::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE A(id INTEGER PRIMARY KEY, props TEXT); CREATE TABLE B(id INTEGER PRIMARY KEY, props TEXT);
+         CREATE PROPERTY GRAPH g VERTEX TABLES (A PROPERTIES (id) DYNAMIC PROPERTIES (props), B PROPERTIES (id) DYNAMIC PROPERTIES (props))",
+    )
+    .unwrap();
     db.cypher(
         "CREATE (:A {k: 'a', v: 1}), (:A {k: 'b', v: 'x'}), (:A {k: 'c', v: true}), (:A {k: 'd'}),
                 (:B {v: 1.0}), (:B {v: 'x'}), (:B {v: 1.5}), (:B {v: '1'}), (:B {k: 'e'})",

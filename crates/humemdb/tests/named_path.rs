@@ -590,17 +590,6 @@ fn path_membership_refuses_to_identify_distinct_edges_by_equal_properties() {
 }
 
 #[test]
-fn path_membership_recognizes_the_same_open_edge() {
-    let db =
-        Database::open_in_memory_with(humemdb::Options::default().with_open_graph(true)).unwrap();
-    db.cypher("CREATE (:A {id: 1})-[:R]->(:B {id: 2})", &[])
-        .unwrap();
-    let q = "MATCH p = (a:A)-[:R]->(b:B) MATCH (a)-[r]->(b)
-             WHERE r IN relationships(p) RETURN count(*)";
-    assert_eq!(ints(&db, q), vec![vec![1]]);
-}
-
-#[test]
 fn path_membership_compares_binary_keys_across_bindings() {
     let db = graph();
     db.execute_batch(

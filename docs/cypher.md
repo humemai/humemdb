@@ -271,7 +271,7 @@ print(result.data())
 
 `any(x IN xs WHERE p)`, `all(...)`, `none(...)`, and `single(...)` bind their variable the same way. Each needs its `WHERE`: `any(x IN xs)` is refused, and so is `any(xs)`.
 
-A value stored in a property of an open node or relationship, or in a JSON column, that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
+A value stored in a `DYNAMIC PROPERTIES` column or in a JSON column that is no list counts as a list of that one value, with its own type, in `UNWIND`, `IN`, `any`, `all`, `none`, `single`, and comprehensions (`size()` of such a string is its length in characters):
 
 | The stored value | Read as |
 |---|---|
@@ -289,8 +289,8 @@ Very long written lists and some expressions with aggregates use a temporary JSO
 |---|---|
 | `collect()` or another aggregation inside the brackets, as in `[x IN collect(n) \| x.name]` | `WITH collect(n) AS ns RETURN [x IN ns \| x.name]` |
 | a list that mixes booleans, lists, or maps with other values | a list of one kind |
-| a column that the mapping gives one value (a string, a number) as the list | a list property of an open node, a list parameter, `split()`, or `collect()` |
-| writing back a value read from an open node or relationship, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
+| a column that the mapping gives one value (a string, a number) as the list | a list property in a `DYNAMIC PROPERTIES` column, a list parameter, `split()`, or `collect()` |
+| writing back a value read from a `DYNAMIC PROPERTIES` column, filtered or not, as in `SET n.tags = [x IN n.tags WHERE x <> $tag]` | read the list, filter it in your code, and pass it as a parameter |
 | a pattern comprehension, `[(a)-->(b) \| b.name]` | `OPTIONAL MATCH` the pattern and `collect()` in a `WITH` |
 
 ## Nodes from `collect()` and `UNWIND`
@@ -815,7 +815,7 @@ relationship wrote year INTEGER []
 - **Types.** `INTEGER`, `FLOAT`, `STRING`, `BOOLEAN`, `DATE`, `DATE_TIME` (a datetime in UTC), `LOCAL_DATE_TIME`, `POINT`, `LIST` (a vector, or bytes), and `ANY` (a JSON column, or a column with no type). A type comes from the mapping, so a `DATE` column that the mapping does not [declare as a date](mapping.md#dates-lists-and-other-types) is a `FLOAT`.
 - **Differences from Neo4j.** Neo4j lists what the data holds. Here a property or a relationship type with no rows is listed too.
 - **Yield and config.** `YIELD` takes `label`, `other`, `elementType`, `type`, and `property`; APOC's other columns, such as `count`, are refused, so a `YIELD` is needed. The config takes `sample` and `maxRels`, which have nothing to sample here, and any other key is refused. In a map written in the statement, each is a number or a parameter.
-- **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES`, and the open graph, keep names in their rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
+- **Refused graphs.** A table with `DYNAMIC LABEL` or `DYNAMIC PROPERTIES` keeps names in its rows. The call is refused there, naming the table and the column, rather than listing part of the schema.
 
 It only reads: `read_cypher`, a read-only transaction, and the read token of the [server](server.md) run it.
 
@@ -847,7 +847,15 @@ A statement that cannot run is refused by `explain` as it is by `cypher`.
 
 ## Names nobody declared
 
-A write that uses a label, relationship type, or property that has no table or column is refused, and the message says to declare it or to open the file with `open_graph=True`. With the option, `CREATE`, `MATCH`, `MERGE`, `SET`, `REMOVE`, and `DELETE` work on such names, as open nodes and relationships (a row of a table you declared still needs a column for a new property, as in [limits](limits.md)) as they do on mapped tables, with no new syntax: one label per node, a relationship with a type, and properties of any simple type. A relationship pattern with no type reads the open relationships too. [Graph with names nobody declared](data-models.md#graph-with-names-nobody-declared) has an example and every rule, and [limits](limits.md) lists what is refused.
+A write that uses a label, relationship type, or property that has no table or column is refused. In the plain cases the message gives the statements to run before the refused one:
+
+| The statement writes, with `CREATE`, `MERGE`, or `SET` | The message gives |
+|---|---|
+| a new label, one per node | `CREATE NODE TABLE`, and the uniqueness constraint that a `MERGE` needs |
+| a new relationship type between one pair of labels | `CREATE REL TABLE` |
+| a new property of a table that `CREATE NODE TABLE` or `CREATE REL TABLE` made | `ALTER TABLE ... ADD` |
+
+The names are plain words (letters, digits, and `_`, not a word of these statements such as `primary` or `column`) and the values are literals, which give the types. Anything else gets no statement: the message says what is missing, and you declare it yourself ([declare a graph](mapping.md)). That includes a clause such as `WITH` or `UNWIND`, a parameter or an expression as a value, a map in `SET`, `id` given by some nodes of a label and not by others, a second pair of labels for a relationship type, and a table that was made in SQL.
 
 ## Values of unknown type, lists, and nodes in lists
 

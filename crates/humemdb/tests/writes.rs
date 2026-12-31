@@ -877,7 +877,7 @@ fn what_a_table_cannot_hold_as_neo4j_would_is_refused() {
     // known when the statement compiles
     for (query, names) in [
         ("CREATE ({body: 'x'})", "(:note)"),
-        ("CREATE (:nothing {id: 1})", "CREATE TABLE"),
+        ("CREATE (:nothing {id: 1})", "CREATE NODE TABLE"),
         ("CREATE (:note {colour: 'red'})", "ALTER TABLE"),
         ("CREATE (:person {score: 1})", "toFloat()"),
         ("CREATE (:note {loose: true})", "declare"),
@@ -1877,7 +1877,7 @@ fn a_create_of_a_relationship_that_the_tables_cannot_hold_changes_nothing() {
         ),
         (
             "MATCH (f:folk {id: 1}), (t:town {id: 2}) CREATE (t)-[:home]->(f)",
-            "from the second to the first",
+            "write the arrow the other way",
         ),
     ] {
         let fix = kept(&db, query);

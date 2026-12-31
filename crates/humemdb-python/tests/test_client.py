@@ -1673,6 +1673,9 @@ def test_async_server_transaction_keeps_other_tasks_out(running):
     async def run():
         async with humemdb.connect_async(running.url, token=running.token) as conn:
             await conn.execute("CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT)")
+            # A read that needs DuckDB's copy before there is one waits for the writer, which the transaction below holds
+            # while it waits for that read. With `HUMEMDB_SHADOW=1` every read needs the copy, so it is made first.
+            await conn.execute("SELECT count(*) FROM person")
             entered, checked = asyncio.Event(), asyncio.Event()
 
             async def outside():

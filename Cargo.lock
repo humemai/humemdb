@@ -946,7 +946,7 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "humemdb"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cc",
  "duckdb",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-conformance"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb-cypher",
  "humemdb-vector",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-crash"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb",
  "libsqlite3-sys",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-cypher"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "decypher",
  "humemdb-vector-form",
@@ -996,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-fuzz"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb-conformance",
  "serde_json",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-overhead"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb",
  "humemdb-conformance",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-python"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-server"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "diskann",
  "diskann-quantization",
@@ -1072,14 +1072,14 @@ dependencies = [
 
 [[package]]
 name = "humemdb-vector-form"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "half",
 ]
 
 [[package]]
 name = "humemdb-vector-index-bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "humemdb-vector",
  "rusqlite",

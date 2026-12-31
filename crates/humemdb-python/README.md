@@ -2,7 +2,7 @@
 
 <!-- mcp-name: ai.humem/humemdb -->
 
-The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Early release: `0.10.0` is on PyPI, and the API will change.
+The Python binding of HumemDB, built in Rust with PyO3 and maturin as one abi3 wheel per platform for CPython 3.11 and later. Early release: `0.11.0` is on PyPI, and the API will change.
 
 ```python
 import humemdb
@@ -20,7 +20,7 @@ import pyarrow
 table = pyarrow.table(conn.execute("SELECT * FROM person"))
 ```
 
-The latest release is `0.10.0`, on PyPI; it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64), and Windows (x86-64).
+The latest release is `0.11.0`, on PyPI; it installs with `uv add humemdb`. CI builds the abi3 wheel for manylinux_2_28 (x86-64 and arm64), musllinux_1_2 (x86-64), macOS (arm64), and Windows (x86-64).
 
 From 0.6 the package has DuckDB inside, and a read that pays for it can run on a DuckDB copy of your tables ([limits](https://github.com/humemai/humemdb/blob/main/docs/limits.md)). A build from source therefore needs a C++ compiler and takes minutes longer.
 

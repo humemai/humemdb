@@ -2290,7 +2290,7 @@ impl Database {
             false,
             sh.writer.checksums,
             sh.writer.durability,
-            sh.writer.compare_up_to,
+            sh.writer.tuning,
         )?;
         if sh.writer.restricted {
             crate::defend(&conn)?;

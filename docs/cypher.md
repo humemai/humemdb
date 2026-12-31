@@ -1133,6 +1133,45 @@ The index has a separate setting for the MinMax codes used during search. It def
 
 These width settings are HumemDB extensions. Unsupported quantization options now raise an error, including Neo4j's `vector.quantization.type`. A 1-bit MinMax code uses each vector's own range.
 
+### Rescoring
+
+From 0.12.0. A vector search takes candidates from the index, ranked by their codes, and ranks them again by the stored vectors. By default it decides itself when to stop reading candidates. `search_oversampling`, a setting of the handle, fixes that:
+
+| `search_oversampling` | Candidates ranked by their vectors |
+|---|---|
+| unset (default) | until the next ones stop changing the answer |
+| `0` | none: the codes pick the `k` rows, and only those are read, for their distances |
+| `N` | `N * k`, with no early stop |
+
+It applies to every vector search of the handle and changes nothing in the file, so the index is not rebuilt. To change it, close the connections to the file and connect again:
+
+```python
+import os
+import tempfile
+
+folder = tempfile.TemporaryDirectory()
+path = os.path.join(folder.name, "notes.db")
+for factor in (None, 0, 4):
+    handle = humemdb.connect(path, search_oversampling=factor)
+    handle.execute("CREATE TABLE IF NOT EXISTS note(id INTEGER PRIMARY KEY, embedding VECTOR(3))")
+    handle.execute("CREATE VECTOR INDEX IF NOT EXISTS note_v ON note(embedding)")
+    handle.execute("INSERT OR IGNORE INTO note VALUES (1, vector_from_json('[0.1, 0.9, 0.0]'))")
+    nearest = "SELECT id FROM note ORDER BY embedding <=> '[0, 1, 0]' LIMIT 1"
+    print(factor, handle.execute(nearest).fetchall())
+    handle.close()
+folder.cleanup()
+```
+
+```text
+None [(1,)]
+0 [(1,)]
+4 [(1,)]
+```
+
+In Rust the setting is `Options::default().with_search_oversampling(Some(4))`.
+
+A search collects 200 candidates, or `3 * k` if that is more. Where `N * k` is more than both, it collects `N * k`, so a larger `N` costs more work in the index as well as more rows read. Where `N * k` is a quarter of the rows or more, every row is compared instead. A selective filter can leave the index with fewer than `N * k` candidates to give. A search that compares every row is exact whatever the setting: in a small index that has no graph yet, and where a filter leaves very few rows. Rows written in a transaction that is still open, or not yet in the graph, are always compared by their vectors. With `0` the codes choose the rows, and they are returned nearest first by their distances.
+
 ### Half-size vectors: float16
 
 From 0.9.0 a vector index can hold 16-bit floats instead of 32-bit ones. A vector then takes `2 × dimensions + 1` bytes instead of `4 × dimensions`: for 768 numbers, 1,537 bytes instead of 3,072. Each number keeps about 3 digits instead of 7. For a plain `BLOB` column, choose `type = 'float16'` in SQL or `` `vector.type`: 'float16' `` in Cypher when creating the index. The default for a plain `BLOB` is `float32`.

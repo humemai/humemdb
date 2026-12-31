@@ -1,5 +1,6 @@
 # Changes in 0.12.0
 
+- Vector search: `search_oversampling` in `Options` (Rust) and `humemdb.connect` (Python) turns the rescoring of candidates by their stored vectors off (`0`) or sets it to `N` candidates for each row asked for, and the search then collects that many. Unset, a search works as before. The index is not rebuilt ([rescoring](docs/cypher.md#rescoring), [#1312](https://github.com/humemai/humemdb/issues/1312)).
 - SQL: a vector search written as `ORDER BY vector_distance(...) LIMIT k` runs on a read connection once a second thread uses the database. Searches from several threads waited in turn for the writer, so that four threads did fewer of them than one ([#1318](https://github.com/humemai/humemdb/issues/1318)).
 - Vector search: a search in a read-only transaction no longer reads the database's whole schema again each time, which took longer the more tables there were ([#1318](https://github.com/humemai/humemdb/issues/1318)).
 

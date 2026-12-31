@@ -7319,10 +7319,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Threads that give their connection back and ask again at once do not keep another from its turn (#1152).
+    /// A thread that gives a connection back and asks again at once does not get it before the threads that wait for it, which get it
+    /// in the order they came (#1152). The turns are counted: no time is compared, so a slow disk or a busy machine changes nothing.
     #[test]
     fn every_thread_that_waits_for_a_connection_gets_its_turn() {
-        use std::time::{Duration, Instant};
+        use std::sync::Mutex;
+        use std::time::Duration;
         let dir = std::env::temp_dir().join(format!("humemdb-turns-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let options = super::Options {
@@ -7330,34 +7332,38 @@ mod tests {
             ..Default::default()
         };
         let db = Database::open_with(dir.join("a.db"), options).unwrap();
-        db.execute_batch("CREATE TABLE t(a)").unwrap();
-        let longest = |call: &(dyn Fn() + Sync)| {
-            let end = Instant::now() + Duration::from_secs(2);
+        // longer than the pool's `FAIR`, so that a connection that comes back after it is kept for the line
+        let held_for = Duration::from_millis(2);
+        let sh = &db.shared;
+        // the writer waits as a statement's call does, with the holder of a transaction block to look at
+        for (pool, held) in [(&sh.writer, Some(&sh.holder)), (&sh.readers, None)] {
+            let get = || {
+                pool.get(&sh.target, sh.path.is_some(), &sh.file_id, held)
+                    .unwrap()
+            };
+            let turns = Mutex::new(Vec::new());
             std::thread::scope(|scope| {
-                let threads: Vec<_> = (0..6)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            let mut longest = Duration::ZERO;
-                            while Instant::now() < end {
-                                let start = Instant::now();
-                                call();
-                                longest = longest.max(start.elapsed());
-                            }
-                            longest
-                        })
-                    })
-                    .collect();
-                threads.into_iter().map(|t| t.join().unwrap()).max()
-            })
-            .unwrap()
-        };
-        let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT count(*) FROM n, t";
-        let read = longest(&|| drop(db.query(count, &[]).unwrap()));
-        let write = longest(&|| {
-            db.execute(&format!("INSERT INTO t {count}"), &[]).unwrap();
-        });
-        assert!(read < Duration::from_secs(1), "a read waited {read:?}");
-        assert!(write < Duration::from_secs(1), "a write waited {write:?}");
+                let held = get();
+                for waiter in 0..3 {
+                    let turns = &turns;
+                    scope.spawn(move || {
+                        let lease = get();
+                        lock(turns).push(waiter);
+                        std::thread::sleep(held_for);
+                        drop(lease);
+                    });
+                    while lock(&pool.idle).line.len() <= waiter {
+                        std::thread::yield_now();
+                    }
+                }
+                std::thread::sleep(held_for);
+                drop(held);
+                let again = get();
+                lock(&turns).push(3);
+                drop(again);
+            });
+            assert_eq!(*lock(&turns), [0, 1, 2, 3]);
+        }
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

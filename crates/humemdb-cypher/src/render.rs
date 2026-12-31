@@ -1075,6 +1075,17 @@ impl Renderer {
         ))
     }
 
+    /// `'true'`, `'false'`, or null for the boolean `x`, which is named once: a boolean can be
+    /// nested in a boolean (#1287).
+    fn boolean_word(&self, x: &str) -> String {
+        // SQLite reads TRUE and FALSE as the columns of those names where a table has them
+        let (no, yes) = match self.dialect {
+            Dialect::Sqlite => ("0", "1"),
+            Dialect::DuckDb => ("FALSE", "TRUE"),
+        };
+        format!("CASE NOT {x} WHEN {no} THEN 'true' WHEN {yes} THEN 'false' END")
+    }
+
     fn call(&self, f: SqlFn, args: &[SExpr]) -> String {
         let a = |i: usize| self.expr(&args[i]);
         let named = |name: &str| format!("{name}({})", self.list(args));
@@ -1099,10 +1110,7 @@ impl Renderer {
                 a(1)
             ),
             SqlFn::Contains => format!("(instr({}, {}) > 0)", a(0), a(1)),
-            SqlFn::BoolText => format!(
-                "CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END",
-                a(0)
-            ),
+            SqlFn::BoolText => self.boolean_word(&a(0)),
             // The analytical copy has fixed column types. A CASE mixing
             // JSON and a scalar there could coerce the scalar to JSON.
             SqlFn::KeyArray if self.dialect == Dialect::DuckDb => named("json_array"),
@@ -1141,10 +1149,7 @@ impl Renderer {
             SqlFn::JsonArray => named("json_array"),
             SqlFn::JsonObject => named("json_object"),
             SqlFn::Json => named("json"),
-            SqlFn::JsonBool => format!(
-                "json(CASE WHEN {0} THEN 'true' WHEN NOT {0} THEN 'false' END)",
-                a(0)
-            ),
+            SqlFn::JsonBool => format!("json({})", self.boolean_word(&a(0))),
             SqlFn::JsonGet => named("json_extract"),
             SqlFn::ProxyNid => format!(
                 "(SELECT nid FROM humemdb_open_proxy WHERE tbl = {} AND key = +{})",
@@ -1154,6 +1159,7 @@ impl Renderer {
             SqlFn::ProxyKey => format!("(SELECT key FROM humemdb_open_proxy WHERE nid = {})", a(0)),
             SqlFn::JsonQuote => named("json_quote"),
             SqlFn::JsonString => format!("nullif(json_quote({}), 'null')", a(0)),
+            SqlFn::JsonPresent => format!("nullif({}, 'null')", a(0)),
             SqlFn::JsonValid => named("json_valid"),
             SqlFn::JsonSub => format!("({} -> {})", a(0), a(1)),
             SqlFn::JsonType => named("json_type"),
@@ -1253,6 +1259,34 @@ impl Renderer {
                 a(0)
             ),
         }
+    }
+}
+
+/// How many times the SQL of `e` writes its first part, and each of the others: at least.
+pub(crate) fn copies(e: &SExpr) -> [usize; 2] {
+    match e {
+        SExpr::Call(SqlFn::StartsWith, _) => [1, 2],
+        SExpr::Call(SqlFn::EndsWith, _) => [3, 3],
+        SExpr::Call(SqlFn::Floor, _) => [6, 6],
+        SExpr::Call(SqlFn::Round, _) => [9, 9],
+        SExpr::Call(SqlFn::KeyArray, _) => [3, 3],
+        // (the list, then the predicate)
+        SExpr::Quant {
+            kind: crate::syntax::ast::QuantKind::Single,
+            ..
+        } => [4, 3],
+        SExpr::Quant { .. } => [3, 2],
+        // `member` writes the whole test twice beside a column that does not compare bytes,
+        // which a column of a derived table is found to be only later (`passed_collations`)
+        SExpr::InValues(x, _) | SExpr::InList(x, ..)
+            if coarse(x).is_some() || matches!(**x, SExpr::Column { .. }) =>
+        {
+            [2, 2]
+        }
+        SExpr::Call(SqlFn::Split, _) => [2, 5],
+        SExpr::Call(SqlFn::Keys | SqlFn::WalkToken(_), _) => [2, 2],
+        SExpr::Comprehension { .. } => [2, 1],
+        _ => [1, 1],
     }
 }
 

@@ -1137,3 +1137,30 @@ fn head_and_last_of_a_literal_list_read_the_selected_map_key_or_date_part() {
         assert_eq!(column(&db, &q, &[]), want, "{q}");
     }
 }
+
+#[test]
+fn literal_list_date_parts_keep_null_types_and_refuse_ambiguous_values() {
+    let db = days();
+    for q in [
+        "MATCH (e:E) RETURN head([e, e.at]).day",
+        "MATCH (e:E) WITH e, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END AS v RETURN head([v, e.at]).year",
+        "MATCH (e:E) RETURN last([e.at, CASE WHEN e.n = 1 THEN {year: 1} ELSE e.at END]).year",
+    ] {
+        let err = db.cypher(q, &[]).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("every row"), "{q}: {err}");
+    }
+    assert_eq!(
+        column(
+            &db,
+            "MATCH (e:E) WHERE head([null, e.day, e.at]).year = 2026 RETURN e.n",
+            &[]
+        ),
+        ""
+    );
+    db.cypher("MATCH (e:E {n: 1}) SET e.n = head([null, e.at]).year", &[])
+        .unwrap();
+    assert_eq!(
+        column(&db, "MATCH (e:E) WHERE e.n IS NULL RETURN e.n", &[]),
+        "null"
+    );
+}
